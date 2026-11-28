@@ -162,7 +162,8 @@ either end. In YAML a number or `true` is read as its text.
 ### YAML
 
 The same environment can be written as YAML, the format Git mode and
-`sekisho check` will read. `PUT` with `Content-Type: application/yaml`
+[`sekisho check`](cli.md#checking-a-catalog-or-environments-with-sekisho-check)
+read. `PUT` with `Content-Type: application/yaml`
 takes it, and `GET` with `Accept: application/yaml` answers it:
 
 ```yaml
@@ -271,6 +272,12 @@ a token without the permissions above, answer 503 with GitHub's message.
 
 `DELETE /api/v1/git-mode` turns Git mode off: its source and syncs go,
 the environments stay as ordinary ones, and the API edits them again.
+
+Check a pull request before merging it with
+[`sekisho check --kind environments`](cli.md#checking-a-catalog-or-environments-with-sekisho-check)
+in CI: it reads each environment file as Git mode would, refuses one
+that a sync would refuse, and with `--server` says whether every entry
+it lists names one catalog entry.
 
 ### Owners
 

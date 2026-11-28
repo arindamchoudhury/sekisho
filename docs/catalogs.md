@@ -628,12 +628,17 @@ carries them.
                 {"kind": "mcp_server", "reference": "github@team"}]}
 ```
 
-`kind` is `mcp_server`, `a2a_agent`, `skill`, `plugin`, `prompt` or
-`toolkit` (400 otherwise); at most 1,000 references at once. The answer
+`kind` is `mcp_server`, `a2a_agent`, `skill`, `plugin`, `prompt`,
+`instruction` or `toolkit` (400 otherwise); at most 1,000 references at once. The answer
 keeps their order: `{kind, reference, source, name}` for a reference that
 names one entry, else `{kind, reference, error}`: `no such entry`, a bare
 name that several sources have (the error names them; write
 `name@source`), or a reference that isn't one.
+
+Before merging a change to a catalog repository, run
+[`sekisho check`](cli.md#checking-a-catalog-or-environments-with-sekisho-check)
+on it in CI: it makes the sync's checks without a server, and with
+`--server` asks this endpoint about each toolkit's members.
 
 ## Importing Obot catalogs
 

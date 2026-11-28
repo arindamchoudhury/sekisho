@@ -770,6 +770,65 @@ config and the global install. `--json` prints the same as one JSON
 object (`environments`, `spend`, `quarantined`, `drift`, `unmanaged`,
 `notices`).
 
+## Checking a catalog or environments with `sekisho check`
+
+```bash
+sekisho check
+sekisho check --kind skills --folder skills
+sekisho check --kind environments environments/ --server
+```
+
+runs on a folder the checks Sekisho makes at a [sync](catalogs.md#syncs):
+the rules for the source's [kind](catalogs.md#what-each-kind-reads)
+(`catalog`, the default, `skills`, `plugins`, `prompts`, `instructions`,
+or `environments` for [Git mode](environments-and-keys.md#git-mode)'s
+files), exact versions for local MCP servers, names, sizes and hidden
+characters. It needs no server and sends nothing anywhere. The path is
+the repository (default: this folder); `--folder` is the source's folder
+inside it, as the source names it.
+
+```text
+Checked /work/catalog as a catalog source: 1 entry, 1 refused, 0 warnings.
+  MCP server github (servers.yaml)
+Refused:
+  servers.yaml: MCP server lint: invalid npm package "@acme/lint": name one exact version, as name@1.2.3
+```
+
+It exits 0 when nothing is refused and 3 when anything is, after
+printing every refusal and warning with its file. Two things need the
+network and are left to the sync, which says so: container image tags,
+resolved to digests, and A2A agents' cards, fetched and pinned.
+
+`--server` also asks the server, with your session or `SEKISHO_KEY`,
+whether each reference names exactly one entry
+([Checking references](catalogs.md#checking-references)): a toolkit's
+members that aren't in the same folder, and every entry an environment
+file lists. A reference that names none, or a bare name several sources
+have, is refused too. `--json` prints the report as one JSON object
+(`entries`, `environments`, `refused`, `warnings`, `references`,
+`failed`).
+
+In GitHub Actions, on every pull request:
+
+```yaml
+name: sekisho check
+on: pull_request
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install sekisho
+        run: cargo install --locked --git https://github.com/arindamchoudhury/sekisho sekisho-server
+      - run: sekisho check --kind environments environments/ --server
+        env:
+          SEKISHO_URL: https://sekisho.example.com
+          SEKISHO_KEY: ${{ secrets.SEKISHO_KEY }}
+```
+
+`SEKISHO_KEY` is an [environment key](#environment-keys); leave out
+`--server` and the two variables to check offline only.
+
 ## Environment keys
 
 A key lets a machine that can't sign in, such as a CI job, use one

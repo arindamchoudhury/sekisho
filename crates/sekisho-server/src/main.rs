@@ -111,6 +111,26 @@ enum Command {
         #[command(flatten)]
         place: Place,
     },
+    /// Check a catalog source or Git mode's environment files as a sync
+    /// would, offline; exits 3 when anything is refused.
+    Check {
+        /// The repository, or the source's folder (default: this folder).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// What it holds: catalog, skills, plugins, prompts, instructions or
+        /// environments.
+        #[arg(long, default_value = "catalog", value_parser = parse_kind)]
+        kind: sekisho_catalog::names::SourceKind,
+        /// The source's folder inside the repository.
+        #[arg(long)]
+        folder: Option<String>,
+        /// Also ask the server whether each reference names one entry.
+        #[arg(long)]
+        server: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// What is installed here (or, with --global, in your own config), and
     /// how it stands against the server and the files on disk.
     Status {
@@ -160,6 +180,19 @@ struct Place {
     /// Replace or remove files and settings edited since Sekisho wrote them.
     #[arg(long)]
     force: bool,
+}
+
+fn parse_kind(s: &str) -> Result<sekisho_catalog::names::SourceKind, String> {
+    sekisho_catalog::names::SourceKind::ALL
+        .into_iter()
+        .find(|k| k.as_str() == s)
+        .ok_or_else(|| {
+            let kinds: Vec<&str> = sekisho_catalog::names::SourceKind::ALL
+                .iter()
+                .map(|k| k.as_str())
+                .collect();
+            format!("takes {}", kinds.join(", "))
+        })
 }
 
 fn parse_tool(s: &str) -> Result<sekisho_cli::adapters::Tool, String> {
@@ -285,6 +318,34 @@ async fn main() -> ExitCode {
             };
             run_here(async |ctx| commands::uninstall(ctx, &args).await).await
         }
+        Command::Check {
+            path,
+            kind,
+            folder,
+            server,
+            json,
+        } => {
+            let args = commands::CheckArgs {
+                path,
+                kind,
+                folder,
+                server,
+                json,
+            };
+            run_here(async |ctx| {
+                let out = commands::check(ctx, &args).await?;
+                if !out.failed {
+                    return Ok(out.text);
+                }
+                // The report goes to stdout, then exit 3.
+                print!("{}", out.text);
+                Err(sekisho_cli::output::CliError::new(
+                    sekisho_cli::output::Exit::Refused,
+                    "the check refused something; see above",
+                ))
+            })
+            .await
+        }
         Command::Status {
             global,
             dir,
@@ -352,6 +413,7 @@ async fn run_service(command: Command) -> ExitCode {
         | Command::Use { .. }
         | Command::Uninstall { .. }
         | Command::Status { .. }
+        | Command::Check { .. }
         | Command::Run { .. } => unreachable!("run above"),
     };
     match result {
