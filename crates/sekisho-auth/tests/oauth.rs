@@ -376,6 +376,24 @@ async fn a_sign_in_without_a_dex_refresh_token_is_refused() {
     assert!(!q.contains_key("code"));
 }
 
+/// The end-to-end tests shorten access tokens; codes and refreshes both
+/// issue the lifetime the state holds.
+#[tokio::test]
+async fn access_tokens_last_the_configured_lifetime() {
+    let t = setup_with(time::Duration::seconds(20)).await;
+    let (code, verifier) = t.code(ada()).await;
+    let reply = t.redeem(&code, &verifier).await;
+    assert_eq!(reply.json()["expires_in"], 20);
+    let s = tokens(&reply);
+    let claims = t.claims(&s.access).await;
+    assert_eq!(claims.exp - claims.iat, 20);
+
+    let reply = t.refresh(&s.refresh).await;
+    assert_eq!(reply.json()["expires_in"], 20, "{:?}", reply.json());
+    let claims = t.claims(&tokens(&reply).access).await;
+    assert_eq!(claims.exp - claims.iat, 20);
+}
+
 #[tokio::test]
 async fn refresh_rechecks_dex_and_rotates() {
     let t = setup().await;

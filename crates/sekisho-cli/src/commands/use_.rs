@@ -44,6 +44,58 @@ pub struct UninstallArgs {
 }
 
 /// The tools to install for: those named, or those found here.
+/// Each tool's state of registration before an install (D235).
+fn registered(adapters: &[&'static dyn Adapter], scope: &Scope) -> Vec<adapters::Registered> {
+    adapters.iter().map(|a| a.registered(scope)).collect()
+}
+
+/// Brings each tool's own registry to what the install now declares
+/// (D235): its commands run when the program is on `PATH`, else are shown
+/// to run by hand; on a dry run they are only shown. A line for each.
+fn register(
+    ctx: &Context<'_>,
+    adapters: &[&'static dyn Adapter],
+    scope: &Scope,
+    before: &[adapters::Registered],
+    dry_run: bool,
+) -> String {
+    let mut out = String::new();
+    for (a, before) in adapters.iter().zip(before) {
+        for c in a.registrations(scope, before) {
+            if dry_run {
+                let _ = writeln!(out, "Would run `{c}`.");
+                continue;
+            }
+            // The context's PATH: a test's has none, so it never runs the
+            // person's own tools.
+            let found = ctx
+                .vars
+                .get("PATH")
+                .and_then(|p| adapters::find_in(&c.program, p.as_ref(), ctx.vars.get("PATHEXT")));
+            let Some(program) = found else {
+                let _ = writeln!(out, "Run `{c}`: {} loads it only then.", a.tool().title());
+                continue;
+            };
+            let ran = std::process::Command::new(program)
+                .args(&c.args)
+                .stdin(std::process::Stdio::null())
+                .output();
+            match ran {
+                Ok(o) if o.status.success() => {
+                    let _ = writeln!(out, "Ran `{c}`.");
+                }
+                Ok(o) => warn(&format!(
+                    "`{c}` failed ({}): {}; run it yourself",
+                    o.status,
+                    String::from_utf8_lossy(&o.stderr).trim()
+                )),
+                Err(e) => warn(&format!("couldn't run `{c}`: {e}; run it yourself")),
+            }
+        }
+    }
+    out
+}
+
 fn chosen(targets: &[Tool], scope: &Scope) -> Result<Vec<&'static dyn Adapter>, CliError> {
     let all = adapters::all();
     let supported = || {
@@ -201,6 +253,7 @@ pub async fn use_(
             .ok_or_else(|| InstallError::Io(format!("the server sent no file {sha}")))
     };
     let before = Lock::read(&scope.lock_path())?;
+    let was_registered = registered(&adapters, &scope);
     let mut options = Options {
         dry_run: args.dry_run,
         yes: args.yes,
@@ -227,6 +280,13 @@ pub async fn use_(
     if report.items.is_empty() {
         let _ = writeln!(out, "Nothing to change: {env} is already installed here.");
     }
+    out.push_str(&register(
+        ctx,
+        &adapters,
+        &scope,
+        &was_registered,
+        args.dry_run,
+    ));
     if !d.notice.is_empty() {
         let _ = writeln!(out, "{env}: {}", d.notice);
     }
@@ -267,6 +327,11 @@ pub async fn uninstall(ctx: &Context<'_>, args: &UninstallArgs) -> Result<String
         force: args.force,
         ..Options::default()
     };
+    let tools: Vec<&'static dyn Adapter> = adapters::all()
+        .into_iter()
+        .filter(|a| args.targets.is_empty() || args.targets.contains(&a.tool()))
+        .collect();
+    let was_registered = registered(&tools, &scope);
     let report = install::uninstall(
         &scope,
         (!envs.is_empty()).then_some(envs.as_slice()),
@@ -280,6 +345,13 @@ pub async fn uninstall(ctx: &Context<'_>, args: &UninstallArgs) -> Result<String
     if report.items.is_empty() {
         out.push_str("Nothing to remove.\n");
     }
+    out.push_str(&register(
+        ctx,
+        &tools,
+        &scope,
+        &was_registered,
+        args.dry_run,
+    ));
     for (tool, env) in &report.models {
         let _ = writeln!(out, "{} takes its models from \"{env}\".", tool.title());
     }

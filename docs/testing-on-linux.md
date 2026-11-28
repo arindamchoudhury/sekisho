@@ -11,8 +11,8 @@ stops at the first that fails:
 | `make lint` | `cargo fmt --check` and `cargo clippy -D warnings` are clean |
 | `make test` | Every workspace test passes (about 614); database tests start their own `postgres:18` through Docker |
 | `make unix` | What only Linux and other Unix systems exercise, [below](#what-make-unix-checks) |
-| `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works, and the end-to-end image has git 2.37 or later and runs as uid 65532 |
-| `make e2e` | The end-to-end suite passes twice in a row on the same stack, then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
+| `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version` |
+| `make e2e` | The end-to-end suite passes twice in a row on the same stack (with `tests/delivery.rs`, which runs each coding tool in the stack's `tools` container), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
 
 Each target also runs on its own. Plan on about an hour on a 4-core
 machine for `make check`, most of it the first build and the images.
@@ -35,7 +35,7 @@ the easiest.
 | Memory | 8 GB or more | The end-to-end stack runs seven containers |
 | Disk | about 15 GB free | `target/`, the images, PostgreSQL |
 | Free ports on 127.0.0.1 | 18080, 3000, 5556, 18000 | The stack publishes Sekisho, agentgateway, Dex and the mock there |
-| Network | crates.io, Docker Hub, `ghcr.io`, `cr.agentgateway.dev` | Crates and images download on first use |
+| Network | crates.io, Docker Hub, `ghcr.io`, `cr.agentgateway.dev`, the npm registry | Crates, images and the coding tools download on first use |
 
 On Ubuntu or Debian:
 

@@ -19,11 +19,12 @@ use crate::output::CliError;
 pub struct Vars(HashMap<String, String>);
 
 impl Vars {
-    /// The process environment's `SEKISHO_*` variables.
+    /// The process environment's `SEKISHO_*` variables, and `PATH` and
+    /// `PATHEXT`, where `use` finds a tool's own program (D235).
     pub fn from_process() -> Self {
         Self(
             std::env::vars()
-                .filter(|(k, _)| k.starts_with("SEKISHO_"))
+                .filter(|(k, _)| k.starts_with("SEKISHO_") || k == "PATH" || k == "PATHEXT")
                 .collect(),
         )
     }

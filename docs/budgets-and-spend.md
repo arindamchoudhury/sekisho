@@ -32,8 +32,11 @@ deletes one. Deleting an environment deletes its budgets and its keys'.
 current window, `resets_at`, and `exhausted`.
 
 When a budget is used up, the gateway refuses new requests that count
-against it with 429 `budget_exhausted`, naming the budget and when it
-resets ([refusals](gateway.md#when-the-gateway-says-no)). If several are
+against it with 402 `budget_exhausted`, naming the budget and when it
+resets ([refusals](gateway.md#when-the-gateway-says-no)), and the header
+`x-should-retry: false`: a retry can't help until then, and every coding
+tool of release 1 stops at once and shows the message, where on a 429
+most retried for minutes. If several are
 used up, it names the one that resets last. Requests already running are
 not cut off, so spend can go a little over a limit.
 

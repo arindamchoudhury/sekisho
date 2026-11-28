@@ -18,7 +18,7 @@
 //! 404 `not_found`), naming a model the environment lists (else 404
 //! `model_not_found`, the same answer whether or not Sekisho has the model
 //! elsewhere), which the client's API reaches (else 400 `api_not_served`,
-//! naming the APIs that do). Then no used-up budget (else 429). So a caller
+//! naming the APIs that do). Then no used-up budget (else 402, D234). So a caller
 //! learns nothing about an environment's models before its access is
 //! checked. The model refusals carry no `reason`.
 
@@ -283,7 +283,8 @@ impl Decision {
             Decision::Forbidden(_) => StatusCode::FORBIDDEN,
             Decision::NotFound | Decision::ModelNotFound(_) => StatusCode::NOT_FOUND,
             Decision::ApiNotServed { .. } => StatusCode::BAD_REQUEST,
-            Decision::BudgetExhausted(_) => StatusCode::TOO_MANY_REQUESTS,
+            // D234: not 429, which coding tools retry for minutes.
+            Decision::BudgetExhausted(_) => StatusCode::PAYMENT_REQUIRED,
             Decision::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -366,6 +367,11 @@ impl IntoResponse for Decision {
                 "message": "Sekisho couldn't check this request; try again",
             }),
         };
+        if status == StatusCode::PAYMENT_REQUIRED {
+            // Read by the Stainless-generated SDKs that most coding tools
+            // use: a retry can't help until the budget resets (D234).
+            return (status, [("x-should-retry", "false")], Json(body)).into_response();
+        }
         (status, Json(body)).into_response()
     }
 }

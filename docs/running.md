@@ -91,9 +91,11 @@ but never quoting a secret.
 | `SEKISHO_CATALOG_SYNC_INTERVAL` | no | How long after a catalog source's sync the next is due: a whole number and a unit, `s`, `m`, `h` or `d`, such as `30m`; from `1m` to `7d`; default `1h`. Sekisho looks for due sources every 30 seconds, and syncs one at a time |
 
 `SEKISHO_E2E_PLAIN_HTTP=1` lets catalog sources, registries and agents be
-reached over plain HTTP. It is for the end-to-end tests' mock alone: only a
-build with the `e2e` feature accepts it, and any other build refuses to
-start with it set.
+reached over plain HTTP, and the [package registries](catalogs.md#package-registries)
+be `http://` URLs. `SEKISHO_E2E_ACCESS_TOKEN_SECONDS` (10 to 3600) makes
+access tokens last that long instead of an hour. Both are for the
+end-to-end tests alone: only a build with the `e2e` feature accepts them,
+and any other build refuses to start with either set.
 
 Expose only the API listener to people. The hook listeners are for
 agentgateway alone.

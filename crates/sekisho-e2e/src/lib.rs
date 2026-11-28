@@ -1,7 +1,9 @@
 //! End-to-end acceptance tests against the stack in
-//! `e2e/docker-compose.yml`: `tests/e2e.rs` (plans 1 to 1c) and
-//! `tests/people.rs` (plan 2's sign-in and people). They are ignored by
-//! default:
+//! `e2e/docker-compose.yml`: `tests/e2e.rs` (plans 1 to 1c),
+//! `tests/people.rs` (plan 2's sign-in and people), `tests/hosts.rs`
+//! (plan 1d), `tests/catalogs.rs` (plan 3), `tests/delivery.rs` (plan 4's
+//! coding tools, in the stack's `tools` container) and `tests/scale.rs`.
+//! They are ignored by default:
 //!
 //! ```text
 //! docker compose -f e2e/docker-compose.yml up -d --build --wait
@@ -9,11 +11,13 @@
 //! docker compose -f e2e/docker-compose.yml down -v
 //! ```
 //!
-//! This library holds what both share: the stack's addresses, calls to
-//! Sekisho's API as the admin, and a browser that signs people in through
-//! Dex (the code flow and the device flow).
+//! This library holds what they share: the stack's addresses, calls to
+//! Sekisho's API as the admin, a browser that signs people in through Dex
+//! (the code flow and the device flow), and commands in the tools
+//! container.
 
 mod sign_in;
+mod tools;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -24,6 +28,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
 pub use sign_in::*;
+pub use tools::*;
 
 pub const ADMIN: &str = "http://127.0.0.1:18080";
 pub const GATEWAY: &str = "http://127.0.0.1:3000";
@@ -589,7 +594,7 @@ pub fn git_url(repo: &str) -> String {
     format!("{MOCK_INTERNAL}/git/{repo}.git")
 }
 
-async fn mock_call(method: reqwest::Method, path: &str, body: Value) -> Value {
+pub(crate) async fn mock_call(method: reqwest::Method, path: &str, body: Value) -> Value {
     let r = http()
         .request(method, format!("{MOCK}{path}"))
         .json(&body)

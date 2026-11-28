@@ -253,35 +253,9 @@ pub async fn try_sign_in(email: &str, password: &str) -> Result<Tokens, String> 
     Ok(Tokens::from(&body))
 }
 
-/// Signs in with the device flow: the device asks for a code, a browser
-/// enters it, confirms and signs in at Dex, and the device polls once.
-pub async fn device_sign_in(email: &str, password: &str) -> Tokens {
-    let start = Instant::now();
-    let started: Value = loop {
-        let resp = http()
-            .post(format!("{ADMIN}/oauth/device_authorization"))
-            .form(&[("client_id", CLI)])
-            .send()
-            .await
-            .unwrap();
-        if resp.status() == StatusCode::OK {
-            break resp.json().await.unwrap();
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "device_authorization: {}",
-            resp.status()
-        );
-        sleep(Duration::from_millis(250)).await;
-    };
-    let user_code = started["user_code"].as_str().unwrap();
-    let device_code = started["device_code"].as_str().unwrap();
-    assert_eq!(
-        started["verification_uri"],
-        format!("{ADMIN}/oauth/device"),
-        "{started}"
-    );
-
+/// A browser enters `user_code` on the device page, confirms and signs in
+/// at Dex as `email`, as a person does for a device that showed the code.
+pub async fn approve_device(user_code: &str, email: &str, password: &str) {
     let mut browser = Browser::new();
     let page = browser
         .post(
@@ -316,6 +290,38 @@ pub async fn device_sign_in(email: &str, password: &str) -> Tokens {
         }
         other => panic!("the device sign-in didn't finish: {other:?}"),
     }
+}
+
+/// Signs in with the device flow: the device asks for a code, a browser
+/// enters it, confirms and signs in at Dex, and the device polls once.
+pub async fn device_sign_in(email: &str, password: &str) -> Tokens {
+    let start = Instant::now();
+    let started: Value = loop {
+        let resp = http()
+            .post(format!("{ADMIN}/oauth/device_authorization"))
+            .form(&[("client_id", CLI)])
+            .send()
+            .await
+            .unwrap();
+        if resp.status() == StatusCode::OK {
+            break resp.json().await.unwrap();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "device_authorization: {}",
+            resp.status()
+        );
+        sleep(Duration::from_millis(250)).await;
+    };
+    let user_code = started["user_code"].as_str().unwrap();
+    let device_code = started["device_code"].as_str().unwrap();
+    assert_eq!(
+        started["verification_uri"],
+        format!("{ADMIN}/oauth/device"),
+        "{started}"
+    );
+
+    approve_device(user_code, email, password).await;
     let resp = http()
         .post(format!("{ADMIN}/oauth/token"))
         .form(&[

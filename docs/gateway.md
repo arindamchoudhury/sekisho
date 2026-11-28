@@ -108,7 +108,7 @@ JSON.
 | 404 | `not_found` | Not a POST to a model endpoint |
 | 404 | `model_not_found` | The environment lists no model by that name, or the request names none. The answer is the same whether or not Sekisho has the model in another environment |
 | 400 | `api_not_served` | The client's API can't reach the model; the message names the APIs that can |
-| 429 | `budget_exhausted` | A budget the request counts against is used up; `budget` and `resets_at` say which and until when |
+| 402 | `budget_exhausted` | A budget the request counts against is used up; `budget` and `resets_at` say which and until when. The answer carries `x-should-retry: false`, so coding tools show it rather than retry |
 | 503 | `unavailable` | Sekisho couldn't check the request; try again |
 
 For example:

@@ -67,12 +67,18 @@ pub fn settings() -> Settings {
             allow_plain_http: true,
             ..CatalogSettings::default()
         },
+        access_token_lifetime: sekisho_core::session_token::ACCESS_TOKEN_LIFETIME,
     }
 }
 
 /// The server, registered with a Dex that works.
 pub async fn app() -> TestApp {
-    let app = app_with(FakeDex::new()).await;
+    app_from(settings()).await
+}
+
+/// [`app`] with these settings.
+pub async fn app_from(settings: Settings) -> TestApp {
+    let app = app_with_settings(FakeDex::new(), settings).await;
     app.eventually(Duration::from_secs(5), "registered with Dex", || {
         app.state.dex_ready()
     })
@@ -83,13 +89,18 @@ pub async fn app() -> TestApp {
 /// The server with this Dex; it registers with Dex in the background,
 /// trying again every 100 ms.
 pub async fn app_with(dex: Arc<FakeDex>) -> TestApp {
+    app_with_settings(dex, settings()).await
+}
+
+/// [`app_with`] with these settings.
+pub async fn app_with_settings(dex: Arc<FakeDex>, settings: Settings) -> TestApp {
     let (store, sb) = sekisho_testkit::store().await;
     let owner = person(&store, "admin@example.com", &["eng"]).await;
     store.set_admin(&owner, true).await.unwrap();
     let (token, _) = session_token(&store, &sb, ISSUER, owner).await;
     let cache = AuthCache::load(&store, ISSUER.to_owned()).await.unwrap();
     cache.spawn_refresh((*store).clone());
-    let state = AppState::new((*store).clone(), sb.clone(), settings(), cache, dex.clone());
+    let state = AppState::new((*store).clone(), sb.clone(), settings, cache, dex.clone());
     start_publisher(&state).await.unwrap();
     register_with_dex(&state, Duration::from_millis(100));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

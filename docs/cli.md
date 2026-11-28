@@ -14,6 +14,24 @@ There are no release binaries yet. Build it from a clone with Rust 1.100.0:
 cargo install --path crates/sekisho-server
 ```
 
+### The tools tested end to end
+
+The end-to-end tests install an environment with `sekisho use` and run
+each tool once, non-interactively, against the gateway, at these
+versions: Claude Code 2.1.325, Codex 0.169.0, Gemini CLI 0.68.0, OpenCode
+1.19.5, GitHub Copilot CLI 1.0.112, Pi 1.5.2, Qwen Code 0.27.3 and Kilo
+CLI 7.8.28 (with uv 0.13.8 and pipx 1.18.16 for local servers). Each calls
+its default model on its own API's route, a request carries no Sekisho
+token on to the provider, and the spend is charged to the key's owner or
+the signed-in person. They also prove that an environment's instruction
+reaches every tool's model requests beside a repository's own
+`AGENTS.md`; that `npx` and `uvx` hold a local server's dependencies to
+the entry's applied time; that a plugin packed by APM reaches Claude Code;
+that a quarantined skill is removed by the next `use`; that a used-up
+budget reaches each tool as Sekisho's message within seconds; and that a
+`sekisho run` session outlives its access token. Codex's `--profile` was
+not run on Windows. Other versions may behave differently.
+
 ## Signing in
 
 ```bash
@@ -304,9 +322,23 @@ warning says so):
 A local MCP server's settings from your own environment are written as
 references, `${GITHUB_TOKEN}` (or `${LOG_LEVEL:-}` for one it can do
 without), never as values. Plugins are turned on in `enabledPlugins` as
-`<plugin>@sekisho-<env>`, from the marketplace registered in
-`extraKnownMarketplaces`; Claude Code reads that registration from a
-project's settings only once you trust the folder.
+`<plugin>@sekisho-<env>`, from the marketplace declared in
+`extraKnownMarketplaces`. Claude Code 2.1.325 loads that marketplace and
+its plugins only once its own `claude plugin` command adds and installs
+them, so `use` runs it after writing the files, and prints each command:
+
+```text
+Ran `claude plugin marketplace add /work/app/.sekisho/claude-plugins/pay --scope local`.
+Ran `claude plugin install fmt@sekisho-pay --scope local`.
+```
+
+(`--scope user` for a `--global` install.) Both are harmless to run
+again, and the plugins load in place, so a later `use` that updates them
+needs nothing more. `uninstall`, and a `use` after which the environment
+no longer delivers a plugin, run `claude plugin uninstall` and `claude
+plugin marketplace remove`. When `claude` isn't on your `PATH`, `use`
+prints the commands for you to run instead; one that fails is a warning
+naming it.
 
 `.claude/settings.local.json` is yours alone and applied over the
 committed `.claude/settings.json`, so in your sessions Sekisho's settings
@@ -347,7 +379,9 @@ type, which reads the same base URL, is used.)
 
 Gemini CLI reads a folder's `.gemini/` (settings, skills, commands and
 local MCP servers) only once you trust the folder: accept its prompt, or
-use `/permissions`. Until then, your own `~/.gemini/settings.json` applies.
+use `/permissions`. Until then, your own `~/.gemini/settings.json` applies,
+and `gemini -p` in such a folder refuses to start ("Invalid auth method
+selected"), since the base URL alone makes it choose its `gateway` type.
 
 Each prompt becomes a TOML command, with its frontmatter's `description`
 and `$ARGUMENTS` written as `{{args}}`. A prompt whose text has `!{…}` or
@@ -497,7 +531,8 @@ files only, so a plugin's path-scoped one is skipped with a warning.
 
 Codex reads a project's `.codex/config.toml` only once you trust the
 folder, so `use` says so until `~/.codex/config.toml` records it as
-trusted; Sekisho never trusts a folder for you.
+trusted; Sekisho never trusts a folder for you. `codex exec` doesn't ask:
+give it `--trust`.
 
 ### What Copilot CLI gets
 
@@ -637,7 +672,8 @@ export default function (pi: any) {
 `sekisho run pi` starts Pi with `--provider` and `--model` set to the
 first default (anthropic, then openai, then gemini). Pi loads a
 project's extensions, MCP servers and `APPEND_SYSTEM.md` only once you
-trust the project. Prompts are copied as Pi prompt templates, and a
+trust the project, and `use` says so; `pi -p` can't ask and skips them,
+so give it `--approve` (`sekisho run pi -- --approve -p "…"`). Prompts are copied as Pi prompt templates, and a
 plugin's commands as `<plugin>-<name>`.
 
 `APPEND_SYSTEM.md` is one file per scope, so each environment's

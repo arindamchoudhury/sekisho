@@ -11,6 +11,7 @@ pub mod fake_dex;
 pub mod git_http;
 pub mod github;
 pub mod leftovers;
+pub mod packages;
 pub mod people;
 pub mod registry;
 

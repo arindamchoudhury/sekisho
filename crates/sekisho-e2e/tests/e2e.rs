@@ -101,8 +101,27 @@ async fn budget_refuses_next_request_with_message() {
         assert_eq!(status, StatusCode::OK, "request {n}: {body}");
         wait_spent(&budget, total).await;
     }
-    let (status, body) = chat(&env, &token, 100).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    // D234: 402 with `x-should-retry: false`, through agentgateway.
+    let resp = chat_request(
+        &http(),
+        &format!("/env/{env}/openai"),
+        Some(&token),
+        MODEL,
+        100,
+        0,
+        false,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(
+        resp.headers()
+            .get("x-should-retry")
+            .and_then(|v| v.to_str().ok()),
+        Some("false")
+    );
+    let body: Value = resp.json().await.unwrap();
     assert_eq!(body["error"], "budget_exhausted");
     let message = body["message"].as_str().unwrap();
     assert!(

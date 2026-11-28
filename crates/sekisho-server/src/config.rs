@@ -309,6 +309,26 @@ impl ServerConfig {
             }
         };
 
+        let access_token_lifetime = match var("SEKISHO_E2E_ACCESS_TOKEN_SECONDS") {
+            None => sekisho_core::session_token::ACCESS_TOKEN_LIFETIME,
+            Some(_) if !cfg!(feature = "e2e") => {
+                return Err(invalid(
+                    "SEKISHO_E2E_ACCESS_TOKEN_SECONDS",
+                    "short access tokens are only for the end-to-end tests, so only a build                      with the e2e feature can set them"
+                        .to_owned(),
+                ));
+            }
+            Some(v) => match v.parse::<i64>() {
+                Ok(n) if (10..=3600).contains(&n) => time::Duration::seconds(n),
+                _ => {
+                    return Err(invalid(
+                        "SEKISHO_E2E_ACCESS_TOKEN_SECONDS",
+                        "use 10 to 3600".to_owned(),
+                    ));
+                }
+            },
+        };
+
         let shutdown_grace = match var("SEKISHO_SHUTDOWN_GRACE") {
             None => SHUTDOWN_GRACE,
             Some(value) => {
@@ -340,6 +360,7 @@ impl ServerConfig {
                 gateway_url,
                 admin_groups,
                 catalog,
+                access_token_lifetime,
             },
         })
     }
@@ -484,6 +505,42 @@ mod tests {
         let mut vars = required();
         vars.insert("SEKISHO_E2E_PLAIN_HTTP", "1");
         assert!(load(&vars).unwrap().settings.catalog.allow_plain_http);
+    }
+
+    /// Short access tokens are for the end-to-end test of a session
+    /// outliving its token; a release build keeps the hour.
+    #[test]
+    #[cfg(not(feature = "e2e"))]
+    fn short_access_tokens_need_an_e2e_build() {
+        let mut vars = required();
+        assert_eq!(
+            load(&vars).unwrap().settings.access_token_lifetime,
+            time::Duration::HOUR
+        );
+        vars.insert("SEKISHO_E2E_ACCESS_TOKEN_SECONDS", "20");
+        let message = error(&vars);
+        assert!(
+            message.contains("SEKISHO_E2E_ACCESS_TOKEN_SECONDS") && message.contains("e2e"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "e2e")]
+    fn an_e2e_build_can_shorten_access_tokens() {
+        let mut vars = required();
+        vars.insert("SEKISHO_E2E_ACCESS_TOKEN_SECONDS", "20");
+        assert_eq!(
+            load(&vars).unwrap().settings.access_token_lifetime,
+            time::Duration::seconds(20)
+        );
+        for bad in ["0", "9", "3601", "soon"] {
+            vars.insert("SEKISHO_E2E_ACCESS_TOKEN_SECONDS", bad);
+            assert!(
+                error(&vars).contains("SEKISHO_E2E_ACCESS_TOKEN_SECONDS"),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

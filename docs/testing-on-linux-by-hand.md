@@ -136,17 +136,23 @@ it on Unix only.
 
 ## Step 4: the Docker images
 
-Both images must build straight from the repository's `Dockerfile`.
+The release and end-to-end images must build straight from the
+repository's `Dockerfile`, and the coding tools image from
+`e2e/tools.Dockerfile`.
 
 ```bash
 # The release image, as an operator builds it (no e2e feature)
 docker build -t sekisho:linux-test .
 docker run --rm sekisho:linux-test --version
 
-# The image the end-to-end stack uses (built with sekisho-server/e2e)
+# The image the end-to-end stack uses (built with sekisho-server/e2e), and
+# the coding tools image built on it
 docker compose -f e2e/docker-compose.yml build
 docker run --rm --entrypoint git sekisho-e2e:dev --version
 docker run --rm --entrypoint id sekisho-e2e:dev
+for t in claude codex gemini opencode copilot pi qwen kilo uvx pipx sekisho; do
+  docker run --rm sekisho-e2e-tools:dev $t --version
+done
 ```
 
 Expected:
@@ -156,14 +162,19 @@ Expected:
 - `git --version` in the image prints 2.37 or later (Debian trixie ships
   2.47);
 - `id` prints `uid=65532 gid=65532`: Sekisho runs as that user, as
-  agentgateway does, so both can share the config volume.
+  agentgateway does, so both can share the config volume;
+- each tool in the tools image prints its version (Claude Code 2.1.325,
+  Codex 0.169.0, Gemini CLI 0.68.0, OpenCode 1.19.5, Copilot CLI 1.0.112,
+  Pi 1.5.2, Qwen Code 0.27.3, Kilo CLI 7.8.28, uv 0.13.8, pipx 1.18.16).
 
 ## Step 5: the end-to-end suite, twice
 
 The suite must pass every test, twice in a row on the same stack: the
 second run proves that tests don't depend on a fresh database. The stack
 runs agentgateway v1.7.0, Dex v2.46.1, PostgreSQL 18 and Sekisho, with a
-mock that serves the model APIs, Git, a registry, agent cards and GitHub.
+mock that serves the model APIs, Git, a registry, agent cards, GitHub, an
+npm registry and a Python index, and the `tools` container, where
+`tests/delivery.rs` runs each coding tool against the gateway.
 
 ```bash
 docker compose -f e2e/docker-compose.yml up -d --wait
@@ -177,10 +188,10 @@ cargo test -p sekisho-e2e --locked --test scale -- --ignored --nocapture 2>&1 | 
 ```
 
 Expected: `up` ends with every service healthy or, for `migrate` and
-`dex-db`, exited after their one job. Each run shows 64 passed and 0
+`dex-db`, exited after their one job. Each run shows 77 passed and 0
 failed (more once tests are added), and the scale test 1 passed. Each run
-takes 3 to 6 minutes; the Git mode test alone waits up to 150 s for a
-merged change.
+takes 6 to 10 minutes; the Git mode test alone waits up to 150 s for a
+merged change, and the coding tools' tests take about 3 minutes.
 
 The scale test runs once, last, because it leaves 300 environments in the
 stack. With them, each agentgateway config load takes about half a second,
@@ -222,6 +233,7 @@ Linux is proven when every check passes.
 | Git version check | 3 | | |
 | Release image builds; `--version` is `sekisho 0.1.0` | 4 | | |
 | e2e image: git 2.37 or later, uid 65532 | 4 | | |
+| Tools image: each tool prints its version | 4 | | |
 | e2e run 1: all passed, 0 failed | 5 | | |
 | e2e run 2: all passed, 0 failed | 5 | | |
 | e2e scale test passed | 5 | | |

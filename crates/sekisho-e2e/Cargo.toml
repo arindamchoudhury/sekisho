@@ -15,8 +15,10 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 url = { workspace = true }
-uuid = { workspace = true, features = ["serde"] }
+uuid = { workspace = true, features = ["serde", "v4"] }
 
 [dev-dependencies]
+# RFC 3339 publish times for the mock's package registries.
+time = { workspace = true, features = ["formatting"] }
 # The stream hook's token count, for the bounds of an estimate.
 sekisho-hooks = { workspace = true }

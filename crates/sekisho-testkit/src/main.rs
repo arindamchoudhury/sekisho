@@ -57,12 +57,20 @@
 //! /_cards/{agent}` with the card sets `<agent>/.well-known/agent-card.json`)
 //! and GitHub's API for Git mode at `/repos/` over those repositories
 //! (`POST /_github/{owner}/{repo}/pulls/{n}/merge` merges a pull request).
-//! None of these is recorded.
+//! Packages (plan 4): an npm registry at `/npm/` and a Python index at
+//! `/simple/`, each version with the publish time a test gives it
+//! ([`packages`]). None of these is recorded.
+//!
+//! A model whose name starts with `quick-` answers 2 chunks 5 ms apart
+//! unless the headers say otherwise, since a real coding tool can't send
+//! them.
 //!
 //! Every other path answers 200 `{"mock": "unrouted"}`, so a request that
 //! should never have reached the provider is visible. Every request except
 //! `/_…` and `/healthz` is recorded: `GET /_requests` lists them (method, raw
-//! path and headers) and `GET /_last_headers` returns the last one's headers,
+//! path and query, headers, the body's `model`, and the `e2emark…` markers
+//! the body holds, never the body itself) and `GET /_last_headers` returns
+//! the last one's headers,
 //! so a test can check what reached the provider. Listens on `MOCK_LISTEN`
 //! (default `0.0.0.0:8000`) with `TCP_NODELAY` on.
 
@@ -81,7 +89,7 @@ use axum::routing::{get, post, put};
 use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use sekisho_testkit::git_http::{self, Repo};
-use sekisho_testkit::{agents, eventstream, github, registry};
+use sekisho_testkit::{agents, eventstream, github, packages, registry};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -100,6 +108,7 @@ async fn main() {
         .merge(registry::router(catalog.images.clone(), false))
         .merge(agents::router(catalog.cards.clone()))
         .merge(github_router)
+        .merge(packages::router(packages::Packages::default()))
         .merge(
             Router::new()
                 .route("/_git/{repo}/commit", post(git_commit))
@@ -137,6 +146,22 @@ async fn main() {
     axum::serve(listener, app).await.expect("serve");
 }
 
+/// Models whose name starts with this answer at once: real coding tools
+/// can't send `x-mock-chunks` or `x-mock-interval-ms`.
+const QUICK: &str = "quick-";
+
+/// `x-mock-chunks`, else 2 for a quick model and 20 for others.
+fn chunks(headers: &HeaderMap, model: &str) -> u64 {
+    let default = if model.starts_with(QUICK) { 2 } else { 20 };
+    header_number(headers, "x-mock-chunks", default)
+}
+
+/// `x-mock-interval-ms`, else 5 ms for a quick model and 1 s for others.
+fn interval(headers: &HeaderMap, model: &str) -> Duration {
+    let default = if model.starts_with(QUICK) { 5 } else { 1000 };
+    Duration::from_millis(header_number(headers, "x-mock-interval-ms", default))
+}
+
 fn header_number(headers: &HeaderMap, name: &str, default: u64) -> u64 {
     headers
         .get(name)
@@ -149,10 +174,15 @@ async fn record(State(seen): State<Seen>, req: Request, next: Next) -> Response 
     let path = req.uri().path();
     // What catalogs reach (Git, the registry, cards, GitHub) is not a
     // provider's request.
-    let catalog = ["/git/", "/v2/", "/a2a/", "/repos/", "/token"]
-        .iter()
-        .any(|p| path.starts_with(p));
-    if !path.starts_with("/_") && path != "/healthz" && !catalog {
+    let catalog = [
+        "/git/", "/v2/", "/a2a/", "/repos/", "/token", "/npm/", "/simple/", "/files/",
+    ]
+    .iter()
+    .any(|p| path.starts_with(p));
+    if path.starts_with("/_") || path == "/healthz" || catalog {
+        return next.run(req).await;
+    }
+    {
         let headers: BTreeMap<String, String> = req
             .headers()
             .iter()
@@ -163,14 +193,51 @@ async fn record(State(seen): State<Seen>, req: Request, next: Next) -> Response 
                 )
             })
             .collect();
-        let path_and_query = req.uri().path_and_query().map_or(path, |p| p.as_str());
+        let path_and_query = req
+            .uri()
+            .path_and_query()
+            .map_or(path, |p| p.as_str())
+            .to_owned();
+        let method = req.method().as_str().to_owned();
+        // The body is read for its model and markers only, never kept.
+        let (parts, body) = req.into_parts();
+        let Ok(bytes) = axum::body::to_bytes(body, 64 << 20).await else {
+            return axum::http::StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        };
+        let model = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v["model"].as_str().map(str::to_owned));
         seen.lock().unwrap().push(json!({
-            "method": req.method().as_str(),
+            "method": method,
             "path": path_and_query,
             "headers": headers,
+            "model": model,
+            "markers": markers(&bytes),
         }));
+        let req = Request::from_parts(parts, Body::from(bytes));
+        next.run(req).await
     }
-    next.run(req).await
+}
+
+/// What starts a test's marker in a request body (`e2emark` and letters or
+/// digits), so a test sees that its text reached the model without the
+/// mock keeping the body.
+const MARKER: &[u8] = b"e2emark";
+
+/// The markers in `body`, sorted, each once. JSON escapes nothing in them.
+fn markers(body: &[u8]) -> Vec<String> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut at = 0;
+    while let Some(i) = body[at..].windows(MARKER.len()).position(|w| w == MARKER) {
+        let start = at + i;
+        let end = body[start + MARKER.len()..]
+            .iter()
+            .position(|b| !b.is_ascii_alphanumeric())
+            .map_or(body.len(), |n| start + MARKER.len() + n);
+        found.insert(String::from_utf8_lossy(&body[start..end]).into_owned());
+        at = end.max(start + 1);
+    }
+    found.into_iter().collect()
 }
 
 async fn requests(State(seen): State<Seen>) -> Json<Vec<Value>> {
@@ -240,16 +307,16 @@ fn response_object(model: &str, status: &str, text: Option<&str>, usage: Value) 
 }
 
 async fn responses(headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    let chunks = header_number(&headers, "x-mock-chunks", 20);
-    let cached = cached(&headers);
     let model = body["model"].as_str().unwrap_or("mock-model").to_owned();
+    let chunks = chunks(&headers, &model);
+    let cached = cached(&headers);
     if body["stream"].as_bool() != Some(true) {
         let text: String = (0..chunks).map(|i| format!("t{i} ")).collect();
         let usage = responses_usage(cached, chunks);
         return Json(response_object(&model, "completed", Some(&text), usage)).into_response();
     }
 
-    let interval = Duration::from_millis(header_number(&headers, "x-mock-interval-ms", 1000));
+    let interval = interval(&headers, &model);
     let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(4);
     tokio::spawn(async move {
         let mut sequence = 0u64;
@@ -329,7 +396,7 @@ async fn gemini(
         return unrouted().await.into_response();
     };
     let model = model.to_owned();
-    let chunks = header_number(&headers, "x-mock-chunks", 20);
+    let chunks = chunks(&headers, &model);
     let cached = cached(&headers);
     match action {
         "countTokens" => Json(json!({ "totalTokens": PROMPT })).into_response(),
@@ -344,8 +411,7 @@ async fn gemini(
             .into_response()
         }
         "streamGenerateContent" => {
-            let interval =
-                Duration::from_millis(header_number(&headers, "x-mock-interval-ms", 1000));
+            let interval = interval(&headers, &model);
             let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(4);
             tokio::spawn(async move {
                 for i in 0..chunks {
@@ -369,9 +435,9 @@ async fn gemini(
 }
 
 async fn messages(headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    let chunks = header_number(&headers, "x-mock-chunks", 20);
-    let cached = cached(&headers);
     let model = body["model"].as_str().unwrap_or("mock-model").to_owned();
+    let chunks = chunks(&headers, &model);
+    let cached = cached(&headers);
     if body["stream"].as_bool() != Some(true) {
         let text: String = (0..chunks).map(|i| format!("t{i} ")).collect();
         return Json(json!({
@@ -390,7 +456,7 @@ async fn messages(headers: HeaderMap, Json(body): Json<Value>) -> Response {
         .into_response();
     }
 
-    let interval = Duration::from_millis(header_number(&headers, "x-mock-interval-ms", 1000));
+    let interval = interval(&headers, &model);
     let error_after = headers
         .get("x-mock-error-after")
         .and_then(|v| v.to_str().ok())
@@ -462,8 +528,9 @@ async fn messages(headers: HeaderMap, Json(body): Json<Value>) -> Response {
 }
 
 async fn completions(headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    let chunks = header_number(&headers, "x-mock-chunks", 20);
-    let interval = Duration::from_millis(header_number(&headers, "x-mock-interval-ms", 1000));
+    let asked = body["model"].as_str().unwrap_or("mock-model");
+    let chunks = chunks(&headers, asked);
+    let interval = interval(&headers, asked);
     let model = headers
         .get("x-mock-model")
         .and_then(|v| v.to_str().ok())

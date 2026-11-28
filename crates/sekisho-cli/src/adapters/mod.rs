@@ -115,9 +115,18 @@ pub fn on_path(program: &str) -> bool {
 /// tools as `.cmd` files, which Windows' process start doesn't search for).
 pub fn find_on_path(program: &str) -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;
+    find_in(program, &path, std::env::var("PATHEXT").ok().as_deref())
+}
+
+/// [`find_on_path`] with `PATH` and `PATHEXT` given.
+pub fn find_in(
+    program: &str,
+    path: &std::ffi::OsStr,
+    pathext: Option<&str>,
+) -> Option<std::path::PathBuf> {
     let extensions: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+        pathext
+            .unwrap_or(".COM;.EXE;.BAT;.CMD")
             .split(';')
             .filter(|e| !e.is_empty())
             .map(str::to_owned)
@@ -126,7 +135,7 @@ pub fn find_on_path(program: &str) -> Option<std::path::PathBuf> {
     } else {
         vec![String::new()]
     };
-    std::env::split_paths(&path).find_map(|dir| {
+    std::env::split_paths(path).find_map(|dir| {
         extensions
             .iter()
             .map(|ext| dir.join(format!("{program}{ext}")))
@@ -568,6 +577,37 @@ pub struct UnmanagedItem {
     pub file: String,
 }
 
+/// A command of a tool's own that makes it load what an install wrote
+/// (D235), such as `claude plugin install`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCommand {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+impl fmt::Display for ToolCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.program)?;
+        for a in &self.args {
+            if a.is_empty() || a.contains([' ', '\'', '"']) {
+                write!(f, " '{}'", a.replace('\'', r"'\''"))?;
+            } else {
+                write!(f, " {a}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What an install has declared that the tool must also register itself
+/// (D235): Claude Code's plugin marketplaces of Sekisho's, by name with
+/// their folder, and their plugins as `<plugin>@<marketplace>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Registered {
+    pub marketplaces: BTreeMap<String, String>,
+    pub plugins: std::collections::BTreeSet<String>,
+}
+
 /// One coding tool.
 pub trait Adapter {
     fn tool(&self) -> Tool;
@@ -610,5 +650,17 @@ pub trait Adapter {
     /// step the tool needs before it reads the install.
     fn note(&self, _scope: &Scope) -> Option<String> {
         None
+    }
+
+    /// What the install in `scope` declares that the tool registers only
+    /// through its own commands (D235); read before and after an install.
+    fn registered(&self, _scope: &Scope) -> Registered {
+        Registered::default()
+    }
+
+    /// The tool's own commands that bring its registry from `before` to
+    /// what `scope` declares now: `use` and `uninstall` run them (D235).
+    fn registrations(&self, _scope: &Scope, _before: &Registered) -> Vec<ToolCommand> {
+        Vec::new()
     }
 }

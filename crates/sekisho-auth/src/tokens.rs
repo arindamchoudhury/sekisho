@@ -11,7 +11,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sekisho_core::session_token::{
-    ACCESS_TOKEN_LIFETIME, AUDIENCE, SessionClaims, SigningKey, issue, looks_like_jwt, verify,
+    AUDIENCE, SessionClaims, SigningKey, issue, looks_like_jwt, verify,
 };
 use sekisho_store::{CodeGrant, RefreshCheck, StoreError};
 use serde_json::{Value, json};
@@ -153,14 +153,14 @@ pub(crate) fn tokens(
         sid: session.to_string(),
         client_id: client.id.to_owned(),
         iat: now.unix_timestamp(),
-        exp: (now + ACCESS_TOKEN_LIFETIME).unix_timestamp(),
+        exp: (now + state.access_lifetime).unix_timestamp(),
     };
     no_store(
         StatusCode::OK,
         json!({
             "access_token": issue(key, &claims),
             "token_type": "Bearer",
-            "expires_in": ACCESS_TOKEN_LIFETIME.whole_seconds(),
+            "expires_in": state.access_lifetime.whole_seconds(),
             "refresh_token": refresh_token,
         }),
     )

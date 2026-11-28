@@ -36,15 +36,18 @@ and what they carried.
 > image digests and agent cards pinned too, and updates wait for an admin's
 > apply; entries have owners and can be quarantined. Environments list
 > entries and toolkits, default models and labels, as JSON or YAML, and can
-> be kept in Git, with changes proposed as GitHub pull requests. **The CLI**
-> (in progress): `sekisho login`, `token`, `env list` and `keys`, and
-> `sekisho use` and `uninstall` for Claude Code, Gemini CLI and Qwen Code,
-> which install an environment's models, local MCP servers, skills, plugins
-> and prompts into a folder or the user's own config, checked before
-> anything is written, several environments side by side; and `sekisho run`,
-> which starts Gemini CLI or Qwen Code behind a local proxy that keeps their
-> token fresh. The other five coding tools, the web UI, and calling MCP
-> servers and A2A agents through the gateway come next.
+> be kept in Git, with changes proposed as GitHub pull requests. **The CLI:**
+> `sekisho login`, `token`, `env list` and `keys`; `sekisho use` and
+> `uninstall`, which install an environment's models, local MCP servers,
+> skills, plugins, prompts and instructions into a folder or the user's own
+> config for all eight coding tools, checked before anything is written,
+> several environments side by side; `sekisho run`, which starts a tool
+> behind a local proxy that keeps its token fresh; `sekisho status`; and
+> `sekisho check` for catalog repositories in CI. Each of the eight tools
+> is tested end to end, installed by `sekisho use` and calling its default
+> model through the gateway, at the versions [the CLI's page](docs/cli.md#the-tools-tested-end-to-end)
+> lists. The web UI, and calling MCP servers and A2A agents through the
+> gateway, come next.
 > Everything below describes what release 1 will do; the
 > [documentation](docs/README.md) describes what works today.
 

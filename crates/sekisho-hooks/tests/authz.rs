@@ -458,7 +458,9 @@ async fn budget(store: &Store, name: &str, scope: BudgetScope, usd: &str) -> uui
 }
 
 #[tokio::test]
-async fn budget_exhausted_is_429_with_message() {
+/// D234: 402 with `x-should-retry: false`, so coding tools stop at once
+/// and show the message rather than retry for minutes.
+async fn budget_exhausted_is_402_with_message() {
     let app = hook().await;
     let path = PATH;
     let token = bearer(&app.token);
@@ -477,8 +479,14 @@ async fn budget_exhausted_is_429_with_message() {
         .await
         .unwrap();
     let r = call(&app, path, Some(&token)).await;
-    assert_eq!(r.status, 429);
+    assert_eq!(r.status, 402);
     assert_eq!(r.json["error"], "budget_exhausted");
+    assert_eq!(
+        r.headers
+            .get("x-should-retry")
+            .and_then(|v| v.to_str().ok()),
+        Some("false")
+    );
     // The calendar month after NOW starts at UTC midnight on the 1st.
     let month = BudgetWindow {
         kind: WindowKind::Month,
@@ -545,7 +553,7 @@ async fn only_applicable_budgets_refuse() {
     )
     .await;
     let r = call(&app, PATH, Some(&token)).await;
-    assert_eq!((r.status, &r.json["budget"]), (429, &Value::from("alice")));
+    assert_eq!((r.status, &r.json["budget"]), (402, &Value::from("alice")));
     // So does a budget on the key itself.
     let app2 = hook().await;
     budget(
@@ -556,7 +564,7 @@ async fn only_applicable_budgets_refuse() {
     )
     .await;
     let r = call(&app2, PATH, Some(&bearer(&app2.token))).await;
-    assert_eq!((r.status, &r.json["budget"]), (429, &Value::from("ci-key")));
+    assert_eq!((r.status, &r.json["budget"]), (402, &Value::from("ci-key")));
 }
 
 #[tokio::test]
@@ -842,7 +850,7 @@ async fn person_budgets_refuse_a_session() {
     let r = call(&app, PATH, Some(&bearer(&token))).await;
     assert_eq!(
         (r.status, &r.json["error"]),
-        (429, &serde_json::json!("budget_exhausted")),
+        (402, &serde_json::json!("budget_exhausted")),
         "{}",
         r.json
     );
@@ -1058,7 +1066,7 @@ async fn a_used_up_budget_still_refuses_a_listed_model() {
     let data = EnvName::parse("data-team").unwrap();
     budget(&app.store, "team", BudgetScope::Environment(data), "0").await;
     let r = post(&app, PATH, Some(MODEL)).await;
-    assert_eq!((r.status, &r.json["budget"]), (429, &Value::from("team")));
+    assert_eq!((r.status, &r.json["budget"]), (402, &Value::from("team")));
     // The model is checked first.
     let r = post(&app, PATH, Some("ml-model")).await;
     assert_eq!((r.status, error(&r)), (404, "model_not_found"));

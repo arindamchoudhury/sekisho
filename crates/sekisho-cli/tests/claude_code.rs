@@ -12,7 +12,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
 use sekisho_catalog::pins::NpmPackage;
-use sekisho_cli::adapters::{ClaudeCode, ContentKind, ScopeKind, Tool};
+use sekisho_cli::adapters::{Adapter, ClaudeCode, ContentKind, ScopeKind, Tool, ToolCommand};
 use sekisho_cli::commands::use_notices;
 use sekisho_cli::install::{self, InstallError, Options, Report, Scope, ToolHomes};
 use sekisho_core::formats::ClientApi;
@@ -522,4 +522,68 @@ fn claude_code_sends_its_tool_header_beside_the_persons_own() {
 
 fn local_of(w: &World) -> PathBuf {
     w.project.join(".claude/settings.local.json")
+}
+
+fn command(args: &[&str]) -> ToolCommand {
+    ToolCommand {
+        program: "claude".into(),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+    }
+}
+
+/// D235: Claude Code 2.1.325 loads a folder marketplace and its plugins
+/// only once `claude plugin` adds and installs them, so `use` and
+/// `uninstall` run it: what is gone removed first, then every marketplace
+/// and plugin of Sekisho's the settings declare (both are idempotent),
+/// with the scope's own `--scope`.
+#[test]
+fn plugins_are_registered_with_claude_plugin() {
+    let w = World::new();
+    let scope = w.project_scope();
+    let before = ClaudeCode.registered(&scope);
+    let d = delivery("a", Some("sonnet"), vec![w.plugin("fmt")]);
+    w.install(&scope, &d, Options::default()).unwrap();
+    let market = w.project.join(".sekisho").join("claude-plugins").join("a");
+    let market = market.to_str().unwrap();
+    assert_eq!(
+        ClaudeCode.registrations(&scope, &before),
+        [
+            command(&["plugin", "marketplace", "add", market, "--scope", "local"]),
+            command(&["plugin", "install", "fmt@sekisho-a", "--scope", "local"]),
+        ]
+    );
+    // Again: the same commands, which change nothing.
+    let again = ClaudeCode.registered(&scope);
+    assert_eq!(ClaudeCode.registrations(&scope, &again).len(), 2);
+
+    let before = ClaudeCode.registered(&scope);
+    install::uninstall(&scope, None, None, &Options::default()).unwrap();
+    assert_eq!(
+        ClaudeCode.registrations(&scope, &before),
+        [
+            command(&["plugin", "uninstall", "fmt@sekisho-a", "--scope", "local"]),
+            command(&["plugin", "marketplace", "remove", "sekisho-a"]),
+        ]
+    );
+
+    // A global install's are the person's own: `--scope user`.
+    let global = Scope::global(&w.config, w.homes(&[]));
+    let before = ClaudeCode.registered(&global);
+    w.install(&global, &d, Options::default()).unwrap();
+    let commands = ClaudeCode.registrations(&global, &before);
+    assert_eq!(
+        commands[1],
+        command(&["plugin", "install", "fmt@sekisho-a", "--scope", "user"])
+    );
+    // No plugins, nothing to run.
+    let w = World::new();
+    let scope = w.project_scope();
+    let before = ClaudeCode.registered(&scope);
+    w.install(
+        &scope,
+        &delivery("a", Some("sonnet"), vec![]),
+        Options::default(),
+    )
+    .unwrap();
+    assert!(ClaudeCode.registrations(&scope, &before).is_empty());
 }

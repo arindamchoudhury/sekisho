@@ -70,6 +70,7 @@ pub async fn server() -> Harness {
         gateway_url: Url::parse(&base).unwrap(),
         admin_groups: vec!["github/sekisho-admins".to_owned()],
         catalog: CatalogSettings::default(),
+        access_token_lifetime: sekisho_core::session_token::ACCESS_TOKEN_LIFETIME,
     };
     store
         .rotate_signing_key(&sb, time::OffsetDateTime::now_utc(), false)

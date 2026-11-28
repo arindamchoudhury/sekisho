@@ -73,7 +73,7 @@ services:
   sekisho:
     <<: *sekisho
     command: ["serve"]
-    environment:
+    environment: &sekisho-env
       SEKISHO_DATABASE_URL: postgres://postgres:sekisho@postgres:5432/postgres
       SEKISHO_ENCRYPTION_KEY: BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=
       SEKISHO_BOOTSTRAP_TOKEN: e2e-bootstrap-token-0123456789
@@ -91,6 +91,8 @@ services:
       SEKISHO_DEX_ISSUER: http://127.0.0.1:5556/dex
       SEKISHO_DEX_URL: http://dex:5556
       SEKISHO_DEX_GRPC: dex:5557
+      # The gateway as the host and the coding tools in `tools` reach it.
+      SEKISHO_GATEWAY_URL: http://127.0.0.1:3000
     ports:
       - "127.0.0.1:18080:8080"
     depends_on:
@@ -98,6 +100,18 @@ services:
         condition: service_completed_successfully
       dex:
         condition: service_healthy
+
+  # A second replica whose access tokens last 20 s, for the test of a
+  # `sekisho run` session outliving its token. Only `tools` reaches it.
+  sekisho-short:
+    <<: *sekisho
+    command: ["serve"]
+    environment:
+      <<: *sekisho-env
+      SEKISHO_E2E_ACCESS_TOKEN_SECONDS: "20"
+    depends_on:
+      sekisho:
+        condition: service_started
 
   gateway-agent:
     <<: *sekisho
@@ -139,6 +153,21 @@ services:
     entrypoint: ["sekisho-mock-model"]
     ports:
       - "127.0.0.1:18000:8000"
+
+  # The eight coding tools with the sekisho binary (plan 4), idle until a
+  # test runs one with `docker compose exec`.
+  tools:
+    image: sekisho-e2e-tools:dev
+    build:
+      context: .
+      dockerfile: tools.Dockerfile
+      additional_contexts:
+        sekisho: service:migrate
+    init: true
+    depends_on:
+      - sekisho
+      - agentgateway
+      - mock-model
 
 volumes:
   agwcfg:

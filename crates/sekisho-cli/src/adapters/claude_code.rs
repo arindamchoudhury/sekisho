@@ -18,8 +18,9 @@ use sekisho_catalog::model::EntrySpec;
 use sekisho_core::formats::ClientApi;
 
 use super::{
-    Adapter, AdapterError, FileWrite, Format, KeyWrite, Layer, Layering, Origin, RelPath,
-    RenderContext, Rendered, Root, ScopeKind, Skipped, Tool, UnmanagedItem, on_path,
+    Adapter, AdapterError, FileWrite, Format, KeyWrite, Layer, Layering, Origin, Registered,
+    RelPath, RenderContext, Rendered, Root, ScopeKind, Skipped, Tool, ToolCommand, UnmanagedItem,
+    on_path,
 };
 use super::{ConfigList, ContentKind as Kind, unmanaged_in};
 use crate::install::Scope;
@@ -109,6 +110,82 @@ fn hidden_headers(ctx: &RenderContext<'_>) -> Result<Option<String>, AdapterErro
 impl Adapter for ClaudeCode {
     fn tool(&self) -> Tool {
         Tool::ClaudeCode
+    }
+
+    /// As built (plan 4, Task 12, Claude Code 2.1.325): a folder
+    /// marketplace declared in a project's settings isn't registered, nor
+    /// its `enabledPlugins` installed, until `claude plugin` is asked
+    /// (D235).
+    fn registered(&self, scope: &Scope) -> Registered {
+        let path = match scope.kind() {
+            ScopeKind::Project => scope
+                .root(Root::Project)
+                .map(|p| p.join(".claude/settings.local.json")),
+            ScopeKind::Global => scope
+                .root(Root::ToolHome(Tool::ClaudeCode))
+                .map(|p| p.join("settings.json")),
+        };
+        let settings: Value = path
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null);
+        let ours = |name: &str| name.starts_with("sekisho-");
+        let mut out = Registered::default();
+        for (name, v) in settings["extraKnownMarketplaces"]
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(path) = v["source"]["path"].as_str()
+                && ours(name)
+                && v["source"]["source"] == "directory"
+            {
+                out.marketplaces.insert(name.clone(), path.to_owned());
+            }
+        }
+        for (plugin, on) in settings["enabledPlugins"].as_object().into_iter().flatten() {
+            if on == true && plugin.split_once('@').is_some_and(|(_, m)| ours(m)) {
+                out.plugins.insert(plugin.clone());
+            }
+        }
+        out
+    }
+
+    fn registrations(&self, scope: &Scope, before: &Registered) -> Vec<ToolCommand> {
+        let now = self.registered(scope);
+        let level = match scope.kind() {
+            ScopeKind::Project => "local",
+            ScopeKind::Global => "user",
+        };
+        let claude = |args: &[&str]| ToolCommand {
+            program: "claude".into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+        };
+        let mut out = Vec::new();
+        for p in before.plugins.difference(&now.plugins) {
+            out.push(claude(&["plugin", "uninstall", p, "--scope", level]));
+        }
+        for m in before.marketplaces.keys() {
+            if !now.marketplaces.contains_key(m) {
+                out.push(claude(&["plugin", "marketplace", "remove", m]));
+            }
+        }
+        // Both are idempotent, so what is already registered is asked
+        // again, which also mends a registry the person changed.
+        for path in now.marketplaces.values() {
+            out.push(claude(&[
+                "plugin",
+                "marketplace",
+                "add",
+                path,
+                "--scope",
+                level,
+            ]));
+        }
+        for p in &now.plugins {
+            out.push(claude(&["plugin", "install", p, "--scope", level]));
+        }
+        out
     }
 
     fn detect(&self, scope: &Scope) -> bool {

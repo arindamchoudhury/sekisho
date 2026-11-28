@@ -50,7 +50,7 @@ help:
 	echo 'make lint       cargo fmt --check and clippy -D warnings'
 	echo 'make test       every workspace test (Docker must be running)'
 	echo 'make unix       what only Linux and other Unix systems exercise'
-	echo 'make images     the release image and the end-to-end image'
+	echo 'make images     the release image, the end-to-end image and the coding tools image'
 	echo 'make e2e        the end-to-end suite twice, the scale test, then SIGTERM (KEEP=1 keeps the stack)'
 	echo 'make e2e-down   remove the end-to-end stack and its volumes'
 	echo "Logs: $(LOGS)/"
@@ -137,6 +137,12 @@ images:
 	u=$$(docker run --rm --entrypoint id sekisho-e2e:dev -u)
 	[ "$$u" = 65532 ] || fail "the image runs as uid $$u, not 65532"
 	ok "end-to-end image: git $$g, uid $$u"
+	# The coding tools image (plan 4): each tool and sekisho answer --version.
+	for t in claude codex gemini opencode copilot pi qwen kilo uvx pipx sekisho; do
+	  docker run --rm sekisho-e2e-tools:dev $$t --version > /dev/null 2>&1 \
+	    || fail "$$t --version failed in the tools image"
+	done
+	ok "tools image: the eight coding tools, uv, pipx and sekisho"
 
 e2e:
 	@$(LIB)

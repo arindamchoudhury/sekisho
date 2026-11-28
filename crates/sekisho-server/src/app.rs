@@ -50,6 +50,9 @@ pub struct Settings {
     pub admin_groups: Vec<String>,
     /// How catalog sources are synced.
     pub catalog: CatalogSettings,
+    /// How long an access token lasts: an hour, shorter only in an
+    /// end-to-end build (`SEKISHO_E2E_ACCESS_TOKEN_SECONDS`).
+    pub access_token_lifetime: time::Duration,
 }
 
 impl fmt::Debug for Settings {
@@ -63,6 +66,7 @@ impl fmt::Debug for Settings {
             .field("gateway_url", &self.gateway_url.as_str())
             .field("admin_groups", &self.admin_groups)
             .field("catalog", &self.catalog)
+            .field("access_token_lifetime", &self.access_token_lifetime)
             .finish_non_exhaustive()
     }
 }
@@ -114,6 +118,7 @@ impl AppState {
             bootstrap_sha256,
             bootstrap_check: Arc::default(),
             clock: Arc::new(OffsetDateTime::now_utc),
+            access_lifetime: settings.access_token_lifetime,
         };
         Self {
             inner: Arc::new(Inner {

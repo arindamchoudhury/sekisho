@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Reply, TestApp, app};
+use common::{Reply, TestApp, app, app_from, settings};
 use sekisho_catalog::model::{
     CheckedEntry, EntrySpec, InstructionSpec, PluginSpec, SkillSpec, ToolkitServer, ToolkitSpec,
 };
@@ -13,6 +13,7 @@ use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceN
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_catalog::tree::TreeFile;
 use sekisho_core::money::MicroUsd;
+use sekisho_server::catalog::CatalogSettings;
 use sekisho_store::{NewSource, SyncFound, SyncOutcome, SyncRecord};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -590,7 +591,14 @@ async fn the_revision_changes_when_anything_delivered_changes() {
 
 #[tokio::test]
 async fn package_registries_are_https_and_reach_the_delivery() {
-    let app = app().await;
+    let app = app_from(sekisho_server::app::Settings {
+        catalog: CatalogSettings {
+            allow_plain_http: false,
+            ..CatalogSettings::default()
+        },
+        ..settings()
+    })
+    .await;
     world(&app).await;
     let dev = developer(&app).await;
     let none = app.admin("GET", "/api/v1/package-registries", None).await;
@@ -664,6 +672,20 @@ async fn package_registries_are_https_and_reach_the_delivery() {
         delivery(&app, &dev, "pay").await.body["registries"],
         cleared
     );
+}
+
+/// The end-to-end stack's mock serves its registries over plain HTTP, as
+/// it serves Git, images and agent cards (`SEKISHO_E2E_PLAIN_HTTP`).
+#[tokio::test]
+async fn plain_http_registries_need_plain_http_allowed() {
+    let app = app().await;
+    let set =
+        json!({"npm": "http://mock-model:8000/npm/", "python": "http://mock-model:8000/simple/"});
+    let r = app
+        .admin("PUT", "/api/v1/package-registries", Some(set.clone()))
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.body, set);
 }
 
 #[tokio::test]

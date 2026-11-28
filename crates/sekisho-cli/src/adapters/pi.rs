@@ -9,7 +9,8 @@
 //! inside `sekisho run pi` registers a provider per format that has a
 //! default at the run's proxy, with the `x-sekisho-tool` header; `sekisho
 //! run pi` chooses the model (D233). Pi loads a project's extensions only
-//! once the person trusts the project.
+//! once the person trusts the project, which `use` says (as built, Pi
+//! 1.5.2: print mode skips an untrusted project's extensions).
 //!
 //! MCP servers go in `.pi/mcp.json` (`<agent-dir>/mcp.json`), skills in the
 //! shared `.agents/skills/`, prompts in `.pi/prompts/`, and instructions in
@@ -304,6 +305,16 @@ impl Adapter for Pi {
             program: "pi".into(),
             args: vec!["--provider".into(), provider, "--model".into(), model],
             ..RunSpec::default()
+        })
+    }
+
+    /// As built (plan 4, Task 12, Pi 1.5.2): an untrusted project's `.pi/`
+    /// and `.agents/skills` don't load, and print mode can't ask, so the
+    /// extension and its models would be missing.
+    fn note(&self, scope: &Scope) -> Option<String> {
+        (scope.kind() == ScopeKind::Project).then(|| {
+            "Pi loads this folder's .pi/ and .agents/skills only once you trust the project:              answer its prompt, or use /trust; `pi -p` can't ask, so give it --approve."
+                .to_owned()
         })
     }
 }

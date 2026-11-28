@@ -32,11 +32,13 @@ impl From<PackageRegistries> for RegistriesBody {
     }
 }
 
-/// The URL as Sekisho keeps it. The refusal never quotes the value, which
-/// may hold a password.
-fn registry_url(value: &str) -> Result<String, &'static str> {
+/// The URL as Sekisho keeps it: `https`, or also `http` where plain HTTP
+/// is allowed (the end-to-end tests' mock, `SEKISHO_E2E_PLAIN_HTTP`). The
+/// refusal never quotes the value, which may hold a password.
+fn registry_url(value: &str, plain_http: bool) -> Result<String, &'static str> {
     let url = Url::parse(value.trim()).map_err(|_| "not a URL")?;
-    if url.scheme() != "https" || url.host().is_none() {
+    let scheme_ok = url.scheme() == "https" || (plain_http && url.scheme() == "http");
+    if !scheme_ok || url.host().is_none() {
         return Err("use an https URL");
     }
     if !url.username().is_empty() || url.password().is_some() {
@@ -58,8 +60,9 @@ pub async fn put(
     ApiJson(body): ApiJson<RegistriesBody>,
 ) -> Result<Json<RegistriesBody>, ApiError> {
     let mut fields = Fields::default();
+    let plain_http = state.catalog().allow_plain_http;
     let mut check = |field: &str, value: Option<String>| {
-        value.and_then(|v| fields.check(field, registry_url(&v)))
+        value.and_then(|v| fields.check(field, registry_url(&v, plain_http)))
     };
     let registries = PackageRegistries {
         npm: check("npm", body.npm),

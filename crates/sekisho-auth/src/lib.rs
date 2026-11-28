@@ -47,6 +47,10 @@ pub struct AuthState {
     /// replica; a try while it is held is answered 429.
     pub bootstrap_check: Arc<tokio::sync::Mutex<()>>,
     pub clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
+    /// How long an access token lasts:
+    /// [`ACCESS_TOKEN_LIFETIME`](sekisho_core::session_token::ACCESS_TOKEN_LIFETIME),
+    /// shorter only in an end-to-end build.
+    pub access_lifetime: time::Duration,
 }
 
 impl AuthState {

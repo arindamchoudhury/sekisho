@@ -521,3 +521,17 @@ fn no_file_holds_a_secret_and_the_layering_is_each_tools() {
     assert_eq!(KiloCli.tool(), Tool::KiloCli);
     assert_eq!(Pi.tool(), Tool::Pi);
 }
+
+/// Pi 1.5.2 loads a project's `.pi/` and `.agents/skills` only once the
+/// project is trusted, and `pi -p` can't ask, so it skips them: `use` says
+/// so in a project, never globally.
+#[test]
+fn pi_says_the_project_needs_trust() {
+    let w = World::new();
+    let note = Pi.note(&w.project_scope()).expect("a note");
+    assert!(
+        note.contains("trust") && note.contains("--approve"),
+        "{note}"
+    );
+    assert_eq!(Pi.note(&global(&w)), None);
+}

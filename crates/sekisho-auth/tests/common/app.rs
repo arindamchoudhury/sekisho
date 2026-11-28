@@ -126,6 +126,11 @@ pub struct Tokens {
 }
 
 pub async fn setup() -> T {
+    setup_with(sekisho_core::session_token::ACCESS_TOKEN_LIFETIME).await
+}
+
+/// [`setup`] with access tokens of `access_lifetime`.
+pub async fn setup_with(access_lifetime: time::Duration) -> T {
     let (store, sb) = sekisho_testkit::store().await;
     // A whole second: PostgreSQL keeps microseconds, so limits fall exactly
     // where the tests put them.
@@ -147,6 +152,7 @@ pub async fn setup() -> T {
         bootstrap_sha256: hash_secret(BOOTSTRAP),
         bootstrap_check: Arc::default(),
         clock,
+        access_lifetime,
     };
     T {
         app: sekisho_auth::router(state.clone()),
