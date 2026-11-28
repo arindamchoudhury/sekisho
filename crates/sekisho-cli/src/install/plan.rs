@@ -59,7 +59,19 @@ struct Planner<'a> {
     texts: HashMap<PathBuf, Option<String>>,
 }
 
-fn abs(root: &Path, rel: &RelPath) -> PathBuf {
+/// A file as people read it: relative in the project, else its full path.
+pub(crate) fn what_file(scope: &Scope, root: Root, path: &RelPath) -> String {
+    match (root, scope.kind()) {
+        (Root::Project, _) => path.to_string(),
+        (Root::SekishoConfig, ScopeKind::Project) => format!(".sekisho/{path}"),
+        _ => match scope.root(root) {
+            Some(dir) => format!("{}/{path}", dir.display()).replace('\\', "/"),
+            None => path.to_string(),
+        },
+    }
+}
+
+pub(crate) fn abs(root: &Path, rel: &RelPath) -> PathBuf {
     let mut p = root.to_path_buf();
     for segment in rel.segments() {
         p.push(segment);
@@ -67,7 +79,7 @@ fn abs(root: &Path, rel: &RelPath) -> PathBuf {
     p
 }
 
-fn value_sha(value: &Value) -> String {
+pub(crate) fn value_sha(value: &Value) -> String {
     sha256_hex(&serde_json::to_vec(value).expect("JSON values serialize"))
 }
 
@@ -114,14 +126,7 @@ impl<'a> Planner<'a> {
     }
 
     fn what_file(&self, root: Root, path: &RelPath) -> String {
-        match (root, self.scope.kind()) {
-            (Root::Project, _) => path.to_string(),
-            (Root::SekishoConfig, ScopeKind::Project) => format!(".sekisho/{path}"),
-            _ => match self.scope.root(root) {
-                Some(dir) => format!("{}/{path}", dir.display()).replace('\\', "/"),
-                None => path.to_string(),
-            },
-        }
+        what_file(self.scope, root, path)
     }
 
     /// Refuses a repository's or person's own instructions file (D223),
@@ -782,7 +787,7 @@ fn instruction_clashes(lock: &Lock, d: &Delivery, tools: &[Tool]) -> Vec<Clash> 
 }
 
 /// What a session here also gets from the other scope's install (D214).
-fn layered(
+pub(crate) fn layered(
     scope: &Scope,
     lock: &Lock,
     adapters: &[&dyn Adapter],

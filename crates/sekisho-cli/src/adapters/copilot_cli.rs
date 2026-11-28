@@ -23,6 +23,7 @@ use super::{
     Adapter, AdapterError, FileWrite, Format, Layer, Layering, RelPath, RenderContext, Rendered,
     Root, RunSpec, ScopeKind, Skipped, Tool, UnmanagedItem, on_path,
 };
+use super::{ConfigList, ContentKind as Kind, unmanaged_in};
 use crate::install::Scope;
 use crate::install::instructions;
 
@@ -129,11 +130,26 @@ impl Adapter for CopilotCli {
 
     fn unmanaged(
         &self,
-        _scope: &Scope,
-        _locks: &[&crate::install::lock::Lock],
+        scope: &Scope,
+        locks: &[&crate::install::lock::Lock],
     ) -> Vec<UnmanagedItem> {
-        // Task 10 (`sekisho status`) reads the tool's config for these.
-        Vec::new()
+        let mut lists = vec![ConfigList::new(
+            Root::ToolHome(Tool::CopilotCli),
+            "mcp-config.json",
+            Format::Jsonc,
+            &["mcpServers"],
+            Kind::McpServers,
+        )];
+        if scope.kind() == ScopeKind::Project {
+            lists.push(ConfigList::new(
+                Root::Project,
+                ".mcp.json",
+                Format::Jsonc,
+                &["mcpServers"],
+                Kind::McpServers,
+            ));
+        }
+        unmanaged_in(Tool::CopilotCli, scope, locks, &lists)
     }
 
     /// Workspace and user MCP servers both load; the first skill of a name

@@ -713,6 +713,63 @@ environment the tools took their models from goes, the earliest
 installed one left takes them over; with none left, the model settings
 go too. An environment that isn't installed is an error.
 
+## Checking an install with `sekisho status`
+
+```bash
+sekisho status
+```
+
+says what is installed in the folder (or, with `--global`, in your own
+config) and how it stands:
+
+```text
+In /home/ada/pay-service:
+  pay for claude-code, codex (models for claude-code, codex): changed on the server; run `sekisho use pay` to update
+    ~ skill deploy@team
+    + skill lint@team
+  ops for claude-code: current
+Still installed here, though quarantined on the server:
+  skill notes@team (pay): run `sekisho use pay` to remove it
+Spend:
+  person budget ada: $1.20 of $50.00, resets 2026-12-01T00:00:00Z
+Changed since Sekisho wrote them:
+  ~ claude-code: .claude/skills/deploy/SKILL.md (edited)
+  - claude-code: .claude/settings.local.json model (missing)
+  `sekisho use` keeps your edits; `sekisho use --force` puts Sekisho's back.
+Not installed by Sekisho (kept on this machine, never sent):
+  claude-code: MCP server "mine" in .mcp.json
+Claude Code also loads the global environment "tools": skill "review".
+```
+
+- **Each environment**, in the order installed, with its tools and the
+  tools that take their models from it. Against the server's delivery
+  document, it is `current` or `changed`, with each catalog entry the
+  server now delivers new (`+`), at another version (`~`) or no more
+  (`-`). An environment the server can't be reached for, or no longer
+  gives you, says so; the rest still shows.
+- **Quarantined entries** still on this machine, which the next `use`
+  removes.
+- **Your spend**: the budgets that count you, as
+  [`/api/v1/me/spend`](budgets-and-spend.md#your-spend) gives them.
+- **Drift**: each file and setting Sekisho wrote that was edited since,
+  or is gone, from the hashes in [the lock file](#the-lock-file).
+- **Unmanaged config**: MCP servers, and Claude Code's plugin
+  marketplaces, in each tool's project and user config that neither this
+  install nor the other scope's wrote. This list stays on the machine:
+  `status` sends the server nothing about it.
+- **Beside a global install**: in a folder, what a session also gets
+  from a global environment the folder doesn't hold, and whose copy wins
+  a shared name, as `use` says it
+  ([Beside a global install](#beside-a-global-install)); for Codex and
+  Pi, that the folder's instructions replace the global ones. Under
+  `--global` there is nothing about folders, since Sekisho keeps no list
+  of them.
+
+`--offline` asks the server nothing, so it shows only drift, unmanaged
+config and the global install. `--json` prints the same as one JSON
+object (`environments`, `spend`, `quarantined`, `drift`, `unmanaged`,
+`notices`).
+
 ## Environment keys
 
 A key lets a machine that can't sign in, such as a CI job, use one

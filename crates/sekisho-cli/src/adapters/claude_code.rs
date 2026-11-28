@@ -21,6 +21,7 @@ use super::{
     Adapter, AdapterError, FileWrite, Format, KeyWrite, Layer, Layering, Origin, RelPath,
     RenderContext, Rendered, Root, ScopeKind, Skipped, Tool, UnmanagedItem, on_path,
 };
+use super::{ConfigList, ContentKind as Kind, unmanaged_in};
 use crate::install::Scope;
 use crate::install::launch::{EnvValue, LocalServer};
 use crate::install::merge::{self, item_key, line_key};
@@ -382,11 +383,46 @@ impl Adapter for ClaudeCode {
 
     fn unmanaged(
         &self,
-        _scope: &Scope,
-        _locks: &[&crate::install::lock::Lock],
+        scope: &Scope,
+        locks: &[&crate::install::lock::Lock],
     ) -> Vec<UnmanagedItem> {
-        // Task 10 (`sekisho status`) reads the tool's config for these.
-        Vec::new()
+        let project = scope.kind() == ScopeKind::Project;
+        let (user_root, user_file) = scope.homes().claude_json();
+        let mut lists = vec![
+            ConfigList::new(
+                user_root,
+                user_file.as_str(),
+                Format::Json,
+                &["mcpServers"],
+                Kind::McpServers,
+            ),
+            ConfigList::new(
+                Root::ToolHome(Tool::ClaudeCode),
+                "settings.json",
+                Format::Json,
+                &["extraKnownMarketplaces"],
+                Kind::Plugins,
+            ),
+        ];
+        if project {
+            lists.push(ConfigList::new(
+                Root::Project,
+                ".mcp.json",
+                Format::Json,
+                &["mcpServers"],
+                Kind::McpServers,
+            ));
+            for file in [".claude/settings.json", ".claude/settings.local.json"] {
+                lists.push(ConfigList::new(
+                    Root::Project,
+                    file,
+                    Format::Json,
+                    &["extraKnownMarketplaces"],
+                    Kind::Plugins,
+                ));
+            }
+        }
+        unmanaged_in(Tool::ClaudeCode, scope, locks, &lists)
     }
 
     /// Local settings override user settings key by key and an install

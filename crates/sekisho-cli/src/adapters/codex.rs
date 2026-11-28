@@ -29,6 +29,7 @@ use super::{
     Adapter, AdapterError, FileWrite, Format, KeyWrite, Layer, Layering, Origin, RelPath,
     RenderContext, Rendered, Root, RunSpec, ScopeKind, Skipped, Tool, UnmanagedItem, on_path,
 };
+use super::{ConfigList, ContentKind as Kind, unmanaged_in};
 use crate::install::Scope;
 use crate::install::instructions;
 use crate::install::merge::section_key;
@@ -232,11 +233,26 @@ impl Adapter for Codex {
 
     fn unmanaged(
         &self,
-        _scope: &Scope,
-        _locks: &[&crate::install::lock::Lock],
+        scope: &Scope,
+        locks: &[&crate::install::lock::Lock],
     ) -> Vec<UnmanagedItem> {
-        // Task 10 (`sekisho status`) reads the tool's config for these.
-        Vec::new()
+        let mut lists = vec![ConfigList::new(
+            Root::ToolHome(Tool::Codex),
+            "config.toml",
+            Format::Toml,
+            &["mcp_servers"],
+            Kind::McpServers,
+        )];
+        if scope.kind() == ScopeKind::Project {
+            lists.push(ConfigList::new(
+                Root::Project,
+                ".codex/config.toml",
+                Format::Toml,
+                &["mcp_servers"],
+                Kind::McpServers,
+            ));
+        }
+        unmanaged_in(Tool::Codex, scope, locks, &lists)
     }
 
     /// A project's models are a profile, a global install's the user

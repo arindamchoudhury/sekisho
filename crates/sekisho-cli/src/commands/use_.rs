@@ -114,8 +114,16 @@ pub fn use_notices(
             out.push(format!("{} takes its models from \"{env}\".", tool.title()));
         }
     }
+    out.extend(layered_notices(&report.layered));
+    out
+}
+
+/// What a session here also gets from the global install, with whose copy
+/// wins a shared name (D214), one line per tool and environment.
+pub(crate) fn layered_notices(layered: &[install::Layered]) -> Vec<String> {
+    let mut out = Vec::new();
     let mut groups: BTreeMap<(Tool, String), Vec<String>> = BTreeMap::new();
-    for l in &report.layered {
+    for l in layered {
         let what = format!("{} \"{}\"", l.kind.word(), l.name);
         let item = match (l.here, l.used) {
             (true, ScopeKind::Global) => {

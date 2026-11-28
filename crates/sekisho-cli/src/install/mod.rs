@@ -23,7 +23,9 @@ pub mod launch;
 pub mod lock;
 pub mod merge;
 mod plan;
+pub(crate) use plan::what_file;
 pub mod scope;
+pub mod status;
 
 pub use scope::{Scope, ToolHomes};
 

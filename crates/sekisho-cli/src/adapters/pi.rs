@@ -26,6 +26,7 @@ use super::{
     Adapter, AdapterError, FileWrite, Format, KeyWrite, Layer, Layering, Origin, RelPath,
     RenderContext, Rendered, Root, RunSpec, ScopeKind, Skipped, Tool, UnmanagedItem, on_path,
 };
+use super::{ConfigList, ContentKind as Kind, unmanaged_in};
 use crate::install::Scope;
 use crate::install::instructions;
 use crate::install::merge::file_section_key;
@@ -250,11 +251,26 @@ impl Adapter for Pi {
 
     fn unmanaged(
         &self,
-        _scope: &Scope,
-        _locks: &[&crate::install::lock::Lock],
+        scope: &Scope,
+        locks: &[&crate::install::lock::Lock],
     ) -> Vec<UnmanagedItem> {
-        // Task 10 (`sekisho status`) reads the tool's config for these.
-        Vec::new()
+        let mut lists = vec![ConfigList::new(
+            Root::ToolHome(Tool::Pi),
+            "mcp.json",
+            Format::Jsonc,
+            &["mcpServers"],
+            Kind::McpServers,
+        )];
+        if scope.kind() == ScopeKind::Project {
+            lists.push(ConfigList::new(
+                Root::Project,
+                ".pi/mcp.json",
+                Format::Jsonc,
+                &["mcpServers"],
+                Kind::McpServers,
+            ));
+        }
+        unmanaged_in(Tool::Pi, scope, locks, &lists)
     }
 
     /// A project's MCP server replaces a global one of its name; the first

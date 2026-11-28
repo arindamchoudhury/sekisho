@@ -42,11 +42,10 @@ impl Adapter for KiloCli {
 
     fn unmanaged(
         &self,
-        _scope: &Scope,
-        _locks: &[&crate::install::lock::Lock],
+        scope: &Scope,
+        locks: &[&crate::install::lock::Lock],
     ) -> Vec<UnmanagedItem> {
-        // Task 10 (`sekisho status`) reads the tool's config for these.
-        Vec::new()
+        opencode::unmanaged(KILO, scope, locks)
     }
 
     fn layering(&self) -> Layering {

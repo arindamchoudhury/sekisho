@@ -111,6 +111,22 @@ enum Command {
         #[command(flatten)]
         place: Place,
     },
+    /// What is installed here (or, with --global, in your own config), and
+    /// how it stands against the server and the files on disk.
+    Status {
+        /// Your own config, for every folder, instead of this folder's.
+        #[arg(long)]
+        global: bool,
+        /// The project folder (default: the current one).
+        #[arg(long, conflicts_with = "global")]
+        dir: Option<PathBuf>,
+        /// Ask the server nothing: only what is on this machine.
+        #[arg(long)]
+        offline: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Start a coding tool that takes its key from Sekisho through a proxy
     /// on this computer, such as gemini-cli or qwen-code.
     Run {
@@ -269,6 +285,20 @@ async fn main() -> ExitCode {
             };
             run_here(async |ctx| commands::uninstall(ctx, &args).await).await
         }
+        Command::Status {
+            global,
+            dir,
+            offline,
+            json,
+        } => {
+            let args = commands::StatusArgs {
+                global,
+                dir,
+                offline,
+                json,
+            };
+            run_here(async |ctx| commands::status(ctx, &args).await).await
+        }
         // The tool's own exit code, which can be any i32 on Windows.
         Command::Run { tool, args } => match commands::run_tool(tool, &args).await {
             Ok(code) => std::process::exit(code),
@@ -321,6 +351,7 @@ async fn run_service(command: Command) -> ExitCode {
         | Command::Keys { .. }
         | Command::Use { .. }
         | Command::Uninstall { .. }
+        | Command::Status { .. }
         | Command::Run { .. } => unreachable!("run above"),
     };
     match result {

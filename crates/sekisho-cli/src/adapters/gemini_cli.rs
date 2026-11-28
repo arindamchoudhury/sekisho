@@ -22,6 +22,7 @@ use super::{
     Adapter, AdapterError, FileWrite, Format, KeyWrite, Layer, Layering, Origin, RelPath,
     RenderContext, Rendered, Root, RunSpec, ScopeKind, Skipped, Tool, UnmanagedItem, on_path,
 };
+use super::{ConfigList, ContentKind as Kind, unmanaged_in};
 use crate::install::instructions::{self, Instruction};
 use crate::install::{Scope, merge};
 
@@ -241,11 +242,26 @@ impl Adapter for GeminiCli {
 
     fn unmanaged(
         &self,
-        _scope: &Scope,
-        _locks: &[&crate::install::lock::Lock],
+        scope: &Scope,
+        locks: &[&crate::install::lock::Lock],
     ) -> Vec<UnmanagedItem> {
-        // Task 10 (`sekisho status`) reads the tool's config for these.
-        Vec::new()
+        let mut lists = vec![ConfigList::new(
+            Root::ToolHome(Tool::GeminiCli),
+            "settings.json",
+            Format::Jsonc,
+            &["mcpServers"],
+            Kind::McpServers,
+        )];
+        if scope.kind() == ScopeKind::Project {
+            lists.push(ConfigList::new(
+                Root::Project,
+                ".gemini/settings.json",
+                Format::Jsonc,
+                &["mcpServers"],
+                Kind::McpServers,
+            ));
+        }
+        unmanaged_in(Tool::GeminiCli, scope, locks, &lists)
     }
 
     /// Workspace settings override user settings, `mcpServers` merged by

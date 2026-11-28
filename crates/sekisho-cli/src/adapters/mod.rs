@@ -482,6 +482,82 @@ impl From<PathError> for AdapterError {
     }
 }
 
+/// One list of named things in a tool's config file, MCP servers or
+/// plugin marketplaces, which `sekisho status` reads for names Sekisho
+/// didn't write (D211).
+pub(crate) struct ConfigList {
+    pub root: Root,
+    pub file: String,
+    pub format: Format,
+    pub at: &'static [&'static str],
+    pub kind: ContentKind,
+}
+
+impl ConfigList {
+    pub(crate) fn new(
+        root: Root,
+        file: &str,
+        format: Format,
+        at: &'static [&'static str],
+        kind: ContentKind,
+    ) -> Self {
+        Self {
+            root,
+            file: file.to_owned(),
+            format,
+            at,
+            kind,
+        }
+    }
+}
+
+/// The names in `lists` that no lock in `locks` holds, each with its file.
+/// A list whose file is missing, unreadable or of another shape adds none.
+pub(crate) fn unmanaged_in(
+    tool: Tool,
+    scope: &Scope,
+    locks: &[&crate::install::lock::Lock],
+    lists: &[ConfigList],
+) -> Vec<UnmanagedItem> {
+    let mut out = Vec::new();
+    for list in lists {
+        let (Some(dir), Ok(file)) = (scope.root(list.root), RelPath::parse(&list.file)) else {
+            continue;
+        };
+        let mut path = dir;
+        path.extend(file.as_str().split('/'));
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let at: Vec<String> = list.at.iter().map(|s| (*s).to_owned()).collect();
+        let Ok(Some(serde_json::Value::Object(map))) =
+            crate::install::merge::get(list.format, &text, &at)
+        else {
+            continue;
+        };
+        for name in map.keys() {
+            let held = locks.iter().any(|lock| {
+                lock.keys.iter().any(|k| {
+                    k.root == list.root
+                        && k.file == file
+                        && k.key.len() > at.len()
+                        && k.key[..at.len()] == at[..]
+                        && k.key[at.len()] == *name
+                })
+            });
+            if !held {
+                out.push(UnmanagedItem {
+                    tool,
+                    kind: list.kind,
+                    name: name.clone(),
+                    file: crate::install::what_file(scope, list.root, &file),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// A server or marketplace in a tool's config that Sekisho didn't write
 /// (D211).
 #[derive(Clone, Debug, PartialEq, Eq)]

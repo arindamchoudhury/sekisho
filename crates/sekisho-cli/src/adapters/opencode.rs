@@ -32,6 +32,7 @@ use super::{
     Adapter, AdapterError, FileWrite, Format, KeyWrite, Layer, Layering, Origin, RelPath,
     RenderContext, Rendered, Root, RunSpec, ScopeKind, Skipped, Tool, UnmanagedItem, on_path,
 };
+use super::{ConfigList, unmanaged_in};
 use crate::install::Scope;
 use crate::install::instructions;
 use crate::install::merge::item_key;
@@ -327,6 +328,30 @@ pub(crate) fn run_spec(flavor: Flavor, d: &Delivery) -> Option<RunSpec> {
     })
 }
 
+/// MCP servers in the global file, and in a project's root and folder
+/// files.
+pub(crate) fn unmanaged(
+    flavor: Flavor,
+    scope: &Scope,
+    locks: &[&crate::install::lock::Lock],
+) -> Vec<UnmanagedItem> {
+    let list = |root, file: &str| {
+        ConfigList::new(
+            root,
+            file,
+            Format::Jsonc,
+            &["mcp"],
+            super::ContentKind::McpServers,
+        )
+    };
+    let mut lists = vec![list(Root::ToolHome(flavor.tool), flavor.file)];
+    if scope.kind() == ScopeKind::Project {
+        lists.push(list(Root::Project, flavor.file));
+        lists.push(list(Root::Project, flavor.project_file));
+    }
+    unmanaged_in(flavor.tool, scope, locks, &lists)
+}
+
 pub(crate) fn detect(flavor: Flavor, scope: &Scope) -> bool {
     let folder = match scope.kind() {
         ScopeKind::Project => scope.root(Root::Project).map(|p| p.join(flavor.dir)),
@@ -354,11 +379,10 @@ impl Adapter for OpenCode {
 
     fn unmanaged(
         &self,
-        _scope: &Scope,
-        _locks: &[&crate::install::lock::Lock],
+        scope: &Scope,
+        locks: &[&crate::install::lock::Lock],
     ) -> Vec<UnmanagedItem> {
-        // Task 10 (`sekisho status`) reads the tool's config for these.
-        Vec::new()
+        unmanaged(OPENCODE, scope, locks)
     }
 
     fn layering(&self) -> Layering {
