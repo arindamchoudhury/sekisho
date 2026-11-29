@@ -73,13 +73,24 @@ fn register(
                 .get("PATH")
                 .and_then(|p| adapters::find_in(&c.program, p.as_ref(), ctx.vars.get("PATHEXT")));
             let Some(program) = found else {
-                let _ = writeln!(out, "Run `{c}`: {} loads it only then.", a.tool().title());
+                let place = c
+                    .dir
+                    .as_ref()
+                    .map(|d| format!(" in {}", d.display()))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "Run `{c}`{place}: {} loads it only then.",
+                    a.tool().title()
+                );
                 continue;
             };
-            let ran = std::process::Command::new(program)
-                .args(&c.args)
-                .stdin(std::process::Stdio::null())
-                .output();
+            let mut command = std::process::Command::new(program);
+            command.args(&c.args).stdin(std::process::Stdio::null());
+            if let Some(dir) = &c.dir {
+                command.current_dir(dir);
+            }
+            let ran = command.output();
             match ran {
                 Ok(o) if o.status.success() => {
                     let _ = writeln!(out, "Ran `{c}`.");
@@ -252,7 +263,7 @@ pub async fn use_(
             .cloned()
             .ok_or_else(|| InstallError::Io(format!("the server sent no file {sha}")))
     };
-    let before = Lock::read(&scope.lock_path())?;
+    let (before, _) = scope.read_lock_or_fresh()?;
     let was_registered = registered(&adapters, &scope);
     let mut options = Options {
         dry_run: args.dry_run,
@@ -274,7 +285,7 @@ pub async fn use_(
     let environments = if args.dry_run {
         before.environments.len() + usize::from(!before.environments.contains_key(env.as_str()))
     } else {
-        Lock::read(&scope.lock_path())?.environments.len()
+        scope.read_lock()?.environments.len()
     };
     let mut out = list(&report, args.dry_run);
     if report.items.is_empty() {
@@ -309,7 +320,7 @@ pub async fn use_(
 /// `sekisho uninstall [<env>…]`.
 pub async fn uninstall(ctx: &Context<'_>, args: &UninstallArgs) -> Result<String, CliError> {
     let scope = ctx.scope(args.global, args.dir.as_deref());
-    let lock = Lock::read(&scope.lock_path())?;
+    let lock = scope.read_lock()?;
     let envs: Vec<EnvName> = args
         .envs
         .iter()

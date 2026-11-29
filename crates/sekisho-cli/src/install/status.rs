@@ -24,7 +24,7 @@ pub struct Drift {
 /// Each file and key of the scope's lock whose content differs from what
 /// was written (a hand edit) or that is gone, once each.
 pub fn drift(scope: &Scope) -> Result<Vec<Drift>, CliError> {
-    let lock = Lock::read(&scope.lock_path())?;
+    let lock = scope.read_lock()?;
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for l in &lock.files {
@@ -99,7 +99,7 @@ pub fn installed_adapters(lock: &Lock) -> Vec<&'static dyn Adapter> {
 /// What a session in the scope also gets from the other scope's install,
 /// and whose copy of a shared name it uses (D214).
 pub fn layered_here(scope: &Scope) -> Result<Vec<Layered>, CliError> {
-    let lock = Lock::read(&scope.lock_path())?;
+    let lock = scope.read_lock()?;
     let adapters = installed_adapters(&lock);
     layered(scope, &lock, &adapters).map_err(|e| CliError::error(e.to_string()))
 }

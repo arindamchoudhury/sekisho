@@ -449,11 +449,13 @@ async fn offline_asks_the_server_nothing() {
     use_(&m.context(), &use_args("pay"), &|_| false)
         .await
         .unwrap();
-    // The same folder, pointed at a server nobody answers on.
+    // The same folder and config (whose key signed the lock, D236),
+    // pointed at a server nobody answers on.
     let dead = machine_at(&h, ada, "http://127.0.0.1:9").await;
     let project = m.project();
     let ctx = Context {
         folder: project.clone(),
+        dirs: m.context().dirs,
         ..dead.context()
     };
     let report = status_report(&ctx, &offline()).await.unwrap();

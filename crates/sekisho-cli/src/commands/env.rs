@@ -34,7 +34,8 @@ pub struct EnvRow {
 }
 
 pub async fn env_list(ctx: &Context<'_>, as_json: bool) -> Result<String, CliError> {
-    let installed = lock::installed(&lock::project_lock(&ctx.folder))?;
+    let key = lock::LockKey::load_or_create(&ctx.dirs.config)?;
+    let installed = lock::installed(&lock::project_lock(&ctx.folder), &key)?;
     let (server, credential) = ctx.person().await?;
     let usable: Vec<Usable> = server
         .get_json("/api/v1/me/environments", Some(&credential))

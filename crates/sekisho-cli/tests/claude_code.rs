@@ -197,6 +197,14 @@ fn delivery(env: &str, default: Option<&str>, entries: Vec<DeliveredEntry>) -> D
     .seal()
 }
 
+/// A project's marketplace for `env` (D237): `sekisho-<env>-` and 8 hex of
+/// the folder's canonical path.
+fn market_name(project: &Path, env: &str) -> String {
+    let folder = std::fs::canonicalize(project).unwrap();
+    let digest = sha256_hex(folder.to_string_lossy().as_bytes());
+    format!("sekisho-{env}-{}", &digest[..8])
+}
+
 fn json_at(path: &Path) -> Value {
     serde_json::from_slice(
         &std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
@@ -269,7 +277,8 @@ fn its_plugins_are_a_marketplace() {
     .unwrap();
     let market = w.project.join(".sekisho/claude-plugins/a");
     let listing = json_at(&market.join(".claude-plugin/marketplace.json"));
-    assert_eq!(listing["name"], "sekisho-a");
+    let name = market_name(&w.project, "a");
+    assert_eq!(listing["name"], name.as_str());
     assert_eq!(listing["plugins"][0]["name"], "fmt");
     assert_eq!(listing["plugins"][0]["source"], "./plugins/fmt");
     assert!(
@@ -279,10 +288,10 @@ fn its_plugins_are_a_marketplace() {
     );
     assert!(market.join("plugins/fmt/commands/run.md").exists());
     let settings = json_at(&w.project.join(".claude/settings.local.json"));
-    let source = &settings["extraKnownMarketplaces"]["sekisho-a"]["source"];
+    let source = &settings["extraKnownMarketplaces"][&name]["source"];
     assert_eq!(source["source"], "directory");
     assert_eq!(Path::new(source["path"].as_str().unwrap()), market);
-    assert_eq!(settings["enabledPlugins"]["fmt@sekisho-a"], true);
+    assert_eq!(settings["enabledPlugins"][format!("fmt@{name}")], true);
 }
 
 #[test]
@@ -416,7 +425,10 @@ fn a_second_environment_adds_no_model_settings() {
         assert_eq!(after[key], before[key], "{key}");
     }
     assert!(w.project.join(".claude/skills/lint/SKILL.md").exists());
-    assert_eq!(after["enabledPlugins"]["fmt@sekisho-b"], true);
+    assert_eq!(
+        after["enabledPlugins"][format!("fmt@{}", market_name(&w.project, "b"))],
+        true
+    );
     assert!(
         json_at(&w.project.join(".mcp.json"))["mcpServers"]
             .get("logs")
@@ -524,10 +536,13 @@ fn local_of(w: &World) -> PathBuf {
     w.project.join(".claude/settings.local.json")
 }
 
-fn command(args: &[&str]) -> ToolCommand {
+/// A `claude` command run in `dir` (a project install's folder: Claude
+/// Code's `--scope local` applies to the folder it runs in).
+fn command(dir: Option<&Path>, args: &[&str]) -> ToolCommand {
     ToolCommand {
         program: "claude".into(),
         args: args.iter().map(|a| (*a).to_owned()).collect(),
+        dir: dir.map(Path::to_path_buf),
     }
 }
 
@@ -545,11 +560,17 @@ fn plugins_are_registered_with_claude_plugin() {
     w.install(&scope, &d, Options::default()).unwrap();
     let market = w.project.join(".sekisho").join("claude-plugins").join("a");
     let market = market.to_str().unwrap();
+    let here = Some(w.project.as_path());
+    let plugin = format!("fmt@{}", market_name(&w.project, "a"));
+    let name = market_name(&w.project, "a");
     assert_eq!(
         ClaudeCode.registrations(&scope, &before),
         [
-            command(&["plugin", "marketplace", "add", market, "--scope", "local"]),
-            command(&["plugin", "install", "fmt@sekisho-a", "--scope", "local"]),
+            command(
+                here,
+                &["plugin", "marketplace", "add", market, "--scope", "local"]
+            ),
+            command(here, &["plugin", "install", &plugin, "--scope", "local"]),
         ]
     );
     // Again: the same commands, which change nothing.
@@ -561,8 +582,8 @@ fn plugins_are_registered_with_claude_plugin() {
     assert_eq!(
         ClaudeCode.registrations(&scope, &before),
         [
-            command(&["plugin", "uninstall", "fmt@sekisho-a", "--scope", "local"]),
-            command(&["plugin", "marketplace", "remove", "sekisho-a"]),
+            command(here, &["plugin", "uninstall", &plugin, "--scope", "local"]),
+            command(here, &["plugin", "marketplace", "remove", &name]),
         ]
     );
 
@@ -573,7 +594,10 @@ fn plugins_are_registered_with_claude_plugin() {
     let commands = ClaudeCode.registrations(&global, &before);
     assert_eq!(
         commands[1],
-        command(&["plugin", "install", "fmt@sekisho-a", "--scope", "user"])
+        command(
+            None,
+            &["plugin", "install", "fmt@sekisho-a", "--scope", "user"]
+        )
     );
     // No plugins, nothing to run.
     let w = World::new();
@@ -586,4 +610,51 @@ fn plugins_are_registered_with_claude_plugin() {
     )
     .unwrap();
     assert!(ClaudeCode.registrations(&scope, &before).is_empty());
+}
+
+/// D237: Claude Code keeps known marketplaces by name for the whole user,
+/// so a project's is named for that project (`sekisho-<env>-<8 hex of its
+/// folder>`); the global install's stays `sekisho-<env>`.
+#[test]
+fn a_projects_marketplace_is_named_for_it() {
+    let w = World::new();
+    let d = delivery("a", Some("sonnet"), vec![w.plugin("fmt")]);
+    w.install(&w.project_scope(), &d, Options::default())
+        .unwrap();
+    let settings = json_at(&w.project.join(".claude/settings.local.json"));
+    let names: Vec<&String> = settings["extraKnownMarketplaces"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(names.len(), 1);
+    let name = names[0];
+    let hash = name.strip_prefix("sekisho-a-").expect(name);
+    assert!(
+        hash.len() == 8 && hash.chars().all(|c| c.is_ascii_hexdigit()),
+        "{name}"
+    );
+    assert_eq!(settings["enabledPlugins"][format!("fmt@{name}")], true);
+    let listing = json_at(
+        &w.project
+            .join(".sekisho/claude-plugins/a/.claude-plugin/marketplace.json"),
+    );
+    assert_eq!(&listing["name"], name.as_str());
+
+    // Another folder's is another name; the global install's has none.
+    let w2 = World::new();
+    let d2 = delivery("a", Some("sonnet"), vec![w2.plugin("fmt")]);
+    w2.install(&w2.project_scope(), &d2, Options::default())
+        .unwrap();
+    let other = json_at(&w2.project.join(".claude/settings.local.json"));
+    assert!(other["extraKnownMarketplaces"].get(name.as_str()).is_none());
+    let global = Scope::global(&w.config, w.homes(&[]));
+    w.install(&global, &d, Options::default()).unwrap();
+    let settings = json_at(&w.home.join(".claude/settings.json"));
+    assert!(
+        settings["extraKnownMarketplaces"]
+            .get("sekisho-a")
+            .is_some(),
+        "{settings}"
+    );
 }

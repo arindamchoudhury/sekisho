@@ -629,3 +629,30 @@ fn no_file_holds_a_secret_and_the_layering_is_each_tools() {
     assert_eq!(Codex.tool(), Tool::Codex);
     assert_eq!(CopilotCli.tool(), Tool::CopilotCli);
 }
+
+/// D237: a project install's user-level files (Codex's profile in its
+/// home) are shared by every scope that installs the environment, so one
+/// scope's `uninstall` leaves them while another's lock still holds them,
+/// and the last one removes them.
+#[test]
+fn a_profile_another_scope_holds_stays() {
+    let w = World::new();
+    let second = w.project.with_file_name("second");
+    std::fs::create_dir_all(&second).unwrap();
+    let other = Scope::project(&second, &w.config, w.homes(&[]));
+    let d = delivery("a", every_default(), vec![w.skill("deploy")]);
+    let profile = w.home.join(".codex/sekisho-a.config.toml");
+    w.install(&Codex, &w.project_scope(), &d).unwrap();
+    w.install(&Codex, &other, &d).unwrap();
+    w.install(&Codex, &global(&w), &d).unwrap();
+
+    install::uninstall(&w.project_scope(), None, None, &Options::default()).unwrap();
+    assert!(
+        profile.exists(),
+        "the second project and the global install hold it"
+    );
+    install::uninstall(&global(&w), None, None, &Options::default()).unwrap();
+    assert!(profile.exists(), "the second project holds it");
+    install::uninstall(&other, None, None, &Options::default()).unwrap();
+    assert!(!profile.exists(), "nothing holds it now");
+}

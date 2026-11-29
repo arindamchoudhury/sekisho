@@ -211,8 +211,25 @@ tool takes its models from which, and every file and setting Sekisho
 wrote, with a SHA-256 of what it wrote. It holds no token or key. In a
 Git repository, `.sekisho/` and the files Sekisho wrote are listed in a
 marked block of `.git/info/exclude`, never `.gitignore`; `uninstall`
-removes the block. A file already tracked by Git, such as a committed
-`.mcp.json`, still shows Sekisho's change as a change.
+removes the block. In a worktree the block goes in the repository's
+shared `info/exclude`, marked with the worktree's name. A file already
+tracked by Git, such as a committed `.mcp.json`, still shows Sekisho's
+change as a change.
+
+Never commit `.sekisho/`. Each lock is signed with a key kept in
+Sekisho's config folder (`lock.key`), and a lock this machine didn't
+write, such as one a repository carries or a folder copied from another
+computer, is never acted on: `uninstall`, `status` and `sekisho run`
+refuse it (exit 3), and `use` starts afresh, warning that it did and
+asking about any file in its way that differs from what it would write.
+Remove such a lock and run `use` again.
+
+Some files and settings of a project install live in a tool's home or
+yours, such as Codex's profile and Kilo CLI's providers, and every
+project with the same environment shares them. Sekisho keeps a list of
+its installs on this machine (`scopes.json` in its config folder), and
+`uninstall` leaves such a file or setting while another install still
+uses it.
 
 ### Several environments in one folder
 
@@ -302,7 +319,7 @@ prompts from both, the folder's first, but the folder's
 | Local MCP servers | `.mcp.json`, approved in `enabledMcpjsonServers` | `mcpServers` in `.claude.json` (`~/.claude.json`, or in `$CLAUDE_CONFIG_DIR`) |
 | Skills | `.claude/skills/<name>/` | `skills/<name>/` |
 | Prompts | `.claude/commands/<name>.md` | `commands/<name>.md` |
-| Plugins | a marketplace `sekisho-<env>` in `.sekisho/claude-plugins/<env>/` | the same in Sekisho's config folder |
+| Plugins | a marketplace `sekisho-<env>-<hash>` in `.sekisho/claude-plugins/<env>/` | a marketplace `sekisho-<env>` in Sekisho's config folder |
 | Instructions | `.claude/rules/sekisho-<env>-<name>.md` | `rules/sekisho-<env>-<name>.md` |
 
 The model settings, written only by the folder's model environment and
@@ -322,17 +339,21 @@ warning says so):
 A local MCP server's settings from your own environment are written as
 references, `${GITHUB_TOKEN}` (or `${LOG_LEVEL:-}` for one it can do
 without), never as values. Plugins are turned on in `enabledPlugins` as
-`<plugin>@sekisho-<env>`, from the marketplace declared in
+`<plugin>@sekisho-<env>-<hash>`, from the marketplace declared in
 `extraKnownMarketplaces`. Claude Code 2.1.325 loads that marketplace and
 its plugins only once its own `claude plugin` command adds and installs
 them, so `use` runs it after writing the files, and prints each command:
 
 ```text
 Ran `claude plugin marketplace add /work/app/.sekisho/claude-plugins/pay --scope local`.
-Ran `claude plugin install fmt@sekisho-pay --scope local`.
+Ran `claude plugin install fmt@sekisho-pay-1f3a9c2e --scope local`.
 ```
 
-(`--scope user` for a `--global` install.) Both are harmless to run
+Claude Code keeps known marketplaces by name for all your folders, so a
+project's is named for that project: `<hash>` is 8 hex characters of
+the SHA-256 of the folder's full path. The commands run in the project
+folder. (`--scope user` for a `--global` install, whose marketplace is
+`sekisho-<env>`.) Both are harmless to run
 again, and the plugins load in place, so a later `use` that updates them
 needs nothing more. `uninstall`, and a `use` after which the environment
 no longer delivers a plugin, run `claude plugin uninstall` and `claude

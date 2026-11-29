@@ -88,7 +88,21 @@ pub fn write_atomic(path: &Path, bytes: &[u8], executable: bool) -> Result<(), I
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = if executable { 0o755 } else { 0o644 };
+        // A file already there keeps its permissions, so a person's
+        // private config stays private; the execute bits follow
+        // `executable`, set where the file is readable.
+        let mode = match std::fs::metadata(path) {
+            Ok(m) => {
+                let kept = m.permissions().mode() & 0o777 & !0o111;
+                if executable {
+                    kept | ((kept & 0o444) >> 2)
+                } else {
+                    kept
+                }
+            }
+            Err(_) if executable => 0o755,
+            Err(_) => 0o644,
+        };
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(mode))
             .map_err(|e| io(path, e))?;
     }

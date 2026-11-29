@@ -44,7 +44,6 @@ use sekisho_core::names::EnvName;
 use crate::adapters::{RunSpec, Tool, find_on_path};
 use crate::config::ServerUrl;
 use crate::install::Scope;
-use crate::install::lock::Lock;
 use crate::output::{CliError, Exit};
 use crate::server::{Https, connector, describe};
 
@@ -65,7 +64,7 @@ pub struct Plan {
 /// The folder's install for `tool`, else the global one (D214).
 pub fn plan(tool: Tool, scope: &Scope) -> Result<Plan, CliError> {
     for s in std::iter::once(scope.clone()).chain(scope.other()) {
-        let lock = Lock::read(&s.lock_path())?;
+        let lock = s.read_lock()?;
         let Some(env) = lock.models.get(tool.as_str()) else {
             continue;
         };

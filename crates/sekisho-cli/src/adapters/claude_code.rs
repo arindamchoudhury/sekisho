@@ -34,6 +34,20 @@ const HELPER_TTL_MS: &str = "3000000";
 /// The headers Claude Code adds to its model calls: `Name: Value` lines.
 const CUSTOM_HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
 
+/// The marketplace's name (D237): `sekisho-<env>` globally, and in a
+/// project `sekisho-<env>-<8 hex of the folder's SHA-256>`, since Claude
+/// Code keeps known marketplaces by name for the whole user.
+fn marketplace(scope: &Scope, env: &str) -> String {
+    match scope.project_folder() {
+        None => format!("sekisho-{env}"),
+        Some(folder) => {
+            let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+            let digest = sekisho_catalog::model::sha256_hex(folder.to_string_lossy().as_bytes());
+            format!("sekisho-{env}-{}", &digest[..8])
+        }
+    }
+}
+
 /// Claude Code.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClaudeCode;
@@ -157,9 +171,14 @@ impl Adapter for ClaudeCode {
             ScopeKind::Project => "local",
             ScopeKind::Global => "user",
         };
+        let dir = match scope.kind() {
+            ScopeKind::Project => scope.root(Root::Project),
+            ScopeKind::Global => None,
+        };
         let claude = |args: &[&str]| ToolCommand {
             program: "claude".into(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
+            dir: dir.clone(),
         };
         let mut out = Vec::new();
         for p in before.plugins.difference(&now.plugins) {
@@ -214,7 +233,7 @@ impl Adapter for ClaudeCode {
             ctx.scope.homes().claude_json()
         };
         let env = d.environment.as_str();
-        let market = format!("sekisho-{env}");
+        let market = marketplace(ctx.scope, env);
         let key = |key: Vec<String>, value: Value, origin: Origin| KeyWrite {
             root,
             file: settings.clone(),

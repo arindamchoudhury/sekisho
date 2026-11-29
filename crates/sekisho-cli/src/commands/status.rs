@@ -197,7 +197,7 @@ fn replaced_instructions(here: &Lock, other: &Lock, adapters: &[&dyn Adapter]) -
 /// `sekisho status`, as `--json` prints it.
 pub async fn status_report(ctx: &Context<'_>, args: &StatusArgs) -> Result<StatusReport, CliError> {
     let scope = ctx.scope(args.global, args.dir.as_deref());
-    let lock = Lock::read(&scope.lock_path())?;
+    let lock = scope.read_lock()?;
     let project = scope.kind() == ScopeKind::Project;
     let mut report = StatusReport {
         scope: if project { "project" } else { "global" }.into(),
@@ -291,7 +291,7 @@ pub async fn status_report(ctx: &Context<'_>, args: &StatusArgs) -> Result<Statu
 
     // The other scope's install is Sekisho's too.
     let other = match scope.other() {
-        Some(o) => Lock::read(&o.lock_path())?,
+        Some(o) => o.read_lock()?,
         None => Lock::default(),
     };
     let mut adapters = installed_adapters(&lock);

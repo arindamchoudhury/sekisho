@@ -57,6 +57,8 @@ struct Planner<'a> {
     seen_files: HashSet<(Tool, Root, RelPath)>,
     seen_keys: HashSet<(Tool, Root, RelPath, Vec<String>)>,
     texts: HashMap<PathBuf, Option<String>>,
+    /// What other scopes on this machine still hold in the homes (D237).
+    elsewhere: super::registry::HeldElsewhere,
 }
 
 /// A file as people read it: relative in the project, else its full path.
@@ -116,6 +118,7 @@ impl<'a> Planner<'a> {
             seen_files: HashSet::new(),
             seen_keys: HashSet::new(),
             texts: HashMap::new(),
+            elsewhere: super::registry::held_elsewhere(scope),
         }
     }
 
@@ -425,7 +428,8 @@ impl<'a> Planner<'a> {
                 .files
                 .iter()
                 .any(|o| o.root == l.root && o.path == l.path);
-            if shared || self.writes.contains_key(&path) {
+            // Another scope's still: it leaves this lock, and stays (D237).
+            if shared || self.writes.contains_key(&path) || self.elsewhere.files.contains(&path) {
                 continue;
             }
             files::check_no_links(&root, &l.path)?;
@@ -457,7 +461,8 @@ impl<'a> Planner<'a> {
                 .keys
                 .get(&path)
                 .is_some_and(|f| f.ops.iter().any(|(k, v)| *k == l.key && v.is_some()));
-            if shared || rewritten {
+            let elsewhere = self.elsewhere.keys.contains(&(path.clone(), l.key.clone()));
+            if shared || rewritten || elsewhere {
                 continue;
             }
             files::check_no_links(&root, &l.file)?;
@@ -580,7 +585,8 @@ impl<'a> Planner<'a> {
             if self.lock.is_empty() {
                 journal.remove(&lock_path, &stop)?;
             } else {
-                journal.write(&lock_path, &self.lock.to_bytes(), false, &stop)?;
+                let key = self.scope.lock_key().map_err(|e| refused(e.message))?;
+                journal.write(&lock_path, &self.lock.signed_bytes(&key), false, &stop)?;
             }
             Ok(())
         })();
@@ -590,6 +596,10 @@ impl<'a> Planner<'a> {
         }
         let mut warnings = Vec::new();
         if let Some(project) = self.scope.project_folder() {
+            let holds = !self.lock.is_empty();
+            if let Err(e) = super::registry::record(self.scope.config_dir(), project, holds) {
+                warnings.push(format!("can't update Sekisho's list of installs: {e}"));
+            }
             let paths = exclude_paths(&self.lock);
             if let Err(e) = exclude::update(project, &paths) {
                 warnings.push(format!("can't update .git/info/exclude: {e}"));
@@ -795,7 +805,7 @@ pub(crate) fn layered(
     let Some(other) = scope.other() else {
         return Ok(Vec::new());
     };
-    let theirs = Lock::read(&other.lock_path()).map_err(|e| refused(e.message))?;
+    let theirs = other.read_lock().map_err(|e| refused(e.message))?;
     let mut out = Vec::new();
     for a in adapters {
         let tool = a.tool();
@@ -865,8 +875,16 @@ pub(super) fn install(
     options: &Options,
     fetch: Fetch<'_>,
 ) -> Result<Report, InstallError> {
-    let lock = Lock::read(&scope.lock_path()).map_err(|e| refused(e.message))?;
+    let (lock, foreign) = scope.read_lock_or_fresh().map_err(|e| refused(e.message))?;
     let mut warnings = Vec::new();
+    if foreign {
+        // Nothing of it is acted on: the files it names are the person's
+        // until this install writes a lock of its own (D236).
+        warnings.push(format!(
+            "{}; starting afresh",
+            Lock::foreign(&scope.lock_path()).message
+        ));
+    }
     let blobs = fetch_all(d, fetch, &mut warnings)?;
     for q in &d.quarantined {
         warnings.push(format!(
@@ -1021,7 +1039,7 @@ pub(super) fn uninstall(
     tools: Option<&[Tool]>,
     options: &Options,
 ) -> Result<Report, InstallError> {
-    let lock = Lock::read(&scope.lock_path()).map_err(|e| refused(e.message))?;
+    let lock = scope.read_lock().map_err(|e| refused(e.message))?;
     let targets: Vec<String> = match envs {
         Some(e) => e.iter().map(ToString::to_string).collect(),
         None => lock.environments.keys().cloned().collect(),

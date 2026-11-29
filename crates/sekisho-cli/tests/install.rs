@@ -295,7 +295,9 @@ fn a_first_install_writes_files_keys_and_the_lock() {
     assert_eq!(lock["environments"]["a"]["revision"], d.revision.as_str());
     assert_eq!(lock["models"]["claude-code"], "a");
     // Task 3's reader still reads it.
-    let installed = sekisho_cli::install::lock::installed(&w.path(".sekisho/lock.json")).unwrap();
+    let key = w.project_scope().lock_key().unwrap();
+    let installed =
+        sekisho_cli::install::lock::installed(&w.path(".sekisho/lock.json"), &key).unwrap();
     assert_eq!(installed.environments, ["a"]);
     // The run spec, for `sekisho run` (Task 7).
     assert_eq!(
@@ -1104,4 +1106,105 @@ fn a_rollback_keeps_the_executable_bit() {
         0,
         "put back as it was"
     );
+}
+
+/// A rewrite keeps the file's own permissions, so a person's private
+/// config (`~/.claude.json`, `~/.codex/config.toml`, kept 0600) stays
+/// private; only the execute bits follow the catalog, where the file is
+/// readable. New files are 0644, or 0755 when executable.
+#[cfg(unix)]
+#[test]
+fn a_rewrite_keeps_a_private_files_mode() {
+    use sekisho_cli::install::files::write_atomic;
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let private = dir.path().join("settings.json");
+    std::fs::write(&private, "{}").unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+    write_atomic(&private, b"{\"a\": 1}", false).unwrap();
+    assert_eq!(mode(&private), 0o600);
+    write_atomic(&private, b"x", true).unwrap();
+    assert_eq!(mode(&private), 0o700);
+    write_atomic(&private, b"x", false).unwrap();
+    assert_eq!(mode(&private), 0o600);
+
+    let new = dir.path().join("new.md");
+    write_atomic(&new, b"x", false).unwrap();
+    assert_eq!(mode(&new), 0o644);
+    let script = dir.path().join("run.sh");
+    write_atomic(&script, b"x", true).unwrap();
+    assert_eq!(mode(&script), 0o755);
+}
+
+/// D236: a lock this machine didn't write is never trusted. A repository
+/// can carry `.sekisho/lock.json`, or a copy from another machine, so a
+/// lock whose signature isn't from this config folder's key makes
+/// `uninstall` refuse and write nothing, and `use` start afresh, asking
+/// about the files in its way.
+#[test]
+fn a_lock_from_elsewhere_is_never_trusted() {
+    let w = World::new();
+    let a = delivery("a", "sonnet", vec![w.skill("deploy", "d")]);
+    w.install(&a, Options::default()).unwrap();
+    w.install(
+        &delivery("b", "haiku", vec![w.skill("lint", "l")]),
+        Options::default(),
+    )
+    .unwrap();
+    let lock = w.read(".sekisho/lock.json");
+    assert!(w.lock()["mac"].is_string(), "{lock}");
+
+    // The same folder, seen from another machine's config folder.
+    let elsewhere = Scope::project(
+        &w.project,
+        &w.config.with_file_name("elsewhere"),
+        w.homes.clone(),
+    );
+    let err =
+        install::uninstall(&elsewhere, Some(&[env("a")]), None, &Options::default()).unwrap_err();
+    assert!(err.to_string().contains("on this machine"), "{err}");
+    assert_eq!(w.read(".sekisho/lock.json"), lock);
+    assert!(w.exists(SKILL));
+
+    // A lock edited by hand, or with its signature taken off, is foreign
+    // here too.
+    let mut edited: serde_json::Value = serde_json::from_str(&lock).unwrap();
+    edited["models"]["claude-code"] = serde_json::json!("b");
+    w.write(".sekisho/lock.json", &edited.to_string());
+    assert!(
+        install::uninstall(
+            &w.project_scope(),
+            Some(&[env("a")]),
+            None,
+            &Options::default()
+        )
+        .is_err()
+    );
+    let mut unsigned: serde_json::Value = serde_json::from_str(&lock).unwrap();
+    unsigned.as_object_mut().unwrap().remove("mac");
+    w.write(".sekisho/lock.json", &unsigned.to_string());
+    assert!(install::uninstall(&w.project_scope(), None, None, &Options::default()).is_err());
+    assert!(w.exists(SKILL));
+
+    // `use` starts afresh: what is on disk is the person's, so a file that
+    // differs from what it would write is asked about (one that matches is
+    // simply taken over).
+    w.write(SKILL, "the person's own text\n");
+    let adapter = TestAdapter::new(Tool::ClaudeCode);
+    let err =
+        install::install(&a, &[&adapter], &elsewhere, &Options::default(), &w.fetch()).unwrap_err();
+    assert!(matches!(err, InstallError::NeedsConsent(_)), "{err:?}");
+    let report = install::install(&a, &[&adapter], &elsewhere, &yes(), &w.fetch()).unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("on this machine")),
+        "{:?}",
+        report.warnings
+    );
+    // Its new lock is the other machine's, and trusted there.
+    install::uninstall(&elsewhere, None, None, &Options::default()).unwrap();
+    assert!(!w.exists(SKILL));
 }

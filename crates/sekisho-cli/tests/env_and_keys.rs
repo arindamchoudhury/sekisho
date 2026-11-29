@@ -119,13 +119,19 @@ async fn environments(h: &Harness, actor: Uuid) {
     }
 }
 
-fn write_lock(folder: &Path, lock: Value) {
+/// Writes `lock` into `folder`, signed with the key in `config` as `use`
+/// signs it, or unsigned (D236).
+fn write_lock(folder: &Path, config: Option<&Path>, lock: Value) {
     std::fs::create_dir_all(folder.join(".sekisho")).unwrap();
-    std::fs::write(
-        folder.join(".sekisho/lock.json"),
-        serde_json::to_vec_pretty(&lock).unwrap(),
-    )
-    .unwrap();
+    let bytes = match config {
+        Some(config) => {
+            let lock: sekisho_cli::install::lock::Lock = serde_json::from_value(lock).unwrap();
+            let key = sekisho_cli::install::lock::LockKey::load_or_create(config).unwrap();
+            lock.signed_bytes(&key)
+        }
+        None => serde_json::to_vec_pretty(&lock).unwrap(),
+    };
+    std::fs::write(folder.join(".sekisho/lock.json"), bytes).unwrap();
 }
 
 /// Every file under `dir`, as text.
@@ -158,15 +164,19 @@ async fn env_list_shows_what_i_may_use() {
         ])
     );
 
+    // A lock this machine didn't write says nothing is installed (D236).
+    let lock = json!({
+        "version": 1,
+        "environments": {"pay": {"revision": "r", "order": 0, "entries": [], "tools": {}}},
+        "models": {"codex": "pay", "claude-code": "pay"},
+    });
+    write_lock(signed.folder.path(), None, lock.clone());
+    let listed: Value =
+        serde_json::from_str(&env_list(&signed.context(), true).await.unwrap()).unwrap();
+    assert_eq!(listed[1]["installed"], false);
+
     // Installed in this folder, with the tools that take their models from it.
-    write_lock(
-        signed.folder.path(),
-        json!({
-            "version": 1,
-            "environments": {"pay": {"revision": "r"}},
-            "models": {"codex": "pay", "claude-code": "pay"},
-        }),
-    );
+    write_lock(signed.folder.path(), Some(signed.config.path()), lock);
     let listed: Value =
         serde_json::from_str(&env_list(&signed.context(), true).await.unwrap()).unwrap();
     assert_eq!(listed[1]["name"], "pay");

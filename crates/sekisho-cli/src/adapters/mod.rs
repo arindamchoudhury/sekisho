@@ -583,6 +583,9 @@ pub struct UnmanagedItem {
 pub struct ToolCommand {
     pub program: String,
     pub args: Vec<String>,
+    /// The folder it runs in, where the tool applies it: a project
+    /// install's (Claude Code's `--scope local`); `None` for anywhere.
+    pub dir: Option<std::path::PathBuf>,
 }
 
 impl fmt::Display for ToolCommand {

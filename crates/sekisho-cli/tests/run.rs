@@ -509,7 +509,8 @@ fn the_folder_comes_first_then_the_global_install() {
         lock.models
             .insert("gemini-cli".to_owned(), model.to_owned());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, lock.to_bytes()).unwrap();
+        // Signed as this machine signs its locks (D236).
+        std::fs::write(path, lock.signed_bytes(&scope.lock_key().unwrap())).unwrap();
     };
 
     let e = run::plan(Tool::GeminiCli, &scope).unwrap_err();

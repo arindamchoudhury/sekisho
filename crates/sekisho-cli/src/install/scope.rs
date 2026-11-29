@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::adapters::{RelPath, Root, ScopeKind, Tool};
+use crate::output::CliError;
 
 /// Each tool's own config folder, and the user's home folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +146,23 @@ impl Scope {
         }
     }
 
+    /// This machine's key for signing locks (D236), in Sekisho's config
+    /// folder.
+    pub fn lock_key(&self) -> Result<super::lock::LockKey, CliError> {
+        super::lock::LockKey::load_or_create(&self.config)
+    }
+
+    /// The scope's lock, refused when this machine didn't write it (D236).
+    pub fn read_lock(&self) -> Result<super::lock::Lock, CliError> {
+        super::lock::Lock::read(&self.lock_path(), &self.lock_key()?)
+    }
+
+    /// The scope's lock, or an empty one and `true` when this machine
+    /// didn't write it, for `use` to start afresh (D236).
+    pub fn read_lock_or_fresh(&self) -> Result<(super::lock::Lock, bool), CliError> {
+        super::lock::Lock::read_or_fresh(&self.lock_path(), &self.lock_key()?)
+    }
+
     /// The scope's lock file (D201).
     pub fn lock_path(&self) -> PathBuf {
         match &self.project {
@@ -159,6 +177,12 @@ impl Scope {
         self.project
             .as_ref()
             .map(|_| Scope::global(&self.config, self.homes.clone()))
+    }
+
+    /// Sekisho's config folder, where the lock key and the registry of
+    /// scopes are (D236, D237).
+    pub fn config_dir(&self) -> &Path {
+        &self.config
     }
 
     pub fn homes(&self) -> &ToolHomes {
