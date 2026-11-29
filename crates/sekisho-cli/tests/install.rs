@@ -1208,3 +1208,27 @@ fn a_lock_from_elsewhere_is_never_trusted() {
     install::uninstall(&elsewhere, None, None, &Options::default()).unwrap();
     assert!(!w.exists(SKILL));
 }
+
+/// The limits are judged from the delivery document's declared sizes, so
+/// `use` refuses an environment over them before it downloads any file.
+#[test]
+fn limits_are_checked_from_the_declared_sizes() {
+    let w = World::new();
+    assert!(install::check_sizes(&delivery("a", "sonnet", vec![w.skill("deploy", "d")])).is_ok());
+
+    let mut big = w.skill("deploy", "d");
+    big.files[0].size = 11 << 20;
+    let err = install::check_sizes(&delivery("a", "sonnet", vec![big])).unwrap_err();
+    assert!(err.to_string().contains("10 MiB"), "{err}");
+
+    // 21 entries of 10 MiB each: over the environment's 200 MiB.
+    let many: Vec<DeliveredEntry> = (0..21)
+        .map(|i| {
+            let mut e = w.skill(&format!("s{i}"), "x");
+            e.files[0].size = 10 << 20;
+            e
+        })
+        .collect();
+    let err = install::check_sizes(&delivery("a", "sonnet", many)).unwrap_err();
+    assert!(err.to_string().contains("200 MiB"), "{err}");
+}

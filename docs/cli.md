@@ -358,7 +358,8 @@ again, and the plugins load in place, so a later `use` that updates them
 needs nothing more. `uninstall`, and a `use` after which the environment
 no longer delivers a plugin, run `claude plugin uninstall` and `claude
 plugin marketplace remove`. When `claude` isn't on your `PATH`, `use`
-prints the commands for you to run instead; one that fails is a warning
+prints the commands for you to run instead; one that fails, or doesn't
+finish within 60 seconds and is stopped, is a warning
 naming it.
 
 `.claude/settings.local.json` is yours alone and applied over the
@@ -640,6 +641,11 @@ Prompts are copied as OpenCode commands, and a plugin's commands as
 Gemini CLI, its hooks and agents skipped. An instruction is a file of its
 own, named in `instructions` by its absolute path, since OpenCode searches
 a relative one only up to the Git root; entries of yours stay.
+
+OpenCode retries an error whose text holds `429`, `500`, `502`, `503`,
+`504` or `524` anywhere, so a used-up budget whose name holds one of
+those, such as `team-500`, is shown only after about a minute of
+retries; other refusals stop it at once.
 
 ### What Kilo CLI gets
 

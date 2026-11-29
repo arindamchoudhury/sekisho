@@ -86,25 +86,83 @@ fn register(
                 continue;
             };
             let mut command = std::process::Command::new(program);
-            command.args(&c.args).stdin(std::process::Stdio::null());
+            command.args(&c.args);
             if let Some(dir) = &c.dir {
                 command.current_dir(dir);
             }
-            let ran = command.output();
-            match ran {
-                Ok(o) if o.status.success() => {
+            match run_bounded(command, TOOL_COMMAND_LIMIT) {
+                Bounded::Done(o) if o.status.success() => {
                     let _ = writeln!(out, "Ran `{c}`.");
                 }
-                Ok(o) => warn(&format!(
+                Bounded::Done(o) => warn(&format!(
                     "`{c}` failed ({}): {}; run it yourself",
                     o.status,
                     String::from_utf8_lossy(&o.stderr).trim()
                 )),
-                Err(e) => warn(&format!("couldn't run `{c}`: {e}; run it yourself")),
+                Bounded::TimedOut => warn(&format!(
+                    "`{c}` didn't finish in {} s, so it was stopped; run it yourself",
+                    TOOL_COMMAND_LIMIT.as_secs()
+                )),
+                Bounded::Failed(e) => warn(&format!("couldn't run `{c}`: {e}; run it yourself")),
             }
         }
     }
     out
+}
+
+/// The most one of a tool's own commands may take before it is stopped.
+const TOOL_COMMAND_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How a bounded command ended.
+#[derive(Debug)]
+enum Bounded {
+    Done(std::process::Output),
+    TimedOut,
+    Failed(std::io::Error),
+}
+
+/// Runs `command` with no input, its output read as it comes (so a full
+/// pipe can't stall it), and kills it after `limit`.
+fn run_bounded(mut command: std::process::Command, limit: std::time::Duration) -> Bounded {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(c) => c,
+        Err(e) => return Bounded::Failed(e),
+    };
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Bounded::TimedOut;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(e) => return Bounded::Failed(e),
+        }
+    };
+    Bounded::Done(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
 }
 
 fn chosen(targets: &[Tool], scope: &Scope) -> Result<Vec<&'static dyn Adapter>, CliError> {
@@ -256,6 +314,8 @@ pub async fn use_(
             "the server's delivery document doesn't match its revision",
         ));
     }
+    // Over the limits, nothing is downloaded (D207).
+    install::check_sizes(&d)?;
     let blobs = fetch_files(ctx, &d).await?;
     let fetch = |sha: &str| -> Result<Vec<u8>, InstallError> {
         blobs
@@ -367,4 +427,44 @@ pub async fn uninstall(ctx: &Context<'_>, args: &UninstallArgs) -> Result<String
         let _ = writeln!(out, "{} takes its models from \"{env}\".", tool.title());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(script_unix: &str, script_windows: &str) -> std::process::Command {
+        if cfg!(windows) {
+            let mut c = std::process::Command::new("powershell");
+            c.args(["-NoProfile", "-Command", script_windows]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", script_unix]);
+            c
+        }
+    }
+
+    /// A tool's own command that hangs doesn't hang `use`: it is stopped
+    /// after the limit; one that finishes gives its output.
+    #[test]
+    fn a_hung_tool_command_is_stopped() {
+        let started = std::time::Instant::now();
+        let ran = run_bounded(
+            shell("sleep 30", "Start-Sleep -Seconds 30"),
+            std::time::Duration::from_millis(500),
+        );
+        assert!(matches!(ran, Bounded::TimedOut), "{ran:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+
+        let ran = run_bounded(
+            shell("echo hi", "Write-Output hi"),
+            std::time::Duration::from_secs(60),
+        );
+        let Bounded::Done(out) = ran else {
+            panic!("{ran:?}");
+        };
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("hi"));
+    }
 }

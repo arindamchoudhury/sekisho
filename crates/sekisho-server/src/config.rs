@@ -314,7 +314,7 @@ impl ServerConfig {
             Some(_) if !cfg!(feature = "e2e") => {
                 return Err(invalid(
                     "SEKISHO_E2E_ACCESS_TOKEN_SECONDS",
-                    "short access tokens are only for the end-to-end tests, so only a build                      with the e2e feature can set them"
+                    "short access tokens are only for the end-to-end tests, so only a build with the e2e feature can set them"
                         .to_owned(),
                 ));
             }
@@ -523,6 +523,7 @@ mod tests {
             message.contains("SEKISHO_E2E_ACCESS_TOKEN_SECONDS") && message.contains("e2e"),
             "{message}"
         );
+        assert!(!message.contains("  "), "{message}");
     }
 
     #[test]

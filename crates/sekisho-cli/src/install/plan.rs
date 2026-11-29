@@ -216,6 +216,63 @@ impl<'a> Planner<'a> {
             .files
             .iter()
             .position(|l| l.tool == tool && l.root == w.root && l.path == w.path);
+        // The same entry's file another tool holds (`.agents/skills/` and
+        // `.mcp.json` are shared): Sekisho's, so it is updated without
+        // asking unless edited, and every tool's entry records the result.
+        let sibling = self
+            .lock
+            .files
+            .iter()
+            .find(|l| {
+                l.tool != tool && l.root == w.root && l.path == w.path && l.origin == w.origin
+            })
+            .map(|l| l.sha256.clone());
+        if found.is_none()
+            && let Some(theirs) = sibling
+        {
+            let disk = files::read(&path)?;
+            let on_disk = disk.bytes().map(sha256_hex);
+            let recorded = if on_disk.as_deref() == Some(sha.as_str()) {
+                sha.clone()
+            } else if on_disk.is_none()
+                || on_disk.as_deref() == Some(theirs.as_str())
+                || self.options.force
+            {
+                let sign = if on_disk.is_none() {
+                    Sign::Added
+                } else {
+                    Sign::Updated
+                };
+                let diff = text_diff(disk.bytes(), &w.content);
+                self.writes
+                    .insert(path, (w.content.clone(), w.executable, root));
+                self.item(tool, sign, what, diff);
+                sha.clone()
+            } else {
+                // Edited since Sekisho wrote it: kept, for this tool too.
+                self.item(tool, Sign::Kept, what, None);
+                theirs
+            };
+            if recorded == sha {
+                for l in self
+                    .lock
+                    .files
+                    .iter_mut()
+                    .filter(|l| l.root == w.root && l.path == w.path && l.origin == w.origin)
+                {
+                    l.sha256 = sha.clone();
+                }
+            }
+            self.lock.files.push(FileLock {
+                tool,
+                root: w.root,
+                path: w.path.clone(),
+                sha256: recorded,
+                origin: w.origin.clone(),
+                envs: vec![env.to_owned()],
+            });
+            return Ok(());
+        }
         let Some(i) = found else {
             match files::read(&path)? {
                 // The user's own copy, the same: adopted.
@@ -305,6 +362,64 @@ impl<'a> Planner<'a> {
             self.lock.keys.iter().position(|l| {
                 l.tool == tool && l.root == w.root && l.file == w.file && l.key == w.key
             });
+        // The same entry's key another tool holds (`.mcp.json` is shared):
+        // Sekisho's, so it is updated without asking unless edited, and
+        // every tool's entry records the result.
+        let sibling = self
+            .lock
+            .keys
+            .iter()
+            .find(|l| {
+                l.tool != tool
+                    && l.root == w.root
+                    && l.file == w.file
+                    && l.key == w.key
+                    && l.origin == w.origin
+            })
+            .map(|l| (l.sha256.clone(), l.created_file));
+        if found.is_none()
+            && let Some((theirs, created_file)) = sibling
+        {
+            let current = self.disk_value(&path, w.format, &w.key)?;
+            let on_disk = current.as_ref().map(value_sha);
+            let recorded = if on_disk.as_deref() == Some(sha.as_str()) {
+                sha.clone()
+            } else if on_disk.is_none()
+                || on_disk.as_deref() == Some(theirs.as_str())
+                || self.options.force
+            {
+                let (sign, diff) = match &current {
+                    None => (Sign::Added, None),
+                    Some(v) => (Sign::Updated, value_diff(Some(v), &w.value)),
+                };
+                self.set_key(path, root, w);
+                self.item(tool, sign, what, diff);
+                sha.clone()
+            } else {
+                // Edited since Sekisho wrote it: kept, for this tool too.
+                self.item(tool, Sign::Kept, what, None);
+                theirs
+            };
+            if recorded == sha {
+                for l in self.lock.keys.iter_mut().filter(|l| {
+                    l.root == w.root && l.file == w.file && l.key == w.key && l.origin == w.origin
+                }) {
+                    l.sha256 = sha.clone();
+                }
+            }
+            self.lock.keys.push(KeyLock {
+                tool,
+                root: w.root,
+                file: w.file.clone(),
+                format: w.format,
+                key: w.key.clone(),
+                sha256: recorded,
+                origin: w.origin.clone(),
+                envs: vec![env.to_owned()],
+                created_file,
+            });
+            return Ok(());
+        }
         let Some(i) = found else {
             let text = self.text(&path)?;
             let existed = text.is_some();
@@ -637,14 +752,11 @@ fn models(lock: &Lock) -> Vec<(Tool, EnvName)> {
         .collect()
 }
 
-/// Every delivered file's bytes, checked (D207).
-fn fetch_all(
-    d: &Delivery,
-    fetch: Fetch<'_>,
-    warnings: &mut Vec<String>,
-) -> Result<BTreeMap<String, Vec<u8>>, InstallError> {
+/// The paths and limits of what `d` delivers, from its declared sizes
+/// alone (D207), so `use` refuses an environment over them before it
+/// downloads any file.
+pub fn check_sizes(d: &Delivery) -> Result<(), InstallError> {
     let limits = Limits::DEFAULT;
-    let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let (mut files, mut bytes) = (0usize, 0u64);
     for e in &d.entries {
         let label = format!("{} {}@{}", e.kind.as_str(), e.name, e.source);
@@ -666,6 +778,22 @@ fn fetch_all(
                     "the environment delivers more than 2,000 files or 200 MiB",
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Every delivered file's bytes, checked (D207).
+fn fetch_all(
+    d: &Delivery,
+    fetch: Fetch<'_>,
+    warnings: &mut Vec<String>,
+) -> Result<BTreeMap<String, Vec<u8>>, InstallError> {
+    check_sizes(d)?;
+    let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for e in &d.entries {
+        let label = format!("{} {}@{}", e.kind.as_str(), e.name, e.source);
+        for f in &e.files {
             let content = match blobs.get(&f.sha256) {
                 Some(b) => b.clone(),
                 None => {

@@ -398,11 +398,20 @@ async fn a_session_outlives_its_access_token() {
 #[ignore]
 async fn a_budget_refusal_reaches_each_tool() {
     let e = tool_env("broke", json!({})).await;
+    // Letters only: OpenCode 1.19.5 retries an error whose body holds 429,
+    // 500, 502, 503, 504 or 524 anywhere, a random name's digits included.
+    let budget_name: String = unique("broke")
+        .chars()
+        .map(|c| match c.to_digit(10) {
+            Some(d) => char::from(b'a' + d as u8),
+            None => c,
+        })
+        .collect();
     let (s, b) = admin(
         "POST",
         "/api/v1/budgets",
         Some(json!({
-            "name": unique("broke"), "scope": "environment", "environment": e.env,
+            "name": budget_name, "scope": "environment", "environment": e.env,
             "limit": "0", "window": "month"
         })),
     )

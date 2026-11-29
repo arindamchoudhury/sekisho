@@ -588,15 +588,27 @@ pub struct ToolCommand {
     pub dir: Option<std::path::PathBuf>,
 }
 
+/// `arg` as the person's shell takes it, to paste: POSIX shells, or
+/// PowerShell on Windows, each in single quotes unless it holds only
+/// plain characters.
+pub fn shell_quote(arg: &str, windows: bool) -> String {
+    let plain =
+        |c: char| c.is_ascii_alphanumeric() || "-_./:@=+,%".contains(c) || (windows && c == '\\');
+    if !arg.is_empty() && arg.chars().all(plain) {
+        return arg.to_owned();
+    }
+    if windows {
+        format!("'{}'", arg.replace('\'', "''"))
+    } else {
+        format!("'{}'", arg.replace('\'', r"'\''"))
+    }
+}
+
 impl fmt::Display for ToolCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.program)?;
+        f.write_str(&shell_quote(&self.program, cfg!(windows)))?;
         for a in &self.args {
-            if a.is_empty() || a.contains([' ', '\'', '"']) {
-                write!(f, " '{}'", a.replace('\'', r"'\''"))?;
-            } else {
-                write!(f, " {a}")?;
-            }
+            write!(f, " {}", shell_quote(a, cfg!(windows)))?;
         }
         Ok(())
     }
@@ -665,5 +677,34 @@ pub trait Adapter {
     /// what `scope` declares now: `use` and `uninstall` run them (D235).
     fn registrations(&self, _scope: &Scope, _before: &Registered) -> Vec<ToolCommand> {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod quoting_tests {
+    use super::*;
+
+    /// A printed command can be pasted into the person's shell: POSIX
+    /// shells, or PowerShell on Windows. Anything but plain characters is
+    /// quoted, so `$`, `;`, `&`, `|`, `*` and backticks can't run anything.
+    #[test]
+    fn arguments_are_quoted_for_the_platforms_shell() {
+        for (arg, posix, windows) in [
+            ("fmt@sekisho-pay", "fmt@sekisho-pay", "fmt@sekisho-pay"),
+            ("/work/my app", "'/work/my app'", "'/work/my app'"),
+            ("it's", r"'it'\''s'", "'it''s'"),
+            ("a$b;c&d|e*f`g", "'a$b;c&d|e*f`g'", "'a$b;c&d|e*f`g'"),
+            ("", "''", "''"),
+            (r"C:\work\app", r"'C:\work\app'", r"C:\work\app"),
+        ] {
+            assert_eq!(shell_quote(arg, false), posix, "{arg}");
+            assert_eq!(shell_quote(arg, true), windows, "{arg}");
+        }
+        let c = ToolCommand {
+            program: "claude".into(),
+            args: vec!["plugin".into(), "add".into(), "/my dir".into()],
+            dir: None,
+        };
+        assert_eq!(c.to_string(), "claude plugin add '/my dir'");
     }
 }

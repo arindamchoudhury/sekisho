@@ -656,3 +656,78 @@ fn a_profile_another_scope_holds_stays() {
     install::uninstall(&other, None, None, &Options::default()).unwrap();
     assert!(!profile.exists(), "nothing holds it now");
 }
+
+/// Codex and Copilot CLI share `.agents/skills/`. A newer version of a
+/// skill installed for one of them updates the file the other also holds,
+/// without asking, and both tools' lock entries record it, so neither sees
+/// it as edited afterwards.
+#[test]
+fn a_skill_two_tools_share_is_updated_for_both() {
+    let w = World::new();
+    let d1 = delivery("a", every_default(), vec![w.skill("deploy")]);
+    w.install(&Codex, &w.project_scope(), &d1).unwrap();
+
+    let mut v2 = w.skill("deploy");
+    let text = "---\nname: deploy\n---\nDo it better.\n";
+    v2.files = vec![w.file("SKILL.md", text)];
+    v2.digest = sha256_hex(text.as_bytes());
+    let d2 = delivery("a", every_default(), vec![v2]);
+    w.install(&CopilotCli, &w.project_scope(), &d2).unwrap();
+    let skill = w.project.join(".agents/skills/deploy/SKILL.md");
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), text);
+
+    let lock: Value = serde_json::from_str(
+        &std::fs::read_to_string(w.project.join(".sekisho/lock.json")).unwrap(),
+    )
+    .unwrap();
+    let held: Vec<&Value> = lock["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["path"] == ".agents/skills/deploy/SKILL.md")
+        .collect();
+    assert_eq!(held.len(), 2, "{lock:#}");
+    assert!(
+        held.iter()
+            .all(|f| f["sha256"] == sha256_hex(text.as_bytes())),
+        "{lock:#}"
+    );
+
+    // Codex's next install finds nothing edited.
+    let report = w.install(&Codex, &w.project_scope(), &d2).unwrap();
+    assert!(
+        report.items.iter().all(|i| i.sign != install::Sign::Kept),
+        "{:?}",
+        report.items
+    );
+}
+
+/// Claude Code and Copilot CLI share `.mcp.json`: a newer version of a
+/// local server installed for one of them updates the setting the other
+/// also holds, without asking, and both record it.
+#[test]
+fn a_server_two_tools_share_is_updated_for_both() {
+    let w = World::new();
+    let d1 = delivery("a", every_default(), vec![server("fetch")]);
+    w.install(&ClaudeCode, &w.project_scope(), &d1).unwrap();
+
+    let mut v2 = server("fetch");
+    if let EntrySpec::McpServer(spec) = &mut v2.spec {
+        spec.runtime = McpRuntime::Npx {
+            package: NpmPackage::parse_exact("@acme/fetch@2.0.0").unwrap(),
+            args: Vec::new(),
+        };
+    }
+    v2.digest = "v2".into();
+    let d2 = delivery("a", every_default(), vec![v2]);
+    w.install(&CopilotCli, &w.project_scope(), &d2).unwrap();
+    let mcp = text_at(&w.project.join(".mcp.json"));
+    assert!(mcp.contains("@acme/fetch@2.0.0"), "{mcp}");
+
+    let report = w.install(&ClaudeCode, &w.project_scope(), &d2).unwrap();
+    assert!(
+        report.items.iter().all(|i| i.sign != install::Sign::Kept),
+        "{:?}",
+        report.items
+    );
+}

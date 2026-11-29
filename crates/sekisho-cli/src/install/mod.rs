@@ -187,6 +187,12 @@ impl From<InstallError> for CliError {
 /// A delivered file's bytes, by SHA-256.
 pub type Fetch<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, InstallError>;
 
+/// The paths and limits of what `d` delivers, from its declared sizes
+/// alone, before anything is fetched (D207).
+pub fn check_sizes(d: &Delivery) -> Result<(), InstallError> {
+    plan::check_sizes(d)
+}
+
 /// Installs one environment for `adapters`' tools, beside the others in
 /// the scope (D215).
 pub fn install(

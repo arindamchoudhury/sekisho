@@ -20,8 +20,8 @@ pub const ALWAYS_LOADED_WARNING_BYTES: u64 =
     sekisho_catalog::instructions::MAX_ENVIRONMENT_INSTRUCTION_BYTES as u64;
 
 /// Files that are a repository's or a person's own instructions, which no
-/// install writes (D223), lowercase: in a project, and at the top of a
-/// tool's or the user's home folder.
+/// install writes (D223), lowercase: in a project, at the top of a tool's
+/// or the user's home folder, and in each tool's folder under the user's.
 const PROJECT_FILES: [&str; 5] = [
     "agents.md",
     "claude.md",
@@ -29,12 +29,27 @@ const PROJECT_FILES: [&str; 5] = [
     "agents.override.md",
     ".github/copilot-instructions.md",
 ];
-const HOME_FILES: [&str; 4] = [
+const HOME_FILES: [&str; 6] = [
     "agents.md",
     "claude.md",
     "agents.override.md",
     // Copilot CLI's user-level file, in `~/.copilot`.
     "copilot-instructions.md",
+    // Gemini CLI's and Qwen Code's, in `~/.gemini` and `~/.qwen`.
+    "gemini.md",
+    "qwen.md",
+];
+/// The same files under the person's home, in each tool's folder there.
+const USER_HOME_FILES: [&str; 9] = [
+    ".claude/claude.md",
+    ".codex/agents.md",
+    ".codex/agents.override.md",
+    ".copilot/copilot-instructions.md",
+    ".gemini/gemini.md",
+    ".qwen/qwen.md",
+    ".config/opencode/agents.md",
+    ".config/kilo/agents.md",
+    ".pi/agent/agents.md",
 ];
 
 /// `path` at `root` is one of the files [`PROJECT_FILES`] and
@@ -44,7 +59,10 @@ pub fn is_own_instructions_file(root: Root, path: &RelPath) -> bool {
     let lower = path.as_str().to_lowercase();
     match root {
         Root::Project => PROJECT_FILES.contains(&lower.as_str()),
-        Root::ToolHome(_) | Root::UserHome => HOME_FILES.contains(&lower.as_str()),
+        Root::ToolHome(_) => HOME_FILES.contains(&lower.as_str()),
+        Root::UserHome => {
+            HOME_FILES.contains(&lower.as_str()) || USER_HOME_FILES.contains(&lower.as_str())
+        }
         Root::SekishoConfig => false,
     }
 }
@@ -256,6 +274,39 @@ fn plugin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tools' own instruction files under the person's home sit one
+    /// level down (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, …); they
+    /// are refused there too, while a skill's file of such a name deep in
+    /// its folder is not an instructions file.
+    #[test]
+    fn nested_home_instruction_files_are_known() {
+        let rel = |p: &str| RelPath::parse(p).unwrap();
+        for p in [
+            ".claude/CLAUDE.md",
+            ".codex/AGENTS.md",
+            ".codex/AGENTS.override.md",
+            ".copilot/copilot-instructions.md",
+            ".gemini/GEMINI.md",
+            ".qwen/QWEN.md",
+            ".config/opencode/AGENTS.md",
+            ".config/kilo/AGENTS.md",
+            ".pi/agent/AGENTS.md",
+        ] {
+            assert!(is_own_instructions_file(Root::UserHome, &rel(p)), "{p}");
+        }
+        use crate::adapters::Tool;
+        for (tool, p) in [(Tool::GeminiCli, "GEMINI.md"), (Tool::QwenCode, "QWEN.md")] {
+            assert!(
+                is_own_instructions_file(Root::ToolHome(tool), &rel(p)),
+                "{p}"
+            );
+        }
+        assert!(!is_own_instructions_file(
+            Root::UserHome,
+            &rel(".claude/skills/review/AGENTS.md")
+        ));
+    }
 
     #[test]
     fn the_heading_replaces_the_texts_own() {
