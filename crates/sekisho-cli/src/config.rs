@@ -12,6 +12,8 @@ use etcetera::BaseStrategy;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
+use crate::adapters::Tool;
+use crate::install::ToolHomes;
 use crate::output::CliError;
 
 /// The variables the CLI reads, captured once, so tests can give their own.
@@ -19,12 +21,19 @@ use crate::output::CliError;
 pub struct Vars(HashMap<String, String>);
 
 impl Vars {
-    /// The process environment's `SEKISHO_*` variables, and `PATH` and
-    /// `PATHEXT`, where `use` finds a tool's own program (D235).
+    /// The process environment's `SEKISHO_*` variables; `PATH` and
+    /// `PATHEXT`, where `use` finds a tool's own program (D235); and those
+    /// that move a tool's home. All but the first are asked for by name:
+    /// Windows spells `PATH` as `Path` and ignores case.
     pub fn from_process() -> Self {
+        let named = ["PATH", "PATHEXT"]
+            .into_iter()
+            .chain(Tool::ALL.map(ToolHomes::variable))
+            .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)));
         Self(
             std::env::vars()
-                .filter(|(k, _)| k.starts_with("SEKISHO_") || k == "PATH" || k == "PATHEXT")
+                .filter(|(k, _)| k.starts_with("SEKISHO_"))
+                .chain(named)
                 .collect(),
         )
     }

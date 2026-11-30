@@ -1013,6 +1013,17 @@ pub(super) fn install(
             Lock::foreign(&scope.lock_path()).message
         ));
     }
+    let moved: Vec<String> = adapters
+        .iter()
+        .filter_map(|a| scope.moved(&lock, a.tool()))
+        .collect();
+    if !moved.is_empty() {
+        return Err(refused(format!(
+            "{}. Nothing was changed.",
+            moved.join(".\n")
+        )));
+    }
+    let scope = &scope.as_installed(&lock);
     let blobs = fetch_all(d, fetch, &mut warnings)?;
     for q in &d.quarantined {
         warnings.push(format!(
@@ -1151,6 +1162,7 @@ pub(super) fn install(
     if !p.consent.is_empty() && !options.yes && !options.dry_run {
         return Err(InstallError::NeedsConsent(std::mem::take(&mut p.consent)));
     }
+    p.lock.record_homes(scope.homes(), &tools);
     let mut report = p.report(warnings);
     report.layered = layered(scope, &p.lock, adapters)?;
     if options.dry_run {
@@ -1168,6 +1180,7 @@ pub(super) fn uninstall(
     options: &Options,
 ) -> Result<Report, InstallError> {
     let lock = scope.read_lock().map_err(|e| refused(e.message))?;
+    let scope = &scope.as_installed(&lock);
     let targets: Vec<String> = match envs {
         Some(e) => e.iter().map(ToString::to_string).collect(),
         None => lock.environments.keys().cloned().collect(),
@@ -1262,6 +1275,7 @@ pub(super) fn uninstall(
     if !p.consent.is_empty() && !options.yes && !options.dry_run {
         return Err(InstallError::NeedsConsent(std::mem::take(&mut p.consent)));
     }
+    p.lock.record_homes(scope.homes(), &[]);
     let mut report = p.report(Vec::new());
     if options.dry_run {
         return Ok(report);

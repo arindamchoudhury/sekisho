@@ -315,8 +315,15 @@ pub async fn status_report(ctx: &Context<'_>, args: &StatusArgs) -> Result<Statu
         }
     }
 
+    report.notices = Tool::ALL
+        .into_iter()
+        .filter_map(|tool| scope.moved(&lock, tool))
+        .map(|moved| format!("{moved}."))
+        .collect();
     if project {
-        report.notices = layered_notices(&layered_here(&scope)?);
+        report
+            .notices
+            .extend(layered_notices(&layered_here(&scope)?));
         report
             .notices
             .extend(replaced_instructions(&lock, &other, &adapters));

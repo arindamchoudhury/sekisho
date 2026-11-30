@@ -75,6 +75,11 @@ pub fn plan(tool: Tool, scope: &Scope) -> Result<Plan, CliError> {
         {
             continue;
         }
+        // Without its config, a tool may call its own default provider,
+        // past the gateway, as Codex does.
+        if let Some(moved) = s.moved(&lock, tool) {
+            return Err(CliError::new(Exit::Refused, moved));
+        }
         let envs = lock
             .environments
             .iter()

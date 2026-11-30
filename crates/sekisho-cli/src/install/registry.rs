@@ -102,6 +102,7 @@ pub fn held_elsewhere(scope: &Scope) -> HeldElsewhere {
         let Ok(lock) = other.read_lock() else {
             continue;
         };
+        let other = other.as_installed(&lock);
         for f in lock.files.iter().filter(|f| shared_root(f.root)) {
             if let Some(dir) = other.root(f.root) {
                 out.files.insert(abs(&dir, &f.path));

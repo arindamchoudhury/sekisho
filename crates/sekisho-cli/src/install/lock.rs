@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use sha2::{Digest, Sha256};
 
+use super::scope::ToolHomes;
 use crate::adapters::{Format, Origin, RelPath, Root, RunSpec, Tool};
 use crate::output::{CliError, Exit};
 
@@ -172,6 +173,12 @@ pub struct Lock {
     pub files: Vec<FileLock>,
     #[serde(default)]
     pub keys: Vec<KeyLock>,
+    /// The home each tool had when its files here were written (D245),
+    /// since its variable can move it later. A tool without one was
+    /// installed in its default home: before locks said so, every install
+    /// was.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub homes: BTreeMap<Tool, PathBuf>,
     /// HMAC-SHA256 in hex over the lock without it (D236).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
@@ -377,6 +384,38 @@ impl Lock {
 
     pub fn is_empty(&self) -> bool {
         self.environments.is_empty() && self.files.is_empty() && self.keys.is_empty()
+    }
+
+    /// Whether anything here moves with `tool`'s home: what is in it, and
+    /// Claude Code's `.claude.json`, which is in the person's home until
+    /// `CLAUDE_CONFIG_DIR` is set.
+    pub fn uses_home(&self, tool: Tool) -> bool {
+        let moves = |owner: Tool, root: Root| {
+            root == Root::ToolHome(tool)
+                || (root == Root::UserHome && owner == tool && tool == Tool::ClaudeCode)
+        };
+        self.files.iter().any(|f| moves(f.tool, f.root))
+            || self.keys.iter().any(|k| moves(k.tool, k.root))
+            || self
+                .environments
+                .values()
+                .flat_map(|e| &e.tools)
+                .any(|(owner, t)| {
+                    t.model_files.iter().any(|f| moves(*owner, f.root))
+                        || t.model_keys.iter().any(|k| moves(*owner, k.root))
+                })
+    }
+
+    /// Records the homes of the tools just `installed`, and drops those
+    /// nothing here moves with any more.
+    pub fn record_homes(&mut self, homes: &ToolHomes, installed: &[Tool]) {
+        for tool in Tool::ALL {
+            if !self.uses_home(tool) {
+                self.homes.remove(&tool);
+            } else if installed.contains(&tool) {
+                self.homes.insert(tool, homes.get(tool).to_path_buf());
+            }
+        }
     }
 }
 

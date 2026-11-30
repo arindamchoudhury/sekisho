@@ -25,6 +25,7 @@ pub struct Drift {
 /// was written (a hand edit) or that is gone, once each.
 pub fn drift(scope: &Scope) -> Result<Vec<Drift>, CliError> {
     let lock = scope.read_lock()?;
+    let scope = &scope.as_installed(&lock);
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for l in &lock.files {

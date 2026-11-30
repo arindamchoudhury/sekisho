@@ -13,7 +13,7 @@ use sekisho_core::names::EnvName;
 use super::Context;
 use crate::adapters::{self, Adapter, ScopeKind, Tool};
 use crate::install::lock::Lock;
-use crate::install::{self, InstallError, Options, Report, Scope, Sign};
+use crate::install::{self, InstallError, Options, Report, Scope, Sign, ToolHomes};
 use crate::output::{CliError, warn};
 
 /// `use`'s options.
@@ -52,18 +52,33 @@ fn registered(adapters: &[&'static dyn Adapter], scope: &Scope) -> Vec<adapters:
 /// Brings each tool's own registry to what the install now declares
 /// (D235): its commands run when the program is on `PATH`, else are shown
 /// to run by hand; on a dry run they are only shown. A line for each.
+///
+/// `homes` are those the lock says it was installed in. A command for a
+/// tool whose home moved since runs with the old one (D245). A lock from
+/// before that says nothing, and its commands followed the variable.
 fn register(
     ctx: &Context<'_>,
     adapters: &[&'static dyn Adapter],
     scope: &Scope,
     before: &[adapters::Registered],
     dry_run: bool,
+    homes: &BTreeMap<Tool, PathBuf>,
 ) -> String {
     let mut out = String::new();
+    let (now, default) = (ctx.homes(), ToolHomes::from_env(&|_| None, &ctx.home));
     for (a, before) in adapters.iter().zip(before) {
+        let tool = a.tool();
+        let variable = ToolHomes::variable(tool);
+        let old = homes.get(&tool).filter(|old| *old != now.get(tool));
+        // The default home is the one with the variable unset.
+        let with = match old {
+            None => String::new(),
+            Some(old) if old == default.get(tool) => format!(" with {variable} unset"),
+            Some(old) => format!(" with {variable}={}", old.display()),
+        };
         for c in a.registrations(scope, before) {
             if dry_run {
-                let _ = writeln!(out, "Would run `{c}`.");
+                let _ = writeln!(out, "Would run `{c}`{with}.");
                 continue;
             }
             // The context's PATH: a test's has none, so it never runs the
@@ -80,8 +95,8 @@ fn register(
                     .unwrap_or_default();
                 let _ = writeln!(
                     out,
-                    "Run `{c}`{place}: {} loads it only then.",
-                    a.tool().title()
+                    "Run `{c}`{place}{with}: {} loads it only then.",
+                    tool.title()
                 );
                 continue;
             };
@@ -90,20 +105,31 @@ fn register(
             if let Some(dir) = &c.dir {
                 command.current_dir(dir);
             }
+            match old {
+                None => {}
+                Some(old) if old == default.get(tool) => {
+                    command.env_remove(variable);
+                }
+                Some(old) => {
+                    command.env(variable, old);
+                }
+            }
             match run_bounded(command, TOOL_COMMAND_LIMIT) {
                 Bounded::Done(o) if o.status.success() => {
-                    let _ = writeln!(out, "Ran `{c}`.");
+                    let _ = writeln!(out, "Ran `{c}`{with}.");
                 }
                 Bounded::Done(o) => warn(&format!(
-                    "`{c}` failed ({}): {}; run it yourself",
+                    "`{c}` failed ({}): {}; run it yourself{with}",
                     o.status,
                     String::from_utf8_lossy(&o.stderr).trim()
                 )),
                 Bounded::TimedOut => warn(&format!(
-                    "`{c}` didn't finish in {} s, so it was stopped; run it yourself",
+                    "`{c}` didn't finish in {} s, so it was stopped; run it yourself{with}",
                     TOOL_COMMAND_LIMIT.as_secs()
                 )),
-                Bounded::Failed(e) => warn(&format!("couldn't run `{c}`: {e}; run it yourself")),
+                Bounded::Failed(e) => {
+                    warn(&format!("couldn't run `{c}`: {e}; run it yourself{with}"));
+                }
             }
         }
     }
@@ -357,6 +383,8 @@ pub async fn use_(
         &scope,
         &was_registered,
         args.dry_run,
+        // `use` stops when a home moved, so they are the current ones.
+        &BTreeMap::new(),
     ));
     if !d.notice.is_empty() {
         let _ = writeln!(out, "{env}: {}", d.notice);
@@ -381,6 +409,7 @@ pub async fn use_(
 pub async fn uninstall(ctx: &Context<'_>, args: &UninstallArgs) -> Result<String, CliError> {
     let scope = ctx.scope(args.global, args.dir.as_deref());
     let lock = scope.read_lock()?;
+    let scope = scope.as_installed(&lock);
     let envs: Vec<EnvName> = args
         .envs
         .iter()
@@ -422,6 +451,7 @@ pub async fn uninstall(ctx: &Context<'_>, args: &UninstallArgs) -> Result<String
         &scope,
         &was_registered,
         args.dry_run,
+        &lock.homes,
     ));
     for (tool, env) in &report.models {
         let _ = writeln!(out, "{} takes its models from \"{env}\".", tool.title());

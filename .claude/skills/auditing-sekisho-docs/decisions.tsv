@@ -242,3 +242,5 @@ D240	Catalog entry versions are numbered per entry, with the source's own versio
 D241	Every signed-in person browses published catalog entries; environment keys don't browse (the owner 2026-11-30)	keys don't browse	design plans
 D242	People read the files of every published version; pending revisions, unpublished entries and quarantine reasons stay with admins and the entry's owner (the owner 2026-11-30)	files of (every )?published version	design plans
 D243	Only an applied version can be published; it stays put when a newer one is applied; only admins publish; quarantined and removed entries stay listed without files; publishing is audited; plan 7 builds it	only a version an admin has applied	design plans
+D244	When a tool's home is not the one an install used, sekisho use changes nothing, names both folders and says to run sekisho uninstall first (the owner 2026-11-30)	use.? changes nothing	design plan4
+D245	The lock records each tool's home (none means the default); uninstall, status and shared-file counts use it; run refuses a moved home; relative folders are ignored	relative folder	design plan4

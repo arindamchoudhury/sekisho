@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::lock::Lock;
 use crate::adapters::{RelPath, Root, ScopeKind, Tool};
 use crate::output::CliError;
 
@@ -32,32 +33,46 @@ impl ToolHomes {
         }
     }
 
+    /// The variable that moves `tool`'s home. [`crate::config::Vars`]
+    /// captures exactly these, so one named only elsewhere is never set.
+    pub fn variable(tool: Tool) -> &'static str {
+        match tool {
+            Tool::ClaudeCode => "CLAUDE_CONFIG_DIR",
+            Tool::Codex => "CODEX_HOME",
+            Tool::GeminiCli => "GEMINI_CLI_HOME",
+            Tool::QwenCode => "QWEN_HOME",
+            Tool::CopilotCli => "COPILOT_HOME",
+            Tool::Pi => "PI_CODING_AGENT_DIR",
+            Tool::OpenCode | Tool::KiloCli => "XDG_CONFIG_HOME",
+        }
+    }
+
     /// From the tools' variables, else their default folders under `home`.
+    /// A relative folder is ignored: the tool takes it from wherever it
+    /// starts, which isn't where `sekisho` runs (D245).
     pub fn from_env(var: &dyn Fn(&str) -> Option<String>, home: &Path) -> Self {
-        let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let config = set("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+        let set = |tool: Tool| {
+            var(Self::variable(tool))
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_absolute())
+        };
         let homes = Tool::ALL
             .into_iter()
             .map(|tool| {
+                let or = |default: &str| set(tool).unwrap_or_else(|| home.join(default));
                 let dir = match tool {
-                    Tool::ClaudeCode => {
-                        set("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"))
-                    }
-                    Tool::Codex => set("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
+                    Tool::ClaudeCode => or(".claude"),
+                    Tool::Codex => or(".codex"),
                     // GEMINI_CLI_HOME stands in for the home folder.
-                    Tool::GeminiCli => set("GEMINI_CLI_HOME")
+                    Tool::GeminiCli => set(tool)
                         .unwrap_or_else(|| home.to_path_buf())
                         .join(".gemini"),
                     // QWEN_HOME is the `.qwen` folder itself.
-                    Tool::QwenCode => set("QWEN_HOME").unwrap_or_else(|| home.join(".qwen")),
-                    Tool::OpenCode => config.join("opencode"),
-                    Tool::KiloCli => config.join("kilo"),
-                    Tool::CopilotCli => {
-                        set("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot"))
-                    }
-                    Tool::Pi => {
-                        set("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi").join("agent"))
-                    }
+                    Tool::QwenCode => or(".qwen"),
+                    Tool::OpenCode => or(".config").join("opencode"),
+                    Tool::KiloCli => or(".config").join("kilo"),
+                    Tool::CopilotCli => or(".copilot"),
+                    Tool::Pi => set(tool).unwrap_or_else(|| home.join(".pi").join("agent")),
                 };
                 (tool, dir)
             })
@@ -65,7 +80,7 @@ impl ToolHomes {
         Self {
             homes,
             home: home.to_path_buf(),
-            claude_config_dir: set("CLAUDE_CONFIG_DIR").is_some(),
+            claude_config_dir: set(Tool::ClaudeCode).is_some(),
         }
     }
 
@@ -177,6 +192,55 @@ impl Scope {
         self.project
             .as_ref()
             .map(|_| Scope::global(&self.config, self.homes.clone()))
+    }
+
+    /// Where `tool`'s home was when `lock` was written.
+    fn installed_home(&self, lock: &Lock, tool: Tool) -> PathBuf {
+        lock.homes.get(&tool).cloned().unwrap_or_else(|| {
+            ToolHomes::from_env(&|_| None, self.homes.home())
+                .get(tool)
+                .to_path_buf()
+        })
+    }
+
+    /// This scope with the homes that `lock`, its own, was installed in:
+    /// where its paths are, wherever the variables put the homes now
+    /// (D245).
+    pub fn as_installed(&self, lock: &Lock) -> Scope {
+        let mut scope = self.clone();
+        for tool in Tool::ALL.into_iter().filter(|t| lock.uses_home(*t)) {
+            let home = self.installed_home(lock, tool);
+            scope.homes.homes.insert(tool, home);
+        }
+        scope
+    }
+
+    /// When `tool`'s home isn't the one that `lock`, this scope's, was
+    /// installed in: both homes, and what to do (D244).
+    pub fn moved(&self, lock: &Lock, tool: Tool) -> Option<String> {
+        if !lock.uses_home(tool) {
+            return None;
+        }
+        let (old, new) = (self.installed_home(lock, tool), self.homes.get(tool));
+        // Another spelling of it, or a link to it, is the same home.
+        let real = |dir: &Path| std::fs::canonicalize(dir).ok();
+        if old == new || real(&old).is_some_and(|old| real(new) == Some(old)) {
+            return None;
+        }
+        let (flag, place) = match &self.project {
+            Some(project) => ("", format!(" in {}", project.display())),
+            None => (" --global", String::new()),
+        };
+        Some(format!(
+            "Sekisho installed {title}'s files in {old}, but {title}'s folder is now {new} \
+             ({variable} sets it). To use the new folder, run \
+             `sekisho uninstall{flag} --target {tool}`{place}, which cleans up the old one, \
+             then `sekisho use` again",
+            title = tool.title(),
+            old = old.display(),
+            new = new.display(),
+            variable = ToolHomes::variable(tool),
+        ))
     }
 
     /// Sekisho's config folder, where the lock key and the registry of

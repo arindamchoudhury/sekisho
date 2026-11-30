@@ -81,10 +81,15 @@ impl Context<'_> {
         Ok((server, credential))
     }
 
+    /// Where the tools' variables put their homes now.
+    pub(crate) fn homes(&self) -> ToolHomes {
+        ToolHomes::from_env(&|k| self.vars.get(k).map(str::to_owned), &self.home)
+    }
+
     /// The project folder's install (`dir`, else the current folder), or the
     /// global one.
     pub fn scope(&self, global: bool, dir: Option<&std::path::Path>) -> Scope {
-        let homes = ToolHomes::from_env(&|k| self.vars.get(k).map(str::to_owned), &self.home);
+        let homes = self.homes();
         if global {
             Scope::global(&self.dirs.config, homes)
         } else {

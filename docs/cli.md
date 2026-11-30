@@ -231,6 +231,58 @@ its installs on this machine (`scopes.json` in its config folder), and
 `uninstall` leaves such a file or setting while another install still
 uses it.
 
+### When a tool's folder moves
+
+Each tool has a variable that moves its own folder:
+
+| Tool | Variable |
+|---|---|
+| Claude Code | `CLAUDE_CONFIG_DIR` |
+| Codex | `CODEX_HOME` |
+| Gemini CLI | `GEMINI_CLI_HOME` (its folder is `.gemini` in it) |
+| OpenCode, Kilo CLI | `XDG_CONFIG_HOME` (their folders are `opencode` and `kilo` in it) |
+| GitHub Copilot CLI | `COPILOT_HOME` |
+| Pi | `PI_CODING_AGENT_DIR` |
+| Qwen Code | `QWEN_HOME` |
+
+Sekisho follows these, so set them the same way for `sekisho` as for the
+tool. A relative folder is ignored, and the default one used: the tool
+would take it from wherever it starts.
+
+When an install writes to a tool's own folder, the lock file records
+which folder that was. A global install does, and so do some project
+installs, such as one with Codex's profile. If the tool's folder is a
+different one later:
+
+- `use` for that tool changes nothing and stops (exit 3). It names both
+  folders and the commands to run:
+  `sekisho uninstall --target <tool>` (with `--global` for a global
+  install), then `sekisho use` again for each environment. Or set the
+  variable back;
+- `uninstall` cleans up the folder that was installed in, whatever the
+  variable says now, and runs `claude plugin` with that folder;
+- `status` checks the files where they were installed, and says that the
+  folder moved;
+- `sekisho run` refuses to start the tool (exit 3): without Sekisho's
+  settings it might call its own provider directly, as Codex does.
+
+Other tools aren't affected. Another spelling of the same folder, or a
+link to it, isn't a move. One install can't be in two folders of the same
+tool at once.
+
+Older versions of `sekisho` didn't follow these variables and always
+wrote to the default folders, so a tool with no folder in its lock was
+installed in its default one. They did run `claude plugin` with your
+`CLAUDE_CONFIG_DIR`, so when the lock doesn't say where Claude Code's
+folder was, `uninstall` runs it with your current one: set it as it was
+when you installed.
+
+A Claude Code project install keeps its files in the project, so it isn't
+stopped, but Claude Code registers its plugins in its own folder. After
+`CLAUDE_CONFIG_DIR` changes, `use` registers them in the new folder. The
+old one keeps its registration, so before you change the variable, run
+`sekisho uninstall --target claude-code` in each project with plugins.
+
 ### Several environments in one folder
 
 Environments add up: `sekisho use ops` where `pay` is installed adds
@@ -816,6 +868,9 @@ Claude Code also loads the global environment "tools": skill "review".
   [`/api/v1/me/spend`](budgets-and-spend.md#your-spend) gives them.
 - **Drift**: each file and setting Sekisho wrote that was edited since,
   or is gone, from the hashes in [the lock file](#the-lock-file).
+- **Moved folders**: a tool whose folder isn't the one this install used
+  ([When a tool's folder moves](#when-a-tools-folder-moves)). Drift is
+  checked in the one it used.
 - **Unmanaged config**: MCP servers, and Claude Code's plugin
   marketplaces, in each tool's project and user config that neither this
   install nor the other scope's wrote. This list stays on the machine:
