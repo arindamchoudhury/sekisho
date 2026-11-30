@@ -236,3 +236,9 @@ D234	An exhausted budget is refused with HTTP 402 and x-should-retry: false, not
 D235	sekisho use and uninstall register Claude Code plugins with claude plugin marketplace add and claude plugin install, which Claude Code 2.1.325 needs (the owner 2026-11-28)	claude plugin install	design plan4
 D236	Lock files are signed with HMAC-SHA256 keyed by a secret in the config folder; a lock this machine did not write is never acted on (the owner 2026-11-29)	signed per machine|lock this machine	design plan4
 D237	Files and settings in the homes that several scopes deliver are removed only when no other install holds them; Claude Code marketplaces are named per project (the owner 2026-11-29)	sekisho-<env>-<	design plan4
+D238	Admins publish catalog entries one at a time, at a chosen version, and every signed-in person can browse what is published (the owner 2026-11-30)	browse what is published	README design plans
+D239	Publishing is visibility only: apply still decides what environments deliver, and an unpublished entry can still be listed in an environment (the owner 2026-11-30)	publishing is visibility only	design plans
+D240	Catalog entry versions are numbered per entry, with the source's own version shown beside where its format has one (the owner 2026-11-30)	numbered per entry|numbers each new content	design plans
+D241	Every signed-in person browses published catalog entries; environment keys don't browse (the owner 2026-11-30)	keys don't browse	design plans
+D242	People read the files of every published version; pending revisions, unpublished entries and quarantine reasons stay with admins and the entry's owner (the owner 2026-11-30)	files of (every )?published version	design plans
+D243	Only an applied version can be published; it stays put when a newer one is applied; only admins publish; quarantined and removed entries stay listed without files; publishing is audited; plan 7 builds it	only a version an admin has applied	design plans

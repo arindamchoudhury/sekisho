@@ -135,6 +135,10 @@ and what they carried.
   and skills with APM can publish them through Sekisho, checked against the
   file hashes in APM's lock file.
   - Every catalog entry has an owner.
+  - Admins publish entries one at a time, each version numbered, and
+    everyone signed in can browse what is published and read its files.
+    Publishing only decides what people see; environments get what an
+    admin applied.
   - Toolkits are catalog entries too, kept in Git, so a change to one waits
     for an admin to apply it like any other. A toolkit holds entries only,
     never models; access and budgets stay with environments.
