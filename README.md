@@ -120,6 +120,12 @@ and what they carried.
     its own user's token. Admins can cap the scopes those tokens get, per
     server and per environment. An environment key uses its owner's
     connected accounts only if the owner allowed it when making the key.
+  - A tool's sign-in works only on that environment's MCP endpoint. People
+    approve each tool on a page that shows where its sign-in goes, then
+    choose which accounts to connect.
+  - It works over SSH without forwarding a port, and in CI with an
+    environment key. Tools start `sekisho mcp`, a local bridge that uses
+    the CLI's sign-in or the key, so neither is written to a file.
   - It works with clients on the 2026-07-28 MCP specification and on earlier
     ones.
   - Local (stdio) MCP servers run on the developer's machine.
