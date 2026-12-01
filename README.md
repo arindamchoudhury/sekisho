@@ -118,7 +118,8 @@ and what they carried.
   - Sekisho signs each user in to remote servers that need OAuth (GitHub,
     Slack, Linear and so on), keeps their tokens, and sends each request with
     its own user's token. Admins can cap the scopes those tokens get, per
-    server and per environment.
+    server and per environment. An environment key uses its owner's
+    connected accounts only if the owner allowed it when making the key.
   - It works with clients on the 2026-07-28 MCP specification and on earlier
     ones.
   - Local (stdio) MCP servers run on the developer's machine.
@@ -126,7 +127,10 @@ and what they carried.
     coding tool reaches them as tools on the environment's MCP endpoint, so
     tools without an A2A client can use them too. Each agent's card is
     pinned when its catalog syncs, and clients get that reviewed copy from
-    Sekisho, never a description that changed unseen.
+    Sekisho, never a description that changed unseen. Agents linked to a
+    Sekisho agent always get a signed token naming the caller; others get
+    one only when their catalog entry turns it on.
+    Push notifications are refused.
 - **Catalogs from Git.** MCP servers, A2A agents, skills, plugins, prompts,
   instructions and toolkits, pinned to commits. The MCP and skill catalogs use
   Obot-compatible formats; plugins use Claude Code's plugin and
@@ -186,8 +190,11 @@ and what they carried.
   access groups and `SEKISHO_ADMIN_GROUPS` name them that way. Offboarding a
   person ends their sessions, revokes their keys and hands what they own to a
   new owner, in one step.
-- **Audit** of model calls, MCP tool calls, access decisions and admin changes,
-  with filters and CSV or JSON export. Prompts and responses are not recorded.
+- **Audit** of model calls, MCP tool calls, calls to agents, access decisions
+  and admin changes, with filters and CSV or JSON export. It also records
+  account events: approving an MCP client, connecting or disconnecting an
+  account, and making a key that can use connected accounts. Tokens, prompts
+  and responses are not recorded.
 - **No licence keys, user caps or phone-home.** Kubernetes is optional.
 
 ## Using it

@@ -244,3 +244,33 @@ D242	People read the files of every published version; pending revisions, unpubl
 D243	Only an applied version can be published; it stays put when a newer one is applied; only admins publish; quarantined and removed entries stay listed without files; publishing is audited; plan 7 builds it	only a version an admin has applied	design plans
 D244	When a tool's home is not the one an install used, sekisho use changes nothing, names both folders and says to run sekisho uninstall first (the owner 2026-11-30)	use.? changes nothing	design plan4
 D245	The lock records each tool's home (none means the default); uninstall, status and shared-file counts use it; run refuses a moved home; relative folders are ignored	relative folder	design plan4
+D246	Plan 5 uses agentgateway v1.8.0 at once, before it is 14 days old, for its MCP session fixes (the owner 2026-12-01)	D246|v1\.8\.0	design plans plan5
+D247	Agents not linked to a Sekisho agent learn who is calling only when their catalog entry turns it on; list-tasks is refused for the rest (the owner 2026-12-01)	(opt-in per agent|when their catalog entry turns)	design plans plan5 README
+D248	A2A push notifications are refused in release 1 (the owner 2026-12-01)	push notifications (are )?refused	design plans README
+D249	An environment key uses its owner's connected MCP accounts only if the owner allowed it when making the key (the owner 2026-12-01)	(owner allow|opt-in per key|connected accounts)	design plans plan5 README
+D250	Bedrock stays on Converse with v1.8.0, and the gateway keeps DNS answers at most 5 s	BEDROCK_RUNTIME_CONVERSE	design plan5
+D251	extAuthz signs in MCP requests, not mcpAuthentication; its 401 is built from the path alone, the same for unknown environments	D251	design plan5
+D252	An MCP client's token works on one environment's MCP endpoint and nowhere else (RFC 8707)	nowhere else	design plan5
+D253	How MCP clients register: sekisho-<tool> clients, CIMD limits, dynamic registration limits, redirect rules	sekisho-<tool>	design plan5
+D254	Every MCP sign-in has a consent page, which also connects servers	consent page	design plan5
+D255	MCP and A2A routes remove client credentials; a 60-second subject token is exchanged, uncached, for the person's token	subject token	design plan5
+D256	Only servers the caller can use are contacted; one failing server doesn't break the others	failOpen	design plan5
+D257	Gateway routes have fixed names; tool names always start with the server's	fixed name|stable name	design plan5
+D258	MCP tool rules only allow; a server with an allow-list serves no prompts, resources or tasks	prompts, resources or tasks	design plan5
+D259	Connect links work once, for 10 minutes, and only for their own person	forwarded link	design plan5
+D260	A connection belongs to a person, server, URL and scope cap; Sekisho's client is the admin's, then CIMD, then dynamic	scope cap \(D260\)|D260	design plan5
+D261	Sekisho finds out which MCP servers need sign-in; one personal header is supported	D261	design plan5
+D262	An MCP server's 401 or 403 never reaches the client; the call fails with a connect link where one helps	D262	design plan5
+D263	MCP session IDs are bound to the person by a MAC	D263	design plan5
+D264	Keep-alives let idle MCP streams end within 2 s of a revocation; quarantine ends the streams using a server	keep-alive|sseKeepAlive	design plan5
+D265	A2A is JSON-RPC only (v1.0 and v0.3), with an allow-list of methods and strict parsing; the served card copies only named fields	D265	design plan5
+D266	The caller token: 120 s, in x-sekisho-caller, with its own typ, the entry's URL as aud, and no email, name or groups	x-sekisho-caller	design plan5
+D267	An admin can give an A2A agent a credential, one header, stored sealed	D267	design plan5
+D268	Agent tools ask_<agent> and agent_result; conversations bound to the person; plain calls stop after 270 s; MCP tasks after 10 s	270 s	design plan5
+D269	Sekisho's A2A client is its own, for v1.0 and v0.3	D269	design plan5
+D270	A private services listener serves the token exchange and Sekisho's MCP server	SEKISHO_SERVICES_LISTEN	design plan5
+D271	An environment can narrow a server's OAuth scopes; toolkits can't	D271	design plan5
+D272	sekisho connections lists, connects and disconnects MCP accounts	sekisho connections|connections.{0,3} \*\*\(D272	design plan5
+D273	The MCP endpoint's config carries x-sekisho-tool where the tool takes headers, instead of reading clientInfo (amends D230)	D273	design plan5
+D274	Audit records account events, never with a token: approving an MCP client, connecting and disconnecting an account, making a key that can use connected accounts; plan 6 (the owner 2026-12-01)	account events	design plans plan5 README
+D275	What each account event holds; a connection Sekisho ends itself is recorded as a disconnection with the reason	D275	design plans plan5
