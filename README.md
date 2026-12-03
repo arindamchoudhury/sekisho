@@ -82,16 +82,33 @@ and what they carried.
   when a coding tool needs one, so no long-lived secret is written to a
   developer's machine. CI and automation use environment keys (`sek_…`) that
   can expire, can carry their own budget, and can be suspended, resumed or
-  revoked. Revoking a key ends running sessions within seconds.
+  revoked. Revoking a key ends running sessions within seconds. Any key can
+  be narrower than its environment, limited to some of its models, MCP
+  servers and tools.
+- **Agents as service accounts.** An agent has an identity of its own, with
+  its own keys, environments, spend and budget. Admins create agents, and
+  only admins change what an agent reaches. Users and groups are given Run,
+  Call or Manage access to an agent, each separately: Run uses its identity
+  and keys, Call sends it work, and Manage edits it and gives out access.
+  Run never reaches further than the person's own access, and every agent
+  key expires within 90 days.
 - **Fail-closed.** Unknown, expired and revoked keys are always refused. If
   the gateway can't reach Sekisho's checks, requests are refused too, unless an
-  admin chooses to let that check fail open.
+  admin chooses to let that check fail open. Remote MCP servers and A2A
+  agents stay unreachable even then.
 - **Budgets** per person (in one environment or across all), per
   environment and per key, over a day, week or month. When a budget runs
   out, the next request is refused with a message naming the budget and when
   it resets.
+  - Requests already running finish, so spend can pass a limit a little.
+    An admin can make a budget a hard cap instead: each request's most it
+    could cost is held before it is let through, so spend stays within
+    the limit, at the price of refusing the last requests that might have
+    fit.
   - Spend is priced at the admin's prices for each model (input, output,
     cache reads and cache writes), or else from the gateway's model catalog.
+    Admin prices follow the catalog's higher rates for long prompts and
+    for fast service tiers, unless the admin sets a model's own.
   - A stream that ends before the provider reports its usage (Esc, a dropped
     connection, a revoked key) is charged an estimate: its prompt plus the
     answer that reached the client. Each request is charged once.
@@ -223,6 +240,8 @@ claude
 | `sekisho uninstall <env>` | Remove an environment |
 | `sekisho token` | Print a fresh token; coding tools call it as a credential helper |
 | `sekisho run <tool>` | Start a coding tool that can't fetch a fresh token itself (Gemini CLI, Qwen Code, OpenCode, Kilo CLI, Pi, Copilot CLI), through a local proxy that keeps its token fresh |
+| `sekisho mcp <env>` | Connect a coding tool to the environment's MCP endpoint over SSH or in CI; coding tools start it themselves |
+| `sekisho connections` | List, connect and disconnect your accounts on remote MCP servers |
 | `sekisho keys …` | Manage environment keys |
 | `sekisho check [path]` | Check a catalog repository, or environments kept in Git, as Sekisho would (for CI) |
 | `sekisho logout` | Sign out |
@@ -232,9 +251,9 @@ instead of signing in. The CLI runs on macOS, Linux and Windows, and keeps
 its tokens in the operating system's keyring, never in a file; no coding
 tool's config file ever holds a token.
 
-### Signing in before the CLI exists
+### Signing in without the CLI
 
-Until the CLI arrives, a token comes from the device flow (RFC 8628), which
+Without the CLI, a token comes from the device flow (RFC 8628), which
 needs only `curl` and a browser. First ask for a code:
 
 ```bash

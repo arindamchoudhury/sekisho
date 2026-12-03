@@ -3,6 +3,8 @@
 # leftover old names, and Git hygiene. Run from anywhere inside the repo:
 #   bash .claude/skills/auditing-sekisho-docs/audit.sh
 # It cannot find contradictions; the SKILL.md reading pass does that.
+# Exits 1 when decisions.tsv is malformed or the design can't be read, since
+# decisions then went unchecked. A MISSING is for a person to judge.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || (cd "$here/../../.." && pwd))"
@@ -18,9 +20,20 @@ mem="${AUDIT_MEMORY_DIR:-$HOME/.claude/projects/$(printf '%s' "$abs" | sed 's/[^
 # is a safety net: the superpowers skills save there by default.
 rules=(/.private/ /CLAUDE.local.md /docs/superpowers/)
 
+design=.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md
+tsv="$here/decisions.tsv"
+work="$(mktemp -d)" || exit 2
+trap 'rm -rf "$work"' EXIT
+
+# The design is checked in two parts: section 14, which lists every decision,
+# and the body, which is everything else. A row's keys say where it must be:
+#   design  in both, the default for a new decision
+#   body    only in the body
+#   sec14   only in section 14
 declare -A F=(
   [README]=README.md
-  [design]=.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md
+  [body]="$work/design-body.md"
+  [sec14]="$work/design-sec14.md"
   [plan1]=.private/superpowers/plans/2026-11-08-plan-1-governed-gateway-core.md
   [plan1b]=.private/superpowers/plans/2026-11-10-plan-1b-bedrock-and-azure.md
   [plan1c]=.private/superpowers/plans/2026-11-11-plan-1c-spend-accuracy.md
@@ -39,27 +52,115 @@ declare -A F=(
   [memdocs]="$mem/sekisho-internal-docs-not-in-git.md"
 )
 
+# Joins wrapped lines, so a regex can match a phrase that wraps. Headings,
+# table rows, code blocks and list items each start a line of their own.
+unwrap() {
+  awk '
+    function flush() { if (buf != "") print buf; buf = "" }
+    /^[[:space:]]*```/ { flush(); print; code = !code; next }
+    code || /^[[:space:]]*$/ || /^#/ || /^[[:space:]]*\|/ { flush(); print; next }
+    /^[[:space:]]*([-*+]|[0-9]+\.)[[:space:]]/ { flush(); buf = $0; next }
+    { sub(/^[[:space:]]+/, ""); buf = (buf == "" ? $0 : buf " " $0) }
+    END { flush() }
+  ' "$1"
+}
+
+status=0
+malformed() { echo "  MALFORMED $1"; status=1; }
+
 echo "== 1. Decision presence (review every MISSING by hand: search miss or real gap?)"
-if [ ! -f "${F[design]}" ]; then
-  echo "  skipped: the private notes aren't here (a fresh clone?)"
+
+# Check the file first. A row that loses a tab would otherwise check nothing
+# and pass. Good rows go to $work/rows, separated by \037: unlike a tab, read
+# never treats two of them as one.
+: > "$work/rows"
+total=0
+if [ ! -f "$tsv" ]; then
+  malformed "decisions.tsv: not found"
 else
-  absent=""
-  for key in "${!F[@]}"; do [ -f "${F[$key]}" ] || absent="$absent $key"; done
-  [ -n "$absent" ] && echo "  NOT FOUND, so not checked:$absent"
-  missing=0
-  while IFS=$'\t' read -r id name rx where; do
-    [ "$id" = "id" ] && continue
-    miss=""
+  [ -n "$(tail -c 1 "$tsv")" ] && malformed "decisions.tsv: no newline at the end"
+  [ "$(tr -cd '\r' < "$tsv" | wc -c)" -eq 0 ] || malformed "decisions.tsv: has CR line endings"
+  n=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n+1))
+    if [ "$n" -eq 1 ]; then
+      [ "$line" = $'id\tdecision\tregex\tmust_appear_in' ] || malformed "line 1: not the expected header"
+      continue
+    fi
+    total=$((total+1))
+    IFS=$'\037' read -r id name rx where extra <<< "${line//$'\t'/$'\037'}"
+    tabs="${line//[!$'\t']/}"
+    why=""
+    [ "${#tabs}" -eq 3 ] || why="$why; $((${#tabs}+1)) fields, not 4"
+    if [ -z "$id" ] || [ -z "$name" ] || [ -z "$rx" ] || [ -z "$where" ]; then why="$why; an empty field"; fi
+    printf '%s\n' "$line" | grep -q -E $'(^|\t) | (\t|$)' && why="$why; a space at the end of a field"
+    printf -v want 'D%02d' "$total"
+    [ "$id" = "$want" ] || why="$why; ID '$id', not $want"
+    printf '' | grep -E -- "$rx" > /dev/null 2>&1
+    [ $? -le 1 ] || why="$why; not a valid regex"
     for key in $where; do
-      f="${F[$key]:-}"
-      if [ -z "$f" ]; then miss="$miss $key(unknown-key)"; continue; fi
-      [ -f "$f" ] || continue
-      grep -q -i -E "$rx" "$f" || miss="$miss $key"
+      [ "$key" = design ] || [ -n "${F[$key]:-}" ] || why="$why; unknown key $key"
     done
-    if [ -n "$miss" ]; then echo "  MISSING $id $name ->$miss"; missing=$((missing+1)); fi
-  done < "$here/decisions.tsv"
-  total=$(($(wc -l < "$here/decisions.tsv") - 1))
-  echo "  $((total - missing)) of $total decisions present everywhere expected"
+    if [ -n "$why" ]; then
+      malformed "line $n: ${why#; }"
+    else
+      printf '%s\037%s\037%s\037%s\n' "$id" "$name" "$rx" "$where" >> "$work/rows"
+    fi
+  done < "$tsv"
+  [ "$total" -gt 0 ] || malformed "decisions.tsv: no decisions"
+fi
+
+if [ ! -d .private/superpowers ]; then
+  echo "  documents skipped: the private notes aren't here (a fresh clone?)"
+elif [ ! -f "$design" ]; then
+  echo "  NOT CHECKED: no design at $design"
+  status=1
+else
+  awk -v body="$work/body" -v sec14="$work/sec14" '
+    /^## / { in14 = /^## 14\. Decisions[[:space:]]*$/ }
+    { print > (in14 ? sec14 : body) }
+  ' "$design"
+  if [ ! -s "$work/sec14" ]; then
+    echo "  NOT CHECKED: no section 14 (## 14. Decisions) in $design"
+    status=1
+  else
+    unwrap "$work/body" > "${F[body]}"
+    unwrap "$work/sec14" > "${F[sec14]}"
+    absent=""
+    for key in "${!F[@]}"; do
+      case "$key" in body|sec14) continue ;; esac
+      if [ -f "${F[$key]}" ]; then
+        unwrap "${F[$key]}" > "$work/$key.txt"
+        F[$key]="$work/$key.txt"
+      else
+        absent="$absent $key"
+        F[$key]=""
+      fi
+    done
+    [ -n "$absent" ] && echo "  NOT FOUND, so not checked:$absent"
+    present=0
+    while IFS=$'\037' read -r id name rx where; do
+      miss=""
+      unseen=""
+      for key in $where; do
+        case "$key" in
+          design)
+            grep -q -i -E -- "$rx" "${F[body]}" || miss="$miss design(body)"
+            grep -q -i -E -- "$rx" "${F[sec14]}" || miss="$miss design(section 14)" ;;
+          *)
+            if [ -z "${F[$key]}" ]; then
+              unseen="$unseen $key"
+            else
+              grep -q -i -E -- "$rx" "${F[$key]}" || miss="$miss $key"
+            fi ;;
+        esac
+      done
+      [ -n "$miss" ] && echo "  MISSING $id $name ->$miss"
+      [ -n "$unseen" ] && echo "  NOT FULLY CHECKED $id:$unseen not found"
+      [ -z "$miss$unseen" ] && present=$((present+1))
+    done < "$work/rows"
+    echo "  $present of $total decisions present everywhere expected"
+  fi
 fi
 
 echo "== 2. Broken relative links (superseded notes may point at removed files)"
@@ -106,3 +207,4 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
 else
   echo "  not a Git repository"
 fi
+exit "$status"

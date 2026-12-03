@@ -1,124 +1,124 @@
 id	decision	regex	must_appear_in
-D01	Name is Sekisho (renamed from Mooring)	sekisho	README design plan1 plans comparison inventory agw spike memory
-D02	Key token prefix sek_	sek_	design plan1 claude
-D03	Target users: Obot users switching	obot users|switching	design comparison memory
-D04	Shape like Obot	shape|like obot|obot.s shape	design comparison memory README
-D05	All of ACH's features over time	ach.s features|everything ach|all of ach	design comparison memory claude
-D06	Ideas from APM, identity broker, Cupcake	cupcake	design README memory
-D07	Rust for server and CLI	\brust\b	README design plan1 comparison memory claude
-D08	Open source, Apache-2.0	apache-2\.0	README design plan1 comparison claude
-D09	No licence key, user cap or phone-home	licence key|license key	README design comparison
-D10	Built on unmodified agentgateway	unmodified	README design plan1 comparison memory claude
-D11	Config file now, xDS later	xds	design plan1 agw
-D12	Gateway agent next to each agentgateway	gateway agent|gateway-agent	README design plan1
-D13	Release 1 scope (control plane, catalogs+delivery, MCP sign-in, basic audit)	basic audit|mcp sign-in	design
-D14	First-hour story	first hour|first-hour	design plans
-D15	Local accounts required	local account	README design plans comparison memory
-D16	Dex as the sign-in layer	\bdex\b	README design plans comparison memory claude
-D17	Sekisho runs its own OAuth server	oauth	README design plans claude
-D18	Web UI React + TypeScript	react	README design plans comparison memory claude
+D01	Name is Sekisho (renamed from Mooring) (decided)	sekisho	README design plan1 plans comparison inventory agw spike memory
+D02	Key token prefix sek_ (decided while writing plan 1)	sek_	design plan1 claude
+D03	Target users: Obot users switching (decided)	obot users|switching	design comparison memory
+D04	Shape like Obot (decided)	shape|like obot|obot.s shape	design comparison memory README
+D05	All of ACH's features over time (decided)	ach.s features|ACH's feature set|everything ach|all of ach	design comparison memory claude
+D06	Ideas from APM, identity broker, Cupcake (decided)	cupcake	design README memory
+D07	Rust for server and CLI (decided)	\brust\b	README design plan1 comparison memory claude
+D08	Open source (decided); Apache-2.0 (our call)	apache-2\.0	README design plan1 comparison claude
+D09	No licence key, user cap or phone-home (decided)	no licence keys?, user caps? or phone-home	README design comparison
+D10	Built on unmodified agentgateway (decided)	unmodified	README design plan1 comparison memory claude
+D11	Config file now, xDS later (our call)	xds	design plan1 agw
+D12	Gateway agent next to each agentgateway (our call)	gateway agent|gateway-agent	README design plan1
+D13	Release 1 scope (control plane, catalogs+delivery, MCP sign-in, basic audit) (decided)	basic audit|mcp sign-in	design
+D14	First-hour story (decided)	first hour|first-hour	design plans
+D15	Local accounts required (decided)	local account	README design plans comparison memory
+D16	Dex as the sign-in layer (our call)	\bdex\b	README design plans comparison memory claude
+D17	Sekisho runs its own OAuth server (our call)	oauth	README design plans claude
+D18	Web UI React + TypeScript (decided)	react	README design plans comparison memory claude
 D19	Release 1 coding tools: Claude Code, Codex, Gemini CLI, OpenCode, GitHub Copilot CLI, Pi, Qwen Code, Kilo CLI (decided 2026-11-10)	\bkilo\b	README design plans comparison claude
-D20	Git mode with pull requests (GitHub first)	pull request	README design plans comparison
-D21	Each model maps to one provider; routing in release 2	routing	design comparison
-D22	One provider per API format per environment, until plan 1d lifts it (D110)	one provider per	design plan1 comparison
-D23	Budget refusal in extAuthz; rate limit records spend only	extauthz	design plan1
-D24	USD budgets per person, environment and key	per key|per environment key|BudgetScope	README design plan1 comparison
-D25	agentgateway pinned v1.7.0 until DNS fix released	v1\.7\.0	design plan1 spike claude
-D26	Session tokens 1 hour	1 hour	design
-D27	Audit kept 90 days	90 days	design
-D28	One organisation per install	organisation per install	design
-D29	Release 1 split into 8 plans plus 1b	1b	plans memory design
+D20	Git mode with pull requests (GitHub first: our call)	pull request	README design plans comparison plan3
+D21	Each model maps to one provider; routing in release 2 (our call)	routing	design comparison
+D22	One provider per API format per environment, until plan 1d lifts it (D110) (decided)	one provider per API format	design plan1 comparison
+D23	Budget refusal in extAuthz; rate limit records spend only (decided while writing plan 1)	rate-limit service only records|hook, not in the rate-limit service|rate limit \(spend charging\)	design plan1
+D24	USD budgets per person, environment and key	per key|per environment key|BudgetScope	README body plan1 comparison
+D25	agentgateway pinned v1.7.0 until plan 5's Task 1 moves to v1.8.0 (D246), the first release with the DNS fix (decided while writing plan 1)	v1\.7\.0	design plan1 spike claude
+D26	Session tokens 1 hour (our call)	JWT, 1 hour|tokens last 1 hour	design
+D27	Audit kept 90 days (our call)	kept 90 days|90 days by default	design
+D28	One organisation per install (our call)	organisation per install	design
+D29	Release 1 split into 8 plans plus 1b, 1c, 1d and 5b	eight plans|8 plans	plans memory
 D30	Internal docs never committed	committed	memdocs claude
-D31	Fail closed by default, fail-open per hook	fail.open	design plan1 plans README
-D32	Mid-stream revocation via ext_proc	ext_proc	design plan1 agw spike
-D33	Catalogs in Obot-compatible formats	obot	README design plans
-D34	Bedrock and Azure providers in plan 1b	bedrock	design plan1 plans comparison README
-D35	Client credentials stripped, not refused	stripped	design plan1
+D31	Fail closed by default, fail-open per hook, never for remote MCP servers and A2A agents (D256)	fail.open	body plan1 plans README
+D32	Mid-stream revocation via ext_proc	ext_proc	body plan1 agw spike
+D33	Catalogs in Obot-compatible formats (decided)	compatible with Obot's catalog|Obot-compatible|Obot's MCP catalogs	README design plan3
+D34	Bedrock and Azure providers in plan 1b (decided while writing plan 1)	bedrock	design plan1 plans comparison README
+D35	Client credentials stripped, not refused (decided while writing plan 1)	stripped	design plan1
 D36	Official Apache-2.0 LICENSE file in repo	license	README plan1 claude
 D37	.claude/ tracked in Git; personal notes in CLAUDE.local.md	\.claude/.? is (tracked|public)	claude memdocs memory
 D38	.private/ folder for private files, excluded from Git	\.private/	claude memdocs
-D39	Per-user MCP tokens through token exchange per server, not the credential provider	token exchange (per|on each)|oauthTokenExchange. on each	design plans agw
-D40	MCP clients can register with CIMD as well as dynamic client registration	cimd	design plans
-D41	No existence oracle on /env/ routes	existence oracle	design plans
-D42	CLI refresh token in the OS keyring, never in a file	keyring	design plans
-D43	OAuth server returns iss (RFC 9207); pre-registered clients tried first	rfc 9207	design plans
-D44	Release 1 works with clients on both MCP protocol generations (2026-07-28 and earlier)	protocol generations|2026-07-28 mcp specification and on earlier	design plans README
-D45	Owner on every catalog entry and environment, handed over at offboarding	handed over|hand-over|to a new owner	design plans README
-D46	Quarantine (kill switch) of a catalog entry in every environment	quarantin	design plans README
-D47	Budget alerts by signed webhook	alert webhook|alerts to signed webhooks	design plans README
-D48	Spend export in FOCUS format	\bfocus\b	design plans README
-D49	sekisho status reports unmanaged MCP servers and marketplaces, kept on the machine	unmanaged config|config sekisho didn.t install	design plans README
-D50	Market-research gaps placed in releases 2 and 3 (enforced settings, MCP Registry API, ID-JAG, lifecycle, scanners, risk signals; rug-pull detection, session rules, analytics)	enforced settings	design README
-D51	agentgateway-only formats stay in the rendered config and ext_mcp; hooks use standard protocols; each bump checks for features leaving open source (risk 13)	commercial edition|envoy.s standard protocols	design agw plan1
-D52	Rendered gateway configs stored encrypted; newest 10 versions kept	newest 10	design plan1
-D53	Controller retries a failed publish after 1 s and re-renders every 30 s	re-renders? every 30 s	design plan1
-D54	Each route names its environment to extAuthz (x-sekisho-env); the request path is never trusted for it	names its environment	design plan1
-D55	Spend descriptor names the key extAuthz verified (extauthz.key), not the Authorization header	extauthz\.key	design plan1
-D56	Spend descriptors carry a charge secret derived from the gateway token; without it nothing is charged	charge secret	design plan1
-D57	An OpenAI-compatible provider's models must have prices	models must have prices|models need prices	design plan1
-D58	Provider keys rotate in place (PATCH /api/v1/providers/{name}); name and kind never change	patch /api/v1/providers	design plan1
-D59	A key reaches only its provider's model endpoints: POST-only routes, ai.routes per format, default path prefix for built-in kinds	only its provider.s model endpoints|only the provider.s model endpoints|reaches only its provider	design plan1
-D60	Spend recorded in USD; one display currency per install with an admin-set exchange rate; budgets entered and shown in it	display currency	design plans README claude
-D61	Exchange rates are set by hand in release 1; an opt-in automatic daily rate comes after release 1	fetched automatically|fetching rates automatically	design
-D62	Each environment names default models (one per API format, optional small model); sekisho use writes them	default model	design plans README
-D63	Environment labels, such as a cost centre, travel with spend exports (FOCUS tags), kept per spend record	labels	design plans README
-D64	Remaining market-research items placed: R1 default model and labels; R2 rate limits, CI OIDC, egress, sandbox and approval modes, review diff and signatures, MCP Registry source; R3 inventory export, usage per entry, SIEM, CIBA; not planned: forecasts, tool search, Agent Trace	egress	design README
-D65	Bedrock and Azure providers serve the Anthropic or the OpenAI route, chosen per provider, until plan 1d (D111); Claude on Azure Foundry needs Entra credentials (plan 1b)	chosen per provider	design plan1b plans
-D66	Bedrock and Azure credentials: API key, AWS access keys (Bedrock), an Entra service principal (Azure) or the gateway's own cloud identity	service principal	design plan1b plans
-D67	Refusing built-in-provider models the catalog can't price stays in plan 6	can.t price|doesn.t price	design plans plan1b
-D68	The gateway's cloud identity, AWS access keys and Entra service principals only go to AWS or Azure hosts	only go to AWS or Azure hosts	design plan1b
-D69	Changing where a provider's requests go (base URL, region, endpoint) needs its credential again	credential again	design plan1b
-D70	Azure providers are set up by the endpoint URL the Azure portal shows	endpoint URL	design plan1b
-D71	Provider base URLs are checked for private, loopback, link-local and metadata addresses when saved; private ones need allow_private_network	allow_private_network	design plan1b plans
+D39	Per-user MCP tokens through token exchange per server, not the credential provider (our call)	token exchange (per|on each)|oauthTokenExchange. on each|exchanges at Sekisho for the person's token	design plans agw plan5
+D40	MCP clients can register with CIMD as well as dynamic client registration (our call)	cimd	design plans plan5
+D41	No existence oracle on /env/ routes (our call)	existence oracle	design plans plan5
+D42	CLI refresh token in the OS keyring, never in a file (our call)	keyring	design plans plan4
+D43	OAuth server returns iss (RFC 9207); pre-registered clients tried first (decided)	rfc 9207|.iss. in authorisation responses|Pre-registered:.{0,4} .sekisho-<tool>	design plans plan5
+D44	Release 1 works with clients on both MCP protocol generations (2026-07-28 and earlier) (decided)	protocol generations|2026-07-28 mcp specification and on earlier|the gateway half of risk 12	design plans README plan5
+D45	Owner on every catalog entry and environment, handed over at offboarding (decided)	handed over|hand-over|to a new owner	design plans README
+D46	Quarantine (kill switch) of a catalog entry in every environment (decided)	quarantin	design plans README plan3
+D47	Budget alerts by signed webhook (decided)	alert webhook|alerts to signed webhooks	design plans README
+D48	Spend export in FOCUS format (decided)	\bfocus\b	design plans README
+D49	sekisho status reports unmanaged MCP servers and marketplaces, kept on the machine (decided)	unmanaged config|config sekisho didn.t install	design plans README plan4
+D50	Market-research gaps placed in releases 2 and 3 (enforced settings, MCP Registry API, ID-JAG, lifecycle, scanners, risk signals; rug-pull detection, session rules, analytics) (decided)	enforced settings	design README
+D51	agentgateway-only formats stay in the rendered config and ext_mcp; hooks use standard protocols; each bump checks for features leaving open source (risk 13) (our call)	commercial edition|envoy.s standard protocols	design agw plan1
+D52	Rendered gateway configs stored encrypted; newest 10 versions kept (our call)	newest 10	design plan1
+D53	Controller retries a failed publish after 1 s and re-renders every 30 s (our call)	re-renders? every 30 s	design plan1
+D54	extAuthz gets the environment from x-sekisho-env, which the gateway's config sets over any copy the client sends: a route's own literal until plan 1d and on plan 5's MCP routes; from plan 1d, the raw path's second segment on model routes (D120) (our call)	names its environment to	design plan1
+D55	Spend descriptor names the key extAuthz verified (extauthz.key), not the Authorization header (our call)	extauthz\.key	design plan1
+D56	Spend descriptors carry a charge secret derived from the gateway token; without it nothing is charged (our call)	charge secret	design plan1
+D57	An OpenAI-compatible provider's models must have prices, except, from plan 1d, those agentgateway's catalog has under the provider's catalog key (our call)	models must have prices.{0,400}catalog key|needs? (a )?prices? unless.{0,200}catalog key	design plan1d
+D58	Provider keys rotate in place (PATCH /api/v1/providers/{name}); name and kind never change (our call)	patch /api/v1/providers	design plan1
+D59	A key reaches only its provider's model endpoints: until plan 1d by POST-only routes and ai.routes per format, since then by D120's authorization rule; built-in kinds still get a default path prefix (our call)	only its provider.s model endpoints|only the provider.s model endpoints|reaches only its provider	design plan1
+D60	Spend recorded in USD; one display currency per install with an admin-set exchange rate; budgets entered and shown in it (decided)	display currency	design plans README claude
+D61	Exchange rates are set by hand in release 1; an opt-in automatic daily rate comes after release 1 (decided)	fetched automatically|fetching rates automatically	design
+D62	Each environment names default models (one per API format, optional small model); sekisho use writes them (decided)	default model	design plans README plan3 plan4
+D63	Environment labels, such as a cost centre, travel with spend exports (FOCUS tags), kept per spend record (decided)	labels	design plans README plan3
+D64	Remaining market-research items placed: R1 default model and labels; R2 rate limits, CI OIDC, egress, sandbox and approval modes, review diff and signatures, MCP Registry source; R3 inventory export, usage per entry, SIEM, CIBA; not planned: forecasts, tool search, Agent Trace (decided)	egress	design README
+D65	Bedrock and Azure providers serve the Anthropic or the OpenAI route, chosen per provider, until plan 1d (D111); Claude on Azure Foundry needs Entra credentials (plan 1b) (decided)	chosen per provider	design plan1b plans
+D66	Bedrock and Azure credentials: API key, AWS access keys (Bedrock), an Entra service principal (Azure) or the gateway's own cloud identity (decided)	service principal	design plan1b plans
+D67	Refusing built-in-provider models the catalog can't price stays in plan 6 (decided)	can.t price|doesn.t price	design plans plan1b
+D68	The gateway's cloud identity, AWS access keys and Entra service principals only go to AWS or Azure hosts (our call)	only go to AWS or Azure hosts	design plan1b
+D69	Changing where a provider's requests go (base URL, region, endpoint) needs its credential again (our call)	credential again	design plan1b
+D70	Azure providers are set up by the endpoint URL the Azure portal shows (our call)	endpoint URL	design plan1b
+D71	Provider base URLs are checked for private, loopback, link-local and metadata addresses when saved; private ones need allow_private_network (decided)	allow_private_network	design plan1b plans
 D72	Plan 8's Helm chart blocks cloud metadata addresses from agentgateway	metadata addresses	design plans
-D73	Recorded spend stays close to the provider's bill (plan 1c)	close to the provider.s bill	design plans plan1c
-D74	A stream that ends early is charged an estimate: the provider's counts where reported, the prompt from agentgateway's tokenizer, the answer from the text that reached the client	charged an estimate	design plans plan1c
-D75	An admin's prices win over agentgateway's catalog whatever model name the provider reports	win over agentgateway.s catalog	design plans plan1c
-D76	Model prices have four parts (input, output, cache read, cache write), with the provider's usual ratios as defaults	cache.write	design plans plan1c
-D77	A model without an admin price keeps agentgateway's catalog cost; Sekisho keeps a copy of the catalog to price estimates (our call)	copy of agentgateway.s catalog	design plans plan1c
+D73	Recorded spend stays close to the provider's bill (plan 1c) (decided)	close to the provider.s bill	design plans plan1c
+D74	A stream that ends early is charged an estimate: the provider's counts where reported, the prompt from agentgateway's tokenizer, the answer from the text that reached the client (decided)	charged an estimate	design plans plan1c
+D75	An admin's prices win over agentgateway's catalog whatever model name the provider reports (decided)	win over agentgateway.s catalog	design plans plan1c
+D76	Model prices have four parts (input, output, cache read, cache write), with the provider's usual ratios as defaults; from D285 they follow the catalog's long-context and service-tier ratios too (decided)	cache.write	design plans plan1c
+D77	A model without an admin price keeps agentgateway's catalog cost; Sekisho keeps a copy of the catalog to price estimates; the copy keeps the catalog's tiers from D286 (our call)	copy of agentgateway.s catalog	design plans plan1c
 D78	The rate-limit service answers at once and records spend on a task of its own (our call)	task of its own	design plan1c
 D79	Each estimated charge is logged; a request with no price anywhere is logged as a warning (our call)	logged as a warning	design plan1c
-D80	A stream agentgateway never reports is charged its estimate by the rate-limit service once the stream hook's tally ends; a later report is refused (our call)	never reports	design plan1c
+D80	A stream agentgateway never reports is charged its estimate by the rate-limit service once the stream hook's tally ends; a later report is refused (our call)	records? each request's start	design plan1c
 D81	A stream that ended before any answer reached the client (agentgateway's own error) is charged nothing (our call)	before any answer reached the client	design plan1c
-D82	Session tokens are checked by Sekisho's extAuthz on model routes, not by agentgateway's jwtAuth, and extAuthz names the person each charge goes to (our call, plan 2)	checks session tokens itself	design
-D83	Session tokens are Ed25519 JWTs; signing keys rotate every 30 days and on demand; a new key is published a minute before it signs (our call)	published a minute before	design
+D82	Session tokens are checked by Sekisho's extAuthz on model routes, not by agentgateway's jwtAuth, and extAuthz names the person each charge goes to (our call, plan 2)	checks session tokens itself, not|session tokens are checked by Sekisho's|.extAuthz. and the stream guard verify JWTs	design plan2
+D83	Session tokens are Ed25519 JWTs; signing keys rotate every 30 days and on demand; a new key is published a minute before it signs (our call)	published a minute before|published 60 s before it signs	design plan2
 D84	Refresh tokens rotate on every use; a session ends after 30 days without a refresh; a rotated token presented again ends the session, except within 10 s (our call)	30 days without a refresh	design plan2
-D85	One Dex refresh token per user, shared by their sessions, replayed under a lock on a task the client can't cancel (our call, from ACH)	one Dex refresh token per user	design
-D86	A daily check at Dex of every owner of an active environment key (our call, from ACH)	daily check at Dex	design
-D87	Dex's sessions_enabled stays off; only api_connectors_crud is on; Dex sign-ins end by RevokeRefresh (our call)	sessions_enabled.{0,30}stays off	design
-D88	Sekisho registers itself as a client of Dex through Dex's gRPC API (our call)	registers itself as a client of Dex	design
-D89	Users are matched by Dex's subject or a local account's Dex user ID, never linked by email (our call, as Obot)	never links? accounts by email|never linked by email	design
+D85	One Dex refresh token per user, shared by their sessions, replayed under a lock on a task the client can't cancel (our call, from ACH)	one Dex refresh token per user|user's one Dex refresh token	design plan2
+D86	A daily check at Dex of every owner of an active environment key (our call, from ACH)	daily check at Dex|owner of an active environment key, once a day	design plan2
+D87	Dex's sessions_enabled stays off; only api_connectors_crud is on; Dex sign-ins end by RevokeRefresh (our call)	sessions_enabled.{0,50}stays? off	design plan2
+D88	Sekisho registers itself as a client of Dex through Dex's gRPC API (our call)	registers itself as a client of Dex|its own client registration	design plan2
+D89	Users are matched by Dex's subject or a local account's Dex user ID, never linked by email (our call, as Obot)	never links? accounts by email|never linked by email|never by email	design plan2
 D90	Sekisho groups can hold any user; Dex's connectors set which upstream claim carries groups (our call)	Sekisho groups can hold any user	design
 D91	Admins by mark or SEKISHO_ADMIN_GROUPS, read live; environment access only through access groups, no implicit access for admins (our call)	no implicit access	design
 D92	The bootstrap token only creates the first admin on /setup; sekisho admin-link recovers a lost admin (our call, as Obot)	admin-link	design plans plan2
-D93	Setup links work once for 7 days; bcrypt at cost 12 for Dex; a reset ends the person's sessions (our call)	bcrypt at cost 12	design
+D93	Setup links work once for 7 days; bcrypt at cost 12 for Dex; a reset ends the person's sessions (our call)	bcrypt (hashes, |at )cost 12	design plan2
 D94	Environment owners arrive in plan 2 with offboarding; catalog entries' owners stay in plan 3	environment owners	plans plan2
 D95	Offboarding disables the person and hands everything to one new owner; users are disabled, never deleted, in release 1 (our call)	disabled, never deleted	design
 D96	A key is invalid while its owner is disabled, refused at Dex or outside the access groups, and works again once access returns (our call)	works again once access returns	design
 D97	Keys are created by their owner; admins list, suspend, resume and revoke anyone's keys (our call)	created by their owner	design plan2
 D98	OAuth details: 60 s codes with PKCE S256, 10-minute device codes, the pre-registered sekisho-cli client with loopback redirects (our call)	sekisho-cli	design plan2
-D99	Dex's gRPC port is never published; browsers reach Dex at its issuer, Sekisho over the private network (our call)	gRPC port is never published	design
-D100	Every coding tool reaches an environment's A2A agents as tools on its MCP endpoint, served by Sekisho and relayed over A2A (decided 2026-11-12)	tools? on (its|the environment.s) MCP endpoint	README design plans
+D99	Dex's gRPC port is never published; browsers reach Dex at its issuer, Sekisho over the private network (our call)	gRPC port is (plaintext on the private network and )?never published	design plan2
+D100	Every coding tool reaches an environment's A2A agents as tools on its MCP endpoint, served by Sekisho and relayed over A2A (decided 2026-11-12)	as (a )?tools? on (its|the environment.s) MCP endpoint|ask_<agent>\(message	README design plans plan5
 D101	Gemini CLI's own remote-agent files for A2A agents are placed in release 2 (our call)	remote-agent files	design plans
-D102	Every local MCP server names an exact package version or image digest; an entry without one is refused at sync (decided 2026-11-12)	exact (package )?versions?	README design plans
-D103	How local MCP servers are pinned: Obot's three runtimes only, npm @version and Python == or @, container tags resolved to digests at sync, plugins' MCP servers checked too (our call)	resolved to (its |their )?digests?	design plans
+D102	Every local MCP server names an exact package version or image digest; an entry without one is refused at sync (decided 2026-11-12)	exact (package )?versions?	README design plans plan3
+D103	How local MCP servers are pinned: Obot's three runtimes only, npm @version and Python == or @, container tags resolved to digests at sync, plugins' MCP servers checked too (our call)	resolved to (its |their )?digests?	design plans plan3
 D104	Dex's HTTP 500 at refresh is unavailable, never a refusal: with Dex v2.46.1 the daily check catches only dead Dex tokens, leavers are offboarded in Sekisho (decided 2026-11-12)	dead Dex tokens?	design plan2
-D105	Each A2A agent's MCP tool has a name of its own on the environment's MCP endpoint (our call)	name of its own	design plans
-D106	An A2A agent's MCP tool goes through the same checks as the A2A route: access, the caller's identity and the call's record, once (our call)	same checks as the A2A route	design plans
-D107	Long A2A tasks: progress at least every 30 seconds, an MCP task for clients that declare the MCP tasks extension and a plain call for the rest, resubscribe or GetTask after a dropped stream (our call)	MCP tasks extension	design plans
-D108	A2A answers keep non-text parts: data parts as JSON, files as MCP resource links or embedded resources (our call)	non-text parts	design plans
-D109	Release 1 also serves open-weight models rented from hosts such as Scaleway, beside Claude and GPT (decided 2026-11-13)	open-weight	design plans README
-D110	Each environment chooses a provider by model: the one-provider-per-format limit is lifted in release 1, in plan 1d after plan 2, through one agentgateway llm block (decided 2026-11-13, after risk 9's spike)	provider by model	design plans comparison
-D111	From plan 1d one Bedrock or Azure provider serves every coding tool, replacing D65's route chosen per provider (decided 2026-11-13)	serves every (coding )?tool	design plans
-D112	Host presets: agentgateway's open-weight hosts plus Scaleway, fields editable, catalog prices where agentgateway knows the model (decided 2026-11-13)	host presets?	design plans
-D113	An OpenAI-compatible provider declares the APIs its host speaks (Chat Completions; Anthropic Messages and Responses where served); every tool reaches its models, passed through or translated (our call)	APIs its host speaks	design plans
+D105	Each A2A agent's MCP tool has a name of its own on the environment's MCP endpoint (our call)	tool has a name of its own|ask_<agent>\(message	design plans plan5
+D106	An A2A agent's MCP tool goes through the same checks as the A2A route: access, the caller's identity and the call's record, once (our call)	same checks as the A2A route|so do an agent's tool and its A2A route	design plans plan5
+D107	Long A2A tasks: progress at least every 30 seconds, an MCP task for clients that declare the MCP tasks extension and a plain call for the rest, resubscribe or GetTask after a dropped stream (our call)	MCP tasks extension|D107's 30 s	design plans plan5
+D108	A2A answers keep non-text parts: data parts as JSON, files as MCP resource links or embedded resources (our call)	non-text parts|data parts become JSON	design plans plan5
+D109	Release 1 also serves open-weight models rented from hosts such as Scaleway, beside Claude and GPT (decided 2026-11-13)	open-weight	design plans README plan1d
+D110	Each environment chooses a provider by model: the one-provider-per-format limit is lifted in release 1, in plan 1d after plan 2 (decided 2026-11-13, after risk 9's spike); one agentgateway llm block does it (our call, D120)	provider by model	design plans comparison plan1d
+D111	From plan 1d one Bedrock or Azure provider serves every coding tool, replacing D65's route chosen per provider (decided 2026-11-13)	serves every (coding )?tool	design plans plan1d
+D112	Host presets: agentgateway's open-weight hosts plus Scaleway (decided 2026-11-13); their fields stay editable, and agentgateway's catalog prices the models it knows (our call)	host presets?	design plans plan1d
+D113	An OpenAI-compatible provider declares the APIs its host speaks (Chat Completions; Anthropic Messages and Responses where served); every tool reaches its models, passed through or translated (our call)	APIs its host speaks	design plans plan1d
 D114	Model names stay unique across Sekisho and are the IDs providers know: one host per model ID until release 2's model aliases; each default model must be one its format can reach (our call; amended 2026-11-15)	unique across Sekisho	design plan1d
-D115	An OpenAI-compatible provider's cache prices default to its input price (our call)	cache prices default to its input price	design plans
+D115	An OpenAI-compatible provider's cache prices default to its input price (our call)	cache prices default to its input price|Default cache prices \(D115	design plans plan1d
 D116	Prices don't vary by time of day; agentgateway's DeepSeek price is the off-peak one, and the docs say so (our call)	off-peak	design plans
 D117	Budgets stay in USD in release 1; a self-hosted model gets a notional price; token and request budgets come with release 2's rate limits (our call)	notional price	design
-D118	Claude Code's main, Opus, Sonnet, Haiku and subagent model settings are all written from the environment's default and small models (our call)	subagent model	design plans
+D118	Claude Code's main, Opus, Sonnet, Haiku and subagent model settings are all written from the environment's default and small models (our call)	subagent models?( are|\) is) (all )?written|subagent model\)|CLAUDE_CODE_SUBAGENT_MODEL. \(the default\)	design plans plan4
 D119	Models agentgateway's catalog marks deprecated are shown and warned about in plan 6, shown in plan 7 (our call)	marks .?deprecated	design plans
-D120	From plan 1d the model routes are one llm block: environment from the path, an authorization rule admits only POST to model endpoints, charges read the environment from request metadata, environment names lowercase letters, digits and hyphens (our call)	request metadata	design plans
+D120	From plan 1d the model routes are one llm block: environment from the path, an authorization rule admits only POST to model endpoints, charges read the environment from request metadata, environment names lowercase letters, digits and hyphens (our call)	request metadata	design plans plan1d
 D121	Local account passwords: at least 15 characters and at most 72 bytes, refused when easy to guess, no composition rules (decided 2026-11-14, NIST SP 800-63B-4)	at least 15 characters|15 characters to 72 bytes	design plan2
 D122	zxcvbn judges local account passwords: its top score (more than 10^10 guesses), with the account's email and name and Sekisho's name as context (our call)	zxcvbn	design plan2
 D123	No SAML in release 1: Dex v2.46.1 gives a SAML sign-in no refresh token, so identity providers connect through OIDC (decided 2026-11-14)	no .?SAML	design plan2 README comparison
@@ -137,147 +137,152 @@ D135	extAuthz refuses a model the environment doesn't list (404 model_not_found,
 D136	An environment's OpenAI-format default model must be one both Chat Completions and the Responses API reach, since Codex sends Responses (our call)	both Chat Completions and (the )?Responses	design plans plan1d
 D137	Model routes take no query but beta=true and alt=sse, and remove every client credential header, Authorization included, before the provider; a Sekisho token in Gemini's ?key= never reaches Google (plan 1's M5, moved from plan 4) (our call)	alt=sse	design plans plan1d
 D138	Each provider's credential is written once, in the llm block's providers list, which model entries name (our call)	providers list|list of (reusable )?providers	design plan1d
-D139	Default cache ratios follow the model: Claude on Bedrock (anthropic.claude in the ID) and Azure (names starting with claude) takes Anthropic's, other Bedrock and Azure models OpenAI's (our call)	anthropic\.claude	design plan1d
+D139	Default cache ratios follow the model: Claude on Bedrock (anthropic.claude in the ID) and Azure (names starting with claude) takes Anthropic's, other Bedrock and Azure models OpenAI's (our call)	containing .anthropic\.claude|Claude on Bedrock \(.anthropic\.claude|default cache ratios follow the model	design plan1d
 D140	A provider base URL with user info, a query or a fragment is refused, since agentgateway refuses such a baseUrl when it loads the config (our call)	(user name, password|user info), (a )?query (or|and) (a )?fragment	design plan1d
-D141	Release 1: sekisho check runs a catalog sync's rules and Git-mode environment validation in CI, offline or with --server (decided 2026-11-15)	sekisho check	design plans README
-D142	Release 1: installs work where developer machines reach only Sekisho and internal mirrors; the CLI fetches skills, plugins and prompts from Sekisho; install-wide npm and Python registries for local MCP servers; docs for a restricted install (decided 2026-11-15)	internal mirrors	design plans README
+D141	Release 1: sekisho check runs a catalog sync's rules and Git-mode environment validation in CI, offline or with --server (decided 2026-11-15)	sekisho check	design plans README plan4
+D142	Release 1: installs work where developer machines reach only Sekisho and internal mirrors; the CLI fetches skills, plugins, prompts and instructions from Sekisho; install-wide npm and Python registries for local MCP servers; docs for a restricted install (decided 2026-11-15)	internal mirrors	design plans README
 D143	Release 2: local mode, ungoverned installs from Git or a folder with no server, as ACH's ach-cli local (decided 2026-11-15)	local mode	design
 D144	Release 3: SBOM export (CycloneDX, SPDX) as one format of the dated inventory export (decided 2026-11-15)	SBOM	design
 D145	Not planned: APM's tighten-only source policy, packages that depend on other packages, and Sekisho mirroring package registries itself (decided 2026-11-15)	tighten-only|source policy	design comparison
-D146	Plugins packed with Microsoft APM (apm pack's Claude Code plugin bundle) are read as ordinary plugins; their agents and instructions reach each tool; APM's own source layout is not read; plan 3 decides on checking the bundle's embedded hashes (decided 2026-11-15)	apm pack	design plans README
+D146	Plugins packed with Microsoft APM (apm pack's Claude Code plugin bundle) are read as ordinary plugins; their agents and instructions reach each tool; APM's own source layout is not read (decided 2026-11-15); a sync checks the bundle's embedded hashes (our call, D169)	committing what .apm pack|packed with Microsoft APM|packed with APM \(|what Microsoft APM's .apm pack|including APM's bundles	design plans README plan3
 D147	Release 1 (plan 8): each sealed value names the data key that sealed it, and data keys are wrapped by the install key, so either can be rotated without re-encrypting every record (decided 2026-11-15)	data key	design plans
-D148	Release 2: AWS KMS, Azure Key Vault or Google Cloud KMS can wrap the data keys, as Obot offers (decided 2026-11-15)	Key Vault	design
+D148	Release 2: AWS KMS, Azure Key Vault or Google Cloud KMS can wrap the data keys, as Obot offers (decided 2026-11-15)	Key Vault|cloud KMS wraps the data keys	design
 D149	Release 1 (plan 8): an optional SEKISHO_ADMIN_LISTEN serves the admin API and admin pages only there, for an internal-only Service; admins still sign in on every request (decided 2026-11-15)	SEKISHO_ADMIN_LISTEN	design plans
 D150	Release 3: a trusted chat bridge acts for a person only after that person consented and where an admin's rule allows it, through RFC 8693 actor tokens and release 2's workload identity (decided 2026-11-15)	chat bridge	design
-D151	Reversed the same day by D152 and D155: agents no longer run only on people's environment keys, and keys can be narrower than their environment (decided 2026-11-15)	reverses the	design
-D152	Agents are service accounts, as Databricks' service principals: an identity of their own, created by admins, with keys they own, their own environment access, spend and budget (decided 2026-11-15)	service account	design plans comparison
-D153	Users and groups are given three kinds of access to an agent, each separately: Run (use its identity and keys), Call (send it work), Manage (edit it, give out access) (decided 2026-11-15)	Run, Call (and|or) Manage	design plans
+D151	Reversed the same day by D152 and D155: agents no longer run only on people's environment keys, and keys can be narrower than their environment (decided 2026-11-15)	keys were enough|owned by people were enough	design
+D152	Agents are service accounts, as Databricks' service principals: an identity of their own, created by admins, with keys they own, their own environment access, spend and budget (decided 2026-11-15)	service account	design plans comparison README
+D153	Users and groups are given three kinds of access to an agent, each separately: Run (use its identity and keys), Call (send it work), Manage (edit it, give out access) (decided 2026-11-15)	given Run, Call or Manage|Run, Call and Manage access given|Run \(use its identity\), Call	design plans README
 D154	Release 1 relays calls to agents running wherever their owners deploy them, as ACH; release 2 can also start an agent for each session in an isolated workload, with hosted MCP servers (decided 2026-11-15)	agent for each session	design
-D155	Any environment key, a person's or an agent's, can be limited to some of its environment's models, MCP servers and tools; sign-in sessions are never narrowed (decided 2026-11-15; the shape is our call)	narrower than (its|their) environment	design plans
+D155	Any environment key, a person's or an agent's, can be limited to some of its environment's models, MCP servers and tools; sign-in sessions are never narrowed (decided 2026-11-15; the shape is our call)	narrower than (its|their) environment	design plans README
 D156	Agents reach environments through Sekisho groups; their keys are environment keys owned by the agent, each invalid while its creator lacks Run; no OAuth client-credentials grant in release 1; an agent's spend, including called work, is charged to it (our call 2026-11-15)	client-credentials grant	design
 D157	Plan 5b, after plan 5, builds agents and narrower keys (our call 2026-11-15)	plan 5b	design plans
-D158	Run never reaches further than the person's own access: agent keys only for environments the creator can use, invalid while they can't; a coding tool started as an agent reaches only environments both may use (decided 2026-11-15)	Run never reaches further	design plans
-D159	Only admins put agents in groups, and so give them environments; Manage edits name, description, budget and A2A link and gives out access (decided 2026-11-15)	Only admins (change what an agent reaches|put agents in groups)	design plans
+D158	Run never reaches further than the person's own access: agent keys only for environments the creator can use, invalid while they can't; a coding tool started as an agent reaches only environments both may use (decided 2026-11-15)	Run never reaches further	design plans README
+D159	Only admins put agents in groups, and so give them environments; Manage edits name, description, budget and A2A link and gives out access (decided 2026-11-15)	Only admins (change what an agent reaches|put agents in groups)	design plans README
 D160	An agent linked to an A2A entry gets a signed short-lived token naming the caller with every call in release 1, and audit records the caller; acting on behalf of the caller waits for release 3's consent flows (decided 2026-11-15)	signed token naming the caller	design plans
-D161	Every key an agent owns expires within 90 days; workload identity replaces stored keys in release 2 (decided 2026-11-15)	90 days	design plans
-D162	The gateway agent writes the latest config once more after 2 s with no newer version, since agentgateway v1.7.0 can miss a write that lands while it reloads (decided 2026-11-16)	writes? the latest config once more	design plans
-D163	Sekisho pins each A2A agent's card at catalog sync and serves that reviewed copy, with Sekisho's URLs and sign-in schemes; a changed card is an update an admin applies (decided 2026-11-17)	(serves the reviewed card|reviewed copy)	design plans plan3 README
-D164	Each catalog source has one kind (catalog, skills, plugins, prompts, environments); its first sync applies itself, later syncs wait for an admin's apply of the whole source; refused entries keep their version, entries gone upstream keep their last, marked removed (our call 2026-11-17)	first sync (is applied|applies itself)	design plan3
-D165	Sources are read with the server's git, hardened as ACH (https only, token in the environment, no submodules or redirects, host checked and pinned with http.curloptResolve), at most 100 MiB and 5 minutes (our call 2026-11-17)	curloptResolve	design plan3
-D166	Every synced file of skills, plugins and prompts is kept in PostgreSQL once per SHA-256; 10 MiB a file, 50 MiB and 5,000 files an entry; symlinks and escaping paths refused (our call 2026-11-17)	5,000 files	design plan3
+D161	Every key an agent owns expires within 90 days; workload identity replaces stored keys in release 2 (decided 2026-11-15)	agent key expires within 90 days|expiring within 90 days|agent keys expire	design plans README
+D162	The gateway agent writes the latest config once more after 2 s with no newer version, since agentgateway v1.7.0 can miss a write that lands while it reloads (decided 2026-11-16)	writes? the latest config once more	design plans plan1d
+D163	Sekisho pins each A2A agent's card at catalog sync and serves that reviewed copy, with Sekisho's URLs and sign-in schemes; a changed card is an update an admin applies (decided 2026-11-17)	(serves the reviewed card|reviewed copy)|The served card never contains	design plans plan3 README plan5
+D164	Each catalog source has one kind (catalog, skills, plugins, prompts, environments, and instructions from D220); its first sync applies itself, later syncs wait for an admin's apply of the whole source; refused entries keep their version, entries gone upstream keep their last, marked removed (our call 2026-11-17)	first sync (is applied|applies itself)	design plan3
+D165	Sources are read with the server's git, hardened as ACH (https only, token in the environment, no submodules or redirects, host checked and pinned with http.curloptResolve), at most 100 MiB and 5 minutes (our call 2026-11-17)	pinned with .http\.curloptResolve|5 minutes \(D165\)	design plan3
+D166	Every synced file of skills, plugins, prompts and instructions is kept in PostgreSQL once per SHA-256; 10 MiB a file, 50 MiB and 5,000 files an entry; symlinks and escaping paths refused (our call 2026-11-17)	5,000 files|\(D166\)	design plan3
 D167	Catalog entry names are 1-64 lowercase letters, digits and single hyphens (the Agent Skills rule); a bare reference must be unique among its kind and stays bound to its entry once saved (our call 2026-11-17)	(stays bound|bound to the entry)	design plan3
 D168	APM's critical hidden characters (bidi overrides and isolates, tag characters, supplementary variation selectors) refuse an entry at sync; its warnings are listed; sensitive configuration values in a catalog are refused (our call 2026-11-17)	(calls critical|critical hidden)	design plan3
-D169	An APM bundle's pack.bundle_files hashes are checked at sync as apm install checks them (present, matching, nothing unlisted but apm.lock.yaml and plugin.json, no symlinks); a failing plugin is refused (our call 2026-11-17)	bundle_files	design plan3
+D169	An APM bundle's pack.bundle_files hashes are checked at sync as apm install checks them (present, matching, nothing unlisted but apm.lock.yaml and plugin.json, no symlinks); a failing plugin is refused (our call 2026-11-17)	pack\.bundle_files. (is |hashes are )?checked|file hashes in APM	design plan3 README
 D170	A marketplace's plugins come from its own repository; another repository's plugin is refused with a reason to add it as a source; a plugin's manifest is .claude-plugin/plugin.json or plugin.json (our call 2026-11-17)	own repository	design plan3
-D171	Each applied entry records when it was applied; sekisho use passes that as npx --before and uvx --exclude-newer (read in npm v11 and uv, not run); registry credentials per registry host (our call 2026-11-17)	exclude-newer	design plan3 plans
-D172	Labels: at most 32; keys 1-63 lowercase letters, digits, . _ -, starting and ending alphanumeric, the sekisho prefix reserved; values 1-256 characters without control characters; YAML scalars read as text (our call 2026-11-17)	at most 32	design plan3
-D173	A default model named for a format must be a listed model that format reaches; the small model a listed model; the API answers each format's effective default (our call 2026-11-17)	(effective default|default as named)	design plan3
+D171	Each applied entry records when it was applied; sekisho use passes that as npx --before and uvx --exclude-newer (D200 settles each runner's cutoff; plan 4's e2e tests run both); registry credentials per registry host (our call 2026-11-17)	exclude-newer	design plan3 plans plan4
+D172	Labels: at most 32; keys 1-63 lowercase letters, digits, . _ -, starting and ending alphanumeric, the sekisho prefix reserved; values 1-256 characters without control characters; YAML scalars read as text (our call 2026-11-17)	at most 32 (per|label)|at most 32; key|\(D172\)	design plan3
+D173	A default model named for a format must be a listed model that format reaches; the small model a listed model; the API answers each format's effective default (our call 2026-11-17)	effective default|default as named|\(D173\)	design plan3
 D174	The environment YAML has the API's JSON fields plus kind: Environment; owners and budgets stay in Sekisho's API, also in Git mode (our call 2026-11-17)	kind: Environment	design plan3
 D175	Git mode: one environments source polled every minute and applied on each new commit, never deleting an environment; proposals open GitHub pull requests through REST API 2026-03-10 with a token Sekisho holds (our call 2026-11-17)	2026-03-10	design plan3
-D176	Obot import: Obot's URL forms; openapi, composite, URL templates and tunnels refused; hosting-only fields listed; vMCPs offered as environments with differences listed (our call 2026-11-17)	(composite|URL templates)	design plan3
-D177	Quarantine history is stored in plan 3, quarantined servers and agents dropped from the gateway in plan 5, audit events and alerts in plan 6 (our call 2026-11-17)	quarantine history	design plan3 plans
+D176	Obot import: Obot's URL forms; openapi, composite, URL templates and tunnels refused; hosting-only fields listed; vMCPs offered as environments with differences listed (our call 2026-11-17)	.composite., remote URL templates|refused or listed \(D176\)|differences listed \(D176\)	design plan3
+D177	Quarantine history is stored in plan 3, quarantined servers and agents dropped from the gateway in plan 5, audit events and alerts in plan 6 (our call 2026-11-17)	quarantine history|each quarantine and its lifting|leaves out quarantined	design plan3 plans plan5
 D178	Everything Sekisho fetches itself is address-checked each time and connected to the checked address, without redirects; TLS through rustls with ring and the OS's roots, not aws-lc-rs (our call 2026-11-17)	(rustls|ring provider)	design plan3
-D179	A remote MCP server's catalog entry caps the OAuth scopes Sekisho requests, an environment can narrow it; step-ups only within the cap; tokens beyond the cap not stored; tokens per user, server and cap; plan 5 (our call 2026-11-17)	(scope caps?|cap the scopes)	README design plans
+D179	A remote MCP server's catalog entry caps the OAuth scopes Sekisho requests, an environment can narrow it; step-ups only within the cap; tokens beyond the cap not stored; tokens per user, server, URL and cap (the URL from D260, so a token never goes to a server that moved); plan 5 (our call 2026-11-17)	(scope caps?|cap the scopes)	README design plans plan5
 D180	A cache-rebuild report in plan 6: cache-read and cache-write spend, the share of input read from the cache and estimated cache rebuilds after idle breaks, by person, environment, key and model (decided 2026-11-17)	cache rebuilds?	README design plans
-D181	Toolkits: reusable sets of catalog entries (MCP servers, A2A agents, skills, plugins, prompts) that several environments list; a toolkit is a catalog entry read from Git, applied like any entry, with an owner and quarantine (decided 2026-11-17)	toolkit	README design plan3 plans comparison
+D181	Toolkits: reusable sets of catalog entries (MCP servers, A2A agents, skills, plugins, prompts, instructions) that several environments list; a toolkit is a catalog entry read from Git, applied like any entry, with an owner and quarantine (decided 2026-11-17)	toolkit	README design plan3 plans comparison
 D182	Toolkits hold catalog entries only, never models; models, access, budgets, keys, labels and the notice stay on environments (decided 2026-11-17)	(entries only|never models)	README design plan3 plans
-D183	Toolkits are built in plan 3 before its environments task (Task 7b), so environments list toolkits from the start (decided 2026-11-17)	(before (its |the )?environments task|before Task 8)	design plan3 plans
+D183	Toolkits are built in plan 3 before its environments task (Task 7b), so environments list toolkits from the start (decided 2026-11-17)	(before (its |the )?environments task|before Task 8)	sec14 plan3 plans
 D184	Toolkits are written in Sekisho's catalog format (kind: Toolkit) in catalog sources, with no source kind of their own (our call 2026-11-17)	kind: Toolkit	design plan3 plans
-D185	A toolkit's references follow the environments' rules and are bound to entries when a sync records its version, staying bound; no entry or an ambiguous one refuses that version; toolkits don't contain toolkits (our call 2026-11-17)	(bound to entries|bound at sync|binds each new toolkit)	design plan3 plans
+D185	A toolkit's bare reference first means its own source's entry (amended by D187), else its references follow the environments' rules; they are bound to entries when a sync records its version, staying bound; no entry or an ambiguous one refuses that version; toolkits don't contain toolkits (our call 2026-11-17)	(bound to entries|bound at sync|binds each new toolkit)	design plan3 plans
 D186	An environment delivers its own entries and its toolkits', each once, with an MCP server's tool allow-lists unioned; quarantining a toolkit drops only what it alone brings (our call 2026-11-17)	each (entry )?once	README design plan3 plans
-D187	A toolkit's bare reference means the entry of that kind and name in the toolkit's own source when it has one, else the unique one elsewhere; environments keep the strict rule (decided 2026-11-18, amends D185)	own source	design plan3 plans
-D188	Plugins' MCP servers launched through bunx, pnpm dlx, yarn dlx, npm exec, uv tool run or pipx run need one exact version, as npx and uvx; a shell command line (sh -c, cmd /c, powershell -Command) is refused (decided 2026-11-18, extends D103)	pipx run	design plan3 plans
+D187	A toolkit's bare reference means the entry of that kind and name in the toolkit's own source when it has one, else the unique one elsewhere; environments keep the strict rule (decided 2026-11-18, amends D185)	toolkit's own source|in its own source|prefer their own source	design plan3 plans
+D188	Plugins' MCP servers launched through bunx, pnpm dlx, yarn dlx, npm exec, uv tool run or pipx run need one exact version, as npx and uvx; a shell command line (sh -c, cmd /c, powershell -Command) is refused (decided 2026-11-18, extends D103)	D188\)|D188, the owner's	design plan3 plans
 D189	Stopping sekisho serve drains for a bounded time: running streams get SEKISHO_SHUTDOWN_GRACE (default 20 s) to finish, then are ended with their estimates charged; charges still being recorded get TALLY_WAIT plus 2 s; long polls end at once (decided 2026-11-18)	SEKISHO_SHUTDOWN_GRACE	design
 D190	Reversed the same day by D215: a folder is no longer limited to one environment (decided 2026-11-19)	reversed the same day by D215|one environment per folder, D190	design plan4
 D191	sekisho run <tool> starts a coding tool behind a loopback proxy that swaps in fresh Sekisho tokens, for tools that can't run a command for their key (decided 2026-11-19)	sekisho run	README design plan4 plans
 D192	Codex's model provider goes in Codex's home (a profile per environment, or the user config with --global), since Codex ignores it in project config; likewise for any tool whose project config can't name a provider (our call 2026-11-19)	(Codex's|in its) home	design plan4 plans
 D193	Claude Code's settings in .claude/settings.local.json with every model variable; its plugins as a local plugin marketplace (our call 2026-11-19)	local (plugin |directory )?marketplace	design plan4 plans
-D194	sekisho run's proxy: 127.0.0.1, a per-run secret, only the environment's path, only the gateway's origin, no redirects; sekisho token asks it inside a run (our call 2026-11-19)	per-run( secret)?$|per-run secret	design plan4
-D195	Tokens in the OS keyring, else Linux keyutils, else nowhere (sekisho run holds them in memory); a keyring that can't be reached, such as Windows over SSH, counts as none (our call 2026-11-19)	keyutilsdesign plan4 plans
-D196	One signed-in server at a time (our call 2026-11-19)	one (signed-in )?server	design plan4 plans
-D197	The CLI's server URL is https or loopback http, and it never follows redirects (our call 2026-11-19)	(redirects are never followed|never follows a redirect|no redirects)	design plan4 plans
+D194	sekisho run's proxy: 127.0.0.1, a per-run secret, only the environment's path, only the gateway's origin, no redirects; sekisho token asks it inside a run (our call 2026-11-19)	only its per-run secret|carry its per-run secret|32-byte random secret	design plan4
+D195	Tokens in the OS keyring, else Linux keyutils, else nowhere (sekisho run holds them in memory); a keyring that can't be reached, such as Windows over SSH, counts as none (our call 2026-11-19)	kernel('s)? keyutils session keyring|keyring then keyutils then memory	design plan4 plans
+D196	One signed-in server at a time (our call 2026-11-19)	signed-in server at a time|memory; one server	design plan4 plans
+D197	The CLI's server URL is https or loopback http, and it never follows redirects (our call 2026-11-19)	https://., or .http://. to a loopback address|loopback, no redirects	design plan4 plans
 D198	The delivery document and its blobs for a person who may use the environment or its key, the same 404 otherwise; SEKISHO_GATEWAY_URL (our call 2026-11-19)	SEKISHO_GATEWAY_URL	design plan4 plans
 D199	Install-wide npm and Python registries written into local MCP servers' environments (our call 2026-11-19)	package registries	design plan4 plans
 D200	Local servers get a publish-time cutoff at the applied time where the runner has an absolute one; bunx, pnpm dlx and yarn dlx don't, and use warns (our call 2026-11-19)	(publish-time cutoff|cutoffs per runner)	design plan4 plans
-D201	The lock file in .sekisho/lock.json (project) or the config dir (global); files two tools share removed with the last (our call 2026-11-19)	lock\.json	design plan4
-D202	Files and keys the user owns are asked about, never overwritten silently (our call 2026-11-19)	asked about	design plan4 plans
-D203	Every use removes what left the environment, quarantined entries included, keeping hand edits unless --force; --dry-run (our call 2026-11-19)	(dry-run|dry run)	design plan4
-D204	Plugins namespaced by name, <source>-<name> on a clash (our call 2026-11-19)	<source>-<name>	design plan4
-D205	Content a tool can't use skipped with one warning; plugin hooks outside Claude Code skipped (our call 2026-11-19)	plugin hooks	design plan4
-D206	A project install is listed in .git/info/exclude, never .gitignore (our call 2026-11-19)	info/exclude	design plan4 plans
-D207	Every file checked against its SHA-256, scanned for hidden characters, and every path checked before anything is written (our call 2026-11-19)	hidden[- ]character	design plan4
-D208	A tool with one provider per session gets Anthropic Messages when the environment has an anthropic default, else Chat Completions (our call 2026-11-19)	(one provider per session|provider per session)	design plan4
+D201	The lock file in .sekisho/lock.json (project) or the config dir (global); files two tools share removed with the last (our call 2026-11-19)	writes .\.sekisho/lock\.json|with the last \(D201\)|lock file is .\.sekisho/lock\.json	design plan4
+D202	Files and keys the user owns are asked about, never overwritten silently (our call 2026-11-19)	user's files (and keys )?asked about|never overwritten without asking|D202 \(our call	design plan4 plans
+D203	Every use removes what left the environment, quarantined entries included, keeping hand edits unless --force; --dry-run (our call 2026-11-19)	keep(s|ing) hand edits|edited since Sekisho wrote it is kept	design plan4
+D204	Plugins namespaced by name, <source>-<name> when one environment delivers two of the same name; clashes between environments refuse the install (D215) (our call 2026-11-19)	<source>-<name>	design plan4
+D205	Content a tool can't use skipped with one warning; plugin hooks outside Claude Code skipped (our call 2026-11-19)	plugin hooks (are skipped|outside Claude Code)	design plan4
+D206	A project install is listed in .git/info/exclude, never .gitignore (our call 2026-11-19)	project install (is )?listed in|marked block of .\.git/info/exclude|skipped content; .\.git/info/exclude	design plan4 plans
+D207	Every file checked against its SHA-256, scanned for hidden characters, and every path checked before anything is written (our call 2026-11-19)	scanned for hidden characters|scans it with .sekisho_catalog::unicode::scan	design plan4
+D208	A tool with one provider per session gets Anthropic Messages when the environment has an anthropic default, else Chat Completions (our call 2026-11-19)	one provider per session (\(Copilot CLI, Qwen Code\) )?gets Anthropic Messages	design plan4
 D209	Refusals stay JSON unless a tool shows them badly (our call 2026-11-19)	refusals stay JSON	design plan4
-D210	Gemini's JSON-array stream counted only if a release 1 tool sends it (plan 1c's M7) (our call 2026-11-19)	JSON-array	design plan4
-D211	The unmanaged config report reads each tool's MCP servers and marketplaces at project and user level (our call 2026-11-19)	unmanaged config report	design plan4
-D212	sekisho check runs the sync's library offline; --server checks references through a route any signed-in person or key may call (our call 2026-11-19)	(references through a|check/references)	design plan4
-D213	On Windows one Credential Manager entry per server, local-machine persistence (never the roaming default), its tokens one UTF-8 value written at once (our call 2026-11-19)	local-machine	design plan4
-D214	A project install and a global install of one tool both stay, layered by the tool; use and status show what the global environment adds and which wins each shared name (our call 2026-11-19)	global (install|environment) adds|what the global (one|environment) adds	design plan4
-D215	A project folder, and the global scope, can hold several environments that add up, each tool taking its models from one; a name two environments deliver with different content refuses the install, nothing renamed (decided 2026-11-19, reverses D190)	several environments	README design plan4 plans
+D210	Gemini's JSON-array stream counted only if a release 1 tool sends it (plan 1c's M7) (our call 2026-11-19)	JSON-array (stream|form) (is )?counted only	design plan4
+D211	The unmanaged config report reads each tool's MCP servers and marketplaces at project and user level (our call 2026-11-19)	marketplaces? (config, )?(at|in the tool's) project and user (level|config)	design plan4
+D212	sekisho check runs the sync's library offline; --server checks references through a route any signed-in person or key may call (our call 2026-11-19)	route any signed-in person or key may call|D212 \(our call	design plan4
+D213	On Windows one Credential Manager entry per server, local-machine persistence (never the roaming default), its tokens one UTF-8 value written at once (our call 2026-11-19)	persistence, never the roaming|never roaming with the profile|never roams with the profile	design plan4
+D214	A project install and a global install of one tool both stay, layered by the tool; use and status show what the global environment adds and which wins each shared name (our call 2026-11-19)	global (install|environment) adds|what the global (one|environment) adds|global install of another environment	design plan4 README
+D215	A project folder, and the global scope, can hold several environments that add up, each tool taking its models from one; a name two environments deliver with different content refuses the install, nothing renamed (decided 2026-11-19, reverses D190)	(and they|which|folder that) add up	README design plan4 plans
 D216	Each tool's model environment is the first installed or the one use --models names and alone writes model settings and is charged model calls; a clash is the same file or key with different content, refused before writing; the same entry at the same digest is shared and counted per environment; MCP endpoints are sekisho-<env> (our call 2026-11-19)	model environment	design plan4
 D217	A skill's name, and a local MCP server's name, is unique across the whole install, not only within its source (decided 2026-11-21)	(unique across the (whole )?install|names unique across)	README design plan4 plans
 D218	Install-wide names are checked at sync and apply: a skill or locally run MCP server taking a name another source's applied entry holds is refused naming that source; the first applied keeps it; plugins' own skills and servers are left to delivery's clash check (our call 2026-11-21)	(D218|first applied keeps|applied first keeps)	design plan4
 D219	The same catalog entry at another digest is no clash: use writes the delivered digest for every environment holding it (our call 2026-11-21, amends D216)	another digest	design plan4 plans
 D220	Release 1 has an instructions catalog kind, listed by environments and toolkits, delivered by sekisho use as files of Sekisho's own that each tool loads at every session start (decided 2026-11-22)	(D220|every (coding )?session loads)	README design plan4 plans
-D221	Instructions are a kind of their own: plain Markdown without frontmatter, at most 4 KiB each and 16 KiB per environment, any zero-width, bidirectional or tag character refused, kept in order (our call 2026-11-22)	4 KiB (per|each)	design plan4
+D221	Instructions are a kind of their own: plain Markdown without frontmatter, at most 4 KiB each and 16 KiB per environment, any zero-width, bidirectional or tag character refused, kept in order (our call 2026-11-22)	4 KiB (per|each)|hidden Unicode characters is refused	design plan4 README
 D222	Each instruction is written where its tool loads a file of Sekisho's own, with a heading naming its origin; Codex via developer_instructions and Pi via APPEND_SYSTEM.md, joined per scope; Gemini CLI projects via an import block in GEMINI.md; the person's own file asked about first (our call 2026-11-22)	developer_instructions	README design plan4
-D223	Sekisho never writes a root AGENTS.md, CLAUDE.md, .claude/CLAUDE.md, AGENTS.override.md or .github/copilot-instructions.md, and never delivers a plugin's top-level AGENTS.md (our call 2026-11-22)	AGENTS\.override\.md	design plan4
+D223	Sekisho never writes a root AGENTS.md, CLAUDE.md, .claude/CLAUDE.md, AGENTS.override.md or .github/copilot-instructions.md, and never delivers a plugin's top-level AGENTS.md (our call 2026-11-22)	never (writes )?a root .AGENTS\.md|never writes the repository's own .AGENTS\.md	design plan4 README
 D224	Plugins' instructions/ files go where instructions go; path-scoped ones only to Claude Code, Qwen Code and Copilot CLI, skipped elsewhere with the warning (our call 2026-11-22)	D224	design plan4
-D225	Instructions are not delivered through MCP server instructions or session-start hooks; required instructions added at the gateway wait for release 2 after a spike (our call 2026-11-22)	D225	design plan4 plans
+D225	Instructions are not delivered through MCP server instructions or session-start hooks; required instructions added at the gateway wait for release 2 after a spike (our call 2026-11-22)	not used for instructions|not through MCP server instructions|gateway left for release 2 after a spike	design plan4 plans
 D226	Each model call records which coding tool made it, and its version, for reports only, from a header Sekisho's use and run send, the version read from the User-Agent; plan 4 writes the header, plan 6 records and reports it (decided 2026-11-22)	(D226|coding tool (behind|made)|which coding tool|by coding tool)	README design plan4 plans
 D227	The header is x-sekisho-tool with plan 4's adapter names, written by use where a tool takes headers and by sekisho run's proxy for Gemini CLI and Copilot CLI, removed before the provider (our call 2026-11-22; Gemini CLI's through the proxy, amended 2026-11-25)	x-sekisho-tool	design plan4
-D228	extAuthz checks the tool against the eight names, parses the version from the User-Agent per tool, takes a session ID from headers only, passes them to charges with defaults; never used for access, budgets or prices (our call 2026-11-22)	D228	design plan4
-D229	The raw User-Agent is kept in the audit only, cut to 256 characters, exported under OpenTelemetry's user_agent names (our call 2026-11-22)	user_agent\.original	design
-D230	Plan 6 reports spend, cache rebuilds and refusals by tool and lists tool versions in use; MCP calls' tool from clientInfo in plan 5; Claude Code's request class waits for D225's spike (our call 2026-11-22)	(D230|tool versions in use)	design plans
+D228	extAuthz checks the tool against the eight names, parses the version from the User-Agent per tool, takes a session ID from headers only, passes them to charges with defaults; never used for access, budgets or prices (our call 2026-11-22)	can send any header \*\*\(D228\)|budgets or prices \(D228\)|D228.{1,3}D230	design plan4 plans
+D229	The raw User-Agent is kept in the audit only, cut to 256 characters, exported under OpenTelemetry's user_agent names (our call 2026-11-22)	user_agent\.original|raw User-Agent (kept in the audit only|\(256 characters)	design plans
+D230	Plan 6 reports spend, cache rebuilds and refusals by tool and lists tool versions in use; MCP calls' tool from the same header, not clientInfo (amended by D273); Claude Code's request class waits for D225's spike (our call 2026-11-22)	tool versions (still )?in use	design plans
 D231	Cargo enforces the 14-day dependency rule: .cargo/config.toml sets registry.global-min-publish-age = "14 days" (the owner, 2026-11-27)	global-min-publish-age	design claude
 D232	Copilot CLI starts through sekisho run with the run's key in COPILOT_PROVIDER_API_KEY, not COPILOT_PROVIDER_API_KEY_COMMAND, which runs before every request; the proxy adds x-sekisho-tool (our call 2026-11-27)	COPILOT_PROVIDER_API_KEY\b[^_]	design plan4
-D233	Pi gets its models from a fixed extension sekisho use writes, registering the providers with pi.registerProvider only inside sekisho run pi, since models.json takes a literal baseUrl and caches a !command key (the owner 2026-11-27)	registerProvider	design plan4
+D233	Pi gets its models from a fixed extension sekisho use writes, registering the providers with pi.registerProvider only inside sekisho run pi, since models.json takes a literal baseUrl and caches a !command key (the owner 2026-11-27)	registerProvider|a fixed Pi extension	design plan4
 D234	An exhausted budget is refused with HTTP 402 and x-should-retry: false, not 429, which coding tools retry for minutes (the owner 2026-11-28)	x-should-retry	design plan4
-D235	sekisho use and uninstall register Claude Code plugins with claude plugin marketplace add and claude plugin install, which Claude Code 2.1.325 needs (the owner 2026-11-28)	claude plugin install	design plan4
+D235	sekisho use and uninstall register Claude Code plugins with claude plugin marketplace add and claude plugin install, which Claude Code 2.1.325 needs (the owner 2026-11-28)	claude plugin install|register Claude Code's plugins with	design plan4
 D236	Lock files are signed with HMAC-SHA256 keyed by a secret in the config folder; a lock this machine did not write is never acted on (the owner 2026-11-29)	signed per machine|lock this machine	design plan4
-D237	Files and settings in the homes that several scopes deliver are removed only when no other install holds them; Claude Code marketplaces are named per project (the owner 2026-11-29)	sekisho-<env>-<	design plan4
+D237	Files and settings in the homes that several scopes deliver are removed only when no other install holds them; Claude Code marketplaces are named per project (the owner 2026-11-29)	8 hex|marketplace is named per project	design plan4
 D238	Admins publish catalog entries one at a time, at a chosen version, and every signed-in person can browse what is published (the owner 2026-11-30)	browse what is published	README design plans
-D239	Publishing is visibility only: apply still decides what environments deliver, and an unpublished entry can still be listed in an environment (the owner 2026-11-30)	publishing is visibility only	design plans
-D240	Catalog entry versions are numbered per entry, with the source's own version shown beside where its format has one (the owner 2026-11-30)	numbered per entry|numbers each new content	design plans
+D239	Publishing is visibility only: apply still decides what environments deliver, and an unpublished entry can still be listed in an environment (the owner 2026-11-30)	publishing is visibility only|Publishing only decides what people see	design plans README
+D240	Catalog entry versions are numbered per entry, with the source's own version shown beside where its format has one (the owner 2026-11-30)	numbered per entry|numbers each new content|each version numbered	design plans README
 D241	Every signed-in person browses published catalog entries; environment keys don't browse (the owner 2026-11-30)	keys don't browse	design plans
-D242	People read the files of every published version; pending revisions, unpublished entries and quarantine reasons stay with admins and the entry's owner (the owner 2026-11-30)	files of (every )?published version	design plans
-D243	Only an applied version can be published; it stays put when a newer one is applied; only admins publish; quarantined and removed entries stay listed without files; publishing is audited; plan 7 builds it	only a version an admin has applied	design plans
+D242	People read the files of every published version; pending revisions, unpublished entries and quarantine reasons stay with admins and the entry's owner (the owner 2026-11-30)	files of (every )?published version|read its files	design plans README
+D243	Only an applied version can be published; it stays put when a newer one is applied; only admins publish; quarantined and removed entries stay listed without files; publishing is audited; plan 7 builds it (our call 2026-11-30)	only a version an admin has applied	design plans
 D244	When a tool's home is not the one an install used, sekisho use changes nothing, names both folders and says to run sekisho uninstall first (the owner 2026-11-30)	use.? changes nothing	design plan4
-D245	The lock records each tool's home (none means the default); uninstall, status and shared-file counts use it; run refuses a moved home; relative folders are ignored	relative folder	design plan4
-D246	Plan 5 uses agentgateway v1.8.0 at once, before it is 14 days old, for its MCP session fixes (the owner 2026-12-01)	D246|v1\.8\.0	design plans plan5
+D245	The lock records each tool's home (none means the default); uninstall, status and shared-file counts use it; run refuses a moved home; relative folders are ignored (our call 2026-11-30)	relative folder	design plan4
+D246	Plan 5 uses agentgateway v1.8.0 at once, before it is 14 days old, for its MCP session fixes (the owner 2026-12-01)	v1\.8\.0 at once|v1\.8\.0.{0,40}replaces v1\.7\.0	design plans plan5
 D247	Agents not linked to a Sekisho agent learn who is calling only when their catalog entry turns it on; list-tasks is refused for the rest (the owner 2026-12-01)	(opt-in per agent|when their catalog entry turns)	design plans plan5 README
-D248	A2A push notifications are refused in release 1 (the owner 2026-12-01)	push notifications (are )?refused	design plans README
-D249	An environment key uses its owner's connected MCP accounts only if the owner allowed it when making the key (the owner 2026-12-01)	(owner allow|opt-in per key|connected accounts)	design plans plan5 README
-D250	Bedrock stays on Converse with v1.8.0, and the gateway keeps DNS answers at most 5 s	BEDROCK_RUNTIME_CONVERSE	design plan5
-D251	extAuthz signs in MCP requests, not mcpAuthentication; its 401 is built from the path alone, the same for unknown environments	D251	design plan5
-D252	An MCP client's token works on one environment's MCP endpoint and nowhere else (RFC 8707); that endpoint takes only its own tokens and environment keys, never the CLI's	nowhere else	design plan5
-D253	How MCP clients register: sekisho-<tool> clients with exact URIs, CIMD limits and hosts, registration limits per address and replica with no limit on the total	D253	design plan5
-D254	Every MCP sign-in has a consent page: approve first, then connect servers, with their scopes and the redirect host shown	consent page	design plan5
-D255	MCP and A2A routes remove client credentials; a 60-second subject token is exchanged, uncached, for the person's token	subject token	design plan5
-D256	Only servers the caller can use are contacted; one failing server doesn't break the others	failOpen	design plan5
-D257	Gateway routes have fixed names; tool names always start with the server's	fixed name|stable name	design plan5
-D258	MCP tool rules only allow; a server with an allow-list serves no prompts, resources or tasks	prompts, resources or tasks	design plan5
-D259	Connect links work once, for 10 minutes, and only for their own person	forwarded link	design plan5
-D260	A connection belongs to a person, server, URL and scope cap; Sekisho's client is the admin's (tied to its issuer), then CIMD, then dynamic; a connection keeps the client that issued it	scope cap \(D260\)|D260	design plan5
-D261	Sekisho finds out which MCP servers need sign-in, listing tools too; a real challenge outweighs every check; one personal header is supported	D261	design plan5
-D262	An MCP server's 401 or 403 never reaches the client; the call fails with a connect link where one helps	D262	design plan5
-D263	MCP session IDs are bound to the person by a MAC	D263	design plan5
-D264	Keep-alives let idle MCP streams end within 2 s of a revocation; quarantine ends the streams using a server	keep-alive|sseKeepAlive	design plan5
-D265	A2A is JSON-RPC only (v1.0 and v0.3), with an allow-list of methods and strict parsing; the served card copies only named fields	D265	design plan5
-D266	The caller token: 120 s, in x-sekisho-caller, with its own typ, the entry's URL as aud, and no email, name or groups	x-sekisho-caller	design plan5
-D267	An admin can give an A2A agent a credential, one header, stored sealed	D267	design plan5
-D268	Agent tools ask_<agent> and agent_result; conversations bound to the person; plain calls stop after 270 s; MCP tasks after 10 s	270 s	design plan5
-D269	Sekisho's A2A client is its own, for v1.0 and v0.3	D269	design plan5
-D270	A private services listener serves the token exchange and Sekisho's MCP server	SEKISHO_SERVICES_LISTEN	design plan5
-D271	An environment can narrow a server's OAuth scopes; toolkits can't	D271	design plan5
-D272	sekisho connections lists, connects and disconnects MCP accounts	sekisho connections|connections.{0,3} \*\*\(D272	design plan5
-D273	The MCP endpoint's config carries x-sekisho-tool where the tool takes headers, instead of reading clientInfo (amends D230)	D273	design plan5
+D248	A2A push notifications are refused in release 1 (the owner 2026-12-01)	push notifications (are )?refused|including the push and extended-card methods	design plans README plan5
+D249	An environment key uses its owner's connected MCP accounts only if the owner allowed it when making the key (the owner 2026-12-01)	owner allowed it|unless the owner allows it	design plans plan5 README
+D250	Bedrock stays on Converse with v1.8.0, and the gateway keeps DNS answers at most 5 s (our call 2026-12-01)	DNS answers.{0,60}5 s.{0,80}Bedrock on Converse|Bedrock (stays )?on Converse.{0,80}DNS answers.{0,40}5 s|stays on Converse with .AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true. \(D250\)	design plan5
+D251	extAuthz signs in MCP requests, not mcpAuthentication; its 401 is built from the path alone, the same for unknown environments (our call 2026-12-01)	D251	design plan5
+D252	An MCP client's token works on one environment's MCP endpoint and nowhere else (RFC 8707); that endpoint takes only its own tokens and environment keys, never the CLI's (our call 2026-12-01)	one environment's MCP endpoint (and nowhere else|only)|works only on that environment	design plan5 README
+D253	How MCP clients register: sekisho-<tool> clients with exact URIs, CIMD limits and hosts, registration limits per address and replica with no limit on the total (our call 2026-12-01)	D253	design plan5
+D254	Every MCP sign-in has a consent page: approve first, then connect servers, with their scopes and the redirect host shown (our call 2026-12-01)	sign-in has a consent page|consent page at every MCP sign-in|approve each tool on a page|The approval page always shows the client's name	design plan5 README
+D255	MCP and A2A routes remove client credentials; a 60-second subject token is exchanged, uncached, for the person's token (our call 2026-12-01)	subject token	design plan5
+D256	Only servers the caller can use are contacted; one failing server doesn't break the others; without extAuthz's answer no remote server or agent is reached, even when an admin lets extAuthz fail open (our call 2026-12-01)	only servers the caller can use are contacted|each with the condition on .extauthz\.mcp	design plan5
+D257	Gateway routes have fixed names; tool names always start with the server's (our call 2026-12-01)	every route has a fixed name|fixed route names|every route has an explicit, stable name	design plan5
+D258	MCP tool rules only allow; a server with an allow-list serves no prompts, resources or tasks (our call 2026-12-01)	tool rules only allow|Tool rules \(D258\)\*\* are only .allow. rules	design plan5
+D259	Connect links work once, for 10 minutes, and only for their own person (our call 2026-12-01)	forwarded link can't attach|connect links work only for their own person|Connecting \(D259\):\*\* the link works once	design plan5
+D260	A connection belongs to a person, server, URL and scope cap; Sekisho's client is the admin's (tied to its issuer), then CIMD, then dynamic; a connection keeps the client that issued it (our call 2026-12-01)	server, (its )?URL and (its )?scope cap	design plan5
+D261	Sekisho finds out which MCP servers need sign-in, listing tools too; a real challenge outweighs every check; one personal header is supported (our call 2026-12-01)	D261	design plan5
+D262	An MCP server's 401 or 403 never reaches the client; the call fails with a connect link where one helps (our call 2026-12-01)	D262	design plan5
+D263	MCP session IDs are bound to the person by a MAC (our call 2026-12-01)	D263	design plan5
+D264	Keep-alives let idle MCP streams end within 2 s of a revocation; quarantine ends the streams using a server (our call 2026-12-01)	keep-alive|sseKeepAlive	design plan5
+D265	A2A is JSON-RPC only (v1.0 and v0.3), with an allow-list of methods and strict parsing; the served card copies only named fields (our call 2026-12-01)	D265	design plan5
+D266	The caller token: 120 s, in x-sekisho-caller, with its own typ, the entry's URL as aud, and no email, name or groups (our call 2026-12-01)	EdDSA token in .x-sekisho-caller|what the caller token holds|The caller token \(D266\)\*\* lasts 120 s	design plan5
+D267	An admin can give an A2A agent a credential, one header, stored sealed (our call 2026-12-01)	D267	design plan5
+D268	Agent tools ask_<agent> and agent_result; conversations bound to the person; progress at least every 20 s; plain calls stop after 270 s; MCP tasks after 10 s (our call 2026-12-01)	270 s	design plan5
+D269	Sekisho's A2A client is its own, for v1.0 and v0.3 (our call 2026-12-01)	D269	design plan5
+D270	A private services listener serves the token exchange and Sekisho's MCP server (our call 2026-12-01)	SEKISHO_SERVICES_LISTEN|the private services listener \(D270\)	design plan5
+D271	An environment can narrow a server's OAuth scopes; toolkits can't (our call 2026-12-01)	D271	design plan5
+D272	sekisho connections lists, connects and disconnects MCP accounts (our call 2026-12-01)	sekisho connections|connections.{0,3} \*\*\(D272	design plan5 README
+D273	The MCP endpoint's config carries x-sekisho-tool where the tool takes headers, instead of reading clientInfo (amends D230) (our call 2026-12-01)	D273	design plan5
 D274	Audit records account events, never with a token: approving an MCP client, connecting and disconnecting an account, making a key that can use connected accounts; plan 6 (the owner 2026-12-01)	account events	design plans plan5 README
-D275	What each account event holds, with its outcome, client address and User-Agent; a connection Sekisho ends itself is recorded as a disconnection with the reason	D275	design plans plan5
-D276	In CI, the sekisho mcp bridge uses SEKISHO_KEY, which no file holds (replaces a header naming it)	D276	design plans plan5
-D277	A client's address comes from X-Forwarded-For only through SEKISHO_TRUSTED_PROXIES, read from the right	SEKISHO_TRUSTED_PROXIES	design plans plan5
-D278	A remote MCP server's entry can set sign_in: auto, oauth or none	sign_in	design plans plan5
-D279	People can sign in to the MCP endpoint over SSH without forwarding a port (the owner 2026-12-01)	over SSH	design plans plan5 README
-D280	sekisho mcp <env>, a local bridge each tool starts over SSH and in CI; it speaks MCP 2025-11-25 and earlier; the choice is kept, and --mcp-sign-in changes it	sekisho mcp	design plans plan5 README
-D281	The CLI exchanges its access token for one endpoint's (RFC 8693): same session, no later expiry, no refresh token	D281	design plans plan5
-D282	MCP requests with another Origin are refused, the same for known and unknown environments	D282	design plans plan5
+D275	What each account event holds, with its outcome, client address and User-Agent; a connection Sekisho ends itself is recorded as a disconnection with the reason (our call 2026-12-01)	D275	design plans plan5
+D276	In CI, the sekisho mcp bridge uses SEKISHO_KEY, which no file holds (replaces a header naming it) (our call 2026-12-01)	In CI \(D276\)|in CI, the bridge uses .SEKISHO_KEY|CI uses with .SEKISHO_KEY. too|no file holds it \(D276|neither is written to a file	design plans plan5 README
+D277	A client's address comes from X-Forwarded-For only through SEKISHO_TRUSTED_PROXIES, read from the right (our call 2026-12-01)	SEKISHO_TRUSTED_PROXIES|only through trusted proxies	design plans plan5
+D278	A remote MCP server's entry can set sign_in: auto, oauth or none (our call 2026-12-01)	decide it with .sign_in: auto|an entry's .sign_in. \(D278\)|D278 .sign_in.|sign_in: SignIn. \(D278\)	design plans plan5
+D279	People can sign in to the MCP endpoint over SSH without forwarding a port (the owner 2026-12-01)	sign-in over SSH|SSH without forwarding a port|over SSH \(decided, 2026-12-01, D279\)	design plans plan5 README
+D280	sekisho mcp <env>, a local bridge each tool starts over SSH and in CI; it speaks MCP 2025-11-25 and earlier; the choice is kept, and --mcp-sign-in changes it (our call 2026-12-01)	sekisho mcp	design plans plan5 README
+D281	The CLI exchanges its access token for one endpoint's (RFC 8693): same session, no later expiry, no refresh token (our call 2026-12-01)	D281	design plans plan5
+D282	MCP requests with another Origin are refused, the same for known and unknown environments (our call 2026-12-01)	D282	design plans plan5
+D283	How a sync fetches an agent's card: card_url, else /.well-known/agent-card.json, and agent.json only after a 404; with the check for outside addresses; at most 1 MiB, a JSON object with a name and supportedInterfaces or url; a failed first fetch refuses the entry, a later one keeps the pinned card; signatures not checked in release 1 (our call 2026-11-17)	fetches it \*\*\(our call, 2026-11-17, D283|fetched and checked at sync \(9\.8; D283|agent card 1 MiB	design plan3
+D284	A budget can be a hard cap, opt-in per budget: extAuthz holds each request's worst case before admitting it and the charge replaces the hold; post-paid stays the default; plan 6 after a spike (the owner 2026-12-03)	budget (can be )?a hard cap	design plans README comparison
+D285	Admin prices follow the catalog's long-context and service-tier ratios by default, part by part, and an admin may give a model tiers of its own; reverses plan 1c's review ruling that flat admin prices win; plan 6 (the owner 2026-12-03)	prices follow the catalog.s	design plans README
+D286	Estimates for streams that end early take the long-context and service-tier rates, from a catalog copy that keeps tiers; plan 6 (our call 2026-12-03)	takes? the long-context	design plans
+D287	Plan 6's reports count compactions per session beside cache rebuilds, once D230's request class is recorded (our call 2026-12-03)	compactions per session	design plans
