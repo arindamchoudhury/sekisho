@@ -91,7 +91,9 @@ and what they carried.
   its own keys, environments, spend and budget. Admins create agents, and
   only admins change what an agent reaches. Users and groups are given Run,
   Call or Manage access to an agent, each separately: Run uses its identity
-  and keys, Call sends it work, and Manage edits it and gives out access.
+  and keys, Call sends it work, and Manage edits it and gives out Run and
+  Manage. Only admins give Call, since a called agent works with its own
+  access, which may reach further than the caller's.
   Run never reaches further than the person's own access, and every agent
   key expires within 90 days.
 - **Fail-closed.** Unknown, expired and revoked keys are always refused. If
