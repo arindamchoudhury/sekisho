@@ -94,7 +94,7 @@ lint:
 test:
 	@$(LIB)
 	step "Workspace tests (log: $(LOGS)/workspace.log)"
-	docker image inspect postgres:18 > /dev/null 2>&1 || docker pull postgres:18
+	docker image inspect postgres:19 > /dev/null 2>&1 || docker pull postgres:19
 	tests workspace '' cargo test --workspace --locked --no-fail-fast
 
 unix:

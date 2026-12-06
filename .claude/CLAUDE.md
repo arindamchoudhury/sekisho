@@ -12,9 +12,10 @@ store, admin API, agentgateway config and gateway agent, hooks, e2e tests),
 plan 1b (Bedrock and Azure providers), plan 1c (spend accuracy), plan 2
 (sign-in through Dex, session tokens through the gateway, people, groups,
 local accounts and offboarding), plan 1d (open-weight hosts, providers
-chosen by model, one `llm:` block, Sekisho's model checks) and plan 3
-(catalogs, toolkits, environments listing entries, Git mode) are built and
-merged; plans 4–8 are next, each written just before it starts.
+chosen by model, one `llm:` block, Sekisho's model checks), plan 3
+(catalogs, toolkits, environments listing entries, Git mode) and plan 4
+(the delivery CLI for the eight coding tools) are built and merged; plans
+5–8 are next, each written just before it starts.
 
 ## Maintainers' private notes (not in Git)
 
@@ -95,7 +96,7 @@ truth. Where a maintainer has them:
 | Rust | 1.100.0, edition 2024; crate versions from plan 1's Tech Stack |
 | New dependency versions | Must be at least 14 days old, indirect ones in `Cargo.lock` too. Cargo enforces it at resolution: `.cargo/config.toml` sets `registry.global-min-publish-age = "14 days"`. After any lockfile change, still run `bash .claude/skills/writing-sekisho-plans/pin-versions.sh --lock --since HEAD` and apply the pins it prints |
 | agentgateway | `cr.agentgateway.dev/agentgateway:v1.7.0` until a release contains PRs #4302 and #4304 (the DNS fix for #2810) |
-| PostgreSQL | 18 |
+| PostgreSQL | 19 |
 | Dex | v2.46.1, the sign-in layer behind Sekisho's own OAuth 2.1 server |
 | Web UI | React + TypeScript; everything else Rust |
 

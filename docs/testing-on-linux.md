@@ -9,7 +9,7 @@ stops at the first that fails:
 | `make prereqs` | cargo, git 2.37 or later, Docker and Compose v2 are there |
 | `make build` | The workspace and the release binaries build with the locked dependencies; `sekisho --help` lists `serve`, `migrate`, `admin-link`, `gateway-agent`, `login`, `logout`, `token`, `env`, `keys`, `use`, `uninstall` and `run` |
 | `make lint` | `cargo fmt --check` and `cargo clippy -D warnings` are clean |
-| `make test` | Every workspace test passes (about 614); database tests start their own `postgres:18` through Docker |
+| `make test` | Every workspace test passes (about 614); database tests start their own `postgres:19` through Docker |
 | `make unix` | What only Linux and other Unix systems exercise, [below](#what-make-unix-checks) |
 | `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version` |
 | `make e2e` | The end-to-end suite passes twice in a row on the same stack (with `tests/delivery.rs`, which runs each coding tool in the stack's `tools` container), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
@@ -31,7 +31,7 @@ the easiest.
 | Rust through `rustup` | 1.100.0, from `rust-toolchain.toml` | `rustup` installs it with clippy and rustfmt on the first `cargo` call |
 | C compiler and linker | `build-essential` (gcc, make) | `ring` (TLS) compiles C |
 | git | **2.37 or later** | Catalog syncs refuse older git, which ignores the address pin ([Running Sekisho](running.md)). Ubuntu 22.04's 2.34 is too old; 24.04 has 2.43, Debian 13 2.47 |
-| Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:18` themselves; the end-to-end stack runs on Compose |
+| Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:19` themselves; the end-to-end stack runs on Compose |
 | Memory | 8 GB or more | The end-to-end stack runs seven containers |
 | Disk | about 15 GB free | `target/`, the images, PostgreSQL |
 | Free ports on 127.0.0.1 | 18080, 3000, 5556, 18000 | The stack publishes Sekisho, agentgateway, Dex and the mock there |
@@ -98,8 +98,8 @@ stop timeout and log `shutting down`.
 |---|---|---|
 | `FAIL  Docker isn't reachable` | Docker isn't running, or your user can't reach its socket | `docker run --rm hello-world` must work without `sudo`; add yourself to the `docker` group and log in again. Rootless Docker: export `DOCKER_HOST` to its socket |
 | `FAIL  git … is older than 2.37` | The host's git is older (Ubuntu 22.04 has 2.34) | Install a newer git (on Ubuntu, the `git-core` PPA), then run again |
-| Database tests time out on the first run | `postgres:18` is still downloading | `docker pull postgres:18`, then run again |
-| Many `postgres:18` (and `dex`) containers, running or stopped, in `docker ps --all` | A test run was stopped before its tests could remove their containers | The next test run removes those over two hours old. To remove them now, when no other test run is going: `docker rm --force --volumes $(docker ps --all --quiet --filter label=sekisho.test.started)` |
+| Database tests time out on the first run | `postgres:19` is still downloading | `docker pull postgres:19`, then run again |
+| Many `postgres:19` (and `dex`) containers, running or stopped, in `docker ps --all` | A test run was stopped before its tests could remove their containers | The next test run removes those over two hours old. To remove them now, when no other test run is going: `docker rm --force --volumes $(docker ps --all --quiet --filter label=sekisho.test.started)` |
 | Catalog sync tests can't run `git http-backend` | git installed without its helpers | Install the distribution's full `git` package |
 | A gateway agent timing test fails once (`… not seen within 2s`) | A loaded machine; its windows are 2 to 3 seconds | Run `cargo test -p sekisho-gateway --test agent` alone; it is a bug only if it fails there too |
 | `docker compose up --wait` fails on a port | Something else holds 18080, 3000, 5556 or 18000 | Stop it, or run on another machine |

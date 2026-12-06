@@ -1,6 +1,6 @@
 //! Test support for Sekisho's crates.
 //!
-//! [`store`] gives a migrated `Store` on a throwaway PostgreSQL 18 container.
+//! [`store`] gives a migrated `Store` on a throwaway PostgreSQL 19 container.
 //! It needs Docker. [`people`] signs people in to it, and [`FakeDex`] stands
 //! in for Dex. [`git_http`], [`registry`] and [`agents`] stand in for the Git
 //! hosts, container registries and A2A agents catalogs reach.
@@ -81,16 +81,16 @@ where
     );
 }
 
-/// Starts `postgres:18`, migrates it, and returns the store with a test
+/// Starts `postgres:19`, migrates it, and returns the store with a test
 /// `SecretBox` keyed by [`TEST_ENCRYPTION_KEY`]. A container whose port
 /// doesn't answer is replaced ([`retry_unreachable`]).
 pub async fn store() -> (TestStore, SecretBox) {
     leftovers::remove_leftovers_once().await;
-    let (store, postgres) = retry_unreachable("postgres:18", CONTAINER_TRIES, || async {
+    let (store, postgres) = retry_unreachable("postgres:19", CONTAINER_TRIES, || async {
         let (label, started) = leftovers::started_label();
         // The entrypoint's temporary initdb server logs its ready line to
         // stdout; only the real server logs it to stderr.
-        let postgres = GenericImage::new("postgres", "18")
+        let postgres = GenericImage::new("postgres", "19")
             .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stderr(
                 "database system is ready to accept connections",
@@ -101,7 +101,7 @@ pub async fn store() -> (TestStore, SecretBox) {
             .with_startup_timeout(Duration::from_secs(120))
             .start()
             .await
-            .expect("start postgres:18 (is Docker running?)");
+            .expect("start postgres:19 (is Docker running?)");
         let port = postgres
             .get_host_port_ipv4(5432)
             .await
