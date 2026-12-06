@@ -146,6 +146,9 @@ and what they carried.
   - It works with clients on the 2026-07-28 MCP specification and on earlier
     ones. Sekisho removes URL-mode elicitation, so no server can start a
     sign-in that goes around Sekisho.
+  - A remote MCP server's own instructions, text it sends for the model,
+    are dropped unless an admin keeps them for that catalog entry, so a
+    server can't slip text into every session.
   - Local (stdio) MCP servers run on the developer's machine.
   - A2A agents go behind the same gateway, with the same checks. Every
     coding tool reaches them as tools on the environment's MCP endpoint, so
