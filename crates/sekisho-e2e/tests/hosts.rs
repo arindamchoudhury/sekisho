@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use sekisho_e2e::*;
+use sekisho_hooks::tokens::count_text;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
@@ -354,6 +355,42 @@ async fn a_cut_off_translated_stream_is_charged_an_estimate() {
     // with its cache reads at their own price: never the cached tokens as
     // uncached input on top.
     assert_between(charged(&budget).await, 5 * 2, 400 + 60 + 40);
+}
+
+/// agentgateway's `tokenize` count of `chat_body`'s one "hi" message.
+const CHAT_PROMPT: i64 = 8;
+
+#[tokio::test]
+#[ignore]
+async fn a_stream_without_usage_is_charged_an_estimate() {
+    ensure_hosts().await;
+    let (env, _, token, budget) = cloud_env("no-usage", &[MISTRAL], "openai").await;
+    // A host that never reports usage on a stream, though agentgateway asks
+    // for it (`stream_options.include_usage`): the stream ends normally,
+    // with `[DONE]` and no usage chunk.
+    let text = read_stream(
+        chat_request(
+            &http(),
+            &format!("/env/{env}/openai"),
+            Some(&token),
+            MISTRAL,
+            20,
+            0,
+            true,
+        )
+        .header("x-mock-usage", "none"),
+    )
+    .await;
+    assert!(
+        text.contains("[DONE]") && !text.contains("\"usage\""),
+        "{text}"
+    );
+    let answer: i64 = deltas(&text).iter().map(|d| count_text(d) as i64).sum();
+    assert_eq!(deltas(&text).len(), 20, "{text}");
+    // agentgateway reports nothing, so Sekisho charges an estimate once the
+    // stream has ended: agentgateway's count of the prompt at $1 and the
+    // answer's o200k tokens at $2, never the prompt alone.
+    assert_eq!(charged(&budget).await, CHAT_PROMPT + 2 * answer);
 }
 
 #[tokio::test]

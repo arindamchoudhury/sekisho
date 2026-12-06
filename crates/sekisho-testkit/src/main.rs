@@ -1,12 +1,13 @@
 //! `sekisho-mock-model`: an OpenAI-compatible model for the end-to-end tests.
 //!
 //! `POST /v1/chat/completions` answers with `x-mock-chunks` chunks (default
-//! 20), one every `x-mock-interval-ms` (default 1000), and always reports
+//! 20), one every `x-mock-interval-ms` (default 1000), and reports
 //! usage: 1000 prompt tokens and one completion token per chunk. With
 //! `"stream": true` it streams server-sent events ending in `[DONE]`;
 //! otherwise it answers one JSON body with the same usage. The answer names
 //! the requested model, or `x-mock-model` when given (as providers report a
-//! dated model name).
+//! dated model name). `x-mock-usage: none` leaves the usage chunk out of a
+//! stream, as a host that never reports usage on streams does.
 //!
 //! `POST /v1/messages` answers like Anthropic's Messages API, with the same
 //! chunks, interval and usage. With `"stream": true` it streams Anthropic's
@@ -546,6 +547,9 @@ async fn completions(headers: HeaderMap, Json(body): Json<Value>) -> Response {
     if cached > 0 {
         usage["prompt_tokens_details"] = json!({ "cached_tokens": cached });
     }
+    let unreported = headers
+        .get("x-mock-usage")
+        .is_some_and(|v| v.as_bytes() == b"none");
     if body["stream"].as_bool() != Some(true) {
         let text: String = (0..chunks).map(|i| format!("t{i} ")).collect();
         return Json(json!({
@@ -589,10 +593,12 @@ async fn completions(headers: HeaderMap, Json(body): Json<Value>) -> Response {
             }
         }
         let _ = tx.send(event(chunk(json!({}), json!("stop")))).await;
-        let mut with_usage = chunk(json!({}), Value::Null);
-        with_usage["choices"] = json!([]);
-        with_usage["usage"] = usage;
-        let _ = tx.send(event(with_usage)).await;
+        if !unreported {
+            let mut with_usage = chunk(json!({}), Value::Null);
+            with_usage["choices"] = json!([]);
+            with_usage["usage"] = usage;
+            let _ = tx.send(event(with_usage)).await;
+        }
         let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).await;
     });
     (

@@ -69,8 +69,9 @@ against:
 2. When the provider reports and the model has no prices of its own, the
    cost agentgateway's model catalog gives.
 3. When a stream ends before the provider reports (the tool hung up, a
-   revoked key cut it, or Sekisho stopped), an estimate, at the model's prices or else at
-   agentgateway's catalog prices:
+   revoked key cut it, or Sekisho stopped), or ends with no usage at all
+   from a host that doesn't report it on streams, an estimate, at the
+   model's prices or else at agentgateway's catalog prices:
    - input: the provider's count if it sent one, else agentgateway's own
      count of the prompt;
    - output: the answer text the tool received, counted the way
@@ -83,6 +84,11 @@ against:
    answer is never cut short.
 4. When the provider answered with an error and reported nothing, nothing;
    nor when the request failed before any answer reached the tool.
+
+agentgateway asks every Chat Completions stream for its usage
+(`stream_options.include_usage`), whatever the tool sent, so a tool may
+get a last chunk with the usage that it didn't ask for. Hosts that report
+usage only when asked, such as Groq, therefore report it.
 
 Counting tokens (Anthropic's `count_tokens`, Gemini's `countTokens`) is
 never charged, whether the provider counts or agentgateway does for a
