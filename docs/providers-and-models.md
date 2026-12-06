@@ -110,6 +110,13 @@ Foundry endpoint and an Entra service principal or the cloud identity; an
 Azure OpenAI endpoint or an API key is refused when the model is added, or
 when the provider's endpoint or credential changes later.
 
+Known limit: agentgateway asks every streamed Chat Completions request for
+its usage (`stream_options.include_usage`). Mistral models deployed
+serverless on Foundry are reported to refuse that field with a 422
+(`extra_forbidden`), so streamed requests to them may fail, while requests
+that don't stream work. Sekisho can't yet leave the field out; a model
+setting for it is planned. This isn't proven against Foundry.
+
 ### The gateway's cloud identity
 
 With `"cloud_identity": true`, Sekisho stores no secret: agentgateway signs

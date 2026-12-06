@@ -75,7 +75,9 @@ and what they carried.
   from hosts such as Scaleway, Together or Fireworks (picked from a list of
   known hosts) or served on your own machines. An environment can mix models
   from several providers, so Claude Code can use Claude and an open-weight
-  model side by side. Provider keys are encrypted at rest and
+  model side by side. A model whose host refuses the gateway's request
+  for streamed usage, such as Mistral on Microsoft Foundry, can be set to
+  leave it out. Provider keys are encrypted at rest and
   never reach developers. A request for a model the environment doesn't allow
   is refused before it reaches a provider.
 - **Keys.** People sign in and use short-lived tokens, which the CLI fetches
