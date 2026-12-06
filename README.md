@@ -144,7 +144,8 @@ and what they carried.
     environment key. Tools start `sekisho mcp`, a local bridge that uses
     the CLI's sign-in or the key, so neither is written to a file.
   - It works with clients on the 2026-07-28 MCP specification and on earlier
-    ones.
+    ones. Sekisho removes URL-mode elicitation, so no server can start a
+    sign-in that goes around Sekisho.
   - Local (stdio) MCP servers run on the developer's machine.
   - A2A agents go behind the same gateway, with the same checks. Every
     coding tool reaches them as tools on the environment's MCP endpoint, so
@@ -153,7 +154,8 @@ and what they carried.
     Sekisho, never a description that changed unseen. Agents linked to a
     Sekisho agent always get a signed token naming the caller; others get
     one only when their catalog entry turns it on.
-    Push notifications are refused.
+    Push notifications are refused, and task IDs belong to the person who
+    started them, so no one else can read or cancel a task.
 - **Catalogs from Git.** MCP servers, A2A agents, skills, plugins, prompts,
   instructions and toolkits, pinned to commits. The MCP and skill catalogs use
   Obot-compatible formats; plugins use Claude Code's plugin and
