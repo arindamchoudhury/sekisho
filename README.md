@@ -84,9 +84,10 @@ and what they carried.
   when a coding tool needs one, so no long-lived secret is written to a
   developer's machine. CI and automation use environment keys (`sek_…`) that
   can expire, can carry their own budget, and can be suspended, resumed or
-  revoked. Revoking a key ends running sessions within seconds. Any key can
-  be narrower than its environment, limited to some of its models, MCP
-  servers and tools.
+  revoked. Revoking a key ends running sessions within seconds. After a
+  leak, an admin can revoke every key of an environment, or of the whole
+  install, at once. Any key can be narrower than its environment, limited
+  to some of its models, MCP servers and tools.
 - **Agents as service accounts.** An agent has an identity of its own, with
   its own keys, environments, spend and budget. Admins create agents, and
   only admins change what an agent reaches. Users and groups are given Run,
@@ -95,7 +96,9 @@ and what they carried.
   Manage. Only admins give Call, since a called agent works with its own
   access, which may reach further than the caller's.
   Run never reaches further than the person's own access, and every agent
-  key expires within 90 days.
+  key expires within 90 days. A new agent reaches only tools marked
+  read-only; other tools are granted one at a time, and a tool that isn't
+  marked read-only also needs its catalog entry owner's approval.
 - **Fail-closed.** Unknown, expired and revoked keys are always refused. If
   the gateway can't reach Sekisho's checks, requests are refused too, unless an
   admin chooses to let that check fail open. Remote MCP servers and A2A
@@ -103,7 +106,10 @@ and what they carried.
 - **Budgets** per person (in one environment or across all), per
   environment and per key, over a day, week or month. When a budget runs
   out, the next request is refused with a message naming the budget and when
-  it resets.
+  it resets. A budget can cover only some models, so capping the large
+  ones leaves the cheaper ones usable; its alerts warn before the limit
+  and say which models are left. Sekisho never switches a request to
+  another model itself.
   - Requests already running finish, so spend can pass a limit a little.
     An admin can make a budget a hard cap instead: each request's most it
     could cost is held before it is let through, so spend stays within
