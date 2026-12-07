@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Validate an agentgateway local config (YAML or JSON) against agentgateway's
 # published JSON schema at a given tag (default: Sekisho's pin).
-#   bash .claude/skills/working-with-agentgateway/validate.sh config.yaml [v1.7.0]
+#   bash .claude/skills/working-with-agentgateway/validate.sh config.yaml [v1.8.1]
 # Needs python with jsonschema + pyyaml: set SEKISHO_PY to such an interpreter,
 # or the script creates a venv in ${TMPDIR:-/tmp}/sekisho-agw-venv once.
 set -euo pipefail
 cfg="${1:?usage: validate.sh <config.yaml> [tag]}"
-tag="${2:-v1.7.0}"
+tag="${2:-v1.8.1}"
 cache="${TMPDIR:-/tmp}/sekisho-agw-schema"
 schema="$cache/config-$tag.schema.json"
 mkdir -p "$cache"

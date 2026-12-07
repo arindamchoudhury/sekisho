@@ -262,7 +262,7 @@ fn write_atomic_makes_the_file_private() {
     );
 }
 
-/// agentgateway v1.7.0 stops watching its config file when the file is
+/// agentgateway v1.7.0 and v1.8.1 stop watching their config file when the file is
 /// replaced, reloads, and only then watches again, so a write that lands
 /// during a reload is never loaded. Writing the latest config once more
 /// after a quiet spell makes agentgateway end on it.

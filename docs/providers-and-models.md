@@ -87,7 +87,7 @@ A Bedrock model's name is its Bedrock model ID, such as
 such as `us.anthropic.claude-sonnet-4-5-20250929-v1:0`, which many newer
 models need. Claude is recognised by `anthropic.claude` anywhere in the
 name. A Claude model Bedrock serves only through its newer Mantle
-endpoint (`anthropic.claude-mythos-5` in agentgateway v1.7.0's catalog)
+endpoint (`anthropic.claude-mythos-5` in agentgateway v1.8.1's catalog)
 takes only the Messages API, so Codex can't use it ([which API reaches
 which model](gateway.md#which-api-reaches-which-model)).
 
@@ -125,7 +125,9 @@ in as itself, so give it the identity where it runs.
 - **Bedrock:** the AWS SDK's usual credential chain: `AWS_*` environment
   variables, a profile, an EKS service account's role (IRSA or Pod
   Identity), or an ECS task or EC2 instance role. The role needs Bedrock's
-  invoke permissions for the models.
+  invoke permissions for the models (Converse: agentgateway runs with
+  `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true`, see
+  [Running Sekisho](running.md)).
 - **Azure:** workload identity on Kubernetes, or a managed identity on an
   Azure VM; on a developer's machine, developer tools such as the Azure
   CLI's sign-in. The identity needs a role that may call the models, such

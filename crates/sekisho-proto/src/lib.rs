@@ -1,7 +1,8 @@
 //! gRPC types for the Envoy protocols agentgateway speaks to Sekisho's hooks:
 //! the rate-limit service ([`ratelimit`]) and external processing
 //! ([`ext_proc`]), generated at build time from protos vendored from
-//! agentgateway v1.7.0; and the client for Dex's management API ([`dex`]),
+//! agentgateway v1.7.0 (unchanged in v1.8.1); and the client for Dex's
+//! management API ([`dex`]),
 //! from Dex v2.46.1.
 
 /// The generated code, nested by protobuf package as it expects.

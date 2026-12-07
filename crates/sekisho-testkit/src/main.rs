@@ -72,7 +72,11 @@
 //! path and query, headers, the body's `model`, and the `e2emark…` markers
 //! the body holds, never the body itself) and `GET /_last_headers` returns
 //! the last one's headers,
-//! so a test can check what reached the provider. Listens on `MOCK_LISTEN`
+//! so a test can check what reached the provider. A chat completions or
+//! Converse stream sent with `x-mock-stream-id` records how it ended:
+//! `GET /_streams` lists `{"id", "sent", "of", "closed"}`, where `closed`
+//! means the connection closed before the stream's last event, after
+//! `sent` of its `of` answer chunks. Listens on `MOCK_LISTEN`
 //! (default `0.0.0.0:8000`) with `TCP_NODELAY` on.
 
 use std::collections::BTreeMap;
@@ -131,6 +135,7 @@ async fn main() {
         .route("/model/{model}/converse-stream", post(converse_stream))
         .route("/_requests", get(requests))
         .route("/_last_headers", get(last_headers))
+        .route("/_streams", get(streams))
         .route("/healthz", get(|| async { "ok" }))
         .with_state(seen.clone())
         .merge(outside)
@@ -248,6 +253,32 @@ async fn requests(State(seen): State<Seen>) -> Json<Vec<Value>> {
 async fn last_headers(State(seen): State<Seen>) -> Json<Value> {
     let seen = seen.lock().unwrap();
     Json(seen.last().map_or(json!({}), |r| r["headers"].clone()))
+}
+
+/// How each stream sent with `x-mock-stream-id` ended, oldest first.
+static STREAMS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+async fn streams() -> Json<Vec<Value>> {
+    Json(STREAMS.lock().unwrap().clone())
+}
+
+/// The `x-mock-stream-id` a stream's end is recorded under.
+fn stream_id(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-mock-stream-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// Records that the stream `id` ended after `sent` of `of` chunks, with its
+/// connection `closed` before its last event or not.
+fn stream_ended(id: &Option<String>, sent: u64, of: u64, closed: bool) {
+    if let Some(id) = id {
+        STREAMS
+            .lock()
+            .unwrap()
+            .push(json!({ "id": id, "sent": sent, "of": of, "closed": closed }));
+    }
 }
 
 async fn unrouted() -> Json<Value> {
@@ -567,6 +598,7 @@ async fn completions(headers: HeaderMap, Json(body): Json<Value>) -> Response {
         .into_response();
     }
 
+    let id = stream_id(&headers);
     let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(4);
     tokio::spawn(async move {
         let event = |value: Value| Ok(Bytes::from(format!("data: {value}\n\n")));
@@ -589,17 +621,25 @@ async fn completions(headers: HeaderMap, Json(body): Json<Value>) -> Response {
                 .await
                 .is_err()
             {
+                stream_ended(&id, i, chunks, true);
                 return; // the client went away
             }
         }
-        let _ = tx.send(event(chunk(json!({}), json!("stop")))).await;
+        let mut closed = tx
+            .send(event(chunk(json!({}), json!("stop"))))
+            .await
+            .is_err();
         if !unreported {
             let mut with_usage = chunk(json!({}), Value::Null);
             with_usage["choices"] = json!([]);
             with_usage["usage"] = usage;
-            let _ = tx.send(event(with_usage)).await;
+            closed |= tx.send(event(with_usage)).await.is_err();
         }
-        let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).await;
+        closed |= tx
+            .send(Ok(Bytes::from_static(b"data: [DONE]\n\n")))
+            .await
+            .is_err();
+        stream_ended(&id, chunks, chunks, closed);
     });
     (
         [
@@ -630,6 +670,7 @@ async fn converse(headers: HeaderMap) -> Json<Value> {
 async fn converse_stream(headers: HeaderMap) -> Response {
     let chunks = header_number(&headers, "x-mock-chunks", 20);
     let interval = Duration::from_millis(header_number(&headers, "x-mock-interval-ms", 1000));
+    let id = stream_id(&headers);
     let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(4);
     tokio::spawn(async move {
         let event = |kind: &str, value: Value| {
@@ -643,12 +684,14 @@ async fn converse_stream(headers: HeaderMap) -> Response {
             .await
             .is_err()
         {
+            stream_ended(&id, 0, chunks, true);
             return;
         }
         for i in 0..chunks {
             tokio::time::sleep(interval).await;
             let delta = json!({ "contentBlockIndex": 0, "delta": { "text": format!("t{i} ") } });
             if tx.send(event("contentBlockDelta", delta)).await.is_err() {
+                stream_ended(&id, i, chunks, true);
                 return; // the client went away
             }
         }
@@ -661,9 +704,11 @@ async fn converse_stream(headers: HeaderMap) -> Response {
             ),
         ] {
             if tx.send(event(kind, value)).await.is_err() {
+                stream_ended(&id, chunks, chunks, true);
                 return;
             }
         }
+        stream_ended(&id, chunks, chunks, false);
     });
     (
         [(header::CONTENT_TYPE, "application/vnd.amazon.eventstream")],

@@ -23,7 +23,7 @@ D21	Each model maps to one provider; routing in release 2 (our call)	routing	des
 D22	One provider per API format per environment, until plan 1d lifts it (D110) (decided)	one provider per API format	design plan1 comparison
 D23	Budget refusal in extAuthz; rate limit records spend only (decided while writing plan 1)	rate-limit service only records|hook, not in the rate-limit service|rate limit \(spend charging\)	design plan1
 D24	USD budgets per person, environment and key	per key|per environment key|BudgetScope	README body plan1 comparison
-D25	agentgateway pinned v1.7.0 until plan 5's Task 1 moves to v1.8.1 (D246, D288), the first release with the DNS fix (decided while writing plan 1)	v1\.7\.0	design plan1 spike claude
+D25	agentgateway pinned v1.7.0 until plan 5's Task 1 moves to v1.8.1 (D246, D288), the first release with the DNS fix (decided while writing plan 1)	v1\.7\.0	design plan1 spike
 D26	Session tokens 1 hour (our call)	JWT, 1 hour|tokens last 1 hour	design
 D27	Audit kept 90 days (our call)	kept 90 days|90 days by default	design
 D28	One organisation per install (our call)	organisation per install	design
@@ -286,7 +286,7 @@ D284	A budget can be a hard cap, opt-in per budget: extAuthz holds each request'
 D285	Admin prices follow the catalog's long-context and service-tier ratios by default, part by part, and an admin may give a model tiers of its own; reverses plan 1c's review ruling that flat admin prices win; plan 6 (the owner 2026-12-03)	prices follow the catalog.s	design plans README
 D286	Estimates for streams that end early take the long-context and service-tier rates, from a catalog copy that keeps tiers; plan 6 (our call 2026-12-03)	takes? the long-context	design plans
 D287	Plan 6's reports count compactions per session beside cache rebuilds, once D230's request class is recorded (our call 2026-12-03)	compactions per session	design plans
-D288	Plan 5 pins agentgateway v1.8.1 instead of v1.8.0: tagged the same day, it changes nothing plan 5 uses; amends D246 (the owner 2026-12-06)	v1\.8\.1 instead	design plans plan5
+D288	Plan 5 pins agentgateway v1.8.1 instead of v1.8.0: tagged the same day, it changes nothing plan 5 uses; amends D246 (the owner 2026-12-06)	v1\.8\.1 instead|D246, D288	design plans plan5 claude
 D289	Sekisho checks a person's MCP connection itself when a session starts or lists its tools, at most every 10 minutes per connection, so a server refusing its token isn't dropped silently (the owner 2026-12-06)	checks (a|the|a person.s) connection itself	design plans plan5
 D290	A2A task and context IDs belong to the person who started them, for every agent; others get the unknown-task error before the agent sees the request (the owner 2026-12-06)	(task (and context )?IDs|task IDs) belong to the person	design plans plan5 README
 D291	URL-mode elicitation is removed from MCP traffic, so no server starts a sign-in past Sekisho; form questions pass (the owner 2026-12-06)	removes? (that capability|URL-mode)|URL-mode elicitation is removed	design plans plan5 README

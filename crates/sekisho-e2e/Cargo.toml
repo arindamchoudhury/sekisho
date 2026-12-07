@@ -1,6 +1,6 @@
 [package]
 name = "sekisho-e2e"
-description = "End-to-end acceptance tests against agentgateway v1.7.0 and Dex v2.46.1 (see e2e/docker-compose.yml)"
+description = "End-to-end acceptance tests against agentgateway v1.8.1 and Dex v2.46.1 (see e2e/docker-compose.yml)"
 publish = false
 version.workspace = true
 edition.workspace = true

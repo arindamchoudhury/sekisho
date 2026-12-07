@@ -293,7 +293,7 @@ fn basic_matches_golden_and_schema() {
         .unwrap();
     }
     assert_eq!(yaml, include_str!("golden/basic.yaml"));
-    assert_eq!(validate(&yaml), Ok(())); // jsonschema Draft 2020-12 over schema/agentgateway-v1.7.0.config.schema.json
+    assert_eq!(validate(&yaml), Ok(())); // jsonschema Draft 2020-12 over schema/agentgateway-v1.8.1.config.schema.json
     let doc = parse(&yaml);
     assert_eq!(doc["gateways"], json!({ "sekisho": { "port": 3000 } }));
     assert_eq!(doc["llm"]["gateways"], "sekisho");
@@ -858,7 +858,26 @@ fn an_environment_without_models_renders_no_entries() {
     assert_eq!(doc["llm"]["models"], json!([]));
     // The hooks still guard the prefix, so an unknown environment is refused.
     assert!(policies(&doc)["extAuthz"].is_object());
-    assert!(doc.get("config").is_none());
+    assert!(doc["config"].get("modelCatalog").is_none());
+}
+
+/// agentgateway v1.8 re-resolves an upstream's name at least every 5 s
+/// (#2810), whether or not any model has prices. `config` is read only at
+/// startup, so it is always written.
+#[test]
+fn dns_answers_expire_after_5_s_with_or_without_prices() {
+    let unpriced = GatewaySnapshot {
+        priced_models: vec![],
+        ..fixtures::basic()
+    };
+    let priced = fixtures::basic();
+    assert!(!priced.priced_models.is_empty());
+    for snapshot in [&unpriced, &priced] {
+        let doc = rendered(snapshot);
+        assert_eq!(doc["config"]["dns"]["maxTtl"], "5s");
+    }
+    assert!(rendered(&priced)["config"]["modelCatalog"].is_array());
+    assert!(rendered(&unpriced)["config"].get("modelCatalog").is_none());
 }
 
 #[test]

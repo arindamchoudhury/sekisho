@@ -10,8 +10,10 @@
 //! named, the install's charge `secret`, the requested `model`, and the
 //! `request` ID Sekisho's stream hook gave the request.
 //!
-//! agentgateway v1.7.0 sends no second call for a stream that ends before
-//! the provider's usage (the client hung up, or a revoked key cut it). So
+//! agentgateway (v1.7.0 and v1.8.1) sends no second call for a stream that
+//! ends before the provider's usage (the client hung up, or a revoked key
+//! cut it). From v1.8 a client that hangs up stops the provider's stream
+//! too, so its usage never comes at all (#4174, #4285). So
 //! the first call starts a watch on the stream hook's tally: if the stream
 //! ends and no report follows within [`TALLY_WAIT`], the request is charged
 //! an estimate here, and a later report is refused.

@@ -171,7 +171,7 @@ Expected:
 
 The suite must pass every test, twice in a row on the same stack: the
 second run proves that tests don't depend on a fresh database. The stack
-runs agentgateway v1.7.0, Dex v2.46.1, PostgreSQL 19 and Sekisho, with a
+runs agentgateway v1.8.1, Dex v2.46.1, PostgreSQL 19 and Sekisho, with a
 mock that serves the model APIs, Git, a registry, agent cards, GitHub, an
 npm registry and a Python index, and the `tools` container, where
 `tests/delivery.rs` runs each coding tool against the gateway.

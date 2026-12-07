@@ -129,7 +129,7 @@ services:
       - sekisho
 
   agentgateway:
-    image: cr.agentgateway.dev/agentgateway:v1.7.0
+    image: cr.agentgateway.dev/agentgateway:v1.8.1
     command: ["-f", "/config/config.yaml"]
     environment:
       # 32 bytes as 64 hex characters, quoted so YAML keeps it a string.
@@ -140,6 +140,9 @@ services:
       AWS_SECRET_ACCESS_KEY: e2e-gateway-secret
       AWS_REGION: us-east-1
       AWS_EC2_METADATA_DISABLED: "true"
+      # v1.8 calls Bedrock's native endpoints by default; Sekisho stays on
+      # Converse (D250), which its model checks assume.
+      AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE: "true"
     volumes:
       - agwcfg:/config:ro
     ports:
@@ -153,6 +156,12 @@ services:
     entrypoint: ["sekisho-mock-model"]
     ports:
       - "127.0.0.1:18000:8000"
+
+  # A second mock that `the_gateway_follows_an_upstream_that_moved` stops
+  # and starts again at another address.
+  moved-model:
+    <<: *sekisho
+    entrypoint: ["sekisho-mock-model"]
 
   # The eight coding tools with the sekisho binary (plan 4), idle until a
   # test runs one with `docker compose exec`.

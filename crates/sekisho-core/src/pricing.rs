@@ -136,7 +136,7 @@ pub enum Measure {
     Catalog,
     /// A descriptor without a cost: agentgateway sends its `tokenize` count
     /// of the prompt on the request-side call. All Sekisho hears of a stream
-    /// that ends early, since agentgateway v1.7.0 sends no response-side
+    /// that ends early, since agentgateway (v1.7.0, v1.8.1) sends no response-side
     /// call for one. Not a cost on a response-side call.
     Prompt,
 }

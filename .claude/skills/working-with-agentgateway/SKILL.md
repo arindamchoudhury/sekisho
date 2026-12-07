@@ -10,26 +10,38 @@ description: Use when writing, validating or debugging agentgateway configuratio
 Sekisho uses agentgateway unmodified: Sekisho writes its config and answers its
 hooks. Facts below were proven against **v1.7.0** in a spike (write-up in the
 maintainers' private notes, `.private/research/spike-agentgateway.md`) and in
-plan 1's end-to-end tests (`crates/sekisho-e2e`); the table stands on its own.
+plan 1's end-to-end tests (`crates/sekisho-e2e`), and hold on **v1.8.1** (the
+same suites pass) unless a row says otherwise; the table stands on its own.
 Anything else must be checked against the source at the pinned tag: a shallow
-clone (`git clone --depth 1 --branch v1.7.0`) is enough.
+clone (`git clone --depth 1 --branch v1.8.1`) is enough.
 
 ## Pinned version and bumping
 
-- The pin is `cr.agentgateway.dev/agentgateway:v1.7.0` (git `26f5aeb`).
-- Bump to the first release containing PRs #4302 and #4304 (the DNS cache fix
-  for #2810), and set its DNS `maxTTL` low. Check with
-  `gh release list -R agentgateway/agentgateway` and
-  `gh api repos/agentgateway/agentgateway/compare/v1.7.0...<tag>`.
+- The pin is `cr.agentgateway.dev/agentgateway:v1.8.1` (git `b22a72a0`,
+  image index `sha256:d6298255…b695`), taken before it was 14 days old for
+  v1.8.0's MCP session fixes (D246, D288). It is the first release with PRs
+  #4302 and #4304 (the DNS fix for #2810); Sekisho sets `config.dns.maxTtl:
+  5s`. List newer releases with `gh release list -R agentgateway/agentgateway`
+  and compare with `gh api repos/agentgateway/agentgateway/compare/v1.8.1...<tag>`.
+- Run agentgateway with `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true`: from
+  v1.8.0 Bedrock Runtime chat uses the native OpenAI and Anthropic APIs by
+  default (#4300), which need other IAM permissions and change which client
+  APIs reach which model. Sekisho's `reaches` assumes Converse (D250).
 - Before a bump, read the release notes and the config schema diff for
   anything Sekisho uses that is removed, deprecated or moved to a commercial
   edition. agentgateway has a closed enterprise edition, so a feature can
   leave the open-source one.
 - After a bump:
-  - replace `crates/sekisho-core/catalog/agentgateway-v1.7.0.model-catalog.json`
-    with the new tag's `catalog/model-catalog.json`, byte for byte (Git's
-    blob, LF), renamed for the tag, and update
+  - replace `crates/sekisho-core/catalog/agentgateway-<tag>.model-catalog.json`
+    with the new tag's `catalog/model-catalog.json`, and
+    `crates/sekisho-gateway/schema/agentgateway-<tag>.config.schema.json`
+    with its `schema/config.json`, byte for byte (Git's blobs, LF: compare
+    `git hash-object` with `git rev-parse <tag>:<path>`), renamed for the
+    tag, and update the `include_*!` paths and the size test in
     `crates/sekisho-core/src/catalog.rs`;
+  - list the models the new catalog drops (v1.8.1 dropped 137 of v1.7.0's
+    and re-priced about 125): a model without Sekisho prices that leaves
+    the catalog is charged nothing until it gets prices;
   - check `crates/sekisho-hooks/src/tokens.rs` (the Claude factors and
     `claude_version`) against the tag's `crates/llm/src/tokenizer.rs`;
   - check `sekisho_core::formats`: `reaches` (which client API reaches
@@ -54,10 +66,11 @@ Run `bash .claude/skills/working-with-agentgateway/validate.sh <config.yaml> [ta
 It prints `VALID` or the schema errors. Once per new config shape, break one
 field on purpose to prove the check bites.
 
-## Proven behaviour (v1.7.0)
+## Proven behaviour (v1.7.0, and v1.8.1 where the e2e suites run)
 
 | Area | Behaviour |
 |---|---|
+| DNS (v1.8.1) | `config.dns.maxTtl` caps how long a resolved upstream address is kept, whatever its TTL; Sekisho writes `5s`. `config` is read only at startup (`modelCatalog` also on reload), so the gateway agent's first write must come before agentgateway starts. Without it, v1.8.1 kept a restarted upstream's old address (Docker's TTL is 600 s) and answered 503: e2e `the_gateway_follows_an_upstream_that_moved` |
 | Config file | Reloads about 25 ms after a write for a small config; at 1,500 environments (a 1.5 MB file) a load takes about 0.6 s, and the file watch waits 250 ms for writes to settle. A reload never ends running streams, even when it removes the stream's own route |
 | Config file watch | When the file is replaced (an atomic write and rename), the watch stops, the config reloads, and only then is the file watched again (`util.rs` `watch_files_with_options`, `state_manager.rs` `watch_config_file`; still so on `main` at `18f83707`). A replacement during the reload is never loaded: the gateway keeps the older config until the next write. Common after a burst of changes to a large config. Reported as agentgateway/agentgateway#4427. The gateway agent writes the latest config once more after 2 s with no newer version (D162) |
 | One `llm:` block | Serves every environment's model routes at `pathPrefix: /env`: `llm.providers` once each, with the credential in `defaults.auth`; `llm.models` one entry per environment and model, `matches` on the `x-sekisho-env` header the transformation sets from the path, and `requestHeaders.remove` of it. Policies on the block apply to every entry. A model the router has no entry for (another environment's, or unknown) gets the router's OpenAI-shaped 404; Sekisho's `extAuthz` answers first, since the router resolves only at the backend call, after the route policies |
@@ -67,7 +80,7 @@ field on purpose to prove the check bites.
 | Cache tokens | `llm.inputTokens` counts every input token, cache reads included, whichever API the provider reports in (Chat Completions, Messages, Responses; passed through or translated), so Sekisho subtracts the cache counts for the uncached part. Cache writes weren't tested |
 | `extAuthz` (HTTP) | Receives the original path. Its denial bodies reach the client. Runs per request only, so it does not stop a running stream. `protocol.http.addRequestHeaders` adds headers to the hook request from the config, overwriting any client copy; `protocol.http.metadata` exposes the hook's answer to later policies as `extauthz.*` |
 | `ext_proc` (`fullDuplexStreamed`) | The processor must echo each chunk as a `streamed_response`. An `ImmediateResponse` mid-stream ends the stream: the client keeps its 200, gets no `[DONE]`, and the upstream connection closes |
-| `ext_proc` metadata and order | `dynamic_metadata` in the answer to the request headers is `extproc.<key>` in CEL, so later policies (rate-limit descriptors) can read it. Route-level `ext_proc` runs before the LLM descriptors are built. It sees the answer already translated into the client's format (an Anthropic stream for a Bedrock backend on the Anthropic route). After the client hangs up, agentgateway keeps reading the provider, so the processor still sees the rest of the answer |
+| `ext_proc` metadata and order | `dynamic_metadata` in the answer to the request headers is `extproc.<key>` in CEL, so later policies (rate-limit descriptors) can read it. Route-level `ext_proc` runs before the LLM descriptors are built. It sees the answer already translated into the client's format (an Anthropic stream for a Bedrock backend on the Anthropic route). After the client hangs up, v1.7.0 kept reading the provider, so the processor saw the rest of the answer; from v1.8.0 agentgateway stops the provider's stream too (#4174, #4285), for Bedrock as well, so the processor sees only what was relayed and the provider's usage never arrives (e2e `a_cut_off_stream_is_charged_an_estimate`, `a_cut_off_bedrock_stream_is_charged_an_estimate`) |
 | `remoteRateLimit` | With `type: tokens` it is called twice per request: before, with every cost 0, and again when the provider's usage arrives. Descriptor entries are evaluated when the request starts, each `cost` when it ends; a cost that can't be evaluated leaves its descriptor out. A descriptor without a `cost` is sent on the first call with the `tokenize` prompt count. The second call is sent only when the provider's usage arrives: a stream that ends before it (the client hung up, or `ext_proc` cut it) sends none, because the access log takes the request's LLM record first (`DropOnLog`, then `AmendOnDrop` finds it empty), so Sekisho estimates those itself. Its 429 has an empty body, so Sekisho refuses in `extAuthz`. Descriptor entries are evaluated after `backendAuth`, so `Authorization` holds the provider key there: use `extauthz.*` |
 | `ai.tokenize` | Counts each prompt before sending it, with `o200k_base`, scaled for Claude (×1.3, ×1.6 from Claude 4.7). `llm.inputTokens` is then the provider's count when it reports one, else this count |
 | Anthropic stream usage | For an Anthropic stream passed through, the output count comes from `message_start` and is replaced by `message_delta`'s. A stream that ends without `message_delta` (the provider failed mid-answer) is still reported, with `message_start`'s count (usually 1), so Sekisho treats such a report as stale and charges the prompt plus the answer the client got |
@@ -77,7 +90,7 @@ field on purpose to prove the check bites.
 | `hostOverride` | For built-in providers (OpenAI, Anthropic, Gemini) without `pathPrefix`, the client's own path goes upstream, so a client can reach any provider endpoint with the provider key. Set `pathPrefix` (`/v1`, or `/` for Gemini). Custom providers always choose their own path. With `hostOverride`, built-in providers skip their default TLS |
 | Methods and paths | The client's method goes upstream unchanged (a GET reaches the provider), so match `method: POST`. Routes match the raw path: no percent-decoding or dot-segment resolution (read in the source; encoded probes were refused end to end) |
 | `SESSION_KEY` | Must be set, or agentgateway tries to write a generated key into its config file |
-| Docker DNS | Keeps a restarted upstream's old IP (503) until agentgateway restarts (#2810) |
+| Docker DNS | v1.7.0 kept a restarted upstream's old IP (503) until agentgateway restarted (#2810); v1.8.1 re-resolves after `dns.maxTtl` (above) |
 | `backendAuth.jwtSign` | Fixed claims only. Per-user tokens need token exchange to Sekisho |
 | Session tokens and `jwtAuth` | Sekisho's session tokens (EdDSA JWTs) are checked by its `extAuthz` hook, against the keys it publishes, with the session and the person read live; `jwtAuth` stays off on model routes. In v1.7.0 `jwtAuth`'s `optional` mode refuses a `sek_` key sent in the same header, `permissive` adds no check, and by default it removes the token from the request, so the stream hook couldn't read it. Measured end to end in one run: hooks with a session token add about what they add with a key (medians 8.2 ms without hooks and 11.1 ms with a session token; 8.0 ms and 10.6 ms with a key) |
 | Overhead | Hooks add about 1.3 ms per request; with `ai.tokenize` on, hooks and prompt counting together add about 2.5–3 ms (medians 8.7–12.0 ms without, 11.4–15.0 ms with, over four runs in Docker Desktop) |

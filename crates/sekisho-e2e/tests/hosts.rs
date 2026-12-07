@@ -31,7 +31,7 @@ const KIMI: &str = "kimi-mock";
 const RESPONSES_HOST_KEY: &str = "e2e-responses-host-key";
 const GPT_OSS: &str = "gptoss-mock";
 /// Gemini, at $3 / $15. The key looks like a Google API key (`AIza…`):
-/// agentgateway v1.7.0 moves only those to `x-goog-api-key` on the native
+/// agentgateway v1.8.1 moves only those to `x-goog-api-key` on the native
 /// endpoints, and leaves anything else (an OAuth token) as a bearer token.
 /// It is short, so it never matches the pattern secret scanners look for.
 const GEMINI_KEY: &str = "AIza-e2e-mock";

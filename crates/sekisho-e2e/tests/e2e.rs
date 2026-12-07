@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use sekisho_e2e::*;
+use sekisho_hooks::ratelimit::TALLY_WAIT;
 use sekisho_hooks::tokens::count_text;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
@@ -397,7 +398,7 @@ async fn only_model_calls_reach_the_provider() {
 }
 
 /// A key for one environment never gets another environment's models, however
-/// the path is encoded. agentgateway v1.7.0 matches routes on the raw path;
+/// the path is encoded. agentgateway v1.8.1 matches routes on the raw path;
 /// Sekisho takes the environment from the matched route, never the path.
 #[tokio::test]
 #[ignore]
@@ -859,14 +860,149 @@ async fn a_cut_off_stream_is_charged_an_estimate() {
         100,
         true,
     );
-    read_then_hang_up(request, 5).await;
-    // agentgateway keeps reading the provider after the client hangs up, so
-    // the stream hook relays the whole answer, the provider's usage event
-    // included: the charge is the provider's own count, 1,000 prompt and 20
-    // answer tokens, though agentgateway never reported the request.
-    let spent = charged(&budget).await;
-    println!("charged {spent} micro-USD");
-    assert_eq!(spent, estimate(MOCK_PROMPT, 20));
+    let stream = unique("cut-off");
+    let received = read_then_hang_up(request.header("x-mock-stream-id", &stream), 5).await;
+    // From v1.8, agentgateway stops the provider's stream when the client
+    // hangs up (#4174, #4285), so the provider's usage never arrives and
+    // agentgateway reports nothing: Sekisho charges its own count of the
+    // prompt plus the answer it relayed.
+    let end = mock_stream_end(&stream).await;
+    println!("the mock's stream ended: {end}");
+    assert_eq!(end["closed"], true, "{end}");
+    assert!(end["sent"].as_u64().unwrap() < 20, "{end}");
+    let charge = charged(&budget).await;
+    assert!(
+        charge > estimate(OPENAI_PROMPT, 0),
+        "charged only the prompt"
+    );
+    assert_between(
+        charge,
+        estimate(OPENAI_PROMPT, o200k(&received)),
+        estimate(OPENAI_PROMPT, o200k(&all_deltas())) - 1,
+    );
+    // One charge: nothing more once the tally's wait is long over.
+    sleep(TALLY_WAIT + Duration::from_secs(5)).await;
+    assert_eq!(micro_usd(&spent(&budget).await), charge, "charged twice");
+}
+
+/// The address of the `moved-model` service's container on the stack's
+/// network.
+fn moved_model_ip() -> String {
+    let out = std::process::Command::new("docker")
+        .args([
+            "inspect",
+            "-f",
+            "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+            "sekisho-e2e-moved-model-1",
+        ])
+        .output()
+        .expect("docker");
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// agentgateway v1.8 re-resolves an upstream's name at least every 5 s
+/// (`config.dns.maxTtl`), so a restarted upstream with a new address is
+/// reached again without restarting the gateway (#2810).
+#[tokio::test]
+#[ignore]
+async fn the_gateway_follows_an_upstream_that_moved() {
+    seed().await;
+    ensure(
+        "/api/v1/providers",
+        json!({
+            "name": "moved", "kind": "openai_compatible",
+            "base_url": "http://moved-model:8000/v1",
+            "api_key": "moved-key", "allow_private_network": true
+        }),
+    )
+    .await;
+    ensure(
+        "/api/v1/models",
+        json!({ "name": "moved-mock", "provider": "moved", "input_price": "3", "output_price": "15" }),
+    )
+    .await;
+    let (env, _, token, _) = cloud_env("moved", &["moved-mock"], "openai").await;
+    let call = || async {
+        chat_request(
+            &http(),
+            &format!("/env/{env}/openai"),
+            Some(&token),
+            "moved-mock",
+            1,
+            0,
+            false,
+        )
+        .send()
+        .await
+        .map(|r| r.status())
+    };
+    // Answered within 15 s, from wherever an earlier run left it.
+    let reached = || async {
+        let start = Instant::now();
+        loop {
+            let status = call().await;
+            if matches!(status, Ok(StatusCode::OK)) {
+                return start.elapsed();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "the gateway can't reach moved-model: {status:?}"
+            );
+            sleep(Duration::from_millis(250)).await;
+        }
+    };
+    reached().await;
+    let before = moved_model_ip();
+
+    // A new container replaces it while another holds its old address, so
+    // the name now resolves elsewhere. The holders listen on another port,
+    // so a call to the old address is refused, not answered. Docker can
+    // hand an address back, so it tries up to three times.
+    let mut holders = Vec::new();
+    let mut after = before.clone();
+    for _ in 0..3 {
+        compose(&["stop", "moved-model"]);
+        let holder = std::process::Command::new("docker")
+            .args([
+                "run",
+                "-d",
+                "--rm",
+                "--network",
+                "sekisho-e2e_default",
+                "-e",
+                "MOCK_LISTEN=0.0.0.0:8999",
+                "--entrypoint",
+                "sekisho-mock-model",
+                "sekisho-e2e:dev",
+            ])
+            .output()
+            .expect("docker");
+        assert!(holder.status.success(), "{holder:?}");
+        holders.push(String::from_utf8(holder.stdout).unwrap().trim().to_owned());
+        compose(&[
+            "up",
+            "-d",
+            "--no-build",
+            "--no-deps",
+            "--force-recreate",
+            "moved-model",
+        ]);
+        after = moved_model_ip();
+        if after != before {
+            break;
+        }
+    }
+    println!("moved-model moved from {before} to {after}");
+    assert_ne!(before, after, "the upstream kept its address");
+
+    let took = reached().await;
+    println!("reached again after {took:?}");
+    for holder in holders {
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", &holder])
+            .output();
+    }
 }
 
 #[tokio::test]
@@ -913,16 +1049,29 @@ async fn a_stream_cut_by_revocation_is_charged_an_estimate() {
 async fn a_cut_off_bedrock_stream_is_charged_an_estimate() {
     ensure_bedrock_keys().await;
     let (env, _, token, budget) = cloud_env("bedrock-cut", &[BEDROCK_CLAUDE], "anthropic").await;
-    read_then_hang_up(
-        messages_request(&env, &token, BEDROCK_CLAUDE, 20, 100, true),
+    let stream = unique("bedrock-cut");
+    let received = read_then_hang_up(
+        messages_request(&env, &token, BEDROCK_CLAUDE, 20, 100, true)
+            .header("x-mock-stream-id", &stream),
         5,
     )
     .await;
-    // As for OpenAI: Bedrock's usage, translated into the Anthropic stream's
-    // last event, gets through after the hang-up.
-    let spent = charged(&budget).await;
-    println!("charged {spent} micro-USD");
-    assert_eq!(spent, estimate(MOCK_PROMPT, 20));
+    // As for OpenAI: agentgateway stops Bedrock's stream too, so its usage
+    // (sent only at the end by Converse) never arrives. The charge is
+    // agentgateway's count of the prompt plus the answer relayed, scaled
+    // for Claude: more than the answer alone, less than the whole answer.
+    let end = mock_stream_end(&stream).await;
+    println!("the mock's stream ended: {end}");
+    assert_eq!(end["closed"], true, "{end}");
+    assert!(end["sent"].as_u64().unwrap() < 20, "{end}");
+    let charge = charged(&budget).await;
+    assert_between(
+        charge,
+        estimate(1, claude(o200k(&received))),
+        estimate(MOCK_PROMPT, 20) - 1,
+    );
+    sleep(TALLY_WAIT + Duration::from_secs(5)).await;
+    assert_eq!(micro_usd(&spent(&budget).await), charge, "charged twice");
 }
 
 #[tokio::test]

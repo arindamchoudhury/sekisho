@@ -533,6 +533,31 @@ pub async fn read_then_hang_up(request: reqwest::RequestBuilder, keep: usize) ->
     panic!("the stream ended before {keep} deltas: {text}");
 }
 
+/// How the mock's stream sent with `x-mock-stream-id: id` ended, once it
+/// has: `{"id", "sent", "of", "closed"}`, `closed` when the connection
+/// closed before the stream's last event. Waits up to 10 s.
+pub async fn mock_stream_end(id: &str) -> Value {
+    let start = Instant::now();
+    loop {
+        let ends: Vec<Value> = http()
+            .get(format!("{MOCK}/_streams"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if let Some(end) = ends.into_iter().find(|e| e["id"] == id) {
+            return end;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the mock's stream {id} didn't end within 10 s"
+        );
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Reads a whole streamed answer and returns its text.
 pub async fn read_stream(request: reqwest::RequestBuilder) -> String {
     let resp = request.send().await.unwrap();

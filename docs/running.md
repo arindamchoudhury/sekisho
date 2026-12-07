@@ -12,8 +12,13 @@ route and a mock model), so copy its shape, not its secrets.
 |---|---|---|
 | PostgreSQL | 19 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade |
 | [Dex](https://github.com/dexidp/dex) | v2.46.1 | Run it with `DEX_API_CONNECTORS_CRUD=true`, or Sekisho can't manage identity providers. Its gRPC API must be on, and `enablePasswordDB: true` for local accounts. Use PostgreSQL storage: with Dex's in-memory storage, a local account's refresh hangs. Sekisho registers its own client with Dex (`sekisho`), so Dex's config needs none |
-| [agentgateway](https://github.com/agentgateway/agentgateway) | v1.7.0 | Unmodified. Run it with `-f <config file>` and `SESSION_KEY` set, beside a gateway agent that writes the file |
+| [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 | Unmodified. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts |
 | `git` | 2.37 or later | On the server, which runs it to read catalog sources; the image has it. 2.37 brought `http.curloptResolve`, which Sekisho uses to pin each Git host to the addresses it checked: an older `git` ignores it, so with one every sync fails, saying so |
+
+`AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` keeps agentgateway on Bedrock's
+Converse API. Without it, agentgateway v1.8 calls Bedrock's native
+endpoints, which need other IAM permissions, and Sekisho's checks of which
+client API reaches which model no longer match what the gateway does.
 
 Sekisho reaches some places itself, so the server needs outbound HTTPS to
 them: the Git hosts of catalog sources, the container registries of their
@@ -131,7 +136,7 @@ file; agentgateway reloads it without ending running requests. A change is
 usually live at the gateway within a second.
 
 Two seconds after its last write, with no newer version, the agent writes
-the same config once more. agentgateway v1.7.0 can miss a file that is
+the same config once more. agentgateway (v1.7.0 and v1.8.1) can miss a file that is
 replaced while it is still loading the previous one, and would then serve
 the older config until the next change; the second write makes it end on
 the latest ([agentgateway/agentgateway#4427](https://github.com/agentgateway/agentgateway/issues/4427)).

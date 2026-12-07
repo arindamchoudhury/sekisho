@@ -1,5 +1,5 @@
 //! Token counts for answers that never got the provider's usage, counted
-//! the way agentgateway v1.7.0 counts prompts (`crates/llm/src/tokenizer.rs`):
+//! the way agentgateway v1.8.1 counts prompts (`crates/llm/src/tokenizer.rs`):
 //! `o200k_base`, scaled up for Claude, whose own tokenizer isn't public.
 
 use tiktoken::CoreBpe;
@@ -29,7 +29,7 @@ pub fn answer_tokens(raw: u64, model: &str) -> u64 {
 
 /// The (major, minor) version in a Claude model name, in any provider's
 /// naming scheme; a name without a version counts as an older model. Ported
-/// from agentgateway v1.7.0 unchanged.
+/// from agentgateway v1.7.0 unchanged; v1.8.1's is the same.
 fn claude_version(model: &str) -> Option<(u32, u32)> {
     let rest = &model[model.find("claude")? + "claude".len()..];
     let is_version = |s: &&str| (1..=2).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());

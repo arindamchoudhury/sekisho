@@ -1,8 +1,9 @@
 //! Known OpenAI-compatible hosts. A preset fills in a new provider's base
 //! URL, APIs and catalog key; the admin can still change each of them.
 //!
-//! The values are agentgateway v1.7.0's (`ProviderPreset` in
+//! The values are agentgateway v1.8.1's (`ProviderPreset` in
 //! `crates/llm/src/custom.rs`), plus Scaleway from its own documentation.
+//! v1.8.1's Nebius and CoreWeave presets aren't offered yet.
 //! Re-check them whenever the agentgateway pin moves.
 
 use crate::formats::{HostApi, HostApiPath, HostApis};

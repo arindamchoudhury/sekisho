@@ -14,7 +14,7 @@ pub use reqwest::Url;
 use serde::Deserialize;
 
 /// The quiet spell after which the agent writes the current config once
-/// more. agentgateway v1.7.0 stops watching its config file when the file
+/// more. agentgateway v1.7.0 and v1.8.1 stop watching their config file when the file
 /// is replaced, reloads, and only then watches again (`util.rs`
 /// `watch_files_with_options`, `state_manager.rs` `watch_config_file`), so
 /// a write that lands during a reload is never loaded, and the gateway

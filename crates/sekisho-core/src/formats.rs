@@ -138,7 +138,7 @@ fn is_gemini_call(call: &str) -> bool {
 /// Whether a model is Claude, as agentgateway decides it for the provider's
 /// kind: every model of an Anthropic provider; on Bedrock, an ID containing
 /// `anthropic.claude`; on Azure, a deployment name starting with `claude`.
-/// Case is ignored, as in agentgateway v1.7.0's `is_anthropic_model`
+/// Case is ignored, as in agentgateway v1.8.1's `is_anthropic_model`
 /// (`crates/llm/src/bedrock.rs`, `crates/llm/src/azure.rs`).
 pub fn is_claude(kind: ProviderKind, model: &str) -> bool {
     let model = model.to_ascii_lowercase();
@@ -153,7 +153,7 @@ pub fn is_claude(kind: ProviderKind, model: &str) -> bool {
 /// Whether a client API reaches a model on a provider of this kind, passed
 /// through or translated by agentgateway.
 ///
-/// This mirrors agentgateway v1.7.0's `CHAT_TRANSLATIONS` and
+/// This mirrors agentgateway v1.8.1's `CHAT_TRANSLATIONS` and
 /// `AIProvider::supported_chat_formats`
 /// (`crates/agentgateway/src/llm/mod.rs`); re-check it on every
 /// agentgateway bump:

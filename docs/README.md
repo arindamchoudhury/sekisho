@@ -6,7 +6,7 @@ which doesn't exist yet: the web UI, and calling MCP servers and A2A
 agents through Sekisho (catalogs exist, environments list their entries,
 and `sekisho use` installs them into the coding tools). What these pages
 describe is built and tested, most of it end to end against agentgateway
-v1.7.0 and Dex v2.46.1. The eight coding tools of release 1 are tested
+v1.8.1 and Dex v2.46.1. The eight coding tools of release 1 are tested
 end to end too, each installed by `sekisho use` and calling the gateway,
 at the versions the [CLI page](cli.md#the-tools-tested-end-to-end) lists;
 other versions aren't proven, nor are Windows and macOS (the tools run

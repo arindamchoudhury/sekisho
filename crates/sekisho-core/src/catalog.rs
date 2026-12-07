@@ -1,7 +1,7 @@
 //! Prices from Sekisho's copy of agentgateway's model catalog: for pricing
 //! an estimate when a model has no admin price, and for telling whether an
 //! OpenAI-compatible host's model needs one (design 9.3). The copy is
-//! agentgateway v1.7.0's `catalog/model-catalog.json` and is replaced
+//! agentgateway v1.8.1's `catalog/model-catalog.json` and is replaced
 //! whenever the agentgateway pin moves.
 
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::money::MicroUsd;
 use crate::pricing::{CacheDefaults, ModelPrices, Rates};
 
-const CATALOG_JSON: &str = include_str!("../catalog/agentgateway-v1.7.0.model-catalog.json");
+const CATALOG_JSON: &str = include_str!("../catalog/agentgateway-v1.8.1.model-catalog.json");
 
 /// Catalog key → model → prices. Entries without both an input and an
 /// output price are left out.
@@ -119,11 +119,11 @@ mod tests {
 
     #[test]
     fn the_catalog_is_read_by_key() {
-        // In the copy at 0.2 / 0.6 USD per million, with no cache prices.
-        const MODEL: &str = "Qwen/Qwen3-235B-A22B-Instruct-2507-tput";
+        // In the copy at 0.32 / 1.28 USD per million, with no cache prices.
+        const MODEL: &str = "Qwen/Qwen3.7-Plus";
         assert_eq!(
             super::rates("togetherai", CacheDefaults::InputPrice, MODEL),
-            Some(rates(200_000, 600_000, 200_000, 200_000))
+            Some(rates(320_000, 1_280_000, 320_000, 320_000))
         );
         assert!(knows("togetherai", MODEL));
         assert!(!knows("scaleway", MODEL));
@@ -152,10 +152,11 @@ mod tests {
         assert_eq!(models.len(), 1, "{:?}", models.keys().collect::<Vec<_>>());
     }
 
-    /// agentgateway's committed blob at 26f5aeb (784,448 bytes, LF only).
+    /// agentgateway's committed blob at v1.8.1 (`b22a72a0`, blob
+    /// `42815344`, 1,078,363 bytes, LF only).
     #[test]
     fn the_copy_is_agentgateways_file() {
-        assert_eq!(CATALOG_JSON.len(), 784_448);
+        assert_eq!(CATALOG_JSON.len(), 1_078_363);
         assert!(!CATALOG_JSON.contains('\r'));
     }
 }

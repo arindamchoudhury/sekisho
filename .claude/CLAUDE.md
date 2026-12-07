@@ -95,7 +95,7 @@ truth. Where a maintainer has them:
 |---|---|
 | Rust | 1.100.0, edition 2024; crate versions from plan 1's Tech Stack |
 | New dependency versions | Must be at least 14 days old, indirect ones in `Cargo.lock` too. Cargo enforces it at resolution: `.cargo/config.toml` sets `registry.global-min-publish-age = "14 days"`. After any lockfile change, still run `bash .claude/skills/writing-sekisho-plans/pin-versions.sh --lock --since HEAD` and apply the pins it prints |
-| agentgateway | `cr.agentgateway.dev/agentgateway:v1.7.0` until a release contains PRs #4302 and #4304 (the DNS fix for #2810) |
+| agentgateway | `cr.agentgateway.dev/agentgateway:v1.8.1`, used before it was 14 days old for v1.8.0's MCP session fixes (D246, D288); run with `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` |
 | PostgreSQL | 19 |
 | Dex | v2.46.1, the sign-in layer behind Sekisho's own OAuth 2.1 server |
 | Web UI | React + TypeScript; everything else Rust |

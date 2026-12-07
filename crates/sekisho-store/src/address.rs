@@ -11,7 +11,7 @@ use std::time::Duration;
 /// A lookup that takes longer counts as one that doesn't resolve.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A provider base URL as agentgateway v1.7.0 reads it: `url::Url::parse`,
+/// A provider base URL as agentgateway v1.8.1 reads it: `url::Url::parse`,
 /// then its host, port and path (`apply_base_url` in `types/local.rs`).
 /// agentgateway refuses the whole config file if one `baseUrl` doesn't
 /// parse, so the store checks with the same parser, the address check uses

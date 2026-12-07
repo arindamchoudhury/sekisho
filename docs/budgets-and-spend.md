@@ -78,6 +78,10 @@ against:
      agentgateway counts (OpenAI's `o200k_base` tokens, times 1.3 for
      Claude models, or 1.6 from Claude 4.7).
 
+   When the tool hangs up, agentgateway stops the provider's answer too,
+   so the provider never reports, and the charge is the prompt plus the
+   answer relayed before the hang-up.
+
    Sekisho waits 5 seconds after a stream ends for agentgateway's report
    before it estimates, so a late report still wins. A request that seems
    to hang is estimated only after an hour without a change, so a long
@@ -93,6 +97,11 @@ usage only when asked, such as Groq, therefore report it.
 Counting tokens (Anthropic's `count_tokens`, Gemini's `countTokens`) is
 never charged, whether the provider counts or agentgateway does for a
 provider that can't. A request nothing can price (no prices of its own,
-and none in the catalog) is charged nothing and logged as a warning. A request made with a
+and none in the catalog) is charged nothing and logged as a warning. The
+catalog is the one in the agentgateway release Sekisho pins, and a new
+release can drop models: v1.8.1's dropped 137 that v1.7.0's priced, among
+them OpenAI's `gpt-4` and `gpt-4-turbo`, and changed the prices of about
+125. Give a model its own prices if it must always be charged, and at
+exactly those prices. A request made with a
 session token counts against its person's budgets, like one made with
 their key.

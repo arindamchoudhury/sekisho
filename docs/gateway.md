@@ -87,7 +87,7 @@ translated by agentgateway:
 
 So a Codex user who needs Claude needs it on Bedrock, or uses another
 tool. One exception on Bedrock: a Claude model Bedrock serves only through
-its newer Mantle endpoint (in agentgateway v1.7.0's catalog,
+its newer Mantle endpoint (in agentgateway v1.8.1's catalog,
 `anthropic.claude-mythos-5`) takes only the Messages API there, so Codex
 gets agentgateway's own error for it rather than Sekisho's 400. An environment can offer the same kind of model from several
 providers.

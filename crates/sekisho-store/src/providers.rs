@@ -372,7 +372,7 @@ async fn validate_base_url(errors: &mut Vec<FieldError>, s: &Settings<'_>) {
         }
         return;
     };
-    // Read as agentgateway v1.7.0 reads it: one it refuses holds back every
+    // Read as agentgateway v1.8.1 reads it: one it refuses holds back every
     // environment's config, and the address checks below must see the host
     // it connects to. Never quoted: user info is a credential.
     let url = match parse_base_url(url) {

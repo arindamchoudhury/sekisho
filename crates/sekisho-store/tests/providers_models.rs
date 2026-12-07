@@ -1589,7 +1589,7 @@ async fn a_preset_hosts_model_known_to_the_catalog_needs_no_price() {
         .await
         .unwrap();
     let model = store
-        .create_model(new_model("zai-org/GLM-5.1", "together", None))
+        .create_model(new_model("zai-org/GLM-5.3", "together", None))
         .await
         .unwrap();
     assert_eq!(model.prices(), None);
@@ -1629,7 +1629,7 @@ async fn changing_the_catalog_key_keeps_every_model_priced() {
         .await
         .unwrap();
     store
-        .create_model(new_model("zai-org/GLM-5.1", "together", None))
+        .create_model(new_model("zai-org/GLM-5.3", "together", None))
         .await
         .unwrap();
     let change = |key: Option<&str>| ProviderUpdate {
@@ -1647,7 +1647,7 @@ async fn changing_the_catalog_key_keeps_every_model_priced() {
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].field, "catalog_key");
         assert!(
-            errors[0].message.contains("zai-org/GLM-5.1"),
+            errors[0].message.contains("zai-org/GLM-5.3"),
             "{}",
             errors[0].message
         );
@@ -1666,11 +1666,11 @@ async fn changing_the_catalog_key_keeps_every_model_priced() {
         .unwrap();
     // Once the model has its own prices, the key can go.
     store
-        .delete_model(&ModelName::parse("zai-org/GLM-5.1").unwrap())
+        .delete_model(&ModelName::parse("zai-org/GLM-5.3").unwrap())
         .await
         .unwrap();
     store
-        .create_model(new_model("zai-org/GLM-5.1", "together", Some((1, 2))))
+        .create_model(new_model("zai-org/GLM-5.3", "together", Some((1, 2))))
         .await
         .unwrap();
     let updated = store

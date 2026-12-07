@@ -1,4 +1,4 @@
-//! agentgateway v1.7.0's local config file, rendered from a snapshot.
+//! agentgateway v1.8.1's local config file, rendered from a snapshot.
 //!
 //! One `llm:` block mounted at `/env` serves every environment's model
 //! routes: each provider is written once with its credential, and each
@@ -74,6 +74,9 @@ const PATH_REWRITE: &str =
 const CLIENT_CREDENTIAL_HEADERS: [&str; 4] =
     ["authorization", "x-api-key", "api-key", "x-goog-api-key"];
 
+/// The longest agentgateway keeps a DNS answer, whatever its TTL.
+pub const DNS_MAX_TTL: &str = "5s";
+
 /// The YAML agentgateway reads. Deterministic: providers sorted by name,
 /// model entries by environment name (each environment's models in its own
 /// order), catalog entries by key and model.
@@ -113,12 +116,19 @@ pub fn render(snapshot: &GatewaySnapshot, options: &RenderOptions) -> String {
     models.sort_by(|a, b| a.env.as_str().cmp(b.env.as_str()));
 
     let mut doc = Map::new();
+    // agentgateway reads `config` only at startup (`modelCatalog` also on
+    // reload), and keeps a resolved upstream address for its DNS TTL. A
+    // restarted upstream gets a new address, so names are re-resolved at
+    // least every `DNS_MAX_TTL` (#2810).
+    let mut config = Map::new();
+    config.insert("dns".into(), json!({ "maxTtl": DNS_MAX_TTL }));
     if !snapshot.priced_models.is_empty() {
-        doc.insert(
-            "config".into(),
-            json!({ "modelCatalog": [{ "inline": { "providers": catalog(&snapshot.priced_models) } }] }),
+        config.insert(
+            "modelCatalog".into(),
+            json!([{ "inline": { "providers": catalog(&snapshot.priced_models) } }]),
         );
     }
+    doc.insert("config".into(), Value::Object(config));
     doc.insert("gateways".into(), json!({ GATEWAY: { "port": PORT } }));
     let provider_blocks: Vec<Value> = providers.iter().map(|p| provider_block(p)).collect();
     let model_entries: Vec<Value> = models.iter().map(|m| model_entry(m)).collect();
@@ -494,7 +504,7 @@ fn cel_string(s: &str) -> String {
     serde_json::to_string(s).expect("a string always serialises")
 }
 
-/// A provider base URL's parts as agentgateway v1.7.0 reads them: scheme,
+/// A provider base URL's parts as agentgateway v1.8.1 reads them: scheme,
 /// host and port, and path. Built with the store's own parser
 /// ([`read_saved_base_url`]), so what is rendered is what was checked.
 struct Upstream {
@@ -604,13 +614,13 @@ fn unexpected_fields(e: &jsonschema::ValidationError<'_>, out: &mut Vec<String>)
 
 static SCHEMA: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
     let schema: Value = serde_json::from_str(include_str!(
-        "../schema/agentgateway-v1.7.0.config.schema.json"
+        "../schema/agentgateway-v1.8.1.config.schema.json"
     ))
     .expect("the vendored schema is JSON");
     jsonschema::validator_for(&schema).expect("the vendored schema compiles")
 });
 
-/// Checks a config against agentgateway v1.7.0's published schema (draft
+/// Checks a config against agentgateway v1.8.1's published schema (draft
 /// 2020-12), vendored at build time. Returns one message per violation.
 ///
 /// A config holds decrypted provider keys and the messages are logged, so

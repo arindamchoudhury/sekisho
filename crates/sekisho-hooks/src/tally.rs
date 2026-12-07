@@ -7,7 +7,7 @@
 //! text it relays to the client and finishes the tally when the stream ends,
 //! however it ends.
 //!
-//! agentgateway v1.7.0 reports a request's usage to the rate-limit service
+//! agentgateway (v1.7.0 and v1.8.1) reports a request's usage to the rate-limit service
 //! when the provider's usage arrives, and never for a stream that ends
 //! before it. So the rate-limit service records each request's start here
 //! (key, model and prompt count, from agentgateway's request-side call) and
