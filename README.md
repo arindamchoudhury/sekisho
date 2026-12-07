@@ -152,7 +152,8 @@ and what they carried.
     sign-in that goes around Sekisho.
   - A remote MCP server's own instructions, text it sends for the model,
     are dropped unless an admin keeps them for that catalog entry, so a
-    server can't slip text into every session.
+    server can't slip text into every session. Kept text is at most 4,096
+    characters in all, what Claude Code keeps.
   - Local (stdio) MCP servers run on the developer's machine.
   - A2A agents go behind the same gateway, with the same checks. Every
     coding tool reaches them as tools on the environment's MCP endpoint, so
@@ -382,7 +383,7 @@ Plans for after release 1, which can change:
 | Release | Adds |
 |---|---|
 | 2 | Hosted MCP servers, with egress rules; importing Obot profiles, budgets and access policies; rate limits on requests and tokens; model routing and fallbacks; more coding tools; enforced settings for each coding tool, including sandbox and approval modes; an MCP Registry API endpoint, and the official MCP Registry as a catalog source; MCP's Enterprise-Managed Authorization (ID-JAG); Kubernetes pods and CI jobs signing in with their own identity tokens; SCIM; email invites and password resets; catalog entry lifecycle, access requests, scanners and signature checks; a webhook for risk signals from other security tools |
-| 3 | Human approval of tool calls, including on a phone; guardrails; audit streamed to a SIEM; detecting changed MCP tool definitions; rules that depend on earlier actions in a session; adoption analytics, with usage per catalog entry; tamper-evident audit; a compliance mapping, with a dated inventory export |
+| 3 | Human approval of tool calls on a signed-in Sekisho page that shows the exact arguments, including on a phone; guardrails; audit streamed to a SIEM; detecting changed MCP tool definitions; rules that depend on earlier actions in a session; adoption analytics, with usage per catalog entry; tamper-evident audit; a compliance mapping, with a dated inventory export |
 | 4 | A device agent: an inventory of each machine's AI tools, and per-action rules |
 
 ## Licence
