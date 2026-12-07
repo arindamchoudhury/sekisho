@@ -22,7 +22,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::AuthState;
-use crate::clients::{self, AUTHORIZATION_CODE, Client, DEVICE_CODE, REFRESH_TOKEN};
+use crate::clients::{self, AUTHORIZATION_CODE, Client, ClientError, DEVICE_CODE, REFRESH_TOKEN};
 use crate::device;
 use crate::oauth::{Params, s256};
 use crate::revalidate::{Revalidation, record, revalidate_session};
@@ -153,7 +153,7 @@ pub(crate) fn tokens(
         sub: user.to_string(),
         aud: AUDIENCE.to_owned(),
         sid: session.to_string(),
-        client_id: client.id.to_owned(),
+        client_id: client.id.clone(),
         iat: now.unix_timestamp(),
         exp: (now + state.access_lifetime).unix_timestamp(),
     };
@@ -168,6 +168,35 @@ pub(crate) fn tokens(
     )
 }
 
+/// The request's client, or the answer refusing it.
+pub(crate) async fn client_of(state: &AuthState, params: &Params) -> Result<Client, Box<Response>> {
+    let unknown = || {
+        oauth_error(
+            StatusCode::UNAUTHORIZED,
+            "invalid_client",
+            Some("unknown client"),
+        )
+    };
+    let Some(id) = params.get("client_id") else {
+        return Err(Box::new(unknown()));
+    };
+    match clients::resolve(state, id).await {
+        Ok(Some(client)) => Ok(client),
+        Ok(None) => Err(Box::new(unknown())),
+        Err(ClientError::Store(e)) => Err(Box::new(server_error(&e))),
+        Err(ClientError::Unavailable(why)) => {
+            warn!(%why, "couldn't look up a client");
+            Err(Box::new(unavailable(
+                "Sekisho couldn't read the client's metadata document",
+            )))
+        }
+        Err(ClientError::Refused(why)) => {
+            warn!(%why, "refused a client");
+            Err(Box::new(unknown()))
+        }
+    }
+}
+
 /// `POST /oauth/token`.
 pub(crate) async fn token(
     State(state): State<AuthState>,
@@ -178,13 +207,11 @@ pub(crate) async fn token(
         Ok(params) => params,
         Err(why) => return invalid_request(&why),
     };
-    let Some(client) = params.get("client_id").and_then(clients::find) else {
-        return oauth_error(
-            StatusCode::UNAUTHORIZED,
-            "invalid_client",
-            Some("unknown client"),
-        );
+    let client = match client_of(&state, &params).await {
+        Ok(client) => client,
+        Err(refusal) => return *refusal,
     };
+    let client = &client;
     let Some(grant_type) = params.get("grant_type") else {
         return invalid_request("grant_type is missing");
     };
@@ -217,7 +244,7 @@ async fn redeem_code(state: &AuthState, client: &Client, params: &Params) -> Res
         Ok(None) => return invalid_grant(),
         Err(e) => return server_error(&e),
     };
-    if !grant_holds(&grant, client.id, redirect_uri, verifier) {
+    if !grant_holds(&grant, &client.id, redirect_uri, verifier) {
         return invalid_grant();
     }
     match state.store.user(&grant.user).await {
@@ -229,11 +256,14 @@ async fn redeem_code(state: &AuthState, client: &Client, params: &Params) -> Res
         Ok(key) => key,
         Err(no_key) => return no_key.answer(),
     };
-    let (session, refresh_token) =
-        match state.store.create_session(grant.user, client.id, now).await {
-            Ok(created) => created,
-            Err(e) => return server_error(&e),
-        };
+    let (session, refresh_token) = match state
+        .store
+        .create_session(grant.user, &client.id, now)
+        .await
+    {
+        Ok(created) => created,
+        Err(e) => return server_error(&e),
+    };
     match state.store.record_code_session(code, session.id, now).await {
         Ok(true) => {}
         Ok(false) => {
@@ -262,7 +292,7 @@ async fn refresh(state: &AuthState, client: &Client, params: &Params) -> Respons
     };
     let lock = match state
         .store
-        .begin_refresh(presented, client.id, state.now())
+        .begin_refresh(presented, &client.id, state.now())
         .await
     {
         Ok(RefreshCheck::Live(lock)) => lock,
@@ -346,12 +376,12 @@ pub(crate) async fn revoke(
     let Some(token) = params.get("token") else {
         return invalid_request("token is missing");
     };
-    let revoked = match params.get("client_id").and_then(clients::find) {
+    let revoked = match params.get("client_id") {
         None => Ok(()),
         Some(client) if looks_like_jwt(token) => revoke_access(&state, client, token).await,
         Some(client) => state
             .store
-            .end_session_by_refresh(token, client.id, state.now())
+            .end_session_by_refresh(token, client, state.now())
             .await
             .map(|ended| {
                 if ended {
@@ -367,7 +397,7 @@ pub(crate) async fn revoke(
 
 /// Ends the session of an access token Sekisho issued to `client`. A token
 /// that fails verification, or has expired, ends nothing.
-async fn revoke_access(state: &AuthState, client: &Client, token: &str) -> Result<(), StoreError> {
+async fn revoke_access(state: &AuthState, client_id: &str, token: &str) -> Result<(), StoreError> {
     let now = state.now();
     let key = |kid: &str| state.cache.public_key(kid);
     // Sekisho's own token, or one bound to an MCP endpoint of this install.
@@ -380,7 +410,7 @@ async fn revoke_access(state: &AuthState, client: &Client, token: &str) -> Resul
     let Ok(claims) = verified else {
         return Ok(());
     };
-    if claims.client_id != client.id {
+    if claims.client_id != client_id {
         return Ok(());
     }
     let Ok(session) = claims.sid.parse::<Uuid>() else {

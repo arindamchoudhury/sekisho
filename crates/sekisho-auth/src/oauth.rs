@@ -146,7 +146,14 @@ pub(crate) async fn metadata_at_path(State(state): State<AuthState>, uri: Uri) -
 }
 
 pub(crate) async fn metadata(State(state): State<AuthState>) -> Response {
-    Json(json!({
+    let registration = match state.store.mcp_settings().await {
+        Ok(settings) => settings.dynamic_registration,
+        Err(e) => {
+            error!(error = %e, "couldn't read the MCP settings");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let mut metadata = json!({
         "issuer": state.issuer(),
         "authorization_endpoint": state.url("/oauth/authorize"),
         "token_endpoint": state.url("/oauth/token"),
@@ -159,8 +166,12 @@ pub(crate) async fn metadata(State(state): State<AuthState>) -> Response {
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint_auth_methods_supported": ["none"],
         "authorization_response_iss_parameter_supported": true,
-    }))
-    .into_response()
+        "client_id_metadata_document_supported": true,
+    });
+    if registration {
+        metadata["registration_endpoint"] = state.url("/oauth/register").into();
+    }
+    Json(metadata).into_response()
 }
 
 /// The keys session tokens are signed with, including one about to sign
@@ -197,12 +208,29 @@ pub(crate) async fn authorize(
             ));
         }
     };
-    let Some(client) = params.get("client_id").and_then(clients::find) else {
-        return bad_request("The application that sent you here isn't registered with Sekisho.");
+    let unknown =
+        || bad_request("The application that sent you here isn't registered with Sekisho.");
+    let Some(client_id) = params.get("client_id") else {
+        return unknown();
+    };
+    let client = match clients::resolve(&state, client_id).await {
+        Ok(Some(client)) => client,
+        Ok(None) => return unknown(),
+        Err(e) => {
+            warn!(error = %e, "couldn't look up a client");
+            return unknown();
+        }
+    };
+    let extra_hosts = match state.store.mcp_settings().await {
+        Ok(settings) => settings.allowed_redirect_hosts,
+        Err(e) => {
+            error!(error = %e, "couldn't read the MCP settings");
+            return bad_request("Sekisho couldn't start the sign-in. Try again.");
+        }
     };
     let Some(redirect_uri) = params
         .get("redirect_uri")
-        .filter(|uri| clients::redirect_allowed(client, uri))
+        .filter(|uri| client.redirect_allowed(uri, &extra_hosts))
     else {
         return bad_request(
             "The application asked to be sent the sign-in at an address Sekisho doesn't allow.",
@@ -238,13 +266,18 @@ pub(crate) async fn authorize(
     if client_state.is_some_and(|s| s.len() > MAX_CLIENT_STATE) {
         return deny("invalid_request", "state is too long");
     }
+    // Until a person can approve an MCP client and its token is bound to one
+    // endpoint, it gets none: this flow's tokens are the CLI's.
+    if client.needs_resource() {
+        return deny("access_denied", "Sekisho can't sign this client in yet");
+    }
 
     let flow = AuthFlow::Code {
         redirect_uri: redirect_uri.to_owned(),
         client_state: client_state.map(str::to_owned),
         code_challenge: code_challenge.to_owned(),
     };
-    match to_dex(&state, client.id, flow).await {
+    match to_dex(&state, &client.id, flow).await {
         Ok(response) => response,
         Err(e) => {
             error!(error = %e, "couldn't keep a sign-in request");

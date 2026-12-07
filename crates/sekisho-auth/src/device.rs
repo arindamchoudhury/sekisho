@@ -21,6 +21,7 @@ use crate::AuthState;
 use crate::clients::{self, Client, DEVICE_CODE};
 use crate::oauth::{DexAnswer, Params, finish_sign_in, to_dex};
 use crate::pages::{self, escape};
+use crate::tokens::client_of;
 use crate::tokens::{
     form as form_params, invalid_grant, invalid_request, no_store, oauth_error, server_error,
     signing_key, tokens,
@@ -66,17 +67,14 @@ pub(crate) async fn device_authorization(
         Ok(params) => params,
         Err(why) => return invalid_request(&why),
     };
-    let Some(client) = params.get("client_id").and_then(clients::find) else {
-        return oauth_error(
-            StatusCode::UNAUTHORIZED,
-            "invalid_client",
-            Some("unknown client"),
-        );
+    let client = match client_of(&state, &params).await {
+        Ok(client) => client,
+        Err(refusal) => return *refusal,
     };
     if !client.allows(DEVICE_CODE) {
         return oauth_error(StatusCode::BAD_REQUEST, "unauthorized_client", None);
     }
-    let started = match state.store.create_device(client.id, state.now()).await {
+    let started = match state.store.create_device(&client.id, state.now()).await {
         Ok(started) => started,
         Err(e) => return server_error(&e),
     };
@@ -139,7 +137,8 @@ pub(crate) async fn confirmation(
         Ok(None) => return unknown_code(&state),
         Err(e) => return database_failed(&e),
     };
-    let client = clients::find(&device.client_id).map_or("An unregistered application", |c| c.name);
+    let client = clients::built_in(&device.client_id)
+        .map_or_else(|| "An unregistered application".to_owned(), |c| c.name);
     let token = random_secret();
     let mut response = pages::page(
         StatusCode::OK,
@@ -155,7 +154,7 @@ pub(crate) async fn confirmation(
              <input type=\"hidden\" name=\"csrf\" value=\"{token}\">\n\
              <p><button type=\"submit\" name=\"decision\" value=\"continue\">Continue</button> \
              <button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button></p>\n</form>",
-            client = escape(client),
+            client = escape(&client),
             code = escape(&device.user_code),
             action = escape(&state.url("/oauth/device/confirm")),
             token = escape(&token),
@@ -353,7 +352,7 @@ pub(crate) async fn redeem(state: &AuthState, client: &Client, params: &Params) 
         Ok(key) => key,
         Err(no_key) => return no_key.answer(),
     };
-    let user = match state.store.poll_device(device_code, client.id, now).await {
+    let user = match state.store.poll_device(device_code, &client.id, now).await {
         Ok(DevicePoll::Approved(user)) => user,
         Ok(DevicePoll::Pending) => {
             return oauth_error(StatusCode::BAD_REQUEST, "authorization_pending", None);
@@ -375,7 +374,7 @@ pub(crate) async fn redeem(state: &AuthState, client: &Client, params: &Params) 
         Ok(_) | Err(StoreError::NotFound) => return invalid_grant(),
         Err(e) => return server_error(&e),
     }
-    let (session, refresh_token) = match state.store.create_session(user, client.id, now).await {
+    let (session, refresh_token) = match state.store.create_session(user, &client.id, now).await {
         Ok(created) => created,
         Err(e) => return server_error(&e),
     };

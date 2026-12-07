@@ -23,7 +23,7 @@ use super::{ApiError, ApiJson, Fields};
 use crate::app::AppState;
 use crate::auth::Caller;
 use crate::catalog::github::{GitHub, Proposal, RepoPath};
-use crate::catalog::outbound::Outbound;
+use sekisho_outbound::Outbound;
 
 /// GitHub's API for repositories on github.com.
 const GITHUB_API: &str = "https://api.github.com";

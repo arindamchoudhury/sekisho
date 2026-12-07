@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod catalog;
+pub mod client_address;
 pub mod formats;
 pub mod keys;
 pub mod money;

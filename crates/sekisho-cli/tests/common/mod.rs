@@ -71,6 +71,7 @@ pub async fn server() -> Harness {
         admin_groups: vec!["github/sekisho-admins".to_owned()],
         catalog: CatalogSettings::default(),
         access_token_lifetime: sekisho_core::session_token::ACCESS_TOKEN_LIFETIME,
+        trusted_proxies: Vec::new(),
     };
     store
         .rotate_signing_key(&sb, time::OffsetDateTime::now_utc(), false)

@@ -10,7 +10,7 @@ use reqwest::header::HeaderMap;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_gateway::{HookTargets, RenderOptions};
 use sekisho_hooks::cache::AuthCache;
-use sekisho_server::app::{AppState, Settings, register_with_dex, router, start_publisher};
+use sekisho_server::app::{AppState, Settings, register_with_dex, service, start_publisher};
 use sekisho_server::catalog::CatalogSettings;
 use sekisho_testkit::people::{person, session_token};
 use sekisho_testkit::{FakeDex, TestStore};
@@ -68,6 +68,7 @@ pub fn settings() -> Settings {
             ..CatalogSettings::default()
         },
         access_token_lifetime: sekisho_core::session_token::ACCESS_TOKEN_LIFETIME,
+        trusted_proxies: Vec::new(),
     }
 }
 
@@ -108,7 +109,7 @@ pub async fn app_with_settings(dex: Arc<FakeDex>, settings: Settings) -> TestApp
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let served = state.clone();
-    tokio::spawn(async move { axum::serve(listener, router(served)).await.unwrap() });
+    tokio::spawn(async move { axum::serve(listener, service(served)).await.unwrap() });
     TestApp {
         base: format!("http://{addr}"),
         http: reqwest::Client::builder()

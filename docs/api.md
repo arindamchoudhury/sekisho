@@ -114,6 +114,7 @@ Every error is JSON with an `error` code and a `message` for people:
 | `GET /api/v1/catalog/{kind}/{source}/{name}/files/{path}` | A file of an entry's applied revision | [Entries](catalogs.md#entries) |
 | `POST`, `DELETE /api/v1/catalog/{kind}/{source}/{name}/quarantine` | Quarantine an entry, or lift that | [Quarantine](catalogs.md#quarantine) |
 | `GET /api/v1/registry-credentials`, `PUT`, `DELETE /api/v1/registry-credentials/{host}` | Container registries' credentials | [Registry credentials](catalogs.md#registry-credentials) |
+| `GET`, `PUT /api/v1/mcp-settings` | How MCP clients may register | [MCP settings](mcp.md#settings) |
 | `GET`, `PUT /api/v1/package-registries` | The npm and Python registries machines' local MCP servers use | [Package registries](catalogs.md#package-registries) |
 
 Gateway agents use one more route, `GET /internal/gateway/config`, with

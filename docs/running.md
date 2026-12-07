@@ -92,6 +92,7 @@ but never quoting a secret.
 | `SEKISHO_LISTEN` | no | The API and sign-in listener; default `0.0.0.0:8080` |
 | `SEKISHO_HOOKS_HTTP_LISTEN` | no | The HTTP hook (agentgateway's `extAuthz`); default `0.0.0.0:9080` |
 | `SEKISHO_HOOKS_GRPC_LISTEN` | no | The gRPC hooks (spend recording and the stream guard); default `0.0.0.0:9081` |
+| `SEKISHO_TRUSTED_PROXIES` | no | IP addresses and ranges, comma-separated, such as `10.0.0.0/8`: proxies and load balancers in front of Sekisho. A request from one of them is taken to come from the client its `X-Forwarded-For` names (read from the right, past listed addresses); otherwise the header is ignored. [Registration](mcp.md#dynamic-registration) is limited by this address, so list your proxy, or everyone shares its allowance. Default: none |
 | `SEKISHO_SHUTDOWN_GRACE` | no | How long answers still streaming get to finish when Sekisho stops ([Commands](#commands)): a whole number and a unit, such as `45s` or `2m`; from `0s` to `1h`; default `20s` |
 | `SEKISHO_CATALOG_SYNC_INTERVAL` | no | How long after a catalog source's sync the next is due: a whole number and a unit, `s`, `m`, `h` or `d`, such as `30m`; from `1m` to `7d`; default `1h`. Sekisho looks for due sources every 30 seconds, and syncs one at a time |
 

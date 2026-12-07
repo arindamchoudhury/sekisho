@@ -1,5 +1,5 @@
 //! The CLI's HTTP client for Sekisho. TLS is rustls with `ring` and the
-//! platform's certificate verifier, as in `sekisho_server::catalog::outbound`
+//! platform's certificate verifier, as in `sekisho_outbound`
 //! (D178: reqwest stays plain HTTP, so this is hyper). A redirect is an error
 //! naming its status, never followed (D197). Errors never hold a token.
 

@@ -11,7 +11,7 @@ use sekisho_catalog::source::SourceUrl;
 use serde_json::{Value, json};
 use url::Url;
 
-use super::outbound::Outbound;
+use sekisho_outbound::Outbound;
 
 /// The REST API version Sekisho speaks.
 pub const API_VERSION: &str = "2026-03-10";

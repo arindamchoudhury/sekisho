@@ -1634,3 +1634,61 @@ async fn a_token_bound_to_an_mcp_endpoint_is_no_api_token() {
         assert_eq!(refused.status, 401, "{path}");
     }
 }
+
+#[tokio::test]
+async fn admins_read_and_replace_the_mcp_settings() {
+    let app = common::app().await;
+    let path = "/api/v1/mcp-settings";
+    let defaults = json!({
+        "allowed_redirect_hosts": [],
+        "metadata_document_hosts": null,
+        "dynamic_registration": true,
+    });
+    let r = app.admin("GET", path, None).await;
+    assert_eq!((r.status, &r.body), (200, &defaults), "{}", r.text);
+    let changed = json!({
+        "allowed_redirect_hosts": ["IDE.example.com"],
+        "metadata_document_hosts": ["clients.example.com"],
+        "dynamic_registration": false,
+    });
+    let r = app.admin("PUT", path, Some(changed)).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.body["allowed_redirect_hosts"], json!(["ide.example.com"]));
+    assert_eq!(app.admin("GET", path, None).await.body, r.body);
+    for (field, host) in [
+        ("allowed_redirect_hosts", "https://ide.example.com"),
+        ("allowed_redirect_hosts", "ide.example.com:443"),
+        ("metadata_document_hosts", "a.example/doc"),
+        ("metadata_document_hosts", ""),
+    ] {
+        let mut body = defaults.clone();
+        body[field] = json!([host]);
+        let r = app.admin("PUT", path, Some(body)).await;
+        assert_eq!(r.status, 422, "{host}: {}", r.text);
+        assert!(r.text.contains(field), "{}", r.text);
+    }
+    let (_, developer) = app.sign_in("dev@example.com", &["eng"]).await;
+    assert_eq!(app.by(&developer, "GET", path, None).await.status, 403);
+    assert_eq!(app.call("GET", path, None, None).await.status, 401);
+}
+
+#[tokio::test]
+async fn registration_is_limited_by_the_address_a_trusted_proxy_names() {
+    let app = common::app_from(sekisho_server::app::Settings {
+        trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],
+        ..common::settings()
+    })
+    .await;
+    let register = |from: &'static str| {
+        app.http
+            .post(format!("{}/oauth/register", app.base))
+            .header("x-forwarded-for", from)
+            .json(&json!({ "redirect_uris": ["http://localhost/cb"] }))
+            .send()
+    };
+    for i in 0..80 {
+        assert_eq!(register("203.0.113.1").await.unwrap().status(), 201, "{i}");
+    }
+    assert_eq!(register("203.0.113.1").await.unwrap().status(), 429);
+    assert_eq!(register("203.0.113.2").await.unwrap().status(), 201);
+}

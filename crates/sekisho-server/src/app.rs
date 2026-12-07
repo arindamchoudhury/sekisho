@@ -3,17 +3,20 @@
 //! and the daily check of key owners at Dex.
 
 use std::fmt;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use sekisho_auth::AuthState;
+use ipnet::IpNet;
 use sekisho_auth::dex::{DEX_TIMEOUT, Dex};
+use sekisho_auth::{AuthState, McpSignIn};
 use sekisho_core::keys::hash_secret;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_gateway::{HookTargets, RenderOptions, build_snapshot, render, validate};
@@ -53,6 +56,9 @@ pub struct Settings {
     /// How long an access token lasts: an hour, shorter only in an
     /// end-to-end build (`SEKISHO_E2E_ACCESS_TOKEN_SECONDS`).
     pub access_token_lifetime: time::Duration,
+    /// `SEKISHO_TRUSTED_PROXIES`: proxies whose `X-Forwarded-For` names the
+    /// client (D277).
+    pub trusted_proxies: Vec<IpNet>,
 }
 
 impl fmt::Debug for Settings {
@@ -67,6 +73,7 @@ impl fmt::Debug for Settings {
             .field("admin_groups", &self.admin_groups)
             .field("catalog", &self.catalog)
             .field("access_token_lifetime", &self.access_token_lifetime)
+            .field("trusted_proxies", &self.trusted_proxies)
             .finish_non_exhaustive()
     }
 }
@@ -119,6 +126,7 @@ impl AppState {
             bootstrap_check: Arc::default(),
             clock: Arc::new(OffsetDateTime::now_utc),
             access_lifetime: settings.access_token_lifetime,
+            mcp: Arc::new(McpSignIn::new(settings.trusted_proxies, false)),
         };
         Self {
             inner: Arc::new(Inner {
@@ -210,6 +218,12 @@ impl AppState {
     pub fn dex_ready(&self) -> bool {
         self.inner.dex_ready.load(Ordering::Acquire)
     }
+}
+
+/// [`router`] as it is served: each request knows its connection's address,
+/// which registration is limited by.
+pub fn service(state: AppState) -> IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
+    router(state).into_make_service_with_connect_info()
 }
 
 /// The admin API, the gateway config endpoint, and the sign-in routes

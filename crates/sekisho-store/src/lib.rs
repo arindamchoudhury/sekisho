@@ -15,6 +15,7 @@ mod install;
 mod keys;
 mod models;
 pub mod notify;
+mod oauth_clients;
 mod oauth_state;
 mod offboarding;
 mod providers;
@@ -39,6 +40,7 @@ pub use install::PackageRegistries;
 pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
 pub use models::{Model, ModelPricing, NewModel};
 pub use notify::ChangeKind;
+pub use oauth_clients::{McpSettings, OAuthClient};
 pub use oauth_state::{
     AUTH_REQUEST_LIFETIME, AuthFlow, AuthRequest, CODE_LIFETIME, CodeGrant, DEVICE_CODE_LIFETIME,
     DEVICE_INTERVAL, Device, DevicePoll, DeviceStart, NewAuthRequest, NewCode, SLOW_DOWN_STEP,

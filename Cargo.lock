@@ -3482,10 +3482,12 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bcrypt",
+ "ipnet",
  "jsonwebtoken",
  "reqwest",
  "sekisho-core",
  "sekisho-hooks",
+ "sekisho-outbound",
  "sekisho-proto",
  "sekisho-store",
  "sekisho-testkit",
@@ -3572,6 +3574,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.23.1",
  "ed25519-dalek",
+ "ipnet",
  "jsonwebtoken",
  "rand 0.10.3",
  "serde",
@@ -3640,6 +3643,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sekisho-outbound"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rustls",
+ "rustls-platform-verifier",
+ "sekisho-store",
+ "tokio",
+ "tower-service",
+ "url",
+]
+
+[[package]]
 name = "sekisho-proto"
 version = "0.1.0"
 dependencies = [
@@ -3660,19 +3680,15 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "http",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
+ "ipnet",
  "reqwest",
- "rustls",
- "rustls-platform-verifier",
  "sekisho-auth",
  "sekisho-catalog",
  "sekisho-cli",
  "sekisho-core",
  "sekisho-gateway",
  "sekisho-hooks",
+ "sekisho-outbound",
  "sekisho-proto",
  "sekisho-store",
  "sekisho-testkit",
@@ -3686,7 +3702,6 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
- "tower-service",
  "tracing",
  "tracing-subscriber",
  "url",

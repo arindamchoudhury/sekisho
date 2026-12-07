@@ -1,9 +1,10 @@
 //! `sekisho serve` settings, read from `SEKISHO_*` environment variables.
 
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use ipnet::IpNet;
 use sekisho_core::access::{GROUP_RULE, is_group_reference};
 use sekisho_core::keys::hash_secret;
 use sekisho_core::secret_box::SecretBox;
@@ -329,6 +330,23 @@ impl ServerConfig {
             },
         };
 
+        let trusted_proxies = var("SEKISHO_TRUSTED_PROXIES")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                p.parse::<IpNet>()
+                    .or_else(|_| p.parse::<IpAddr>().map(IpNet::from))
+                    .map_err(|_| {
+                        invalid(
+                            "SEKISHO_TRUSTED_PROXIES",
+                            format!("{p:?} isn't an IP address or a range such as 10.0.0.0/8"),
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
         let shutdown_grace = match var("SEKISHO_SHUTDOWN_GRACE") {
             None => SHUTDOWN_GRACE,
             Some(value) => {
@@ -361,6 +379,7 @@ impl ServerConfig {
                 admin_groups,
                 catalog,
                 access_token_lifetime,
+                trusted_proxies,
             },
         })
     }
@@ -709,5 +728,22 @@ mod tests {
         let mut vars = required();
         vars.insert("SEKISHO_GATEWAY_TOKEN", "another-gateway-token-0123456789");
         assert_ne!(load(&vars).unwrap().settings.hooks.charge_secret, secret);
+    }
+
+    #[test]
+    fn trusted_proxies_are_addresses_or_ranges() {
+        let mut vars = required();
+        assert!(load(&vars).unwrap().settings.trusted_proxies.is_empty());
+        vars.insert(
+            "SEKISHO_TRUSTED_PROXIES",
+            " 10.0.0.0/8, 192.0.2.7 ,fd00::1,",
+        );
+        let proxies = load(&vars).unwrap().settings.trusted_proxies;
+        let text: Vec<String> = proxies.iter().map(ToString::to_string).collect();
+        assert_eq!(text, ["10.0.0.0/8", "192.0.2.7/32", "fd00::1/128"]);
+        for bad in ["proxy.example.com", "10.0.0.0/33", "10.0.0.1:80"] {
+            vars.insert("SEKISHO_TRUSTED_PROXIES", bad);
+            assert!(error(&vars).contains("SEKISHO_TRUSTED_PROXIES"), "{bad}");
+        }
     }
 }

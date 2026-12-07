@@ -31,6 +31,9 @@ pub const SIGN_IN_RECORDS_KEPT: Duration = Duration::days(7);
 /// A rotated-away refresh token presented within this is refused, not
 /// treated as theft.
 pub const REUSE_GRACE: Duration = Duration::seconds(10);
+/// How long a client that registered itself is kept without a session. One
+/// that had one goes [`SESSION_IDLE`] after its last use.
+const UNUSED_CLIENTS_KEPT: Duration = Duration::hours(24);
 
 /// An open or ended session, without its refresh token.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +122,7 @@ impl RefreshLock {
         .bind(idle_expires_at)
         .execute(&mut *self.tx)
         .await?;
+        client_used(&mut self.tx, &self.session.client_id, now).await?;
         self.session.idle_expires_at = idle_expires_at;
         self.session.last_refreshed_at = Some(now);
         Ok(token)
@@ -134,6 +138,16 @@ impl RefreshLock {
         self.tx.commit().await?;
         Ok(())
     }
+}
+
+/// Keeps a registered client from being purged; other clients have no row.
+async fn client_used(conn: &mut PgConnection, client_id: &str, now: OffsetDateTime) -> Result<()> {
+    sqlx::query("update oauth_clients set last_used_at = $2 where id = $1")
+        .bind(client_id)
+        .bind(now)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 pub(crate) async fn end_session_in(
@@ -186,7 +200,8 @@ impl Store {
     /// Deletes what signing in no longer needs: sessions that ended, or
     /// passed their idle limit, more than [`SIGN_IN_RECORDS_KEPT`] ago; setup
     /// links used or expired as long ago; expired authorisation requests and
-    /// codes; device codes an hour past expiry. Returns how many rows went.
+    /// codes and consents; device codes an hour past expiry; registered clients
+    /// no one uses. Returns how many rows went.
     pub async fn purge_sign_in_records(&self, now: OffsetDateTime) -> Result<u64> {
         let kept_since = now - SIGN_IN_RECORDS_KEPT;
         let mut purged = 0;
@@ -202,6 +217,15 @@ impl Store {
             ),
             ("delete from auth_requests where expires_at <= $1", now),
             ("delete from auth_codes where expires_at <= $1", now),
+            ("delete from consents where expires_at <= $1", now),
+            (
+                "delete from oauth_clients where last_used_at is null and created_at <= $1",
+                now - UNUSED_CLIENTS_KEPT,
+            ),
+            (
+                "delete from oauth_clients where last_used_at <= $1",
+                now - SESSION_IDLE,
+            ),
             (
                 "delete from device_codes where expires_at <= $1",
                 now - EXPIRED_DEVICES_KEPT,
@@ -237,6 +261,7 @@ impl Store {
         .bind(now)
         .fetch_one(&self.pool)
         .await?;
+        client_used(&mut *self.pool.acquire().await?, client_id, now).await?;
         Ok((from_row(&row)?, token))
     }
 

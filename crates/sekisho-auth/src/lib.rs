@@ -9,12 +9,14 @@
 //! runs local accounts: the first admin on `/setup`, setup links, resets
 //! and `sekisho admin-link`.
 
+pub mod cimd;
 pub mod clients;
 mod device;
 pub mod dex;
 pub mod local;
 mod oauth;
 pub mod pages;
+mod registration;
 pub mod revalidate;
 pub mod sweep;
 mod tokens;
@@ -23,6 +25,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::{get, post};
+use ipnet::IpNet;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_hooks::cache::AuthCache;
 use sekisho_store::Store;
@@ -51,6 +54,28 @@ pub struct AuthState {
     /// [`ACCESS_TOKEN_LIFETIME`](sekisho_core::session_token::ACCESS_TOKEN_LIFETIME),
     /// shorter only in an end-to-end build.
     pub access_lifetime: time::Duration,
+    /// What MCP clients' sign-ins share.
+    pub mcp: Arc<McpSignIn>,
+}
+
+/// One per replica: metadata documents, registration's limits and the
+/// proxies whose `X-Forwarded-For` counts (D277).
+pub struct McpSignIn {
+    pub(crate) documents: cimd::Documents,
+    pub(crate) limits: registration::Limits,
+    pub(crate) trusted_proxies: Vec<IpNet>,
+}
+
+impl McpSignIn {
+    /// `allow_local_documents` fetches metadata documents over plain HTTP
+    /// and from this computer: tests only.
+    pub fn new(trusted_proxies: Vec<IpNet>, allow_local_documents: bool) -> Self {
+        Self {
+            documents: cimd::Documents::new(allow_local_documents),
+            limits: registration::Limits::default(),
+            trusted_proxies,
+        }
+    }
 }
 
 impl AuthState {
@@ -104,6 +129,7 @@ pub fn router(state: AuthState) -> Router {
             "/setup/{token}",
             get(local::link_page).post(local::set_link_password),
         )
+        .route("/oauth/register", post(registration::register))
         .route("/oauth/token", post(tokens::token))
         .route("/oauth/revoke", post(tokens::revoke))
         .with_state(state)

@@ -33,8 +33,9 @@ Programs with a browser can use the authorization code flow with PKCE
 instead, redirecting to a loopback address (`http://127.0.0.1:<port>/…` or
 `http://[::1]:<port>/…`, RFC 8252). The server's metadata is at
 `/.well-known/oauth-authorization-server`, and its signing keys at
-`/oauth/jwks`. The only client so far is `sekisho-cli`, a public client
-with no secret.
+`/oauth/jwks`. MCP clients can
+[register](mcp.md) but not yet sign in, so the only client that signs in so
+far is `sekisho-cli`, a public client with no secret.
 
 ### Tokens
 

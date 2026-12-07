@@ -8,7 +8,7 @@ use sekisho_catalog::card::{CARD_LIMIT, check_card};
 use sekisho_catalog::model::{A2aAgentSpec, PinnedCard};
 use url::Url;
 
-use super::outbound::Outbound;
+use sekisho_outbound::Outbound;
 
 const V10_PATH: &str = "/.well-known/agent-card.json";
 const V02_PATH: &str = "/.well-known/agent.json";

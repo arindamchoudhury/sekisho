@@ -9,7 +9,7 @@ use http::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, WWW_AUTHENTICA
 use sekisho_catalog::pins::ImageRef;
 use url::Url;
 
-use super::outbound::Outbound;
+use sekisho_outbound::Outbound;
 
 /// Every manifest type a tag may name: OCI's index and manifest, Docker's
 /// list and v2 manifest.

@@ -21,10 +21,10 @@ use tokio::task::JoinHandle;
 
 use super::cards::fetch_card;
 use super::git::{DEFAULT_USERNAME, Git, GitSource};
-use super::outbound::Outbound;
 use super::registry::resolve_digest;
 use crate::ApiError;
 use crate::app::AppState;
+use sekisho_outbound::Outbound;
 
 /// How long a replica holds a source it syncs: past the sync's own limit.
 pub(crate) const LEASE: time::Duration = time::Duration::minutes(10);

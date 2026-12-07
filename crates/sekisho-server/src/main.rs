@@ -18,13 +18,13 @@ use sekisho_hooks::drain::Drain;
 use sekisho_hooks::extproc::StreamGuard;
 use sekisho_hooks::ratelimit::{Charger, TALLY_WAIT};
 use sekisho_hooks::tally::Tallies;
+use sekisho_outbound::install_crypto;
 use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
 use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
 use sekisho_server::app::{
-    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, register_with_dex, router, start_publisher,
+    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, register_with_dex, service, start_publisher,
     start_sign_in_upkeep,
 };
-use sekisho_server::catalog::outbound::install_crypto;
 use sekisho_server::catalog::sync::start_scheduler;
 use sekisho_server::config::ServerConfig;
 use sekisho_store::{Store, StoreOptions};
@@ -557,7 +557,7 @@ async fn serve() -> anyhow::Result<()> {
     // TCP_NODELAY on every connection: with Nagle's algorithm, a small answer
     // written in two parts waits for agentgateway's delayed ACK, about 40 ms
     // per hook call.
-    let admin = axum::serve(admin_listener.tap_io(|tcp| no_delay(tcp)), router(state))
+    let admin = axum::serve(admin_listener.tap_io(|tcp| no_delay(tcp)), service(state))
         .with_graceful_shutdown(stopped.stopped());
     let hooks = axum::serve(
         hooks_listener.tap_io(|tcp| no_delay(tcp)),

@@ -12,10 +12,12 @@ async-trait = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
 bcrypt = { workspace = true }
+ipnet = { workspace = true }
 jsonwebtoken = { workspace = true }
 reqwest = { workspace = true, features = ["form", "json"] }
 sekisho-core = { workspace = true }
 sekisho-hooks = { workspace = true }
+sekisho-outbound = { workspace = true }
 sekisho-proto = { workspace = true }
 sekisho-store = { workspace = true }
 serde = { workspace = true }

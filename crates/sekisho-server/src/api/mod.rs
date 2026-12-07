@@ -19,6 +19,7 @@ mod git_mode;
 mod groups;
 mod keys;
 mod local_accounts;
+mod mcp_settings;
 mod me;
 mod models;
 mod obot_vmcps;
@@ -126,6 +127,10 @@ pub(crate) fn router(state: AppState) -> Router {
             put(connectors::put).delete(connectors::delete),
         )
         .route("/api/v1/signing-keys/rotate", post(signing_keys::rotate))
+        .route(
+            "/api/v1/mcp-settings",
+            get(mcp_settings::get).put(mcp_settings::put),
+        )
         .route(
             "/api/v1/package-registries",
             get(package_registries::get).put(package_registries::put),

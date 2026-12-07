@@ -155,6 +155,7 @@ pub async fn setup_with(access_lifetime: time::Duration) -> T {
         bootstrap_check: Arc::default(),
         clock,
         access_lifetime,
+        mcp: Arc::new(sekisho_auth::McpSignIn::new(Vec::new(), false)),
     };
     T {
         app: sekisho_auth::router(state.clone()),
