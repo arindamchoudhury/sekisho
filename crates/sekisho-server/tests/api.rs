@@ -1620,3 +1620,17 @@ async fn environments_made_before_plan_3_still_load() {
     let all = app.admin("GET", "/api/v1/environments", None).await;
     assert_eq!(all.body[0]["name"], "old");
 }
+
+#[tokio::test]
+async fn a_token_bound_to_an_mcp_endpoint_is_no_api_token() {
+    let app = app().await;
+    let aud = format!("{ISSUER}/env/pay/mcp");
+    // `app.token` is an admin's.
+    let bound = sekisho_testkit::people::rebound(&app.store, &app.sb, &app.token, &aud).await;
+    for path in ["/api/v1/me", "/api/v1/users"] {
+        let ok = app.call("GET", path, Some(&app.token), None).await;
+        assert_eq!(ok.status, 200, "{path}");
+        let refused = app.call("GET", path, Some(&bound), None).await;
+        assert_eq!(refused.status, 401, "{path}");
+    }
+}

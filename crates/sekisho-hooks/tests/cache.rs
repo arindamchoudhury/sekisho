@@ -57,9 +57,13 @@ async fn revocation_reaches_other_replica_within_one_second() {
         )
         .await
         .unwrap();
-    let a = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let a = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     a.spawn_refresh(store.clone());
-    let b = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let b = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     b.spawn_refresh(store.clone());
     // Let both refresh tasks subscribe and do their first reload, so the
     // revocation below can only reach them by notification.
@@ -98,7 +102,9 @@ async fn load_reflects_the_store() {
     store.set_suspended(&ci.id, true).await.unwrap();
     store.revoke_key(&old.id).await.unwrap();
 
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     let (_, secret) = parse_token(&token).unwrap();
     assert_eq!(
         cache.key(&ci.id),
@@ -121,7 +127,9 @@ async fn load_reflects_the_store() {
 #[tokio::test]
 async fn changes_reach_the_cache() {
     let (store, _) = sekisho_testkit::store().await;
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     cache.spawn_refresh(store.clone());
     let second = Duration::from_secs(1);
 
@@ -167,7 +175,9 @@ async fn safety_net_catches_unannounced_changes() {
         )
         .await
         .unwrap();
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     cache.spawn_refresh_every(store.clone(), Duration::from_millis(200));
     // A change written without a notification, as if the NOTIFY were lost.
     sqlx::query("update env_keys set suspended = true where id = $1")
@@ -187,7 +197,9 @@ async fn safety_net_catches_unannounced_changes() {
 #[tokio::test]
 async fn a_reload_keeps_users_read_after_it_began() {
     let (store, _) = sekisho_testkit::store().await;
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     let start = cache.begin_reload();
     let snapshot = store
         .auth_snapshot(OffsetDateTime::now_utc())
@@ -212,7 +224,9 @@ async fn a_reload_keeps_users_read_after_it_began() {
 #[tokio::test]
 async fn refresh_stops_when_the_cache_is_dropped() {
     let (store, _) = sekisho_testkit::store().await;
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     let task = cache.spawn_refresh_every(store.clone(), Duration::from_millis(100));
     let weak = Arc::downgrade(&cache);
     drop(cache);
@@ -231,9 +245,13 @@ async fn an_ended_session_reaches_other_replicas_within_one_second() {
     let (store, sb) = sekisho_testkit::store().await;
     let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
     let (_, session) = sekisho_testkit::people::session_token(&store, &sb, ISSUER, alice).await;
-    let a = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let a = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     a.spawn_refresh(store.clone());
-    let b = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let b = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     b.spawn_refresh(store.clone());
     assert!(!a.session_ended(&session) && !b.session_ended(&session));
     // Let both refresh tasks subscribe before the change.
@@ -266,7 +284,9 @@ async fn ended_sessions_leave_the_cache_after_65_minutes() {
             .unwrap();
         }
     };
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     ended_ago(64).await;
     cache.reload(&store).await.unwrap();
     assert!(cache.session_ended(&session));
@@ -283,7 +303,9 @@ async fn the_cache_holds_people_environments_and_published_keys() {
     let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
     let boss = sekisho_testkit::people::admin(&store, "boss@example.com").await;
     sekisho_testkit::people::session_token(&store, &sb, ISSUER, alice).await;
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     assert_eq!(cache.issuer(), ISSUER);
     let user = cache.user(&alice).expect("alice");
     assert!(user.access.groups.contains("github/eng") && !user.admin_mark);
@@ -350,7 +372,9 @@ async fn the_cache_holds_each_environments_models() {
         .upsert_environment(spec(&["gpt-5"]), admin)
         .await
         .unwrap();
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     cache.spawn_refresh(store.clone());
     let data = EnvName::parse("data-team").unwrap();
     let models = |cache: &AuthCache| cache.environment(&data).unwrap().models;
@@ -376,7 +400,9 @@ async fn the_cache_holds_each_environments_models() {
 async fn an_older_snapshot_never_replaces_a_newer_one() {
     let (store, _) = sekisho_testkit::store().await;
     let ada = sekisho_testkit::people::person(&store, "ada@example.com", &["eng"]).await;
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     // Two reloads overlap: the first reads before ada is disabled, the
     // second after, and the first finishes last.
     let first = cache.begin_reload();

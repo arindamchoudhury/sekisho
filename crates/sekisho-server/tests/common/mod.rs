@@ -98,7 +98,9 @@ pub async fn app_with_settings(dex: Arc<FakeDex>, settings: Settings) -> TestApp
     let owner = person(&store, "admin@example.com", &["eng"]).await;
     store.set_admin(&owner, true).await.unwrap();
     let (token, _) = session_token(&store, &sb, ISSUER, owner).await;
-    let cache = AuthCache::load(&store, ISSUER.to_owned()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.to_owned(), ISSUER.to_owned())
+        .await
+        .unwrap();
     cache.spawn_refresh((*store).clone());
     let state = AppState::new((*store).clone(), sb.clone(), settings, cache, dex.clone());
     start_publisher(&state).await.unwrap();

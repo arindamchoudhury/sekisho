@@ -186,7 +186,9 @@ async fn hook_without_refresh() -> Hook {
         .await
         .unwrap();
 
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     let state = HooksState {
         cache: Arc::clone(&cache),
         store: store.clone(),
@@ -1072,4 +1074,14 @@ async fn a_used_up_budget_still_refuses_a_listed_model() {
     assert_eq!((r.status, error(&r)), (404, "model_not_found"));
     let r = post(&app, "/env/data-team/openai/v1/responses", Some(CLAUDE)).await;
     assert_eq!((r.status, error(&r)), (400, "api_not_served"));
+}
+
+#[tokio::test]
+async fn a_resource_token_on_a_model_route_is_401_invalid_token() {
+    let app = hook().await;
+    let (cli, _) = session(&app, app.alice).await;
+    let aud = format!("{ISSUER}/env/data-team/mcp");
+    let token = sekisho_testkit::people::rebound(&app.store, &app.secret_box, &cli, &aud).await;
+    let r = call(&app, PATH, Some(&bearer(&token))).await;
+    assert_eq!((r.status, reason(&r)), (401, "invalid_token"));
 }

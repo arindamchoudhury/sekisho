@@ -692,6 +692,43 @@ async fn revoking_a_refresh_token_ends_its_session() {
 }
 
 #[tokio::test]
+async fn revoking_a_resource_token_ends_its_session_for_its_own_client() {
+    let t = setup().await;
+    let s = t.session(ada()).await;
+    let aud = format!("{ISSUER}/env/pay/mcp");
+    let bound = sekisho_testkit::people::rebound(&t.store, &t.sb, &s.access, &aud).await;
+    let foreign = sekisho_testkit::people::rebound(
+        &t.store,
+        &t.sb,
+        &s.access,
+        "https://evil.test/env/pay/mcp",
+    )
+    .await;
+    // Neither another gateway's audience nor an unknown client ends it.
+    for (token, client) in [(&foreign, CLI), (&bound, "someone-else")] {
+        let reply = t
+            .post_form("/oauth/revoke", &[("token", token), ("client_id", client)])
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    let refreshed = t.refresh(&s.refresh).await;
+    assert_eq!(refreshed.status, StatusCode::OK);
+    let next = refreshed.json()["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let reply = t
+        .post_form("/oauth/revoke", &[("token", &bound), ("client_id", CLI)])
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        t.refresh(&next).await.oauth_error(),
+        (400, "invalid_grant".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn the_sweep_makes_a_dropped_owners_keys_invalid() {
     let t = setup().await;
     let bob = person("github-bob", "bob@example.com", &["eng"]);

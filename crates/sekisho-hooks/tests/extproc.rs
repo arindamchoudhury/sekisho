@@ -80,7 +80,9 @@ async fn rig() -> Rig {
         )
         .await
         .unwrap();
-    let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
     cache.spawn_refresh(store.clone());
     let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
     let clock_now = Arc::clone(&now);
@@ -115,6 +117,11 @@ async fn rig() -> Rig {
         tallies,
         drain,
     }
+}
+
+/// The same signed-in person's token, bound to `aud` instead.
+async fn bound_to(rig: &Rig, token: &str, aud: &str) -> String {
+    sekisho_testkit::people::rebound(&rig.store, &rig.secret_box, token, aud).await
 }
 
 /// Request headers as agentgateway sends them: ordinary headers as raw bytes.
@@ -690,4 +697,61 @@ async fn an_invalid_key_cuts_its_stream() {
     })
     .await;
     assert_cut(&tx, &mut out, "invalid").await;
+}
+
+/// Opens a stream on `path` and returns the answer to its headers.
+async fn headers_answer(rig: &Rig, path: &str, authorization: &str) -> ProcessingResponse {
+    let mut headers = request_headers(Some(authorization), true);
+    let Some(Request::RequestHeaders(sent)) = &mut headers.request else {
+        unreachable!("request headers");
+    };
+    sent.headers.as_mut().unwrap().headers[0].value = path.to_owned();
+    let (tx, rx) = mpsc::channel(4);
+    tx.send(headers).await.unwrap();
+    let mut client = rig.client.clone();
+    let mut out = client
+        .process(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+    next(&mut out).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_mcp_endpoint_takes_only_its_own_tokens_and_keys() {
+    let rig = rig().await;
+    let (cli, _) = session_token(&rig.store, &rig.secret_box, ISSUER, rig.alice).await;
+    let own = bound_to(&rig, &cli, &format!("{ISSUER}/env/data-team/mcp")).await;
+    let other = bound_to(&rig, &cli, &format!("{ISSUER}/env/other/mcp")).await;
+    rig.cache.reload(&rig.store).await.unwrap();
+    // A query is not part of the route.
+    let mcp = "/env/data-team/mcp?x=1";
+    for (path, token, passes) in [
+        (mcp, &own, true),
+        (mcp, &rig.token, true),
+        (mcp, &cli, false),
+        (mcp, &other, false),
+        ("/env/data-team/openai/v1/chat/completions", &own, false),
+        ("/env/data-team/a2a/triage", &own, false),
+        ("/env/data-team/a2a/triage", &cli, true),
+    ] {
+        let authorization = if token.starts_with("Bearer ") {
+            token.clone()
+        } else {
+            format!("Bearer {token}")
+        };
+        let answer = headers_answer(&rig, path, &authorization).await;
+        if passes {
+            assert!(
+                matches!(answer.response, Some(Response::RequestHeaders(_))),
+                "{path}"
+            );
+        } else {
+            assert_eq!(
+                answer.immediate_body(),
+                serde_json::json!({ "error": "forbidden", "reason": "invalid_token" }),
+                "{path}"
+            );
+        }
+    }
 }

@@ -85,6 +85,7 @@ pub struct AuthCache {
     reloads: AtomicU64,
     /// `SEKISHO_PUBLIC_URL`, every session token's `iss`.
     issuer: String,
+    gateway_url: String,
 }
 
 fn changes_auth(kind: ChangeKind) -> bool {
@@ -99,13 +100,19 @@ fn changes_auth(kind: ChangeKind) -> bool {
 }
 
 impl AuthCache {
-    /// Loads everything; session tokens must name `issuer`.
-    pub async fn load(store: &Store, issuer: String) -> Result<Arc<Self>, StoreError> {
+    /// Loads everything; session tokens must name `issuer`, and an MCP
+    /// endpoint's are bound to its URL under `gateway_url`.
+    pub async fn load(
+        store: &Store,
+        issuer: String,
+        gateway_url: String,
+    ) -> Result<Arc<Self>, StoreError> {
         let cache = Arc::new(Self {
             data: RwLock::new(Arc::default()),
             loaded: Mutex::new(HashMap::new()),
             reloads: AtomicU64::new(0),
             issuer,
+            gateway_url,
         });
         cache.reload(store).await?;
         Ok(cache)
@@ -272,6 +279,11 @@ impl AuthCache {
     /// Every session token's `iss`.
     pub fn issuer(&self) -> &str {
         &self.issuer
+    }
+
+    /// Where clients reach the gateway.
+    pub fn gateway_url(&self) -> &str {
+        &self.gateway_url
     }
 
     /// Reloads on `Keys`, `Environments`, `Users`, `Sessions` and

@@ -76,7 +76,9 @@ pub async fn server() -> Harness {
         .rotate_signing_key(&sb, time::OffsetDateTime::now_utc(), false)
         .await
         .unwrap();
-    let cache = AuthCache::load(&store, base.clone()).await.unwrap();
+    let cache = AuthCache::load(&store, base.clone(), base.clone())
+        .await
+        .unwrap();
     cache.spawn_refresh((*store).clone());
     let dex = FakeDex::new();
     let state = AppState::new((*store).clone(), sb.clone(), settings, cache, dex.clone());

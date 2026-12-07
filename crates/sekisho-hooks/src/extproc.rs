@@ -22,6 +22,7 @@ use std::sync::Arc;
 use prost_types::value::Kind;
 use sekisho_core::access::can_use;
 use sekisho_core::keys::EnvKeyId;
+use sekisho_core::routes::{RouteKind, mcp_resource};
 use sekisho_proto::common::{HeaderValue, HeaderValueOption, HttpStatus};
 use sekisho_proto::ext_proc::body_mutation::Mutation;
 use sekisho_proto::ext_proc::external_processor_server::ExternalProcessor;
@@ -41,7 +42,7 @@ use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
 use crate::cache::AuthCache;
-use crate::credential::{Authenticated, Refusal, authenticate, refusal};
+use crate::credential::{Accept, Authenticated, Refusal, authenticate, refusal};
 use crate::drain::Drain;
 use crate::tally::{AnswerText, Tallies};
 
@@ -149,7 +150,12 @@ async fn guard(
         };
         if let (None, Message::RequestHeaders(headers)) = (&caller, &message) {
             let authorization = authorization(headers);
-            match authenticate(&cache, &store, authorization.as_deref(), clock()).await {
+            let resource = mcp_endpoint(&cache, headers);
+            let accept = resource
+                .as_deref()
+                .map_or(Accept::Sekisho, Accept::Resource);
+            let authorization = authorization.as_deref();
+            match authenticate(&cache, &store, authorization, clock(), accept).await {
                 Authenticated::Key { key, .. } => caller = Some(Caller::Key(key.id)),
                 Authenticated::Session { user, session } => {
                     caller = Some(Caller::Session {
@@ -231,6 +237,16 @@ fn request_metadata(id: &str) -> prost_types::Struct {
     };
     prost_types::Struct {
         fields: [(REQUEST_FIELD.to_owned(), value)].into(),
+    }
+}
+
+/// The URL of the MCP endpoint the request is for, if it is for one.
+fn mcp_endpoint(cache: &AuthCache, headers: &HttpHeaders) -> Option<String> {
+    let path = header(headers, ":path")?;
+    let path = path.split_once('?').map_or(path.as_str(), |(path, _)| path);
+    match RouteKind::of(path)? {
+        RouteKind::Mcp(env) => Some(mcp_resource(cache.gateway_url(), &env)),
+        RouteKind::Model | RouteKind::A2a { .. } => None,
     }
 }
 

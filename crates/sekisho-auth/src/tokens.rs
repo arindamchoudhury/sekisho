@@ -10,8 +10,10 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use sekisho_core::routes::parse_mcp_resource;
 use sekisho_core::session_token::{
-    AUDIENCE, SessionClaims, SigningKey, issue, looks_like_jwt, verify,
+    AUDIENCE, SessionClaims, SigningKey, issue, looks_like_jwt, unverified_audience, verify,
+    verify_for_resource,
 };
 use sekisho_store::{CodeGrant, RefreshCheck, StoreError};
 use serde_json::{Value, json};
@@ -367,12 +369,15 @@ pub(crate) async fn revoke(
 /// that fails verification, or has expired, ends nothing.
 async fn revoke_access(state: &AuthState, client: &Client, token: &str) -> Result<(), StoreError> {
     let now = state.now();
-    let Ok(claims) = verify(
-        token,
-        |kid| state.cache.public_key(kid),
-        &state.issuer(),
-        now,
-    ) else {
+    let key = |kid: &str| state.cache.public_key(kid);
+    // Sekisho's own token, or one bound to an MCP endpoint of this install.
+    let resource = unverified_audience(token)
+        .filter(|aud| parse_mcp_resource(state.cache.gateway_url(), aud).is_some());
+    let verified = match resource {
+        Some(resource) => verify_for_resource(token, key, &state.issuer(), &resource, now),
+        None => verify(token, key, &state.issuer(), now),
+    };
+    let Ok(claims) = verified else {
         return Ok(());
     };
     if claims.client_id != client.id {

@@ -38,7 +38,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::cache::{AuthCache, CachedEnvironment};
-use crate::credential::{Authenticated, Refusal, authenticate, refusal};
+use crate::credential::{Accept, Authenticated, Refusal, authenticate, refusal};
 use crate::ratelimit::Payer;
 
 /// The header each route adds to the hook request, naming its environment.
@@ -158,6 +158,8 @@ async fn decide(state: &HooksState, method: &Method, path: &str, headers: &Heade
         &state.store,
         single_authorization(headers),
         now,
+        // Model routes only: MCP and A2A routes don't ask here yet.
+        Accept::Sekisho,
     )
     .await;
     let (payer, env) = match authenticated {

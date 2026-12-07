@@ -8,6 +8,7 @@ pub mod money;
 pub mod names;
 pub mod presets;
 pub mod pricing;
+pub mod routes;
 pub mod secret_box;
 pub mod session_token;
 pub mod window;

@@ -448,7 +448,8 @@ async fn serve() -> anyhow::Result<()> {
         .as_str()
         .trim_end_matches('/')
         .to_owned();
-    let cache = AuthCache::load(&store, issuer.clone())
+    let gateway_url = config.settings.gateway_url.as_str().trim_end_matches('/');
+    let cache = AuthCache::load(&store, issuer.clone(), gateway_url.to_owned())
         .await
         .context("loading keys for the hooks")?;
     cache.spawn_refresh(store.clone());

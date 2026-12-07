@@ -137,9 +137,13 @@ async fn rig_waiting(tally_wait: Duration) -> Rig {
         budgets.push(store.create_budget(budget).await.unwrap());
     }
 
-    let cache = AuthCache::load(&store, "https://sekisho.test".into())
-        .await
-        .unwrap();
+    let cache = AuthCache::load(
+        &store,
+        "https://sekisho.test".into(),
+        "https://sekisho.test".into(),
+    )
+    .await
+    .unwrap();
     cache.spawn_refresh(store.clone());
     let tallies = Tallies::new();
     let drain = Drain::new();

@@ -136,7 +136,9 @@ pub async fn setup_with(access_lifetime: time::Duration) -> T {
     // where the tests put them.
     let start = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
     store.rotate_signing_key(&sb, start, false).await.unwrap();
-    let cache = AuthCache::load(&store, ISSUER.to_owned()).await.unwrap();
+    let cache = AuthCache::load(&store, ISSUER.to_owned(), ISSUER.to_owned())
+        .await
+        .unwrap();
     let dex = FakeDex::new();
     let now = Arc::new(Mutex::new(start));
     let clock = {

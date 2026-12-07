@@ -34,6 +34,26 @@ pub async fn admin(store: &Store, email: &str) -> Uuid {
     id
 }
 
+/// `token`'s claims with `aud` instead, signed with the store's key: a token
+/// bound to one resource, of the same session.
+pub async fn rebound(store: &Store, secret_box: &SecretBox, token: &str, aud: &str) -> String {
+    use base64::Engine;
+    let payload = token.split('.').nth(1).expect("a JWT");
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .expect("base64url");
+    let mut claims: SessionClaims = serde_json::from_slice(&payload).expect("claims");
+    claims.aud = aud.to_owned();
+    // `iat` drops the fraction, so a key made that same second needs one more.
+    let issued = OffsetDateTime::from_unix_timestamp(claims.iat + 1).expect("a time");
+    let key = store
+        .active_signing_key(secret_box, issued)
+        .await
+        .expect("read the signing key")
+        .expect("a signing key");
+    issue(&key, &claims)
+}
+
 /// A session for `user` and an access token for it, as Sekisho's token
 /// endpoint issues them now: see [`session_token_at`].
 pub async fn session_token(

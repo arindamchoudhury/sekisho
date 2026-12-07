@@ -5,15 +5,24 @@
 //! A `Bearer` JWT is a session token: its signature is checked against
 //! Sekisho's published keys before anything else, so a forged token never
 //! costs a database read; then its session must not have ended and its user
-//! must be enabled.
+//! must be enabled. Which session tokens a route takes is its [`Accept`].
 
 use sekisho_core::keys::{KeyState, effective_state, parse_token, verify_secret};
-use sekisho_core::session_token::{TokenError, looks_like_jwt, verify};
+use sekisho_core::session_token::{TokenError, looks_like_jwt, verify, verify_for_resource};
 use sekisho_store::Store;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::cache::{AuthCache, CachedKey, CachedUser};
+
+/// The session tokens a route takes. Every route takes environment keys too.
+#[derive(Clone, Copy, Debug)]
+pub enum Accept<'a> {
+    /// Tokens for Sekisho itself.
+    Sekisho,
+    /// Only tokens bound to this resource.
+    Resource(&'a str),
+}
 
 /// Who a request comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +86,7 @@ pub async fn authenticate(
     store: &Store,
     authorization: Option<&str>,
     now: OffsetDateTime,
+    accept: Accept<'_>,
 ) -> Authenticated {
     let Some(token) = bearer(authorization) else {
         return Authenticated::Refused(Refusal::Malformed);
@@ -100,7 +110,14 @@ pub async fn authenticate(
     if !looks_like_jwt(token) {
         return Authenticated::Refused(Refusal::Malformed);
     }
-    let claims = match verify(token, |kid| cache.public_key(kid), cache.issuer(), now) {
+    let key = |kid: &str| cache.public_key(kid);
+    let verified = match accept {
+        Accept::Sekisho => verify(token, key, cache.issuer(), now),
+        Accept::Resource(resource) => {
+            verify_for_resource(token, key, cache.issuer(), resource, now)
+        }
+    };
+    let claims = match verified {
         Ok(claims) => claims,
         Err(TokenError::Expired) => return Authenticated::Refused(Refusal::TokenExpired),
         Err(_) => return Authenticated::Refused(Refusal::InvalidToken),

@@ -17,7 +17,8 @@ use crate::keys::os_random;
 
 /// How long an access token works.
 pub const ACCESS_TOKEN_LIFETIME: Duration = Duration::HOUR;
-/// Every session token's `aud`.
+/// The `aud` of a token for Sekisho itself. A token bound to a resource has
+/// that resource's URL instead.
 pub const AUDIENCE: &str = "sekisho";
 
 /// PKCS#8 v1 DER of an Ed25519 private key up to its 32-byte seed (RFC 8410).
@@ -32,7 +33,7 @@ pub struct SessionClaims {
     pub iss: String,
     /// The person's user ID.
     pub sub: String,
-    /// Always [`AUDIENCE`].
+    /// [`AUDIENCE`], or the one resource the token is for.
     pub aud: String,
     /// The session ID.
     pub sid: String,
@@ -147,20 +148,33 @@ pub fn issue(key: &SigningKey, claims: &SessionClaims) -> String {
 
 /// Checks a session token at `now`. `key` finds a published key by kid.
 ///
-/// Only EdDSA, signed by the key the `kid` names; then `iss` and `aud` exactly
-/// as expected, and `exp` after `now` with no leeway. A token signed by
-/// someone else is `Invalid` even when it has also expired.
+/// Only EdDSA and `typ: JWT`, signed by the key the `kid` names; then `iss`
+/// exactly as expected, `aud` exactly [`AUDIENCE`], and `exp` after `now` with
+/// no leeway. A token signed by someone else is `Invalid` even when it has
+/// also expired.
 pub fn verify(
     token: &str,
     key: impl Fn(&str) -> Option<PublicKey>,
     issuer: &str,
     now: OffsetDateTime,
 ) -> Result<SessionClaims, TokenError> {
+    verify_for_resource(token, key, issuer, AUDIENCE, now)
+}
+
+/// [`verify`] for a token bound to one resource: its `aud` is exactly
+/// `resource`.
+pub fn verify_for_resource(
+    token: &str,
+    key: impl Fn(&str) -> Option<PublicKey>,
+    issuer: &str,
+    resource: &str,
+    now: OffsetDateTime,
+) -> Result<SessionClaims, TokenError> {
     if !looks_like_jwt(token) {
         return Err(TokenError::Malformed);
     }
     let header = jsonwebtoken::decode_header(token).map_err(|_| TokenError::Malformed)?;
-    if header.alg != Algorithm::EdDSA {
+    if header.alg != Algorithm::EdDSA || header.typ.as_deref() != Some("JWT") {
         return Err(TokenError::Invalid);
     }
     let kid = header.kid.ok_or(TokenError::Invalid)?;
@@ -170,7 +184,7 @@ pub fn verify(
     // Checked below against `now`, not the system clock.
     validation.validate_exp = false;
     validation.set_issuer(&[issuer]);
-    validation.set_audience(&[AUDIENCE]);
+    validation.set_audience(&[resource]);
     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
     let claims = jsonwebtoken::decode::<SessionClaims>(
         token,
@@ -183,6 +197,14 @@ pub fn verify(
         return Err(TokenError::Expired);
     }
     Ok(claims)
+}
+
+/// The `aud` a token claims, **unchecked**: only for choosing what to verify
+/// it against.
+pub fn unverified_audience(token: &str) -> Option<String> {
+    let payload = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    claims.get("aud")?.as_str().map(str::to_owned)
 }
 
 /// Whether `s` is shaped like a JWT: three non-empty base64url parts, the
@@ -494,6 +516,72 @@ mod tests {
             for piece in token.split('.').filter(|p| p.len() >= 8) {
                 assert!(!shown.contains(piece), "{what}: {shown}");
             }
+        }
+    }
+
+    const RESOURCE: &str = "https://gw.test/env/a/mcp";
+
+    fn bound_to(aud: &str) -> SessionClaims {
+        SessionClaims {
+            aud: aud.into(),
+            ..claims(ISSUER, at(3600))
+        }
+    }
+
+    #[test]
+    fn a_resource_token_is_not_a_sekisho_token() {
+        let key = SigningKey::generate();
+        let t = issue(&key, &bound_to(RESOURCE));
+        let c = verify_for_resource(&t, only(&key), ISSUER, RESOURCE, now()).unwrap();
+        assert_eq!(c.aud, RESOURCE);
+        assert_eq!(
+            verify(&t, only(&key), ISSUER, now()),
+            Err(TokenError::Invalid)
+        );
+    }
+
+    #[test]
+    fn a_sekisho_token_is_not_a_resource_token() {
+        let key = SigningKey::generate();
+        let t = issue(&key, &claims(ISSUER, at(3600)));
+        assert_eq!(
+            verify_for_resource(&t, only(&key), ISSUER, RESOURCE, now()),
+            Err(TokenError::Invalid)
+        );
+    }
+
+    #[test]
+    fn a_resource_token_for_another_environment_is_refused() {
+        let key = SigningKey::generate();
+        let t = issue(&key, &bound_to("https://gw.test/env/b/mcp"));
+        assert_eq!(
+            verify_for_resource(&t, only(&key), ISSUER, RESOURCE, now()),
+            Err(TokenError::Invalid)
+        );
+    }
+
+    #[test]
+    fn a_token_of_another_type_is_refused() {
+        let key = SigningKey::generate();
+        for typ in [json!("sekisho-caller+jwt"), json!("at+jwt"), Value::Null] {
+            let mut header = json!({"alg": "EdDSA", "kid": key.kid()});
+            if !typ.is_null() {
+                header["typ"] = typ.clone();
+            }
+            let signed = |aud: &str| {
+                let payload = serde_json::to_value(bound_to(aud)).unwrap();
+                signed_by(&key, header.clone(), payload)
+            };
+            assert_eq!(
+                verify(&signed(AUDIENCE), only(&key), ISSUER, now()),
+                Err(TokenError::Invalid),
+                "{typ}"
+            );
+            assert_eq!(
+                verify_for_resource(&signed(RESOURCE), only(&key), ISSUER, RESOURCE, now()),
+                Err(TokenError::Invalid),
+                "{typ}"
+            );
         }
     }
 
