@@ -95,6 +95,26 @@ field on purpose to prove the check bites.
 | Session tokens and `jwtAuth` | Sekisho's session tokens (EdDSA JWTs) are checked by its `extAuthz` hook, against the keys it publishes, with the session and the person read live; `jwtAuth` stays off on model routes. In v1.7.0 `jwtAuth`'s `optional` mode refuses a `sek_` key sent in the same header, `permissive` adds no check, and by default it removes the token from the request, so the stream hook couldn't read it. Measured end to end in one run: hooks with a session token add about what they add with a key (medians 8.2 ms without hooks and 11.1 ms with a session token; 8.0 ms and 10.6 ms with a key) |
 | Overhead | Hooks add about 1.3 ms per request; with `ai.tokenize` on, hooks and prompt counting together add about 2.5–3 ms (medians 8.7–12.0 ms without, 11.4–15.0 ms with, over four runs in Docker Desktop) |
 
+## Proven MCP behaviour (v1.8.1)
+
+Run against mock servers and stand-in hooks, on both MCP protocols
+(2025-11-25 and 2026-07-28).
+
+| Area | Behaviour |
+|---|---|
+| Upstream refusals | A server's 401 or 403, and a failed token exchange, are the gateway's own errors: `ext_proc` sees no response phase and can't replace them, and the server's `WWW-Authenticate` reaches the client. Route `transformations.response` and `responseHeaderModifier` do run on them, and can rewrite status, headers and body (`request.body` is readable there; `mcp.tool.target` is empty). A target-level response transformation adds nothing to the client's answer |
+| Failed exchange | Exchange 400 gives the client 400, 401 gives 500, 503 gives 502, all `text/plain`. `invalid_target` sends nothing upstream. Exchange adds about 0.25 ms with `cache.maxEntries: 0`; `clientAuth.method` is required |
+| Fan-out and `condition` | A down or refusing target is left out of lists. A target whose `condition` is false gets no request; calling it fails (500 on 2025-11-25, 400 on 2026-07-28) |
+| Sessions | Work across gateways sharing `SESSION_KEY`. A changed target set answers 404 "session not found" (the old session works again if the set returns); adding another route keeps them |
+| Mixed protocols | A server speaking only 2026-07-28 can't be reached from a 2025-11-25 session. A 2026 client falls back when any target is older |
+| Client capabilities | On 2025-11-25 the gateway initializes upstream with `capabilities: {}`; a server's elicitation still arrives as an SSE request |
+| `ext_proc` with MCP | With a buffered request body, replacing it needs `content-length` removed in the request-headers phase, else 500. It sees elicitations in the response body and can replace them. Keep-alive comments pass through it, so it can end an idle stream |
+| Body limit | `extAuthz.includeRequestBody.maxRequestBytes` (2 MiB here) refuses a larger body with 413; a route `buffer` policy doesn't raise it |
+| `mcpGuardrails` expression | `mcp.result.merge({...})` on `initialize` and `server/discover` replaces `instructions` with a value from `extauthz.*` (64 KiB tested). A failing expression answers JSON-RPC -32603 |
+| `directResponse` | Its `headers.content-type` isn't sent; set it with `responseHeaderModifier`. `extAuthz` runs before it |
+| `mcpAuthorization` | Rules hide and refuse tools, prompts, resources and tasks; refused calls never reach the server |
+| Fail closed | With `failureMode: deny` and `failClosed`, stopped hooks give 403 or 500 on MCP routes while a fail-open `llm:` block keeps serving |
+
 ## Where to look upstream (at the pinned tag)
 
 - Schemas: `schema/config.json`, `schema/cel.json` (CEL fields such as

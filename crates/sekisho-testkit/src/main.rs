@@ -66,6 +66,11 @@
 //! unless the headers say otherwise, since a real coding tool can't send
 //! them.
 //!
+//! MCP (plan 5): the mock MCP servers and their authorization server
+//! ([`mcp_server`], [`upstream_oauth`]), which keep their own request log.
+//! With `MOCK_HOOKS_HTTP` and `MOCK_HOOKS_GRPC` set, the same binary serves
+//! the stand-in gateway hooks ([`stand_in_hooks`]) on those addresses.
+//!
 //! Every other path answers 200 `{"mock": "unrouted"}`, so a request that
 //! should never have reached the provider is visible. Every request except
 //! `/_…` and `/healthz` is recorded: `GET /_requests` lists them (method, raw
@@ -94,7 +99,10 @@ use axum::routing::{get, post, put};
 use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use sekisho_testkit::git_http::{self, Repo};
-use sekisho_testkit::{agents, eventstream, github, packages, registry};
+use sekisho_testkit::stand_in_hooks::{self, Hooks};
+use sekisho_testkit::{
+    agents, eventstream, github, mcp_server, packages, registry, upstream_oauth,
+};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -106,6 +114,8 @@ type Seen = Arc<Mutex<Vec<Value>>>;
 async fn main() {
     let addr = std::env::var("MOCK_LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
     let seen: Seen = Arc::default();
+    stand_in_hooks_from_env().await;
+    let oauth = upstream_oauth::OAuth::default();
     let catalog = Catalog::new();
     let (github_router, _) = github::router(catalog.root.clone());
     let outside = Router::new()
@@ -139,6 +149,8 @@ async fn main() {
         .route("/healthz", get(|| async { "ok" }))
         .with_state(seen.clone())
         .merge(outside)
+        .merge(mcp_server::router(oauth.clone()))
+        .merge(upstream_oauth::router(oauth))
         .fallback(unrouted)
         .layer(middleware::from_fn_with_state(seen, record));
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -150,6 +162,30 @@ async fn main() {
         });
     println!("sekisho-mock-model listening on {addr}");
     axum::serve(listener, app).await.expect("serve");
+}
+
+/// Serves the stand-in hooks when both of their addresses are set.
+async fn stand_in_hooks_from_env() {
+    let (Ok(http), Ok(grpc)) = (
+        std::env::var("MOCK_HOOKS_HTTP"),
+        std::env::var("MOCK_HOOKS_GRPC"),
+    ) else {
+        return;
+    };
+    let hooks = Hooks::default();
+    let listener = tokio::net::TcpListener::bind(&http)
+        .await
+        .unwrap_or_else(|e| panic!("cannot listen on {http}: {e}"));
+    let app = stand_in_hooks::http_router(hooks.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve hooks") });
+    let grpc = grpc.parse().expect("MOCK_HOOKS_GRPC is an address");
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(stand_in_hooks::ext_proc_service(hooks))
+            .serve(grpc)
+            .await
+            .expect("serve ext_proc");
+    });
 }
 
 /// Models whose name starts with this answer at once: real coding tools
@@ -181,7 +217,18 @@ async fn record(State(seen): State<Seen>, req: Request, next: Next) -> Response 
     // What catalogs reach (Git, the registry, cards, GitHub) is not a
     // provider's request.
     let catalog = [
-        "/git/", "/v2/", "/a2a/", "/repos/", "/token", "/npm/", "/simple/", "/files/",
+        "/git/",
+        "/v2/",
+        "/a2a/",
+        "/repos/",
+        "/token",
+        "/npm/",
+        "/simple/",
+        "/files/",
+        "/mcp/",
+        "/mcp-requests/",
+        "/upstream-oauth/",
+        "/.well-known/",
     ]
     .iter()
     .any(|p| path.starts_with(p));

@@ -72,6 +72,8 @@ prost-types = "0.14.4"
 protox = "0.10.0"
 rand = "0.10.3"
 reqwest = { version = "0.13.5", default-features = false }
+# The mock MCP servers (plan 5), and later Sekisho's own MCP server.
+rmcp = { version = "3.10.0", default-features = false }
 # TLS for what Sekisho fetches itself (catalog sources' registries and agent
 # cards), through hyper-rustls with ring passed explicitly: no aws-lc-rs build,
 # and reqwest stays plain HTTP everywhere (D178).

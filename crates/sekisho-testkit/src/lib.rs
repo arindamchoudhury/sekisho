@@ -3,7 +3,9 @@
 //! [`store`] gives a migrated `Store` on a throwaway PostgreSQL 19 container.
 //! It needs Docker. [`people`] signs people in to it, and [`FakeDex`] stands
 //! in for Dex. [`git_http`], [`registry`] and [`agents`] stand in for the Git
-//! hosts, container registries and A2A agents catalogs reach.
+//! hosts, container registries and A2A agents catalogs reach. [`mcp_server`],
+//! [`upstream_oauth`] and [`stand_in_hooks`] stand in for MCP servers, their
+//! authorization server and Sekisho's gateway hooks.
 
 pub mod agents;
 pub mod eventstream;
@@ -11,9 +13,12 @@ pub mod fake_dex;
 pub mod git_http;
 pub mod github;
 pub mod leftovers;
+pub mod mcp_server;
 pub mod packages;
 pub mod people;
 pub mod registry;
+pub mod stand_in_hooks;
+pub mod upstream_oauth;
 
 pub use fake_dex::FakeDex;
 
