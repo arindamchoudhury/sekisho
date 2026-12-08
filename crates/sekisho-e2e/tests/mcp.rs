@@ -442,6 +442,53 @@ async fn each_person_reaches_servers_with_their_own_credential() {
     assert_ne!(sent[0], sent[1], "each person has their own token");
 }
 
+/// The mock's own IP address, as the stack's containers see it.
+fn mock_address() -> String {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
+    let out = Command::new("docker")
+        .args(["compose", "-f", file, "exec", "-T", "tools"])
+        .args(["getent", "ahostsv4", "mock-model"])
+        .output()
+        .expect("docker");
+    let out = String::from_utf8(out.stdout).unwrap();
+    out.split_whitespace()
+        .next()
+        .expect("an address")
+        .to_owned()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_server_gets_its_own_address_as_host() {
+    let (named, numbered) = (unique("named"), unique("numbered"));
+    let address = format!("{}:8000", mock_address());
+    let source = source(&[
+        item(
+            "named",
+            &named,
+            "  sign_in: none
+",
+        ),
+        item(
+            "numbered",
+            &numbered,
+            "  sign_in: none
+",
+        )
+        .replace(UPSTREAM, &address),
+    ])
+    .await;
+    let env = environment(json!([
+        format!("named@{source}"),
+        format!("numbered@{source}")
+    ]))
+    .await;
+    let key = person().await.key(&env).await;
+    let mcp = session_with(&env, &key, &["named", "numbered"]).await;
+    assert_eq!(mcp.whoami("named").await["host"], UPSTREAM);
+    assert_eq!(mcp.whoami("numbered").await["host"], address.as_str());
+}
+
 #[tokio::test]
 #[ignore]
 async fn only_what_the_environment_allows_gets_through() {

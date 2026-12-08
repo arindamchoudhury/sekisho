@@ -7,8 +7,8 @@ description: Use when writing, validating or debugging agentgateway configuratio
 
 ## Overview
 
-Sekisho uses agentgateway unmodified: Sekisho writes its config and answers its
-hooks. Facts below were proven against **v1.7.0** in a spike (write-up in the
+Sekisho writes agentgateway's config and answers its hooks. It runs a fork with
+a few fixes (D310); everything of Sekisho's own stays outside the gateway. Facts below were proven against **v1.7.0** in a spike (write-up in the
 maintainers' private notes, `.private/research/spike-agentgateway.md`) and in
 plan 1's end-to-end tests (`crates/sekisho-e2e`), and hold on **v1.8.1** (the
 same suites pass) unless a row says otherwise; the table stands on its own.
@@ -17,9 +17,16 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
 
 ## Pinned version and bumping
 
-- The pin is `cr.agentgateway.dev/agentgateway:v1.8.1` (git `b22a72a0`,
-  image index `sha256:d6298255…b695`), taken before it was 14 days old for
-  v1.8.0's MCP session fixes (D246, D288). It is the first release with PRs
+- The pin is `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-1`
+  (image index `sha256:379c1c98…ad44`): v1.8.1 (git `b22a72a0`, taken before
+  it was 14 days old for v1.8.0's MCP session fixes, D246, D288) plus the
+  fixes on [`sekisho/v1.8.1`](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1) (D310): the config watch (upstream
+  PR 4429) and an MCP server's own address in `Host`.
+- **To publish a build:** commit on the branch, push it, then push a tag
+  `sekisho-v<release>-<n>`; its workflow builds and pushes the image. Never
+  push a `v*.*.*` tag to the fork: it starts upstream's release workflow. On
+  a new upstream release, make `sekisho/v<release>` from its tag and
+  cherry-pick only the fixes it lacks. It is the first release with PRs
   #4302 and #4304 (the DNS fix for #2810); Sekisho sets `config.dns.maxTtl:
   5s`. List newer releases with `gh release list -R agentgateway/agentgateway`
   and compare with `gh api repos/agentgateway/agentgateway/compare/v1.8.1...<tag>`.

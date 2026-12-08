@@ -12,7 +12,7 @@ route and a mock model), so copy its shape, not its secrets.
 |---|---|---|
 | PostgreSQL | 19 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade |
 | [Dex](https://github.com/dexidp/dex) | v2.46.1 | Run it with `DEX_API_CONNECTORS_CRUD=true`, or Sekisho can't manage identity providers. Its gRPC API must be on, and `enablePasswordDB: true` for local accounts. Use PostgreSQL storage: with Dex's in-memory storage, a local account's refresh hangs. Sekisho registers its own client with Dex (`sekisho`), so Dex's config needs none |
-| [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 | Unmodified. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts. MCP sessions need `SESSION_KEY`, the same on every gateway. It also listens on port 3001 of its own loopback address, so nothing else beside it may use that port or be let onto that loopback |
+| [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 with two fixes | Use `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-1`, built from [this branch](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1); it isn't an official agentgateway release. Its fixes: it doesn't miss a config written while it loads one, and an MCP server gets its own address in `Host`. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts. MCP sessions need `SESSION_KEY`, the same on every gateway. It also listens on port 3001 of its own loopback address, so nothing else beside it may use that port or be let onto that loopback |
 | `git` | 2.37 or later | On the server, which runs it to read catalog sources; the image has it. 2.37 brought `http.curloptResolve`, which Sekisho uses to pin each Git host to the addresses it checked: an older `git` ignores it, so with one every sync fails, saying so |
 
 `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` keeps agentgateway on Bedrock's
@@ -161,12 +161,10 @@ file; agentgateway reloads it without ending running requests. A change is
 usually live at the gateway within a second.
 
 Two seconds after its last write, with no newer version, the agent writes
-the same config once more. agentgateway (v1.7.0 and v1.8.1) can miss a file that is
-replaced while it is still loading the previous one, and would then serve
-the older config until the next change; the second write makes it end on
-the latest ([agentgateway/agentgateway#4427](https://github.com/agentgateway/agentgateway/issues/4427)).
-So after a burst of changes, such as a script editing many
-environments, the last one can take a few seconds longer to go live.
+the same config once more. The released agentgateway can miss a file that is
+replaced while it is still loading the previous one
+([agentgateway/agentgateway#4427](https://github.com/agentgateway/agentgateway/issues/4427)).
+The build Sekisho runs fixes that; the second write is still made.
 
 Measured with the end-to-end stack in Docker Desktop, with five models per
 environment. Each environment's model entries and MCP routes make the config

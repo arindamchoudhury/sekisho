@@ -154,18 +154,8 @@ connected accounts only if it was created to. Quarantined servers, and ones
 Sekisho hasn't checked yet or can't sign in to, are left out, as are ones
 whose URL names the gateway's own computer.
 
-**The `Host` header a server gets isn't its full address** (agentgateway
-v1.8.1), so a server that checks it, as DNS rebinding protection does, can
-refuse the calls:
-
-- for a URL with a host name, the name without the port, which matters on
-  ports other than 80 and 443;
-- for a URL with an IP address, the host the client used to reach the
-  gateway, which also tells that server the gateway's name. Give such a
-  server a host name.
-
 A server gets the headers its catalog entry fixes and, if it signs people
-in, the person's own token or header. It never gets the client's Sekisho
+in, the person's own token or header, and its own address in `Host`. It never gets the client's Sekisho
 key or token, cookies or `x-sekisho-*` headers.
 
 Connecting or disconnecting an account ends the sessions it affects: the

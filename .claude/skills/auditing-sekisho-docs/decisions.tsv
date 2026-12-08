@@ -8,7 +8,7 @@ D06	Ideas from APM, identity broker, Cupcake (decided)	cupcake	design README mem
 D07	Rust for server and CLI (decided)	\brust\b	README design plan1 comparison memory claude
 D08	Open source (decided); Apache-2.0 (our call)	apache-2\.0	README design plan1 comparison claude
 D09	No licence key, user cap or phone-home (decided)	no licence keys?, user caps? or phone-home	README design comparison
-D10	Built on unmodified agentgateway (decided)	unmodified	README design plan1 comparison memory claude
+D10	Built on agentgateway; unmodified until D310 gave it a patched fork (decided)	unmodified|patched fork	README design plan1 comparison memory claude
 D11	Config file now, xDS later (our call)	xds	design plan1 agw
 D12	Gateway agent next to each agentgateway (our call)	gateway agent|gateway-agent	README design plan1
 D13	Release 1 scope (control plane, catalogs+delivery, MCP sign-in, basic audit) (decided)	basic audit|mcp sign-in	design
@@ -308,3 +308,4 @@ D306	A new agent's keys reach only tools annotated read-only; other tools are gr
 D307	A budget can name models, so a cap on some models leaves the others usable; its alerts name the models left; the gateway never switches models itself (the owner 2026-12-07)	Budgets on some models|budget can cover only some models|budget can name models	design plans README
 D308	Admins can revoke every key of an environment, or of the install, in one action (the owner 2026-12-07)	Revoking every key at once|revoke every key of an environment	design plans README
 D309	Each environment's MCP route is two, the second on a loopback-only gateway, so the stream hook sees servers' refusals and failed exchanges; how D262 and D295 are done (the owner 2026-12-07)	internal MCP route|Two routes (per MCP endpoint )?\(D309\)	design plan5 plans
+D310	Sekisho runs a patched fork of agentgateway, published to GitHub's registry (the owner 2026-12-08)	patched fork	README design plan5 plans comparison claude memory

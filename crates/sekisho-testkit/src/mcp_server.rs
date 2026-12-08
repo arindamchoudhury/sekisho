@@ -114,13 +114,7 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
         }));
 
     if modes.contains(&"auth-oauth") {
-        let mut base = base_url(&parts.headers);
-        // agentgateway names a server's host without its port.
-        if !base.trim_start_matches("http://").contains(':') {
-            let listen = std::env::var("MOCK_LISTEN").unwrap_or_default();
-            let port = listen.rsplit_once(':').map_or("8000", |(_, port)| port);
-            base = format!("{base}:{port}");
-        }
+        let base = base_url(&parts.headers);
         let resource = format!("{base}/mcp/{path}");
         let scopes: Vec<&str> = modes
             .iter()

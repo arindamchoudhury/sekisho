@@ -31,7 +31,7 @@ the easiest. On Windows, use WSL 2 with Docker Desktop:
 | Memory | 8 GB or more | The end-to-end stack runs seven containers |
 | Disk | about 15 GB free | `target/`, the images, PostgreSQL |
 | Free ports on 127.0.0.1 | 18080, 3000, 5556, 18000 | The stack publishes Sekisho, agentgateway, Dex and the mock there |
-| Network | crates.io, Docker Hub, `ghcr.io`, `cr.agentgateway.dev` | Crates and images download on first use |
+| Network | crates.io, Docker Hub, `ghcr.io` | Crates and images download on first use |
 
 On Ubuntu or Debian:
 

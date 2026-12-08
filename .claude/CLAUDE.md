@@ -4,7 +4,7 @@ Sekisho is an open-source control plane for coding agents (release 1: Claude
 Code, Codex, Gemini CLI, OpenCode, GitHub Copilot CLI, Pi, Qwen Code, Kilo
 CLI). It decides which models, MCP servers, skills and plugins
 each team's agents get, keeps provider keys, caps spend in USD and records what
-happened. It is built in Rust on an unmodified agentgateway, shaped like Obot,
+happened. It is built in Rust on a patched fork of agentgateway, shaped like Obot,
 and aims for all of ACH's features over time.
 
 **Status:** release 1 design approved. Plan 1 (the governed gateway core:
@@ -95,7 +95,7 @@ truth. Where a maintainer has them:
 |---|---|
 | Rust | 1.100.0, edition 2024; crate versions from plan 1's Tech Stack |
 | New dependency versions | Must be at least 14 days old, indirect ones in `Cargo.lock` too. Cargo enforces it at resolution: `.cargo/config.toml` sets `registry.global-min-publish-age = "14 days"`. After any lockfile change, still run `bash .claude/skills/writing-sekisho-plans/pin-versions.sh --lock --since HEAD` and apply the pins it prints |
-| agentgateway | `cr.agentgateway.dev/agentgateway:v1.8.1`, used before it was 14 days old for v1.8.0's MCP session fixes (D246, D288); run with `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` |
+| agentgateway | `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-1` by digest (`e2e/docker-compose.yml`): v1.8.1 plus our fixes (D310), from the fork's branch `sekisho/v1.8.1`. v1.8.1 was used before it was 14 days old for v1.8.0's MCP session fixes (D246, D288). Run with `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` |
 | PostgreSQL | 19 |
 | Dex | v2.46.1, the sign-in layer behind Sekisho's own OAuth 2.1 server |
 | Web UI | React + TypeScript; everything else Rust |
