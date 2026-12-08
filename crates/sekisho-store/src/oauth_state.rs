@@ -49,6 +49,13 @@ pub enum AuthFlow {
     },
     /// The device flow: the device this sign-in approves.
     Device(Device),
+    /// Opening a connect link: who is this browser (D259)?
+    Connect {
+        /// The link's SHA-256.
+        link: [u8; 32],
+        /// The consent page to return to.
+        consent: Option<String>,
+    },
 }
 
 /// A sign-in waiting for Dex.
@@ -232,6 +239,11 @@ impl Store {
                 None,
             ),
             AuthFlow::Device(device) => ("device", None, None, None, None, Some(&device.key[..])),
+            AuthFlow::Connect { .. } => ("connect", None, None, None, None, None),
+        };
+        let (link, consent) = match &request.flow {
+            AuthFlow::Connect { link, consent } => (Some(&link[..]), consent.as_deref()),
+            _ => (None, None),
         };
         let mut tx = self.pool.begin().await?;
         sqlx::query("delete from auth_requests where expires_at <= $1")
@@ -241,7 +253,7 @@ impl Store {
         sqlx::query(
             "insert into auth_requests (state_sha256, kind, client_id, redirect_uri, \
              client_state, code_challenge, device_sha256, verifier_ciphertext, nonce, expires_at, \
-             resource) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+             resource, link_sha256, consent_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(&hash_secret(&state)[..])
         .bind(kind)
@@ -254,6 +266,8 @@ impl Store {
         .bind(&request.nonce)
         .bind(now + AUTH_REQUEST_LIFETIME)
         .bind(resource)
+        .bind(link)
+        .bind(consent)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -272,7 +286,7 @@ impl Store {
         let row = sqlx::query(
             "delete from auth_requests where state_sha256 = $1 returning kind, client_id, \
              redirect_uri, client_state, code_challenge, device_sha256, verifier_ciphertext, \
-             nonce, expires_at, resource",
+             nonce, expires_at, resource, link_sha256, consent_id",
         )
         .bind(&hash_secret(state)[..])
         .fetch_optional(&mut *tx)
@@ -307,6 +321,15 @@ impl Store {
                         tx.commit().await?;
                         return Ok(None);
                     }
+                }
+            }
+            "connect" => {
+                let link = row
+                    .try_get::<Option<Vec<u8>>, _>("link_sha256")?
+                    .ok_or_else(|| bad_column("auth request link", "null"))?;
+                AuthFlow::Connect {
+                    link: sha_column(link, "link_sha256")?,
+                    consent: row.try_get("consent_id")?,
                 }
             }
             other => return Err(bad_column("auth request kind", other)),

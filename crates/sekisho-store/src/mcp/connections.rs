@@ -45,6 +45,10 @@ pub struct IssuedBy {
     pub issuer: String,
     pub token_endpoint: Url,
     pub revocation_endpoint: Option<Url>,
+    /// The `resource` its tokens are for.
+    pub resource: String,
+    /// The client's secret goes in the body.
+    pub secret_in_body: bool,
 }
 
 /// A connection without its tokens.
@@ -68,6 +72,8 @@ pub struct Disconnected {
     pub client: Option<RevocationClient>,
     /// The refresh token first, if any, then the access token.
     pub tokens: Vec<Secret>,
+    /// The server's source's, for the revocation request.
+    pub allow_private: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +107,10 @@ fn issued_by(row: &PgRow, client: &str) -> Result<Option<IssuedBy>> {
         issuer: row.try_get("issuer")?,
         token_endpoint: url(&row.try_get::<String, _>("token_endpoint")?)?,
         revocation_endpoint: revocation.as_deref().map(url).transpose()?,
+        resource: row
+            .try_get::<Option<String>, _>("resource")?
+            .unwrap_or_default(),
+        secret_in_body: row.try_get("secret_in_body")?,
     }))
 }
 
@@ -119,10 +129,11 @@ pub(super) async fn retire(conn: &mut PgConnection, ids: &[Uuid]) -> Result<()> 
     }
     sqlx::query(
         "insert into mcp_revocations (client, client_id, secret_ciphertext, issuer, \
-         token_endpoint, revocation_endpoint, access_ciphertext, refresh_ciphertext) \
+         token_endpoint, revocation_endpoint, resource, secret_in_body, access_ciphertext, refresh_ciphertext, allow_private) \
          select c.id, c.client_id, c.secret_ciphertext, m.issuer, m.token_endpoint, \
-         m.revocation_endpoint, m.access_ciphertext, m.refresh_ciphertext \
+         m.revocation_endpoint, coalesce(m.resource, ''), m.secret_in_body, m.access_ciphertext, m.refresh_ciphertext, s.allow_private_network \
          from mcp_connections m join mcp_oauth_clients c on c.id = m.oauth_client_id \
+         join catalog_entries e on e.id = m.entry_id join catalog_sources s on s.id = e.source_id \
          where m.id = any($1) and m.revocation_endpoint is not null",
     )
     .bind(ids)
@@ -227,7 +238,7 @@ async fn put(
         "update mcp_connections set status = 'connected', access_ciphertext = $2, \
          refresh_ciphertext = $3, expires_at = $4, scopes = $5, wanted_scopes = '{}', \
          oauth_client_id = $6, issuer = $7, token_endpoint = $8, revocation_endpoint = $9, \
-         generation = generation + 1, checked_at = null, updated_at = now() where id = $1",
+         resource = $10, secret_in_body = $11, generation = generation + 1, checked_at = null, updated_at = now() where id = $1",
     )
     .bind(id)
     .bind(seal(&c.access))
@@ -238,6 +249,8 @@ async fn put(
     .bind(by.map(|b| b.issuer.as_str()))
     .bind(by.map(|b| b.token_endpoint.as_str()))
     .bind(by.and_then(|b| b.revocation_endpoint.as_ref().map(Url::as_str)))
+    .bind(by.map(|b| b.resource.as_str()))
+    .bind(by.is_some_and(|b| b.secret_in_body))
     .execute(&mut *conn)
     .await?;
     drop_unused_clients(conn).await?;
@@ -246,6 +259,25 @@ async fn put(
 }
 
 impl ConnectionLock {
+    /// The person must sign in again before it is used.
+    pub fn signed_out(&self) -> Result<bool> {
+        Ok(self.row.try_get::<String, _>("status")? == "needs_sign_in")
+    }
+
+    /// Writes what a refresh answered, in a savepoint so a failed write can
+    /// be tried again; [`ConnectionLock::commit`] keeps it.
+    pub async fn try_replace(&mut self, secret_box: &SecretBox, c: &NewConnection) -> Result<()> {
+        let mut savepoint = sqlx::Acquire::begin(&mut self.tx).await?;
+        put(&mut savepoint, secret_box, self.id, c).await?;
+        savepoint.commit().await?;
+        Ok(())
+    }
+
+    pub async fn commit(self) -> Result<()> {
+        self.tx.commit().await?;
+        Ok(())
+    }
+
     pub fn tokens(&self, secret_box: &SecretBox) -> Result<NewConnection> {
         let (access, refresh) = sealed_tokens(&self.row, secret_box)?;
         Ok(NewConnection {
@@ -439,6 +471,13 @@ impl Store {
             None => None,
         };
         let (access, refresh) = sealed_tokens(&row, secret_box)?;
+        let allow_private: bool = sqlx::query_scalar(
+            "select s.allow_private_network from catalog_entries e \
+             join catalog_sources s on s.id = e.source_id where e.id = $1",
+        )
+        .bind(row.try_get::<Uuid, _>("entry_id")?)
+        .fetch_one(&mut *tx)
+        .await?;
         sqlx::query("delete from mcp_connections where id = $1")
             .bind(id)
             .execute(&mut *tx)
@@ -450,6 +489,7 @@ impl Store {
             issued_by,
             client,
             tokens: refresh.into_iter().chain([access]).collect(),
+            allow_private,
         }))
     }
 
@@ -479,6 +519,7 @@ impl Store {
                         secret: sealed.map(|s| open(secret_box, &s)).transpose()?,
                     }),
                     tokens: refresh.into_iter().chain([access]).collect(),
+                    allow_private: row.try_get("allow_private")?,
                 })
             })
             .collect()

@@ -17,6 +17,7 @@ jsonwebtoken = { workspace = true }
 reqwest = { workspace = true, features = ["form", "json"] }
 sekisho-core = { workspace = true }
 sekisho-hooks = { workspace = true }
+sekisho-mcp = { workspace = true }
 sekisho-outbound = { workspace = true }
 sekisho-proto = { workspace = true }
 sekisho-store = { workspace = true }
@@ -33,6 +34,7 @@ uuid = { workspace = true }
 zxcvbn = { workspace = true }
 
 [dev-dependencies]
+sekisho-catalog = { workspace = true }
 # Its FakeDex implements this crate's `Dex`, as tokio-test does for tokio.
 sekisho-testkit = { workspace = true }
 sqlx = { workspace = true }

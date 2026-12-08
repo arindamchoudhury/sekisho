@@ -42,9 +42,9 @@ pub use error::{FieldError, StoreError};
 pub use install::PackageRegistries;
 pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
 pub use mcp::{
-    CONNECT_LINK_LIFETIME, ConnectLink, ConnectionInfo, ConnectionKey, ConnectionLock,
+    CONNECT_LINK_LIFETIME, ConnectFlow, ConnectLink, ConnectionInfo, ConnectionKey, ConnectionLock,
     Disconnected, EnvServer, IssuedBy, NewConnection, OAuthServerClient, RegisteredKind,
-    RevocationClient, ScopeCap, ServerSignIn, ServerState, effective_cap, targets,
+    RemoteServer, RevocationClient, ScopeCap, ServerSignIn, ServerState, effective_cap, targets,
 };
 pub use models::{Model, ModelPricing, NewModel};
 pub use notify::ChangeKind;

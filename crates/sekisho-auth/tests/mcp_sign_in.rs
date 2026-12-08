@@ -11,11 +11,21 @@ use axum::http::{StatusCode, header};
 use axum::routing::get;
 use common::app::*;
 use sekisho_auth::McpSignIn;
+use sekisho_auth::connect::EnvironmentServers;
 use sekisho_auth::consent::{ConsentServer, ConsentServers};
+use sekisho_catalog::environment::McpServerUse;
+use sekisho_catalog::model::{
+    CheckedEntry, ConfigField, ConfigTarget, EntrySpec, McpRuntime, McpServerSpec,
+};
+use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
+use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{PublicKey, SessionClaims, verify_for_resource};
 use sekisho_hooks::cache::AuthCache;
-use sekisho_store::{EnvironmentSpec, McpSettings, StoreError};
+use sekisho_store::{
+    EnvironmentSpec, FoundEntry, McpSettings, NewSource, StoreError, SyncFound, SyncOutcome,
+    SyncRecord,
+};
 use serde_json::{Value, json};
 use time::Duration;
 use url::Url;
@@ -583,4 +593,152 @@ async fn losing_access_ends_it_at_the_exchange_and_at_a_refresh() {
     environment(&t, ada, "dev", "github/ops").await;
     let reply = refresh(&t, &first.refresh, &[]).await;
     assert_eq!(reply.oauth_error(), invalid_grant());
+}
+
+/// `dev` gets a server that takes each person's own header.
+async fn keyed_server(t: &T, owner: Uuid) {
+    let source = SourceName::parse("tools").unwrap();
+    let sb = t.state.secret_box.clone();
+    t.store
+        .add_source(
+            &sb,
+            NewSource {
+                name: source.clone(),
+                kind: SourceKind::Catalog,
+                url: SourceUrl::parse("https://git.example.com/tools.git", false).unwrap(),
+                git_ref: None,
+                folder: Folder::default(),
+                username: None,
+                token: None,
+                allow_private_network: false,
+            },
+            owner,
+        )
+        .await
+        .unwrap();
+    let spec = McpServerSpec {
+        description: "Takes your key.".into(),
+        runtime: McpRuntime::Remote {
+            url: "https://keyed.example.com/mcp".into(),
+        },
+        config: vec![ConfigField {
+            key: "X-API-KEY".into(),
+            name: "API key".into(),
+            description: "Your key.".into(),
+            required: true,
+            sensitive: true,
+            value: None,
+            target: ConfigTarget::Header,
+            prefix: None,
+        }],
+        tool_preview: Vec::new(),
+        unsupported_tools: Vec::new(),
+        static_oauth: false,
+        oauth_scopes: None,
+        sign_in: Default::default(),
+        instructions: Default::default(),
+    };
+    let entry = CheckedEntry {
+        kind: EntryKind::McpServer,
+        name: EntryName::parse("keyed").unwrap(),
+        path: "keyed.yaml".into(),
+        spec: EntrySpec::McpServer(spec),
+        files: Vec::new(),
+    };
+    let now = time::OffsetDateTime::now_utc();
+    t.store
+        .record_sync(
+            &sb,
+            &source,
+            SyncRecord {
+                settings_at: None,
+                commit: Some("c1".into()),
+                started_at: now,
+                finished_at: now,
+                outcome: SyncOutcome::Ok(SyncFound {
+                    entries: vec![FoundEntry::from_checked(entry)],
+                    refused: Vec::new(),
+                    warnings: Vec::new(),
+                    vmcps: Vec::new(),
+                    environments: Value::Null,
+                }),
+            },
+            now + Duration::hours(1),
+        )
+        .await
+        .unwrap();
+    let spec = EnvironmentSpec {
+        access_groups: vec!["github/eng".to_owned()],
+        mcp_servers: vec![McpServerUse {
+            server: EntryRef::parse("keyed").unwrap(),
+            tools: None,
+            scopes: None,
+        }],
+        ..EnvironmentSpec::new(EnvName::parse("dev").unwrap())
+    };
+    t.store.upsert_environment(spec, owner).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_person_connects_a_server_while_approving_and_comes_back() {
+    let (mut t, user) = world().await;
+    keyed_server(&t, user).await;
+    t.state.consent_servers = Arc::new(EnvironmentServers(t.state.connections.clone()));
+    t.app = sekisho_auth::router(t.state.clone());
+    let resource = resource("dev");
+    let page = to_consent(&t, &Ask::tool(&[&resource])).await;
+    let shown = show(&t, &page).await;
+    let approved = decide(&t, &page, "approve", &csrf(&shown.text())).await;
+    assert_eq!(approved.status, StatusCode::FOUND, "{}", approved.text());
+    let connect_page = local_path(&approved.location());
+    let listed = t.get_with(&connect_page, &page.cookies).await.text();
+    let link = listed
+        .split_once("<a href=\"")
+        .unwrap_or_else(|| panic!("no Connect link: {listed}"))
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let link = Url::parse(link).unwrap();
+    assert!(link.path().starts_with("/connect/"), "{link}");
+
+    let to_dex = t
+        .get_with(&format!("{}?{}", link.path(), link.query().unwrap()), "")
+        .await;
+    assert_eq!(to_dex.status, StatusCode::FOUND, "{}", to_dex.text());
+    let to_form = t
+        .back_from_dex(&to_dex.location(), ada(), &to_dex.cookies())
+        .await;
+    assert_eq!(to_form.status, StatusCode::FOUND, "{}", to_form.text());
+    let form_path = local_path(&to_form.location());
+    let form = t.get_with(&form_path, &to_form.cookies()).await;
+    let saved = t
+        .post_form_with(
+            &form_path,
+            &[("csrf", &csrf(&form.text())), ("value", "my-key")],
+            &to_form.cookies(),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::FOUND, "{}", saved.text());
+    assert_eq!(local_path(&saved.location()), connect_page);
+
+    let again = t.get_with(&connect_page, &page.cookies).await.text();
+    assert!(again.contains(": connected"), "{again}");
+    let done = decide(
+        &t,
+        &Page {
+            path: page.path.clone(),
+            cookies: page.cookies.clone(),
+            verifier: page.verifier.clone(),
+            callback: page.callback,
+        },
+        "continue",
+        &csrf(&again),
+    )
+    .await;
+    assert_eq!(done.status, StatusCode::FOUND, "{}", done.text());
+    let code = query(&done.location())["code"].clone();
+    let tokens = redeem(&t, &code, &page.verifier, &[&resource]).await;
+    let access = tokens.json()["access_token"].as_str().unwrap().to_owned();
+    assert_eq!(claims(&t, &access, &resource).await.aud, resource);
 }

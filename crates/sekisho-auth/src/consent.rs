@@ -296,7 +296,16 @@ pub(crate) async fn connect(
         Ok(servers) => servers,
         Err(e) => return database_failed(&e),
     };
-    let items: String = servers.iter().map(item).collect();
+    // A connection made from here comes back here.
+    let items: String = servers
+        .into_iter()
+        .map(|mut server| {
+            server.connect_url = server
+                .connect_url
+                .map(|url| format!("{url}?consent={}", open.id));
+            item(&server)
+        })
+        .collect();
     pages::page(
         StatusCode::OK,
         "Connect your accounts",

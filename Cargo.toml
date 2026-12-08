@@ -36,6 +36,7 @@ sekisho-cli = { path = "crates/sekisho-cli" }
 sekisho-core = { path = "crates/sekisho-core" }
 sekisho-gateway = { path = "crates/sekisho-gateway" }
 sekisho-hooks = { path = "crates/sekisho-hooks" }
+sekisho-mcp = { path = "crates/sekisho-mcp" }
 sekisho-outbound = { path = "crates/sekisho-outbound" }
 sekisho-proto = { path = "crates/sekisho-proto" }
 sekisho-store = { path = "crates/sekisho-store" }

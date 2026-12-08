@@ -241,6 +241,16 @@ pub struct OAuthServerClient {
     pub secret: Option<Secret>,
 }
 
+fn client_row(secret_box: &SecretBox, row: &sqlx::postgres::PgRow) -> Result<OAuthServerClient> {
+    let sealed: Option<Vec<u8>> = row.try_get("secret_ciphertext")?;
+    Ok(OAuthServerClient {
+        id: row.try_get("id")?,
+        admin: row.try_get::<String, _>("kind")? == "admin",
+        client_id: row.try_get("client_id")?,
+        secret: sealed.map(|s| open(secret_box, &s)).transpose()?,
+    })
+}
+
 /// Drops replaced clients that no connection uses any more.
 pub(super) async fn drop_unused_clients(conn: &mut PgConnection) -> Result<()> {
     sqlx::query(
@@ -427,6 +437,32 @@ impl Store {
             .await
     }
 
+    /// The issuer the admin's current client belongs to, if there is one.
+    pub async fn admin_client_issuer(&self, entry: Uuid) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "select issuer from mcp_oauth_clients \
+             where entry_id = $1 and kind = 'admin' and replaced_at is null",
+        )
+        .bind(entry)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// A client by its row, replaced ones too: what issued a connection.
+    pub async fn oauth_client_by_id(
+        &self,
+        secret_box: &SecretBox,
+        id: Uuid,
+    ) -> Result<Option<OAuthServerClient>> {
+        let row = sqlx::query(
+            "select id, kind, client_id, secret_ciphertext from mcp_oauth_clients where id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| client_row(secret_box, &row)).transpose()
+    }
+
     async fn client_where(
         &self,
         secret_box: &SecretBox,
@@ -444,15 +480,6 @@ impl Store {
         .bind(kinds)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|row| {
-            let sealed: Option<Vec<u8>> = row.try_get("secret_ciphertext")?;
-            Ok(OAuthServerClient {
-                id: row.try_get("id")?,
-                admin: row.try_get::<String, _>("kind")? == "admin",
-                client_id: row.try_get("client_id")?,
-                secret: sealed.map(|s| open(secret_box, &s)).transpose()?,
-            })
-        })
-        .transpose()
+        row.map(|row| client_row(secret_box, &row)).transpose()
     }
 }

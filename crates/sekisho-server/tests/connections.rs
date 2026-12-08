@@ -1,0 +1,409 @@
+//! People connect their accounts to MCP servers (D258–D260): the API, and
+//! the browser's trip through Dex and the server's own sign-in.
+
+mod common;
+
+use common::*;
+use sekisho_auth::dex::DexIdentity;
+use sekisho_catalog::environment::McpServerUse;
+use sekisho_catalog::model::{
+    CheckedEntry, ConfigField, ConfigTarget, EntrySpec, McpRuntime, McpServerSpec, SignIn,
+};
+use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
+use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::names::EnvName;
+use sekisho_store::{EnvironmentSpec, FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord};
+use sekisho_testkit::upstream_oauth::OAuth;
+use sekisho_testkit::{mcp_server, upstream_oauth};
+use serde_json::json;
+use time::OffsetDateTime;
+use url::Url;
+
+const OWNER: &str = "admin@example.com";
+const VALUE: &str = "my-own-api-key-1234";
+
+fn entry(name: &str, url: String, sign_in: SignIn, config: Vec<ConfigField>) -> CheckedEntry {
+    CheckedEntry {
+        kind: EntryKind::McpServer,
+        name: EntryName::parse(name).unwrap(),
+        path: format!("{name}.yaml"),
+        spec: EntrySpec::McpServer(McpServerSpec {
+            description: format!("The {name} server."),
+            runtime: McpRuntime::Remote { url },
+            config,
+            tool_preview: Vec::new(),
+            unsupported_tools: Vec::new(),
+            static_oauth: false,
+            oauth_scopes: None,
+            sign_in,
+            instructions: Default::default(),
+        }),
+        files: Vec::new(),
+    }
+}
+
+/// `dev` with a server that signs people in and one that takes their header.
+async fn world() -> (TestApp, String) {
+    let t = app().await;
+    let oauth = OAuth::default();
+    let mock = mcp_server::router(oauth.clone()).merge(upstream_oauth::router(oauth));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let source = SourceName::parse("tools").unwrap();
+    t.store
+        .add_source(
+            &t.sb,
+            NewSource {
+                name: source.clone(),
+                kind: SourceKind::Catalog,
+                url: SourceUrl::parse("https://git.example.com/tools.git", false).unwrap(),
+                git_ref: None,
+                folder: Folder::default(),
+                username: None,
+                token: None,
+                allow_private_network: true,
+            },
+            t.owner,
+        )
+        .await
+        .unwrap();
+    let key = ConfigField {
+        key: "X-API-KEY".into(),
+        name: "API key".into(),
+        description: "Your key.".into(),
+        required: true,
+        sensitive: true,
+        value: None,
+        target: ConfigTarget::Header,
+        prefix: None,
+    };
+    let entries = vec![
+        entry(
+            "oauth",
+            format!("{base}/mcp/a/auth-oauth"),
+            SignIn::Oauth,
+            Vec::new(),
+        ),
+        entry("keyed", format!("{base}/mcp/b"), SignIn::Auto, vec![key]),
+    ];
+    let now = OffsetDateTime::now_utc();
+    t.store
+        .record_sync(
+            &t.sb,
+            &source,
+            SyncRecord {
+                settings_at: None,
+                commit: Some("c1".into()),
+                started_at: now,
+                finished_at: now,
+                outcome: SyncOutcome::Ok(SyncFound {
+                    entries: entries.into_iter().map(FoundEntry::from_checked).collect(),
+                    refused: Vec::new(),
+                    warnings: Vec::new(),
+                    vmcps: Vec::new(),
+                    environments: serde_json::Value::Null,
+                }),
+            },
+            now + time::Duration::hours(1),
+        )
+        .await
+        .unwrap();
+    t.store
+        .upsert_environment(
+            EnvironmentSpec {
+                access_groups: vec!["github/eng".into()],
+                mcp_servers: ["oauth", "keyed"]
+                    .map(|name| McpServerUse {
+                        server: EntryRef::parse(name).unwrap(),
+                        tools: None,
+                        scopes: None,
+                    })
+                    .into(),
+                ..EnvironmentSpec::new(EnvName::parse("dev").unwrap())
+            },
+            t.owner,
+        )
+        .await
+        .unwrap();
+    (t, base)
+}
+
+/// An admin's client, since the mock can't fetch a metadata document from
+/// `sekisho.test`.
+async fn admins_client(t: &TestApp, mock: &str) {
+    let registered: serde_json::Value = t
+        .http
+        .post(format!("{mock}/upstream-oauth/register"))
+        .json(&json!({ "redirect_uris": [format!("{ISSUER}/connect/callback")] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let set = t
+        .admin(
+            "PUT",
+            "/api/v1/catalog/mcp-servers/tools/oauth/oauth-client",
+            Some(json!({
+                "issuer": format!("{mock}/upstream-oauth"),
+                "client_id": registered["client_id"],
+                "client_secret": "unused",
+            })),
+        )
+        .await;
+    assert_eq!(set.status, 200, "{}", set.text);
+}
+
+/// What a browser got.
+struct Got {
+    status: u16,
+    location: Option<Url>,
+    cookies: String,
+    headers: reqwest::header::HeaderMap,
+    text: String,
+}
+
+async fn read(request: reqwest::RequestBuilder) -> Got {
+    let response = request.send().await.unwrap();
+    let headers = response.headers().clone();
+    let cookies = headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|v| v.split(';').next())
+        .filter(|v| !v.ends_with('='))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Got {
+        status: response.status().as_u16(),
+        location: headers
+            .get("location")
+            .and_then(|v| Url::parse(v.to_str().unwrap()).ok()),
+        cookies,
+        headers,
+        text: response.text().await.unwrap(),
+    }
+}
+
+/// Follows a URL, rewriting Sekisho's public one to the test listener.
+async fn get(t: &TestApp, url: &str, cookies: &str) -> Got {
+    let url = url.replace(ISSUER, &t.base);
+    read(t.http.get(url).header("cookie", cookies)).await
+}
+
+/// Opens a connect link and signs `email` in at Dex.
+async fn open(t: &TestApp, link: &str, email: &str) -> Got {
+    let to_dex = get(t, link, "").await;
+    assert_eq!(to_dex.status, 302, "{}", to_dex.text);
+    let state = to_dex
+        .location
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let code = format!("code-{}", sekisho_core::keys::random_secret());
+    t.dex.add_code(
+        &code,
+        DexIdentity {
+            subject: format!("test|{email}"),
+            email: email.into(),
+            email_verified: true,
+            name: "someone".into(),
+            groups: vec!["eng".into()],
+            connector_id: "github".into(),
+            connector_user_id: email.into(),
+            refresh_token: Some("dex-refresh".into()),
+        },
+    );
+    let back = format!("{ISSUER}/oauth/callback?code={code}&state={state}");
+    get(t, &back, &to_dex.cookies).await
+}
+
+async fn link(t: &TestApp, server: &str) -> String {
+    let r = t
+        .admin(
+            "POST",
+            "/api/v1/me/connections",
+            Some(json!({ "environment": "dev", "server": server })),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert!(r.body["expires_at"].is_string(), "{}", r.text);
+    let url = r.body["url"].as_str().unwrap().to_owned();
+    assert!(url.starts_with(&format!("{ISSUER}/connect/")), "{url}");
+    url
+}
+
+async fn connections(t: &TestApp) -> serde_json::Value {
+    let r = t.admin("GET", "/api/v1/me/connections", None).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    r.body
+}
+
+#[tokio::test]
+async fn a_person_connects_through_dex_and_the_server_then_disconnects() {
+    let (t, mock) = world().await;
+    admins_client(&t, &mock).await;
+    let url = link(&t, "oauth").await;
+    let to_server = open(&t, &url, OWNER).await;
+    assert_eq!(to_server.status, 302, "{}", to_server.text);
+    let authorize = to_server.location.clone().unwrap();
+    let at_server = get(&t, authorize.as_str(), "").await;
+    let answer = at_server
+        .location
+        .unwrap_or_else(|| panic!("{authorize}: {}", at_server.text));
+    assert!(
+        answer
+            .as_str()
+            .starts_with(&format!("{ISSUER}/connect/callback?"))
+    );
+
+    let done = get(&t, answer.as_str(), &to_server.cookies).await;
+    assert_eq!(done.status, 200, "{}", done.text);
+    assert!(done.text.contains("Connected"), "{}", done.text);
+    assert_eq!(
+        get(&t, answer.as_str(), &to_server.cookies).await.status,
+        400
+    );
+    assert_eq!(get(&t, &url, "").await.status, 400);
+
+    let list = connections(&t).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list[0]["server"], "oauth");
+    assert_eq!(list[0]["source"], "tools");
+    assert_eq!(list[0]["needs_sign_in"], false);
+    assert!(!list.to_string().contains("token"), "{list}");
+
+    // Only one's own.
+    let id = list[0]["id"].as_str().unwrap().to_owned();
+    let (_, other) = t.sign_in("other@example.com", &["eng"]).await;
+    let path = format!("/api/v1/me/connections/{id}");
+    assert_eq!(t.by(&other, "DELETE", &path, None).await.status, 404);
+    let gone = t.admin("DELETE", &path, None).await;
+    assert_eq!(gone.status, 200, "{}", gone.text);
+    assert_eq!(gone.body, json!({ "revoked": true }));
+    assert_eq!(t.admin("DELETE", &path, None).await.status, 404);
+    assert_eq!(connections(&t).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_forwarded_link_stores_nothing_and_is_used_up() {
+    let (t, _) = world().await;
+    for server in ["oauth", "keyed"] {
+        let url = link(&t, server).await;
+        let refused = open(&t, &url, "mallory@example.com").await;
+        assert_eq!(refused.status, 403, "{}", refused.text);
+        assert!(!refused.text.contains(OWNER), "{}", refused.text);
+        assert!(refused.location.is_none());
+        assert_eq!(get(&t, &url, "").await.status, 400);
+    }
+    assert_eq!(connections(&t).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_personal_header_is_typed_into_sekishos_own_form() {
+    let (t, _) = world().await;
+    let url = link(&t, "keyed").await;
+    let to_form = open(&t, &url, OWNER).await;
+    assert_eq!(to_form.status, 302, "{}", to_form.text);
+    let form_url = to_form.location.clone().unwrap().to_string();
+    assert_eq!(form_url, format!("{url}/header"));
+    assert!(
+        to_form.cookies.contains("sekisho_header"),
+        "{}",
+        to_form.cookies
+    );
+    let set = to_form.headers["set-cookie"].to_str().unwrap();
+    assert!(set.contains("SameSite=Lax"), "{set}");
+
+    let form = get(&t, &form_url, &to_form.cookies).await;
+    assert_eq!(form.status, 200, "{}", form.text);
+    assert!(form.text.contains("X-API-KEY"), "{}", form.text);
+    assert!(form.text.contains("autocomplete=\"off\""), "{}", form.text);
+    assert_eq!(form.headers["cache-control"], "no-store");
+    let csp = form.headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    // Without the cookie there is no form.
+    assert_eq!(get(&t, &form_url, "").await.status, 400);
+    let csrf = form
+        .text
+        .split_once("name=\"csrf\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let post = |csrf: String, value: String| {
+        let request = t
+            .http
+            .post(form_url.replace(ISSUER, &t.base))
+            .header("cookie", &to_form.cookies)
+            .form(&[("csrf", csrf), ("value", value)]);
+        read(request)
+    };
+    assert_eq!(post("wrong".into(), VALUE.into()).await.status, 403);
+    for bad in ["", "é-secret", "a\nb", &"x".repeat(4097)] {
+        let refused = post(csrf.clone(), bad.to_owned()).await;
+        assert_eq!(refused.status, 400, "{bad:?}");
+        assert!(bad.is_empty() || !refused.text.contains(bad));
+    }
+    assert_eq!(connections(&t).await, json!([]));
+    let saved = post(csrf.clone(), VALUE.into()).await;
+    assert_eq!(saved.status, 200, "{}", saved.text);
+    assert!(!saved.text.contains(VALUE));
+    assert_eq!(connections(&t).await[0]["server"], "keyed");
+    assert_eq!(post(csrf, VALUE.into()).await.status, 400);
+    assert_eq!(get(&t, &url, "").await.status, 400);
+    let sealed: Vec<u8> = sqlx::query_scalar("select access_ciphertext from mcp_connections")
+        .fetch_one(t.store.pool())
+        .await
+        .unwrap();
+    assert!(!sealed.windows(VALUE.len()).any(|w| w == VALUE.as_bytes()));
+}
+
+#[tokio::test]
+async fn keys_and_other_environments_are_refused_and_admins_set_clients() {
+    let (t, _) = world().await;
+    let key = t.owners_key("dev", "ci").await;
+    let key = key.body["token"].as_str().unwrap();
+    assert_eq!(
+        t.by(key, "GET", "/api/v1/me/connections", None)
+            .await
+            .status,
+        401
+    );
+    let (_, ops) = t.sign_in("ops@example.com", &["ops"]).await;
+    let body = |env: &str| Some(json!({ "environment": env, "server": "oauth" }));
+    let hidden = t
+        .by(&ops, "POST", "/api/v1/me/connections", body("dev"))
+        .await;
+    let absent = t
+        .by(&ops, "POST", "/api/v1/me/connections", body("nope"))
+        .await;
+    assert_eq!((hidden.status, absent.status), (404, 404));
+    assert_eq!(hidden.text, absent.text);
+
+    let path = "/api/v1/catalog/mcp-servers/tools/oauth/oauth-client";
+    let client = json!({
+        "issuer": "https://as.example.com", "client_id": "abc", "client_secret": "s3cret-value"
+    });
+    assert_eq!(
+        t.by(&ops, "PUT", path, Some(client.clone())).await.status,
+        403
+    );
+    let set = t.admin("PUT", path, Some(client)).await;
+    assert_eq!(set.status, 200, "{}", set.text);
+    assert!(!set.text.contains("s3cret-value"), "{}", set.text);
+    assert_eq!(t.admin("DELETE", path, None).await.status, 204);
+
+    let document = get(&t, &format!("{ISSUER}/oauth/mcp-client.json"), "").await;
+    assert_eq!(document.status, 200, "{}", document.text);
+    assert!(document.text.contains("/connect/callback"));
+}

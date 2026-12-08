@@ -14,9 +14,9 @@ use sekisho_core::names::EnvName;
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_store::{
-    ConnectionKey, EntryKey, EnvServer, EnvironmentSpec, FoundEntry, IssuedBy, NewConnection,
-    NewSource, ServerSignIn, ServerState, Store, StoreError, SyncFound, SyncOutcome, SyncRecord,
-    effective_cap, targets,
+    ConnectFlow, ConnectionKey, EntryKey, EnvServer, EnvironmentSpec, FoundEntry, IssuedBy,
+    NewConnection, NewSource, ServerSignIn, ServerState, Store, StoreError, SyncFound, SyncOutcome,
+    SyncRecord, effective_cap, targets,
 };
 use time::{Duration, OffsetDateTime};
 use url::Url;
@@ -198,6 +198,8 @@ fn issued_by(client: Uuid) -> IssuedBy {
         issuer: ISSUER.into(),
         token_endpoint: Url::parse("https://auth.example.com/token").unwrap(),
         revocation_endpoint: Some(Url::parse("https://auth.example.com/revoke").unwrap()),
+        resource: "https://mcp.example.com/issues".into(),
+        secret_in_body: false,
     }
 }
 
@@ -675,4 +677,124 @@ async fn a_connect_link_works_once_and_until_it_expires() {
         1
     );
     assert!(store.connect_link(&token, now()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_flow_is_taken_once_and_not_after_it_expires() {
+    let (t, sb) = common::store().await;
+    let user = common::admin(&t).await;
+    catalog(&t, &sb, "acme", vec![server("a")]).await;
+    let env = environment(&t, "dev", vec![uses("a", None)]).await;
+    let entry = t.remote_servers().await.unwrap()[0].entry;
+    let (token, _) = t
+        .create_connect_link(user, entry, env, &[], now())
+        .await
+        .unwrap();
+    let link = sekisho_core::keys::hash_secret(&token);
+    let flow = ConnectFlow {
+        link,
+        browser_sha256: [7; 32],
+        verifier: Secret::new("v"),
+        issuer: ISSUER.into(),
+        redirect_uri: "https://s/connect/callback".into(),
+        generation: 3,
+        metadata: serde_json::json!({ "a": 1 }),
+    };
+    t.save_connect_flow(&sb, "state-1", &flow, now())
+        .await
+        .unwrap();
+    let late = now() + Duration::minutes(11);
+    assert!(
+        t.take_connect_flow(&sb, "state-1", late)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    t.save_connect_flow(&sb, "state-2", &flow, now())
+        .await
+        .unwrap();
+    let got = t
+        .take_connect_flow(&sb, "state-2", now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((got.generation, got.verifier.expose()), (3, "v"));
+    assert!(
+        t.take_connect_flow(&sb, "state-2", now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // The link, by its hash, still works once.
+    assert!(
+        t.use_connect_link_hash(&link, now())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        t.use_connect_link_hash(&link, now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn checks_are_retried_and_a_real_challenge_stays() {
+    let (t, sb) = common::store().await;
+    let auto = server_at("a", &url_of("a"), |s| s.sign_in = SignIn::Auto);
+    catalog(&t, &sb, "acme", vec![auto]).await;
+    let found = t.remote_servers().await.unwrap().remove(0);
+    assert!(!found.allow_private);
+    assert_eq!(found.url, url_of("a"));
+    let env = environment(&t, "dev", vec![uses("a", None)]).await;
+    let sign_in = || async {
+        t.env_servers(&[env]).await.unwrap()[&env].as_ref().unwrap()[0]
+            .sign_in
+            .clone()
+    };
+    let due = |after: Duration| {
+        let t = &t;
+        async move { !t.due_checks(now() + after).await.unwrap().is_empty() }
+    };
+    assert!(due(Duration::ZERO).await);
+    for minutes in [1, 5, 30, 30] {
+        t.record_check(found.entry, &found.url, &ServerState::Unknown, now())
+            .await
+            .unwrap();
+        assert!(!due(Duration::minutes(minutes) - Duration::seconds(5)).await);
+        assert!(due(Duration::minutes(minutes) + Duration::seconds(5)).await);
+    }
+    t.record_check(found.entry, &found.url, &ServerState::None, now())
+        .await
+        .unwrap();
+    assert_eq!(sign_in().await, ServerSignIn::None);
+    assert!(!due(Duration::hours(23)).await);
+    assert!(due(Duration::hours(25)).await);
+    t.record_challenge(found.entry, &found.url).await.unwrap();
+    t.record_check(found.entry, &found.url, &ServerState::None, now())
+        .await
+        .unwrap();
+    assert_eq!(sign_in().await, ServerSignIn::OAuth);
+}
+
+#[tokio::test]
+async fn a_connect_sign_in_waits_for_dex() {
+    let (t, sb) = common::store().await;
+    let request = sekisho_store::NewAuthRequest {
+        client_id: "connect".into(),
+        flow: sekisho_store::AuthFlow::Connect {
+            link: [9; 32],
+            consent: Some("c1".into()),
+        },
+        dex_verifier: "v".into(),
+        nonce: "n".into(),
+    };
+    let state = t
+        .save_auth_request(&sb, request.clone(), now())
+        .await
+        .unwrap();
+    let got = t.take_auth_request(&sb, &state, now()).await.unwrap();
+    assert_eq!(got, Some(request));
 }

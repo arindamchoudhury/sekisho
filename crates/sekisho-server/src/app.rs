@@ -15,13 +15,15 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use ipnet::IpNet;
-use sekisho_auth::consent::NoServers;
+use sekisho_auth::connect::EnvironmentServers;
 use sekisho_auth::dex::{DEX_TIMEOUT, Dex};
 use sekisho_auth::{AuthState, McpSignIn};
 use sekisho_core::keys::hash_secret;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_gateway::{HookTargets, RenderOptions, build_snapshot, render, validate};
 use sekisho_hooks::cache::AuthCache;
+use sekisho_mcp::McpState;
+use sekisho_outbound::{Outbound, OwnAddresses};
 use sekisho_store::{ChangeKind, Store, StoreError};
 use time::OffsetDateTime;
 use tokio::sync::watch;
@@ -117,7 +119,21 @@ impl AppState {
         dex: Arc<dyn Dex>,
     ) -> Self {
         let bootstrap_sha256 = hash_secret(&settings.bootstrap_token);
+        // By name here; `start_mcp_upkeep` adds what the names resolve to.
+        let own = OwnAddresses {
+            urls: vec![settings.public_url.clone(), settings.gateway_url.clone()],
+            internal: internal_targets(&settings.hooks),
+        };
+        let connections = McpState::new(
+            store.clone(),
+            secret_box.clone(),
+            Outbound::new(settings.catalog.allow_plain_http),
+            settings.public_url.clone(),
+            Arc::new(own),
+        );
         let auth = AuthState {
+            consent_servers: Arc::new(EnvironmentServers(connections.clone())),
+            connections,
             store: store.clone(),
             secret_box: secret_box.clone(),
             dex,
@@ -128,7 +144,6 @@ impl AppState {
             clock: Arc::new(OffsetDateTime::now_utc),
             access_lifetime: settings.access_token_lifetime,
             mcp: Arc::new(McpSignIn::new(settings.trusted_proxies, false)),
-            consent_servers: Arc::new(NoServers),
         };
         Self {
             inner: Arc::new(Inner {
@@ -242,7 +257,9 @@ fn starts_a_sign_in(path: &str) -> bool {
     matches!(
         path,
         "/oauth/authorize" | "/oauth/device_authorization" | "/oauth/device/confirm"
-    )
+    ) || path
+        .strip_prefix("/connect/")
+        .is_some_and(|rest| rest != "callback" && !rest.contains('/'))
 }
 
 /// Until Sekisho's client is registered at Dex, no sign-in can start: 503, a
@@ -287,6 +304,39 @@ pub fn register_with_dex(state: &AppState, retry: Duration) -> JoinHandle<()> {
                 Err(_) => tracing::warn!("Dex didn't answer the registration; trying again"),
             }
             tokio::time::sleep(retry).await;
+        }
+    })
+}
+
+fn internal_targets(hooks: &HookTargets) -> Vec<(String, u16)> {
+    [&hooks.authz_http, &hooks.grpc]
+        .into_iter()
+        .filter_map(|target| target.rsplit_once(':'))
+        .filter_map(|(host, port)| Some((host.to_owned(), port.parse().ok()?)))
+        .collect()
+}
+
+/// How often servers due a check are asked and retired tokens revoked.
+pub const MCP_UPKEEP_EVERY: Duration = Duration::from_secs(30);
+
+/// Finds out which MCP servers sign people in, and revokes the tokens of
+/// connections that went, every `every`.
+pub fn start_mcp_upkeep(state: &AppState, every: Duration) -> JoinHandle<()> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(every);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            timer.tick().await;
+            let mut mcp = state.auth().connections.clone();
+            let own = &mcp.own;
+            mcp.own = Arc::new(OwnAddresses::resolve(own.urls.clone(), own.internal.clone()).await);
+            if let Err(error) = sekisho_mcp::probe::check_due(&mcp).await {
+                tracing::error!(%error, "checking MCP servers failed");
+            }
+            if let Err(error) = sekisho_mcp::revoke_retired(&mcp).await {
+                tracing::error!(%error, "revoking retired MCP tokens failed");
+            }
         }
     })
 }

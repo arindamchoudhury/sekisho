@@ -4,6 +4,7 @@
 //! Lock order everywhere: the user's row before any connection row.
 
 mod connections;
+mod flows;
 mod links;
 mod names;
 mod servers;
@@ -12,6 +13,7 @@ pub use connections::{
     ConnectionInfo, ConnectionKey, ConnectionLock, Disconnected, IssuedBy, NewConnection,
     RevocationClient,
 };
+pub use flows::{ConnectFlow, RemoteServer};
 pub use links::{CONNECT_LINK_LIFETIME, ConnectLink};
 pub use names::targets;
 pub use servers::{

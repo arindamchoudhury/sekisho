@@ -11,6 +11,7 @@ mod budgets;
 mod catalog_entries;
 mod catalog_sources;
 mod check;
+mod connections;
 mod connectors;
 mod delivery;
 mod environments;
@@ -50,6 +51,11 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/api/v1/me/environments", get(me::environments))
         .route("/api/v1/me/keys", get(me::keys).post(me::create_key))
         .route("/api/v1/me/keys/{id}/{action}", post(me::act))
+        .route(
+            "/api/v1/me/connections",
+            get(connections::list).post(connections::create),
+        )
+        .route("/api/v1/me/connections/{id}", delete(connections::delete))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
     // What machines read: for people and for environment keys (D198, D212).
     let machines = Router::new()
@@ -168,6 +174,10 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(
             "/api/v1/catalog-sources/{name}/vmcps/{key}/environment",
             post(obot_vmcps::create),
+        )
+        .route(
+            "/api/v1/catalog/mcp-servers/{source}/{name}/oauth-client",
+            put(connections::put_client).delete(connections::delete_client),
         )
         .route("/api/v1/catalog/{kind}", get(catalog_entries::list))
         .route(

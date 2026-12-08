@@ -79,11 +79,19 @@ impl Store {
         token: &str,
         now: OffsetDateTime,
     ) -> Result<Option<ConnectLink>> {
+        self.connect_link_hash(&hash_secret(token), now).await
+    }
+
+    pub async fn connect_link_hash(
+        &self,
+        sha256: &[u8; 32],
+        now: OffsetDateTime,
+    ) -> Result<Option<ConnectLink>> {
         sqlx::query(
             "select * from mcp_connect_links \
              where token_sha256 = $1 and used_at is null and expires_at > $2",
         )
-        .bind(&hash_secret(token)[..])
+        .bind(&sha256[..])
         .bind(now)
         .fetch_optional(&self.pool)
         .await?
@@ -97,11 +105,19 @@ impl Store {
         token: &str,
         now: OffsetDateTime,
     ) -> Result<Option<ConnectLink>> {
+        self.use_connect_link_hash(&hash_secret(token), now).await
+    }
+
+    pub async fn use_connect_link_hash(
+        &self,
+        sha256: &[u8; 32],
+        now: OffsetDateTime,
+    ) -> Result<Option<ConnectLink>> {
         sqlx::query(
             "update mcp_connect_links set used_at = $2 \
              where token_sha256 = $1 and used_at is null and expires_at > $2 returning *",
         )
-        .bind(&hash_secret(token)[..])
+        .bind(&sha256[..])
         .bind(now)
         .fetch_optional(&self.pool)
         .await?

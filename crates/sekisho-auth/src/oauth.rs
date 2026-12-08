@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use crate::AuthState;
 use crate::clients::{self, AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN};
+use crate::connect;
 use crate::dex::{DEX_TIMEOUT, DexError};
 use crate::revalidate::sign_in_of;
 use crate::{consent, device, pages};
@@ -496,6 +497,23 @@ async fn finish(
         } => (redirect_uri, client_state, code_challenge, resource),
         AuthFlow::Device(found) => {
             return device::finish(state, answer, request.dex_verifier, request.nonce, found).await;
+        }
+        AuthFlow::Connect { link, consent } => {
+            let DexAnswer::Code(code) = answer else {
+                return bad_request("The sign-in didn't finish. Open the link again.");
+            };
+            let (state, headers, code) = (state.clone(), headers.clone(), code.to_owned());
+            let (verifier, nonce) = (request.dex_verifier, request.nonce);
+            // On its own task, so the Dex token it replaces is kept.
+            let task = tokio::spawn(async move {
+                match finish_sign_in(&state, &code, &verifier, &nonce).await {
+                    Ok(user) => connect::signed_in(&state, &headers, user, link, consent).await,
+                    Err(_) => bad_request("The sign-in didn't finish. Open the link again."),
+                }
+            });
+            return task
+                .await
+                .unwrap_or_else(|_| bad_request("The sign-in failed. Open the link again."));
         }
     };
     let back =

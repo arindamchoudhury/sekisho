@@ -145,7 +145,15 @@ pub async fn setup_with(access_lifetime: time::Duration) -> T {
         let now = Arc::clone(&now);
         Arc::new(move || *now.lock().unwrap())
     };
+    let connections = sekisho_mcp::McpState::new(
+        (*store).clone(),
+        sb.clone(),
+        sekisho_outbound::Outbound::new(true),
+        Url::parse(ISSUER).unwrap(),
+        Arc::default(),
+    );
     let state = AuthState {
+        connections,
         store: (*store).clone(),
         secret_box: sb.clone(),
         dex: dex.clone(),

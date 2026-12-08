@@ -6,7 +6,8 @@
 //!
 //! `POST /upstream-oauth/control` takes any of `lifetimeSeconds`,
 //! `grantScope` (granted whatever was asked), `refuseRefresh`, `delayMs`
-//! (before every token answer) and `tokens` (access tokens to accept for any
+//! (before every token answer), `tokenDown` (the token endpoint answers 503)
+//! and `tokens` (access tokens to accept for any
 //! resource, each with its scope, for a stand-in token exchange).
 
 use std::collections::{BTreeSet, HashMap};
@@ -19,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -43,6 +44,7 @@ struct Data {
     grant_scope: Option<String>,
     refuse_refresh: bool,
     delay: Duration,
+    down: bool,
 }
 
 #[derive(Clone)]
@@ -221,11 +223,22 @@ async fn authorize(
         .into_response()
 }
 
-async fn token(State(oauth): State<OAuth>, Form(form): Form<HashMap<String, String>>) -> Response {
+async fn token(
+    State(oauth): State<OAuth>,
+    headers: HeaderMap,
+    Form(mut form): Form<HashMap<String, String>>,
+) -> Response {
+    // `client_secret_basic` names the client in the header only.
+    if let Some(id) = basic_client(&headers) {
+        form.entry("client_id".to_owned()).or_insert(id);
+    }
     let delay = oauth.0.lock().unwrap().delay;
     tokio::time::sleep(delay).await;
     let get = |name: &str| form.get(name).map_or("", String::as_str);
     let mut data = oauth.0.lock().unwrap();
+    if data.down {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let grant = match get("grant_type") {
         "authorization_code" => {
             // A code is spent whether or not the rest checks out.
@@ -283,6 +296,15 @@ async fn token(State(oauth): State<OAuth>, Form(form): Form<HashMap<String, Stri
     .into_response()
 }
 
+fn basic_client(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get("authorization")?.to_str().ok()?;
+    let pair = STANDARD.decode(value.strip_prefix("Basic ")?).ok()?;
+    String::from_utf8(pair)
+        .ok()?
+        .split_once(':')
+        .map(|(id, _)| id.to_owned())
+}
+
 async fn revoke(
     State(oauth): State<OAuth>,
     Form(form): Form<HashMap<String, String>>,
@@ -309,6 +331,9 @@ async fn control(State(oauth): State<OAuth>, Json(body): Json<Value>) -> StatusC
     }
     if let Some(delay) = body["delayMs"].as_u64() {
         data.delay = Duration::from_millis(delay);
+    }
+    if let Some(down) = body["tokenDown"].as_bool() {
+        data.down = down;
     }
     for (token, scope) in body["tokens"].as_object().into_iter().flatten() {
         data.extra

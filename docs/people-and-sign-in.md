@@ -198,7 +198,8 @@ delete, the group that alone makes them an admin (409): another admin can.
 
 `POST /api/v1/users/{id}/offboard` removes someone in one step, all or
 nothing: it disables them, ends their sessions (and cuts their running
-streams), revokes their keys, and hands their environments and
+streams), revokes their keys and their
+[MCP connections](mcp.md#connecting-your-accounts), and hands their environments and
 [catalog entries](catalogs.md#owners) to `new_owner`:
 
 ```bash

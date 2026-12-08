@@ -22,8 +22,8 @@ use sekisho_outbound::install_crypto;
 use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
 use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
 use sekisho_server::app::{
-    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, register_with_dex, service, start_publisher,
-    start_sign_in_upkeep,
+    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, MCP_UPKEEP_EVERY, register_with_dex, service,
+    start_mcp_upkeep, start_publisher, start_sign_in_upkeep,
 };
 use sekisho_server::catalog::sync::start_scheduler;
 use sekisho_server::config::ServerConfig;
@@ -525,6 +525,7 @@ async fn serve() -> anyhow::Result<()> {
     // Sign-ins answer 503 until Sekisho is registered at Dex.
     register_with_dex(&state, Duration::from_secs(5));
     start_sign_in_upkeep(&state, KEY_ROTATION_CHECK, IDP_SWEEP_EVERY);
+    start_mcp_upkeep(&state, MCP_UPKEEP_EVERY);
     if state.catalog().allow_plain_http {
         tracing::warn!(
             "SEKISHO_E2E_PLAIN_HTTP is on: catalog sources, registries and agents may be \

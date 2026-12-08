@@ -39,6 +39,14 @@ pub const TEST_ENCRYPTION_KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHB
 pub struct TestStore {
     store: Store,
     _postgres: ContainerAsync<GenericImage>,
+    url: String,
+}
+
+impl TestStore {
+    /// For a test that must reach behind the store.
+    pub fn database_url(&self) -> &str {
+        &self.url
+    }
 }
 
 impl Deref for TestStore {
@@ -91,7 +99,7 @@ where
 /// doesn't answer is replaced ([`retry_unreachable`]).
 pub async fn store() -> (TestStore, SecretBox) {
     leftovers::remove_leftovers_once().await;
-    let (store, postgres) = retry_unreachable("postgres:19", CONTAINER_TRIES, || async {
+    let (store, postgres, url) = retry_unreachable("postgres:19", CONTAINER_TRIES, || async {
         let (label, started) = leftovers::started_label();
         // The entrypoint's temporary initdb server logs its ready line to
         // stdout; only the real server logs it to stderr.
@@ -119,7 +127,7 @@ pub async fn store() -> (TestStore, SecretBox) {
         )
         .await
         {
-            Ok(Ok(store)) => Ok((store, postgres)),
+            Ok(Ok(store)) => Ok((store, postgres, url)),
             Ok(Err(e)) => Err(format!("127.0.0.1:{port}: {e}")),
             Err(_) => Err(format!(
                 "127.0.0.1:{port} didn't answer within {REACHABLE_WITHIN:?}"
@@ -133,6 +141,7 @@ pub async fn store() -> (TestStore, SecretBox) {
         TestStore {
             store,
             _postgres: postgres,
+            url,
         },
         secret_box,
     )

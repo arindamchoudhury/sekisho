@@ -11,6 +11,7 @@
 
 pub mod cimd;
 pub mod clients;
+pub mod connect;
 pub mod consent;
 mod device;
 pub mod dex;
@@ -57,6 +58,8 @@ pub struct AuthState {
     pub access_lifetime: time::Duration,
     /// What MCP clients' sign-ins share.
     pub mcp: Arc<McpSignIn>,
+    /// People's connections to MCP servers.
+    pub connections: sekisho_mcp::McpState,
     /// The servers a person can connect while approving an MCP client.
     pub consent_servers: Arc<dyn consent::ConsentServers>,
 }
@@ -138,6 +141,13 @@ pub fn router(state: AuthState) -> Router {
             get(local::link_page).post(local::set_link_password),
         )
         .route("/oauth/register", post(registration::register))
+        .route("/oauth/mcp-client.json", get(connect::client_document))
+        .route("/connect/callback", get(connect::callback))
+        .route("/connect/{token}", get(connect::open))
+        .route(
+            "/connect/{token}/header",
+            get(connect::header_form).post(connect::header_save),
+        )
         .route("/oauth/token", post(tokens::token))
         .route("/oauth/revoke", post(tokens::revoke))
         .with_state(state)

@@ -2,8 +2,9 @@
 
 Sekisho will give each environment one MCP endpoint that coding tools sign
 in to themselves. **That endpoint isn't built yet.** What works today is
-everything before it: registering a client, signing in and getting a token
-for that endpoint.
+everything before it: registering a client, signing in, getting a token for
+that endpoint, and [connecting your accounts](#connecting-your-accounts) to
+the environment's servers. No tool call uses a connection yet.
 
 ## How a client registers
 
@@ -92,8 +93,10 @@ After signing in through Dex, the person sees two pages:
    address it warns that any program on the computer can claim to be it:
    approve only a sign-in you started.
 2. **Connect your accounts:** the environment's servers that use the
-   person's own account, what Sekisho will ask each for, and *Continue*.
-   No server can be connected yet, so this page is skipped.
+   person's own account, with a link to
+   [connect](#connecting-your-accounts) each one not connected yet, the
+   scopes it is capped at, and *Continue*. Connecting comes back to this
+   page. Without such servers it is skipped.
 
 The client gets a code only after that. *Deny* answers `access_denied`. The
 pages work for 10 minutes, once, and only in the browser that signed in.
@@ -117,6 +120,106 @@ it is gone, the answer is `invalid_grant`.
 - when an admin disables or [offboards](people-and-sign-in.md#offboarding)
   the person;
 - after 30 days without a refresh.
+
+## Connecting your accounts
+
+Some servers act as you: they sign you in with OAuth, or take a header
+value of your own, such as a personal token. You connect each one once, and
+Sekisho keeps what it gets sealed. The coding tool never sees it.
+
+Ask for a link, naming the environment and the server's name on its
+endpoint, then open it in your browser:
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  https://sekisho.example.com/api/v1/me/connections \
+  -d '{"environment": "team", "server": "issues"}'
+```
+
+The answer has `url` and `expires_at`. It is 404 for a server or an
+environment you can't use, and 409 with the reason when the server needs no
+connection or Sekisho can't sign in to it.
+
+**The link** works once, for 10 minutes. It sends you to sign in to
+Sekisho first, and only the person who asked for it can use it: if someone
+else signs in, nothing is connected and the link stops working. So a link
+sent to somebody else can't attach their account to yours. After that:
+
+- for OAuth, you sign in at the server, which sends you back to
+  `<public URL>/connect/callback`. Only the browser that started can
+  finish;
+- for a personal header, Sekisho shows a form for the value: at most 4 KiB
+  of visible ASCII. A server may ask for one such header, not more.
+
+`GET /api/v1/me/connections` lists yours: the server, its source and URL,
+the `scopes` the server granted, and `needs_sign_in` when it has to be
+connected again. A connection belongs to a server's URL and scope cap, so
+changing either means connecting again.
+
+`DELETE /api/v1/me/connections/{id}` removes one. Sekisho then asks the
+server to revoke the tokens, and answers `{"revoked": true}` if it did.
+With `false`, the connection is gone from Sekisho, but a token may still
+work at the server (a server without revocation, or a personal header):
+remove it there if that matters. Connections of someone disabled or
+offboarded, and those of a server that is removed, are revoked in the
+background.
+
+### Scope caps
+
+An entry's [`oauth_scopes`](catalogs.md), narrowed by the
+[environment](environments-and-keys.md#oauth-scopes), is the most Sekisho
+asks a server for. With a cap of `[read:issues]`:
+
+- a server that supports `read:issues` and `admin` is asked for
+  `read:issues` only;
+- a server that requires `admin` is refused, naming the scope and the cap;
+- a server that grants more than was asked has its tokens revoked, and
+  nothing is stored.
+
+Scopes are compared as exact strings. `offline_access` is asked for when the
+server offers it, so the connection can be refreshed, and doesn't count
+against the cap.
+
+### The OAuth client Sekisho uses
+
+In this order:
+
+1. the one an admin gave the server;
+2. Sekisho's client ID metadata document,
+   `<public URL>/oauth/mcp-client.json`, when the server supports those and
+   the public URL is `https`;
+3. dynamic registration.
+
+A server whose entry says it needs a pre-registered client uses only the
+first. For an admin's client, register `<public URL>/connect/callback` as
+the redirect address at the server's authorization server, then:
+
+```bash
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  https://sekisho.example.com/api/v1/catalog/mcp-servers/SOURCE/NAME/oauth-client \
+  -d '{"issuer": "https://auth.example.com", "client_id": "…", "client_secret": "…"}'
+```
+
+The secret is never returned. If the server later names another issuer,
+sign-ins are refused until an admin sets the client again, so a secret never
+goes to an authorization server it wasn't registered with. `DELETE` on the
+same path removes it.
+
+### How Sekisho knows a server signs people in
+
+An entry's `sign_in: oauth` or `sign_in: none` settles it, and so does a
+scope cap or a required pre-registered client. Otherwise Sekisho asks the
+server without a credential (`server/discover` or `initialize`, then
+`tools/list`):
+
+- it answers: no sign-in;
+- it refuses with 401 and publishes usable OAuth metadata: sign-in;
+- anything else: unknown, and asked again after 1, 5 and then every 30
+  minutes.
+
+A known answer is checked again daily. Servers are asked at the addresses
+their source allows (private networks only with
+[`allow_private_network`](catalogs.md#sources)), never at Sekisho's own.
 
 ## Redirect addresses
 

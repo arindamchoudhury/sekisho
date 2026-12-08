@@ -113,6 +113,14 @@ never be published. Browsers reach Dex only at `SEKISHO_DEX_ISSUER`.
 At start, `serve` registers itself with Dex in the background. Until that
 succeeds, signing in answers 503, and it keeps trying.
 
+## Checking MCP servers
+
+Every 30 seconds `serve` asks the remote MCP servers that are due
+[whether they sign people in](mcp.md#how-sekisho-knows-a-server-signs-people-in),
+and asks servers to revoke the tokens of connections that were removed. So
+Sekisho needs outbound HTTPS to the servers in your catalogs and to their
+authorization servers.
+
 ## Logs
 
 Sekisho logs to standard output at `info` level; there is no setting for
