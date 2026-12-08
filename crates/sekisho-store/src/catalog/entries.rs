@@ -177,7 +177,7 @@ impl Store {
         self.entry_from_row(&row, true).await
     }
 
-    async fn entry_id(&self, key: &EntryKey) -> Result<Uuid> {
+    pub(crate) async fn entry_id(&self, key: &EntryKey) -> Result<Uuid> {
         sqlx::query_scalar(
             "select e.id from catalog_entries e join catalog_sources s on s.id = e.source_id \
              where e.kind = $1 and s.name = $2 and e.name = $3",

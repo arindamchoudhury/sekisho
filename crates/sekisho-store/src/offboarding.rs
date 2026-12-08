@@ -160,6 +160,7 @@ impl Store {
         // After the sessions, as everywhere: their Dex token goes too.
         dex_tokens::delete_in(&mut tx, user).await?;
         setup_links::delete_unused_in(&mut tx, user).await?;
+        crate::mcp::forget_users(&mut tx, &[*user]).await?;
         let revoked: Vec<String> = sqlx::query_scalar(
             "update env_keys set revoked_at = $2 where owner_id = $1 and revoked_at is null \
              returning id",

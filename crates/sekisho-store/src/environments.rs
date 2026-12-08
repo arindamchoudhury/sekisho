@@ -863,6 +863,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
+        crate::mcp::prune(&mut tx).await?;
         notify(&mut tx, ChangeKind::Environments).await?;
         tx.commit().await?;
         Ok(Some(spec.name))
@@ -1093,9 +1094,19 @@ impl Store {
         &self,
         environments: &[Uuid],
     ) -> Result<HashMap<Uuid, Vec<Delivered>>> {
-        // One row per grant: the environment's own (toolkit null), then each
-        // unquarantined listed toolkit's applied members.
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        let mut conn = self.pool.acquire().await?;
+        catalogs_in(&mut conn, environments).await
+    }
+}
+
+/// [`Store::environment_catalogs`] inside a transaction.
+pub(crate) async fn catalogs_in(
+    conn: &mut PgConnection,
+    environments: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Delivered>>> {
+    // One row per grant: the environment's own (toolkit null), then each
+    // unquarantined listed toolkit's applied members.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "select g.environment_id, g.toolkit_order, g.member_order, g.tools, g.scopes, g.toolkit_id, \
              ts.name as toolkit_source, t.name as toolkit_name, \
              c.id as entry_id, c.kind, s.name as source, c.name, c.applied_revision_id, \
@@ -1122,76 +1133,77 @@ impl Store {
              order by g.environment_id, g.toolkit_order, g.member_order"
         )))
         .bind(environments)
-        .fetch_all(&self.pool)
+        .fetch_all(conn)
         .await?;
-        let mut out: HashMap<Uuid, Vec<Delivered>> = HashMap::new();
-        // Where each entry is in its environment's list.
-        let mut at: HashMap<(Uuid, Uuid), usize> = HashMap::new();
-        for row in rows {
-            let env: Uuid = row.try_get("environment_id")?;
-            let entry: Uuid = row.try_get("entry_id")?;
-            let tools: Option<Vec<String>> = row.try_get("tools")?;
-            let via = match row.try_get::<Option<Uuid>, _>("toolkit_id")? {
-                Some(_) => Some(EntryKey {
-                    kind: EntryKind::Toolkit,
-                    source: source_name(&row.try_get::<String, _>("toolkit_source")?)?,
-                    name: entry_name(&row.try_get::<String, _>("toolkit_name")?)?,
-                }),
-                None => None,
-            };
-            let list = out.entry(env).or_default();
-            let i = match at.get(&(env, entry)) {
-                Some(i) => {
-                    let d = &mut list[*i];
-                    d.tools = match (d.tools.take(), tools) {
-                        (Some(mut a), Some(b)) => {
-                            for t in b {
-                                if !a.contains(&t) {
-                                    a.push(t);
-                                }
+    let mut out: HashMap<Uuid, Vec<Delivered>> = HashMap::new();
+    // Where each entry is in its environment's list.
+    let mut at: HashMap<(Uuid, Uuid), usize> = HashMap::new();
+    for row in rows {
+        let env: Uuid = row.try_get("environment_id")?;
+        let entry: Uuid = row.try_get("entry_id")?;
+        let tools: Option<Vec<String>> = row.try_get("tools")?;
+        let via = match row.try_get::<Option<Uuid>, _>("toolkit_id")? {
+            Some(_) => Some(EntryKey {
+                kind: EntryKind::Toolkit,
+                source: source_name(&row.try_get::<String, _>("toolkit_source")?)?,
+                name: entry_name(&row.try_get::<String, _>("toolkit_name")?)?,
+            }),
+            None => None,
+        };
+        let list = out.entry(env).or_default();
+        let i = match at.get(&(env, entry)) {
+            Some(i) => {
+                let d = &mut list[*i];
+                d.tools = match (d.tools.take(), tools) {
+                    (Some(mut a), Some(b)) => {
+                        for t in b {
+                            if !a.contains(&t) {
+                                a.push(t);
                             }
-                            a.sort();
-                            Some(a)
                         }
-                        _ => None,
-                    };
-                    *i
-                }
-                None => {
-                    let kind = entry_kind(&row.try_get::<String, _>("kind")?)?;
-                    list.push(Delivered {
-                        key: EntryKey {
-                            kind,
-                            source: source_name(&row.try_get::<String, _>("source")?)?,
-                            name: entry_name(&row.try_get::<String, _>("name")?)?,
-                        },
-                        revision: row.try_get("applied_revision_id")?,
-                        tools: tools.map(|mut t| {
-                            t.sort();
-                            t
-                        }),
-                        scopes: row.try_get("scopes")?,
-                        listed: false,
-                        via: Vec::new(),
-                        quarantined: row.try_get("quarantined")?,
-                        removed: row.try_get("removed")?,
-                    });
-                    at.insert((env, entry), list.len() - 1);
-                    list.len() - 1
-                }
-            };
-            match via {
-                Some(toolkit) => {
-                    if !list[i].via.contains(&toolkit) {
-                        list[i].via.push(toolkit);
+                        a.sort();
+                        Some(a)
                     }
-                }
-                None => list[i].listed = true,
+                    _ => None,
+                };
+                *i
             }
+            None => {
+                let kind = entry_kind(&row.try_get::<String, _>("kind")?)?;
+                list.push(Delivered {
+                    key: EntryKey {
+                        kind,
+                        source: source_name(&row.try_get::<String, _>("source")?)?,
+                        name: entry_name(&row.try_get::<String, _>("name")?)?,
+                    },
+                    revision: row.try_get("applied_revision_id")?,
+                    tools: tools.map(|mut t| {
+                        t.sort();
+                        t
+                    }),
+                    scopes: row.try_get("scopes")?,
+                    listed: false,
+                    via: Vec::new(),
+                    quarantined: row.try_get("quarantined")?,
+                    removed: row.try_get("removed")?,
+                });
+                at.insert((env, entry), list.len() - 1);
+                list.len() - 1
+            }
+        };
+        match via {
+            Some(toolkit) => {
+                if !list[i].via.contains(&toolkit) {
+                    list[i].via.push(toolkit);
+                }
+            }
+            None => list[i].listed = true,
         }
-        Ok(out)
     }
+    Ok(out)
+}
 
+impl Store {
     /// Deletes the environment with its keys, its budgets and the budgets of
     /// its keys.
     pub async fn delete_environment(&self, name: &EnvName) -> Result<()> {
@@ -1204,6 +1216,7 @@ impl Store {
         if deleted == 0 {
             return Err(StoreError::NotFound);
         }
+        crate::mcp::prune(&mut tx).await?;
         for kind in [
             ChangeKind::Environments,
             ChangeKind::Keys,

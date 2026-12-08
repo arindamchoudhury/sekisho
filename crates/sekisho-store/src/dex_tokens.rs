@@ -190,6 +190,7 @@ impl Store {
         // Sessions before the Dex token, as everywhere.
         end_user_sessions(&mut tx, &user, "idp_refused", now).await?;
         delete_in(&mut tx, &user).await?;
+        crate::mcp::forget_users(&mut tx, &[user]).await?;
         notify(&mut tx, ChangeKind::Users).await?;
         tx.commit().await?;
         Ok(())

@@ -14,6 +14,7 @@ mod gateway_config;
 mod groups;
 mod install;
 mod keys;
+mod mcp;
 mod models;
 pub mod notify;
 mod oauth_clients;
@@ -40,6 +41,11 @@ pub use environments::{Delivered, EffectiveDefaults, EnvEntry, Environment, Envi
 pub use error::{FieldError, StoreError};
 pub use install::PackageRegistries;
 pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
+pub use mcp::{
+    CONNECT_LINK_LIFETIME, ConnectLink, ConnectionInfo, ConnectionKey, ConnectionLock,
+    Disconnected, EnvServer, IssuedBy, NewConnection, OAuthServerClient, RegisteredKind,
+    RevocationClient, ScopeCap, ServerSignIn, ServerState, effective_cap, targets,
+};
 pub use models::{Model, ModelPricing, NewModel};
 pub use notify::ChangeKind;
 pub use oauth_clients::{McpSettings, OAuthClient};
@@ -119,6 +125,10 @@ impl Store {
             .execute(&mut *conn)
             .await?;
         ran?;
+        drop(conn);
+        let mut tx = self.pool.begin().await?;
+        mcp::prune(&mut tx).await?;
+        tx.commit().await?;
         Ok(())
     }
 

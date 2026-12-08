@@ -284,6 +284,9 @@ impl Store {
         .bind(next_sync_at)
         .execute(&mut *tx)
         .await?;
+        if applied {
+            crate::mcp::prune(&mut tx).await?;
+        }
         notify(&mut tx, ChangeKind::Catalog).await?;
         if applied {
             notify(&mut tx, ChangeKind::Environments).await?;
@@ -403,6 +406,7 @@ impl Store {
         };
         holders::lock(&mut tx).await?;
         let applied = apply_in(&mut tx, source_id, sync_id, now).await?;
+        crate::mcp::prune(&mut tx).await?;
         notify(&mut tx, ChangeKind::Catalog).await?;
         notify(&mut tx, ChangeKind::Environments).await?;
         tx.commit().await?;

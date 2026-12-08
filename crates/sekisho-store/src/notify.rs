@@ -30,10 +30,15 @@ pub enum ChangeKind {
     /// Catalog sources, syncs, entries, revisions, quarantine and registry
     /// credentials.
     Catalog,
+    /// MCP servers' sign-in modes and admins' OAuth clients, which change
+    /// the gateway config.
+    McpServers,
+    /// People's MCP connections, which don't.
+    McpConnections,
 }
 
 impl ChangeKind {
-    pub const ALL: [ChangeKind; 9] = [
+    pub const ALL: [ChangeKind; 11] = [
         ChangeKind::Providers,
         ChangeKind::Models,
         ChangeKind::Environments,
@@ -43,6 +48,8 @@ impl ChangeKind {
         ChangeKind::Sessions,
         ChangeKind::SigningKeys,
         ChangeKind::Catalog,
+        ChangeKind::McpServers,
+        ChangeKind::McpConnections,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -56,6 +63,8 @@ impl ChangeKind {
             ChangeKind::Sessions => "sessions",
             ChangeKind::SigningKeys => "signing_keys",
             ChangeKind::Catalog => "catalog",
+            ChangeKind::McpServers => "mcp_servers",
+            ChangeKind::McpConnections => "mcp_connections",
         }
     }
 

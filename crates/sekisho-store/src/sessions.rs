@@ -421,6 +421,7 @@ impl Store {
             .bind(&people)
             .execute(&mut *tx)
             .await?;
+        crate::mcp::forget_users(&mut tx, &people).await?;
         notify(&mut tx, ChangeKind::Users).await?;
         tx.commit().await?;
         Ok(ended)

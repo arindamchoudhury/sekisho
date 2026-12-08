@@ -454,6 +454,7 @@ impl Store {
         if disabled {
             end_user_sessions(&mut tx, id, "disabled", now).await?;
             setup_links::delete_unused_in(&mut tx, id).await?;
+            crate::mcp::forget_users(&mut tx, &[*id]).await?;
         }
         notify(&mut tx, ChangeKind::Users).await?;
         tx.commit().await?;

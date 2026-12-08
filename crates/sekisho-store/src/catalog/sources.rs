@@ -262,6 +262,8 @@ impl Store {
         if !users.is_empty() {
             return Err(StoreError::InUse(users.join(", ")));
         }
+        // Before its entries go, which would take the tokens unrevoked.
+        crate::mcp::forget_entries_of_source(&mut tx, id).await?;
         // The source's own toolkits go with it, their bindings first.
         sqlx::query(
             "delete from catalog_toolkit_members m using catalog_revisions r,              catalog_entries t where r.id = m.revision_id and t.id = r.entry_id              and t.source_id = $1",
