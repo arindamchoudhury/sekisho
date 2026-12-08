@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use sekisho_catalog::environment::{DefaultModels, EnvironmentDoc, McpServerUse};
 use sekisho_catalog::instructions::MAX_ENVIRONMENT_INSTRUCTION_BYTES;
 use sekisho_catalog::labels::Labels;
+use sekisho_catalog::model::{EntrySpec, McpRuntime, SignIn};
 use sekisho_catalog::names::{EntryKind, EntryRef};
 use sekisho_core::access::{GROUP_RULE, is_group_reference};
 use sekisho_core::formats::{ApiFormat, ProviderKind, reaches_format};
@@ -131,6 +132,7 @@ impl EnvironmentSpec {
                 field: format!("mcp_servers[{i}]"),
                 reference: &u.server,
                 tools: u.tools.clone(),
+                scopes: u.scopes.clone(),
             })
             .collect();
         for (kind, list, refs) in [
@@ -147,6 +149,7 @@ impl EnvironmentSpec {
                 field: format!("{list}[{i}]"),
                 reference: r,
                 tools: None,
+                scopes: None,
             }));
         }
         out
@@ -159,6 +162,7 @@ struct Reference<'a> {
     field: String,
     reference: &'a EntryRef,
     tools: Option<Vec<String>>,
+    scopes: Option<Vec<String>>,
 }
 
 /// A catalog entry or toolkit an environment lists, as bound when saved.
@@ -170,6 +174,8 @@ pub struct EnvEntry {
     pub key: EntryKey,
     /// An MCP server's allowed tools; `None` allows them all.
     pub tools: Option<Vec<String>>,
+    /// An MCP server's OAuth scopes as the environment narrows them.
+    pub scopes: Option<Vec<String>>,
     pub quarantined: bool,
     pub removed: bool,
 }
@@ -215,6 +221,9 @@ pub struct Delivered {
     /// An MCP server's allowed tools, the union of every grant; `None`
     /// when any grant allows them all.
     pub tools: Option<Vec<String>>,
+    /// The environment's own narrowing of an MCP server's OAuth scopes;
+    /// toolkits have none, and the catalog's cap isn't applied here.
+    pub scopes: Option<Vec<String>>,
     /// The environment lists it itself.
     pub listed: bool,
     /// The toolkits that bring it, in the environment's order.
@@ -436,6 +445,46 @@ async fn entry_state(conn: &mut PgConnection, id: Uuid) -> Result<EntryState> {
     })
 }
 
+/// Why the entry's applied revision doesn't take these scopes, if it
+/// doesn't.
+async fn scopes_refused(
+    conn: &mut PgConnection,
+    entry: Uuid,
+    written: &str,
+    scopes: &[String],
+) -> Result<Option<String>> {
+    let spec: Option<serde_json::Value> = sqlx::query_scalar(
+        "select r.spec from catalog_entries c \
+         join catalog_revisions r on r.id = c.applied_revision_id where c.id = $1",
+    )
+    .bind(entry)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(spec) = spec else { return Ok(None) };
+    let spec: EntrySpec =
+        serde_json::from_value(spec).map_err(|e| bad_column("revision spec", &e.to_string()))?;
+    let EntrySpec::McpServer(server) = spec else {
+        return Ok(None);
+    };
+    if !matches!(server.runtime, McpRuntime::Remote { .. }) {
+        return Ok(Some(format!(
+            "{written} runs on the developer's machine, so it takes no scopes"
+        )));
+    }
+    if server.sign_in == SignIn::None {
+        return Ok(Some(format!(
+            "{written} takes no sign-in, so it takes no scopes"
+        )));
+    }
+    let Some(cap) = server.oauth_scopes else {
+        return Ok(None);
+    };
+    Ok(scopes
+        .iter()
+        .find(|s| !cap.contains(s))
+        .map(|s| format!("{s} isn't among the scopes {written}'s catalog entry allows")))
+}
+
 /// A reference bound to an entry, ready to store.
 struct Bound {
     kind: EntryKind,
@@ -443,6 +492,7 @@ struct Bound {
     written: String,
     entry_id: Uuid,
     tools: Option<Vec<String>>,
+    scopes: Option<Vec<String>>,
 }
 
 /// The bytes of instructions delivered by these instructions and the
@@ -578,12 +628,22 @@ async fn bind_references(
             continue;
         }
         first.insert(entry_id, r.field.clone());
+        if let Some(scopes) = &r.scopes {
+            let field = format!("{}.scopes", r.field);
+            if !errors.iter().any(|e| e.field.starts_with(&field))
+                && let Some(why) = scopes_refused(conn, entry_id, &written, scopes).await?
+            {
+                errors.push(FieldError::new(field, why));
+                continue;
+            }
+        }
         bound.push(Bound {
             kind: r.kind,
             position: r.position as i32,
             written,
             entry_id,
             tools: r.tools,
+            scopes: r.scopes,
         });
     }
     Ok(bound)
@@ -790,8 +850,8 @@ impl Store {
         for b in &bound {
             sqlx::query(
                 "insert into environment_entries \
-                 (environment_id, entry_id, kind, position, written, tools) \
-                 values ($1, $2, $3, $4, $5, $6)",
+                 (environment_id, entry_id, kind, position, written, tools, scopes) \
+                 values ($1, $2, $3, $4, $5, $6, $7)",
             )
             .bind(id)
             .bind(b.entry_id)
@@ -799,6 +859,7 @@ impl Store {
             .bind(b.position)
             .bind(&b.written)
             .bind(&b.tools)
+            .bind(&b.scopes)
             .execute(&mut *tx)
             .await?;
         }
@@ -909,7 +970,7 @@ impl Store {
     async fn complete(&self, environments: &mut [Environment]) -> Result<()> {
         let ids: Vec<Uuid> = environments.iter().map(|e| e.id).collect();
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "select ee.environment_id, ee.kind, ee.written, ee.tools, s.name as source, \
+            "select ee.environment_id, ee.kind, ee.written, ee.tools, ee.scopes, s.name as source, \
              c.name, c.quarantined_at is not null as quarantined, \
              c.removed_at is not null as removed \
              from environment_entries ee \
@@ -936,6 +997,7 @@ impl Store {
                         name: entry_name(&row.try_get::<String, _>("name")?)?,
                     },
                     tools: row.try_get("tools")?,
+                    scopes: row.try_get("scopes")?,
                     quarantined: row.try_get("quarantined")?,
                     removed: row.try_get("removed")?,
                 });
@@ -974,6 +1036,7 @@ impl Store {
                         server: EntryRef::parse(&l.written)
                             .map_err(|_| bad_column("entry reference", &l.written))?,
                         tools: l.tools.clone(),
+                        scopes: l.scopes.clone(),
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -1033,18 +1096,18 @@ impl Store {
         // One row per grant: the environment's own (toolkit null), then each
         // unquarantined listed toolkit's applied members.
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "select g.environment_id, g.toolkit_order, g.member_order, g.tools, g.toolkit_id, \
+            "select g.environment_id, g.toolkit_order, g.member_order, g.tools, g.scopes, g.toolkit_id, \
              ts.name as toolkit_source, t.name as toolkit_name, \
              c.id as entry_id, c.kind, s.name as source, c.name, c.applied_revision_id, \
              c.quarantined_at is not null as quarantined, c.removed_at is not null as removed \
              from ( \
-               select ee.environment_id, ee.entry_id, ee.tools, null::uuid as toolkit_id, \
+               select ee.environment_id, ee.entry_id, ee.tools, ee.scopes, null::uuid as toolkit_id, \
                  0 as toolkit_order, \
                  array_position({KIND_ORDER}, ee.kind) * 100000 + ee.position as member_order \
                from environment_entries ee \
                where ee.environment_id = any($1) and ee.kind <> 'toolkit' \
                union all \
-               select ee.environment_id, m.entry_id, m.tools, t.id, 1 + ee.position, \
+               select ee.environment_id, m.entry_id, m.tools, null::text[], t.id, 1 + ee.position, \
                  array_position({KIND_ORDER}, m.kind) * 100000 + m.position \
                from environment_entries ee \
                join catalog_entries t on t.id = ee.entry_id \
@@ -1107,6 +1170,7 @@ impl Store {
                             t.sort();
                             t
                         }),
+                        scopes: row.try_get("scopes")?,
                         listed: false,
                         via: Vec::new(),
                         quarantined: row.try_get("quarantined")?,

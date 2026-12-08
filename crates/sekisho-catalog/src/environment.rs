@@ -13,6 +13,7 @@ use sekisho_core::names::{EnvName, ModelName};
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::labels::Labels;
+use crate::model::scope_problems;
 use crate::names::EntryRef;
 
 pub const API_VERSION: &str = "sekisho/v1alpha1";
@@ -78,11 +79,13 @@ pub struct DefaultModels {
 }
 
 /// An MCP server an environment lists, with the tools it allows; `None`
-/// allows them all. Written as a bare name when `tools` is `None`.
+/// allows them all, and the OAuth scopes it narrows the catalog's to (D271).
+/// Written as a bare name when both are `None`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpServerUse {
     pub server: EntryRef,
     pub tools: Option<Vec<String>>,
+    pub scopes: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +247,40 @@ impl Reader<'_> {
         out
     }
 
+    /// A server's list `key`, if it has one; `ok` is cleared on a problem.
+    fn names(
+        &mut self,
+        map: &Mapping,
+        field: &str,
+        key: &str,
+        item_rule: &str,
+        ok: &mut bool,
+    ) -> Option<Vec<String>> {
+        match map.get(key) {
+            None | Some(Value::Null) => None,
+            Some(Value::Sequence(items)) => {
+                let mut out = Vec::new();
+                for (j, item) in items.iter().enumerate() {
+                    match scalar(item) {
+                        Some(text) => out.push(text),
+                        None => {
+                            self.problems
+                                .push(Problem::new(format!("{field}.{key}[{j}]"), item_rule));
+                            *ok = false;
+                        }
+                    }
+                }
+                Some(out)
+            }
+            Some(_) => {
+                self.problems
+                    .push(Problem::new(format!("{field}.{key}"), "must be a list"));
+                *ok = false;
+                None
+            }
+        }
+    }
+
     fn mcp_server(&mut self, i: usize, value: &Value) -> Option<McpServerUse> {
         let field = format!("mcp_servers[{i}]");
         match value {
@@ -251,10 +288,10 @@ impl Reader<'_> {
                 let mut ok = true;
                 for key in map.keys() {
                     let key = scalar(key).unwrap_or_default();
-                    if key != "server" && key != "tools" {
+                    if !["server", "tools", "scopes"].contains(&key.as_str()) {
                         self.problems.push(Problem::new(
                             format!("{field}.{key}"),
-                            "isn't a field: use server and tools",
+                            "isn't a field: use server, tools and scopes",
                         ));
                         ok = false;
                     }
@@ -267,44 +304,23 @@ impl Reader<'_> {
                         None
                     }
                 };
-                let tools = match map.get("tools") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::Sequence(items)) => {
-                        let mut tools = Vec::new();
-                        for (j, t) in items.iter().enumerate() {
-                            match scalar(t) {
-                                Some(t) => tools.push(t),
-                                None => {
-                                    self.problems.push(Problem::new(
-                                        format!("{field}.tools[{j}]"),
-                                        "must be a tool's name",
-                                    ));
-                                    ok = false;
-                                }
-                            }
-                        }
-                        Some(tools)
-                    }
-                    Some(_) => {
-                        self.problems
-                            .push(Problem::new(format!("{field}.tools"), "must be a list"));
-                        ok = false;
-                        None
-                    }
-                };
+                let tools = self.names(map, &field, "tools", "must be a tool's name", &mut ok);
+                let scopes = self.names(map, &field, "scopes", "must be a scope", &mut ok);
                 (ok && server.is_some()).then(|| McpServerUse {
                     server: server.expect("checked"),
                     tools,
+                    scopes,
                 })
             }
             Value::String(_) => self.reference(&field, value).map(|server| McpServerUse {
                 server,
                 tools: None,
+                scopes: None,
             }),
             _ => {
                 self.problems.push(Problem::new(
                     field,
-                    "must be a server's name, or {server, tools}",
+                    "must be a server's name, or {server, tools, scopes}",
                 ));
                 None
             }
@@ -562,6 +578,14 @@ impl EnvironmentDoc {
                 }
             }
         }
+        for (i, u) in self.mcp_servers.iter().enumerate() {
+            let Some(scopes) = &u.scopes else { continue };
+            let field = format!("mcp_servers[{}].scopes", at.at("mcp_servers", i));
+            p.extend(scope_problems(scopes).into_iter().map(|(j, why)| match j {
+                Some(j) => Problem::new(format!("{field}[{j}]"), why),
+                None => Problem::new(field.clone(), why),
+            }));
+        }
         for (kind, refs) in [
             ("a2a_agents", &self.a2a_agents),
             ("skills", &self.skills),
@@ -636,14 +660,18 @@ impl EnvironmentDoc {
             let servers = self
                 .mcp_servers
                 .iter()
-                .map(|u| match &u.tools {
-                    None => text(&u.server.to_string()),
-                    Some(tools) => {
-                        let mut s = Mapping::new();
-                        s.insert(text("server"), text(&u.server.to_string()));
-                        s.insert(text("tools"), list(tools.iter().map(|t| text(t)).collect()));
-                        Value::Mapping(s)
+                .map(|u| {
+                    if u.tools.is_none() && u.scopes.is_none() {
+                        return text(&u.server.to_string());
                     }
+                    let mut s = Mapping::new();
+                    s.insert(text("server"), text(&u.server.to_string()));
+                    for (key, items) in [("tools", &u.tools), ("scopes", &u.scopes)] {
+                        if let Some(items) = items {
+                            s.insert(text(key), list(items.iter().map(|t| text(t)).collect()));
+                        }
+                    }
+                    Value::Mapping(s)
                 })
                 .collect();
             m.insert(text("mcp_servers"), list(servers));

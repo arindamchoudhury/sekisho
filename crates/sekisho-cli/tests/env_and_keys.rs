@@ -221,7 +221,7 @@ async fn a_key_is_shown_once_and_never_stored() {
     environments(&h, ada).await;
     let before = h.store.list_user_keys(&ada).await.unwrap().len();
 
-    let printed = keys_create(&signed.context(), "pay", "ci", None)
+    let printed = keys_create(&signed.context(), "pay", "ci", None, false)
         .await
         .unwrap();
     let token = printed.trim_end_matches('\n');
@@ -279,10 +279,10 @@ async fn a_key_is_shown_once_and_never_stored() {
     assert_eq!(e.exit, Exit::Error, "{e:?}");
 
     // An environment I can't use, and one that doesn't exist: the same refusal.
-    let hr = keys_create(&signed.context(), "hr", "ci", None)
+    let hr = keys_create(&signed.context(), "hr", "ci", None, false)
         .await
         .unwrap_err();
-    let nope = keys_create(&signed.context(), "nope", "ci", None)
+    let nope = keys_create(&signed.context(), "nope", "ci", None, false)
         .await
         .unwrap_err();
     assert_eq!(
@@ -296,15 +296,15 @@ async fn a_key_name_must_be_unique() {
     let h = server().await;
     let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
     environments(&h, ada).await;
-    keys_create(&signed.context(), "pay", "laptop", None)
+    keys_create(&signed.context(), "pay", "laptop", None, false)
         .await
         .unwrap();
-    let again = keys_create(&signed.context(), "pay", "laptop", None)
+    let again = keys_create(&signed.context(), "pay", "laptop", None, false)
         .await
         .unwrap_err();
     assert!(again.message.contains("laptop"), "{again:?}");
     // The same name in another environment is another key.
-    keys_create(&signed.context(), "ops", "laptop", None)
+    keys_create(&signed.context(), "ops", "laptop", None, false)
         .await
         .unwrap();
     let listed = keys_list(&signed.context(), Some("ops"), true)
@@ -358,13 +358,13 @@ async fn expiry_accepts_days_or_a_date() {
     environments(&h, ada).await;
     let ctx = signed.context();
 
-    keys_create(&ctx, "pay", "month", Some("30d"))
+    keys_create(&ctx, "pay", "month", Some("30d"), false)
         .await
         .unwrap();
-    keys_create(&ctx, "pay", "dated", Some("2099-03-01T12:00:00Z"))
+    keys_create(&ctx, "pay", "dated", Some("2099-03-01T12:00:00Z"), false)
         .await
         .unwrap();
-    keys_create(&ctx, "pay", "day", Some("2099-04-01"))
+    keys_create(&ctx, "pay", "day", Some("2099-04-01"), false)
         .await
         .unwrap();
     let listed: Value = serde_json::from_str(&keys_list(&ctx, None, true).await.unwrap()).unwrap();
@@ -397,7 +397,7 @@ async fn expiry_accepts_days_or_a_date() {
         "2099-13-01",
         "2000-01-01",
     ] {
-        let e = keys_create(&ctx, "pay", "bad", Some(bad))
+        let e = keys_create(&ctx, "pay", "bad", Some(bad), false)
             .await
             .unwrap_err();
         assert_eq!(e.exit, Exit::Usage, "{bad}: {e:?}");
@@ -411,4 +411,27 @@ async fn expiry_accepts_days_or_a_date() {
             .map(|k| k["name"].as_str().unwrap().to_owned())
             .collect();
     assert!(!names.contains(&"bad".to_owned()), "{names:?}");
+}
+
+#[tokio::test]
+async fn a_key_made_with_personal_connections_says_so() {
+    let h = server().await;
+    let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
+    environments(&h, ada).await;
+    keys_create(&signed.context(), "pay", "plain", None, false)
+        .await
+        .unwrap();
+    keys_create(&signed.context(), "pay", "mine", None, true)
+        .await
+        .unwrap();
+    let listed: Value =
+        serde_json::from_str(&keys_list(&signed.context(), None, true).await.unwrap()).unwrap();
+    for key in listed.as_array().unwrap() {
+        assert_eq!(key["personal_connections"], key["name"] == "mine", "{key}");
+    }
+    let table = keys_list(&signed.context(), None, false).await.unwrap();
+    assert!(table.contains("CONNECTIONS"), "{table}");
+    let row = |name: &str| table.lines().find(|l| l.contains(name)).unwrap();
+    assert!(row("mine").contains("yes"), "{table}");
+    assert!(row("plain").contains("no"), "{table}");
 }

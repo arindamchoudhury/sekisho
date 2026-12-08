@@ -72,6 +72,9 @@ pub struct DeliveredBody {
     name: String,
     /// An MCP server's allowed tools; `null` allows them all.
     tools: Option<Vec<String>>,
+    /// An MCP server's OAuth scopes as the environment narrows them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scopes: Option<Vec<String>>,
     /// The environment lists it itself.
     listed: bool,
     /// The toolkits that bring it, as `<source>/<name>`.
@@ -87,6 +90,7 @@ impl From<Delivered> for DeliveredBody {
             source: d.key.source.to_string(),
             name: d.key.name.to_string(),
             tools: d.tools,
+            scopes: d.scopes,
             listed: d.listed,
             via: d
                 .via
@@ -160,9 +164,18 @@ impl EnvironmentBody {
             mcp_servers: spec
                 .mcp_servers
                 .iter()
-                .map(|u| match &u.tools {
-                    None => json!(u.server.to_string()),
-                    Some(tools) => json!({"server": u.server.to_string(), "tools": tools}),
+                .map(|u| {
+                    if u.tools.is_none() && u.scopes.is_none() {
+                        return json!(u.server.to_string());
+                    }
+                    let mut server = json!({"server": u.server.to_string()});
+                    if let Some(tools) = &u.tools {
+                        server["tools"] = json!(tools);
+                    }
+                    if let Some(scopes) = &u.scopes {
+                        server["scopes"] = json!(scopes);
+                    }
+                    server
                 })
                 .collect(),
             a2a_agents: text(&spec.a2a_agents),

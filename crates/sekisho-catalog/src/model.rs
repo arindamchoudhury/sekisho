@@ -120,6 +120,73 @@ pub struct McpServerSpec {
     /// The server needs an OAuth client an admin registers (Obot's
     /// `staticOAuthRequired`).
     pub static_oauth: bool,
+    /// The most Sekisho may ask a remote server for; `None` leaves it
+    /// uncapped. This and the two fields after it are left out of the
+    /// stored form when unset, so earlier entries keep their digests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_scopes: Option<Vec<String>>,
+    /// Whether a remote server is signed in to (D278).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sign_in: SignIn,
+    /// What happens to a remote server's `instructions` (D296).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub instructions: ServerInstructions,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// How Sekisho signs in to a remote server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignIn {
+    /// As the server asks.
+    #[default]
+    Auto,
+    Oauth,
+    /// Never, for a server that works without sign-in but also offers it.
+    None,
+}
+
+/// Whether a remote server's `instructions`, text for the model, reach the
+/// coding tool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerInstructions {
+    #[default]
+    Drop,
+    Keep,
+}
+
+/// What is wrong with a list of OAuth scopes (RFC 6749 §3.3), as the index
+/// of the scope (`None` for the list) and why.
+pub fn scope_problems(scopes: &[String]) -> Vec<(Option<usize>, &'static str)> {
+    if scopes.is_empty() {
+        return vec![(None, "give at least one scope, or leave the field out")];
+    }
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| matches!(b, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))
+    };
+    let mut seen = std::collections::HashSet::new();
+    scopes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            if !token(s) {
+                Some((
+                    Some(i),
+                    "isn't a scope: use visible ASCII without spaces, quotes or backslashes",
+                ))
+            } else if !seen.insert(s) {
+                Some((Some(i), "is listed twice"))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// How a server runs: reached over the network, or started on the
@@ -186,6 +253,10 @@ pub struct A2aAgentSpec {
     pub card_url: Option<String>,
     /// The card as fetched and checked at sync (D163); never from Git.
     pub card: Option<PinnedCard>,
+    /// Sekisho tells the agent who is calling (D160). Left out of the
+    /// stored form when off.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub caller_identity: bool,
 }
 
 /// An agent's card as pinned at sync ([`crate::card::check_card`]).
@@ -347,9 +418,56 @@ mod tests {
             url: "https://a".into(),
             card_url: None,
             card: None,
+            caller_identity: false,
         });
         let json = serde_json::to_value(&spec).unwrap();
         assert_eq!(json["kind"], "a2a_agent");
         assert_eq!(serde_json::from_value::<EntrySpec>(json).unwrap(), spec);
+    }
+
+    /// Fixed before the MCP fields existed (plan 5, Task 6): a field left
+    /// unset must not make stored entries look updated.
+    #[test]
+    fn unset_fields_leave_digests_alone() {
+        let digest = |kind, spec| {
+            CheckedEntry {
+                kind,
+                name: EntryName::parse("x").unwrap(),
+                path: "x.yaml".into(),
+                spec,
+                files: Vec::new(),
+            }
+            .digest()
+        };
+        let server = EntrySpec::McpServer(McpServerSpec {
+            description: "d".into(),
+            runtime: McpRuntime::Remote {
+                url: "https://mcp.example.com/mcp".into(),
+            },
+            config: Vec::new(),
+            tool_preview: Vec::new(),
+            unsupported_tools: Vec::new(),
+            static_oauth: false,
+            oauth_scopes: None,
+            sign_in: SignIn::Auto,
+            instructions: ServerInstructions::Drop,
+        });
+        let agent = EntrySpec::A2aAgent(A2aAgentSpec {
+            description: "d".into(),
+            url: "https://a.example.com".into(),
+            card_url: None,
+            card: None,
+            caller_identity: false,
+        });
+        assert_eq!(
+            [
+                digest(EntryKind::McpServer, server),
+                digest(EntryKind::A2aAgent, agent)
+            ],
+            [
+                "6906dabe240524a9c7c9d9d1c5a3f60bc458959a6b5cfcea764d0845e8b76a0c",
+                "918ef3ce84d0099228baecd1aaeba9979a5f1113aef4e8d8b78dbf6a7dd8d7f9"
+            ]
+        );
     }
 }

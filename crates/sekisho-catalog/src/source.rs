@@ -74,7 +74,7 @@ fn parse_url(
     Ok(url)
 }
 
-/// A remote MCP server's or an A2A agent's address in a catalog: as
+/// An A2A agent's address in a catalog: as
 /// [`SourceUrl`], but a query is allowed. Answers the parser's normal form.
 pub fn endpoint_url(
     s: &str,
@@ -82,6 +82,19 @@ pub fn endpoint_url(
     allow_plain_http: bool,
 ) -> Result<String, SettingError> {
     parse_url(s, what, allow_plain_http, true).map(String::from)
+}
+
+/// A remote MCP server's address: as [`endpoint_url`], without a query,
+/// which agentgateway would drop (D294).
+pub fn mcp_url(s: &str, allow_plain_http: bool) -> Result<String, SettingError> {
+    let url = parse_url(s, "remote URL", allow_plain_http, true)?;
+    if url.query().is_some() {
+        return refuse(
+            "remote URL",
+            "it can't have a query: agentgateway keeps only the path, so the query would be dropped",
+        );
+    }
+    Ok(url.into())
 }
 
 /// A repository's address: `https://` (or `http://` where allowed), with a
@@ -405,7 +418,7 @@ mod tests {
 
     #[test]
     fn endpoints_may_have_a_query_but_no_fragment() {
-        let u = endpoint_url("https://h/mcp?team=a", "remote URL", false).unwrap();
+        let u = endpoint_url("https://h/mcp?team=a", "agent URL", false).unwrap();
         assert_eq!(u, "https://h/mcp?team=a");
         assert!(endpoint_url("https://h/mcp#x", "remote URL", false).is_err());
         assert!(SourceUrl::parse("https://h/r?x", false).is_err());

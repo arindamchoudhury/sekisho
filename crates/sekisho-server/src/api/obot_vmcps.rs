@@ -214,6 +214,7 @@ pub async fn create(
                 source: Some(source.clone()),
             },
             tools: s.tools,
+            scopes: None,
         })
         .collect();
     let environment = state

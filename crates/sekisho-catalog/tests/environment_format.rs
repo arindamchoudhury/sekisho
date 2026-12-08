@@ -345,3 +345,43 @@ fn an_environments_source_finds_environment_files() {
     assert!(reason("broken.yaml").contains("name"));
     assert!(reason("hidden.yaml").contains("U+202E"));
 }
+
+#[test]
+fn mcp_servers_take_scopes() {
+    let doc = from_json_value(
+        json!({"name": "a", "mcp_servers": [
+            {"server": "github", "scopes": ["repo", "read:org"]},
+            {"server": "linear", "tools": ["a"], "scopes": ["read"]},
+        ]}),
+        false,
+    )
+    .unwrap();
+    assert_eq!(doc.mcp_servers[0].tools, None);
+    assert_eq!(
+        doc.mcp_servers[0].scopes,
+        Some(vec!["repo".to_owned(), "read:org".to_owned()])
+    );
+    assert_eq!(
+        parse_yaml(&doc.to_yaml()).unwrap().mcp_servers,
+        doc.mcp_servers
+    );
+
+    let problems = from_json_value(
+        json!({"name": "a", "mcp_servers": [
+            {"server": "w", "scopes": []},
+            {"server": "x", "scopes": ["a", "a", "b c"]},
+            {"server": "y", "scopes": "repo"},
+        ]}),
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(
+        fields(&problems),
+        [
+            "mcp_servers[0].scopes",
+            "mcp_servers[1].scopes[1]",
+            "mcp_servers[1].scopes[2]",
+            "mcp_servers[2].scopes"
+        ]
+    );
+}

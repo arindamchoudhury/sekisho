@@ -1196,3 +1196,50 @@ async fn an_existing_environment_is_never_overwritten() {
     assert_eq!(after.body["description"], "Ours.");
     assert_eq!(after.body["mcp_servers"], json!([]));
 }
+
+#[tokio::test]
+async fn an_environments_scopes_are_checked_and_answered() {
+    let app = app().await;
+    let git = GitServer::start().await;
+    let catalog = "apiVersion: sekisho/v1alpha1\nkind: MCPServer\nname: gh\nremote:\n  url: https://mcp.example.com/gh\noauth_scopes: [repo]\n";
+    git.repo("capped")
+        .commit(&[("catalog.yaml", catalog.as_bytes())], "capped");
+    let added = app
+        .admin(
+            "POST",
+            "/api/v1/catalog-sources",
+            Some(json!({
+                "name": "capped", "kind": "catalog", "url": git.url("capped"),
+                "allow_private_network": true
+            })),
+        )
+        .await;
+    assert_eq!(added.status, 201, "{}", added.text);
+    latest_sync(&app, "capped", |_| true).await;
+    let environment = |scopes: Value| {
+        json!({"access_groups": ["github/eng"],
+               "mcp_servers": [{"server": "gh", "scopes": scopes}]})
+    };
+    let bad = app
+        .admin(
+            "PUT",
+            "/api/v1/environments/data",
+            Some(environment(json!(["admin"]))),
+        )
+        .await;
+    assert_eq!(bad.status, 422, "{}", bad.text);
+    assert_eq!(bad.body["fields"][0]["field"], "mcp_servers[0].scopes");
+    let put = app
+        .admin(
+            "PUT",
+            "/api/v1/environments/data",
+            Some(environment(json!(["repo"]))),
+        )
+        .await;
+    assert_eq!(put.status, 200, "{}", put.text);
+    assert_eq!(
+        put.body["mcp_servers"],
+        json!([{"server": "gh", "scopes": ["repo"]}])
+    );
+    assert_eq!(put.body["delivered"][0]["scopes"], json!(["repo"]));
+}

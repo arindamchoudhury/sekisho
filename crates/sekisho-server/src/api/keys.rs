@@ -25,6 +25,8 @@ pub struct KeyBody {
     owner: Uuid,
     owner_email: Option<String>,
     name: String,
+    /// It may use its owner's connected accounts.
+    personal_connections: bool,
     /// active, invalid, suspended, expired or revoked, now.
     state: &'static str,
     suspended: bool,
@@ -71,6 +73,7 @@ impl KeyBody {
             owner: k.owner,
             owner_email,
             name: k.name,
+            personal_connections: k.personal_connections,
             suspended: k.suspended,
             suspended_by_admin: k.suspended_by_admin,
             expires_at: k.expires_at,

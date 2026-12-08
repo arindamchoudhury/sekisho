@@ -16,9 +16,10 @@ use crate::model::{
     ConfigField, ConfigTarget, EntrySpec, McpRuntime, McpServerSpec, ObotVmcp, Refusal,
     ToolPreview, VmcpComponent, Warning,
 };
+use crate::model::{ServerInstructions, SignIn};
 use crate::names::{EntryKind, EntryName};
 use crate::pins::{ImageRef, NpmPackage, PythonPackage};
-use crate::source::endpoint_url;
+use crate::source::mcp_url;
 
 // ------------------------------------------------------------ the files
 
@@ -575,6 +576,10 @@ fn server_spec(
         tool_preview,
         unsupported_tools,
         static_oauth,
+        // Obot's format has none of these.
+        oauth_scopes: None,
+        sign_in: SignIn::Auto,
+        instructions: ServerInstructions::Drop,
     })
 }
 
@@ -606,9 +611,7 @@ fn remote(f: &Fields, opts: &CheckOptions) -> Result<(String, bool), String> {
         );
     }
     let url = match c.text("fixedURL")? {
-        Some(url) => {
-            endpoint_url(&url, "remote URL", opts.allow_plain_http).map_err(|e| e.to_string())?
-        }
+        Some(url) => mcp_url(&url, opts.allow_plain_http).map_err(|e| e.to_string())?,
         None if c.text("urlTemplate")?.is_some() => {
             return Err(
                 "remoteConfig.urlTemplate isn't supported; give the server's remoteConfig.fixedURL"

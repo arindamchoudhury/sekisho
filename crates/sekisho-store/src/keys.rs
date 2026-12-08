@@ -31,6 +31,9 @@ pub struct EnvKey {
     pub suspended_by_admin: bool,
     pub revoked_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
+    /// Whether the key may use its owner's connected accounts. Set when the
+    /// key is made, and never changed.
+    pub personal_connections: bool,
     /// Whether the owner may use the key's environment, as read: not
     /// disabled, not refused at the identity provider, and in one of its
     /// access groups.
@@ -86,7 +89,8 @@ pub struct AuthSnapshot {
 macro_rules! select_keys {
     () => {
         "select k.id, e.name as environment, e.access_groups, k.owner_id, k.name, k.expires_at, \
-         k.suspended, k.suspended_by_admin, k.revoked_at, k.created_at, k.secret_sha256 \
+         k.suspended, k.suspended_by_admin, k.revoked_at, k.created_at, k.secret_sha256, \
+         k.personal_connections \
          from env_keys k join environments e on e.id = k.environment_id"
     };
 }
@@ -122,6 +126,7 @@ fn from_row(row: &PgRow) -> Result<KeyRow> {
         suspended_by_admin: row.try_get("suspended_by_admin")?,
         revoked_at: row.try_get("revoked_at")?,
         created_at: row.try_get("created_at")?,
+        personal_connections: row.try_get("personal_connections")?,
         owner_can_use: false,
     };
     let secret_sha256 = sha
@@ -170,6 +175,20 @@ impl Store {
         name: &str,
         expires_at: Option<OffsetDateTime>,
     ) -> Result<(EnvKey, String)> {
+        self.create_key_with(environment, owner, name, expires_at, false)
+            .await
+    }
+
+    /// [`Store::create_key`], saying whether the key may use its owner's
+    /// connected accounts.
+    pub async fn create_key_with(
+        &self,
+        environment: &EnvName,
+        owner: Uuid,
+        name: &str,
+        expires_at: Option<OffsetDateTime>,
+        personal_connections: bool,
+    ) -> Result<(EnvKey, String)> {
         check(validate(name, expires_at))?;
         let mut tx = self.pool.begin().await?;
         // Users before environments: offboarding the owner waits for this
@@ -211,8 +230,8 @@ impl Store {
         }
         let generated = generate_key();
         sqlx::query(
-            "insert into env_keys (id, environment_id, owner_id, name, secret_sha256, expires_at) \
-             values ($1, $2, $3, $4, $5, $6)",
+            "insert into env_keys (id, environment_id, owner_id, name, secret_sha256, expires_at, \
+             personal_connections) values ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(generated.id.as_str())
         .bind(environment_id)
@@ -220,6 +239,7 @@ impl Store {
         .bind(name)
         .bind(&generated.secret_sha256[..])
         .bind(expires_at)
+        .bind(personal_connections)
         .execute(&mut *tx)
         .await
         .map_err(|e| {

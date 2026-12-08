@@ -41,7 +41,7 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/j
 | `default_models` | The model each coding tool starts on, per API format: `anthropic`, `openai`, `gemini` ([below](#default-models)) |
 | `small_model` | A model for tools that call one in the background, as Claude Code does; one of `models` |
 | `labels` | Key–value pairs that spend exports carry ([below](#labels)) |
-| `mcp_servers` | [Catalog](catalogs.md) MCP servers: a name, or `{"server", "tools"}` to allow only those tools |
+| `mcp_servers` | [Catalog](catalogs.md) MCP servers: a name, or `{"server", "tools", "scopes"}` to allow only those tools and ask only for those [OAuth scopes](#oauth-scopes) |
 | `a2a_agents`, `skills`, `plugins`, `prompts` | Catalog entries of each kind |
 | `instructions` | [Instructions](catalogs.md#instructions) every session loads, in this order; with its toolkits', at most 16 KiB ([below](#what-an-environment-delivers)) |
 | `toolkits` | [Toolkits](catalogs.md#toolkits), whose entries the environment delivers too |
@@ -90,6 +90,26 @@ and `catalog_status` says so: one row per reference, with `kind`,
 A source can't be deleted while an environment lists one of its entries
 (409 `in_use`, naming the environment).
 
+### OAuth scopes
+
+An environment can narrow what Sekisho asks a remote MCP server for:
+
+```json
+{"mcp_servers": [{"server": "issues", "scopes": ["read:issues"]}]}
+```
+
+Where the catalog entry has
+[`oauth_scopes`](catalogs.md#sign-in-and-instructions), each of these must
+be one of them, or the save is refused at `mcp_servers[0].scopes`, in
+[Git mode](#git-mode) too. A local server, and one with `sign_in: none`,
+takes no `scopes`. Toolkits have none: to narrow a server that only a
+toolkit brings, list it in the environment too. Its tools are still the
+union of both.
+
+If an applied catalog update later drops a scope, the environment still
+lists it, and its next save is refused until you remove it. Nothing asks a
+server for scopes yet: connecting accounts isn't built.
+
 ### What an environment delivers
 
 `delivered` is what the environment gives its coding tools: its own
@@ -115,6 +135,7 @@ over it keeps the instruction's or toolkit's last version.
 |---|---|
 | `kind`, `source`, `name` | The entry |
 | `tools` | An MCP server's allowed tools: the union of what the environment and each toolkit allow, sorted; `null` when any of them allows every tool |
+| `scopes` | The OAuth scopes the environment itself narrows an MCP server to; left out when it doesn't |
 | `listed` | The environment lists it itself |
 | `via` | The toolkits that bring it, as `<source>/<name>` |
 | `quarantined`, `removed` | As in `catalog_status`; delivery leaves a quarantined entry out ([Quarantine](catalogs.md#quarantine)) |
@@ -372,6 +393,11 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
 - `name` is up to 100 characters, without control characters, and unique
   in the environment.
 - `expires_at` is optional, and must be in the future.
+- `personal_connections` (`false` by default) lets the key use the accounts
+  its owner connected to MCP servers. **Anyone who has such a key acts as
+  its owner on those servers.** It can't be changed afterwards: make a new
+  key instead. Connecting accounts isn't built yet, so it has no effect
+  today.
 - For an environment you can't use, or one that doesn't exist, the answer
   is the same 422, so it tells nobody which environments exist.
 

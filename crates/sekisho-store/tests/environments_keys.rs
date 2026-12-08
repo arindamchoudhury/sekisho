@@ -799,12 +799,16 @@ fn entry(kind: EntryKind, name: &str) -> CheckedEntry {
             tool_preview: Vec::new(),
             unsupported_tools: Vec::new(),
             static_oauth: false,
+            oauth_scopes: None,
+            sign_in: Default::default(),
+            instructions: Default::default(),
         }),
         EntryKind::A2aAgent => EntrySpec::A2aAgent(A2aAgentSpec {
             description: text,
             url: format!("https://agents.example.com/{name}"),
             card_url: None,
             card: None,
+            caller_identity: false,
         }),
         EntryKind::Skill => EntrySpec::Skill(SkillSpec {
             description: text,
@@ -928,6 +932,7 @@ fn server_use(name: &str, tools: Option<&[&str]>) -> McpServerUse {
     McpServerUse {
         server: EntryRef::parse(name).unwrap(),
         tools: tools.map(|t| t.iter().map(|x| (*x).to_owned()).collect()),
+        scopes: None,
     }
 }
 
@@ -1694,4 +1699,131 @@ async fn instructions_keep_their_order_and_come_once() {
             ("a/d".to_string(), false, strings(&["t2"])),
         ]
     );
+}
+
+// ------------------------------------------------------------ MCP fields (plan 5, Task 6)
+
+/// `entry`, a remote server whose catalog caps its scopes.
+fn capped(name: &str, scopes: &[&str]) -> CheckedEntry {
+    let mut e = entry(EntryKind::McpServer, name);
+    let EntrySpec::McpServer(spec) = &mut e.spec else {
+        unreachable!()
+    };
+    spec.oauth_scopes = Some(strings(scopes));
+    e
+}
+
+fn narrowed(name: &str, scopes: &[&str]) -> McpServerUse {
+    McpServerUse {
+        scopes: Some(strings(scopes)),
+        ..server_use(name, None)
+    }
+}
+
+#[tokio::test]
+async fn an_environment_narrows_scopes_within_the_entrys_cap() {
+    let (store, sb) = common::store().await;
+    let admin = common::admin(&store).await;
+    catalog(
+        &store,
+        &sb,
+        "a",
+        vec![
+            capped("github", &["repo", "read:org"]),
+            entry(EntryKind::McpServer, "open"),
+        ],
+    )
+    .await;
+    let mut s = spec("team", &[]);
+    s.mcp_servers = vec![narrowed("github", &["repo", "admin"])];
+    let expected = vec![(
+        "mcp_servers[0].scopes".to_owned(),
+        "admin isn't among the scopes github's catalog entry allows".to_owned(),
+    )];
+    let refused = store.upsert_environment(s.clone(), admin).await;
+    assert_eq!(messages(refused.unwrap_err()), expected);
+    // Git mode saves and checks the same way.
+    let proposed = store.check_environment(s.clone(), admin).await;
+    assert_eq!(messages(proposed.unwrap_err()), expected);
+    let applied = store
+        .apply_git_environment(s.clone(), "environments/team.yaml", admin)
+        .await;
+    assert_eq!(messages(applied.unwrap_err()), expected);
+
+    s.mcp_servers = vec![narrowed("github", &["repo"]), narrowed("open", &["any"])];
+    let env = store.upsert_environment(s.clone(), admin).await.unwrap();
+    assert_eq!(env.spec.mcp_servers, s.mcp_servers);
+    let delivered = store.environment_catalog(env.id).await.unwrap();
+    assert_eq!(delivered[0].scopes, Some(strings(&["repo"])));
+    assert_eq!(delivered[1].scopes, Some(strings(&["any"])));
+}
+
+#[tokio::test]
+async fn listing_a_toolkits_server_narrows_its_scopes_and_keeps_the_union_of_tools() {
+    let (store, sb) = common::store().await;
+    let admin = common::admin(&store).await;
+    catalog(
+        &store,
+        &sb,
+        "a",
+        vec![
+            capped("github", &["repo", "read:org"]),
+            kit("one", &[("github", Some(&["a"]))], &[]),
+        ],
+    )
+    .await;
+    let mut s = spec("team", &[]);
+    s.toolkits = refs(&["one"]);
+    let env = store.upsert_environment(s.clone(), admin).await.unwrap();
+    assert_eq!(
+        store.environment_catalog(env.id).await.unwrap()[0].scopes,
+        None
+    );
+
+    s.mcp_servers = vec![McpServerUse {
+        scopes: Some(strings(&["repo"])),
+        ..server_use("github", Some(&["b"]))
+    }];
+    let env = store.upsert_environment(s, admin).await.unwrap();
+    let d = &store.environment_catalog(env.id).await.unwrap()[0];
+    assert_eq!(d.scopes, Some(strings(&["repo"])));
+    assert_eq!(d.tools, Some(strings(&["a", "b"])));
+}
+
+#[tokio::test]
+async fn scopes_are_only_for_servers_that_sign_in() {
+    use sekisho_catalog::model::SignIn;
+    let (store, sb) = common::store().await;
+    let admin = common::admin(&store).await;
+    let mut open = entry(EntryKind::McpServer, "open");
+    let EntrySpec::McpServer(spec_) = &mut open.spec else {
+        unreachable!()
+    };
+    spec_.sign_in = SignIn::None;
+    catalog(&store, &sb, "a", vec![open]).await;
+    let mut s = spec("team", &[]);
+    s.mcp_servers = vec![narrowed("open", &["repo"])];
+    let refused = store.upsert_environment(s, admin).await.unwrap_err();
+    assert_eq!(fields(refused), ["mcp_servers[0].scopes"]);
+}
+
+#[tokio::test]
+async fn a_key_uses_personal_connections_only_when_asked_to() {
+    let (store, _sb) = common::store().await;
+    let admin = common::admin(&store).await;
+    store
+        .upsert_environment(spec("team", &[]), admin)
+        .await
+        .unwrap();
+    let env = EnvName::parse("team").unwrap();
+    let owner = common::person(&store, "ada@example.com", &["eng"]).await;
+    let (plain, _) = store.create_key(&env, owner, "plain", None).await.unwrap();
+    assert!(!plain.personal_connections);
+    let (personal, _) = store
+        .create_key_with(&env, owner, "mine", None, true)
+        .await
+        .unwrap();
+    assert!(personal.personal_connections);
+    let (read, _) = store.find_key(&personal.id).await.unwrap().unwrap();
+    assert!(read.personal_connections);
 }

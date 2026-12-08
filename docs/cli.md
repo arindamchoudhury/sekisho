@@ -963,9 +963,14 @@ a date (`2027-03-01`, midnight UTC) or an RFC 3339 time, in the future;
 without it the key doesn't expire. A name is unique in its environment,
 among everyone's keys, revoked ones included.
 
+`--personal-connections` makes a key that may use the accounts you connected
+to MCP servers: **anyone who has it acts as you on those servers**
+([Environment keys](environments-and-keys.md#environment-keys)). It can't be
+added or removed later.
+
 | Command | What it does |
 |---|---|
-| `sekisho keys list [--env <env>] [--json]` | Your keys: ID, name, environment, state and expiry, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, expires_at, created_at}` for each |
+| `sekisho keys list [--env <env>] [--json]` | Your keys: ID, name, environment, state, expiry and whether they use your connections, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, personal_connections, expires_at, created_at}` for each |
 | `sekisho keys suspend <key> [--env <env>]` | Pause a key until you resume it |
 | `sekisho keys resume <key> [--env <env>]` | Let it work again (not one an admin suspended) |
 | `sekisho keys revoke <key> [--env <env>]` | End it for good |

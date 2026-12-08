@@ -91,6 +91,8 @@ pub struct NewKeyBody {
     name: String,
     #[serde(default, with = "time::serde::rfc3339::option")]
     expires_at: Option<OffsetDateTime>,
+    #[serde(default)]
+    personal_connections: bool,
 }
 
 /// One answer for an environment that doesn't exist and one they may not
@@ -113,7 +115,13 @@ pub async fn create_key(
     };
     let made = state
         .store()
-        .create_key(&environment, caller.user.id, &body.name, body.expires_at)
+        .create_key_with(
+            &environment,
+            caller.user.id,
+            &body.name,
+            body.expires_at,
+            body.personal_connections,
+        )
         .await;
     let (key, token) = match made {
         Ok(made) => made,

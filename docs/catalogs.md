@@ -187,7 +187,7 @@ into `-`, at most 64 characters. Its runtime is one of:
 | `npx` | `npxConfig.package` at one exact version, and `args` |
 | `uvx` | `uvxConfig.package` at one exact version, `command` and `args` |
 | `containerized` | `containerizedConfig.image`, `command`, `args`, `port` and `path`; the image is pinned to a digest at sync |
-| `remote` | `remoteConfig.fixedURL`: `https://`, a query allowed. `urlTemplate`, `tunnelName` and `remoteConfig.headers` (move them to `config`) are refused |
+| `remote` | `remoteConfig.fixedURL`: `https://`, [without a query](#remote-mcp-server-urls). `urlTemplate`, `tunnelName` and `remoteConfig.headers` (move them to `config`) are refused |
 | `openapi`, `composite` | Refused: Sekisho can't deliver them |
 
 Configuration fields (`config`) keep their name, description, key, whether they are required, and a prefix;
@@ -252,6 +252,44 @@ url: https://agents.example.com/billing
 ```
 
 A [toolkit](#toolkits) is `kind: Toolkit` in the same format.
+
+#### Remote MCP server URLs
+
+In either format, a remote MCP server's URL can't have a query, a user name
+or a fragment. agentgateway, which will call these servers, keeps only the
+path of a URL, so a query would be silently dropped. An encoded `?` (`%3F`)
+is part of the path and is accepted. A2A agent URLs may have a query. An
+entry applied before this rule stays as it is.
+
+#### Sign-in and instructions
+
+A remote server in Sekisho's format may also say how Sekisho treats it.
+Sekisho checks and stores these today; they take effect when the gateway's
+MCP and A2A routes are built.
+
+```yaml
+apiVersion: sekisho/v1alpha1
+kind: MCPServer
+name: issues
+remote:
+  url: https://mcp.example.com/issues
+oauth_scopes: [read:issues, write:issues]
+sign_in: oauth
+instructions: keep
+```
+
+| Field | Meaning |
+|---|---|
+| `oauth_scopes` | The most Sekisho may ask the server for. Left out, there is no cap. An empty list, a repeat and anything but an RFC 6749 scope are refused. An environment can [narrow it](environments-and-keys.md#oauth-scopes) |
+| `sign_in` | `auto` (the default) as the server asks, `oauth`, or `none` for a server that works without sign-in but also offers it. `none` takes no `oauth_scopes` |
+| `instructions` | `drop` (the default) or `keep`. A server's `instructions` are text it writes for the model. **Without `keep`, they never reach a tool**; `keep` it only for a server whose text you trust, as you review the entry |
+
+A local server takes none of `oauth_scopes`, `sign_in` and
+`instructions: keep`: a tool talks to it directly. Obot's format has no
+such fields, so its servers get the defaults.
+
+An A2A agent may set `caller_identity: true` (off by default): Sekisho will
+tell that agent who is calling.
 
 ### `skills`
 

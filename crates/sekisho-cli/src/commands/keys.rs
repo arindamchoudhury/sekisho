@@ -26,6 +26,8 @@ pub struct KeyRow {
     #[serde(default)]
     pub suspended_by_admin: bool,
     #[serde(default)]
+    pub personal_connections: bool,
+    #[serde(default)]
     pub expires_at: Option<String>,
     pub created_at: String,
 }
@@ -103,11 +105,19 @@ pub async fn keys_list(
                     k.state.clone()
                 },
                 k.expires_at.clone().unwrap_or_else(|| "never".to_owned()),
+                if k.personal_connections { "yes" } else { "no" }.to_owned(),
             ]
         })
         .collect();
     Ok(table(
-        &["ID", "NAME", "ENVIRONMENT", "STATE", "EXPIRES"],
+        &[
+            "ID",
+            "NAME",
+            "ENVIRONMENT",
+            "STATE",
+            "EXPIRES",
+            "CONNECTIONS",
+        ],
         &rows,
     ))
 }
@@ -144,13 +154,14 @@ pub fn parse_expiry(text: &str, now: OffsetDateTime) -> Result<OffsetDateTime, C
     Ok(at)
 }
 
-/// `sekisho keys create <env> --name <name> [--expires <when>]`: the token
-/// and a newline, the only time it is shown.
+/// `sekisho keys create <env> --name <name> [--expires <when>]
+/// [--personal-connections]`: the token and a newline, the only time it is shown.
 pub async fn keys_create(
     ctx: &Context<'_>,
     env: &str,
     name: &str,
     expires: Option<&str>,
+    personal_connections: bool,
 ) -> Result<String, CliError> {
     let expires_at = expires
         .map(|text| parse_expiry(text, ctx.now))
@@ -160,6 +171,10 @@ pub async fn keys_create(
     let mut body = json!({ "environment": env, "name": name });
     if let Some(at) = expires_at {
         body["expires_at"] = Value::String(at);
+    }
+    // Only when asked for, so an older server still takes the request.
+    if personal_connections {
+        body["personal_connections"] = Value::Bool(true);
     }
     let created: Created = server
         .post_json("/api/v1/me/keys", &body, Some(&credential))

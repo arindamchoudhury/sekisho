@@ -341,6 +341,7 @@ fn sekisho_format_has_agents_and_servers() {
             url,
             card_url,
             card,
+            caller_identity: false,
         }) => {
             assert_eq!(description, "Plans work.");
             assert_eq!(url, "https://agents.example.com/planner");
@@ -356,7 +357,7 @@ fn sekisho_format_has_agents_and_servers() {
         other => panic!("{other:?}"),
     }
     match &server(&c, "docs").runtime {
-        McpRuntime::Remote { url } => assert_eq!(url, "https://mcp.example.com/docs?team=a"),
+        McpRuntime::Remote { url } => assert_eq!(url, "https://mcp.example.com/docs"),
         other => panic!("{other:?}"),
     }
     let local = server(&c, "local");
@@ -626,6 +627,7 @@ fn sample(files: Vec<TreeFile>, description: &str) -> CheckedEntry {
             url: "https://agents.example.com/planner".into(),
             card_url: None,
             card: None,
+            caller_identity: false,
         }),
         files,
     }
@@ -896,4 +898,193 @@ fn fixed_values_cannot_steer_package_managers() {
         let why = refusal(&c, name);
         assert!(why.contains("can't be set by a catalog"), "{name}: {why}");
     }
+}
+
+// ------------------------------------------------------------ MCP fields (plan 5, Task 6)
+
+fn server_item(name: &str, body: &str) -> String {
+    format!("apiVersion: sekisho/v1alpha1\nkind: MCPServer\nname: {name}\n{body}")
+}
+
+const REMOTE: &str = "remote:\n  url: https://mcp.example.com/m\n";
+
+fn checked(files: &[(&str, String)]) -> SourceCheck {
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (*p, b.as_str())).collect();
+    check_source(SourceKind::Catalog, temp_source(&files).path()).unwrap()
+}
+
+#[test]
+fn remote_servers_take_scopes_sign_in_and_instructions() {
+    use sekisho_catalog::model::{ServerInstructions, SignIn};
+    let found = checked(&[
+        (
+            "set.yaml",
+            server_item(
+                "set",
+                &format!(
+                    "{REMOTE}oauth_scopes: [read:org, repo]\nsign_in: oauth\ninstructions: keep\n"
+                ),
+            ),
+        ),
+        ("unset.yaml", server_item("unset", REMOTE)),
+        (
+            "open.yaml",
+            server_item("open", &format!("{REMOTE}sign_in: none\n")),
+        ),
+        (
+            "obot.yaml",
+            remote_item("obot", "https://mcp.example.com/o"),
+        ),
+        (
+            "agent.yaml",
+            "apiVersion: sekisho/v1alpha1\nkind: A2AAgent\nname: agent\nurl: https://a.example.com\ncaller_identity: true\n".to_owned(),
+        ),
+    ]);
+    assert!(found.refused.is_empty(), "{:#?}", found.refused);
+    let set = server(&found, "set");
+    assert_eq!(
+        set.oauth_scopes,
+        Some(vec!["read:org".to_owned(), "repo".to_owned()])
+    );
+    assert_eq!(set.sign_in, SignIn::Oauth);
+    assert_eq!(set.instructions, ServerInstructions::Keep);
+    for name in ["unset", "obot"] {
+        let s = server(&found, name);
+        assert_eq!(s.oauth_scopes, None);
+        assert_eq!(s.sign_in, SignIn::Auto);
+        assert_eq!(s.instructions, ServerInstructions::Drop);
+    }
+    assert_eq!(server(&found, "open").sign_in, SignIn::None);
+    let EntrySpec::A2aAgent(agent) = &entry(&found, "agent").spec else {
+        panic!()
+    };
+    assert!(agent.caller_identity);
+
+    // The stored form reads back the same, and says nothing when unset.
+    for e in &found.entries {
+        let json = serde_json::to_value(&e.spec).unwrap();
+        assert_eq!(
+            serde_json::from_value::<EntrySpec>(json.clone()).unwrap(),
+            e.spec
+        );
+        if e.name.as_str() == "unset" {
+            for key in ["oauth_scopes", "sign_in", "instructions"] {
+                assert!(json.get(key).is_none(), "{json}");
+            }
+        }
+    }
+}
+
+#[test]
+fn mcp_fields_are_refused_with_reasons() {
+    let local = "npx:\n  package: \"@example/mcp@1.2.3\"\n";
+    let cases = [
+        (
+            "empty",
+            REMOTE,
+            "oauth_scopes: []\n",
+            "oauth_scopes: give at least one scope",
+        ),
+        (
+            "space",
+            REMOTE,
+            "oauth_scopes: [\"a b\"]\n",
+            "oauth_scopes[0]: isn't a scope",
+        ),
+        (
+            "quote",
+            REMOTE,
+            "oauth_scopes: [ok, 'a\"b']\n",
+            "oauth_scopes[1]: isn't a scope",
+        ),
+        (
+            "twice",
+            REMOTE,
+            "oauth_scopes: [a, a]\n",
+            "oauth_scopes[1]: is listed twice",
+        ),
+        (
+            "both",
+            REMOTE,
+            "sign_in: none\noauth_scopes: [a]\n",
+            "sign_in: none",
+        ),
+        (
+            "localscopes",
+            local,
+            "oauth_scopes: [a]\n",
+            "oauth_scopes is for remote servers",
+        ),
+        (
+            "localsignin",
+            local,
+            "sign_in: auto\n",
+            "sign_in is for remote servers",
+        ),
+        (
+            "localkeep",
+            local,
+            "instructions: keep\n",
+            "a tool reads a local server's instructions itself",
+        ),
+    ];
+    let files: Vec<(String, String)> = cases
+        .iter()
+        .map(|(name, runtime, field, _)| {
+            (
+                format!("{name}.yaml"),
+                server_item(name, &format!("{runtime}{field}")),
+            )
+        })
+        .collect();
+    let files: Vec<(&str, String)> = files.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    let found = checked(&files);
+    assert!(found.entries.is_empty(), "{:#?}", found.entries);
+    for (name, _, _, reason) in cases {
+        let got = refusal(&found, name);
+        assert!(got.contains(reason), "{name}: {got}");
+    }
+}
+
+#[test]
+fn a_remote_servers_url_has_no_query_user_or_fragment() {
+    let urls = [
+        ("query", "https://mcp.example.com/m?x=1", "query"),
+        ("fragment", "https://mcp.example.com/m#f", "fragment"),
+        ("user", "https://user@mcp.example.com/m", "credentials"),
+    ];
+    let mut files = Vec::new();
+    for (name, url, _) in urls {
+        files.push((
+            format!("o-{name}.yaml"),
+            remote_item(&format!("o-{name}"), url),
+        ));
+        files.push((
+            format!("s-{name}.yaml"),
+            server_item(&format!("s-{name}"), &format!("remote:\n  url: {url}\n")),
+        ));
+    }
+    files.push((
+        "encoded.yaml".to_owned(),
+        remote_item("encoded", "https://mcp.example.com/a%3Fb"),
+    ));
+    files.push((
+        "agent.yaml".to_owned(),
+        "apiVersion: sekisho/v1alpha1\nkind: A2AAgent\nname: agent\nurl: https://a.example.com?x=1\n".to_owned(),
+    ));
+    let files: Vec<(&str, String)> = files.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    let found = checked(&files);
+    // Only MCP servers go through agentgateway's targets.
+    assert_eq!(names(&found), ["agent", "encoded"]);
+    for (name, _, why) in urls {
+        for name in [format!("o-{name}"), format!("s-{name}")] {
+            let got = refusal(&found, &name);
+            assert!(got.contains(why), "{name}: {got}");
+        }
+    }
+    let got = refusal(&found, "s-query");
+    assert!(
+        got.contains("agentgateway") && got.contains("dropped"),
+        "{got}"
+    );
 }

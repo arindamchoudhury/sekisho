@@ -10,12 +10,13 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::check::{CheckOptions, Item, ItemRead};
 use crate::model::{
-    A2aAgentSpec, EntrySpec, McpRuntime, McpServerSpec, ToolkitServer, ToolkitSpec,
+    A2aAgentSpec, EntrySpec, McpRuntime, McpServerSpec, ServerInstructions, SignIn, ToolkitServer,
+    ToolkitSpec, scope_problems,
 };
 use crate::names::{EntryKind, EntryName, EntryRef};
 use crate::obot::{RawConfig, config_field};
 use crate::pins::{ImageRef, NpmPackage, PythonPackage};
-use crate::source::endpoint_url;
+use crate::source::{endpoint_url, mcp_url};
 
 pub const API_VERSION: &str = "sekisho/v1alpha1";
 
@@ -35,6 +36,9 @@ struct McpServerDoc {
     container: Option<ContainerDoc>,
     #[serde(default)]
     config: Vec<ConfigDoc>,
+    oauth_scopes: Option<Vec<String>>,
+    sign_in: Option<SignIn>,
+    instructions: Option<ServerInstructions>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +104,8 @@ struct A2aAgentDoc {
     description: String,
     url: String,
     card_url: Option<String>,
+    #[serde(default)]
+    caller_identity: bool,
 }
 
 fn refused(kind: Option<EntryKind>, name: Option<String>, reason: String) -> ItemRead {
@@ -167,11 +173,11 @@ fn server(map: &Mapping, opts: &CheckOptions) -> Result<(EntryName, EntrySpec), 
     if given.iter().filter(|g| **g).count() != 1 {
         return Err("give exactly one of remote, npx, uvx or container".to_owned());
     }
+    check_sign_in(&doc)?;
     let pin = |e: crate::pins::PinError| e.to_string();
     let runtime = if let Some(r) = doc.remote {
         McpRuntime::Remote {
-            url: endpoint_url(&r.url, "remote URL", opts.allow_plain_http)
-                .map_err(|e| e.to_string())?,
+            url: mcp_url(&r.url, opts.allow_plain_http).map_err(|e| e.to_string())?,
         }
     } else if let Some(n) = doc.npx {
         McpRuntime::Npx {
@@ -219,8 +225,48 @@ fn server(map: &Mapping, opts: &CheckOptions) -> Result<(EntryName, EntrySpec), 
             tool_preview: Vec::new(),
             unsupported_tools: Vec::new(),
             static_oauth: false,
+            oauth_scopes: doc.oauth_scopes,
+            sign_in: doc.sign_in.unwrap_or_default(),
+            instructions: doc.instructions.unwrap_or_default(),
         }),
     ))
+}
+
+/// The fields about reaching a remote server.
+fn check_sign_in(doc: &McpServerDoc) -> Result<(), String> {
+    if doc.remote.is_none() {
+        if doc.oauth_scopes.is_some() {
+            return Err("oauth_scopes is for remote servers".to_owned());
+        }
+        if doc.sign_in.is_some() {
+            return Err("sign_in is for remote servers".to_owned());
+        }
+        if doc.instructions == Some(ServerInstructions::Keep) {
+            return Err(
+                "instructions: keep is for remote servers; a tool reads a local server's \
+                 instructions itself"
+                    .to_owned(),
+            );
+        }
+    }
+    let Some(scopes) = &doc.oauth_scopes else {
+        return Ok(());
+    };
+    if doc.sign_in == Some(SignIn::None) {
+        return Err("sign_in: none takes no oauth_scopes".to_owned());
+    }
+    let problems: Vec<String> = scope_problems(scopes)
+        .into_iter()
+        .map(|(i, why)| match i {
+            Some(i) => format!("oauth_scopes[{i}]: {why}"),
+            None => format!("oauth_scopes: {why}"),
+        })
+        .collect();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
 }
 
 fn agent(map: &Mapping, opts: &CheckOptions) -> Result<(EntryName, EntrySpec), String> {
@@ -240,6 +286,7 @@ fn agent(map: &Mapping, opts: &CheckOptions) -> Result<(EntryName, EntrySpec), S
             url,
             card_url,
             card: None,
+            caller_identity: doc.caller_identity,
         }),
     ))
 }

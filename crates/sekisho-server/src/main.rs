@@ -258,6 +258,10 @@ enum KeysCommand {
         /// 3339 time.
         #[arg(long)]
         expires: Option<String>,
+        /// Let the key use the accounts you connected. Anyone holding it
+        /// then acts as you on those servers. Can't be changed later.
+        #[arg(long)]
+        personal_connections: bool,
     },
     /// Pause a key until you resume it.
     Suspend(KeyTarget),
@@ -380,9 +384,17 @@ async fn keys(command: KeysCommand) -> Result<(), sekisho_cli::output::CliError>
         KeysCommand::List { env, json } => {
             run_here(async |ctx| commands::keys_list(ctx, env.as_deref(), json).await).await
         }
-        KeysCommand::Create { env, name, expires } => {
-            run_here(async |ctx| commands::keys_create(ctx, &env, &name, expires.as_deref()).await)
-                .await
+        KeysCommand::Create {
+            env,
+            name,
+            expires,
+            personal_connections,
+        } => {
+            run_here(async |ctx| {
+                let expires = expires.as_deref();
+                commands::keys_create(ctx, &env, &name, expires, personal_connections).await
+            })
+            .await
         }
         KeysCommand::Suspend(target) => act(KeyAction::Suspend, target).await,
         KeysCommand::Resume(target) => act(KeyAction::Resume, target).await,

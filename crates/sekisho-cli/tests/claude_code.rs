@@ -160,6 +160,9 @@ fn server(name: &str) -> DeliveredEntry {
             tool_preview: Vec::new(),
             unsupported_tools: Vec::new(),
             static_oauth: false,
+            oauth_scopes: None,
+            sign_in: Default::default(),
+            instructions: Default::default(),
         }),
         Vec::new(),
     )

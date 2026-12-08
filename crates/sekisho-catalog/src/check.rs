@@ -37,6 +37,9 @@ pub enum CheckError {
 }
 
 /// What one catalog item became.
+// Built once per catalog item and consumed at once; boxing the specs would
+// only add noise.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Item {
     Entry {
         kind: EntryKind,

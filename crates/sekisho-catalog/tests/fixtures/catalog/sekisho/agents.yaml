@@ -9,7 +9,7 @@
   name: docs
   description: Our docs.
   remote:
-    url: https://mcp.example.com/docs?team=a
+    url: https://mcp.example.com/docs
 - apiVersion: sekisho/v1alpha1
   kind: MCPServer
   name: local
