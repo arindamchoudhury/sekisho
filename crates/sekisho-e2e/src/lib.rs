@@ -333,9 +333,9 @@ pub async fn wait_route_at(env: &str, token: &str, format: &str) {
         sleep(Duration::from_millis(100)).await;
     };
     // agentgateway reloads a small file about 25 ms after a write. A large
-    // one takes long enough that it can miss the next write while loading,
-    // until the agent writes the same config again 2 s later (#4427). No
-    // request tells which config is loaded without being charged, so wait.
+    // one loads slowly, and a write that lands during a load is loaded only
+    // after it, so the newest config can take two loads. No request tells
+    // which config is loaded without being charged, so wait.
     // `tests/scale.rs` leaves far more behind and waits for a served request.
     let settle = if config.len() > 200_000 { 3500 } else { 500 };
     sleep(Duration::from_millis(settle)).await;

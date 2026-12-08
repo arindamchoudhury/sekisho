@@ -160,11 +160,13 @@ Sekisho publishes as soon as an admin's change is saved, and writes the
 file; agentgateway reloads it without ending running requests. A change is
 usually live at the gateway within a second.
 
-Two seconds after its last write, with no newer version, the agent writes
-the same config once more. The released agentgateway can miss a file that is
-replaced while it is still loading the previous one
-([agentgateway/agentgateway#4427](https://github.com/agentgateway/agentgateway/issues/4427)).
-The build Sekisho runs fixes that; the second write is still made.
+The agent writes each version once. When a new version lands while
+agentgateway is still loading the one before, the build Sekisho runs loads
+it as soon as that load ends. The released agentgateway never loads such a
+version
+([agentgateway/agentgateway#4427](https://github.com/agentgateway/agentgateway/issues/4427)),
+so beside it a gateway can keep an older config after a burst of changes,
+until the next change: run the build named above.
 
 Measured with the end-to-end stack in Docker Desktop, with five models per
 environment. Each environment's model entries and MCP routes make the config
