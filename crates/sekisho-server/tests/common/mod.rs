@@ -56,6 +56,7 @@ pub fn settings() -> Settings {
             grpc: "sekisho:9081".into(),
             services: "sekisho:9082".into(),
             charge_secret: "test-charge-secret".into(),
+            exchange_secret: "test-exchange-secret".into(),
         },
         render: RenderOptions::default(),
         long_poll: Duration::from_secs(1),

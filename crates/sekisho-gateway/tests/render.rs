@@ -18,6 +18,7 @@ mod fixtures {
             grpc: "sekisho:9081".into(),
             services: "sekisho:9082".into(),
             charge_secret: "test-charge-secret".into(),
+            exchange_secret: "test-exchange-secret".into(),
         }
     }
 
@@ -122,6 +123,9 @@ mod fixtures {
                 3_000_000,
                 15_000_000,
             )],
+            mcp: vec![],
+            public_url: "http://127.0.0.1:8080".into(),
+            gateway_url: "http://127.0.0.1:3000".into(),
             hooks: hooks(),
         }
     }
@@ -228,6 +232,9 @@ mod fixtures {
                     10_000_000,
                 ),
             ],
+            mcp: vec![],
+            public_url: "http://127.0.0.1:8080".into(),
+            gateway_url: "http://127.0.0.1:3000".into(),
             hooks: hooks(),
         }
     }
@@ -238,13 +245,18 @@ mod fixtures {
             models: vec![entry("team", "m", provider.name.as_str())],
             providers: vec![provider],
             priced_models: vec![],
+            mcp: vec![],
+            public_url: "http://127.0.0.1:8080".into(),
+            gateway_url: "http://127.0.0.1:3000".into(),
             hooks: hooks(),
         }
     }
 }
 
+/// The file as agentgateway reads it, where `$$` is a literal `$`.
 fn parse(yaml: &str) -> Value {
-    serde_yaml_ng::from_str(yaml).unwrap()
+    assert!(!yaml.replace("$$", "").contains('$'), "{yaml}");
+    serde_yaml_ng::from_str(&yaml.replace("$$", "$")).unwrap()
 }
 
 /// The `llm:` block's policies, which every model route shares.
@@ -324,6 +336,9 @@ fn each_provider_is_written_once() {
         providers: vec![p],
         models,
         priced_models: vec![],
+        mcp: vec![],
+        public_url: "http://127.0.0.1:8080".into(),
+        gateway_url: "http://127.0.0.1:3000".into(),
         hooks: fixtures::hooks(),
     };
     let y = render(&snapshot, &RenderOptions::default());
@@ -349,6 +364,9 @@ fn model_entries_match_their_environment() {
             fixtures::entry("alpha", "m-3", "p"),
         ],
         priced_models: vec![],
+        mcp: vec![],
+        public_url: "http://127.0.0.1:8080".into(),
+        gateway_url: "http://127.0.0.1:3000".into(),
         hooks: fixtures::hooks(),
     };
     let doc = rendered(&snapshot);
@@ -852,6 +870,9 @@ fn an_environment_without_models_renders_no_entries() {
         providers: vec![],
         models: vec![],
         priced_models: vec![],
+        mcp: vec![],
+        public_url: "http://127.0.0.1:8080".into(),
+        gateway_url: "http://127.0.0.1:3000".into(),
         hooks: fixtures::hooks(),
     };
     let doc = rendered(&nothing);
@@ -1060,7 +1081,7 @@ fn spend_is_charged_to_the_key_extauthz_verified() {
     );
     assert_eq!(
         p["extAuthz"]["includeRequestHeaders"],
-        json!(["authorization"])
+        json!(["authorization", "origin"])
     );
     // The charge secret lets the charging hook refuse descriptors that
     // didn't come from this install's agentgateway.

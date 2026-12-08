@@ -244,6 +244,8 @@ impl ServerConfig {
             services: host_port(&required("SEKISHO_SERVICES_TARGET")?)
                 .map_err(|r| invalid("SEKISHO_SERVICES_TARGET", r))?,
             charge_secret: charge_secret(&gateway_token),
+            // Kept in the store; `serve` fills it in.
+            exchange_secret: String::new(),
         };
 
         let mut render = RenderOptions::default();

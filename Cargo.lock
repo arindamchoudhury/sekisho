@@ -3607,8 +3607,10 @@ name = "sekisho-gateway"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "http",
  "jsonschema",
  "reqwest",
+ "sekisho-catalog",
  "sekisho-core",
  "sekisho-store",
  "sekisho-testkit",
@@ -3617,8 +3619,11 @@ dependencies = [
  "serde_yaml_ng",
  "sqlx",
  "tempfile",
+ "time",
  "tokio",
  "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]

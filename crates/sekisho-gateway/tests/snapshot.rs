@@ -2,19 +2,29 @@ mod common;
 
 use std::time::Duration;
 
+use sekisho_catalog::environment::McpServerUse;
+use sekisho_catalog::model::{CheckedEntry, EntrySpec, McpRuntime, McpServerSpec, SignIn};
+use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
+use sekisho_catalog::source::{Folder, SourceUrl};
+
 use sekisho_core::formats::{AzureEndpoint, HostApi, HostApiPath, HostApis, ProviderKind};
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
 use sekisho_core::pricing::{CacheDefaults, ModelPrices};
 use sekisho_gateway::{
-    GatewaySnapshot, HookTargets, ModelEntry, PricedModel, ProviderEntry, RenderOptions,
+    GatewaySnapshot, HookTargets, McpRoute, ModelEntry, PricedModel, ProviderEntry, RenderOptions,
     build_snapshot, render, validate,
 };
 use sekisho_store::{
-    CredentialKind, EnvironmentSpec, NewModel, NewProvider, ProviderCredential, ProviderOptions,
-    ProviderUpdate, Store,
+    CredentialKind, EnvironmentSpec, FoundEntry, NewModel, NewProvider, NewSource,
+    ProviderCredential, ProviderOptions, ProviderUpdate, ServerSignIn, Store, SyncFound,
+    SyncOutcome, SyncRecord,
 };
+use time::OffsetDateTime;
 use tokio::time::Instant;
+
+const PUBLIC_URL: &str = "http://127.0.0.1:8080";
+const GATEWAY_URL: &str = "http://127.0.0.1:3000";
 
 fn hooks() -> HookTargets {
     HookTargets {
@@ -22,6 +32,7 @@ fn hooks() -> HookTargets {
         grpc: "sekisho:9081".into(),
         services: "sekisho:9082".into(),
         charge_secret: "test-charge-secret".into(),
+        exchange_secret: "test-exchange-secret".into(),
     }
 }
 
@@ -120,7 +131,9 @@ async fn snapshot_reflects_the_store() {
     .await;
     put_env(&store, "empty", &[]).await;
 
-    let snapshot = build_snapshot(&store, &sb, &hooks()).await.unwrap();
+    let snapshot = build_snapshot(&store, &sb, &hooks(), PUBLIC_URL, GATEWAY_URL)
+        .await
+        .unwrap();
     let want = GatewaySnapshot {
         // Each provider an environment uses, once, sorted by name.
         providers: vec![
@@ -193,6 +206,14 @@ async fn snapshot_reflects_the_store() {
                 },
             },
         ],
+        mcp: ["data-team", "empty", "ml-team"]
+            .map(|env| McpRoute {
+                env: EnvName::parse(env).unwrap(),
+                servers: Vec::new(),
+            })
+            .into(),
+        public_url: "http://127.0.0.1:8080".into(),
+        gateway_url: "http://127.0.0.1:3000".into(),
         hooks: hooks(),
     };
     assert_eq!(snapshot, want);
@@ -269,7 +290,9 @@ async fn a_bedrock_provider_carries_its_credential_and_region() {
     )
     .await;
 
-    let snapshot = build_snapshot(&store, &sb, &hooks()).await.unwrap();
+    let snapshot = build_snapshot(&store, &sb, &hooks(), PUBLIC_URL, GATEWAY_URL)
+        .await
+        .unwrap();
     assert_eq!(
         snapshot.providers,
         [
@@ -376,7 +399,9 @@ async fn host_apis_and_catalog_keys_reach_the_snapshot() {
     )
     .await;
 
-    let snapshot = build_snapshot(&store, &sb, &hooks()).await.unwrap();
+    let snapshot = build_snapshot(&store, &sb, &hooks(), PUBLIC_URL, GATEWAY_URL)
+        .await
+        .unwrap();
     let hosts: Vec<_> = snapshot
         .providers
         .iter()
@@ -448,7 +473,9 @@ async fn a_credential_renders_with_the_settings_saved_with_it() {
         .unwrap();
     let build = {
         let (store, sb) = (store.clone(), sb.clone());
-        tokio::spawn(async move { build_snapshot(&store, &sb, &hooks()).await })
+        tokio::spawn(
+            async move { build_snapshot(&store, &sb, &hooks(), PUBLIC_URL, GATEWAY_URL).await },
+        )
     };
     let started = Instant::now();
     loop {
@@ -489,4 +516,109 @@ async fn a_credential_renders_with_the_settings_saved_with_it() {
         (CredentialKind::CloudIdentity, None),
         "{azure:?}"
     );
+}
+
+/// Every environment has an MCP route, with or without servers, and its
+/// servers as `env_servers` gives them.
+#[tokio::test]
+async fn every_environment_has_an_mcp_route() {
+    let (store, sb) = common::store().await;
+    let admin = sekisho_testkit::people::person(&store, "admin@example.com", &[]).await;
+    let source = SourceName::parse("tools").unwrap();
+    store
+        .add_source(
+            &sb,
+            NewSource {
+                name: source.clone(),
+                kind: SourceKind::Catalog,
+                url: SourceUrl::parse("https://git.example.com/tools.git", false).unwrap(),
+                git_ref: None,
+                folder: Folder::default(),
+                username: None,
+                token: None,
+                allow_private_network: false,
+            },
+            admin,
+        )
+        .await
+        .unwrap();
+    let entry = CheckedEntry {
+        kind: EntryKind::McpServer,
+        name: EntryName::parse("issues").unwrap(),
+        path: "issues.yaml".into(),
+        spec: EntrySpec::McpServer(McpServerSpec {
+            description: "Issues.".into(),
+            runtime: McpRuntime::Remote {
+                url: "https://mcp.example.com/issues".into(),
+            },
+            config: Vec::new(),
+            tool_preview: Vec::new(),
+            unsupported_tools: Vec::new(),
+            static_oauth: false,
+            oauth_scopes: None,
+            sign_in: SignIn::Oauth,
+            instructions: Default::default(),
+        }),
+        files: Vec::new(),
+    };
+    let now = OffsetDateTime::now_utc();
+    store
+        .record_sync(
+            &sb,
+            &source,
+            SyncRecord {
+                settings_at: None,
+                commit: Some("c1".into()),
+                started_at: now,
+                finished_at: now,
+                outcome: SyncOutcome::Ok(SyncFound {
+                    entries: vec![FoundEntry::from_checked(entry)],
+                    refused: Vec::new(),
+                    warnings: Vec::new(),
+                    vmcps: Vec::new(),
+                    environments: serde_json::Value::Null,
+                }),
+            },
+            now + Duration::from_secs(3600),
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_environment(
+            EnvironmentSpec {
+                mcp_servers: vec![McpServerUse {
+                    server: EntryRef::parse("issues@tools").unwrap(),
+                    tools: Some(vec!["list".into()]),
+                    scopes: None,
+                }],
+                ..EnvironmentSpec::new(EnvName::parse("with").unwrap())
+            },
+            admin,
+        )
+        .await
+        .unwrap();
+    put_env(&store, "without", &[]).await;
+
+    let snapshot = build_snapshot(&store, &sb, &hooks(), PUBLIC_URL, GATEWAY_URL)
+        .await
+        .unwrap();
+    assert_eq!(
+        (snapshot.public_url.as_str(), snapshot.gateway_url.as_str()),
+        (PUBLIC_URL, GATEWAY_URL)
+    );
+    let envs: Vec<&str> = snapshot.mcp.iter().map(|r| r.env.as_str()).collect();
+    assert_eq!(envs, ["with", "without"]);
+    assert_eq!(snapshot.mcp[1].servers, []);
+    let [server] = snapshot.mcp[0].servers.as_slice() else {
+        panic!("{:?}", snapshot.mcp[0].servers);
+    };
+    assert_eq!(
+        (server.target.as_str(), server.url.as_str(), &server.sign_in),
+        (
+            "issues",
+            "https://mcp.example.com/issues",
+            &ServerSignIn::OAuth
+        )
+    );
+    assert_eq!(server.tools, Some(vec!["list".to_owned()]));
 }

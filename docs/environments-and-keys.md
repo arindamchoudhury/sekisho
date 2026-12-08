@@ -107,8 +107,8 @@ toolkit brings, list it in the environment too. Its tools are still the
 union of both.
 
 If an applied catalog update later drops a scope, the environment still
-lists it, and its next save is refused until you remove it. Nothing asks a
-server for scopes yet: connecting accounts isn't built.
+lists it, and its next save is refused until you remove it. A server is
+asked for scopes when someone [connects](mcp.md#scope-caps) to it.
 
 ### What an environment delivers
 
@@ -396,8 +396,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
 - `personal_connections` (`false` by default) lets the key use the accounts
   its owner connected to MCP servers. **Anyone who has such a key acts as
   its owner on those servers.** It can't be changed afterwards: make a new
-  key instead. Connecting accounts isn't built yet, so it has no effect
-  today.
+  key instead.
 - For an environment you can't use, or one that doesn't exist, the answer
   is the same 422, so it tells nobody which environments exist.
 

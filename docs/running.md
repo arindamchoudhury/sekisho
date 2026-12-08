@@ -12,7 +12,7 @@ route and a mock model), so copy its shape, not its secrets.
 |---|---|---|
 | PostgreSQL | 19 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade |
 | [Dex](https://github.com/dexidp/dex) | v2.46.1 | Run it with `DEX_API_CONNECTORS_CRUD=true`, or Sekisho can't manage identity providers. Its gRPC API must be on, and `enablePasswordDB: true` for local accounts. Use PostgreSQL storage: with Dex's in-memory storage, a local account's refresh hangs. Sekisho registers its own client with Dex (`sekisho`), so Dex's config needs none |
-| [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 | Unmodified. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts |
+| [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 | Unmodified. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts. MCP sessions need `SESSION_KEY`, the same on every gateway. It also listens on port 3001 of its own loopback address, so nothing else beside it may use that port or be let onto that loopback |
 | `git` | 2.37 or later | On the server, which runs it to read catalog sources; the image has it. 2.37 brought `http.curloptResolve`, which Sekisho uses to pin each Git host to the addresses it checked: an older `git` ignores it, so with one every sync fails, saying so |
 
 `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` keeps agentgateway on Bedrock's
@@ -79,7 +79,7 @@ but never quoting a secret.
 | `SEKISHO_DATABASE_MAX_CONNECTIONS` | no | The connection pool's size, 1 to 1000; default 20 |
 | `SEKISHO_ENCRYPTION_KEY` | yes | Standard base64 of 32 random bytes (`openssl rand -base64 32`). It encrypts provider credentials and signing keys in the database: keep it safe, and keep it the same |
 | `SEKISHO_PUBLIC_URL` | yes | Where people and programs reach Sekisho, such as `https://sekisho.example.com` |
-| `SEKISHO_GATEWAY_URL` | no | Where coding tools reach agentgateway, such as `https://ai.example.com`: each environment's delivery document gives tools `<this>/env/<name>` as their model routes' base. Default: `SEKISHO_PUBLIC_URL`, for an ingress that sends `/env/` to agentgateway and the rest to Sekisho |
+| `SEKISHO_GATEWAY_URL` | no | Where coding tools reach agentgateway, such as `https://ai.example.com`: each environment's delivery document gives tools `<this>/env/<name>` as their model routes' base. Default: `SEKISHO_PUBLIC_URL`, for an ingress that sends `/env/` and `/.well-known/oauth-protected-resource/env/` to agentgateway and the rest to Sekisho. A path in this URL comes before `env/` in both |
 | `SEKISHO_BOOTSTRAP_TOKEN` | yes | At least 16 characters; makes the first admin on `/setup`, and nothing once there is one |
 | `SEKISHO_GATEWAY_TOKEN` | yes | At least 16 characters, different from the bootstrap token; gateway agents use it to fetch agentgateway's configuration |
 | `SEKISHO_DEX_ISSUER` | yes | Dex's issuer, as browsers reach it, such as `https://sekisho.example.com/dex` |
@@ -89,7 +89,7 @@ but never quoting a secret.
 | `SEKISHO_HOOKS_HTTP_TARGET` | yes | Where agentgateway reaches Sekisho's HTTP hook, `host:port`, such as `sekisho:9080` |
 | `SEKISHO_HOOKS_GRPC_TARGET` | yes | Where agentgateway reaches Sekisho's gRPC hooks, such as `sekisho:9081` |
 | `SEKISHO_SERVICES_TARGET` | yes | Where agentgateway reaches the services listener, as `host:port`, such as `sekisho:9082` |
-| `SEKISHO_HOOKS_FAIL_OPEN` | no | Comma-separated hooks agentgateway lets requests past when Sekisho can't be reached: `authz`, `ratelimit`, `extproc`. Unset, every hook fails closed, which is safest: an open `authz` lets anyone through while Sekisho is down |
+| `SEKISHO_HOOKS_FAIL_OPEN` | no | Comma-separated hooks agentgateway lets requests past when Sekisho can't be reached: `authz`, `ratelimit`, `extproc`. Unset, every hook fails closed, which is safest: an open `authz` lets anyone through while Sekisho is down. MCP and A2A requests always fail closed |
 | `SEKISHO_LISTEN` | no | The API and sign-in listener; default `0.0.0.0:8080` |
 | `SEKISHO_HOOKS_HTTP_LISTEN` | no | The HTTP hook (agentgateway's `extAuthz`); default `0.0.0.0:9080` |
 | `SEKISHO_HOOKS_GRPC_LISTEN` | no | The gRPC hooks (spend recording and the stream guard); default `0.0.0.0:9081` |
@@ -127,7 +127,7 @@ agentgateway reaches a third private listener, `SEKISHO_SERVICES_LISTEN`:
 **Its port must be reachable only from agentgateway.** Like the hooks, don't
 publish it. The two secrets that protect it are made on first start, kept
 sealed in the database and shared by every replica. They can't be rotated
-yet. The MCP endpoints that use this listener aren't built yet.
+yet.
 
 ## Checking MCP servers
 
@@ -168,11 +168,20 @@ the latest ([agentgateway/agentgateway#4427](https://github.com/agentgateway/age
 So after a burst of changes, such as a script editing many
 environments, the last one can take a few seconds longer to go live.
 
-Measured with the end-to-end stack in Docker Desktop: up to 3,000
-environments of five models each, with no added latency per request; a
-change was live within 1.4 s, or within 3.6 s after a burst of 300 changes,
-against a design target of 5 s. agentgateway's reload takes longer as the
-config grows: about 25 ms for a few environments, about 0.6 s at 1,500. On Windows
+Measured with the end-to-end stack in Docker Desktop, with five models per
+environment. Each environment's model entries and MCP routes make the config
+about 3.8 KB larger, and agentgateway's reload takes longer as it grows. The
+design target is a change live within 5 s:
+
+| Environments | Config | One change live after | Last of a burst of that many | Added median latency |
+|---|---|---|---|---|
+| 300 | 1.7 MB | about 1 s | 1.1–3.0 s | under 0.5 ms |
+| 1,500 | 5.8 MB | 4.4 s | 3.1 s | 0.6 ms |
+| 3,000 | 11.6 MB | **6.5 s** | **8.6 s** | 1.8 ms |
+
+So past about 1,500 environments, a change can take longer than the target.
+Quarantining a server, and connecting or disconnecting an account, don't wait
+for the config: Sekisho's check applies them. On Windows
 with Docker Desktop, share the file through a Docker volume, not a folder
 from Windows: changes to a Windows folder don't reach agentgateway, so it
 never reloads.

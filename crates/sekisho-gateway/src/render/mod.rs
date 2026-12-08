@@ -8,6 +8,8 @@
 //! transformation that sets the environment header and rewrites the path
 //! for the model router.
 
+mod mcp;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
@@ -142,12 +144,22 @@ pub fn render(snapshot: &GatewaySnapshot, options: &RenderOptions) -> String {
             "models": model_entries,
         }),
     );
-    if options.bare_route
-        && let Some(route) = bare_route(&providers, &models)
-    {
-        doc.insert("routes".into(), json!([route]));
+    let mut routes = mcp::routes(snapshot);
+    if !routes.is_empty() {
+        doc["gateways"][mcp::GATEWAY] = mcp::gateway();
     }
-    serde_yaml_ng::to_string(&Value::Object(doc)).expect("a JSON value always serialises to YAML")
+    if options.bare_route {
+        routes.extend(bare_route(&providers, &models));
+    }
+    if !routes.is_empty() {
+        doc.insert("routes".into(), Value::Array(routes));
+    }
+    let yaml = serde_yaml_ng::to_string(&Value::Object(doc))
+        .expect("a JSON value always serialises to YAML");
+    // agentgateway expands `$NAME` and `${NAME}` over the whole file from
+    // its own environment before reading it, so a value from a catalog or an
+    // admin could otherwise read its secrets. `$$` is a literal `$`.
+    yaml.replace('$', "$$")
 }
 
 /// The policies every model route shares, in the order agentgateway runs
@@ -174,7 +186,7 @@ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
                     "person": "response.headers[\"x-sekisho-person\"]",
                 },
             } },
-            "includeRequestHeaders": ["authorization"],
+            "includeRequestHeaders": ["authorization", "origin"],
             "failureMode": if options.fail_open_authz { "allow" } else { "deny" },
         },
         "authorization": { "rules": [{ "require": MODEL_ROUTE_RULE }] },
@@ -614,7 +626,7 @@ fn unexpected_fields(e: &jsonschema::ValidationError<'_>, out: &mut Vec<String>)
 
 static SCHEMA: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
     let schema: Value = serde_json::from_str(include_str!(
-        "../schema/agentgateway-v1.8.1.config.schema.json"
+        "../../schema/agentgateway-v1.8.1.config.schema.json"
     ))
     .expect("the vendored schema is JSON");
     jsonschema::validator_for(&schema).expect("the vendored schema compiles")

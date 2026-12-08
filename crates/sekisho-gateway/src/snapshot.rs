@@ -8,7 +8,7 @@ use sekisho_core::formats::{HostApis, ProviderKind};
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
 use sekisho_core::pricing::{CacheDefaults, ModelPrices};
 use sekisho_core::secret_box::SecretBox;
-use sekisho_store::{ProviderCredential, ProviderOptions, Store, StoreError};
+use sekisho_store::{EnvServer, ProviderCredential, ProviderOptions, Store, StoreError};
 
 /// Where agentgateway reaches Sekisho's hooks, each as `host:port`, and the
 /// secret its rate-limit calls carry.
@@ -23,9 +23,11 @@ pub struct HookTargets {
     /// Sent in every rate-limit descriptor, so the charging hook only
     /// records spend that this install's agentgateway reports.
     pub charge_secret: String,
+    /// The secret agentgateway authenticates to the token exchange with.
+    pub exchange_secret: String,
 }
 
-/// Leaves out the charge secret.
+/// Leaves out the secrets.
 impl fmt::Debug for HookTargets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HookTargets")
@@ -94,6 +96,13 @@ pub struct PricedModel {
     pub cache: CacheDefaults,
 }
 
+/// An environment's MCP endpoint and its remote servers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpRoute {
+    pub env: EnvName,
+    pub servers: Vec<EnvServer>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GatewaySnapshot {
     /// Only the providers some environment uses, sorted by name.
@@ -102,6 +111,12 @@ pub struct GatewaySnapshot {
     pub models: Vec<ModelEntry>,
     /// Sorted by provider, then model.
     pub priced_models: Vec<PricedModel>,
+    /// One per environment, by name, with or without servers.
+    pub mcp: Vec<McpRoute>,
+    /// `SEKISHO_PUBLIC_URL` without a trailing slash: the issuer.
+    pub public_url: String,
+    /// `SEKISHO_GATEWAY_URL` without a trailing slash.
+    pub gateway_url: String,
     pub hooks: HookTargets,
 }
 
@@ -116,6 +131,8 @@ pub async fn build_snapshot(
     store: &Store,
     secret_box: &SecretBox,
     hooks: &HookTargets,
+    public_url: &str,
+    gateway_url: &str,
 ) -> Result<GatewaySnapshot, StoreError> {
     let providers = store.list_providers().await?;
     let models = store.list_models().await?;
@@ -127,6 +144,23 @@ pub async fn build_snapshot(
     // Each provider an environment uses, as saved together with its
     // credential (see below).
     let mut used: HashMap<_, ProviderEntry> = HashMap::new();
+
+    let ids: Vec<_> = environments.iter().map(|e| e.id).collect();
+    let mut servers = store.env_servers(&ids).await?;
+    let mcp = environments
+        .iter()
+        .map(|env| McpRoute {
+            env: env.spec.name.clone(),
+            servers: match servers.remove(&env.id) {
+                Some(Ok(servers)) => servers,
+                Some(Err(reason)) => {
+                    tracing::warn!(env = %env.spec.name, reason, "no MCP servers");
+                    Vec::new()
+                }
+                None => Vec::new(),
+            },
+        })
+        .collect();
 
     let mut entries = Vec::new();
     for env in &environments {
@@ -203,6 +237,9 @@ pub async fn build_snapshot(
         providers: provider_entries,
         models: entries,
         priced_models,
+        mcp,
+        public_url: public_url.trim_end_matches('/').to_owned(),
+        gateway_url: gateway_url.trim_end_matches('/').to_owned(),
         hooks: hooks.clone(),
     })
 }

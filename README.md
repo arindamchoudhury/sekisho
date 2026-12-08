@@ -46,8 +46,9 @@ and what they carried.
 > `sekisho check` for catalog repositories in CI. Each of the eight tools
 > is tested end to end, installed by `sekisho use` and calling its default
 > model through the gateway, at the versions [the CLI's page](docs/cli.md#the-tools-tested-end-to-end)
-> lists. The web UI, and calling MCP servers and A2A agents through the
-> gateway, come next.
+> lists. **MCP:** each environment has one endpoint through the gateway
+> for its remote MCP servers, where people use their own accounts. The web
+> UI, and calling A2A agents through the gateway, come next.
 > Everything below describes what release 1 will do; the
 > [documentation](docs/README.md) describes what works today.
 

@@ -31,10 +31,11 @@ llm:
             person: response.headers["x-sekisho-person"]
       includeRequestHeaders:
       - authorization
+      - origin
       failureMode: deny
     authorization:
       rules:
-      - require: request.method == 'POST' && request.path.matches('^/env/[a-z0-9-]{1,63}/(anthropic/v1/messages(/count_tokens)?|openai/v1/(chat/completions|responses)|gemini/v1(alpha|beta)?/models/[A-Za-z0-9._-]+:(generateContent|streamGenerateContent|countTokens))$') && request.pathAndQuery.matches('^[^?]*([?]beta=true|[?]alt=sse)?$')
+      - require: request.method == 'POST' && request.path.matches('^/env/[a-z0-9-]{1,63}/(anthropic/v1/messages(/count_tokens)?|openai/v1/(chat/completions|responses)|gemini/v1(alpha|beta)?/models/[A-Za-z0-9._-]+:(generateContent|streamGenerateContent|countTokens))$$') && request.pathAndQuery.matches('^[^?]*([?]beta=true|[?]alt=sse)?$$')
     remoteRateLimit:
       host: sekisho:9081
       domain: sekisho

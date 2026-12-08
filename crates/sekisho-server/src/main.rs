@@ -438,7 +438,7 @@ async fn run_service(command: Command) -> ExitCode {
 }
 
 async fn serve() -> anyhow::Result<()> {
-    let config = ServerConfig::from_env()?;
+    let mut config = ServerConfig::from_env()?;
     let store = Store::connect(
         &config.database_url,
         StoreOptions {
@@ -464,6 +464,7 @@ async fn serve() -> anyhow::Result<()> {
         .gateway_secrets(&config.secret_box)
         .await
         .context("reading the gateway's secrets")?;
+    config.settings.hooks.exchange_secret = gateway_secrets.exchange_secret.clone();
     let gateway_url = config.settings.gateway_url.as_str().trim_end_matches('/');
     let cache = AuthCache::load(&store, issuer.clone(), gateway_url.to_owned())
         .await

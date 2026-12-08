@@ -14,9 +14,9 @@ listing its entries and toolkits. Machines read what an environment
 delivers, skills, plugins, prompts and instructions with their files, from Sekisho's
 pinned copy ([What `sekisho use` reads](environments-and-keys.md#what-sekisho-use-reads)),
 never from Git hosts, and [`sekisho use`](cli.md) writes them into the
-coding tools it supports so far. **Nothing in a catalog reaches the
-gateway yet**: MCP servers and A2A agents can't be called through
-Sekisho.
+coding tools it supports so far. Remote MCP servers are called through
+each environment's [MCP endpoint](gateway.md#mcp-requests); A2A agents
+can't be called through Sekisho yet.
 
 ## Sources
 
@@ -264,8 +264,10 @@ entry applied before this rule stays as it is.
 #### Sign-in and instructions
 
 A remote server in Sekisho's format may also say how Sekisho treats it.
-Sekisho checks and stores these today; they take effect when the gateway's
-MCP and A2A routes are built.
+`sign_in` and `oauth_scopes` apply when people
+[connect](mcp.md#connecting-your-accounts) and at the MCP endpoint.
+Keeping a server's instructions isn't built yet: the endpoint drops them
+all.
 
 ```yaml
 apiVersion: sekisho/v1alpha1
@@ -549,9 +551,9 @@ list a quarantined entry keep listing it, flagged in their
 `catalog_status` and `delivered`, and new ones can't add it; a quarantined
 toolkit brings nothing to any environment. Delivery documents
 leave it out of `entries` and list it under `quarantined`, and its files
-are no longer served, so the next `sekisho use` removes it from machines. What it stops at the gateway
-comes with the MCP and A2A routes: its MCP server or A2A agent refused
-everywhere at once.
+are no longer served, so the next `sekisho use` removes it from machines. At the gateway, a quarantined MCP
+server is refused in every environment within 5 seconds, in running
+sessions too.
 
 ## Toolkits
 

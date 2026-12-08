@@ -123,13 +123,21 @@ or the provider, as agentgateway relays it.
 
 If Sekisho's hooks can't be reached, agentgateway refuses requests, unless
 an operator chose otherwise ([`SEKISHO_HOOKS_FAIL_OPEN`](running.md#settings)).
+That setting never applies to MCP or A2A requests: there the check is also
+what picks whose account a server is called with, so without it nothing is
+let through.
 
 ## MCP requests
 
-Each environment will have one MCP endpoint, `/env/<environment>/mcp`.
-Sekisho's checks for it are built; the gateway doesn't route it yet. It
-takes an environment key, or a session token that an MCP client got for
-that endpoint. A `sekisho token` gets 401. No model or budget is checked.
+Each environment has one MCP endpoint, `/env/<environment>/mcp`
+(streamable HTTP). It takes an environment key, or a session token that an
+MCP client got for that endpoint ([MCP](mcp.md)). A `sekisho token` gets
+401. No model or budget is checked.
+
+A tool is named `<server>_<tool>`. Where the environment lists a server's
+`tools`, only those are listed or can be called, and none of that server's
+prompts, resources or tasks. A server that is down is left out; the others
+keep working. Servers' own instructions never reach the client.
 
 | Status | `error` | When |
 |---|---|---|
@@ -143,7 +151,19 @@ An allowed request can use the environment's servers that need no sign-in,
 and those the person has connected
 ([MCP servers](mcp.md#connecting-your-accounts)). A key uses its owner's
 connected accounts only if it was created to. Quarantined servers, and ones
-Sekisho hasn't checked yet or can't sign in to, are left out.
+Sekisho hasn't checked yet or can't sign in to, are left out, as are ones
+whose URL names the gateway's own computer.
+
+The gateway names a server in its `Host` header without the port. A server
+on a port other than 80 or 443 that checks `Host` refuses the calls.
+
+A server gets the headers its catalog entry fixes and, if it signs people
+in, the person's own token or header. It never gets the client's Sekisho
+key or token, cookies or `x-sekisho-*` headers.
+
+Connecting or disconnecting an account ends the sessions it affects: the
+next request gets 404, and the client starts a new session. Quarantining a
+server takes effect within 5 seconds, in running sessions too.
 
 A2A endpoints answer 404: they aren't built yet.
 

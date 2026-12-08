@@ -434,6 +434,13 @@ impl Browser {
         self.send(request).await
     }
 
+    /// A GET of `url` that names `host`, for a server on the test network
+    /// reached through a published port.
+    pub async fn get_as(&mut self, url: &str, host: &str) -> Response {
+        let request = self.http.get(url).header("host", host);
+        self.send(request).await
+    }
+
     pub async fn post(&mut self, url: &str, form: &[(&str, &str)]) -> Response {
         let request = self.http.post(url).form(form);
         self.send(request).await

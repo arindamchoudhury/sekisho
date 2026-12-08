@@ -391,7 +391,11 @@ pub fn start_sign_in_upkeep(
 fn changes_config(kind: ChangeKind) -> bool {
     matches!(
         kind,
-        ChangeKind::Providers | ChangeKind::Models | ChangeKind::Environments
+        ChangeKind::Providers
+            | ChangeKind::Models
+            | ChangeKind::Environments
+            | ChangeKind::Catalog
+            | ChangeKind::McpServers
     )
 }
 
@@ -433,7 +437,15 @@ pub async fn start_publisher(state: &AppState) -> Result<JoinHandle<()>, StoreEr
 /// the previous version. Returns the latest version, or `None` on failure.
 pub async fn publish(state: &AppState) -> Option<i64> {
     let inner = &state.inner;
-    let snapshot = match build_snapshot(&inner.store, &inner.secret_box, &inner.hooks).await {
+    let snapshot = match build_snapshot(
+        &inner.store,
+        &inner.secret_box,
+        &inner.hooks,
+        inner.auth.public_url.as_str(),
+        inner.gateway_url.as_str(),
+    )
+    .await
+    {
         Ok(snapshot) => snapshot,
         Err(error) => {
             tracing::error!(%error, "reading the store for the gateway config failed");
@@ -470,5 +482,19 @@ pub async fn publish(state: &AppState) -> Option<i64> {
             tracing::error!(%error, "saving the gateway config failed");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod publisher_tests {
+    use super::*;
+
+    /// Servers come from the catalog and their checks; connections are read
+    /// by the hooks at request time.
+    #[test]
+    fn servers_change_the_config_and_connections_dont() {
+        assert!(changes_config(ChangeKind::Catalog));
+        assert!(changes_config(ChangeKind::McpServers));
+        assert!(!changes_config(ChangeKind::McpConnections));
     }
 }

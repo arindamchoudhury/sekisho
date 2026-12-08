@@ -2,9 +2,9 @@
 
 These pages describe what Sekisho does **today**, while release 1 is being
 built. The [README](../README.md) describes the whole of release 1, much of
-which doesn't exist yet: the web UI, and calling MCP servers and A2A
-agents through Sekisho (catalogs exist, environments list their entries,
-and `sekisho use` installs them into the coding tools). What these pages
+which doesn't exist yet: the web UI, and calling A2A agents through
+Sekisho. Remote MCP servers are called through each environment's
+[MCP endpoint](mcp.md). What these pages
 describe is built and tested, most of it end to end against agentgateway
 v1.8.1 and Dex v2.46.1. The eight coding tools of release 1 are tested
 end to end too, each installed by `sekisho use` and calling the gateway,

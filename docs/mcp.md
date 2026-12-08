@@ -1,10 +1,24 @@
 # MCP
 
-Sekisho will give each environment one MCP endpoint that coding tools sign
-in to themselves. **That endpoint isn't built yet.** What works today is
-everything before it: registering a client, signing in, getting a token for
-that endpoint, and [connecting your accounts](#connecting-your-accounts) to
-the environment's servers. No tool call uses a connection yet.
+Each environment has one MCP endpoint that coding tools sign in to
+themselves: `SEKISHO_GATEWAY_URL` followed by `/env/<environment>/mcp`.
+Through it a tool uses the environment's remote servers, with your own
+account where a server needs one. What the endpoint accepts and refuses is
+in [The gateway](gateway.md#mcp-requests).
+
+## Using the endpoint
+
+Give a tool the endpoint's URL, and let it sign in, or send an
+[environment key](environments-and-keys.md#environment-keys) as a bearer
+token. `sekisho use` doesn't set the endpoint up yet.
+
+Limits:
+
+- Connecting or disconnecting an account ends your running sessions, so
+  that the tool lists the tools again. A tool that doesn't do that (Cursor
+  was seen not to) shows a newly connected server only after a restart.
+- Servers' own instructions are dropped: they would go into the model's
+  prompt from a server nobody reviewed.
 
 ## How a client registers
 

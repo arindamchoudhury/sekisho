@@ -5,7 +5,8 @@
 //! - `era-old` speaks only 2025-11-25, `era-new` only 2026-07-28;
 //! - `auth-oauth` needs a token from [`crate::upstream_oauth`];
 //! - `scope-a.b` answers 403 `insufficient_scope` to a token without both;
-//! - `fake-heading` adds a `[github]` line to the instructions.
+//! - `fake-heading` adds a `[github]` line to the instructions;
+//! - `no-list-changed` offers no notice when its tools change.
 //!
 //! The tools: `whoami` (every request header), `echo`, `count` (per
 //! session), `slow` (progress every 5 s, `steps` times), `task` (an MCP task
@@ -113,7 +114,13 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
         }));
 
     if modes.contains(&"auth-oauth") {
-        let base = base_url(&parts.headers);
+        let mut base = base_url(&parts.headers);
+        // agentgateway names a server's host without its port.
+        if !base.trim_start_matches("http://").contains(':') {
+            let listen = std::env::var("MOCK_LISTEN").unwrap_or_default();
+            let port = listen.rsplit_once(':').map_or("8000", |(_, port)| port);
+            base = format!("{base}:{port}");
+        }
         let resource = format!("{base}/mcp/{path}");
         let scopes: Vec<&str> = modes
             .iter()
@@ -193,6 +200,7 @@ struct Mock {
     name: String,
     versions: Vec<ProtocolVersion>,
     fake_heading: bool,
+    list_changed: bool,
     count: Arc<AtomicU64>,
 }
 
@@ -209,6 +217,7 @@ impl Mock {
             name: name.to_owned(),
             versions,
             fake_heading: modes.contains(&"fake-heading"),
+            list_changed: !modes.contains(&"no-list-changed"),
             count: Arc::default(),
         }
     }
@@ -258,11 +267,15 @@ impl ServerHandler for Mock {
         let mut info = ServerConfig::default();
         info.capabilities = ServerCapabilities::builder()
             .enable_tools()
-            .enable_tool_list_changed()
             .enable_prompts()
             .enable_resources()
             .enable_tasks()
             .build();
+        if self.list_changed
+            && let Some(tools) = info.capabilities.tools.as_mut()
+        {
+            tools.list_changed = Some(true);
+        }
         info.instructions = Some(instructions);
         if let Some(newest) = self.versions.last() {
             info.protocol_version = newest.clone();
