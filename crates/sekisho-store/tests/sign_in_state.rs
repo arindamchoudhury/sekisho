@@ -6,7 +6,8 @@ use std::time::Duration as StdDuration;
 use sekisho_core::keys::hash_secret;
 use sekisho_core::names::{EnvName, ModelName};
 use sekisho_store::{
-    AuthFlow, ChangeKind, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode, RefreshCheck, Store,
+    AuthFlow, ChangeKind, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode, NewConsent,
+    RefreshCheck, Store,
 };
 use time::{Duration, OffsetDateTime};
 use tokio_stream::StreamExt;
@@ -232,6 +233,7 @@ async fn requests_and_codes_work_once_and_expire() {
             redirect_uri: "http://127.0.0.1:8123/callback".into(),
             client_state: Some("client-state".into()),
             code_challenge: "client-challenge".into(),
+            resource: Some("https://gw.test/env/dev/mcp".into()),
         },
         dex_verifier: "dex-pkce-verifier-value".into(),
         nonce: "dex-nonce".into(),
@@ -279,6 +281,7 @@ async fn requests_and_codes_work_once_and_expire() {
         redirect_uri: "http://127.0.0.1:8123/callback".into(),
         code_challenge: "client-challenge".into(),
         user: ada,
+        resource: Some("https://gw.test/env/dev/mcp".into()),
     };
     let code = store.save_code(new_code(), t).await.unwrap();
     let code_sha: Vec<u8> = sqlx::query_scalar("select code_sha256 from auth_codes")
@@ -297,13 +300,15 @@ async fn requests_and_codes_work_once_and_expire() {
             &grant.client_id,
             &grant.redirect_uri,
             &grant.code_challenge,
-            grant.user
+            grant.user,
+            &grant.resource
         ),
         (
             &want.client_id,
             &want.redirect_uri,
             &want.code_challenge,
-            want.user
+            want.user,
+            &want.resource
         )
     );
     assert_eq!(store.take_code(&code, t).await.unwrap(), None);
@@ -888,4 +893,78 @@ async fn idp_checks_are_claimed_once_a_day() {
     assert!(b.iter().all(|id| !a_set.contains(id)), "{a:?} {b:?}");
     let all: HashSet<Uuid> = a.into_iter().chain(b).collect();
     assert_eq!(all, due.into_iter().collect::<HashSet<Uuid>>());
+}
+
+#[tokio::test]
+async fn a_session_keeps_the_resource_it_is_for() {
+    let (store, _) = common::store().await;
+    let ada = person(&store, "ada@example.com").await;
+    let t = t0();
+    let resource = "https://gw.test/env/dev/mcp";
+    let (session, token) = store
+        .create_session_for(ada, "sekisho-pi", Some(resource), t)
+        .await
+        .unwrap();
+    assert_eq!(session.resource.as_deref(), Some(resource));
+    match store.begin_refresh(&token, "sekisho-pi", t).await.unwrap() {
+        RefreshCheck::Live(lock) => {
+            assert_eq!(lock.session().resource.as_deref(), Some(resource));
+        }
+        other => panic!("expected Live, got {other:?}"),
+    }
+    let (cli, _) = store.create_session(ada, CLI, t).await.unwrap();
+    assert_eq!(cli.resource, None);
+}
+
+#[tokio::test]
+async fn a_consent_is_approved_once_and_taken_once() {
+    let (store, _) = common::store().await;
+    let ada = person(&store, "ada@example.com").await;
+    let t = t0();
+    let new = || NewConsent {
+        user: ada,
+        client_id: "sekisho-pi".into(),
+        client_name: "Pi".into(),
+        redirect_uri: "http://127.0.0.1:9/callback".into(),
+        client_state: Some("client-state".into()),
+        code_challenge: "client-challenge".into(),
+        resource: "https://gw.test/env/dev/mcp".into(),
+        browser_sha256: [7; 32],
+    };
+    let id = store.save_consent(new(), t).await.unwrap();
+    let stored: Vec<u8> = sqlx::query_scalar("select id_sha256 from consents")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, hash_secret(&id));
+    let read = store.consent(&id, t).await.unwrap().expect("the consent");
+    assert_eq!(read.request, new());
+    assert!(!read.approved);
+    // Not yet approved: there is nothing to continue.
+    assert_eq!(store.take_approved_consent(&id, t).await.unwrap(), None);
+    assert!(store.approve_consent(&id, t).await.unwrap());
+    assert!(!store.approve_consent(&id, t).await.unwrap());
+    assert!(store.consent(&id, t).await.unwrap().unwrap().approved);
+    assert_eq!(
+        store.take_approved_consent(&id, t).await.unwrap(),
+        Some(new())
+    );
+    assert_eq!(store.take_approved_consent(&id, t).await.unwrap(), None);
+    assert!(!store.delete_consent(&id).await.unwrap());
+
+    let denied = store.save_consent(new(), t).await.unwrap();
+    assert!(store.delete_consent(&denied).await.unwrap());
+    assert_eq!(store.consent(&denied, t).await.unwrap(), None);
+
+    // Ten minutes, whatever was done in them.
+    let late = store.save_consent(new(), t).await.unwrap();
+    let approved = store.save_consent(new(), t).await.unwrap();
+    store.approve_consent(&approved, t).await.unwrap();
+    let after = t + Duration::minutes(10);
+    assert_eq!(store.consent(&late, after).await.unwrap(), None);
+    assert!(!store.approve_consent(&late, after).await.unwrap());
+    assert_eq!(
+        store.take_approved_consent(&approved, after).await.unwrap(),
+        None
+    );
 }

@@ -15,6 +15,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use ipnet::IpNet;
+use sekisho_auth::consent::NoServers;
 use sekisho_auth::dex::{DEX_TIMEOUT, Dex};
 use sekisho_auth::{AuthState, McpSignIn};
 use sekisho_core::keys::hash_secret;
@@ -127,6 +128,7 @@ impl AppState {
             clock: Arc::new(OffsetDateTime::now_utc),
             access_lifetime: settings.access_token_lifetime,
             mcp: Arc::new(McpSignIn::new(settings.trusted_proxies, false)),
+            consent_servers: Arc::new(NoServers),
         };
         Self {
             inner: Arc::new(Inner {

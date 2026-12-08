@@ -43,6 +43,9 @@ pub enum AuthFlow {
         client_state: Option<String>,
         /// The client's PKCE `S256` challenge.
         code_challenge: String,
+        /// The MCP endpoint the sign-in is for (RFC 8707); `None` for the
+        /// CLI.
+        resource: Option<String>,
     },
     /// The device flow: the device this sign-in approves.
     Device(Device),
@@ -80,6 +83,8 @@ pub struct CodeGrant {
     pub redirect_uri: String,
     pub code_challenge: String,
     pub user: Uuid,
+    /// The MCP endpoint the sign-in is for; `None` for the CLI.
+    pub resource: Option<String>,
 }
 
 /// What [`Store::save_code`] takes.
@@ -210,19 +215,23 @@ impl Store {
         now: OffsetDateTime,
     ) -> Result<String> {
         let state = random_secret();
-        let (kind, redirect_uri, client_state, code_challenge, device) = match &request.flow {
+        let (kind, redirect_uri, client_state, code_challenge, resource, device) = match &request
+            .flow
+        {
             AuthFlow::Code {
                 redirect_uri,
                 client_state,
                 code_challenge,
+                resource,
             } => (
                 "code",
                 Some(redirect_uri.as_str()),
                 client_state.as_deref(),
                 Some(code_challenge.as_str()),
+                resource.as_deref(),
                 None,
             ),
-            AuthFlow::Device(device) => ("device", None, None, None, Some(&device.key[..])),
+            AuthFlow::Device(device) => ("device", None, None, None, None, Some(&device.key[..])),
         };
         let mut tx = self.pool.begin().await?;
         sqlx::query("delete from auth_requests where expires_at <= $1")
@@ -231,8 +240,8 @@ impl Store {
             .await?;
         sqlx::query(
             "insert into auth_requests (state_sha256, kind, client_id, redirect_uri, \
-             client_state, code_challenge, device_sha256, verifier_ciphertext, nonce, expires_at) \
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+             client_state, code_challenge, device_sha256, verifier_ciphertext, nonce, expires_at, \
+             resource) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(&hash_secret(&state)[..])
         .bind(kind)
@@ -244,6 +253,7 @@ impl Store {
         .bind(secret_box.seal(request.dex_verifier.as_bytes()))
         .bind(&request.nonce)
         .bind(now + AUTH_REQUEST_LIFETIME)
+        .bind(resource)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -262,7 +272,7 @@ impl Store {
         let row = sqlx::query(
             "delete from auth_requests where state_sha256 = $1 returning kind, client_id, \
              redirect_uri, client_state, code_challenge, device_sha256, verifier_ciphertext, \
-             nonce, expires_at",
+             nonce, expires_at, resource",
         )
         .bind(&hash_secret(state)[..])
         .fetch_optional(&mut *tx)
@@ -285,6 +295,7 @@ impl Store {
                 code_challenge: row
                     .try_get::<Option<String>, _>("code_challenge")?
                     .ok_or_else(|| bad_column("auth request code_challenge", "null"))?,
+                resource: row.try_get("resource")?,
             },
             "device" => {
                 let key = row
@@ -323,7 +334,7 @@ impl Store {
             .await?;
         sqlx::query(
             "insert into auth_codes (code_sha256, client_id, redirect_uri, code_challenge, \
-             user_id, expires_at) values ($1, $2, $3, $4, $5, $6)",
+             user_id, expires_at, resource) values ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(&hash_secret(&code)[..])
         .bind(&grant.client_id)
@@ -331,6 +342,7 @@ impl Store {
         .bind(&grant.code_challenge)
         .bind(grant.user)
         .bind(now + CODE_LIFETIME)
+        .bind(&grant.resource)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -344,22 +356,23 @@ impl Store {
     pub async fn take_code(&self, code: &str, now: OffsetDateTime) -> Result<Option<CodeGrant>> {
         let code_sha256 = hash_secret(code);
         let mut tx = self.pool.begin().await?;
-        let row: Option<(String, String, String, Uuid)> = sqlx::query_as(
+        let row: Option<(String, String, String, Uuid, Option<String>)> = sqlx::query_as(
             "update auth_codes set used_at = $2 \
              where code_sha256 = $1 and used_at is null and expires_at > $2 \
-             returning client_id, redirect_uri, code_challenge, user_id",
+             returning client_id, redirect_uri, code_challenge, user_id, resource",
         )
         .bind(&code_sha256[..])
         .bind(now)
         .fetch_optional(&mut *tx)
         .await?;
-        if let Some((client_id, redirect_uri, code_challenge, user)) = row {
+        if let Some((client_id, redirect_uri, code_challenge, user, resource)) = row {
             tx.commit().await?;
             return Ok(Some(CodeGrant {
                 client_id,
                 redirect_uri,
                 code_challenge,
                 user,
+                resource,
             }));
         }
         let reused: Option<Option<Uuid>> = sqlx::query_scalar(

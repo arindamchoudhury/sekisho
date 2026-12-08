@@ -15,7 +15,7 @@ use sekisho_core::session_token::{
     AUDIENCE, SessionClaims, SigningKey, issue, looks_like_jwt, unverified_audience, verify,
     verify_for_resource,
 };
-use sekisho_store::{CodeGrant, RefreshCheck, StoreError};
+use sekisho_store::{CodeGrant, RefreshCheck, Session, StoreError};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tracing::{error, info, warn};
@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use crate::AuthState;
 use crate::clients::{self, AUTHORIZATION_CODE, Client, ClientError, DEVICE_CODE, REFRESH_TOKEN};
+use crate::consent::may_use;
 use crate::device;
 use crate::oauth::{Params, s256};
 use crate::revalidate::{Revalidation, record, revalidate_session};
@@ -137,23 +138,55 @@ pub(crate) async fn signing_key(
     }
 }
 
+pub(crate) fn invalid_target() -> Response {
+    oauth_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_target",
+        Some("the resource isn't the one this sign-in is for"),
+    )
+}
+
+/// Whether the request names no other resource than the sign-in's: it may
+/// leave it out, but not change it (RFC 8707).
+pub(crate) fn same_resource(params: &Params, bound: Option<&str>) -> bool {
+    match params.resource() {
+        Ok(None) => true,
+        Ok(asked) => asked == bound,
+        Err(()) => false,
+    }
+}
+
+/// Whether the person may still use the environment the tokens are for.
+/// Sekisho's own tokens are for none.
+async fn still_allowed(
+    state: &AuthState,
+    user: Uuid,
+    resource: Option<&str>,
+) -> Result<bool, StoreError> {
+    let Some(resource) = resource else {
+        return Ok(true);
+    };
+    match parse_mcp_resource(state.cache.gateway_url(), resource) {
+        Some(env) => may_use(&state.store, user, &env).await,
+        None => Ok(false),
+    }
+}
+
 /// The token answer: a new access token for the session, and its refresh
 /// token.
 pub(crate) fn tokens(
     state: &AuthState,
     key: &SigningKey,
-    user: Uuid,
-    session: Uuid,
-    client: &Client,
+    session: &Session,
     refresh_token: &str,
     now: OffsetDateTime,
 ) -> Response {
     let claims = SessionClaims {
         iss: state.issuer(),
-        sub: user.to_string(),
-        aud: AUDIENCE.to_owned(),
-        sid: session.to_string(),
-        client_id: client.id.clone(),
+        sub: session.user_id.to_string(),
+        aud: session.resource.as_deref().unwrap_or(AUDIENCE).to_owned(),
+        sid: session.id.to_string(),
+        client_id: session.client_id.clone(),
         iat: now.unix_timestamp(),
         exp: (now + state.access_lifetime).unix_timestamp(),
     };
@@ -247,9 +280,17 @@ async fn redeem_code(state: &AuthState, client: &Client, params: &Params) -> Res
     if !grant_holds(&grant, &client.id, redirect_uri, verifier) {
         return invalid_grant();
     }
+    if !same_resource(params, grant.resource.as_deref()) {
+        return invalid_target();
+    }
     match state.store.user(&grant.user).await {
         Ok(user) if user.disabled_at.is_none() => {}
         Ok(_) | Err(StoreError::NotFound) => return invalid_grant(),
+        Err(e) => return server_error(&e),
+    }
+    match still_allowed(state, grant.user, grant.resource.as_deref()).await {
+        Ok(true) => {}
+        Ok(false) => return invalid_grant(),
         Err(e) => return server_error(&e),
     }
     let key = match signing_key(state, now).await {
@@ -258,7 +299,7 @@ async fn redeem_code(state: &AuthState, client: &Client, params: &Params) -> Res
     };
     let (session, refresh_token) = match state
         .store
-        .create_session(grant.user, &client.id, now)
+        .create_session_for(grant.user, &client.id, grant.resource.as_deref(), now)
         .await
     {
         Ok(created) => created,
@@ -273,15 +314,7 @@ async fn redeem_code(state: &AuthState, client: &Client, params: &Params) -> Res
         Err(e) => return server_error(&e),
     }
     info!(user = %grant.user, session = %session.id, "opened a session");
-    tokens(
-        state,
-        &key,
-        grant.user,
-        session.id,
-        client,
-        &refresh_token,
-        now,
-    )
+    tokens(state, &key, &session, &refresh_token, now)
 }
 
 /// A refresh token for a new access token: the person is re-checked at Dex
@@ -315,6 +348,10 @@ async fn refresh(state: &AuthState, client: &Client, params: &Params) -> Respons
         ) => return invalid_grant(),
         Err(e) => return server_error(&e),
     };
+    // Dropping the lock rotates nothing.
+    if !same_resource(params, lock.session().resource.as_deref()) {
+        return invalid_target();
+    }
     if let Err(no_key) = signing_key(state, state.now()).await {
         return no_key.answer();
     }
@@ -350,15 +387,13 @@ async fn refresh(state: &AuthState, client: &Client, params: &Params) -> Respons
         Err(Revalidation::Refused | Revalidation::Disabled) => return invalid_grant(),
         Err(_) => return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", None),
     }
-    tokens(
-        state,
-        &key,
-        session.user_id,
-        session.id,
-        client,
-        &refresh_token,
-        now,
-    )
+    // After `record`, so the groups Dex just confirmed are the ones checked.
+    match still_allowed(state, session.user_id, session.resource.as_deref()).await {
+        Ok(true) => {}
+        Ok(false) => return invalid_grant(),
+        Err(e) => return server_error(&e),
+    }
+    tokens(state, &key, &session, &refresh_token, now)
 }
 
 /// `POST /oauth/revoke` (RFC 7009): a refresh token or an access token ends
@@ -432,6 +467,7 @@ mod tests {
             redirect_uri: "http://127.0.0.1:9/cb".to_owned(),
             code_challenge: s256(verifier),
             user: Uuid::nil(),
+            resource: None,
         }
     }
 

@@ -41,6 +41,8 @@ pub struct Session {
     pub id: Uuid,
     pub user_id: Uuid,
     pub client_id: String,
+    /// The MCP endpoint its tokens are bound to; `None` for the CLI.
+    pub resource: Option<String>,
     pub created_at: OffsetDateTime,
     pub idle_expires_at: OffsetDateTime,
     pub last_refreshed_at: Option<OffsetDateTime>,
@@ -49,7 +51,7 @@ pub struct Session {
 /// The columns [`from_row`] reads, with `ended_at` and `rotated_at`.
 macro_rules! session_columns {
     () => {
-        "id, user_id, client_id, created_at, idle_expires_at, last_refreshed_at, ended_at, \
+        "id, user_id, client_id, resource, created_at, idle_expires_at, last_refreshed_at, ended_at, \
          rotated_at"
     };
 }
@@ -59,6 +61,7 @@ fn from_row(row: &PgRow) -> Result<Session> {
         id: row.try_get("id")?,
         user_id: row.try_get("user_id")?,
         client_id: row.try_get("client_id")?,
+        resource: row.try_get("resource")?,
         created_at: row.try_get("created_at")?,
         idle_expires_at: row.try_get("idle_expires_at")?,
         last_refreshed_at: row.try_get("last_refreshed_at")?,
@@ -248,10 +251,21 @@ impl Store {
         client_id: &str,
         now: OffsetDateTime,
     ) -> Result<(Session, String)> {
+        self.create_session_for(user, client_id, None, now).await
+    }
+
+    /// [`Store::create_session`] with tokens bound to `resource`.
+    pub async fn create_session_for(
+        &self,
+        user: Uuid,
+        client_id: &str,
+        resource: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<(Session, String)> {
         let token = random_secret();
         let row = sqlx::query(concat!(
             "insert into sessions (user_id, client_id, refresh_sha256, idle_expires_at, \
-             created_at) values ($1, $2, $3, $4, $5) returning ",
+             created_at, resource) values ($1, $2, $3, $4, $5, $6) returning ",
             session_columns!()
         ))
         .bind(user)
@@ -259,6 +273,7 @@ impl Store {
         .bind(&hash_secret(&token)[..])
         .bind(now + SESSION_IDLE)
         .bind(now)
+        .bind(resource)
         .fetch_one(&self.pool)
         .await?;
         client_used(&mut *self.pool.acquire().await?, client_id, now).await?;

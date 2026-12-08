@@ -3,7 +3,7 @@
 //!
 //! [`router`] serves RFC 8414 metadata, the signing keys, the authorisation
 //! code flow with PKCE and the RFC 8628 device flow (every sign-in goes
-//! through Dex), the token endpoint (codes, device codes and refresh tokens,
+//! through Dex), the approval an MCP client needs ([`consent`]), the token endpoint (codes, device codes and refresh tokens,
 //! each refresh re-checked at Dex) and RFC 7009 revocation. [`sweep`]
 //! re-checks the owners of environment keys at Dex once a day. [`local`]
 //! runs local accounts: the first admin on `/setup`, setup links, resets
@@ -11,6 +11,7 @@
 
 pub mod cimd;
 pub mod clients;
+pub mod consent;
 mod device;
 pub mod dex;
 pub mod local;
@@ -56,6 +57,8 @@ pub struct AuthState {
     pub access_lifetime: time::Duration,
     /// What MCP clients' sign-ins share.
     pub mcp: Arc<McpSignIn>,
+    /// The servers a person can connect while approving an MCP client.
+    pub consent_servers: Arc<dyn consent::ConsentServers>,
 }
 
 /// One per replica: metadata documents, registration's limits and the
@@ -115,6 +118,11 @@ pub fn router(state: AuthState) -> Router {
         .route("/oauth/jwks", get(oauth::jwks))
         .route("/oauth/authorize", get(oauth::authorize))
         .route("/oauth/callback", get(oauth::callback))
+        .route(
+            "/oauth/consent/{id}",
+            get(consent::page).post(consent::decide),
+        )
+        .route("/oauth/consent/{id}/connect", get(consent::connect))
         .route(
             "/oauth/device_authorization",
             post(device::device_authorization),

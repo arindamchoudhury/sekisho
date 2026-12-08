@@ -23,8 +23,8 @@ use crate::oauth::{DexAnswer, Params, finish_sign_in, to_dex};
 use crate::pages::{self, escape};
 use crate::tokens::client_of;
 use crate::tokens::{
-    form as form_params, invalid_grant, invalid_request, no_store, oauth_error, server_error,
-    signing_key, tokens,
+    form as form_params, invalid_grant, invalid_request, invalid_target, no_store, oauth_error,
+    same_resource, server_error, signing_key, tokens,
 };
 
 const TITLE: &str = "Sign in a device";
@@ -73,6 +73,10 @@ pub(crate) async fn device_authorization(
     };
     if !client.allows(DEVICE_CODE) {
         return oauth_error(StatusCode::BAD_REQUEST, "unauthorized_client", None);
+    }
+    // Only the CLI has this flow, and its tokens are for no one resource.
+    if !same_resource(&params, None) {
+        return invalid_target();
     }
     let started = match state.store.create_device(&client.id, state.now()).await {
         Ok(started) => started,
@@ -346,6 +350,9 @@ pub(crate) async fn redeem(state: &AuthState, client: &Client, params: &Params) 
     let Some(device_code) = params.get("device_code") else {
         return invalid_request("device_code is missing");
     };
+    if !same_resource(params, None) {
+        return invalid_target();
+    }
     let now = state.now();
     // The key first: an approved device's tokens are issued only once.
     let key = match signing_key(state, now).await {
@@ -379,5 +386,5 @@ pub(crate) async fn redeem(state: &AuthState, client: &Client, params: &Params) 
         Err(e) => return server_error(&e),
     };
     info!(%user, session = %session.id, "opened a session for a device");
-    tokens(state, &key, user, session.id, client, &refresh_token, now)
+    tokens(state, &key, &session, &refresh_token, now)
 }

@@ -19,9 +19,10 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sekisho_core::keys::{hash_secret, random_secret, verify_secret};
+use sekisho_core::routes::parse_mcp_resource;
 use sekisho_store::{
-    AUTH_REQUEST_LIFETIME, AuthFlow, AuthRequest, CodeGrant, NewAuthRequest, SignInOutcome,
-    StoreError,
+    AUTH_REQUEST_LIFETIME, AuthFlow, AuthRequest, CodeGrant, NewAuthRequest, NewConsent,
+    SignInOutcome, StoreError,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -34,36 +35,55 @@ use crate::AuthState;
 use crate::clients::{self, AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN};
 use crate::dex::{DEX_TIMEOUT, DexError};
 use crate::revalidate::sign_in_of;
-use crate::{device, pages};
+use crate::{consent, device, pages};
 
 /// The longest client `state` Sekisho keeps for a sign-in.
 const MAX_CLIENT_STATE: usize = 1024;
 
 /// Form or query parameters (RFC 6749 section 3.1): a parameter given twice
-/// is an error, and one with an empty value counts as absent.
-pub(crate) struct Params(HashMap<String, String>);
+/// is an error, and one with an empty value counts as absent. `resource` may
+/// be repeated (RFC 8707), which Sekisho refuses as its own error.
+pub(crate) struct Params {
+    values: HashMap<String, String>,
+    resources_repeated: bool,
+}
 
 impl Params {
     /// Parses `application/x-www-form-urlencoded`. `Err` names a parameter
     /// given twice.
     pub(crate) fn parse(raw: &[u8]) -> Result<Self, String> {
-        let mut params = HashMap::new();
+        let mut values = HashMap::new();
+        let mut resources_repeated = false;
         for (name, value) in url::form_urlencoded::parse(raw) {
-            if params
+            if values
                 .insert(name.clone().into_owned(), value.into_owned())
                 .is_some()
             {
-                return Err(name.into_owned());
+                if name != "resource" {
+                    return Err(name.into_owned());
+                }
+                resources_repeated = true;
             }
         }
-        Ok(Self(params))
+        Ok(Self {
+            values,
+            resources_repeated,
+        })
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&str> {
-        self.0
+        self.values
             .get(name)
             .map(String::as_str)
             .filter(|v| !v.is_empty())
+    }
+
+    /// The one `resource` asked for, if any. `Err` when there are several.
+    pub(crate) fn resource(&self) -> Result<Option<&str>, ()> {
+        if self.resources_repeated {
+            return Err(());
+        }
+        Ok(self.get("resource"))
     }
 }
 
@@ -104,7 +124,7 @@ pub(crate) fn redirect(location: &str) -> Response {
 }
 
 /// Back to the client's `redirect_uri` with `params`, its `state` and `iss`.
-fn to_client(
+pub(crate) fn to_client(
     state: &AuthState,
     redirect_uri: &str,
     params: &[(&str, &str)],
@@ -266,16 +286,28 @@ pub(crate) async fn authorize(
     if client_state.is_some_and(|s| s.len() > MAX_CLIENT_STATE) {
         return deny("invalid_request", "state is too long");
     }
-    // Until a person can approve an MCP client and its token is bound to one
-    // endpoint, it gets none: this flow's tokens are the CLI's.
-    if client.needs_resource() {
-        return deny("access_denied", "Sekisho can't sign this client in yet");
-    }
+    // Every client but the CLI names the one MCP endpoint its tokens are for
+    // (RFC 8707), whether or not that environment exists.
+    let resource = match (client.needs_resource(), params.resource()) {
+        (false, Ok(None)) => None,
+        (true, Ok(Some(resource)))
+            if parse_mcp_resource(state.cache.gateway_url(), resource).is_some() =>
+        {
+            Some(resource.to_owned())
+        }
+        _ => {
+            return deny(
+                "invalid_target",
+                "name one MCP endpoint of this Sekisho as resource; the CLI names none",
+            );
+        }
+    };
 
     let flow = AuthFlow::Code {
         redirect_uri: redirect_uri.to_owned(),
         client_state: client_state.map(str::to_owned),
         code_challenge: code_challenge.to_owned(),
+        resource,
     };
     match to_dex(&state, &client.id, flow).await {
         Ok(response) => response,
@@ -455,12 +487,13 @@ async fn finish(
         );
     }
     let answer = DexAnswer::of(params);
-    let (redirect_uri, client_state, code_challenge) = match request.flow {
+    let (redirect_uri, client_state, code_challenge, resource) = match request.flow {
         AuthFlow::Code {
             redirect_uri,
             client_state,
             code_challenge,
-        } => (redirect_uri, client_state, code_challenge),
+            resource,
+        } => (redirect_uri, client_state, code_challenge, resource),
         AuthFlow::Device(found) => {
             return device::finish(state, answer, request.dex_verifier, request.nonce, found).await;
         }
@@ -480,26 +513,59 @@ async fn finish(
         let dex_code = dex_code.to_owned();
         let (client_id, redirect_uri) = (request.client_id, redirect_uri.clone());
         let (dex_verifier, nonce) = (request.dex_verifier, request.nonce);
+        let client_state = client_state.clone();
         tokio::spawn(async move {
             let user = finish_sign_in(&state, &dex_code, &dex_verifier, &nonce).await?;
+            // An MCP client's code comes only after the person approves it.
+            if let Some(resource) = resource {
+                let client = match clients::resolve(&state, &client_id).await {
+                    Ok(Some(client)) => client,
+                    Ok(None) => return Err("access_denied"),
+                    Err(e) => {
+                        warn!(error = %e, "couldn't look up a client");
+                        return Err("temporarily_unavailable");
+                    }
+                };
+                let request = NewConsent {
+                    user,
+                    client_id,
+                    client_name: client.name,
+                    redirect_uri,
+                    client_state,
+                    code_challenge,
+                    resource,
+                    browser_sha256: [0; 32],
+                };
+                return consent::open(&state, request).await.map_err(|e| {
+                    error!(%user, error = %e, "couldn't keep a consent");
+                    "server_error"
+                });
+            }
             let grant = CodeGrant {
                 client_id,
-                redirect_uri,
+                redirect_uri: redirect_uri.clone(),
                 code_challenge,
                 user,
+                resource: None,
             };
-            state
+            let code = state
                 .store
                 .save_code(grant, state.now())
                 .await
                 .map_err(|e| {
                     error!(%user, error = %e, "couldn't make an authorisation code");
                     "server_error"
-                })
+                })?;
+            Ok(to_client(
+                &state,
+                &redirect_uri,
+                &[("code", &code)],
+                client_state.as_deref(),
+            ))
         })
     };
     match finish.await {
-        Ok(Ok(code)) => back(&[("code", &code)]),
+        Ok(Ok(response)) => response,
         Ok(Err(error)) => back(&[("error", error)]),
         Err(e) => {
             error!(error = %e, "a sign-in failed");

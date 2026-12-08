@@ -296,25 +296,3 @@ async fn the_metadata_names_what_registration_is_on() {
     let reply = t.send(registration("203.0.113.1", &good())).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
 }
-
-#[tokio::test]
-async fn an_mcp_client_cannot_sign_in_before_it_can_be_approved() {
-    let t = setup().await;
-    let (_, challenge) = pkce();
-    let reply = t
-        .authorize(&[
-            ("response_type", "code"),
-            ("client_id", "sekisho-claude-code"),
-            ("redirect_uri", "http://localhost:4000/callback"),
-            ("code_challenge", &challenge),
-            ("code_challenge_method", "S256"),
-        ])
-        .await;
-    let back = reply.location();
-    assert_eq!(
-        back.host_str(),
-        Some("localhost"),
-        "never on to Dex: {back}"
-    );
-    assert_eq!(query(&back)["error"], "access_denied");
-}

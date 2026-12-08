@@ -6,6 +6,7 @@
 pub mod address;
 mod budgets;
 mod catalog;
+mod consents;
 mod dex_tokens;
 mod environments;
 mod error;
@@ -33,6 +34,7 @@ pub use catalog::{
     Quarantine, QuarantineRecord, ResolveError, Revision, Source, SourcePatch, SyncFound,
     SyncOutcome, SyncOutcomeKind, SyncRecord, SyncReport, SyncSummary, ToolkitMember,
 };
+pub use consents::{CONSENT_LIFETIME, Consent, NewConsent};
 pub use dex_tokens::{DexTokenLock, IDP_CHECK_EVERY};
 pub use environments::{Delivered, EffectiveDefaults, EnvEntry, Environment, EnvironmentSpec};
 pub use error::{FieldError, StoreError};

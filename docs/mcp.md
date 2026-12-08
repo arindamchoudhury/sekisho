@@ -1,10 +1,9 @@
 # MCP
 
 Sekisho will give each environment one MCP endpoint that coding tools sign
-in to themselves. **That endpoint isn't built yet, and an MCP client can't
-finish signing in:** `/oauth/authorize` checks the client and its redirect
-address, then sends it back `access_denied`. What works today is the first
-part, registering a client, and its settings.
+in to themselves. **That endpoint isn't built yet.** What works today is
+everything before it: registering a client, signing in and getting a token
+for that endpoint.
 
 ## How a client registers
 
@@ -75,6 +74,49 @@ others 30 days after their last use.
 Behind a proxy or load balancer, list it in
 [`SEKISHO_TRUSTED_PROXIES`](running.md#settings), or everyone shares the
 proxy's one allowance.
+
+## Signing in
+
+A client uses the authorization code flow with PKCE and names the endpoint
+its tokens are for in `resource` (RFC 8707):
+`SEKISHO_GATEWAY_URL` followed by `/env/<environment>/mcp`. A missing,
+repeated or different value is refused with `invalid_target`. The token
+request may leave `resource` out, but can't change it.
+
+After signing in through Dex, the person sees two pages:
+
+1. **Approve an application:** the client's name, the host the answer goes
+   to, the environment and their own email address, with *Approve* and
+   *Deny*. For a metadata document it also shows the document's host and says
+   Sekisho can't check the name. For a client with no `https` redirect
+   address it warns that any program on the computer can claim to be it:
+   approve only a sign-in you started.
+2. **Connect your accounts:** the environment's servers that use the
+   person's own account, what Sekisho will ask each for, and *Continue*.
+   No server can be connected yet, so this page is skipped.
+
+The client gets a code only after that. *Deny* answers `access_denied`. The
+pages work for 10 minutes, once, and only in the browser that signed in.
+
+Someone who may not use the environment gets the same page as for one that
+doesn't exist, and can only go back to the application.
+
+### What the token can do
+
+Its `aud` is that one endpoint, so the API and the gateway's other routes
+refuse it. Access tokens and refresh tokens work as
+[for the CLI](people-and-sign-in.md#tokens). Sekisho checks the person's
+access again when the client exchanges the code and at every refresh; once
+it is gone, the answer is `invalid_grant`.
+
+### Ending it
+
+`sekisho logout` ends the CLI's session, not a tool's. A tool's session ends:
+
+- when the tool signs out through `/oauth/revoke`, if it does that;
+- when an admin disables or [offboards](people-and-sign-in.md#offboarding)
+  the person;
+- after 30 days without a refresh.
 
 ## Redirect addresses
 
