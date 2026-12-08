@@ -13,6 +13,7 @@ pub mod routes;
 pub mod secret;
 pub mod secret_box;
 pub mod session_token;
+pub mod subject_token;
 pub mod window;
 
 /// The header a coding tool names itself in on each model call (D227):

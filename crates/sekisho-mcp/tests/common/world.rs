@@ -169,6 +169,64 @@ pub fn env() -> EnvName {
 }
 
 impl World {
+    /// The source's next commit with `servers`, applied, and `uses` of them
+    /// in the environment.
+    pub async fn resync(&self, servers: &[(&str, String)], uses: &[&str]) {
+        let source = SourceName::parse("tools").unwrap();
+        let entries = servers
+            .iter()
+            .map(|(name, url)| {
+                FoundEntry::from_checked(entry(name, format!("{}{url}", self.mock), &|_| {}))
+            })
+            .collect();
+        let now = OffsetDateTime::now_utc();
+        self.store
+            .record_sync(
+                &self.sb,
+                &source,
+                SyncRecord {
+                    settings_at: None,
+                    commit: Some(Uuid::new_v4().to_string()),
+                    started_at: now,
+                    finished_at: now,
+                    outcome: SyncOutcome::Ok(SyncFound {
+                        entries,
+                        refused: Vec::new(),
+                        warnings: Vec::new(),
+                        vmcps: Vec::new(),
+                        environments: serde_json::Value::Null,
+                    }),
+                },
+                now + time::Duration::hours(1),
+            )
+            .await
+            .unwrap();
+        self.store.apply_source(&source, now).await.unwrap();
+        self.set_servers(uses).await;
+    }
+
+    pub async fn set_servers(&self, uses: &[&str]) {
+        let mcp_servers = uses
+            .iter()
+            .map(|name| McpServerUse {
+                server: EntryRef::parse(name).unwrap(),
+                tools: None,
+                scopes: None,
+            })
+            .collect();
+        self.store
+            .upsert_environment(
+                EnvironmentSpec {
+                    access_groups: vec!["github/eng".into()],
+                    mcp_servers,
+                    ..EnvironmentSpec::new(env())
+                },
+                self.user,
+            )
+            .await
+            .unwrap();
+    }
+
     /// A link, used as a signed-in browser would, up to the server's answer.
     pub async fn authorize(&self, target: &str) -> (Started, Answer) {
         let (url, _) = sekisho_mcp::connect_link(&self.state, self.user, &env(), target, None)

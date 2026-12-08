@@ -3584,6 +3584,7 @@ dependencies = [
  "sha2 0.11.1",
  "thiserror",
  "time",
+ "uuid",
 ]
 
 [[package]]
@@ -3652,6 +3653,7 @@ dependencies = [
  "base64 0.23.1",
  "http",
  "reqwest",
+ "rmcp",
  "sekisho-catalog",
  "sekisho-core",
  "sekisho-outbound",
@@ -3664,7 +3666,9 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]

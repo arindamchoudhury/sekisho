@@ -39,7 +39,7 @@ pub use consents::{CONSENT_LIFETIME, Consent, NewConsent};
 pub use dex_tokens::{DexTokenLock, IDP_CHECK_EVERY};
 pub use environments::{Delivered, EffectiveDefaults, EnvEntry, Environment, EnvironmentSpec};
 pub use error::{FieldError, StoreError};
-pub use install::PackageRegistries;
+pub use install::{GatewaySecrets, PackageRegistries};
 pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
 pub use mcp::{
     CONNECT_LINK_LIFETIME, ConnectFlow, ConnectLink, ConnectionInfo, ConnectionKey, ConnectionLock,

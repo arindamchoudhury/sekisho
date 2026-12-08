@@ -309,7 +309,7 @@ pub fn register_with_dex(state: &AppState, retry: Duration) -> JoinHandle<()> {
 }
 
 fn internal_targets(hooks: &HookTargets) -> Vec<(String, u16)> {
-    [&hooks.authz_http, &hooks.grpc]
+    [&hooks.authz_http, &hooks.grpc, &hooks.services]
         .into_iter()
         .filter_map(|target| target.rsplit_once(':'))
         .filter_map(|(host, port)| Some((host.to_owned(), port.parse().ok()?)))

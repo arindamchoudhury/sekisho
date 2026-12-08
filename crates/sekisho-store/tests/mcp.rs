@@ -798,3 +798,40 @@ async fn a_connect_sign_in_waits_for_dex() {
     let got = t.take_auth_request(&sb, &state, now()).await.unwrap();
     assert_eq!(got, Some(request));
 }
+
+#[tokio::test]
+async fn replicas_share_the_gateways_secrets_and_the_table_holds_them_sealed() {
+    let (store, sb) = sekisho_testkit::store().await;
+    let (a, b) = tokio::join!(store.gateway_secrets(&sb), store.gateway_secrets(&sb));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.exchange_secret, b.exchange_secret);
+    assert!(a.exchange_secret.len() >= 32);
+    let subject = sekisho_core::subject_token::Subject {
+        user: uuid::Uuid::from_u128(1),
+        credential: sekisho_core::subject_token::SubjectCredential::Session(uuid::Uuid::from_u128(
+            2,
+        )),
+        env: sekisho_core::names::EnvName::parse("dev").unwrap(),
+    };
+    let now = time::OffsetDateTime::now_utc();
+    let token = sekisho_core::subject_token::issue(&a.subject_key, &subject, now);
+    assert_eq!(
+        sekisho_core::subject_token::verify(&b.subject_key, &token, now),
+        Some(subject)
+    );
+    let pool = sqlx::PgPool::connect(store.database_url()).await.unwrap();
+    let kept: Vec<Vec<u8>> =
+        sqlx::query_scalar("select value from install_settings where name like 'gateway_%'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kept.len(), 2);
+    for value in kept {
+        assert!(
+            !value
+                .windows(a.exchange_secret.len())
+                .any(|w| w == a.exchange_secret.as_bytes())
+        );
+        sb.open(&value).unwrap();
+    }
+}

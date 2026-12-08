@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+axum = { workspace = true }
+rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
 base64 = { workspace = true }
 http = { workspace = true }
 sekisho-catalog = { workspace = true }
@@ -25,7 +27,9 @@ url = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-axum = { workspace = true }
+base64 = { workspace = true }
+tower = { workspace = true, features = ["util"] }
+tracing-subscriber = { workspace = true }
 reqwest = { workspace = true, features = ["form", "json"] }
 sekisho-testkit = { workspace = true }
 sqlx = { workspace = true }

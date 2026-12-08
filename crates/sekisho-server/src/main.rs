@@ -512,6 +512,10 @@ async fn serve() -> anyhow::Result<()> {
         redirect_uri: Url::parse(&format!("{issuer}/oauth/callback"))
             .context("SEKISHO_PUBLIC_URL with /oauth/callback is not a URL")?,
     });
+    let gateway_secrets = store
+        .gateway_secrets(&config.secret_box)
+        .await
+        .context("reading the gateway's secrets")?;
     let state = AppState::new(
         store,
         config.secret_box,
@@ -553,12 +557,19 @@ async fn serve() -> anyhow::Result<()> {
                 config.hooks_grpc_listen
             )
         })?;
+    let services_listener = tokio::net::TcpListener::bind(config.services_listen)
+        .await
+        .with_context(|| format!("binding SEKISHO_SERVICES_LISTEN {}", config.services_listen))?;
     tracing::info!(
         admin = %config.listen,
         hooks_http = %config.hooks_http_listen,
         hooks_grpc = %config.hooks_grpc_listen,
+        services = %config.services_listen,
         "listening"
     );
+
+    let services =
+        sekisho_mcp::services::router(state.auth().connections.clone(), Arc::new(gateway_secrets));
 
     // One signal stops every server, and ends waiting long polls.
     let stopping = state.clone();
@@ -583,6 +594,8 @@ async fn serve() -> anyhow::Result<()> {
         }
         conn
     });
+    let services = axum::serve(services_listener.tap_io(|tcp| no_delay(tcp)), services)
+        .with_graceful_shutdown(stopped.stopped());
     // The gRPC hooks keep serving through the drain: running streams relay
     // their answers, and those that finish report their usage here. Only
     // then do they stop.
@@ -611,6 +624,7 @@ async fn serve() -> anyhow::Result<()> {
     tokio::try_join!(
         async { admin.await.context("admin API") },
         async { hooks.await.context("extAuthz hook") },
+        async { services.await.context("services listener") },
         async { grpc.await.context("rate-limit and ext_proc hooks") },
     )?;
     Ok(())

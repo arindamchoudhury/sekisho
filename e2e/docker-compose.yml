@@ -80,6 +80,7 @@ services:
       SEKISHO_GATEWAY_TOKEN: e2e-gateway-token-0123456789
       SEKISHO_HOOKS_HTTP_TARGET: sekisho:9080
       SEKISHO_HOOKS_GRPC_TARGET: sekisho:9081
+      SEKISHO_SERVICES_TARGET: sekisho:9082
       # Adds the hook-free /bare/openai route for the latency test.
       SEKISHO_E2E_BARE_ROUTE: "1"
       # Catalog sources, the registry, agent cards and GitHub are the mock,

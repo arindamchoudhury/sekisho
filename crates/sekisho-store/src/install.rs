@@ -1,7 +1,8 @@
 //! Values made once per install.
 
-use sekisho_core::keys::random_secret;
+use sekisho_core::keys::{hash_secret, random_secret};
 use sekisho_core::secret_box::SecretBox;
+use sekisho_core::subject_token::SubjectKey;
 use time::OffsetDateTime;
 
 use crate::error::bad_column;
@@ -40,25 +41,48 @@ impl Store {
         Ok(())
     }
 
-    /// Sekisho's client secret at Dex: made on first use, kept sealed, the
-    /// same for every replica.
+    /// Sekisho's client secret at Dex, the same for every replica.
     pub async fn dex_client_secret(&self, secret_box: &SecretBox) -> Result<String> {
+        self.install_secret(secret_box, DEX_CLIENT_SECRET).await
+    }
+
+    /// A random secret made on first use and kept sealed.
+    async fn install_secret(&self, secret_box: &SecretBox, name: &str) -> Result<String> {
         let candidate = random_secret();
         sqlx::query(
             "insert into install_settings (name, value) values ($1, $2) \
              on conflict (name) do nothing",
         )
-        .bind(DEX_CLIENT_SECRET)
+        .bind(name)
         .bind(secret_box.seal(candidate.as_bytes()))
         .execute(&self.pool)
         .await?;
         let sealed: Vec<u8> =
             sqlx::query_scalar("select value from install_settings where name = $1")
-                .bind(DEX_CLIENT_SECRET)
+                .bind(name)
                 .fetch_one(&self.pool)
                 .await?;
-        String::from_utf8(secret_box.open(&sealed)?)
-            .map_err(|_| bad_column("Dex client secret", "not UTF-8"))
+        String::from_utf8(secret_box.open(&sealed)?).map_err(|_| bad_column(name, "not UTF-8"))
+    }
+}
+
+/// The two secrets Sekisho shares between its replicas for the gateway: one
+/// signs subject tokens, the other is the gateway's client secret at the
+/// token exchange. No `Debug`.
+#[derive(Clone)]
+pub struct GatewaySecrets {
+    pub subject_key: SubjectKey,
+    pub exchange_secret: String,
+}
+
+impl Store {
+    /// Made once, the same for every replica.
+    pub async fn gateway_secrets(&self, b: &SecretBox) -> Result<GatewaySecrets> {
+        let subject = self.install_secret(b, "gateway_subject_key").await?;
+        Ok(GatewaySecrets {
+            subject_key: SubjectKey::new(hash_secret(&subject)),
+            exchange_secret: self.install_secret(b, "gateway_exchange_secret").await?,
+        })
     }
 }
 

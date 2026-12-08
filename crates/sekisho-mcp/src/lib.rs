@@ -4,10 +4,12 @@
 pub mod clients;
 mod connections;
 pub mod discovery;
+mod exchange;
 pub mod flow;
 mod http_client;
 pub mod probe;
 pub mod scopes;
+pub mod services;
 
 use std::sync::Arc;
 

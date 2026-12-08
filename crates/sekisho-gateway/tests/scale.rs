@@ -92,6 +92,7 @@ fn snapshot() -> GatewaySnapshot {
         hooks: HookTargets {
             authz_http: "sekisho:9080".into(),
             grpc: "sekisho:9081".into(),
+            services: "sekisho:9082".into(),
             charge_secret: "scale-charge-secret".into(),
         },
     }

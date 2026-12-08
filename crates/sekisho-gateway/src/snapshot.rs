@@ -18,6 +18,8 @@ pub struct HookTargets {
     pub authz_http: String,
     /// The gRPC rate-limit and `ext_proc` services.
     pub grpc: String,
+    /// The services listener: the token exchange and Sekisho's MCP server.
+    pub services: String,
     /// Sent in every rate-limit descriptor, so the charging hook only
     /// records spend that this install's agentgateway reports.
     pub charge_secret: String,
@@ -29,6 +31,7 @@ impl fmt::Debug for HookTargets {
         f.debug_struct("HookTargets")
             .field("authz_http", &self.authz_http)
             .field("grpc", &self.grpc)
+            .field("services", &self.services)
             .finish_non_exhaustive()
     }
 }

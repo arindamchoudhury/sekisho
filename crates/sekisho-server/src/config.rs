@@ -80,6 +80,9 @@ pub struct ServerConfig {
     pub listen: SocketAddr,
     pub hooks_http_listen: SocketAddr,
     pub hooks_grpc_listen: SocketAddr,
+    /// The token exchange and Sekisho's own MCP server: for agentgateway
+    /// alone.
+    pub services_listen: SocketAddr,
     pub dex: DexSettings,
     pub settings: Settings,
     /// `SEKISHO_SHUTDOWN_GRACE`: how long running streams get to finish
@@ -93,6 +96,7 @@ impl fmt::Debug for ServerConfig {
             .field("listen", &self.listen)
             .field("hooks_http_listen", &self.hooks_http_listen)
             .field("hooks_grpc_listen", &self.hooks_grpc_listen)
+            .field("services_listen", &self.services_listen)
             .field("dex", &self.dex)
             .field("settings", &self.settings)
             .field("shutdown_grace", &self.shutdown_grace)
@@ -237,6 +241,8 @@ impl ServerConfig {
         let hooks = HookTargets {
             authz_http: required("SEKISHO_HOOKS_HTTP_TARGET")?,
             grpc: required("SEKISHO_HOOKS_GRPC_TARGET")?,
+            services: host_port(&required("SEKISHO_SERVICES_TARGET")?)
+                .map_err(|r| invalid("SEKISHO_SERVICES_TARGET", r))?,
             charge_secret: charge_secret(&gateway_token),
         };
 
@@ -366,6 +372,7 @@ impl ServerConfig {
             listen: addr("SEKISHO_LISTEN", "0.0.0.0:8080")?,
             hooks_http_listen: addr("SEKISHO_HOOKS_HTTP_LISTEN", "0.0.0.0:9080")?,
             hooks_grpc_listen: addr("SEKISHO_HOOKS_GRPC_LISTEN", "0.0.0.0:9081")?,
+            services_listen: addr("SEKISHO_SERVICES_LISTEN", "0.0.0.0:9082")?,
             dex,
             settings: Settings {
                 bootstrap_token,
@@ -401,6 +408,7 @@ mod tests {
             ("SEKISHO_GATEWAY_TOKEN", "gateway-token-0123456789"),
             ("SEKISHO_HOOKS_HTTP_TARGET", "sekisho:9080"),
             ("SEKISHO_HOOKS_GRPC_TARGET", "sekisho:9081"),
+            ("SEKISHO_SERVICES_TARGET", "sekisho:9082"),
             ("SEKISHO_PUBLIC_URL", "https://sekisho.example.com/"),
             ("SEKISHO_DEX_ISSUER", "https://sekisho.example.com/dex"),
             ("SEKISHO_DEX_GRPC", "dex:5557"),
@@ -427,6 +435,24 @@ mod tests {
         assert_eq!(c.settings.render, RenderOptions::default());
         assert_eq!(c.settings.long_poll, std::time::Duration::from_secs(30));
         assert_eq!(c.database_max_connections, 20);
+    }
+
+    #[test]
+    fn the_services_listener_needs_the_address_the_gateway_uses() {
+        let mut vars = required();
+        let loaded = load(&vars).unwrap();
+        assert_eq!(loaded.services_listen.to_string(), "0.0.0.0:9082");
+        assert_eq!(loaded.settings.hooks.services, "sekisho:9082");
+        vars.remove("SEKISHO_SERVICES_TARGET");
+        assert_eq!(error(&vars), "SEKISHO_SERVICES_TARGET is not set");
+        for bad in ["sekisho", "http://sekisho:9082", "sekisho:port", ":9082"] {
+            vars.insert("SEKISHO_SERVICES_TARGET", bad);
+            let message = error(&vars);
+            assert!(message.contains("SEKISHO_SERVICES_TARGET"), "{message}");
+        }
+        vars.insert("SEKISHO_SERVICES_TARGET", "sekisho:9082");
+        vars.insert("SEKISHO_SERVICES_LISTEN", "nowhere");
+        assert!(error(&vars).contains("SEKISHO_SERVICES_LISTEN"));
     }
 
     #[test]

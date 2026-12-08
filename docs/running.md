@@ -88,10 +88,12 @@ but never quoting a secret.
 | `SEKISHO_ADMIN_GROUPS` | no | Comma-separated groups whose members are admins: Sekisho groups, or identity providers' groups as `<connector>/<group>` |
 | `SEKISHO_HOOKS_HTTP_TARGET` | yes | Where agentgateway reaches Sekisho's HTTP hook, `host:port`, such as `sekisho:9080` |
 | `SEKISHO_HOOKS_GRPC_TARGET` | yes | Where agentgateway reaches Sekisho's gRPC hooks, such as `sekisho:9081` |
+| `SEKISHO_SERVICES_TARGET` | yes | Where agentgateway reaches the services listener, as `host:port`, such as `sekisho:9082` |
 | `SEKISHO_HOOKS_FAIL_OPEN` | no | Comma-separated hooks agentgateway lets requests past when Sekisho can't be reached: `authz`, `ratelimit`, `extproc`. Unset, every hook fails closed, which is safest: an open `authz` lets anyone through while Sekisho is down |
 | `SEKISHO_LISTEN` | no | The API and sign-in listener; default `0.0.0.0:8080` |
 | `SEKISHO_HOOKS_HTTP_LISTEN` | no | The HTTP hook (agentgateway's `extAuthz`); default `0.0.0.0:9080` |
 | `SEKISHO_HOOKS_GRPC_LISTEN` | no | The gRPC hooks (spend recording and the stream guard); default `0.0.0.0:9081` |
+| `SEKISHO_SERVICES_LISTEN` | no | The services listener: the gateway's token exchange and Sekisho's own MCP server; default `0.0.0.0:9082`. Only agentgateway may reach it |
 | `SEKISHO_TRUSTED_PROXIES` | no | IP addresses and ranges, comma-separated, such as `10.0.0.0/8`: proxies and load balancers in front of Sekisho. A request from one of them is taken to come from the client its `X-Forwarded-For` names (read from the right, past listed addresses); otherwise the header is ignored. [Registration](mcp.md#dynamic-registration) is limited by this address, so list your proxy, or everyone shares its allowance. Default: none |
 | `SEKISHO_SHUTDOWN_GRACE` | no | How long answers still streaming get to finish when Sekisho stops ([Commands](#commands)): a whole number and a unit, such as `45s` or `2m`; from `0s` to `1h`; default `20s` |
 | `SEKISHO_CATALOG_SYNC_INTERVAL` | no | How long after a catalog source's sync the next is due: a whole number and a unit, `s`, `m`, `h` or `d`, such as `30m`; from `1m` to `7d`; default `1h`. Sekisho looks for due sources every 30 seconds, and syncs one at a time |
@@ -112,6 +114,20 @@ never be published. Browsers reach Dex only at `SEKISHO_DEX_ISSUER`.
 
 At start, `serve` registers itself with Dex in the background. Until that
 succeeds, signing in answers 503, and it keeps trying.
+
+## The services listener
+
+agentgateway reaches a third private listener, `SEKISHO_SERVICES_LISTEN`:
+
+- `POST /oauth/exchange` (RFC 8693) gives the gateway a person's token for
+  one MCP server, and only for that server's current URL, so a gateway on an
+  old configuration gets nothing;
+- `/mcp/<environment>` is Sekisho's own MCP server. It has no tools yet.
+
+**Its port must be reachable only from agentgateway.** Like the hooks, don't
+publish it. The two secrets that protect it are made on first start, kept
+sealed in the database and shared by every replica. They can't be rotated
+yet. The MCP endpoints that use this listener aren't built yet.
 
 ## Checking MCP servers
 

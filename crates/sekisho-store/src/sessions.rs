@@ -367,6 +367,24 @@ impl Store {
         Ok(ended)
     }
 
+    /// Whether `user`'s session is open, read now rather than from a cache.
+    pub async fn session_live(
+        &self,
+        session: &Uuid,
+        user: &Uuid,
+        now: OffsetDateTime,
+    ) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "select exists (select 1 from sessions where id = $1 and user_id = $2 \
+             and ended_at is null and idle_expires_at > $3)",
+        )
+        .bind(session)
+        .bind(user)
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Ends one session; `false` if it had already ended or doesn't exist.
     pub async fn end_session(
         &self,
