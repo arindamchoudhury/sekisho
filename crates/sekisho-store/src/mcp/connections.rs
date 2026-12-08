@@ -313,6 +313,26 @@ impl ConnectionLock {
     }
 }
 
+/// [`Store::connected_keys`] on one connection.
+pub(crate) async fn connected_keys_in(conn: &mut PgConnection) -> Result<Vec<ConnectionKey>> {
+    let rows = sqlx::query(
+        "select user_id, entry_id, url, cap from mcp_connections \
+         where status = 'connected' order by id",
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ConnectionKey {
+                user: row.try_get("user_id")?,
+                entry: row.try_get("entry_id")?,
+                url: row.try_get("url")?,
+                cap: ScopeCap(row.try_get("cap")?),
+            })
+        })
+        .collect()
+}
+
 impl Store {
     /// The connection's generation, for a sign-in that is starting; 0 where
     /// there is none.
@@ -527,21 +547,7 @@ impl Store {
 
     /// The keys with a usable connection, for the auth cache.
     pub async fn connected_keys(&self) -> Result<Vec<ConnectionKey>> {
-        let rows = sqlx::query(
-            "select user_id, entry_id, url, cap from mcp_connections \
-             where status = 'connected' order by id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(ConnectionKey {
-                    user: row.try_get("user_id")?,
-                    entry: row.try_get("entry_id")?,
-                    url: row.try_get("url")?,
-                    cap: ScopeCap(row.try_get("cap")?),
-                })
-            })
-            .collect()
+        let mut conn = self.pool.acquire().await?;
+        connected_keys_in(&mut conn).await
     }
 }

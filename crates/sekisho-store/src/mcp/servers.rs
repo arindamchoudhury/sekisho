@@ -215,6 +215,35 @@ pub(super) async fn servers_in(
     Ok(out)
 }
 
+/// [`Store::env_servers`] on one connection.
+pub(crate) async fn env_servers_in(
+    conn: &mut PgConnection,
+    environments: &[Uuid],
+) -> Result<HashMap<Uuid, Result<Vec<EnvServer>, String>>> {
+    let all = servers_in(conn, environments).await?;
+    Ok(all
+        .into_iter()
+        .map(|(env, list)| {
+            let mut list: Vec<EnvServer> = list
+                .into_iter()
+                .filter(|(_, quarantined)| !quarantined)
+                .map(|(s, _)| s)
+                .collect();
+            let names: Vec<(&str, &str)> = list
+                .iter()
+                .map(|s| (s.entry.source.as_str(), s.entry.name.as_str()))
+                .collect();
+            let named = targets(&names).map(|names| {
+                for (server, target) in list.iter_mut().zip(names) {
+                    server.target = target;
+                }
+                list
+            });
+            (env, named)
+        })
+        .collect())
+}
+
 /// Whose client Sekisho is at a server, when it registered itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegisteredKind {
@@ -271,28 +300,7 @@ impl Store {
         environments: &[Uuid],
     ) -> Result<HashMap<Uuid, Result<Vec<EnvServer>, String>>> {
         let mut conn = self.pool.acquire().await?;
-        let all = servers_in(&mut conn, environments).await?;
-        Ok(all
-            .into_iter()
-            .map(|(env, list)| {
-                let mut list: Vec<EnvServer> = list
-                    .into_iter()
-                    .filter(|(_, quarantined)| !quarantined)
-                    .map(|(s, _)| s)
-                    .collect();
-                let names: Vec<(&str, &str)> = list
-                    .iter()
-                    .map(|s| (s.entry.source.as_str(), s.entry.name.as_str()))
-                    .collect();
-                let named = targets(&names).map(|names| {
-                    for (server, target) in list.iter_mut().zip(names) {
-                        server.target = target;
-                    }
-                    list
-                });
-                (env, named)
-            })
-            .collect())
+        env_servers_in(&mut conn, environments).await
     }
 
     /// Records what a check of the entry's server at `url` found.

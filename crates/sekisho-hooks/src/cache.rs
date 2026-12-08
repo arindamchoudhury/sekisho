@@ -1,4 +1,4 @@
-//! Keys, environments and their models, people, recently ended sessions and Sekisho's
+//! Keys, environments with their models and MCP servers, people, their connections, recently ended sessions and Sekisho's
 //! published signing keys in memory, for checking requests without a
 //! database round trip. Every replica keeps its own copy and refreshes it on
 //! change notifications from any replica.
@@ -13,7 +13,9 @@ use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::PublicKey;
-use sekisho_store::{AuthSnapshot, ChangeKind, Store, StoreError};
+use sekisho_store::{
+    AuthSnapshot, ChangeKind, ConnectionKey, EnvServer, ServerSignIn, Store, StoreError,
+};
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt;
@@ -34,6 +36,8 @@ pub struct CachedKey {
     pub expires_at: Option<OffsetDateTime>,
     pub suspended: bool,
     pub revoked: bool,
+    /// May use its owner's connected accounts.
+    pub personal_connections: bool,
 }
 
 /// What the hooks need to know about a person.
@@ -66,6 +70,10 @@ struct Data {
     ended_sessions: HashSet<Uuid>,
     /// Sekisho's published signing keys, by `kid`.
     public_keys: HashMap<String, PublicKey>,
+    /// Each environment's remote MCP servers.
+    mcp_servers: HashMap<EnvName, Vec<EnvServer>>,
+    /// The connections that can be used now.
+    connected: HashSet<ConnectionKey>,
     /// The reload this was read by ([`ReloadStart`]); 0 before the first.
     start: u64,
 }
@@ -96,6 +104,9 @@ fn changes_auth(kind: ChangeKind) -> bool {
             | ChangeKind::Users
             | ChangeKind::Sessions
             | ChangeKind::SigningKeys
+            | ChangeKind::Catalog
+            | ChangeKind::McpServers
+            | ChangeKind::McpConnections
     )
 }
 
@@ -148,6 +159,7 @@ impl AuthCache {
                     expires_at: key.expires_at,
                     suspended: key.suspended,
                     revoked: key.revoked_at.is_some(),
+                    personal_connections: key.personal_connections,
                 };
                 (key.id, cached)
             })
@@ -189,6 +201,8 @@ impl AuthCache {
                 .into_iter()
                 .map(|k| (k.kid.clone(), k))
                 .collect(),
+            mcp_servers: snapshot.mcp_servers,
+            connected: snapshot.connected.into_iter().collect(),
             start,
         });
         {
@@ -276,6 +290,36 @@ impl AuthCache {
         self.data().public_keys.get(kid).cloned()
     }
 
+    /// The names of the environment's MCP servers `user` can use now, sorted:
+    /// those that need no sign-in and, where `personal` allows the person's
+    /// own accounts, those they are connected to.
+    pub fn mcp_targets(&self, env: &EnvName, user: Uuid, personal: bool) -> Vec<String> {
+        let data = self.data();
+        let usable = |server: &&EnvServer| match server.sign_in {
+            ServerSignIn::None => true,
+            ServerSignIn::OAuth | ServerSignIn::PersonalHeader { .. } => {
+                personal
+                    && data.connected.contains(&ConnectionKey {
+                        user,
+                        entry: server.entry_id,
+                        url: server.url.clone(),
+                        cap: server.cap.clone(),
+                    })
+            }
+            ServerSignIn::Unknown | ServerSignIn::Unsupported(_) => false,
+        };
+        let mut targets: Vec<String> = data
+            .mcp_servers
+            .get(env)
+            .into_iter()
+            .flatten()
+            .filter(usable)
+            .map(|server| server.target.clone())
+            .collect();
+        targets.sort();
+        targets
+    }
+
     /// Every session token's `iss`.
     pub fn issuer(&self) -> &str {
         &self.issuer
@@ -286,8 +330,8 @@ impl AuthCache {
         &self.gateway_url
     }
 
-    /// Reloads on `Keys`, `Environments`, `Users`, `Sessions` and
-    /// `SigningKeys` notifications from any replica, and every
+    /// Reloads on `Keys`, `Environments`, `Users`, `Sessions`, `SigningKeys`,
+    /// `Catalog`, `McpServers` and `McpConnections` notifications from any replica, and every
     /// [`SAFETY_NET`] regardless.
     pub fn spawn_refresh(self: &Arc<Self>, store: Store) -> JoinHandle<()> {
         self.spawn_refresh_every(store, SAFETY_NET)

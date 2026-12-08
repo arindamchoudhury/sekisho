@@ -116,6 +116,7 @@ async fn load_reflects_the_store() {
             expires_at: ci.expires_at,
             suspended: true,
             revoked: false,
+            personal_connections: false,
         })
     );
     assert!(cache.key(&old.id).unwrap().revoked); // revoked keys stay, so the hooks can say so

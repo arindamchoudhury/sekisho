@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::error::{FieldError, bad_column, check, check_label, violates};
+use crate::mcp::{ConnectionKey, EnvServer, connected_keys_in, env_servers_in};
 use crate::notify::{ChangeKind, notify};
 use crate::sessions::ENDED_SESSIONS_KEPT;
 use crate::signing_keys;
@@ -83,6 +84,11 @@ pub struct AuthSnapshot {
     pub ended_sessions: Vec<Uuid>,
     /// The signing keys published at the snapshot's time.
     pub public_keys: Vec<PublicKey>,
+    /// Each environment's remote MCP servers ([`Store::env_servers`]); none
+    /// where its names clash.
+    pub mcp_servers: HashMap<EnvName, Vec<EnvServer>>,
+    /// [`Store::connected_keys`].
+    pub connected: Vec<ConnectionKey>,
 }
 
 /// Expands to the key query up to its filter.
@@ -314,10 +320,14 @@ impl Store {
             .iter()
             .map(from_row)
             .collect::<Result<Vec<_>>>()?;
-        let environments: Vec<(String, Vec<String>, Option<Uuid>)> =
-            sqlx::query_as("select name, access_groups, owner_id from environments order by name")
-                .fetch_all(&mut *tx)
-                .await?;
+        let environments: Vec<(Uuid, String, Vec<String>, Option<Uuid>)> = sqlx::query_as(
+            "select id, name, access_groups, owner_id from environments order by name",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let ids: Vec<Uuid> = environments.iter().map(|(id, ..)| *id).collect();
+        let mut servers = env_servers_in(&mut tx, &ids).await?;
+        let connected = connected_keys_in(&mut tx).await?;
         let env_models: Vec<(String, String, String)> = sqlx::query_as(
             "select e.name, m.name, p.kind from environment_models em \
              join environments e on e.id = em.environment_id \
@@ -346,9 +356,15 @@ impl Store {
             };
             models.entry(env).or_default().push(model);
         }
+        let mut mcp_servers = HashMap::new();
         let environments = environments
             .into_iter()
-            .map(|(name, access_groups, owner)| {
+            .map(|(id, name, access_groups, owner)| {
+                if let Some(Ok(list)) = servers.remove(&id) {
+                    let name =
+                        EnvName::parse(&name).map_err(|_| bad_column("environment name", &name))?;
+                    mcp_servers.insert(name, list);
+                }
                 Ok(EnvAccess {
                     models: models.remove(&name).unwrap_or_default(),
                     name: EnvName::parse(&name)
@@ -364,6 +380,8 @@ impl Store {
             users,
             ended_sessions,
             public_keys,
+            mcp_servers,
+            connected,
         })
     }
 

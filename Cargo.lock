@@ -3630,6 +3630,7 @@ dependencies = [
  "prost-types",
  "rand 0.10.3",
  "reqwest",
+ "sekisho-catalog",
  "sekisho-core",
  "sekisho-proto",
  "sekisho-store",
@@ -3641,7 +3642,9 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
+ "tower",
  "tracing",
+ "url",
  "uuid",
 ]
 

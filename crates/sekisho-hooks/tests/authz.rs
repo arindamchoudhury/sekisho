@@ -2,18 +2,27 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use sekisho_catalog::environment::McpServerUse;
+use sekisho_catalog::model::{
+    CheckedEntry, ConfigField, ConfigTarget, EntrySpec, McpRuntime, McpServerSpec, SignIn,
+};
+use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
+use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_core::formats::{AzureEndpoint, ProviderKind};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
+use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token::{AUDIENCE, SessionClaims, SigningKey, issue};
+use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
 use sekisho_core::window::{BudgetWindow, WindowKind};
-use sekisho_hooks::authz::{HooksState, ROUTE_MODEL_HEADER, router};
+use sekisho_hooks::authz::{HooksState, McpAuthz, ROUTE_MODEL_HEADER, router};
 use sekisho_hooks::cache::AuthCache;
 use sekisho_store::{
-    BudgetScope, EnvironmentSpec, NewBudget, NewModel, NewProvider, ProviderCredential,
-    ProviderOptions, Store,
+    BudgetScope, ConnectionKey, EntryKey, EnvironmentSpec, FoundEntry, NewBudget, NewConnection,
+    NewModel, NewProvider, NewSource, ProviderCredential, ProviderOptions, Store, SyncFound,
+    SyncOutcome, SyncRecord, effective_cap,
 };
 use sekisho_testkit::TestStore;
 use sekisho_testkit::people::{person, session_token_at};
@@ -21,6 +30,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::time::{Instant, sleep};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 /// The hook's clock: a day after the real now (whole seconds), so a key can
@@ -45,6 +55,8 @@ const ISSUER: &str = "https://sekisho.test";
 
 struct Hook {
     base: String,
+    /// The same router, for calls made in process.
+    routes: axum::Router,
     http: reqwest::Client,
     store: TestStore,
     secret_box: SecretBox,
@@ -193,12 +205,19 @@ async fn hook_without_refresh() -> Hook {
         cache: Arc::clone(&cache),
         store: store.clone(),
         clock: Arc::new(|| *NOW),
+        mcp: McpAuthz {
+            subject_key: SubjectKey::new([7; 32]),
+            gateway_url: ISSUER.into(),
+        },
     };
+    let routes = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    let served = routes.clone();
+    tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
     Hook {
         base: format!("http://{addr}"),
+        routes,
         http: reqwest::Client::new(),
         store,
         secret_box,
@@ -1084,4 +1103,523 @@ async fn a_resource_token_on_a_model_route_is_401_invalid_token() {
     let token = sekisho_testkit::people::rebound(&app.store, &app.secret_box, &cli, &aud).await;
     let r = call(&app, PATH, Some(&bearer(&token))).await;
     assert_eq!((r.status, reason(&r)), (401, "invalid_token"));
+}
+
+const MCP: &str = "/env/data-team/mcp";
+
+/// A remote server at `https://mcp.example.com/<name>`.
+fn remote(name: &str, sign_in: SignIn, personal_header: bool) -> FoundEntry {
+    let config = personal_header
+        .then(|| ConfigField {
+            key: "X-Api-Key".into(),
+            name: "key".into(),
+            description: String::new(),
+            required: true,
+            sensitive: true,
+            value: None,
+            target: ConfigTarget::Header,
+            prefix: None,
+        })
+        .into_iter()
+        .collect();
+    FoundEntry::from_checked(CheckedEntry {
+        kind: EntryKind::McpServer,
+        name: EntryName::parse(name).unwrap(),
+        path: format!("{name}.yaml"),
+        spec: EntrySpec::McpServer(McpServerSpec {
+            description: String::new(),
+            runtime: McpRuntime::Remote {
+                url: format!("https://mcp.example.com/{name}"),
+            },
+            config,
+            tool_preview: Vec::new(),
+            unsupported_tools: Vec::new(),
+            static_oauth: false,
+            oauth_scopes: None,
+            sign_in,
+            instructions: Default::default(),
+        }),
+        files: Vec::new(),
+    })
+}
+
+/// Gives data-team these servers, from the catalog `tools`.
+async fn with_servers(app: &Hook, entries: Vec<FoundEntry>) {
+    let store: &Store = &app.store;
+    let admin = person(store, "admin@example.com", &["eng"]).await;
+    let source = SourceName::parse("tools").unwrap();
+    let names: Vec<String> = entries.iter().map(|e| e.name.as_str().to_owned()).collect();
+    store
+        .add_source(
+            &app.secret_box,
+            NewSource {
+                name: source.clone(),
+                kind: SourceKind::Catalog,
+                url: SourceUrl::parse("https://git.example.com/tools.git", false).unwrap(),
+                git_ref: None,
+                folder: Folder::default(),
+                username: None,
+                token: None,
+                allow_private_network: false,
+            },
+            admin,
+        )
+        .await
+        .unwrap();
+    let now = OffsetDateTime::now_utc();
+    let report = store
+        .record_sync(
+            &app.secret_box,
+            &source,
+            SyncRecord {
+                settings_at: None,
+                commit: Some("c1".into()),
+                started_at: now,
+                finished_at: now,
+                outcome: SyncOutcome::Ok(SyncFound {
+                    entries,
+                    refused: Vec::new(),
+                    warnings: Vec::new(),
+                    vmcps: Vec::new(),
+                    environments: Value::Null,
+                }),
+            },
+            now + time::Duration::HOUR,
+        )
+        .await
+        .unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    store
+        .upsert_environment(
+            EnvironmentSpec {
+                access_groups: vec!["github/eng".into()],
+                models: [MODEL, CLAUDE, GEMINI, FOUNDRY_CLAUDE]
+                    .iter()
+                    .map(|m| ModelName::parse(m).unwrap())
+                    .collect(),
+                mcp_servers: names
+                    .iter()
+                    .map(|name| McpServerUse {
+                        server: EntryRef::parse(&format!("{name}@tools")).unwrap(),
+                        tools: None,
+                        scopes: None,
+                    })
+                    .collect(),
+                ..EnvironmentSpec::new(EnvName::parse("data-team").unwrap())
+            },
+            admin,
+        )
+        .await
+        .unwrap();
+}
+
+/// The person's connection key for the server `target` of data-team.
+async fn connection_key(app: &Hook, user: Uuid, target: &str) -> ConnectionKey {
+    let id = app
+        .store
+        .get_environment(&EnvName::parse("data-team").unwrap())
+        .await
+        .unwrap()
+        .id;
+    let s = app
+        .store
+        .env_servers(&[id])
+        .await
+        .unwrap()
+        .remove(&id)
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.target == target)
+        .unwrap();
+    ConnectionKey {
+        user,
+        entry: s.entry_id,
+        url: s.url,
+        cap: s.cap,
+    }
+}
+
+async fn connect(app: &Hook, key: &ConnectionKey) {
+    app.store
+        .save_connection(
+            &app.secret_box,
+            key,
+            NewConnection {
+                access: Secret::new("upstream-token"),
+                refresh: None,
+                expires_at: None,
+                scopes: Vec::new(),
+                issued_by: None,
+            },
+            0,
+        )
+        .await
+        .unwrap();
+}
+
+/// A server for each way of being listed or not, and alice's connections.
+async fn mcp_world(app: &Hook) {
+    with_servers(
+        app,
+        vec![
+            remote("open", SignIn::None, false),
+            remote("notes", SignIn::Oauth, false),
+            remote("keyed", SignIn::Auto, true),
+            remote("mail", SignIn::Oauth, false),
+            remote("dead", SignIn::Oauth, false),
+            remote("recapped", SignIn::Oauth, false),
+            remote("moved", SignIn::Oauth, false),
+            remote("mystery", SignIn::Auto, false),
+            remote("quar", SignIn::None, false),
+        ],
+    )
+    .await;
+    for name in ["notes", "keyed", "mystery"] {
+        connect(app, &connection_key(app, app.alice, name).await).await;
+    }
+    let dead = connection_key(app, app.alice, "dead").await;
+    connect(app, &dead).await;
+    let lock = app.store.lock_connection(&dead).await.unwrap().unwrap();
+    lock.needs_sign_in(None).await.unwrap();
+    let mut recapped = connection_key(app, app.alice, "recapped").await;
+    recapped.cap = effective_cap(Some(&["read".to_owned()]), None);
+    connect(app, &recapped).await;
+    let mut moved = connection_key(app, app.alice, "moved").await;
+    moved.url = "https://mcp.example.com/before".into();
+    connect(app, &moved).await;
+    let admin = person(&app.store, "admin@example.com", &["eng"]).await;
+    let quar = EntryKey {
+        source: SourceName::parse("tools").unwrap(),
+        kind: EntryKind::McpServer,
+        name: EntryName::parse("quar").unwrap(),
+    };
+    app.store
+        .quarantine(&quar, "reported", admin, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+}
+
+/// A token of an MCP client's session, for one environment's endpoint.
+async fn mcp_token(app: &Hook, env: &str) -> (String, Uuid) {
+    let (token, session) = self::session(app, app.alice).await;
+    let aud = format!("{ISSUER}/env/{env}/mcp");
+    let token = sekisho_testkit::people::rebound(&app.store, &app.secret_box, &token, &aud).await;
+    (token, session)
+}
+
+/// Calls the hook for an MCP route as agentgateway does, with `extra`
+/// headers. In process: some machines' web shields mangle loopback replies
+/// on MCP paths.
+async fn mcp(
+    app: &Hook,
+    method: &str,
+    path: &str,
+    authorization: Option<&str>,
+    extra: &[(&str, &str)],
+) -> Reply {
+    let mut request = axum::http::Request::builder().method(method).uri(path);
+    if let Some(value) = authorization {
+        request = request.header(AUTHORIZATION.as_str(), value);
+    }
+    for (name, value) in extra {
+        request = request.header(*name, *value);
+    }
+    let resp = app
+        .routes
+        .clone()
+        .oneshot(request.body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    Reply {
+        status,
+        json: serde_json::from_str(&text).unwrap_or(Value::Null),
+        text,
+        headers,
+    }
+}
+
+fn header<'a>(reply: &'a Reply, name: &str) -> &'a str {
+    reply
+        .headers
+        .get(name)
+        .unwrap_or_else(|| panic!("no {name}: {} {}", reply.status, reply.text))
+        .to_str()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_mcp_401_is_the_same_whether_or_not_the_environment_exists() {
+    let app = hook().await;
+    let session = session_token_at(&app.store, &app.secret_box, ISSUER, app.alice, *NOW)
+        .await
+        .0;
+    for authorization in [
+        None,
+        Some("Basic eDp5"),
+        Some("Bearer nonsense"),
+        Some(&bearer(&session)),
+    ] {
+        let known = mcp(&app, "POST", MCP, authorization, &[]).await;
+        let unknown = mcp(&app, "POST", "/env/no-such/mcp", authorization, &[]).await;
+        assert_eq!(
+            (known.status, unknown.status),
+            (401, 401),
+            "{authorization:?}"
+        );
+        assert_eq!(known.text, unknown.text);
+        let sent = authorization.is_some_and(|a| a.starts_with("Bearer "));
+        for (reply, env) in [(&known, "data-team"), (&unknown, "no-such")] {
+            let mut want = format!(
+                "Bearer resource_metadata=\"{ISSUER}/.well-known/oauth-protected-resource/env/{env}/mcp\""
+            );
+            if sent {
+                want.push_str(", error=\"invalid_token\"");
+            }
+            assert_eq!(header(reply, "www-authenticate"), want);
+        }
+    }
+    // The model routes' 401 is as it was.
+    let r = call(&app, PATH, None).await;
+    assert_eq!(r.status, 401);
+    assert!(r.headers.get("www-authenticate").is_none());
+}
+
+#[tokio::test]
+async fn an_mcp_route_takes_its_own_tokens_and_keys_only() {
+    let app = hook().await;
+    let (token, _) = mcp_token(&app, "data-team").await;
+    let ok = mcp(&app, "POST", MCP, Some(&bearer(&token)), &[]).await;
+    assert_eq!(ok.status, 200, "{}", ok.text);
+    let other = mcp(&app, "POST", "/env/ml-team/mcp", Some(&bearer(&token)), &[]).await;
+    assert_eq!(other.status, 401);
+    let cli = session_token_at(&app.store, &app.secret_box, ISSUER, app.alice, *NOW)
+        .await
+        .0;
+    for path in [MCP, "/env/ml-team/mcp"] {
+        let r = mcp(&app, "POST", path, Some(&bearer(&cli)), &[]).await;
+        assert_eq!(r.status, 401, "{path}");
+    }
+    // A model route refuses the MCP token.
+    assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 401);
+    let key = bearer(&app.token);
+    assert_eq!(mcp(&app, "POST", MCP, Some(&key), &[]).await.status, 200);
+    let r = mcp(&app, "POST", "/env/ml-team/mcp", Some(&key), &[]).await;
+    assert_eq!(
+        (r.status, &r.json["reason"]),
+        (403, &Value::from("wrong_environment"))
+    );
+    for method in ["GET", "DELETE"] {
+        assert_eq!(
+            mcp(&app, method, MCP, Some(&key), &[]).await.status,
+            200,
+            "{method}"
+        );
+    }
+    for method in ["PUT", "PATCH", "OPTIONS"] {
+        let r = mcp(&app, method, MCP, Some(&key), &[]).await;
+        assert_eq!(
+            (r.status, &r.json["error"]),
+            (404, &Value::from("not_found")),
+            "{method}"
+        );
+        assert_eq!(
+            mcp(&app, method, MCP, None, &[]).await.status,
+            401,
+            "{method}"
+        );
+    }
+    // A2A routes come later.
+    for path in [
+        "/env/data-team/a2a/triage",
+        "/env/data-team/a2a/triage/.well-known/agent-card.json",
+    ] {
+        assert_eq!(
+            mcp(&app, "POST", path, Some(&key), &[]).await.status,
+            404,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn x_sekisho_mcp_lists_the_servers_the_caller_can_use_now() {
+    let app = hook_without_refresh().await;
+    // No servers at all: the header is there, and empty.
+    let r = mcp(&app, "POST", MCP, Some(&bearer(&app.token)), &[]).await;
+    assert_eq!((r.status, header(&r, "x-sekisho-mcp")), (200, ""));
+    mcp_world(&app).await;
+    app.cache.reload(&app.store).await.unwrap();
+    let (session, _) = mcp_token(&app, "data-team").await;
+    let r = mcp(&app, "POST", MCP, Some(&bearer(&session)), &[]).await;
+    assert_eq!(header(&r, "x-sekisho-mcp"), "keyed,notes,open");
+    // A key without personal connections gets only what needs no sign-in.
+    let r = mcp(&app, "POST", MCP, Some(&bearer(&app.token)), &[]).await;
+    assert_eq!(header(&r, "x-sekisho-mcp"), "open");
+    let (_, personal) = app
+        .store
+        .create_key_with(
+            &EnvName::parse("data-team").unwrap(),
+            app.alice,
+            "agent",
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    app.cache.reload(&app.store).await.unwrap();
+    let r = mcp(&app, "POST", MCP, Some(&bearer(&personal)), &[]).await;
+    assert_eq!(header(&r, "x-sekisho-mcp"), "keyed,notes,open");
+}
+
+#[tokio::test]
+async fn an_allowed_mcp_request_names_the_caller_for_the_gateway() {
+    let app = hook().await;
+    let forged = [
+        ("x-sekisho-env", "ml-team"),
+        ("x-sekisho-person", "someone"),
+        ("x-sekisho-key", "forged"),
+        ("x-sekisho-mcp", "everything"),
+        ("x-sekisho-subject", "forged"),
+    ];
+    let key = SubjectKey::new([7; 32]);
+    let env = EnvName::parse("data-team").unwrap();
+
+    let (token, session) = mcp_token(&app, "data-team").await;
+    let r = mcp(&app, "POST", MCP, Some(&bearer(&token)), &forged).await;
+    assert_eq!(header(&r, "x-sekisho-env"), "data-team");
+    assert_eq!(header(&r, "x-sekisho-person"), app.alice.to_string());
+    assert_eq!(header(&r, "x-sekisho-key"), "none");
+    assert_eq!(header(&r, "x-sekisho-mcp"), "");
+    assert_eq!(
+        subject_token::verify(&key, header(&r, "x-sekisho-subject"), *NOW),
+        Some(Subject {
+            user: app.alice,
+            credential: SubjectCredential::Session(session),
+            env: env.clone(),
+        })
+    );
+
+    let r = mcp(&app, "POST", MCP, Some(&bearer(&app.token)), &forged).await;
+    assert_eq!(header(&r, "x-sekisho-key"), app.key.as_str());
+    assert_eq!(
+        subject_token::verify(&key, header(&r, "x-sekisho-subject"), *NOW),
+        Some(Subject {
+            user: app.alice,
+            credential: SubjectCredential::Key {
+                id: app.key.clone(),
+                personal_connections: false,
+            },
+            env,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_foreign_origin_is_refused_before_anything_else() {
+    let app = hook().await;
+    let key = bearer(&app.token);
+    for authorization in [None, Some(key.as_str())] {
+        let ok = if authorization.is_some() { 200 } else { 401 };
+        let r = mcp(&app, "POST", MCP, authorization, &[("origin", ISSUER)]).await;
+        assert_eq!(r.status, ok);
+        for bad in [
+            &[("origin", "https://evil.example.com")][..],
+            &[("origin", "https://sekisho.test:8443")],
+            &[("origin", "http://sekisho.test")],
+            &[("origin", "https://sekisho.test/")],
+            &[("origin", "null")],
+            &[("origin", ISSUER), ("origin", ISSUER)],
+        ] {
+            let known = mcp(&app, "POST", MCP, authorization, bad).await;
+            let unknown = mcp(&app, "POST", "/env/no-such/mcp", authorization, bad).await;
+            assert_eq!(
+                (known.status, &known.json["reason"]),
+                (403, &Value::from("bad_origin")),
+                "{bad:?}"
+            );
+            assert_eq!(known.text, unknown.text);
+        }
+    }
+    // Model routes don't look at it.
+    let r = mcp(
+        &app,
+        "POST",
+        PATH,
+        Some(&key),
+        &[
+            ("origin", "https://evil.example.com"),
+            ("x-sekisho-env", "data-team"),
+            ("x-sekisho-model", MODEL),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text);
+}
+
+#[tokio::test]
+async fn a_used_up_budget_does_not_refuse_an_mcp_call() {
+    let app = hook().await;
+    let env = EnvName::parse("data-team").unwrap();
+    budget(&app.store, "team", BudgetScope::Environment(env), "0").await;
+    let key = bearer(&app.token);
+    assert_eq!(call(&app, PATH, Some(&key)).await.status, 402);
+    assert_eq!(mcp(&app, "POST", MCP, Some(&key), &[]).await.status, 200);
+}
+
+#[tokio::test]
+async fn the_cache_picks_up_connections_and_quarantines() {
+    let app = hook().await;
+    with_servers(
+        &app,
+        vec![
+            remote("open", SignIn::None, false),
+            remote("notes", SignIn::Oauth, false),
+        ],
+    )
+    .await;
+    let (token, _) = mcp_token(&app, "data-team").await;
+    let token = bearer(&token);
+    let listed = async |want: &str| {
+        let start = Instant::now();
+        loop {
+            let r = mcp(&app, "POST", MCP, Some(&token), &[]).await;
+            let got = header(&r, "x-sekisho-mcp").to_owned();
+            if got == want {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{got:?}, not {want:?}"
+            );
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    listed("open").await;
+    let notes = connection_key(&app, app.alice, "notes").await;
+    connect(&app, &notes).await;
+    listed("notes,open").await;
+    let id = app.store.connections(app.alice).await.unwrap()[0].id;
+    app.store
+        .disconnect(&app.secret_box, app.alice, id)
+        .await
+        .unwrap();
+    listed("open").await;
+    let admin = person(&app.store, "admin@example.com", &["eng"]).await;
+    let open = EntryKey {
+        source: SourceName::parse("tools").unwrap(),
+        kind: EntryKind::McpServer,
+        name: EntryName::parse("open").unwrap(),
+    };
+    app.store
+        .quarantine(&open, "reported", admin, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    listed("").await;
 }

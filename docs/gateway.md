@@ -124,6 +124,29 @@ or the provider, as agentgateway relays it.
 If Sekisho's hooks can't be reached, agentgateway refuses requests, unless
 an operator chose otherwise ([`SEKISHO_HOOKS_FAIL_OPEN`](running.md#settings)).
 
+## MCP requests
+
+Each environment will have one MCP endpoint, `/env/<environment>/mcp`.
+Sekisho's checks for it are built; the gateway doesn't route it yet. It
+takes an environment key, or a session token that an MCP client got for
+that endpoint. A `sekisho token` gets 401. No model or budget is checked.
+
+| Status | `error` | When |
+|---|---|---|
+| 403 | `forbidden` (`reason`: `bad_origin`) | An `Origin` header that isn't the gateway's own. Checked first; most tools send none |
+| 401 | `unauthorized` | As for a model request. `WWW-Authenticate` names the endpoint's metadata, with `error="invalid_token"` when a token was sent. The answer is the same whether or not the environment exists |
+| 403 | `forbidden` | As for a model request |
+| 404 | `not_found` | A method other than POST, GET or DELETE |
+| 503 | `unavailable` | Sekisho couldn't check the request; try again |
+
+An allowed request can use the environment's servers that need no sign-in,
+and those the person has connected
+([MCP servers](mcp.md#connecting-your-accounts)). A key uses its owner's
+connected accounts only if it was created to. Quarantined servers, and ones
+Sekisho hasn't checked yet or can't sign in to, are left out.
+
+A2A endpoints answer 404: they aren't built yet.
+
 ## While a request runs
 
 Sekisho checks a request when it starts, and keeps watching its stream: a

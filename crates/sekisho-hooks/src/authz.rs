@@ -21,21 +21,33 @@
 //! naming the APIs that do). Then no used-up budget (else 402, D234). So a caller
 //! learns nothing about an environment's models before its access is
 //! checked. The model refusals carry no `reason`.
+//!
+//! An MCP route (`/env/<env>/mcp`) takes its environment from the path. In
+//! order: an `Origin`, if sent, must be the gateway's (else 403
+//! `bad_origin`, D282); the credential, where a session token must be for
+//! this endpoint (D252) and every 401 says where the endpoint's metadata is;
+//! the key's environment and state; access; the method (POST, GET or
+//! DELETE, else 404). No model or budget check. An allowed request gets a
+//! subject token and the servers the caller can use now. A2A routes answer
+//! 404 until they are built.
 
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::header::AUTHORIZATION;
+use axum::http::header::{AUTHORIZATION, ORIGIN, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use sekisho_core::access::can_use;
 use sekisho_core::formats::{ClientApi, ProviderKind, reaches};
 use sekisho_core::names::EnvName;
+use sekisho_core::routes::{RouteKind, mcp_resource, resource_metadata_url};
+use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
 use sekisho_store::{BudgetStatus, Store, StoreError};
 use serde_json::json;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use url::Url;
 
 use crate::cache::{AuthCache, CachedEnvironment};
 use crate::credential::{Accept, Authenticated, Refusal, authenticate, refusal};
@@ -55,6 +67,16 @@ pub struct HooksState {
     pub store: Store,
     /// The current time; tests fix it.
     pub clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
+    pub mcp: McpAuthz,
+}
+
+/// What checking an MCP route needs beyond the rest.
+#[derive(Clone)]
+pub struct McpAuthz {
+    /// Signs the subject token the gateway passes on.
+    pub subject_key: SubjectKey,
+    /// Where clients reach the gateway.
+    pub gateway_url: String,
 }
 
 /// Answers any method on any path.
@@ -83,11 +105,23 @@ enum Decision {
     },
     BudgetExhausted(BudgetStatus),
     Unavailable,
+    AllowMcp {
+        payer: Payer,
+        env: EnvName,
+        subject: String,
+        targets: Vec<String>,
+    },
+    /// An MCP route's 401, with its `WWW-Authenticate` value.
+    McpUnauthorized {
+        reason: Option<&'static str>,
+        challenge: String,
+    },
+    BadOrigin,
 }
 
 async fn check(State(state): State<HooksState>, req: Request) -> Response {
     let decision = decide(&state, req.method(), req.uri().path(), req.headers()).await;
-    if !matches!(decision, Decision::Allow { .. }) {
+    if !decision.status().is_success() {
         tracing::debug!(path = req.uri().path(), status = ?decision.status(), "request refused");
     }
     decision.into_response()
@@ -150,7 +184,124 @@ fn model_refusal(
     })
 }
 
+/// Whether the request's `Origin`, if it sends one, is the gateway's.
+fn own_origin(headers: &HeaderMap, gateway_url: &str) -> bool {
+    let mut values = headers.get_all(ORIGIN).iter();
+    let Some(value) = values.next() else {
+        return true;
+    };
+    let ours = Url::parse(gateway_url).map(|url| url.origin().ascii_serialization());
+    values.next().is_none() && ours.is_ok_and(|ours| value.as_bytes() == ours.as_bytes())
+}
+
+/// Why a credential was refused, as every route answers it.
+fn refused_credential(refused: Refusal) -> Decision {
+    match refused {
+        Refusal::Malformed => Decision::Unauthorized(None),
+        Refusal::UnknownKey => Decision::Forbidden("unknown_key"),
+        Refusal::InvalidToken | Refusal::TokenExpired | Refusal::SessionEnded => {
+            Decision::Unauthorized(Some(refused.reason()))
+        }
+        Refusal::Unavailable => Decision::Unavailable,
+    }
+}
+
+/// An MCP route's decision. Its 401 is built from the path alone, so it
+/// doesn't tell whether the environment exists.
+async fn decide_mcp(
+    state: &HooksState,
+    method: &Method,
+    env: EnvName,
+    headers: &HeaderMap,
+) -> Decision {
+    let gateway = &state.mcp.gateway_url;
+    if !own_origin(headers, gateway) {
+        return Decision::BadOrigin;
+    }
+    let now = (state.clock)();
+    let authorization = single_authorization(headers);
+    let resource = mcp_resource(gateway, &env);
+    let accept = Accept::Resource(&resource);
+    let authenticated = authenticate(&state.cache, &state.store, authorization, now, accept).await;
+    let (payer, credential, env, personal) = match authenticated {
+        Authenticated::Refused(refused) => {
+            return match refused_credential(refused) {
+                Decision::Unauthorized(reason) => {
+                    let mut challenge = format!(
+                        "Bearer resource_metadata=\"{}\"",
+                        resource_metadata_url(gateway, &env)
+                    );
+                    let sent = authorization
+                        .and_then(|value| value.split_once(' '))
+                        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"));
+                    if sent {
+                        challenge.push_str(", error=\"invalid_token\"");
+                    }
+                    Decision::McpUnauthorized { reason, challenge }
+                }
+                other => other,
+            };
+        }
+        Authenticated::Key { key, owner } => {
+            let Some(env) = (env == key.environment)
+                .then(|| state.cache.environment(&env))
+                .flatten()
+            else {
+                return Decision::Forbidden("wrong_environment");
+            };
+            if let Some(reason) = refusal(&key, now) {
+                return Decision::Forbidden(reason);
+            }
+            if !can_use(&owner.access, &env.access_groups) {
+                return Decision::Forbidden("invalid");
+            }
+            let payer = Payer {
+                person: owner.id,
+                key: Some(key.id.clone()),
+            };
+            let credential = SubjectCredential::Key {
+                id: key.id,
+                personal_connections: key.personal_connections,
+            };
+            (payer, credential, env.name, key.personal_connections)
+        }
+        Authenticated::Session { user, session } => {
+            let Some(env) = state.cache.environment(&env) else {
+                return Decision::Forbidden("wrong_environment");
+            };
+            if !can_use(&user.access, &env.access_groups) {
+                return Decision::Forbidden("no_access");
+            }
+            let payer = Payer {
+                person: user.id,
+                key: None,
+            };
+            (payer, SubjectCredential::Session(session), env.name, true)
+        }
+    };
+    if !matches!(*method, Method::POST | Method::GET | Method::DELETE) {
+        return Decision::NotFound;
+    }
+    let targets = state.cache.mcp_targets(&env, payer.person, personal);
+    let subject = Subject {
+        user: payer.person,
+        credential,
+        env: env.clone(),
+    };
+    Decision::AllowMcp {
+        subject: subject_token::issue(&state.mcp.subject_key, &subject, now),
+        payer,
+        env,
+        targets,
+    }
+}
+
 async fn decide(state: &HooksState, method: &Method, path: &str, headers: &HeaderMap) -> Decision {
+    match RouteKind::of(path) {
+        Some(RouteKind::Mcp(env)) => return decide_mcp(state, method, env, headers).await,
+        Some(RouteKind::A2a { .. }) => return Decision::NotFound,
+        Some(RouteKind::Model) | None => {}
+    }
     let now = (state.clock)();
     let route = route_environment(headers);
     let authenticated = authenticate(
@@ -158,21 +309,11 @@ async fn decide(state: &HooksState, method: &Method, path: &str, headers: &Heade
         &state.store,
         single_authorization(headers),
         now,
-        // Model routes only: MCP and A2A routes don't ask here yet.
         Accept::Sekisho,
     )
     .await;
     let (payer, env) = match authenticated {
-        Authenticated::Refused(refused) => {
-            return match refused {
-                Refusal::Malformed => Decision::Unauthorized(None),
-                Refusal::UnknownKey => Decision::Forbidden("unknown_key"),
-                Refusal::InvalidToken | Refusal::TokenExpired | Refusal::SessionEnded => {
-                    Decision::Unauthorized(Some(refused.reason()))
-                }
-                Refusal::Unavailable => Decision::Unavailable,
-            };
-        }
+        Authenticated::Refused(refused) => return refused_credential(refused),
         Authenticated::Key { key, owner } => {
             let Some(env) = route
                 .filter(|env| *env == key.environment)
@@ -280,9 +421,11 @@ fn apis_reaching(kind: ProviderKind, model: &str) -> String {
 impl Decision {
     fn status(&self) -> StatusCode {
         match self {
-            Decision::Allow { .. } => StatusCode::OK,
-            Decision::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            Decision::Forbidden(_) => StatusCode::FORBIDDEN,
+            Decision::Allow { .. } | Decision::AllowMcp { .. } => StatusCode::OK,
+            Decision::Unauthorized(_) | Decision::McpUnauthorized { .. } => {
+                StatusCode::UNAUTHORIZED
+            }
+            Decision::Forbidden(_) | Decision::BadOrigin => StatusCode::FORBIDDEN,
             Decision::NotFound | Decision::ModelNotFound(_) => StatusCode::NOT_FOUND,
             Decision::ApiNotServed { .. } => StatusCode::BAD_REQUEST,
             // D234: not 429, which coding tools retry for minutes.
@@ -292,29 +435,60 @@ impl Decision {
     }
 }
 
+fn set(headers: &mut HeaderMap, name: &'static str, value: &str) {
+    match HeaderValue::from_str(value) {
+        Ok(value) => {
+            headers.insert(HeaderName::from_static(name), value);
+        }
+        Err(_) => tracing::debug!(header = name, "value is not a valid header; left out"),
+    }
+}
+
+/// Who an allowed request comes from, for the gateway to pass on.
+fn caller_headers(payer: &Payer, env: &EnvName) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    // `none` for a session: the charge then names no key.
+    set(
+        &mut headers,
+        "x-sekisho-key",
+        payer.key.as_ref().map_or("none", |k| k.as_str()),
+    );
+    set(&mut headers, "x-sekisho-person", &payer.person.to_string());
+    set(&mut headers, "x-sekisho-env", env.as_str());
+    headers
+}
+
 impl IntoResponse for Decision {
     fn into_response(self) -> Response {
         let status = self.status();
         let body = match self {
             Decision::Allow { payer, env } => {
-                let mut headers = HeaderMap::new();
-                let mut set = |name: &'static str, value: &str| match HeaderValue::from_str(value) {
-                    Ok(value) => {
-                        headers.insert(HeaderName::from_static(name), value);
-                    }
-                    Err(_) => {
-                        tracing::debug!(header = name, "value is not a valid header; left out")
-                    }
-                };
-                // `none` for a session: the charge then names no key.
-                set(
-                    "x-sekisho-key",
-                    payer.key.as_ref().map_or("none", |k| k.as_str()),
-                );
-                set("x-sekisho-person", &payer.person.to_string());
-                set("x-sekisho-env", env.as_str());
+                return (status, caller_headers(&payer, &env)).into_response();
+            }
+            Decision::AllowMcp {
+                payer,
+                env,
+                subject,
+                targets,
+            } => {
+                let mut headers = caller_headers(&payer, &env);
+                set(&mut headers, "x-sekisho-subject", &subject);
+                // Empty rather than missing when there are none.
+                set(&mut headers, "x-sekisho-mcp", &targets.join(","));
                 return (status, headers).into_response();
             }
+            Decision::McpUnauthorized { reason, challenge } => {
+                let mut response = Decision::Unauthorized(reason).into_response();
+                if let Ok(value) = HeaderValue::from_str(&challenge) {
+                    response.headers_mut().insert(WWW_AUTHENTICATE, value);
+                }
+                return response;
+            }
+            Decision::BadOrigin => json!({
+                "error": "forbidden",
+                "reason": "bad_origin",
+                "message": "this Origin may not call the gateway",
+            }),
             Decision::Unauthorized(None) => json!({
                 "error": "unauthorized",
                 "message": "send Authorization: Bearer <a sek_ environment key or a session token>",

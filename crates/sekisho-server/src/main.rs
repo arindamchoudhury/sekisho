@@ -12,7 +12,7 @@ use sekisho_auth::dex::{DexClient, DexConfig};
 use sekisho_cli::commands::{self, KeyAction, run_here};
 use sekisho_core::keys::hash_secret;
 use sekisho_gateway::agent::{AgentConfig, Url, run_agent};
-use sekisho_hooks::authz::{self, HooksState};
+use sekisho_hooks::authz::{self, HooksState, McpAuthz};
 use sekisho_hooks::cache::AuthCache;
 use sekisho_hooks::drain::Drain;
 use sekisho_hooks::extproc::StreamGuard;
@@ -460,6 +460,10 @@ async fn serve() -> anyhow::Result<()> {
         .as_str()
         .trim_end_matches('/')
         .to_owned();
+    let gateway_secrets = store
+        .gateway_secrets(&config.secret_box)
+        .await
+        .context("reading the gateway's secrets")?;
     let gateway_url = config.settings.gateway_url.as_str().trim_end_matches('/');
     let cache = AuthCache::load(&store, issuer.clone(), gateway_url.to_owned())
         .await
@@ -470,6 +474,10 @@ async fn serve() -> anyhow::Result<()> {
         cache: Arc::clone(&cache),
         store: store.clone(),
         clock: Arc::clone(&clock),
+        mcp: McpAuthz {
+            subject_key: gateway_secrets.subject_key.clone(),
+            gateway_url: gateway_url.to_owned(),
+        },
     };
     // What each stream relayed, for the estimate when one ends early: the
     // stream hook tallies, the rate-limit service reads.
@@ -512,10 +520,6 @@ async fn serve() -> anyhow::Result<()> {
         redirect_uri: Url::parse(&format!("{issuer}/oauth/callback"))
             .context("SEKISHO_PUBLIC_URL with /oauth/callback is not a URL")?,
     });
-    let gateway_secrets = store
-        .gateway_secrets(&config.secret_box)
-        .await
-        .context("reading the gateway's secrets")?;
     let state = AppState::new(
         store,
         config.secret_box,

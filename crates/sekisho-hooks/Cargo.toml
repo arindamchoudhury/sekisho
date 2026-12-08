@@ -22,11 +22,14 @@ tokio-stream = { workspace = true }
 uuid = { workspace = true }
 tonic = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
 jsonwebtoken = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
+sekisho-catalog = { workspace = true }
 sekisho-testkit = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 sqlx = { workspace = true }
 time = { workspace = true, features = ["macros"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }

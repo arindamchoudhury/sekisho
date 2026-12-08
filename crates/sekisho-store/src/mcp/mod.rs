@@ -21,4 +21,5 @@ pub use servers::{
     effective_cap,
 };
 
-pub(crate) use connections::{forget_entries_of_source, forget_users, prune};
+pub(crate) use connections::{connected_keys_in, forget_entries_of_source, forget_users, prune};
+pub(crate) use servers::env_servers_in;
