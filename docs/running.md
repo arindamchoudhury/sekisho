@@ -177,7 +177,7 @@ design target is a change live within 5 s:
 |---|---|---|---|---|
 | 300 | 1.7 MB | about 1 s | 1.1–3.0 s | under 0.5 ms |
 | 1,500 | 5.8 MB | 4.4 s | 3.1 s | 0.6 ms |
-| 3,000 | 11.6 MB | **6.5 s** | **8.6 s** | 1.8 ms |
+| 3,000 | 11.7 MB | **4.9–7.2 s**, median 5.2 s | **8.1 s** | 3.2 ms |
 
 So past about 1,500 environments, a change can take longer than the target.
 Quarantining a server, and connecting or disconnecting an account, don't wait
