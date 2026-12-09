@@ -84,6 +84,13 @@ Global Constraints, Review Focus, test-first tasks and self-review.
   against a real agentgateway where traffic is involved. It also updates
   `docs/README.md`'s list of what isn't yet proven end to end, and the
   README's status paragraph.
+- **Runs of e2e suites.** A task runs the suites it changes once, on a
+  fresh stack, and expects PASS. A failure is investigated, not rerun until
+  it passes; after a fix, the suite that failed runs again. Only the
+  acceptance task runs every suite, once. Don't write "run twice": the cost
+  is half an hour of stack time, and a second green run proves little a
+  first one didn't. A test whose timing is in doubt is repeated alone
+  (a handful of times), not with the whole set.
 - Give commit steps explicit paths. Never include a private note (any path in
   `.git/info/exclude`).
 
