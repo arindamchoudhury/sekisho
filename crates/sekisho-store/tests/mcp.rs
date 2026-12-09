@@ -519,6 +519,23 @@ async fn a_connection_can_need_signing_in_again() {
 }
 
 #[tokio::test]
+async fn a_connection_just_made_counts_as_changed_only_for_a_while() {
+    use std::time::Duration;
+    let (store, sb) = common::store().await;
+    catalog(&store, &sb, "tools", vec![server("issues")]).await;
+    let env = environment(&store, "dev", vec![uses("issues", None)]).await;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let key = key_for(&store, env, ada, "issues").await;
+    store
+        .save_connection(&sb, &key, tokens("t", &["a"], None), 0)
+        .await
+        .unwrap();
+    let lock = store.lock_connection(&key).await.unwrap().unwrap();
+    assert!(lock.changed_within(Duration::from_secs(3600)).unwrap());
+    assert!(!lock.changed_within(Duration::ZERO).unwrap());
+}
+
+#[tokio::test]
 async fn wanting_more_scope_changes_nothing_else_about_a_connection() {
     let (store, sb) = common::store().await;
     catalog(&store, &sb, "tools", vec![server("issues")]).await;

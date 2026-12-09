@@ -465,21 +465,6 @@ async fn whoami_when_ready(env: &str, token: &str, server: &str) -> Value {
     }
 }
 
-/// Returns once the gateway's config has `server` of `env` take a person's
-/// token, and the gateway has had time to load it.
-async fn gateway_exchanges_for(env: &str, server: &str) {
-    let audience = format!("urn:sekisho:mcp:{env}:{server}");
-    let start = Instant::now();
-    while !gateway_config().contains(&audience) {
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "{env}: the gateway never got a token exchange for {server}"
-        );
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(3500)).await;
-}
-
 /// `mcp`'s stream for server messages, open and quiet.
 async fn idle_stream(mcp: &Mcp) -> reqwest::Response {
     let mut stream = http()
@@ -1145,10 +1130,6 @@ async fn a_server_that_lists_to_anyone_but_refuses_calls_asks_for_a_sign_in() {
     assert_eq!(reply.body["result"]["isError"], true, "{}", reply.body);
     assert!(said.contains("late"), "{said}");
     let link = link_in(&said).unwrap_or_else(|| panic!("no link: {said}"));
-    // A person takes longer than this to follow a link. A call made before
-    // the gateway has the new config goes without a token, and the 401 it
-    // gets marks the new connection as needing a sign-in again.
-    gateway_exchanges_for(&env, "late").await;
     let (status, page) = anna.connect_via(link).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     let headers = whoami_when_ready(&env, &tokens.access, "late").await;

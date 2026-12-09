@@ -88,6 +88,15 @@ async fn sign_in(w: &World) -> ServerSignIn {
         .clone()
 }
 
+/// Makes the connection older, as one connected a minute ago would be.
+async fn age_connection(w: &World) {
+    let pool = sqlx::PgPool::connect(w.store.database_url()).await.unwrap();
+    sqlx::query("update mcp_connections set updated_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
 async fn works(w: &World) -> bool {
     matches!(
         upstream_token(&w.state, &w.key("notes").await).await,
@@ -100,6 +109,7 @@ async fn a_401_asks_a_person_to_sign_in_again_and_the_link_works() {
     let w = world(vec![("notes", NOTES.into(), &plain)], true).await;
     w.connect("notes").await;
     assert!(works(&w).await);
+    age_connection(&w).await;
 
     let message = refused(&w, &person(&w), 401, Some(&bearer(&w, NOTES))).await;
     assert!(connection(&w).await.needs_sign_in);
@@ -114,9 +124,29 @@ async fn a_401_asks_a_person_to_sign_in_again_and_the_link_works() {
 }
 
 #[tokio::test]
+async fn a_401_just_after_connecting_is_not_taken_for_a_token_that_failed() {
+    let w = world(vec![("notes", NOTES.into(), &plain)], true).await;
+    w.connect("notes").await;
+
+    // A call made before the gateway had the new config went without a
+    // token, so the server's 401 says nothing about the one just given.
+    let message = refused(&w, &person(&w), 401, Some(&bearer(&w, NOTES))).await;
+    assert!(message.connect_url.is_some(), "still told, with a link");
+    assert!(!connection(&w).await.needs_sign_in);
+    assert!(works(&w).await);
+
+    // The same answer to an older connection is the token failing.
+    age_connection(&w).await;
+    refused(&w, &person(&w), 401, Some(&bearer(&w, NOTES))).await;
+    assert!(connection(&w).await.needs_sign_in);
+    assert!(!works(&w).await);
+}
+
+#[tokio::test]
 async fn a_key_is_told_but_never_given_a_link() {
     let w = world(vec![("notes", NOTES.into(), &plain)], true).await;
     w.connect("notes").await;
+    age_connection(&w).await;
     for (status, header) in [(401, Some(bearer(&w, NOTES))), (400, None), (502, None)] {
         let message = refused(&w, &key(&w), status, header.as_deref()).await;
         assert_eq!(message.connect_url, None, "{status}");

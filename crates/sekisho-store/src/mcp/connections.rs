@@ -264,6 +264,12 @@ impl ConnectionLock {
         Ok(self.row.try_get::<String, _>("status")? == "needs_sign_in")
     }
 
+    /// Whether the connection was made or changed less than `within` ago.
+    pub fn changed_within(&self, within: std::time::Duration) -> Result<bool> {
+        let at: OffsetDateTime = self.row.try_get("updated_at")?;
+        Ok(OffsetDateTime::now_utc() - at < within)
+    }
+
     /// Writes what a refresh answered, in a savepoint so a failed write can
     /// be tried again; [`ConnectionLock::commit`] keeps it.
     pub async fn try_replace(&mut self, secret_box: &SecretBox, c: &NewConnection) -> Result<()> {

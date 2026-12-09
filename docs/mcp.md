@@ -269,7 +269,7 @@ has to connect the server in Sekisho.
 
 | What happened | What the person is told | What Sekisho does |
 |---|---|---|
-| A server you connected says 401 | It no longer accepts your sign-in; a link to connect it again | Marks the connection as needing a sign-in |
+| A server you connected says 401 | It no longer accepts your sign-in; a link to connect it again | Marks the connection as needing a sign-in, unless it was made or changed less than 30 seconds ago: a call made before the gateway had the new config goes without the token, so that 401 says nothing about it. The message and link are given either way |
 | A server that listed tools to anyone says 401 to a call | The same, with a link | Turns sign-in on for the server, if its metadata is good |
 | 401, and Sekisho can't sign in to the server | It refused, Sekisho can't sign you in, ask an admin to check the server | Nothing |
 | 403 `insufficient_scope`, for scopes within the [cap](#scope-caps) | It needs more access than you gave it, and which; a link that asks for those | Remembers the scopes. The connection keeps working until you use the link |

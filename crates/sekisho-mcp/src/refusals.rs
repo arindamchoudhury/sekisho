@@ -13,6 +13,11 @@ use crate::discovery::{Challenge, parse_challenge};
 use crate::probe::challenged;
 use crate::{BeyondCap, ConnectError, McpState, choose_scopes, connect_link};
 
+/// How long a connection counts as new: longer than a config takes to reach
+/// the gateway (about 5 s at 3,000 environments), too short to hide a token
+/// that really was refused.
+const JUST_CONNECTED: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The most scopes, and the most of each, that a message names.
 const NAMED: usize = 5;
 const NAME_LENGTH: usize = 64;
@@ -212,6 +217,12 @@ impl McpState {
     ) -> Result<(), StoreError> {
         let key = connection_key(caller.user, server);
         if let Some(lock) = self.store.lock_connection(&key).await? {
+            // A call made before the gateway had the config for a
+            // connection just made goes without a token, and the server's
+            // 401 then says nothing about the token the person just gave.
+            if lock.changed_within(JUST_CONNECTED)? {
+                return Ok(());
+            }
             lock.needs_sign_in(wanted).await?;
         }
         Ok(())

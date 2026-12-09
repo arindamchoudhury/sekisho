@@ -310,3 +310,4 @@ D308	Admins can revoke every key of an environment, or of the install, in one ac
 D309	Each environment's MCP route is two, the second on a loopback-only gateway, so the stream hook sees servers' refusals and failed exchanges; how D262 and D295 are done (the owner 2026-12-07)	internal MCP route|Two routes (per MCP endpoint )?\(D309\)	design plan5 plans
 D310	Sekisho runs a patched fork of agentgateway, published to GitHub's registry (the owner 2026-12-08)	patched fork	README design plan5 plans comparison claude memory
 D311	The gateway agent writes each version once; D162's second write is gone, since the patched build (D310) watches its config file before it reloads (the owner 2026-12-08)	writes each version once	design plan5
+D312	A server's 401 within 30 s of a person connecting it doesn't mark the connection as needing sign-in: the call may have gone out before the gateway had the config (our call 2026-12-09)	401 just after connecting	design plan5
