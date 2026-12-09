@@ -4,6 +4,8 @@
 //!
 //! - `era-old` speaks only 2025-11-25, `era-new` only 2026-07-28;
 //! - `auth-oauth` needs a token from [`crate::upstream_oauth`];
+//! - `auth-calls` needs one only for `tools/call`: it lists its tools to
+//!   anyone, as some servers do;
 //! - `scope-a.b` answers 403 `insufficient_scope` to a token without both;
 //! - `fake-heading` adds a `[github]` line to the instructions;
 //! - `no-list-changed` offers no notice when its tools change.
@@ -113,7 +115,8 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
             "body": String::from_utf8_lossy(&bytes),
         }));
 
-    if modes.contains(&"auth-oauth") {
+    let calls = modes.contains(&"auth-calls") && is_tool_call(&bytes);
+    if modes.contains(&"auth-oauth") || calls {
         let base = base_url(&parts.headers);
         let resource = format!("{base}/mcp/{path}");
         let scopes: Vec<&str> = modes
@@ -160,6 +163,11 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
         .handle(Request::from_parts(parts, Body::from(bytes)))
         .await;
     response.map(Body::new)
+}
+
+/// Whether the request is a JSON-RPC `tools/call`.
+fn is_tool_call(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).is_ok_and(|v| v["method"] == "tools/call")
 }
 
 fn challenge(status: StatusCode, value: String) -> Response {
@@ -453,7 +461,8 @@ impl Mock {
                 .await
                 .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
             let action = serde_json::to_value(&answer).unwrap_or_default();
-            return Ok(text(format!("{}d", action["action"].as_str().unwrap_or("?"))).into());
+            let said = action["action"].as_str().unwrap_or("?");
+            return Ok(text(format!("the client answered: {said}")).into());
         }
         // The client asks again with its answer.
         if request.input_responses.is_some() {

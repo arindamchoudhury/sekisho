@@ -201,6 +201,104 @@ pub async fn sign_in(email: &str, password: &str) -> Tokens {
         .unwrap_or_else(|e| panic!("{email} couldn't sign in: {e}"))
 }
 
+/// A coding tool's built-in client for MCP endpoints, and the loopback
+/// redirect it signs in with.
+pub const TOOL: &str = "sekisho-claude-code";
+pub const TOOL_REDIRECT: &str = "http://localhost:5555/callback";
+
+/// Signs in as a coding tool does for the MCP endpoint `resource`: the code
+/// flow through Dex, then the approval page (and its *Continue* when the
+/// environment has servers to connect, which is optional). The tokens are for
+/// that one endpoint. Panics if any step fails.
+pub async fn tool_sign_in(email: &str, password: &str, resource: &str) -> Tokens {
+    let (verifier, challenge) = pkce();
+    let mut authorize = Url::parse(&format!("{ADMIN}/oauth/authorize")).unwrap();
+    authorize
+        .query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("client_id", TOOL)
+        .append_pair("redirect_uri", TOOL_REDIRECT)
+        .append_pair("state", "e2e-tool")
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("resource", resource);
+    let mut browser = Browser::new();
+    let first = browser.get_when_ready(&authorize).await;
+    let arrival = browser
+        .through_dex(first, authorize, email, password, |u| {
+            u.as_str().starts_with(TOOL_REDIRECT)
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{email} couldn't sign in: {e}"));
+    let Arrival::Page(status, mut page) = arrival else {
+        panic!("the sign-in reached the tool before it was approved");
+    };
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let sekisho = Url::parse(ADMIN).unwrap();
+    let mut back = None;
+    for _ in 0..3 {
+        let action = form_action(&page).expect("the approval page's form");
+        let csrf = hidden(&page, "csrf").expect("the form's token");
+        let decision = if page.contains("value=\"continue\"") {
+            "continue"
+        } else {
+            "approve"
+        };
+        let sent = browser
+            .post(
+                sekisho.join(&action).unwrap().as_str(),
+                &[("decision", decision), ("csrf", &csrf)],
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::FOUND, "{decision}");
+        let next = sekisho
+            .join(sent.headers()[LOCATION].to_str().unwrap())
+            .unwrap();
+        if next.as_str().starts_with(TOOL_REDIRECT) {
+            back = Some(next);
+            break;
+        }
+        let shown = browser.get(next.as_str()).await;
+        assert_eq!(shown.status(), StatusCode::OK, "{next}");
+        page = shown.text().await.unwrap();
+    }
+    let back = back.expect("the tool is sent back with a code");
+    let q: BTreeMap<String, String> = back.query_pairs().into_owned().collect();
+    assert_eq!(
+        q.get("state").map(String::as_str),
+        Some("e2e-tool"),
+        "{back}"
+    );
+    let resp = http()
+        .post(format!("{ADMIN}/oauth/token"))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", TOOL),
+            ("code", &q["code"]),
+            ("redirect_uri", TOOL_REDIRECT),
+            ("code_verifier", &verifier),
+            ("resource", resource),
+        ])
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Tokens::from(&body)
+}
+
+/// Ends a tool's session at its refresh token (RFC 7009).
+pub async fn tool_sign_out(tokens: &Tokens) {
+    let ended = http()
+        .post(format!("{ADMIN}/oauth/revoke"))
+        .form(&[("token", tokens.refresh.as_str()), ("client_id", TOOL)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ended.status(), StatusCode::OK);
+}
+
 /// Signs in with the code flow as `sekisho-cli`. `Err` is the OAuth error
 /// Sekisho redirected with, or Dex refusing the password.
 pub async fn try_sign_in(email: &str, password: &str) -> Result<Tokens, String> {

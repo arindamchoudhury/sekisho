@@ -41,6 +41,12 @@ impl SubjectKey {
     pub fn new(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
+
+    /// A key for another purpose, such as binding MCP session IDs (D263),
+    /// that tells nothing of this one and that no other `label` shares.
+    pub fn derive(&self, label: &str) -> [u8; 32] {
+        crate::mac::hmac_sha256(&self.0, label.as_bytes())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -192,6 +198,15 @@ mod tests {
         parts[1] = URL_SAFE_NO_PAD.encode(body.to_string());
         assert_eq!(verify(&key(), &parts.join("."), NOW), None);
         assert_eq!(verify(&key(), "not-a-token", NOW), None);
+    }
+
+    #[test]
+    fn a_derived_key_is_the_labels_own() {
+        let a = key().derive("one");
+        assert_eq!(a, key().derive("one"));
+        assert_ne!(a, key().derive("two"));
+        assert_ne!(a, SubjectKey::new([8; 32]).derive("one"));
+        assert_ne!(a, [7; 32]);
     }
 
     #[test]

@@ -162,14 +162,50 @@ Connecting or disconnecting an account ends the sessions it affects: the
 next request gets 404, and the client starts a new session. Quarantining a
 server takes effect within 5 seconds, in running sessions too.
 
+### Whose a session is
+
+The `Mcp-Session-Id` a client is given is agentgateway's, with a proof of
+whose it is added after a `~`. A request has to bring a session made for the
+same person and the same environment, or it gets 404, the answer for a
+session that doesn't exist: an ID someone else made, one that was changed or
+cut off, one from another environment. A person's keys share their
+sessions; two people's don't.
+
+### When a server says no
+
+Sekisho reads each answer on its way back. When a server refuses a call
+(401 or 403), or Sekisho couldn't get the token the server needs, the
+answer to the client is not the server's: it is the tool's own error, with
+HTTP status 200, naming the server and what to do. (A request that isn't a
+tool call gets the JSON-RPC error `-32603` with the same message.) Nothing
+the server or the gateway said, its status or its headers, reaches the
+client. What the person is told, and what Sekisho does, is in
+[MCP](mcp.md#when-a-server-says-no).
+
+A server can also ask the *client* to open a web page (URL-mode
+elicitation), which would be a sign-in Sekisho never sees. Sekisho removes
+that mode from what the client declares when it connects, so a server has
+nothing to ask in, and replaces any such request that still comes with
+a refusal. Questions in a form pass unchanged.
+
+All of this is Sekisho's `extProc` hook on the MCP route, which reads the
+request body and each event of a streamed answer as it passes. For MCP it
+is always fail-closed, whatever
+[`SEKISHO_HOOKS_FAIL_OPEN`](running.md#settings) says: without it a
+session could be used by someone else, and a refusal would reach the client
+as the server wrote it.
+
 A2A endpoints answer 404: they aren't built yet.
 
 ## While a request runs
 
 Sekisho checks a request when it starts, and keeps watching its stream: a
 key that is revoked, suspended or expires, a key whose owner loses access,
-or a session that ends cuts the stream about a second later. The tool keeps
-its `200` and what it already got, and gets no more. An access token that
+or a session that ends cuts the stream about a second later. This includes
+an MCP client's idle stream for server messages, and a tool call that is
+running. A stream that began with a server that is then quarantined, or
+removed from the environment, is cut the same way. The tool keeps its `200`
+and what it already got, and gets no more. An access token that
 merely expires mid-stream doesn't cut it, and neither does a budget used
 up: budgets refuse the next request. A stream still running when Sekisho
 stops gets a grace to finish, and is cut the same way after it

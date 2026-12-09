@@ -16,6 +16,7 @@ use sekisho_hooks::authz::{self, HooksState, McpAuthz};
 use sekisho_hooks::cache::AuthCache;
 use sekisho_hooks::drain::Drain;
 use sekisho_hooks::extproc::StreamGuard;
+use sekisho_hooks::mcp_guard::McpGuard;
 use sekisho_hooks::ratelimit::{Charger, TALLY_WAIT};
 use sekisho_hooks::tally::Tallies;
 use sekisho_outbound::install_crypto;
@@ -494,13 +495,6 @@ async fn serve() -> anyhow::Result<()> {
         tally_wait: TALLY_WAIT,
         drain: drain.clone(),
     };
-    let guard = StreamGuard {
-        cache,
-        store: store.clone(),
-        clock,
-        tallies,
-        drain: drain.clone(),
-    };
     if config.settings.render.bare_route {
         tracing::warn!(
             "SEKISHO_E2E_BARE_ROUTE is on: /bare/openai serves a provider with no key or \
@@ -522,12 +516,23 @@ async fn serve() -> anyhow::Result<()> {
             .context("SEKISHO_PUBLIC_URL with /oauth/callback is not a URL")?,
     });
     let state = AppState::new(
-        store,
+        store.clone(),
         config.secret_box,
         config.settings,
-        Arc::clone(&guard.cache),
+        Arc::clone(&cache),
         Arc::new(dex),
     );
+    let guard = StreamGuard {
+        cache,
+        store,
+        clock,
+        tallies,
+        mcp: McpGuard {
+            subject_key: gateway_secrets.subject_key.clone(),
+            refusals: Arc::new(state.auth().connections.clone()),
+        },
+        drain: drain.clone(),
+    };
     start_publisher(&state)
         .await
         .context("starting the gateway config publisher")?;

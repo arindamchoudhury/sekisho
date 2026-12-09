@@ -192,8 +192,8 @@ fn an_environment_has_a_public_and_an_inner_route() {
             "x-sekisho-instructions": "extauthz.instructions",
         })
     );
-    // Task 12 adds the guard; until then nothing tallies MCP traffic.
-    assert!(public["policies"].get("extProc").is_none());
+    // The guard sees the whole request and every chunk of the answer (D262).
+    assert_eq!(public["policies"]["extProc"], guard_policy());
 
     let inner = route_named(&doc, "mcp-team-inner");
     assert_eq!(inner["gateways"], "inner");
@@ -525,4 +525,36 @@ fn nothing_is_expanded_from_the_gateways_environment() {
             .iter()
             .any(|r| r.ends_with(r#"in ["a$b"]"#))
     );
+}
+
+/// What the public route asks of the guard: the request body whole, and the
+/// answer as it streams.
+fn guard_policy() -> Value {
+    json!({
+        "host": "sekisho:9081",
+        "failureMode": "failClosed",
+        "processingOptions": {
+            "requestBodyMode": "buffered",
+            "responseBodyMode": "fullDuplexStreamed",
+        },
+    })
+}
+
+#[test]
+fn the_guard_never_fails_open_on_an_mcp_route() {
+    // A request the guard didn't see could carry another person's session
+    // or a URL-mode elicitation (D293).
+    let options = RenderOptions {
+        fail_open_authz: true,
+        fail_open_ratelimit: true,
+        fail_open_extproc: true,
+        ..RenderOptions::default()
+    };
+    let doc = rendered_with(&snapshot(vec![route("team", every_kind())]), &options);
+    let public = route_named(&doc, "mcp-team");
+    assert_eq!(public["policies"]["extProc"], guard_policy());
+    assert_eq!(public["policies"]["extAuthz"]["failureMode"], "deny");
+    // And the inner route, which only the gateway reaches, has none.
+    let inner = route_named(&doc, "mcp-team-inner");
+    assert!(inner["policies"].get("extProc").is_none());
 }

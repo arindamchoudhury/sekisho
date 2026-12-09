@@ -163,6 +163,19 @@ fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
                 ],
                 "failureMode": "deny",
             },
+            // Ties sessions to people, ends streams, answers a server's
+            // refusals and keeps URL-mode elicitation from the client. Like
+            // `extAuthz` it never fails open, whatever the model routes do
+            // (D293): a request it didn't see could carry another person's
+            // session.
+            "extProc": {
+                "host": snapshot.hooks.grpc,
+                "failureMode": "failClosed",
+                "processingOptions": {
+                    "requestBodyMode": "buffered",
+                    "responseBodyMode": "fullDuplexStreamed",
+                },
+            },
             "transformations": { "request": {
                 "remove": removed,
                 // Overwrites whatever the client sent under these names.

@@ -3631,6 +3631,7 @@ name = "sekisho-hooks"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "jsonwebtoken",
  "prost-types",
  "rand 0.10.3",
@@ -3640,6 +3641,7 @@ dependencies = [
  "sekisho-proto",
  "sekisho-store",
  "sekisho-testkit",
+ "serde",
  "serde_json",
  "sqlx",
  "tiktoken",
@@ -3657,6 +3659,7 @@ dependencies = [
 name = "sekisho-mcp"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "base64 0.23.1",
  "http",
@@ -3664,6 +3667,7 @@ dependencies = [
  "rmcp",
  "sekisho-catalog",
  "sekisho-core",
+ "sekisho-hooks",
  "sekisho-outbound",
  "sekisho-store",
  "sekisho-testkit",

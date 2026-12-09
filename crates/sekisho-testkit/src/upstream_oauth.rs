@@ -6,9 +6,10 @@
 //!
 //! `POST /upstream-oauth/control` takes any of `lifetimeSeconds`,
 //! `grantScope` (granted whatever was asked), `refuseRefresh`, `delayMs`
-//! (before every token answer), `tokenDown` (the token endpoint answers 503)
-//! and `tokens` (access tokens to accept for any
-//! resource, each with its scope, for a stand-in token exchange).
+//! (before every token answer), `tokenDown` (the token endpoint answers 503),
+//! `noRefreshToken` (answers carry none) and `tokens` (access tokens to
+//! accept for any resource, each with its scope, for a stand-in token
+//! exchange).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -43,6 +44,7 @@ struct Data {
     lifetime: Option<u64>,
     grant_scope: Option<String>,
     refuse_refresh: bool,
+    no_refresh_token: bool,
     delay: Duration,
     down: bool,
 }
@@ -286,14 +288,16 @@ async fn token(
             access: access.clone(),
         },
     );
-    Json(json!({
+    let mut answer = json!({
         "access_token": access,
         "token_type": "Bearer",
         "expires_in": lifetime,
-        "refresh_token": refresh,
         "scope": scope,
-    }))
-    .into_response()
+    });
+    if !data.no_refresh_token {
+        answer["refresh_token"] = json!(refresh);
+    }
+    Json(answer).into_response()
 }
 
 fn basic_client(headers: &HeaderMap) -> Option<String> {
@@ -334,6 +338,9 @@ async fn control(State(oauth): State<OAuth>, Json(body): Json<Value>) -> StatusC
     }
     if let Some(down) = body["tokenDown"].as_bool() {
         data.down = down;
+    }
+    if let Some(none) = body["noRefreshToken"].as_bool() {
+        data.no_refresh_token = none;
     }
     for (token, scope) in body["tokens"].as_object().into_iter().flatten() {
         data.extra

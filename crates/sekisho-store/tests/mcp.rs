@@ -519,6 +519,59 @@ async fn a_connection_can_need_signing_in_again() {
 }
 
 #[tokio::test]
+async fn wanting_more_scope_changes_nothing_else_about_a_connection() {
+    let (store, sb) = common::store().await;
+    catalog(&store, &sb, "tools", vec![server("issues")]).await;
+    let env = environment(&store, "dev", vec![uses("issues", None)]).await;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let key = key_for(&store, env, ada, "issues").await;
+    // Nothing to save it on.
+    assert!(!store.want_scopes(&key, &strings(&["b"])).await.unwrap());
+
+    store
+        .save_connection(&sb, &key, tokens("t", &["a"], None), 0)
+        .await
+        .unwrap();
+    assert!(store.want_scopes(&key, &strings(&["b"])).await.unwrap());
+    let info = &store.connections(ada).await.unwrap()[0];
+    assert!(!info.needs_sign_in);
+    assert_eq!(info.wanted_scopes, ["b"]);
+    assert_eq!(info.scopes, ["a"]);
+    assert_eq!(
+        store.connected_keys().await.unwrap(),
+        std::slice::from_ref(&key)
+    );
+    let lock = store.lock_connection(&key).await.unwrap().unwrap();
+    assert_eq!(lock.tokens(&sb).unwrap().access.expose(), "t");
+    drop(lock);
+
+    // The latest ask replaces the one before, and signing in again clears it.
+    assert!(store.want_scopes(&key, &strings(&["c"])).await.unwrap());
+    assert_eq!(
+        store.connections(ada).await.unwrap()[0].wanted_scopes,
+        ["c"]
+    );
+    let generation = store.connection_generation(&key).await.unwrap();
+    store
+        .save_connection(&sb, &key, tokens("u", &["a", "c"], None), generation)
+        .await
+        .unwrap();
+    assert!(
+        store.connections(ada).await.unwrap()[0]
+            .wanted_scopes
+            .is_empty()
+    );
+
+    // A connection that needs signing in keeps needing it.
+    let lock = store.lock_connection(&key).await.unwrap().unwrap();
+    lock.needs_sign_in(None).await.unwrap();
+    assert!(store.want_scopes(&key, &strings(&["d"])).await.unwrap());
+    let info = &store.connections(ada).await.unwrap()[0];
+    assert!(info.needs_sign_in);
+    assert_eq!(info.wanted_scopes, ["d"]);
+}
+
+#[tokio::test]
 async fn people_who_leave_keep_no_connections() {
     let (store, sb) = common::store().await;
     catalog(&store, &sb, "tools", vec![server("issues")]).await;

@@ -232,6 +232,18 @@ impl World {
         let (url, _) = sekisho_mcp::connect_link(&self.state, self.user, &env(), target, None)
             .await
             .unwrap();
+        self.authorize_url(&url).await
+    }
+
+    /// A link somebody was given, used the same way, and finished.
+    pub async fn connect_url(&self, url: &Url) {
+        let (started, answer) = self.authorize_url(url).await;
+        flow::finish(&self.state, &answer, Some(&started.browser))
+            .await
+            .unwrap();
+    }
+
+    pub async fn authorize_url(&self, url: &Url) -> (Started, Answer) {
         let token = url.path().rsplit('/').next().unwrap().to_owned();
         let sha = sekisho_core::keys::hash_secret(&token);
         let now = OffsetDateTime::now_utc();

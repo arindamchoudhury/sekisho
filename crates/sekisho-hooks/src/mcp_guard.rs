@@ -1,0 +1,819 @@
+//! What the guard does for an MCP route (D262–D264, D291, D293, D295).
+//!
+//! The public MCP route sends `ext_proc` the request headers and body (the
+//! body whole, `requestBodyMode: buffered`) and each chunk of the response
+//! (`responseBodyMode: fullDuplexStreamed`). Here that is used to:
+//!
+//! - tie each session ID to the person who started the session
+//!   ([`crate::session_binding`]);
+//! - end a stream when its credential ends, or when a server it began with
+//!   or a call is to is no longer listed (a quarantine);
+//! - answer a server's 401 or 403, and a failed token exchange, with a tool
+//!   error that tells the person what to do, never with what the server or
+//!   agentgateway said;
+//! - keep URL-mode elicitation from reaching the client or the server
+//!   ([`crate::elicitation`]).
+
+use std::sync::Arc;
+
+use sekisho_core::keys::EnvKeyId;
+use sekisho_core::names::EnvName;
+use sekisho_core::subject_token::SubjectKey;
+use sekisho_proto::common::{HeaderValue, HeaderValueOption, HttpStatus};
+use sekisho_proto::ext_proc::body_mutation::Mutation;
+use sekisho_proto::ext_proc::processing_request::Request as Message;
+use sekisho_proto::ext_proc::processing_response::Response as Answer;
+use sekisho_proto::ext_proc::{
+    BodyMutation, BodyResponse, CommonResponse, HeaderMutation, HeadersResponse, HttpBody,
+    HttpHeaders, ImmediateResponse, ProcessingResponse, StreamedBodyResponse, TrailersResponse,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use serde_json::value::RawValue;
+use url::Url;
+use uuid::Uuid;
+
+use crate::cache::AuthCache;
+use crate::elicitation::{Events, MOST_READ, asks_for_url, without_url_mode};
+use crate::session_binding::{bind, unbind};
+
+/// Who is calling: a person, with the key they used, if they used one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    pub user: Uuid,
+    /// A key gets a message only, never a link: it can't sign in.
+    pub key: Option<EnvKeyId>,
+}
+
+/// What a person is told in a tool error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolMessage {
+    pub text: String,
+    /// Where they can fix it, for a person who can.
+    pub connect_url: Option<Url>,
+}
+
+/// What Sekisho does about a server's refusal. Implemented where the
+/// connections are (`sekisho-mcp`).
+#[tonic::async_trait]
+pub trait UpstreamRefusals: Send + Sync {
+    /// A call to `target` came back as `status`: 401 or 403 with the server's
+    /// `www_authenticate`, or one of agentgateway's own failures (400, 500,
+    /// 502) that a missing or unusable connection can cause.
+    async fn refused(
+        &self,
+        caller: &Caller,
+        env: &EnvName,
+        target: &str,
+        status: u16,
+        www_authenticate: Option<&str>,
+    ) -> ToolMessage;
+
+    /// `target` asked for a URL to be opened, which Sekisho doesn't allow.
+    async fn url_elicitation(&self, caller: &Caller, env: &EnvName, target: &str) -> ToolMessage;
+}
+
+/// What the guard needs for MCP routes.
+#[derive(Clone)]
+pub struct McpGuard {
+    /// Derives the key that binds session IDs.
+    pub subject_key: SubjectKey,
+    pub refusals: Arc<dyn UpstreamRefusals>,
+}
+
+/// What a person is told where no server can be named, or its answer isn't
+/// usable.
+const REFUSED: &str = "An MCP server refused this request. Ask an admin to check the server.";
+const FAILED: &str = "Sekisho couldn't get an answer from the MCP server. Try again, and ask an \
+                      admin if it keeps failing.";
+const NO_URLS: &str = "An MCP server asked you to open a web page, which Sekisho doesn't allow. \
+                       Ask an admin.";
+/// JSON-RPC's internal error.
+const INTERNAL_ERROR: i32 = -32603;
+/// The first protocol where each request carries what the client can do.
+const NEW_PROTOCOL: &str = "2026-07-28";
+/// Why a stream ended when a server it needs is no longer listed.
+const SERVER_REMOVED: &str = "server_removed";
+
+/// Which protocol a request speaks, from its `mcp-protocol-version`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Era {
+    /// 2025-11-25 and before, and a request that doesn't say.
+    Old,
+    /// 2026-07-28.
+    New,
+}
+
+impl Era {
+    fn of(version: Option<&str>) -> Self {
+        if version == Some(NEW_PROTOCOL) {
+            Era::New
+        } else {
+            Era::Old
+        }
+    }
+}
+
+/// What a request says that matters here.
+#[derive(Debug, Default)]
+struct Call {
+    method: Option<String>,
+    /// As written. `None` where there is none or it isn't a string or a
+    /// number: nothing can be answered to it in JSON.
+    id: Option<Box<RawValue>>,
+    /// The server the request is for, by its name's first part.
+    target: Option<String>,
+    /// The target, if it was listed when the request came: a call to it ends
+    /// when it is no longer.
+    watched: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    method: Option<String>,
+    id: Option<Box<RawValue>>,
+    params: Option<Params>,
+}
+
+#[derive(Deserialize)]
+struct Params {
+    name: Option<String>,
+    uri: Option<String>,
+    #[serde(rename = "taskId")]
+    task_id: Option<String>,
+}
+
+/// A JSON-RPC ID: a string or a number.
+fn is_id(raw: &str) -> bool {
+    matches!(
+        raw.trim_start().as_bytes().first(),
+        Some(b'"' | b'-' | b'0'..=b'9')
+    )
+}
+
+/// The server a request is for: the part of a tool or prompt name before the
+/// first `_`, or of a resource's URI or a task's ID before the first `+`.
+fn target_of(method: &str, params: &Params) -> Option<String> {
+    let (name, separator) = match method {
+        "tools/call" | "prompts/get" => (params.name.as_deref()?, '_'),
+        "resources/read" | "resources/subscribe" | "resources/unsubscribe" => {
+            (params.uri.as_deref()?, '+')
+        }
+        "tasks/get" | "tasks/result" | "tasks/cancel" => (params.task_id.as_deref()?, '+'),
+        _ => return None,
+    };
+    let (target, _) = name.split_once(separator)?;
+    (!target.is_empty()).then(|| target.to_owned())
+}
+
+fn read_call(body: &[u8]) -> Call {
+    let Ok(envelope) = serde_json::from_slice::<Envelope>(body) else {
+        return Call::default();
+    };
+    let target = envelope
+        .method
+        .as_deref()
+        .zip(envelope.params.as_ref())
+        .and_then(|(method, params)| target_of(method, params));
+    Call {
+        method: envelope.method,
+        id: envelope.id.filter(|id| is_id(id.get())),
+        target,
+        watched: None,
+    }
+}
+
+#[derive(Serialize)]
+struct ToolReply<'a> {
+    jsonrpc: &'static str,
+    id: &'a RawValue,
+    result: ToolResult<'a>,
+}
+
+#[derive(Serialize)]
+struct ToolResult<'a> {
+    content: [TextBlock<'a>; 1],
+    #[serde(rename = "isError")]
+    is_error: bool,
+    #[serde(rename = "resultType", skip_serializing_if = "Option::is_none")]
+    result_type: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct TextBlock<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: &'a str,
+}
+
+#[derive(Serialize)]
+struct ErrorReply<'a> {
+    jsonrpc: &'static str,
+    id: &'a RawValue,
+    error: RpcError<'a>,
+}
+
+#[derive(Serialize)]
+struct RpcError<'a> {
+    code: i32,
+    message: &'a str,
+}
+
+/// A tool's result that says it failed, which a model reads and can tell the
+/// person.
+fn tool_error(era: Era, id: &RawValue, text: &str) -> Vec<u8> {
+    let reply = ToolReply {
+        jsonrpc: "2.0",
+        id,
+        result: ToolResult {
+            content: [TextBlock { kind: "text", text }],
+            is_error: true,
+            result_type: (era == Era::New).then_some("complete"),
+        },
+    };
+    serde_json::to_vec(&reply).expect("a tool error serializes")
+}
+
+fn rpc_error(id: &RawValue, text: &str) -> Vec<u8> {
+    let reply = ErrorReply {
+        jsonrpc: "2.0",
+        id,
+        error: RpcError {
+            code: INTERNAL_ERROR,
+            message: text,
+        },
+    };
+    serde_json::to_vec(&reply).expect("an error serializes")
+}
+
+/// The message and, below it, the link for those who can use one.
+fn render(message: ToolMessage) -> String {
+    match message.connect_url {
+        Some(url) => format!("{}\n{url}", message.text),
+        None => message.text,
+    }
+}
+
+/// An SSE event carrying one JSON message.
+fn sse_event(json: &[u8]) -> Vec<u8> {
+    let mut event = b"event: message\ndata: ".to_vec();
+    event.extend_from_slice(json);
+    event.extend_from_slice(b"\n\n");
+    event
+}
+
+/// What to say when a request can't be answered as it was meant to be.
+enum Ask<'a> {
+    /// A server or the exchange said no.
+    Refused {
+        status: u16,
+        www_authenticate: Option<&'a str>,
+    },
+    /// A server asked for a URL to be opened.
+    UrlElicitation,
+}
+
+impl Ask<'_> {
+    /// What to say where no server can be named.
+    fn generic(&self) -> &'static str {
+        match self {
+            Ask::Refused {
+                status: 401 | 403, ..
+            } => REFUSED,
+            Ask::Refused { .. } => FAILED,
+            Ask::UrlElicitation => NO_URLS,
+        }
+    }
+}
+
+// ---- messages to agentgateway ----------------------------------------------
+
+/// A header set whatever it was before.
+fn option(name: &str, value: &str) -> HeaderValueOption {
+    HeaderValueOption {
+        header: Some(HeaderValue {
+            key: name.into(),
+            value: String::new(),
+            raw_value: value.as_bytes().to_vec(),
+        }),
+        append_action: 2,
+        ..Default::default()
+    }
+}
+
+fn mutation(set: Vec<(&str, String)>, remove: Vec<&str>) -> Option<CommonResponse> {
+    if set.is_empty() && remove.is_empty() {
+        return None;
+    }
+    Some(CommonResponse {
+        header_mutation: Some(HeaderMutation {
+            set_headers: set.iter().map(|(k, v)| option(k, v)).collect(),
+            remove_headers: remove.into_iter().map(str::to_owned).collect(),
+        }),
+        ..Default::default()
+    })
+}
+
+fn respond(answer: Answer) -> ProcessingResponse {
+    ProcessingResponse {
+        response: Some(answer),
+        ..Default::default()
+    }
+}
+
+/// A response chunk for `fullDuplexStreamed`, which drops one not sent back.
+fn streamed(body: Vec<u8>, end_of_stream: bool) -> ProcessingResponse {
+    respond(Answer::ResponseBody(BodyResponse {
+        response: Some(CommonResponse {
+            body_mutation: Some(BodyMutation {
+                mutation: Some(Mutation::StreamedResponse(StreamedBodyResponse {
+                    body,
+                    end_of_stream,
+                })),
+            }),
+            ..Default::default()
+        }),
+    }))
+}
+
+/// Replaces the response, or ends the stream where the response has begun.
+fn immediate_response(
+    code: i32,
+    content_type: &str,
+    body: String,
+    details: &'static str,
+) -> ProcessingResponse {
+    respond(Answer::ImmediateResponse(ImmediateResponse {
+        status: Some(HttpStatus { code }),
+        headers: Some(HeaderMutation {
+            set_headers: vec![HeaderValueOption {
+                header: Some(HeaderValue {
+                    key: "content-type".into(),
+                    value: content_type.into(),
+                    raw_value: Vec::new(),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        body,
+        grpc_status: None,
+        details: details.into(),
+    }))
+}
+
+fn json_reply(bytes: &[u8]) -> ProcessingResponse {
+    let body = String::from_utf8_lossy(bytes).into_owned();
+    immediate_response(200, "application/json", body, "upstream_refused")
+}
+
+/// For an answer that has no JSON-RPC ID to go to.
+fn bad_gateway() -> ProcessingResponse {
+    immediate_response(
+        502,
+        "text/plain",
+        "The MCP server could not be used.".into(),
+        "upstream_refused",
+    )
+}
+
+/// The session ID wasn't started by this person here.
+fn not_found() -> ProcessingResponse {
+    immediate_response(
+        404,
+        "application/json",
+        serde_json::json!({ "error": "not_found", "reason": "session" }).to_string(),
+        "session",
+    )
+}
+
+// ---- headers ----------------------------------------------------------------
+
+/// Every header called `name`. Ordinary headers arrive as `raw_value` bytes;
+/// `value` is accepted too.
+fn values(headers: &HttpHeaders, name: &str) -> Vec<String> {
+    headers
+        .headers
+        .iter()
+        .flat_map(|map| &map.headers)
+        .filter(|h| h.key.eq_ignore_ascii_case(name))
+        .map(|h| {
+            if h.raw_value.is_empty() {
+                h.value.clone()
+            } else {
+                String::from_utf8_lossy(&h.raw_value).into_owned()
+            }
+        })
+        .collect()
+}
+
+/// The one header called `name`: none if there are none or two.
+fn single(headers: &HttpHeaders, name: &str) -> Option<String> {
+    let mut found = values(headers, name);
+    (found.len() == 1).then(|| found.remove(0))
+}
+
+// ---- the stream ---------------------------------------------------------------
+
+/// What to do with a response body, set by its headers.
+enum Body {
+    /// Not looked at.
+    Pass,
+    /// A JSON answer, held until whole.
+    Json(Vec<u8>),
+    /// A stream of events, each looked at as it completes.
+    Sse(Events),
+}
+
+/// What the guard answered, and whether that is the last.
+pub(crate) enum Step {
+    Send(ProcessingResponse),
+    /// Send it and end the stream.
+    Last(ProcessingResponse),
+}
+
+/// One request to an MCP route, as the guard follows it.
+pub(crate) struct McpStream {
+    env: EnvName,
+    caller: Caller,
+    /// Whether the person's own accounts may be used.
+    personal: bool,
+    http_method: String,
+    era: Era,
+    call: Option<Call>,
+    /// The servers the environment listed when a GET stream began.
+    began_with: Vec<String>,
+    body: Body,
+}
+
+impl McpStream {
+    pub(crate) fn new(env: EnvName, caller: Caller, personal: bool) -> Self {
+        Self {
+            env,
+            caller,
+            personal,
+            http_method: "POST".into(),
+            era: Era::Old,
+            call: None,
+            began_with: Vec::new(),
+            body: Body::Pass,
+        }
+    }
+
+    /// Why the stream may not go on, if a server it needs is gone: one it
+    /// began with, or the one a call is to.
+    pub(crate) fn ended(&self, cache: &AuthCache) -> Option<&'static str> {
+        let gone = |target: &str| !cache.mcp_server_listed(&self.env, target);
+        let call = self
+            .call
+            .as_ref()
+            .and_then(|call| call.watched.as_deref())
+            .is_some_and(gone);
+        (call || self.began_with.iter().any(|t| gone(t))).then_some(SERVER_REMOVED)
+    }
+
+    pub(crate) async fn handle(
+        &mut self,
+        guard: &McpGuard,
+        cache: &AuthCache,
+        message: Message,
+    ) -> Step {
+        match message {
+            Message::RequestHeaders(headers) => self.request_headers(guard, cache, &headers),
+            Message::RequestBody(body) => self.request_body(cache, body),
+            Message::ResponseHeaders(headers) => {
+                self.response_headers(guard, cache, &headers).await
+            }
+            Message::ResponseBody(body) => self.response_body(guard, cache, body).await,
+            Message::RequestTrailers(_) => Step::Send(respond(Answer::RequestTrailers(
+                TrailersResponse::default(),
+            ))),
+            Message::ResponseTrailers(_) => Step::Send(respond(Answer::ResponseTrailers(
+                TrailersResponse::default(),
+            ))),
+        }
+    }
+
+    fn request_headers(
+        &mut self,
+        guard: &McpGuard,
+        cache: &AuthCache,
+        headers: &HttpHeaders,
+    ) -> Step {
+        self.http_method = single(headers, ":method")
+            .unwrap_or_else(|| "POST".into())
+            .to_ascii_uppercase();
+        self.era = Era::of(single(headers, "mcp-protocol-version").as_deref());
+        let mut set = Vec::new();
+        let mut remove = Vec::new();
+        match values(headers, "mcp-session-id").as_slice() {
+            [] => {}
+            [bound] => match unbind(&guard.subject_key, &self.env, self.caller.user, bound) {
+                Some(id) => set.push(("mcp-session-id", id.to_owned())),
+                None => return Step::Last(not_found()),
+            },
+            // Two of them: refuse rather than guess.
+            _ => return Step::Last(not_found()),
+        }
+        if self.http_method == "POST" {
+            // The body may be changed, which the length would then give away.
+            remove.push("content-length");
+        }
+        if self.http_method == "GET" {
+            self.began_with = cache.mcp_listed(&self.env);
+        }
+        Step::Send(respond(Answer::RequestHeaders(HeadersResponse {
+            response: mutation(set, remove),
+        })))
+    }
+
+    /// The body arrives whole (`buffered`).
+    fn request_body(&mut self, cache: &AuthCache, body: HttpBody) -> Step {
+        let mut mutated = None;
+        if body.end_of_stream {
+            let mut call = read_call(&body.body);
+            call.watched = call
+                .target
+                .clone()
+                .filter(|t| cache.mcp_server_listed(&self.env, t));
+            self.call = Some(call);
+            mutated = without_url_mode(&body.body).map(|changed| BodyMutation {
+                mutation: Some(Mutation::Body(changed)),
+            });
+        }
+        Step::Send(respond(Answer::RequestBody(BodyResponse {
+            response: mutated.map(|m| CommonResponse {
+                body_mutation: Some(m),
+                ..Default::default()
+            }),
+        })))
+    }
+
+    async fn response_headers(
+        &mut self,
+        guard: &McpGuard,
+        cache: &AuthCache,
+        headers: &HttpHeaders,
+    ) -> Step {
+        let status: u16 = single(headers, ":status")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(200);
+        let content_type = single(headers, "content-type")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let refused = matches!(status, 401 | 403);
+        // agentgateway's own failure to get a token for the server.
+        let failed = matches!(status, 400 | 500 | 502) && content_type.starts_with("text/plain");
+        if refused || failed {
+            let www = if refused {
+                single(headers, "www-authenticate")
+            } else {
+                None
+            };
+            let ask = Ask::Refused {
+                status,
+                www_authenticate: www.as_deref(),
+            };
+            return Step::Last(match self.answer_for(guard, cache, ask).await {
+                Some(json) => json_reply(&json),
+                None => bad_gateway(),
+            });
+        }
+        let mut set = Vec::new();
+        let mut remove = Vec::new();
+        let ids = values(headers, "mcp-session-id");
+        if let [id] = ids.as_slice() {
+            let bound = bind(&guard.subject_key, &self.env, self.caller.user, id);
+            set.push(("mcp-session-id", bound));
+        }
+        self.body = if content_type.starts_with("text/event-stream") {
+            Body::Sse(Events::default())
+        } else if content_type.starts_with("application/json") {
+            // The body may be replaced, which the length would then give away.
+            remove.push("content-length");
+            Body::Json(Vec::new())
+        } else {
+            Body::Pass
+        };
+        Step::Send(respond(Answer::ResponseHeaders(HeadersResponse {
+            response: mutation(set, remove),
+        })))
+    }
+
+    async fn response_body(&mut self, guard: &McpGuard, cache: &AuthCache, body: HttpBody) -> Step {
+        let end = body.end_of_stream;
+        match std::mem::replace(&mut self.body, Body::Pass) {
+            Body::Pass => Step::Send(streamed(body.body, end)),
+            Body::Json(mut held) => {
+                held.extend_from_slice(&body.body);
+                if held.len() > MOST_READ {
+                    // Too much to look at: it goes on as it is, from here on.
+                    return Step::Send(streamed(held, end));
+                }
+                if !end {
+                    self.body = Body::Json(held);
+                    return Step::Send(streamed(Vec::new(), false));
+                }
+                let asks = serde_json::from_slice::<Value>(&held)
+                    .is_ok_and(|message| asks_for_url(&message));
+                if !asks {
+                    return Step::Send(streamed(held, true));
+                }
+                match self.answer_for(guard, cache, Ask::UrlElicitation).await {
+                    Some(json) => Step::Send(streamed(json, true)),
+                    None => Step::Last(bad_gateway()),
+                }
+            }
+            Body::Sse(mut events) => {
+                let mut out = Vec::new();
+                for event in events.push(&body.body) {
+                    let asks = event
+                        .data
+                        .as_deref()
+                        .and_then(|data| serde_json::from_str::<Value>(data).ok())
+                        .is_some_and(|message| asks_for_url(&message));
+                    if !asks {
+                        out.extend_from_slice(&event.raw);
+                        continue;
+                    }
+                    match self.answer_for(guard, cache, Ask::UrlElicitation).await {
+                        // The call is answered: nothing more of the stream.
+                        Some(json) => {
+                            out.extend_from_slice(&sse_event(&json));
+                            return Step::Last(streamed(out, true));
+                        }
+                        // Nothing is waiting for an answer: the event is lost.
+                        None => tracing::warn!(
+                            env = %self.env,
+                            "dropped an MCP server's request to open a URL"
+                        ),
+                    }
+                }
+                if end {
+                    out.extend_from_slice(&events.finish());
+                } else {
+                    self.body = Body::Sse(events);
+                }
+                Step::Send(streamed(out, end))
+            }
+        }
+    }
+
+    /// The JSON answer to the request, if it has an ID to be answered at:
+    /// a tool error for a call to a listed server, an error for the rest.
+    async fn answer_for(
+        &self,
+        guard: &McpGuard,
+        cache: &AuthCache,
+        ask: Ask<'_>,
+    ) -> Option<Vec<u8>> {
+        let call = self.call.as_ref()?;
+        let id = call.id.as_deref()?;
+        let usable = call.target.as_deref().filter(|target| {
+            cache
+                .mcp_targets(&self.env, self.caller.user, self.personal)
+                .iter()
+                .any(|t| t == target)
+        });
+        let Some(target) = usable else {
+            return Some(rpc_error(id, ask.generic()));
+        };
+        let message = match ask {
+            Ask::Refused {
+                status,
+                www_authenticate,
+            } => {
+                guard
+                    .refusals
+                    .refused(&self.caller, &self.env, target, status, www_authenticate)
+                    .await
+            }
+            Ask::UrlElicitation => {
+                guard
+                    .refusals
+                    .url_elicitation(&self.caller, &self.env, target)
+                    .await
+            }
+        };
+        let text = render(message);
+        Some(if call.method.as_deref() == Some("tools/call") {
+            tool_error(self.era, id, &text)
+        } else {
+            rpc_error(id, &text)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn call(body: &Value) -> Call {
+        read_call(body.to_string().as_bytes())
+    }
+
+    fn id_of(call: &Call) -> Option<&str> {
+        call.id.as_deref().map(RawValue::get)
+    }
+
+    #[test]
+    fn a_calls_server_is_the_start_of_its_name() {
+        let c = call(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": { "name": "github_create_issue" } }));
+        assert_eq!(c.target.as_deref(), Some("github"));
+        let c = call(&json!({ "jsonrpc": "2.0", "id": 1, "method": "prompts/get",
+                              "params": { "name": "wiki_summary" } }));
+        assert_eq!(c.target.as_deref(), Some("wiki"));
+        let c = call(
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/read",
+                              "params": { "uri": "wiki+file:///a_b" } }),
+        );
+        assert_eq!(c.target.as_deref(), Some("wiki"));
+        let c = call(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tasks/get",
+                              "params": { "taskId": "wiki+123" } }));
+        assert_eq!(c.target.as_deref(), Some("wiki"));
+    }
+
+    #[test]
+    fn what_names_no_server_has_none() {
+        for body in [
+            json!({ "id": 1, "method": "tools/list" }),
+            json!({ "id": 1, "method": "tools/call", "params": { "name": "nosep" } }),
+            json!({ "id": 1, "method": "tools/call", "params": { "name": "_x" } }),
+            json!({ "id": 1, "method": "tools/call", "params": {} }),
+            json!({ "id": 1, "method": "ping", "params": { "name": "a_b" } }),
+        ] {
+            assert_eq!(call(&body).target, None, "{body}");
+        }
+    }
+
+    #[test]
+    fn only_a_string_or_a_number_can_be_answered() {
+        for (body, id) in [
+            (r#"{"id":"a","method":"x"}"#, Some(r#""a""#)),
+            (r#"{"id":-7,"method":"x"}"#, Some("-7")),
+            (r#"{"id": 1.50 ,"method":"x"}"#, Some("1.50")),
+            (r#"{"id":null,"method":"x"}"#, None),
+            (r#"{"id":{},"method":"x"}"#, None),
+            (r#"{"id":[1],"method":"x"}"#, None),
+            (r#"{"id":true,"method":"x"}"#, None),
+            (r#"{"method":"notifications/initialized"}"#, None),
+            (r#"[{"id":1,"method":"x"}]"#, None),
+            (r#"not json"#, None),
+            (r#"{"id":1,"method":"x","params":[1]}"#, None),
+        ] {
+            let c = read_call(body.as_bytes());
+            assert_eq!(id_of(&c), id, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_tool_error_is_a_result_that_says_it_failed() {
+        let id = RawValue::from_string("\"a\"".into()).unwrap();
+        let old: Value = serde_json::from_slice(&tool_error(Era::Old, &id, "no")).unwrap();
+        assert_eq!(
+            old,
+            json!({ "jsonrpc": "2.0", "id": "a", "result": {
+                "content": [{ "type": "text", "text": "no" }], "isError": true } })
+        );
+        let new: Value = serde_json::from_slice(&tool_error(Era::New, &id, "no")).unwrap();
+        assert_eq!(new["result"]["resultType"], "complete");
+    }
+
+    #[test]
+    fn an_error_is_an_internal_error() {
+        let id = RawValue::from_string("5".into()).unwrap();
+        let sent: Value = serde_json::from_slice(&rpc_error(&id, "no")).unwrap();
+        assert_eq!(
+            sent,
+            json!({ "jsonrpc": "2.0", "id": 5, "error": { "code": -32603, "message": "no" } })
+        );
+    }
+
+    #[test]
+    fn only_the_newest_protocol_is_new() {
+        assert_eq!(Era::of(Some("2026-07-28")), Era::New);
+        for old in [None, Some("2025-11-25"), Some("2025-03-26"), Some("")] {
+            assert_eq!(Era::of(old), Era::Old, "{old:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_goes_under_the_words() {
+        let message = ToolMessage {
+            text: "Sign in again.".into(),
+            connect_url: Some(Url::parse("https://sekisho.test/connect/x").unwrap()),
+        };
+        assert_eq!(
+            render(message),
+            "Sign in again.\nhttps://sekisho.test/connect/x"
+        );
+        let message = ToolMessage {
+            text: "Sign in again.".into(),
+            connect_url: None,
+        };
+        assert_eq!(render(message), "Sign in again.");
+    }
+}

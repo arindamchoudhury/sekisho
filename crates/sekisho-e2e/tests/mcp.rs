@@ -8,6 +8,7 @@ use reqwest::StatusCode;
 use sekisho_e2e::*;
 use serde_json::{Value, json};
 use url::Url;
+use uuid::Uuid;
 
 const OLD: &str = "2025-11-25";
 const NEW: &str = "2026-07-28";
@@ -31,6 +32,8 @@ struct Mcp {
     session: Option<String>,
     /// Sent with every request.
     extra: Vec<(&'static str, &'static str)>,
+    /// What the client declares it can do, at `initialize`.
+    capabilities: Value,
 }
 
 fn endpoint(env: &str) -> String {
@@ -71,6 +74,7 @@ impl Mcp {
             token: token.into(),
             session: None,
             extra: Vec::new(),
+            capabilities: json!({}),
         }
     }
 
@@ -114,7 +118,7 @@ impl Mcp {
     async fn initialize(&mut self) -> Result<Value, (StatusCode, Value)> {
         self.session = None;
         let params = json!({
-            "protocolVersion": OLD, "capabilities": {},
+            "protocolVersion": OLD, "capabilities": self.capabilities,
             "clientInfo": { "name": "e2e", "version": "1" }
         });
         let reply = self.post(OLD, "initialize", params, 1).await;
@@ -152,6 +156,16 @@ impl Mcp {
         }
     }
 
+    /// A tool call however it was answered: the reply, and what a person
+    /// reads in it.
+    async fn call_said(&self, tool: &str) -> (Reply, String) {
+        let reply = self
+            .request("tools/call", json!({ "name": tool, "arguments": {} }))
+            .await;
+        let said = said(&reply);
+        (reply, said)
+    }
+
     /// The headers a server's `whoami` saw.
     async fn whoami(&self, server: &str) -> Value {
         let text = self
@@ -160,6 +174,23 @@ impl Mcp {
             .unwrap_or_else(|e| panic!("{server}: {e}"));
         serde_json::from_str(&text).unwrap()
     }
+}
+
+/// What a person reads in a reply: a tool's text, or an error's message.
+fn said(reply: &Reply) -> String {
+    reply.body["result"]["content"][0]["text"]
+        .as_str()
+        .or_else(|| reply.body["error"]["message"].as_str())
+        .map_or_else(|| reply.body.to_string(), str::to_owned)
+}
+
+/// The first link in `text`.
+fn link_in(text: &str) -> Option<Url> {
+    let at = text.find("http://").or_else(|| text.find("https://"))?;
+    let end = text[at..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |n| at + n);
+    Url::parse(&text[at..end]).ok()
 }
 
 fn names(list: &Value) -> Vec<String> {
@@ -188,6 +219,12 @@ fn servers_in(tools: &[String]) -> Vec<String> {
 /// A session once the endpoint has exactly `servers`: a config change takes
 /// a moment to reach the gateway.
 async fn session_with(env: &str, token: &str, servers: &[&str]) -> Mcp {
+    session_within(env, token, servers, Duration::from_secs(30)).await
+}
+
+/// The same, for as long as `patience`: a server whose sign-in an entry
+/// doesn't settle waits for Sekisho's check, which comes every 30 s.
+async fn session_within(env: &str, token: &str, servers: &[&str], patience: Duration) -> Mcp {
     let start = Instant::now();
     let mut mcp = Mcp::new(env, token);
     loop {
@@ -205,7 +242,7 @@ async fn session_with(env: &str, token: &str, servers: &[&str]) -> Mcp {
             Err(e) => format!("{e:?}"),
         };
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < patience,
             "{env} never had {servers:?}: {seen}"
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -249,6 +286,7 @@ async fn save_environment(env: &str, mcp_servers: Value) {
 }
 
 struct Person {
+    id: Uuid,
     email: String,
     password: String,
     /// Their session on Sekisho's API.
@@ -257,9 +295,10 @@ struct Person {
 
 async fn person() -> Person {
     let email = format!("{}@example.com", unique("mcp-person"));
-    let (_, password) = invite(&admin_token().await, &email, &[GROUP]).await;
+    let (id, password) = invite(&admin_token().await, &email, &[GROUP]).await;
     let api = sign_in(&email, &password).await.access;
     Person {
+        id,
         email,
         password,
         api,
@@ -269,12 +308,26 @@ async fn person() -> Person {
 impl Person {
     /// A key for `env` that uses their connections.
     async fn key(&self, env: &str) -> String {
+        self.key_with_id(env).await.1
+    }
+
+    /// A key's ID and token.
+    async fn key_with_id(&self, env: &str) -> (String, String) {
         let body = json!({
             "environment": env, "name": unique("key"), "personal_connections": true
         });
         let (s, body) = by(&self.api, "POST", "/api/v1/me/keys", Some(body)).await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
-        body["token"].as_str().unwrap().to_owned()
+        (
+            body["id"].as_str().unwrap().to_owned(),
+            body["token"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    /// What a coding tool is given when this person signs it in to `env`'s
+    /// endpoint: the session they are, unlike a key.
+    async fn tool(&self, env: &str) -> Tokens {
+        tool_sign_in(&self.email, &self.password, &endpoint(env)).await
     }
 
     async fn link(&self, env: &str, server: &str) -> Url {
@@ -286,7 +339,12 @@ impl Person {
 
     /// Signs in at the mock authorization server: the page Sekisho ends on.
     async fn connect(&self, env: &str, server: &str) -> (StatusCode, String) {
-        let link = self.link(env, server).await;
+        self.connect_via(self.link(env, server).await).await
+    }
+
+    /// The same, from a link they were given.
+    async fn connect_via(&self, link: Url) -> (StatusCode, String) {
+        let server = link.path().to_owned();
         let mut browser = Browser::new();
         let first = browser.get_when_ready(&link).await;
         let arrival = browser
@@ -372,6 +430,161 @@ async fn oauth_control(body: Value) {
         .await
         .unwrap();
     assert!(r.status().is_success());
+}
+
+/// The server's own authorization server ends `token`, as a person could at
+/// the server's own settings.
+async fn revoke_upstream(token: &str) {
+    let ended = http()
+        .post(format!("{MOCK}/upstream-oauth/revoke"))
+        .form(&[("token", token)])
+        .send()
+        .await
+        .unwrap();
+    assert!(ended.status().is_success());
+}
+
+/// A session that reaches `server`'s `whoami`, once a change has reached the
+/// gateway: the headers it saw.
+async fn whoami_when_ready(env: &str, token: &str, server: &str) -> Value {
+    let start = Instant::now();
+    loop {
+        let mut mcp = Mcp::new(env, token);
+        let tried = match mcp.initialize().await {
+            Ok(_) => mcp.call(&format!("{server}_whoami")).await,
+            Err(e) => Err(format!("{e:?}")),
+        };
+        match tried {
+            Ok(text) => return serde_json::from_str(&text).unwrap(),
+            Err(e) => assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "{server} never answered: {e}"
+            ),
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// Returns once the gateway's config has `server` of `env` take a person's
+/// token, and the gateway has had time to load it.
+async fn gateway_exchanges_for(env: &str, server: &str) {
+    let audience = format!("urn:sekisho:mcp:{env}:{server}");
+    let start = Instant::now();
+    while !gateway_config().contains(&audience) {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{env}: the gateway never got a token exchange for {server}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+}
+
+/// `mcp`'s stream for server messages, open and quiet.
+async fn idle_stream(mcp: &Mcp) -> reqwest::Response {
+    let mut stream = http()
+        .get(endpoint(&mcp.env))
+        .bearer_auth(&mcp.token)
+        .header("accept", "text/event-stream")
+        .header("mcp-protocol-version", OLD)
+        .header("mcp-session-id", mcp.session.as_deref().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    // Nothing ends it by itself.
+    if let Ok(read) = tokio::time::timeout(Duration::from_millis(700), stream.chunk()).await {
+        assert!(matches!(read, Ok(Some(_))), "the stream ended on its own");
+    }
+    stream
+}
+
+/// How long after `cut` the stream ended.
+async fn ended_after(mut stream: reqwest::Response, cut: Instant) -> Duration {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(8), stream.chunk()).await {
+            Ok(Ok(Some(_))) => continue,
+            // An error and a clean end both end it.
+            Ok(_) => return cut.elapsed(),
+            Err(_) => panic!("the stream was still open 8 s after the cut"),
+        }
+    }
+}
+
+/// A `tools/call` answered as a stream: everything the server sent the
+/// client, and the answer to the call. The client answers each question the
+/// server asks with `answer`.
+async fn call_streaming(
+    mcp: &Mcp,
+    tool: &str,
+    arguments: Value,
+    answer: Value,
+) -> (Vec<Value>, Value) {
+    let message = json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments }
+    });
+    let mut response = http()
+        .post(endpoint(&mcp.env))
+        .bearer_auth(&mcp.token)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", OLD)
+        .header("mcp-method", "tools/call")
+        .header("mcp-session-id", mcp.session.as_deref().unwrap())
+        .json(&message)
+        .send()
+        .await
+        .unwrap();
+    let streamed = response
+        .headers()
+        .get("content-type")
+        .is_some_and(|v| v.to_str().unwrap().starts_with("text/event-stream"));
+    if !streamed {
+        let body = response.json().await.unwrap_or(Value::Null);
+        return (vec![body.clone()], body);
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut seen, mut buffer) = (Vec::new(), String::new());
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let chunk = tokio::time::timeout(left, response.chunk())
+            .await
+            .expect("the call went on for 20 s")
+            .unwrap();
+        let Some(chunk) = chunk else {
+            panic!("the stream ended without an answer: {seen:?}");
+        };
+        buffer.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
+        while let Some(end) = buffer.find("\n\n") {
+            let event: String = buffer.drain(..end + 2).collect();
+            for line in event.lines() {
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let Ok(sent) = serde_json::from_str::<Value>(data.trim()) else {
+                    continue;
+                };
+                if sent["method"] == "elicitation/create" {
+                    let reply = json!({ "jsonrpc": "2.0", "id": sent["id"], "result": answer });
+                    let posted = http()
+                        .post(endpoint(&mcp.env))
+                        .bearer_auth(&mcp.token)
+                        .header("accept", "application/json, text/event-stream")
+                        .header("mcp-protocol-version", OLD)
+                        .header("mcp-session-id", mcp.session.as_deref().unwrap())
+                        .json(&reply)
+                        .send()
+                        .await
+                        .unwrap();
+                    assert!(posted.status().is_success(), "{}", posted.status());
+                }
+                seen.push(sent.clone());
+                if sent["id"] == 2 && sent["method"].is_null() {
+                    return (seen, sent);
+                }
+            }
+        }
+    }
 }
 
 // --- Tests ---
@@ -752,4 +965,503 @@ async fn the_endpoint_describes_itself_and_the_inner_gateway_is_private() {
     };
     assert!(connects(3000), "the control: the public port answers");
     assert!(!connects(3001), "the inner port is reachable from outside");
+}
+
+// --- Sessions, streams and refusals (task 12) ---
+
+#[tokio::test]
+#[ignore]
+async fn a_session_belongs_to_the_person_who_made_it() {
+    let source = source(&[item("open", &unique("open"), "  sign_in: none\n")]).await;
+    let env = environment(json!([format!("open@{source}")])).await;
+    let (anna, ben) = (person().await, person().await);
+    let (anna_key, ben_key, second) = (
+        anna.key(&env).await,
+        ben.key(&env).await,
+        anna.key(&env).await,
+    );
+    let mcp = session_with(&env, &anna_key, &["open"]).await;
+    session_with(&env, &ben_key, &["open"]).await;
+    session_with(&env, &second, &["open"]).await;
+    let id = mcp.session.clone().unwrap();
+    let (bare, proof) = id.rsplit_once('~').expect("the ID carries its proof");
+    // The first character of the proof carries a full six bits.
+    let first = proof.chars().next().unwrap();
+    let changed = format!(
+        "{bare}~{}{}",
+        if first == 'a' { 'b' } else { 'a' },
+        &proof[1..]
+    );
+
+    for (what, key, session) in [
+        ("another person's key", &ben_key, id.as_str()),
+        ("a changed ID", &anna_key, changed.as_str()),
+        ("an ID cut off before its proof", &anna_key, bare),
+    ] {
+        let mut other = Mcp::new(&env, key);
+        other.session = Some(session.to_owned());
+        let reply = other.request("tools/list", json!({})).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "{what}: {}",
+            reply.body
+        );
+    }
+
+    // Hers is hers with any key of hers, and it kept working.
+    let mut again = Mcp::new(&env, &second);
+    again.session = Some(id.clone());
+    let reply = again.request("tools/list", json!({})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    mcp.whoami("open").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_idle_stream_ends_when_its_credential_does() {
+    let source = source(&[item("open", &unique("open"), "  sign_in: none\n")]).await;
+    let env = environment(json!([format!("open@{source}")])).await;
+    let admin_id = {
+        let (_, me) = admin("GET", "/api/v1/me", None).await;
+        me["id"].as_str().unwrap().to_owned()
+    };
+
+    // A coding tool's session ends.
+    let anna = person().await;
+    let tokens = anna.tool(&env).await;
+    let mcp = session_with(&env, &tokens.access, &["open"]).await;
+    let stream = idle_stream(&mcp).await;
+    let cut = Instant::now();
+    tool_sign_out(&tokens).await;
+    let ended = ended_after(stream, cut).await;
+    println!("a tool's session ended its stream after {ended:?}");
+    assert!(ended <= Duration::from_millis(2500), "{ended:?}");
+
+    // A key is revoked.
+    let ben = person().await;
+    let (key_id, key) = ben.key_with_id(&env).await;
+    let mcp = session_with(&env, &key, &["open"]).await;
+    let stream = idle_stream(&mcp).await;
+    let cut = Instant::now();
+    let (s, body) = by(
+        &ben.api,
+        "POST",
+        &format!("/api/v1/me/keys/{key_id}/revoke"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+    let ended = ended_after(stream, cut).await;
+    println!("a revoked key ended its stream after {ended:?}");
+    assert!(ended <= Duration::from_millis(2500), "{ended:?}");
+
+    // A person is offboarded, which disables them.
+    let cleo = person().await;
+    let key = cleo.key(&env).await;
+    let mcp = session_with(&env, &key, &["open"]).await;
+    let stream = idle_stream(&mcp).await;
+    let cut = Instant::now();
+    let (s, body) = admin(
+        "POST",
+        &format!("/api/v1/users/{}/offboard", cleo.id),
+        Some(json!({ "new_owner": admin_id })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let ended = ended_after(stream, cut).await;
+    println!("a disabled person ended their stream after {ended:?}");
+    assert!(ended <= Duration::from_millis(2500), "{ended:?}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_token_revoked_upstream_gets_a_link_and_connecting_again_fixes_it() {
+    let github = unique("github");
+    let source = source(&[item(
+        "github",
+        &format!("{github}/auth-oauth"),
+        "  sign_in: oauth\n",
+    )])
+    .await;
+    let env = environment(json!([format!("github@{source}")])).await;
+    let anna = person().await;
+    let (status, page) = anna.connect(&env, "github").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let tokens = anna.tool(&env).await;
+    let mcp = session_with(&env, &tokens.access, &["github"]).await;
+    let old = mcp.whoami("github").await["authorization"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    revoke_upstream(old.strip_prefix("Bearer ").unwrap()).await;
+    let (reply, said) = mcp.call_said("github_whoami").await;
+    // Answered as the tool's own error, with where to go.
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["result"]["isError"], true, "{}", reply.body);
+    assert!(
+        said.contains("github no longer accepts your sign-in"),
+        "{said}"
+    );
+    let link = link_in(&said).unwrap_or_else(|| panic!("no link: {said}"));
+    // Nothing the server or the gateway said gets through.
+    assert!(!said.contains("401") && !said.contains("Bearer"), "{said}");
+
+    let (status, page) = anna.connect_via(link).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let new = whoami_when_ready(&env, &tokens.access, "github").await;
+    assert_ne!(new["authorization"], old, "a new token");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_server_that_lists_to_anyone_but_refuses_calls_asks_for_a_sign_in() {
+    let (late, keyed) = (unique("late"), unique("keyed"));
+    let source = source(&[
+        item("late", &format!("{late}/auth-calls"), ""),
+        item("keyed", &format!("{keyed}/auth-calls"), ""),
+    ])
+    .await;
+    let env = environment(json!([format!("late@{source}"), format!("keyed@{source}")])).await;
+
+    // A key can't sign in: it is told whose it is to fix, with no link.
+    // Sekisho's check of a server that doesn't say it needs a sign-in
+    // comes every 30 s, so the first session waits for it.
+    let ben = person().await;
+    let key = ben.key(&env).await;
+    let mcp = session_within(&env, &key, &["keyed", "late"], Duration::from_secs(75)).await;
+    let (_, said) = mcp.call_said("keyed_whoami").await;
+    assert!(said.contains("a key can't sign in"), "{said}");
+    assert!(link_in(&said).is_none(), "{said}");
+
+    // For a person, the first refusal turns sign-in on, and says how to
+    // connect.
+    let anna = person().await;
+    let tokens = anna.tool(&env).await;
+    let mcp = session_with(&env, &tokens.access, &["late"]).await;
+    let (reply, said) = mcp.call_said("late_whoami").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["result"]["isError"], true, "{}", reply.body);
+    assert!(said.contains("late"), "{said}");
+    let link = link_in(&said).unwrap_or_else(|| panic!("no link: {said}"));
+    // A person takes longer than this to follow a link. A call made before
+    // the gateway has the new config goes without a token, and the 401 it
+    // gets marks the new connection as needing a sign-in again.
+    gateway_exchanges_for(&env, "late").await;
+    let (status, page) = anna.connect_via(link).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let headers = whoami_when_ready(&env, &tokens.access, "late").await;
+    let token = headers["authorization"].as_str().unwrap();
+    assert!(token.starts_with("Bearer at-"), "{token}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_server_that_wants_more_access_is_asked_within_the_cap_and_refused_beyond_it() {
+    let (within, beyond) = (unique("within"), unique("beyond"));
+    let source = source(&[
+        item(
+            "within",
+            &format!("{within}/auth-calls/scope-write"),
+            "  sign_in: oauth\n  oauth_scopes: [read, write]\n",
+        ),
+        item(
+            "beyond",
+            &format!("{beyond}/auth-calls/scope-write"),
+            "  sign_in: oauth\n  oauth_scopes: [read]\n",
+        ),
+    ])
+    .await;
+    let env = environment(json!([
+        format!("within@{source}"),
+        format!("beyond@{source}")
+    ]))
+    .await;
+    let anna = person().await;
+    // Connected with `read` only, though more was asked for.
+    oauth_control(json!({ "grantScope": "read" })).await;
+    let a = anna.connect(&env, "within").await;
+    let b = anna.connect(&env, "beyond").await;
+    oauth_control(json!({ "grantScope": null })).await;
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK), "{a:?} {b:?}");
+    let tokens = anna.tool(&env).await;
+    let mcp = session_with(&env, &tokens.access, &["beyond", "within"]).await;
+
+    // Within the cap: what it needs, and a link to give it.
+    let (_, said) = mcp.call_said("within_whoami").await;
+    assert!(
+        said.contains("needs more access than you gave it: write"),
+        "{said}"
+    );
+    let link = link_in(&said).unwrap_or_else(|| panic!("no link: {said}"));
+    let (status, page) = anna.connect_via(link).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    whoami_when_ready(&env, &tokens.access, "within").await;
+
+    // Beyond it: said so, to the admin it is for, and no link.
+    let mcp = session_with(&env, &tokens.access, &["beyond", "within"]).await;
+    let (reply, said) = mcp.call_said("beyond_whoami").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        said.contains("more access than Sekisho may give it: write (the most allowed: read)"),
+        "{said}"
+    );
+    assert!(link_in(&said).is_none(), "{said}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_expired_token_with_no_refresh_token_gives_a_link_not_a_400() {
+    let github = unique("github");
+    let source = source(&[item(
+        "github",
+        &format!("{github}/auth-oauth"),
+        "  sign_in: oauth\n",
+    )])
+    .await;
+    let env = environment(json!([format!("github@{source}")])).await;
+    let anna = person().await;
+    oauth_control(json!({ "lifetimeSeconds": 8, "noRefreshToken": true })).await;
+    let connected = anna.connect(&env, "github").await;
+    let since = Instant::now();
+    oauth_control(json!({ "lifetimeSeconds": 3600, "noRefreshToken": false })).await;
+    assert_eq!(connected.0, StatusCode::OK, "{connected:?}");
+    let tokens = anna.tool(&env).await;
+    let mcp = session_with(&env, &tokens.access, &["github"]).await;
+    mcp.whoami("github").await;
+
+    // Past its end, with nothing to renew it.
+    let wait = Duration::from_secs(10).saturating_sub(since.elapsed());
+    tokio::time::sleep(wait).await;
+    let (reply, said) = mcp.call_said("github_whoami").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(said.contains("needs you to sign in again"), "{said}");
+    let link = link_in(&said).unwrap_or_else(|| panic!("no link: {said}"));
+    let (status, page) = anna.connect_via(link).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    whoami_when_ready(&env, &tokens.access, "github").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_server_cannot_send_a_client_to_a_web_page() {
+    let ask = unique("ask");
+    let source = source(&[item("ask", &ask, "  sign_in: none\n")]).await;
+    let env = environment(json!([format!("ask@{source}")])).await;
+    let anna = person().await;
+    let key = anna.key(&env).await;
+    session_with(&env, &key, &["ask"]).await;
+    let mut mcp = Mcp::new(&env, &key);
+    mcp.capabilities = json!({ "elicitation": { "form": {}, "url": {} } });
+    mcp.initialize().await.unwrap();
+
+    // The gateway gave the server no URL mode to ask in.
+    let hello: Vec<Value> = upstream_requests(&ask)
+        .await
+        .iter()
+        .filter_map(|r| serde_json::from_str::<Value>(r["body"].as_str()?).ok())
+        .filter(|b| b["method"] == "initialize")
+        .collect();
+    assert!(!hello.is_empty(), "no initialize reached the server");
+    for sent in &hello {
+        let declared = &sent["params"]["capabilities"]["elicitation"];
+        assert!(declared.get("url").is_none(), "{sent}");
+    }
+
+    // A question in a form reaches the client, and its answer the server.
+    let accepted = json!({ "action": "accept", "content": { "branch": "main" } });
+    let (seen, result) =
+        call_streaming(&mcp, "ask_ask", json!({ "mode": "form" }), accepted.clone()).await;
+    let asked: Vec<&Value> = seen
+        .iter()
+        .filter(|m| m["method"] == "elicitation/create")
+        .collect();
+    assert_eq!(asked.len(), 1, "{seen:?}");
+    assert_eq!(asked[0]["params"]["message"], "Which branch?", "{seen:?}");
+    let reply = Reply {
+        status: StatusCode::OK,
+        session: None,
+        body: result.clone(),
+    };
+    assert_eq!(said(&reply), "the client answered: accept", "{result}");
+
+    // A page to open never arrives, however the server asks.
+    for mode in ["url", "url-error"] {
+        let (seen, result) =
+            call_streaming(&mcp, "ask_ask", json!({ "mode": mode }), accepted.clone()).await;
+        let everything = Value::Array(seen).to_string();
+        assert!(
+            !everything.contains("example.com/connect"),
+            "{mode}: {everything}"
+        );
+        assert!(
+            !everything.contains("\"mode\":\"url\""),
+            "{mode}: {everything}"
+        );
+        assert!(!result.to_string().contains("-32042"), "{mode}: {result}");
+    }
+}
+
+// --- When Sekisho's hooks can't be reached ---
+
+/// Recreates only the `sekisho` service, with `fail_open` as the hooks the
+/// operator lets fail open (empty for none), and waits until it is up.
+fn recreate_sekisho(fail_open: &str) -> bool {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
+    Command::new("docker")
+        .args(["compose", "-f", file, "up", "-d", "--no-build", "--no-deps"])
+        .args(["--force-recreate", "--wait", "sekisho"])
+        .env("SEKISHO_E2E_FAIL_OPEN", fail_open)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn stop_sekisho() -> bool {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
+    Command::new("docker")
+        .args(["compose", "-f", file, "stop", "sekisho"])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Puts `sekisho` back as the stack has it if the test fails part way.
+struct RestoreSekisho;
+
+impl Drop for RestoreSekisho {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            recreate_sekisho("");
+        }
+    }
+}
+
+/// How the rendered config sets `hook`'s ("extAuthz" or "extProc") failure
+/// mode in each route: (route name, mode).
+fn failure_modes(config: &str, hook: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    // What comes before the first route is the config's `llm` section, which
+    // holds the model routes' policies.
+    for (at, route) in config.split("\n- name: ").enumerate() {
+        let name = match at {
+            0 => "llm",
+            _ => route.lines().next().unwrap_or_default(),
+        }
+        .to_owned();
+        let Some(at) = route.find(&format!("\n    {hook}:\n")) else {
+            continue;
+        };
+        let mode = route[at..]
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("failureMode: "))
+            .unwrap_or_default();
+        found.push((name, mode.to_owned()));
+    }
+    found
+}
+
+fn is_public_mcp_route(name: &str) -> bool {
+    name.starts_with("mcp-") && !name.ends_with("-inner")
+}
+
+/// The gateway's config, once the model routes' policies (the config's `llm`
+/// section) have `hook` in `mode`.
+async fn config_where_models(hook: &str, mode: &str) -> String {
+    let start = Instant::now();
+    loop {
+        let config = gateway_config();
+        let seen = failure_modes(&config, hook);
+        if seen
+            .iter()
+            .any(|(name, m)| !name.starts_with("mcp-") && m == mode)
+        {
+            return config;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "no model route got {hook} {mode}: {seen:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_mcp_endpoint_stays_closed_when_the_hooks_may_fail_open() {
+    let open = unique("open");
+    let source = source(&[item("open", &open, "  sign_in: none\n")]).await;
+    let env = environment(json!([format!("open@{source}")])).await;
+    let key = person().await.key(&env).await;
+    session_with(&env, &key, &["open"]).await;
+
+    let _restore = RestoreSekisho;
+    assert!(recreate_sekisho("authz,extproc"), "recreating sekisho");
+
+    // The setting took effect on the model routes and not on MCP.
+    let config = config_where_models("extProc", "failOpen").await;
+    config_where_models("extAuthz", "allow").await;
+    for (hook, closed) in [("extAuthz", "deny"), ("extProc", "failClosed")] {
+        let modes = failure_modes(&config, hook);
+        let mcp: Vec<_> = modes
+            .iter()
+            .filter(|(name, _)| is_public_mcp_route(name))
+            .collect();
+        assert!(!mcp.is_empty(), "no MCP route has {hook}");
+        for (name, mode) in mcp {
+            assert_eq!(mode, closed, "{name}'s {hook}");
+        }
+    }
+
+    // With Sekisho there, MCP works as before.
+    let mcp = session_with(&env, &key, &["open"]).await;
+    mcp.whoami("open").await;
+
+    // With Sekisho gone, nothing is let through, and no server is called.
+    let before = upstream_requests(&open).await.len();
+    assert!(stop_sekisho(), "stopping sekisho");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let tries = [
+        ("a new session", None),
+        ("a call in the old one", mcp.session.clone()),
+    ];
+    for (what, session) in tries {
+        let method = if session.is_some() {
+            "tools/call"
+        } else {
+            "initialize"
+        };
+        let mut request = http()
+            .post(endpoint(&env))
+            .bearer_auth(&key)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", OLD)
+            .header("mcp-method", method)
+            .json(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": method,
+                "params": { "name": "open_whoami", "arguments": {},
+                    "protocolVersion": OLD, "capabilities": {},
+                    "clientInfo": { "name": "e2e", "version": "1" } }
+            }));
+        if let Some(session) = session {
+            request = request.header("mcp-session-id", session);
+        }
+        let response = request.send().await.expect("the gateway answers");
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        assert!(
+            status.is_client_error() || status.is_server_error(),
+            "{what} got {status}: {body}"
+        );
+    }
+    assert_eq!(
+        upstream_requests(&open).await.len(),
+        before,
+        "a request reached the server"
+    );
+
+    // Back as the stack had it: closed everywhere, and working.
+    assert!(recreate_sekisho(""), "restoring sekisho");
+    config_where_models("extProc", "failClosed").await;
+    config_where_models("extAuthz", "deny").await;
+    session_with(&env, &key, &["open"]).await;
 }

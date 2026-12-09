@@ -6,9 +6,11 @@ use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::pricing::Usage;
 use sekisho_core::secret_box::SecretBox;
+use sekisho_core::subject_token::SubjectKey;
 use sekisho_hooks::cache::AuthCache;
 use sekisho_hooks::drain::Drain;
 use sekisho_hooks::extproc::StreamGuard;
+use sekisho_hooks::mcp_guard::{Caller, McpGuard, ToolMessage, UpstreamRefusals};
 use sekisho_hooks::tally::{ProviderUsage, Tallies, Tally};
 use sekisho_hooks::tokens::count_text;
 use sekisho_proto::common::HeaderValue;
@@ -33,6 +35,32 @@ use tonic::transport::Channel;
 use uuid::Uuid;
 
 const ISSUER: &str = "https://sekisho.test";
+
+/// These tests don't reach a server, so nothing is refused.
+struct NoRefusals;
+
+#[tonic::async_trait]
+impl UpstreamRefusals for NoRefusals {
+    async fn refused(
+        &self,
+        _: &Caller,
+        _: &sekisho_core::names::EnvName,
+        _: &str,
+        _: u16,
+        _: Option<&str>,
+    ) -> ToolMessage {
+        unreachable!("no server answers here")
+    }
+
+    async fn url_elicitation(
+        &self,
+        _: &Caller,
+        _: &sekisho_core::names::EnvName,
+        _: &str,
+    ) -> ToolMessage {
+        unreachable!("no server answers here")
+    }
+}
 
 struct Rig {
     client: ExternalProcessorClient<Channel>,
@@ -94,6 +122,10 @@ async fn rig() -> Rig {
         clock: Arc::new(move || *clock_now.lock().unwrap()),
         tallies: tallies.clone(),
         drain: drain.clone(),
+        mcp: McpGuard {
+            subject_key: SubjectKey::new([9; 32]),
+            refusals: Arc::new(NoRefusals),
+        },
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

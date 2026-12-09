@@ -12,16 +12,22 @@
 //! still running after the shutdown grace is ended the same way, with a
 //! 503 (see [`crate::drain`]).
 //!
+//! On an MCP route it does more (see [`crate::mcp_guard`]): the stream is
+//! also watched for the servers it needs, and sessions, refusals and
+//! elicitation are handled.
+//!
 //! It also gives each request a [`Tallies`] ID, answered as dynamic metadata
 //! (`extproc.sekisho_request` in agentgateway's CEL), and counts the answer
 //! text of every chunk it relays, for the spend estimate when a stream ends
 //! before the provider reports its usage.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use prost_types::value::Kind;
 use sekisho_core::access::can_use;
 use sekisho_core::keys::EnvKeyId;
+use sekisho_core::names::EnvName;
 use sekisho_core::routes::{RouteKind, mcp_resource};
 use sekisho_proto::common::{HeaderValue, HeaderValueOption, HttpStatus};
 use sekisho_proto::ext_proc::body_mutation::Mutation;
@@ -44,10 +50,14 @@ use uuid::Uuid;
 use crate::cache::AuthCache;
 use crate::credential::{Accept, Authenticated, Refusal, authenticate, refusal};
 use crate::drain::Drain;
+use crate::mcp_guard::{Caller, McpGuard, McpStream, Step};
 use crate::tally::{AnswerText, Tallies};
 
 /// The dynamic-metadata field holding the request's tally ID.
 const REQUEST_FIELD: &str = "sekisho_request";
+/// How often an MCP stream with nothing to say is checked: a stream waiting
+/// for the server's messages hears of its end no other way.
+const IDLE_CHECK: Duration = Duration::from_millis(500);
 
 pub struct StreamGuard {
     pub cache: Arc<AuthCache>,
@@ -58,6 +68,8 @@ pub struct StreamGuard {
     pub tallies: Tallies,
     /// Running streams, for a shutdown.
     pub drain: Drain,
+    /// What the MCP routes need.
+    pub mcp: McpGuard,
 }
 
 #[tonic::async_trait]
@@ -70,29 +82,33 @@ impl ExternalProcessor for StreamGuard {
     ) -> Result<Response<Self::ProcessStream>, Status> {
         let inbound = request.into_inner();
         let (tx, rx) = mpsc::channel(16);
-        self.drain.spawn_stream(guard(
-            inbound,
-            tx,
-            Arc::clone(&self.cache),
-            self.store.clone(),
-            Arc::clone(&self.clock),
-            self.tallies.clone(),
-            self.drain.streams_ending(),
-        ));
+        let shared = Shared {
+            cache: Arc::clone(&self.cache),
+            store: self.store.clone(),
+            clock: Arc::clone(&self.clock),
+            tallies: self.tallies.clone(),
+            mcp: self.mcp.clone(),
+        };
+        self.drain
+            .spawn_stream(guard(inbound, tx, shared, self.drain.streams_ending()));
         Ok(Response::new(ReceiverStream::new(rx)))
     }
 }
 
-/// Who the stream belongs to, once its headers were checked.
-enum Caller {
+/// What the stream was let in with, once its headers were checked.
+enum Credential {
     Key(EnvKeyId),
     Session { user: Uuid, session: Uuid },
 }
 
 /// Why the stream may not go on, if it may not.
-fn stopped(cache: &AuthCache, caller: &Caller, now: OffsetDateTime) -> Option<&'static str> {
-    match caller {
-        Caller::Key(id) => {
+fn stopped(
+    cache: &AuthCache,
+    credential: &Credential,
+    now: OffsetDateTime,
+) -> Option<&'static str> {
+    match credential {
+        Credential::Key(id) => {
             // Deleted with its environment.
             let Some(key) = cache.key(id) else {
                 return Some("unknown_key");
@@ -108,7 +124,7 @@ fn stopped(cache: &AuthCache, caller: &Caller, now: OffsetDateTime) -> Option<&'
             (!owner_can_use).then_some("invalid")
         }
         // The token's own expiry isn't checked again: a stream outlives it.
-        Caller::Session { user, session } => {
+        Credential::Session { user, session } => {
             let ended =
                 cache.session_ended(session) || cache.user(user).is_none_or(|u| u.access.disabled);
             ended.then_some("session_ended")
@@ -116,16 +132,33 @@ fn stopped(cache: &AuthCache, caller: &Caller, now: OffsetDateTime) -> Option<&'
     }
 }
 
-async fn guard(
-    mut inbound: Streaming<ProcessingRequest>,
-    tx: mpsc::Sender<Result<ProcessingResponse, Status>>,
+/// What a stream's task takes from the service.
+struct Shared {
     cache: Arc<AuthCache>,
     store: Store,
     clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
     tallies: Tallies,
+    mcp: McpGuard,
+}
+
+async fn guard(
+    mut inbound: Streaming<ProcessingRequest>,
+    tx: mpsc::Sender<Result<ProcessingResponse, Status>>,
+    shared: Shared,
     ending: impl Future<Output = ()>,
 ) {
-    let mut caller: Option<Caller> = None;
+    let Shared {
+        cache,
+        store,
+        clock,
+        tallies,
+        mcp: mcp_guard,
+    } = shared;
+    let mut credential: Option<Credential> = None;
+    // Set for an MCP route.
+    let mut mcp: Option<McpStream> = None;
+    let mut idle = tokio::time::interval(IDLE_CHECK);
+    idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Finished when this function ends, however it ends.
     let mut tally: Option<OpenTally> = None;
     let mut text = AnswerText::default();
@@ -140,6 +173,18 @@ async fn guard(
                 let _ = tx.try_send(Ok(immediate(503, "unavailable", "shutting_down")));
                 return;
             }
+            // An MCP stream may be idle for hours: look for its end.
+            _ = idle.tick(), if mcp.is_some() => {
+                let reason = credential
+                    .as_ref()
+                    .and_then(|c| stopped(&cache, c, clock()))
+                    .or_else(|| mcp.as_ref().and_then(|m| m.ended(&cache)));
+                if let Some(reason) = reason {
+                    let _ = tx.try_send(Ok(refuse(reason)));
+                    return;
+                }
+                continue;
+            }
             next = inbound.next() => next,
         };
         let Some(Ok(message)) = next else {
@@ -148,17 +193,33 @@ async fn guard(
         let Some(message) = message.request else {
             continue;
         };
-        if let (None, Message::RequestHeaders(headers)) = (&caller, &message) {
+        if let (None, Message::RequestHeaders(headers)) = (&credential, &message) {
             let authorization = authorization(headers);
-            let resource = mcp_endpoint(&cache, headers);
-            let accept = resource
-                .as_deref()
-                .map_or(Accept::Sekisho, Accept::Resource);
+            let endpoint = mcp_endpoint(&cache, headers);
+            let accept = endpoint
+                .as_ref()
+                .map_or(Accept::Sekisho, |(_, resource)| Accept::Resource(resource));
             let authorization = authorization.as_deref();
             match authenticate(&cache, &store, authorization, clock(), accept).await {
-                Authenticated::Key { key, .. } => caller = Some(Caller::Key(key.id)),
+                Authenticated::Key { key, owner } => {
+                    if let Some((env, _)) = endpoint {
+                        let caller = Caller {
+                            user: owner.id,
+                            key: Some(key.id.clone()),
+                        };
+                        mcp = Some(McpStream::new(env, caller, key.personal_connections));
+                    }
+                    credential = Some(Credential::Key(key.id));
+                }
                 Authenticated::Session { user, session } => {
-                    caller = Some(Caller::Session {
+                    if let Some((env, _)) = endpoint {
+                        let caller = Caller {
+                            user: user.id,
+                            key: None,
+                        };
+                        mcp = Some(McpStream::new(env, caller, true));
+                    }
+                    credential = Some(Credential::Session {
                         user: user.id,
                         session,
                     });
@@ -175,13 +236,29 @@ async fn guard(
             }
         }
         // Checked before every answer, so a revocation lands on the next chunk.
-        let refused = match &caller {
+        let refused = match &credential {
             None => Some("unknown_key"),
-            Some(caller) => stopped(&cache, caller, clock()),
-        };
+            Some(credential) => stopped(&cache, credential, clock()),
+        }
+        .or_else(|| mcp.as_ref().and_then(|stream| stream.ended(&cache)));
         if let Some(reason) = refused {
             let _ = tx.send(Ok(refuse(reason))).await;
             return; // ending the stream tells agentgateway nothing more comes
+        }
+        if let Some(stream) = &mut mcp {
+            // An MCP route has no spend to tally.
+            match stream.handle(&mcp_guard, &cache, message).await {
+                Step::Send(response) => {
+                    if tx.send(Ok(response)).await.is_err() {
+                        return;
+                    }
+                }
+                Step::Last(response) => {
+                    let _ = tx.send(Ok(response)).await;
+                    return;
+                }
+            }
+            continue;
         }
         // Only what is relayed counts: a refused chunk never reaches the client.
         let mut metadata = None;
@@ -240,12 +317,16 @@ fn request_metadata(id: &str) -> prost_types::Struct {
     }
 }
 
-/// The URL of the MCP endpoint the request is for, if it is for one.
-fn mcp_endpoint(cache: &AuthCache, headers: &HttpHeaders) -> Option<String> {
+/// The environment and the URL of the MCP endpoint the request is for, if it
+/// is for one.
+fn mcp_endpoint(cache: &AuthCache, headers: &HttpHeaders) -> Option<(EnvName, String)> {
     let path = header(headers, ":path")?;
     let path = path.split_once('?').map_or(path.as_str(), |(path, _)| path);
     match RouteKind::of(path)? {
-        RouteKind::Mcp(env) => Some(mcp_resource(cache.gateway_url(), &env)),
+        RouteKind::Mcp(env) => {
+            let resource = mcp_resource(cache.gateway_url(), &env);
+            Some((env, resource))
+        }
         RouteKind::Model | RouteKind::A2a { .. } => None,
     }
 }

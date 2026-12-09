@@ -13,34 +13,80 @@ use url::Url;
 /// The most one answer may be.
 pub(crate) const LIMIT: usize = 1 << 20;
 
-/// A `WWW-Authenticate: Bearer` challenge.
+/// A `WWW-Authenticate: Bearer` challenge, as far as it can be trusted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Challenge {
     pub resource_metadata: Option<String>,
     pub scopes: Option<Vec<String>>,
+    /// RFC 6750's `error`, such as `insufficient_scope`.
+    pub error: Option<String>,
 }
 
+/// The most of a challenge that is read: a longer one says nothing.
+const CHALLENGE_LIMIT: usize = 8 * 1024;
+
+/// Whether `scope` is a scope token (RFC 6749 section 3.3): visible ASCII
+/// but for the quote and the backslash.
+fn is_scope_token(scope: &str) -> bool {
+    scope
+        .bytes()
+        .all(|b| b == 0x21 || (0x23..=0x5b).contains(&b) || (0x5d..=0x7e).contains(&b))
+}
+
+/// Reads a challenge, and believes only what is clear: one that is too long
+/// or ends mid-quote says nothing, a parameter given twice is dropped, and
+/// scopes that aren't scope tokens are dropped. `None` where it isn't a
+/// `Bearer` challenge.
 pub fn parse_challenge(value: &str) -> Option<Challenge> {
     let (scheme, mut rest) = value.split_once(' ').unwrap_or((value, ""));
     if !scheme.eq_ignore_ascii_case("bearer") {
         return None;
     }
+    if value.len() > CHALLENGE_LIMIT {
+        return Some(Challenge::default());
+    }
     let mut challenge = Challenge::default();
+    let mut seen: Vec<String> = Vec::new();
+    let mut repeated: Vec<String> = Vec::new();
     while let Some((name, after)) = rest.split_once('=') {
         let name = name.trim_matches([' ', ',']).to_ascii_lowercase();
         let after = after.trim_start();
-        let (value, left) = match after.strip_prefix('"') {
-            Some(quoted) => quoted.split_once('"')?,
-            None => after.split_once(',').unwrap_or((after, "")),
+        let parsed = match after.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"'),
+            None => Some(after.split_once(',').unwrap_or((after, ""))),
         };
+        let Some((value, left)) = parsed else {
+            return Some(Challenge::default());
+        };
+        if seen.contains(&name) {
+            repeated.push(name.clone());
+        } else {
+            seen.push(name.clone());
+        }
         match name.as_str() {
             "resource_metadata" => challenge.resource_metadata = Some(value.to_owned()),
+            "error" => challenge.error = Some(value.to_owned()),
             "scope" => {
                 challenge.scopes = Some(value.split_whitespace().map(str::to_owned).collect());
             }
             _ => {}
         }
         rest = left;
+    }
+    for name in repeated {
+        match name.as_str() {
+            "resource_metadata" => challenge.resource_metadata = None,
+            "error" => challenge.error = None,
+            "scope" => challenge.scopes = None,
+            _ => {}
+        }
+    }
+    if challenge
+        .scopes
+        .as_ref()
+        .is_some_and(|scopes| !scopes.iter().all(|s| is_scope_token(s)))
+    {
+        challenge.scopes = None;
     }
     Some(challenge)
 }

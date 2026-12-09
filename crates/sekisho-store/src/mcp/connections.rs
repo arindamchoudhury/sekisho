@@ -426,6 +426,25 @@ impl Store {
         .transpose()
     }
 
+    /// The person's next sign-in to this connection is for `wanted` scopes
+    /// (a server asked for more, D262). Its tokens, state and generation stay
+    /// as they are, so it goes on working. Whether there is a connection to
+    /// say so on.
+    pub async fn want_scopes(&self, k: &ConnectionKey, wanted: &[String]) -> Result<bool> {
+        let done = sqlx::query(
+            "update mcp_connections set wanted_scopes = $5, updated_at = now() \
+             where user_id = $1 and entry_id = $2 and url = $3 and cap_sha256 = $4",
+        )
+        .bind(k.user)
+        .bind(k.entry)
+        .bind(&k.url)
+        .bind(cap_sha256(&k.cap))
+        .bind(wanted)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
     /// The person's connections, without tokens.
     pub async fn connections(&self, user: Uuid) -> Result<Vec<ConnectionInfo>> {
         let rows = sqlx::query(

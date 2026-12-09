@@ -320,6 +320,28 @@ impl AuthCache {
         targets
     }
 
+    /// The names of every server `env` lists: not those quarantined or
+    /// removed, and whether or not anyone is connected to them.
+    pub fn mcp_listed(&self, env: &EnvName) -> Vec<String> {
+        self.data()
+            .mcp_servers
+            .get(env)
+            .into_iter()
+            .flatten()
+            .map(|server| server.target.clone())
+            .collect()
+    }
+
+    /// Whether `env` lists a server called `target`.
+    pub fn mcp_server_listed(&self, env: &EnvName, target: &str) -> bool {
+        self.data()
+            .mcp_servers
+            .get(env)
+            .into_iter()
+            .flatten()
+            .any(|server| server.target == target)
+    }
+
     /// Every session token's `iss`.
     pub fn issuer(&self) -> &str {
         &self.issuer

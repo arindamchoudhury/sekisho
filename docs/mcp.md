@@ -19,6 +19,14 @@ Limits:
   was seen not to) shows a newly connected server only after a restart.
 - Servers' own instructions are dropped: they would go into the model's
   prompt from a server nobody reviewed.
+- A server can't send you to a web page (URL-mode elicitation): that could
+  be a sign-in Sekisho never sees, and the account it signs in to would be
+  the server's to use. The tool is told the endpoint doesn't support it, and
+  a server that asks anyway gets a refusal instead. Questions in a form work
+  as they do anywhere.
+- A session belongs to the person who started it
+  ([The gateway](gateway.md#whose-a-session-is)). A tool that is given
+  someone else's session ID gets 404.
 
 ## How a client registers
 
@@ -135,6 +143,10 @@ it is gone, the answer is `invalid_grant`.
   the person;
 - after 30 days without a refresh.
 
+The tool's open streams end with it, within about a second, and so do those
+of a key that is revoked or suspended
+([While a request runs](gateway.md#while-a-request-runs)).
+
 ## Connecting your accounts
 
 Some servers act as you: they sign you in with OAuth, or take a header
@@ -231,9 +243,44 @@ server without a credential (`server/discover` or `initialize`, then
 - anything else: unknown, and asked again after 1, 5 and then every 30
   minutes.
 
-A known answer is checked again daily. Servers are asked at the addresses
+A known answer is checked again daily. Sekisho looks for servers to ask
+every 30 seconds, so a new entry stays out of an environment's tools for up
+to that long. Servers are asked at the addresses
 their source allows (private networks only with
 [`allow_private_network`](catalogs.md#sources)), never at Sekisho's own.
+
+A server that lists its tools to anyone but refuses a call is found out by
+its first refusal: when its 401 names usable OAuth metadata, sign-in is
+turned on for it, and the person who was refused gets a link (see below).
+A challenge Sekisho can't read cleanly (a parameter given twice, a quote
+that never ends, scopes that aren't scope names, more than 8 KiB) is not
+believed at all.
+
+## When a server says no
+
+When a server refuses a call, or Sekisho can't get the token the server
+needs, the tool gets an error written by Sekisho, never what the server said.
+It is the tool's own error (HTTP status 200: the call failed, not the
+session), so a model reads it and can tell you what to do.
+
+A tool you signed in is you, so it gets a link where one helps. A key can't
+sign in: it gets the same news without a link, and says that the key's owner
+has to connect the server in Sekisho.
+
+| What happened | What the person is told | What Sekisho does |
+|---|---|---|
+| A server you connected says 401 | It no longer accepts your sign-in; a link to connect it again | Marks the connection as needing a sign-in |
+| A server that listed tools to anyone says 401 to a call | The same, with a link | Turns sign-in on for the server, if its metadata is good |
+| 401, and Sekisho can't sign in to the server | It refused, Sekisho can't sign you in, ask an admin to check the server | Nothing |
+| 403 `insufficient_scope`, for scopes within the [cap](#scope-caps) | It needs more access than you gave it, and which; a link that asks for those | Remembers the scopes. The connection keeps working until you use the link |
+| 403 `insufficient_scope`, for scopes beyond the cap | It needs more than Sekisho may give, which scopes and what the cap is; ask an admin. No link | Logs a warning for the admin |
+| Any other 403 | It refused, so your account may not be allowed; ask an admin if it should be | Nothing. What the server said stays out of the message |
+| No token to send: not connected, a sign-in that has ended, or an expired token with no refresh token | It needs you to sign in (again); a link | The connection is marked as needing a sign-in |
+| Sekisho got no answer from the server | Try again, and ask an admin if it keeps failing | Nothing |
+| The server asks you to open a web page | It asked, and Sekisho doesn't allow that; where signing in would help, a link to do it | Nothing |
+
+Scopes a message names are at most five, cut at 64 characters each, since
+the server chose them. After using a link, ask for the call again.
 
 ## Redirect addresses
 

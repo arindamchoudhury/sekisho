@@ -23,10 +23,89 @@ fn a_challenge_names_its_metadata_and_scopes() {
         Some(Challenge {
             resource_metadata: Some("https://x/y".into()),
             scopes: Some(vec!["a".into(), "b".into()]),
+            error: Some("insufficient_scope".into()),
         })
     );
     assert_eq!(parse_challenge("Basic realm=\"x\""), None);
     assert_eq!(parse_challenge("Bearer"), Some(Challenge::default()));
+}
+
+/// A challenge that can't be read cleanly says nothing: no scopes, no
+/// pointer, no error. What it said is never half-believed.
+#[test]
+fn a_challenge_that_cannot_be_trusted_says_nothing() {
+    let nothing = Some(Challenge::default());
+    // A parameter given twice, even with the same value.
+    assert_eq!(
+        parse_challenge("Bearer scope=\"read\", scope=\"admin\", error=\"insufficient_scope\""),
+        Some(Challenge {
+            error: Some("insufficient_scope".into()),
+            ..Challenge::default()
+        })
+    );
+    assert_eq!(
+        parse_challenge(
+            "Bearer resource_metadata=\"https://a/x\", resource_metadata=\"https://a/x\""
+        ),
+        nothing
+    );
+    assert_eq!(
+        parse_challenge("Bearer error=\"insufficient_scope\", error=\"invalid_token\""),
+        nothing
+    );
+    // A quote that never ends.
+    assert_eq!(parse_challenge("Bearer scope=\"read write"), nothing);
+    // Longer than 8 KiB.
+    let long = format!("Bearer scope=\"{}\"", "read ".repeat(2000));
+    assert!(long.len() > 8 * 1024);
+    assert_eq!(parse_challenge(&long), nothing);
+    // Just under it is read.
+    let fits = format!("Bearer scope=\"{}\"", "r".repeat(8 * 1024 - 20));
+    assert!(parse_challenge(&fits).unwrap().scopes.is_some());
+    // Scopes that aren't scope tokens are not believed; the rest is.
+    for bad in ["read w\u{e9}", "a\\b", "a\u{7}b", "a\u{20ac}"] {
+        assert_eq!(
+            parse_challenge(&format!(
+                "Bearer error=\"insufficient_scope\", scope=\"{bad}\""
+            )),
+            Some(Challenge {
+                error: Some("insufficient_scope".into()),
+                ..Challenge::default()
+            }),
+            "{bad}"
+        );
+    }
+    // Whatever else comes, it neither panics nor believes anything.
+    for odd in [
+        "Bearer =",
+        "Bearer ,,,=,,",
+        "Bearer =\"\"",
+        "Bearer scope=",
+        "Bearer scope=\"\"",
+        "Bearer \"",
+        "Bearer \u{0}=\u{0}",
+        "Bearer scope=\"é\u{1F600}\", \u{1F600}=\"x\"",
+        "Bearer scope = \"a\"",
+        "bearer SCOPE=a",
+        "",
+        " ",
+    ] {
+        let _ = parse_challenge(odd);
+    }
+    assert_eq!(
+        parse_challenge("bearer SCOPE=a"),
+        Some(Challenge {
+            scopes: Some(vec!["a".into()]),
+            ..Challenge::default()
+        })
+    );
+    assert_eq!(
+        parse_challenge("Bearer scope=\"\""),
+        Some(Challenge {
+            scopes: Some(Vec::new()),
+            ..Challenge::default()
+        })
+    );
 }
 
 #[tokio::test]
@@ -55,7 +134,7 @@ async fn each_way_of_finding_the_metadata() {
     site.put("/.well-known/openid-configuration/as", site.metadata("/as"));
     let challenge = Challenge {
         resource_metadata: Some(site.url("/elsewhere")),
-        scopes: None,
+        ..Challenge::default()
     };
     let url = Url::parse(&site.url("/mcp/a")).unwrap();
     discover(&Outbound::new(true), &url, true, Some(&challenge))

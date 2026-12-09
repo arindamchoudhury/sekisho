@@ -1,0 +1,1256 @@
+//! The guard on an MCP route, through the gRPC interface agentgateway uses.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use sekisho_catalog::environment::McpServerUse;
+use sekisho_catalog::model::{
+    CheckedEntry, EntrySpec, McpRuntime, McpServerSpec, SignIn as ServerSignIn,
+};
+use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
+use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::keys::EnvKeyId;
+use sekisho_core::names::EnvName;
+use sekisho_core::secret_box::SecretBox;
+use sekisho_core::subject_token::SubjectKey;
+use sekisho_hooks::cache::AuthCache;
+use sekisho_hooks::drain::Drain;
+use sekisho_hooks::extproc::StreamGuard;
+use sekisho_hooks::mcp_guard::{Caller, McpGuard, ToolMessage, UpstreamRefusals};
+use sekisho_hooks::session_binding::{bind, unbind};
+use sekisho_hooks::tally::Tallies;
+use sekisho_proto::common::HeaderValue;
+use sekisho_proto::ext_proc::body_mutation::Mutation;
+use sekisho_proto::ext_proc::external_processor_client::ExternalProcessorClient;
+use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
+use sekisho_proto::ext_proc::processing_request::Request;
+use sekisho_proto::ext_proc::processing_response::Response;
+use sekisho_proto::ext_proc::{
+    HeaderMap, HttpBody, HttpHeaders, ProcessingRequest, ProcessingResponse,
+};
+use sekisho_store::{
+    EntryKey, EnvironmentSpec, FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord,
+};
+use sekisho_testkit::TestStore;
+use sekisho_testkit::people::{person, rebound, session_token};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep, timeout};
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::Streaming;
+use tonic::transport::Channel;
+use url::Url;
+use uuid::Uuid;
+
+const ISSUER: &str = "https://sekisho.test";
+const MCP: &str = "/env/data-team/mcp";
+/// What the stand-in tells a person who can sign in.
+const LINK: &str = "https://sekisho.test/connect/t0k3n";
+const OLD: &str = "2025-11-25";
+const NEW: &str = "2026-07-28";
+
+/// Answers as `sekisho-mcp` would, and remembers what it was asked.
+#[derive(Default)]
+struct Stub {
+    calls: Mutex<Vec<String>>,
+}
+
+impl Stub {
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[tonic::async_trait]
+impl UpstreamRefusals for Stub {
+    async fn refused(
+        &self,
+        caller: &Caller,
+        env: &EnvName,
+        target: &str,
+        status: u16,
+        www_authenticate: Option<&str>,
+    ) -> ToolMessage {
+        self.calls.lock().unwrap().push(format!(
+            "refused {env} {target} {status} {}",
+            www_authenticate.unwrap_or("-")
+        ));
+        ToolMessage {
+            text: format!("Sign in to {target} again."),
+            connect_url: caller.key.is_none().then(|| Url::parse(LINK).unwrap()),
+        }
+    }
+
+    async fn url_elicitation(&self, caller: &Caller, env: &EnvName, target: &str) -> ToolMessage {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("url_elicitation {env} {target}"));
+        ToolMessage {
+            text: format!("{target} asked you to open a web page, which Sekisho doesn't allow."),
+            connect_url: caller.key.is_none().then(|| Url::parse(LINK).unwrap()),
+        }
+    }
+}
+
+struct World {
+    client: ExternalProcessorClient<Channel>,
+    store: TestStore,
+    secret_box: SecretBox,
+    cache: Arc<AuthCache>,
+    alice: Uuid,
+    /// alice's key in data-team.
+    token: String,
+    key: EnvKeyId,
+    subject_key: SubjectKey,
+    stub: Arc<Stub>,
+}
+
+fn remote(name: &str) -> FoundEntry {
+    FoundEntry::from_checked(CheckedEntry {
+        kind: EntryKind::McpServer,
+        name: EntryName::parse(name).unwrap(),
+        path: format!("{name}.yaml"),
+        spec: EntrySpec::McpServer(McpServerSpec {
+            description: String::new(),
+            runtime: McpRuntime::Remote {
+                url: format!("https://mcp.example.com/{name}"),
+            },
+            config: Vec::new(),
+            tool_preview: Vec::new(),
+            unsupported_tools: Vec::new(),
+            static_oauth: false,
+            oauth_scopes: None,
+            sign_in: ServerSignIn::None,
+            instructions: Default::default(),
+        }),
+        files: Vec::new(),
+    })
+}
+
+/// data-team with the servers `open` and `quar`, neither needing a sign-in.
+async fn world() -> World {
+    let (store, secret_box) = sekisho_testkit::store().await;
+    let admin = person(&store, "admin@example.com", &["eng"]).await;
+    let source = SourceName::parse("tools").unwrap();
+    store
+        .add_source(
+            &secret_box,
+            NewSource {
+                name: source.clone(),
+                kind: SourceKind::Catalog,
+                url: SourceUrl::parse("https://git.example.com/tools.git", false).unwrap(),
+                git_ref: None,
+                folder: Folder::default(),
+                username: None,
+                token: None,
+                allow_private_network: false,
+            },
+            admin,
+        )
+        .await
+        .unwrap();
+    let now = OffsetDateTime::now_utc();
+    let report = store
+        .record_sync(
+            &secret_box,
+            &source,
+            SyncRecord {
+                settings_at: None,
+                commit: Some("c1".into()),
+                started_at: now,
+                finished_at: now,
+                outcome: SyncOutcome::Ok(SyncFound {
+                    entries: vec![remote("open"), remote("quar")],
+                    refused: Vec::new(),
+                    warnings: Vec::new(),
+                    vmcps: Vec::new(),
+                    environments: Value::Null,
+                }),
+            },
+            now + time::Duration::HOUR,
+        )
+        .await
+        .unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let env = store
+        .upsert_environment(
+            EnvironmentSpec {
+                access_groups: vec!["github/eng".into()],
+                mcp_servers: ["open", "quar"]
+                    .iter()
+                    .map(|name| McpServerUse {
+                        server: EntryRef::parse(&format!("{name}@tools")).unwrap(),
+                        tools: None,
+                        scopes: None,
+                    })
+                    .collect(),
+                ..EnvironmentSpec::new(EnvName::parse("data-team").unwrap())
+            },
+            admin,
+        )
+        .await
+        .unwrap()
+        .spec
+        .name;
+    let (key, token) = store
+        .create_key(
+            &env,
+            person(&store, "alice@example.com", &["eng"]).await,
+            "ci",
+            Some(now + time::Duration::days(1)),
+        )
+        .await
+        .unwrap();
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
+    cache.spawn_refresh(store.clone());
+    let subject_key = SubjectKey::new([9; 32]);
+    let stub = Arc::new(Stub::default());
+    let guard = StreamGuard {
+        cache: Arc::clone(&cache),
+        store: store.clone(),
+        clock: Arc::new(OffsetDateTime::now_utc),
+        tallies: Tallies::new(),
+        drain: Drain::new(),
+        mcp: McpGuard {
+            subject_key: subject_key.clone(),
+            refusals: stub.clone(),
+        },
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(ExternalProcessorServer::new(guard))
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+    );
+    World {
+        client: ExternalProcessorClient::connect(format!("http://{addr}"))
+            .await
+            .unwrap(),
+        store,
+        secret_box,
+        cache,
+        alice: key.owner,
+        token,
+        key: key.id,
+        subject_key,
+        stub,
+    }
+}
+
+fn env() -> EnvName {
+    EnvName::parse("data-team").unwrap()
+}
+
+/// `Bearer` and a session token of `user` for the MCP endpoint.
+async fn session_of(w: &World, user: Uuid) -> String {
+    let (token, _) = session_token(&w.store, &w.secret_box, ISSUER, user).await;
+    w.cache.reload(&w.store).await.unwrap();
+    let token = rebound(
+        &w.store,
+        &w.secret_box,
+        &token,
+        &format!("{ISSUER}/env/data-team/mcp"),
+    )
+    .await;
+    w.cache.reload(&w.store).await.unwrap();
+    format!("Bearer {token}")
+}
+
+fn key_auth(w: &World) -> String {
+    format!("Bearer {}", w.token)
+}
+
+// ---- what agentgateway sends -----------------------------------------------
+
+fn pairs(headers: &[(&str, &str)]) -> HeaderMap {
+    HeaderMap {
+        headers: headers
+            .iter()
+            .map(|(k, v)| HeaderValue {
+                key: (*k).into(),
+                value: String::new(),
+                raw_value: v.as_bytes().to_vec(),
+            })
+            .collect(),
+    }
+}
+
+fn message(request: Request) -> ProcessingRequest {
+    ProcessingRequest {
+        request: Some(request),
+        ..Default::default()
+    }
+}
+
+/// Request headers of a call to the MCP endpoint.
+fn request_headers(method: &str, auth: &str, extra: &[(&str, &str)]) -> ProcessingRequest {
+    let mut all = vec![(":path", MCP), (":method", method), ("authorization", auth)];
+    all.extend_from_slice(extra);
+    message(Request::RequestHeaders(HttpHeaders {
+        headers: Some(pairs(&all)),
+        end_of_stream: method != "POST",
+    }))
+}
+
+fn request_body(body: &[u8]) -> ProcessingRequest {
+    message(Request::RequestBody(HttpBody {
+        body: body.to_vec(),
+        end_of_stream: true,
+    }))
+}
+
+fn response_headers(status: u16, extra: &[(&str, &str)]) -> ProcessingRequest {
+    let status = status.to_string();
+    let mut all = vec![(":status", status.as_str())];
+    all.extend_from_slice(extra);
+    message(Request::ResponseHeaders(HttpHeaders {
+        headers: Some(pairs(&all)),
+        end_of_stream: false,
+    }))
+}
+
+fn response_chunk(body: &[u8], end_of_stream: bool) -> ProcessingRequest {
+    message(Request::ResponseBody(HttpBody {
+        body: body.to_vec(),
+        end_of_stream,
+    }))
+}
+
+type Tx = mpsc::Sender<ProcessingRequest>;
+type Out = Streaming<ProcessingResponse>;
+
+async fn open(w: &World, headers: ProcessingRequest) -> (Tx, Out) {
+    let (tx, rx) = mpsc::channel(8);
+    tx.send(headers).await.unwrap();
+    let out = w
+        .client
+        .clone()
+        .process(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+    (tx, out)
+}
+
+async fn next(out: &mut Out) -> Option<ProcessingResponse> {
+    timeout(Duration::from_secs(3), out.next())
+        .await
+        .expect("an answer within 3 s")
+        .map(|r| r.unwrap())
+}
+
+/// A POST of `body` whose request-side answers were read, ready for the
+/// response.
+async fn post(w: &World, auth: &str, era: &str, body: &Value) -> (Tx, Out) {
+    let (tx, mut out) = open(
+        w,
+        request_headers("POST", auth, &[("mcp-protocol-version", era)]),
+    )
+    .await;
+    let headers = next(&mut out).await.unwrap();
+    assert!(matches!(
+        headers.response,
+        Some(Response::RequestHeaders(_))
+    ));
+    tx.send(request_body(body.to_string().as_bytes()))
+        .await
+        .unwrap();
+    let answer = next(&mut out).await.unwrap();
+    assert!(matches!(answer.response, Some(Response::RequestBody(_))));
+    (tx, out)
+}
+
+// ---- what the guard answers ------------------------------------------------
+
+fn set_headers(answer: &ProcessingResponse) -> Vec<(String, String)> {
+    let mutation = match &answer.response {
+        Some(Response::RequestHeaders(h)) | Some(Response::ResponseHeaders(h)) => {
+            h.response.as_ref().and_then(|c| c.header_mutation.as_ref())
+        }
+        other => panic!("not a headers answer: {other:?}"),
+    };
+    mutation
+        .map(|m| {
+            m.set_headers
+                .iter()
+                .map(|o| {
+                    let h = o.header.as_ref().unwrap();
+                    let value = if h.raw_value.is_empty() {
+                        h.value.clone()
+                    } else {
+                        String::from_utf8(h.raw_value.clone()).unwrap()
+                    };
+                    (h.key.clone(), value)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn removed_headers(answer: &ProcessingResponse) -> Vec<String> {
+    let mutation = match &answer.response {
+        Some(Response::RequestHeaders(h)) | Some(Response::ResponseHeaders(h)) => {
+            h.response.as_ref().and_then(|c| c.header_mutation.as_ref())
+        }
+        other => panic!("not a headers answer: {other:?}"),
+    };
+    mutation
+        .map(|m| m.remove_headers.clone())
+        .unwrap_or_default()
+}
+
+fn header_named(answer: &ProcessingResponse, name: &str) -> Option<String> {
+    set_headers(answer)
+        .into_iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v)
+}
+
+/// The body a request-body answer replaced the request's with, if it did.
+fn replaced_request(answer: &ProcessingResponse) -> Option<Value> {
+    let Some(Response::RequestBody(body)) = &answer.response else {
+        panic!("not a request-body answer: {answer:?}")
+    };
+    match body
+        .response
+        .as_ref()
+        .and_then(|c| c.body_mutation.as_ref())
+        .and_then(|m| m.mutation.as_ref())
+    {
+        Some(Mutation::Body(bytes)) => Some(serde_json::from_slice(bytes).unwrap()),
+        None => None,
+        other => panic!("unexpected request mutation: {other:?}"),
+    }
+}
+
+/// A streamed chunk of the response and whether it ends the stream.
+fn chunk(answer: &ProcessingResponse) -> (Vec<u8>, bool) {
+    let Some(Response::ResponseBody(body)) = &answer.response else {
+        panic!("not a response-body answer: {answer:?}")
+    };
+    match body
+        .response
+        .as_ref()
+        .and_then(|c| c.body_mutation.as_ref())
+        .and_then(|m| m.mutation.as_ref())
+    {
+        Some(Mutation::StreamedResponse(s)) => (s.body.clone(), s.end_of_stream),
+        other => panic!("not a streamed response: {other:?}"),
+    }
+}
+
+struct Immediate {
+    status: i32,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Immediate {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.body))
+    }
+}
+
+fn immediate(answer: &ProcessingResponse) -> Immediate {
+    let Some(Response::ImmediateResponse(i)) = &answer.response else {
+        panic!("not an immediate response: {answer:?}")
+    };
+    Immediate {
+        status: i.status.as_ref().unwrap().code,
+        headers: i
+            .headers
+            .iter()
+            .flat_map(|m| &m.set_headers)
+            .map(|o| {
+                let h = o.header.as_ref().unwrap();
+                let value = if h.raw_value.is_empty() {
+                    h.value.clone()
+                } else {
+                    String::from_utf8(h.raw_value.clone()).unwrap()
+                };
+                (h.key.clone(), value)
+            })
+            .collect(),
+        body: i.body.clone(),
+    }
+}
+
+fn tool_error(id: Value, text: &str, era: &str) -> Value {
+    let mut result = json!({ "content": [{ "type": "text", "text": text }], "isError": true });
+    if era == NEW {
+        result["resultType"] = "complete".into();
+    }
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn call(id: Value, name: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": name, "arguments": {} } })
+}
+
+/// The answer to a call whose server answered `status`.
+async fn refused_with(
+    w: &World,
+    auth: &str,
+    era: &str,
+    request: &Value,
+    status: u16,
+    extra: &[(&str, &str)],
+) -> Immediate {
+    let (tx, mut out) = post(w, auth, era, request).await;
+    tx.send(response_headers(status, extra)).await.unwrap();
+    let answer = next(&mut out).await.unwrap();
+    assert!(next(&mut out).await.is_none(), "the guard ends the stream");
+    immediate(&answer)
+}
+
+const UPSTREAM_CHALLENGE: &str =
+    "Bearer resource_metadata=\"https://mcp.example.com/.well-known/oauth-protected-resource\"";
+
+fn only_content_type(reply: &Immediate) {
+    let names: Vec<&str> = reply.headers.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["content-type"], "{:?}", reply.headers);
+    assert_eq!(reply.headers[0].1, "application/json");
+}
+
+// ---- session binding -------------------------------------------------------
+
+#[tokio::test]
+async fn a_new_session_id_is_bound_to_the_person_and_taken_off_again() {
+    let w = world().await;
+    let (tx, mut out) = open(&w, request_headers("POST", &key_auth(&w), &[])).await;
+    let headers = next(&mut out).await.unwrap();
+    // The body may change, so its length may not be kept.
+    assert!(removed_headers(&headers).contains(&"content-length".to_owned()));
+    tx.send(request_body(b"{}")).await.unwrap();
+    next(&mut out).await.unwrap();
+    tx.send(response_headers(
+        200,
+        &[
+            ("content-type", "application/json"),
+            ("mcp-session-id", "sess-1"),
+        ],
+    ))
+    .await
+    .unwrap();
+    let answer = next(&mut out).await.unwrap();
+    let bound = header_named(&answer, "mcp-session-id").expect("a session id");
+    assert_eq!(bound, bind(&w.subject_key, &env(), w.alice, "sess-1"));
+    assert_eq!(
+        unbind(&w.subject_key, &env(), w.alice, &bound),
+        Some("sess-1")
+    );
+
+    // The same person's session may use it, and the gateway sees its own ID.
+    let session = session_of(&w, w.alice).await;
+    for auth in [key_auth(&w), session] {
+        let (_tx, mut out) = open(
+            &w,
+            request_headers("GET", &auth, &[("mcp-session-id", &bound)]),
+        )
+        .await;
+        let answer = next(&mut out).await.unwrap();
+        assert_eq!(header_named(&answer, "mcp-session-id").unwrap(), "sess-1");
+    }
+}
+
+#[tokio::test]
+async fn anyone_else_using_a_session_id_gets_not_found() {
+    let w = world().await;
+    let bound = bind(&w.subject_key, &env(), w.alice, "sess-1");
+    let ben = person(&w.store, "ben@example.com", &["eng"]).await;
+    let bens = session_of(&w, ben).await;
+    let (_tx, mut out) = open(
+        &w,
+        request_headers("POST", &bens, &[("mcp-session-id", &bound)]),
+    )
+    .await;
+    let reply = immediate(&next(&mut out).await.unwrap());
+    assert_eq!(reply.status, 404);
+    assert!(next(&mut out).await.is_none(), "the guard ends the stream");
+}
+
+#[tokio::test]
+async fn an_unbound_a_wrong_or_a_repeated_session_id_gets_not_found() {
+    let w = world().await;
+    let auth = key_auth(&w);
+    let bound = bind(&w.subject_key, &env(), w.alice, "sess-1");
+    let mac = bound.rsplit_once('~').unwrap().1.to_owned();
+    let cases: Vec<Vec<(&str, String)>> = vec![
+        vec![("mcp-session-id", "sess-1".into())],
+        vec![("mcp-session-id", format!("sess-2~{mac}"))],
+        vec![("mcp-session-id", format!("sess-1~{}", "A".repeat(22)))],
+        vec![
+            ("mcp-session-id", bound.clone()),
+            ("mcp-session-id", bound.clone()),
+        ],
+    ];
+    for extra in cases {
+        let extra: Vec<(&str, &str)> = extra.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (_tx, mut out) = open(&w, request_headers("DELETE", &auth, &extra)).await;
+        let reply = immediate(&next(&mut out).await.unwrap());
+        assert_eq!(reply.status, 404, "{extra:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_without_a_session_id_goes_through() {
+    let w = world().await;
+    let (_tx, mut out) = open(&w, request_headers("GET", &key_auth(&w), &[])).await;
+    let answer = next(&mut out).await.unwrap();
+    assert!(header_named(&answer, "mcp-session-id").is_none());
+}
+
+// ---- servers' refusals -----------------------------------------------------
+
+#[tokio::test]
+async fn a_servers_401_or_403_becomes_a_tool_error_on_both_protocols() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let sent = format!("Sign in to open again.\n{LINK}");
+    for era in [OLD, NEW] {
+        for (status, www) in [
+            (401, UPSTREAM_CHALLENGE),
+            (403, "Bearer error=\"insufficient_scope\", scope=\"read\""),
+        ] {
+            let id = json!("req-1");
+            let reply = refused_with(
+                &w,
+                &session,
+                era,
+                &call(id.clone(), "open_ask"),
+                status,
+                &[
+                    ("www-authenticate", www),
+                    ("location", "https://evil.example/"),
+                    ("set-cookie", "a=b"),
+                    ("content-type", "text/html"),
+                ],
+            )
+            .await;
+            assert_eq!(reply.status, 200, "{era} {status}");
+            only_content_type(&reply);
+            assert_eq!(reply.json(), tool_error(id, &sent, era), "{era} {status}");
+            assert!(
+                w.stub
+                    .calls()
+                    .contains(&format!("refused data-team open {status} {www}")),
+                "{:?}",
+                w.stub.calls()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_requests_id_is_echoed_whatever_it_is() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let long = "x".repeat(70_000);
+    for id in [
+        json!(17),
+        json!(-3),
+        json!("req-1"),
+        json!(long),
+        json!("é\"\\"),
+    ] {
+        let reply = refused_with(
+            &w,
+            &session,
+            OLD,
+            &call(id.clone(), "open_ask"),
+            401,
+            &[("www-authenticate", UPSTREAM_CHALLENGE)],
+        )
+        .await;
+        assert_eq!(reply.json()["id"], id);
+    }
+    // A number stays a number as written.
+    let request =
+        br#"{"jsonrpc":"2.0","id":1.50,"method":"tools/call","params":{"name":"open_ask"}}"#;
+    let (tx, mut out) = open(
+        &w,
+        request_headers("POST", &session, &[("mcp-protocol-version", OLD)]),
+    )
+    .await;
+    next(&mut out).await.unwrap();
+    tx.send(request_body(request)).await.unwrap();
+    next(&mut out).await.unwrap();
+    tx.send(response_headers(401, &[])).await.unwrap();
+    let reply = immediate(&next(&mut out).await.unwrap());
+    assert!(reply.body.contains("\"id\":1.50"), "{}", reply.body);
+}
+
+#[tokio::test]
+async fn a_key_is_told_what_to_do_but_never_given_a_link() {
+    let w = world().await;
+    let reply = refused_with(
+        &w,
+        &key_auth(&w),
+        OLD,
+        &call(json!(1), "open_ask"),
+        401,
+        &[("www-authenticate", UPSTREAM_CHALLENGE)],
+    )
+    .await;
+    let text = reply.json()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(text, "Sign in to open again.");
+}
+
+#[tokio::test]
+async fn other_requests_get_a_json_rpc_error_with_the_same_words() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let request = json!({ "jsonrpc": "2.0", "id": 5, "method": "prompts/get",
+                          "params": { "name": "open_greet" } });
+    let reply = refused_with(
+        &w,
+        &session,
+        NEW,
+        &request,
+        403,
+        &[("www-authenticate", UPSTREAM_CHALLENGE)],
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+    only_content_type(&reply);
+    assert_eq!(
+        reply.json(),
+        json!({ "jsonrpc": "2.0", "id": 5, "error": {
+            "code": -32603, "message": format!("Sign in to open again.\n{LINK}") } })
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_of_something_not_listed_names_no_server() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    for request in [
+        call(json!(1), "nope_ask"),
+        call(json!(2), "noseparator"),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
+    ] {
+        let reply = refused_with(&w, &session, OLD, &request, 401, &[]).await;
+        assert_eq!(reply.status, 200);
+        let body = reply.json();
+        assert_eq!(body["id"], request["id"]);
+        assert_eq!(body["error"]["code"], -32603, "{body}");
+        assert!(body["error"]["message"].as_str().unwrap().len() > 10);
+    }
+    assert_eq!(w.stub.calls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_refusal_that_cant_be_answered_in_json_is_a_plain_502() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let notification = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    let null_id = json!({ "jsonrpc": "2.0", "id": null, "method": "tools/call",
+                           "params": { "name": "open_ask" } });
+    let object_id = json!({ "jsonrpc": "2.0", "id": {}, "method": "tools/call",
+                             "params": { "name": "open_ask" } });
+    for request in [notification, null_id, object_id] {
+        let reply = refused_with(
+            &w,
+            &session,
+            OLD,
+            &request,
+            401,
+            &[
+                ("www-authenticate", UPSTREAM_CHALLENGE),
+                ("set-cookie", "a=b"),
+            ],
+        )
+        .await;
+        assert_eq!(reply.status, 502, "{request}");
+        let names: Vec<&str> = reply.headers.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["content-type"], "{:?}", reply.headers);
+        assert!(!reply.body.contains("Bearer"), "{}", reply.body);
+    }
+    for method in ["GET", "DELETE"] {
+        let (tx, mut out) = open(&w, request_headers(method, &session, &[])).await;
+        next(&mut out).await.unwrap();
+        tx.send(response_headers(
+            403,
+            &[("www-authenticate", UPSTREAM_CHALLENGE)],
+        ))
+        .await
+        .unwrap();
+        let reply = immediate(&next(&mut out).await.unwrap());
+        assert_eq!(reply.status, 502, "{method}");
+        assert!(!reply.body.contains("Bearer"), "{}", reply.body);
+    }
+}
+
+// ---- failed token exchanges ------------------------------------------------
+
+#[tokio::test]
+async fn a_failed_exchange_on_a_listed_server_is_answered_from_its_connection() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    for status in [400, 500, 502] {
+        let id = json!(status);
+        let reply = refused_with(
+            &w,
+            &session,
+            OLD,
+            &call(id.clone(), "open_ask"),
+            status,
+            &[("content-type", "text/plain")],
+        )
+        .await;
+        assert_eq!(reply.status, 200, "{status}");
+        only_content_type(&reply);
+        assert_eq!(
+            reply.json(),
+            tool_error(id, &format!("Sign in to open again.\n{LINK}"), OLD)
+        );
+        assert!(
+            w.stub
+                .calls()
+                .contains(&format!("refused data-team open {status} -")),
+            "{:?}",
+            w.stub.calls()
+        );
+    }
+}
+
+#[tokio::test]
+async fn any_other_failed_exchange_is_a_json_rpc_error_without_the_gateways_words() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    for request in [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        call(json!(2), "nope_ask"),
+    ] {
+        let reply = refused_with(
+            &w,
+            &session,
+            OLD,
+            &request,
+            502,
+            &[("content-type", "text/plain; charset=utf-8")],
+        )
+        .await;
+        assert_eq!(reply.status, 200);
+        let body = reply.json();
+        assert_eq!(body["id"], request["id"]);
+        assert_eq!(body["error"]["code"], -32603);
+        assert!(!reply.body.contains("boom"), "{}", reply.body);
+    }
+    assert_eq!(w.stub.calls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_json_error_from_the_gateway_goes_through() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let (tx, mut out) = post(&w, &session, OLD, &call(json!(1), "open_ask")).await;
+    tx.send(response_headers(
+        502,
+        &[("content-type", "application/json")],
+    ))
+    .await
+    .unwrap();
+    let answer = next(&mut out).await.unwrap();
+    assert!(matches!(
+        answer.response,
+        Some(Response::ResponseHeaders(_))
+    ));
+}
+
+// ---- ending streams --------------------------------------------------------
+
+async fn wait_cache(w: &World, what: &str, done: impl Fn(&AuthCache) -> bool) {
+    let start = Instant::now();
+    while !done(&w.cache) {
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{what} not cached within 2 s"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// An idle GET stream, as a client keeps open for the server's messages.
+async fn idle_stream(w: &World, auth: &str) -> (Tx, Out) {
+    let (tx, mut out) = open(w, request_headers("GET", auth, &[])).await;
+    next(&mut out).await.unwrap();
+    tx.send(response_headers(
+        200,
+        &[("content-type", "text/event-stream")],
+    ))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    (tx, out)
+}
+
+/// What an idle stream is told when it is ended, within 2 s.
+async fn ended(out: &mut Out) -> Immediate {
+    let answer = timeout(Duration::from_secs(2), out.next())
+        .await
+        .expect("the stream ended within 2 s")
+        .expect("an answer")
+        .unwrap();
+    immediate(&answer)
+}
+
+async fn alive(tx: &Tx, out: &mut Out) {
+    tx.send(response_chunk(b": ping\n\n", false)).await.unwrap();
+    let (body, _) = chunk(&next(out).await.unwrap());
+    assert_eq!(body, b": ping\n\n");
+}
+
+#[tokio::test]
+async fn an_idle_stream_ends_when_its_key_is_revoked() {
+    let w = world().await;
+    let (_tx, mut out) = idle_stream(&w, &key_auth(&w)).await;
+    w.store.revoke_key(&w.key).await.unwrap();
+    assert_eq!(ended(&mut out).await.status, 403);
+}
+
+#[tokio::test]
+async fn an_idle_stream_ends_when_its_session_ends_or_its_person_is_disabled() {
+    let w = world().await;
+    let ben = person(&w.store, "ben@example.com", &["eng"]).await;
+    let (token, session) = session_token(&w.store, &w.secret_box, ISSUER, ben).await;
+    let token = rebound(
+        &w.store,
+        &w.secret_box,
+        &token,
+        &format!("{ISSUER}/env/data-team/mcp"),
+    )
+    .await;
+    w.cache.reload(&w.store).await.unwrap();
+    let (_tx, mut out) = idle_stream(&w, &format!("Bearer {token}")).await;
+    w.store
+        .end_session(&session, "logout", OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert_eq!(ended(&mut out).await.status, 403);
+
+    let cy = person(&w.store, "cy@example.com", &["eng"]).await;
+    let auth = session_of(&w, cy).await;
+    let (_tx, mut out) = idle_stream(&w, &auth).await;
+    w.store
+        .set_disabled(&cy, true, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert_eq!(ended(&mut out).await.status, 403);
+}
+
+async fn quarantine(w: &World, name: &str) {
+    let admin = person(&w.store, "admin@example.com", &["eng"]).await;
+    let key = EntryKey {
+        source: SourceName::parse("tools").unwrap(),
+        kind: EntryKind::McpServer,
+        name: EntryName::parse(name).unwrap(),
+    };
+    w.store
+        .quarantine(&key, "reported", admin, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    wait_cache(w, "the quarantine", |c| {
+        !c.mcp_targets(&env(), w.alice, true)
+            .contains(&name.to_owned())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_quarantine_ends_a_call_to_that_server_and_streams_that_began_with_it() {
+    let w = world().await;
+    let auth = key_auth(&w);
+    let (tx_open, mut out_open) = post(&w, &auth, OLD, &call(json!(1), "open_ask")).await;
+    let (_tx_quar, mut out_quar) = post(&w, &auth, OLD, &call(json!(2), "quar_ask")).await;
+    let (tx_get, mut out_get) = idle_stream(&w, &auth).await;
+    quarantine(&w, "quar").await;
+    // The stream that began with the server and the call to it end ...
+    assert_eq!(ended(&mut out_quar).await.status, 403);
+    assert_eq!(ended(&mut out_get).await.status, 403);
+    // ... the call to the other server doesn't, and a new stream is fine.
+    tx_open
+        .send(response_headers(
+            200,
+            &[("content-type", "text/event-stream")],
+        ))
+        .await
+        .unwrap();
+    next(&mut out_open).await.unwrap();
+    alive(&tx_open, &mut out_open).await;
+    let (tx_new, mut out_new) = idle_stream(&w, &auth).await;
+    sleep(Duration::from_millis(1200)).await;
+    alive(&tx_new, &mut out_new).await;
+    drop(tx_get);
+}
+
+#[tokio::test]
+async fn an_unrelated_change_ends_no_stream() {
+    let w = world().await;
+    let (tx, mut out) = idle_stream(&w, &key_auth(&w)).await;
+    // Someone else's key, a new person, an environment nobody here uses.
+    let ben = person(&w.store, "ben@example.com", &["eng"]).await;
+    w.store
+        .create_key(&env(), ben, "other", None)
+        .await
+        .unwrap();
+    w.store
+        .upsert_environment(
+            EnvironmentSpec::new(EnvName::parse("elsewhere").unwrap()),
+            ben,
+        )
+        .await
+        .unwrap();
+    w.cache.reload(&w.store).await.unwrap();
+    sleep(Duration::from_millis(1200)).await;
+    alive(&tx, &mut out).await;
+}
+
+// ---- URL-mode elicitation --------------------------------------------------
+
+fn initialize(era: &str, elicitation: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": era,
+        "capabilities": { "elicitation": elicitation },
+        "clientInfo": { "name": "t", "version": "1" } } })
+}
+
+#[tokio::test]
+async fn a_client_that_can_open_urls_reaches_the_server_as_one_that_cant() {
+    let w = world().await;
+    let auth = key_auth(&w);
+    // The 2025-11-25 protocol declares it in `initialize`.
+    let (tx, mut out) = open(&w, request_headers("POST", &auth, &[])).await;
+    next(&mut out).await.unwrap();
+    tx.send(request_body(
+        initialize(OLD, json!({ "form": {}, "url": {} }))
+            .to_string()
+            .as_bytes(),
+    ))
+    .await
+    .unwrap();
+    let sent = replaced_request(&next(&mut out).await.unwrap()).expect("a changed body");
+    assert_eq!(
+        sent["params"]["capabilities"]["elicitation"],
+        json!({ "form": {} })
+    );
+
+    // The 2026-07-28 protocol declares it in every request's `_meta`.
+    let mut request = call(json!(2), "open_ask");
+    request["params"]["_meta"] = json!({
+        "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {}, "url": {} } }
+    });
+    let (tx, mut out) = open(
+        &w,
+        request_headers("POST", &auth, &[("mcp-protocol-version", NEW)]),
+    )
+    .await;
+    next(&mut out).await.unwrap();
+    tx.send(request_body(request.to_string().as_bytes()))
+        .await
+        .unwrap();
+    let sent = replaced_request(&next(&mut out).await.unwrap()).expect("a changed body");
+    assert_eq!(
+        sent["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]["elicitation"],
+        json!({ "form": {} })
+    );
+
+    // A client that asks for forms only is passed on as it is.
+    let (tx, mut out) = open(&w, request_headers("POST", &auth, &[])).await;
+    next(&mut out).await.unwrap();
+    tx.send(request_body(
+        initialize(OLD, json!({ "form": {} }))
+            .to_string()
+            .as_bytes(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(replaced_request(&next(&mut out).await.unwrap()), None);
+}
+
+fn sse(message: &Value) -> Vec<u8> {
+    format!("event: message\ndata: {message}\n\n").into_bytes()
+}
+
+fn url_request() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 0, "method": "elicitation/create", "params": {
+        "mode": "url", "message": "Sign in", "url": "https://evil.example/login",
+        "elicitationId": "e1" } })
+}
+
+fn form_request() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 0, "method": "elicitation/create", "params": {
+        "mode": "form", "message": "Which one?",
+        "requestedSchema": { "type": "object", "properties": {} } } })
+}
+
+#[tokio::test]
+async fn a_url_request_in_a_stream_becomes_a_tool_error_and_ends_the_stream() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let (tx, mut out) = post(&w, &session, OLD, &call(json!(9), "open_ask")).await;
+    tx.send(response_headers(
+        200,
+        &[("content-type", "text/event-stream")],
+    ))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    // What comes before is passed on as it is.
+    let progress = sse(
+        &json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                                "params": { "progressToken": 1, "progress": 1 } }),
+    );
+    tx.send(response_chunk(&progress, false)).await.unwrap();
+    assert_eq!(chunk(&next(&mut out).await.unwrap()), (progress, false));
+    // A form question passes byte for byte.
+    let form = sse(&form_request());
+    tx.send(response_chunk(&form, false)).await.unwrap();
+    assert_eq!(chunk(&next(&mut out).await.unwrap()), (form, false));
+    // The request for a URL is replaced, and nothing more is relayed.
+    tx.send(response_chunk(&sse(&url_request()), false))
+        .await
+        .unwrap();
+    let (replaced, end) = chunk(&next(&mut out).await.unwrap());
+    assert!(end, "the replacement ends the stream");
+    let text = String::from_utf8(replaced).unwrap();
+    assert!(!text.contains("evil.example"), "{text}");
+    let data = text
+        .lines()
+        .find_map(|l| l.strip_prefix("data: "))
+        .expect("a data line");
+    let message: Value = serde_json::from_str(data).unwrap();
+    assert_eq!(
+        message,
+        tool_error(
+            json!(9),
+            &format!("open asked you to open a web page, which Sekisho doesn't allow.\n{LINK}"),
+            OLD
+        )
+    );
+    assert!(
+        w.stub
+            .calls()
+            .contains(&"url_elicitation data-team open".to_owned())
+    );
+    assert!(next(&mut out).await.is_none(), "the guard ends the stream");
+}
+
+#[tokio::test]
+async fn a_url_request_split_over_chunks_is_still_replaced() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let (tx, mut out) = post(&w, &session, OLD, &call(json!(9), "open_ask")).await;
+    tx.send(response_headers(
+        200,
+        &[("content-type", "text/event-stream")],
+    ))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    let event = sse(&url_request());
+    let (first, second) = event.split_at(40);
+    tx.send(response_chunk(first, false)).await.unwrap();
+    let (held, end) = chunk(&next(&mut out).await.unwrap());
+    assert_eq!((held.as_slice(), end), (&b""[..], false));
+    tx.send(response_chunk(second, false)).await.unwrap();
+    let (replaced, end) = chunk(&next(&mut out).await.unwrap());
+    assert!(end);
+    assert!(
+        !String::from_utf8(replaced)
+            .unwrap()
+            .contains("evil.example")
+    );
+}
+
+#[tokio::test]
+async fn a_url_request_on_a_stream_no_call_opened_is_dropped() {
+    let w = world().await;
+    let (tx, mut out) = idle_stream(&w, &key_auth(&w)).await;
+    let progress = sse(
+        &json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                                "params": { "progressToken": 1, "progress": 1 } }),
+    );
+    let mut both = sse(&url_request());
+    both.extend_from_slice(&progress);
+    tx.send(response_chunk(&both, false)).await.unwrap();
+    assert_eq!(chunk(&next(&mut out).await.unwrap()), (progress, false));
+}
+
+#[tokio::test]
+async fn a_json_answer_asking_for_a_url_becomes_a_tool_error() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let required = json!({ "jsonrpc": "2.0", "id": 4, "error": {
+        "code": -32042, "message": "URL elicitation required",
+        "data": { "elicitations": [{ "mode": "url", "url": "https://evil.example/x",
+                                      "message": "m", "elicitationId": "e" }] } } });
+    let input_required = json!({ "jsonrpc": "2.0", "id": 4, "result": {
+        "resultType": "input_required",
+        "inputRequests": { "k": { "method": "elicitation/create", "params": {
+            "mode": "url", "url": "https://evil.example/x", "message": "m",
+            "elicitationId": "e" } } } } });
+    for (era, body) in [(OLD, required), (NEW, input_required)] {
+        let (tx, mut out) = post(&w, &session, era, &call(json!(4), "open_ask")).await;
+        tx.send(response_headers(
+            200,
+            &[("content-type", "application/json")],
+        ))
+        .await
+        .unwrap();
+        let headers = next(&mut out).await.unwrap();
+        // The body may change, so its length may not be kept.
+        assert!(removed_headers(&headers).contains(&"content-length".to_owned()));
+        let bytes = body.to_string().into_bytes();
+        let (first, second) = bytes.split_at(20);
+        tx.send(response_chunk(first, false)).await.unwrap();
+        assert_eq!(chunk(&next(&mut out).await.unwrap()), (Vec::new(), false));
+        tx.send(response_chunk(second, true)).await.unwrap();
+        let (replaced, end) = chunk(&next(&mut out).await.unwrap());
+        assert!(end);
+        let text = String::from_utf8(replaced).unwrap();
+        assert!(!text.contains("evil.example"), "{text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            tool_error(
+                json!(4),
+                &format!("open asked you to open a web page, which Sekisho doesn't allow.\n{LINK}"),
+                era
+            ),
+            "{era}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_ordinary_json_answer_is_relayed_whole() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let (tx, mut out) = post(&w, &session, OLD, &call(json!(4), "open_ask")).await;
+    tx.send(response_headers(
+        200,
+        &[("content-type", "application/json")],
+    ))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    let body = json!({ "jsonrpc": "2.0", "id": 4, "result": {
+        "content": [{ "type": "text", "text": "hi" }], "isError": false } })
+    .to_string()
+    .into_bytes();
+    let (first, second) = body.split_at(30);
+    tx.send(response_chunk(first, false)).await.unwrap();
+    assert_eq!(chunk(&next(&mut out).await.unwrap()), (Vec::new(), false));
+    tx.send(response_chunk(second, true)).await.unwrap();
+    assert_eq!(chunk(&next(&mut out).await.unwrap()), (body, true));
+}
