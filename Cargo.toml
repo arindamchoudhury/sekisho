@@ -30,6 +30,7 @@ license = "Apache-2.0"
 repository = "https://github.com/arindamchoudhury/sekisho"
 
 [workspace.dependencies]
+sekisho-a2a = { path = "crates/sekisho-a2a" }
 sekisho-auth = { path = "crates/sekisho-auth" }
 sekisho-catalog = { path = "crates/sekisho-catalog" }
 sekisho-cli = { path = "crates/sekisho-cli" }

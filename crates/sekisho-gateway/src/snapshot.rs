@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
 
+use sekisho_a2a::served_card;
 use sekisho_core::formats::{HostApis, ProviderKind};
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
 use sekisho_core::pricing::{CacheDefaults, ModelPrices};
+use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_store::{EnvServer, ProviderCredential, ProviderOptions, Store, StoreError};
 
@@ -103,6 +105,36 @@ pub struct McpRoute {
     pub servers: Vec<EnvServer>,
 }
 
+/// The header an admin has Sekisho add to every call to an agent (D267).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct A2aCredential {
+    pub header: String,
+    pub value: Secret,
+}
+
+/// One agent an environment calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct A2aAgentRoute {
+    /// Its name on the route: `/env/<env>/a2a/<target>`.
+    pub target: String,
+    /// Where it is called: its one interface's URL (D265).
+    pub url: String,
+    /// Sekisho tells the agent who is calling (D266).
+    pub caller_identity: bool,
+    /// The card Sekisho serves for it. An agent without one has neither
+    /// route nor card: they go together.
+    pub card: Option<serde_json::Value>,
+    pub credential: Option<A2aCredential>,
+}
+
+/// An environment's A2A agents that can be called. Environments with none
+/// have no entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct A2aRoute {
+    pub env: EnvName,
+    pub agents: Vec<A2aAgentRoute>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GatewaySnapshot {
     /// Only the providers some environment uses, sorted by name.
@@ -113,6 +145,8 @@ pub struct GatewaySnapshot {
     pub priced_models: Vec<PricedModel>,
     /// One per environment, by name, with or without servers.
     pub mcp: Vec<McpRoute>,
+    /// By environment name, only environments with an agent to call.
+    pub a2a: Vec<A2aRoute>,
     /// `SEKISHO_PUBLIC_URL` without a trailing slash: the issuer.
     pub public_url: String,
     /// `SEKISHO_GATEWAY_URL` without a trailing slash.
@@ -161,6 +195,58 @@ pub async fn build_snapshot(
             },
         })
         .collect();
+
+    let mut agents = store.env_agents(&ids, true).await?;
+    let entry_ids: Vec<_> = agents
+        .values()
+        .filter_map(|found| found.as_ref().ok())
+        .flatten()
+        .filter(|agent| agent.callable().is_some())
+        .map(|agent| agent.entry_id)
+        .collect();
+    let credentials = store.agent_credentials(secret_box, &entry_ids).await?;
+    let gateway_base = gateway_url.trim_end_matches('/');
+    let issuer = public_url.trim_end_matches('/');
+    let mut a2a = Vec::new();
+    for env in &environments {
+        let found = match agents.remove(&env.id) {
+            Some(Ok(found)) => found,
+            Some(Err(reason)) => {
+                tracing::warn!(env = %env.spec.name, reason, "no A2A agents");
+                continue;
+            }
+            None => continue,
+        };
+        let mut routes: Vec<A2aAgentRoute> = found
+            .into_iter()
+            .filter_map(|agent| {
+                let interface = agent.callable()?.clone();
+                let route_url =
+                    format!("{gateway_base}/env/{}/a2a/{}", env.spec.name, agent.target);
+                let card = agent
+                    .card
+                    .as_deref()
+                    .and_then(|pinned| served_card(pinned, &agent.url, &route_url, issuer).ok());
+                Some(A2aAgentRoute {
+                    credential: credentials.get(&agent.entry_id).map(|c| A2aCredential {
+                        header: c.header.clone(),
+                        value: c.value.clone(),
+                    }),
+                    target: agent.target,
+                    url: interface.url,
+                    caller_identity: agent.caller_identity,
+                    card,
+                })
+            })
+            .collect();
+        routes.sort_by(|a, b| a.target.cmp(&b.target));
+        if !routes.is_empty() {
+            a2a.push(A2aRoute {
+                env: env.spec.name.clone(),
+                agents: routes,
+            });
+        }
+    }
 
     let mut entries = Vec::new();
     for env in &environments {
@@ -238,6 +324,7 @@ pub async fn build_snapshot(
         models: entries,
         priced_models,
         mcp,
+        a2a,
         public_url: public_url.trim_end_matches('/').to_owned(),
         gateway_url: gateway_url.trim_end_matches('/').to_owned(),
         hooks: hooks.clone(),

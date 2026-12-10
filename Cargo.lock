@@ -3475,6 +3475,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sekisho-a2a"
+version = "0.1.0"
+dependencies = [
+ "sekisho-catalog",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "sekisho-auth"
 version = "0.1.0"
 dependencies = [
@@ -3593,6 +3603,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "reqwest",
+ "sekisho-core",
  "sekisho-hooks",
  "serde_json",
  "sha2 0.11.1",
@@ -3610,6 +3621,7 @@ dependencies = [
  "http",
  "jsonschema",
  "reqwest",
+ "sekisho-a2a",
  "sekisho-catalog",
  "sekisho-core",
  "sekisho-store",
@@ -3636,6 +3648,7 @@ dependencies = [
  "prost-types",
  "rand 0.10.3",
  "reqwest",
+ "sekisho-a2a",
  "sekisho-catalog",
  "sekisho-core",
  "sekisho-proto",
@@ -3725,6 +3738,7 @@ dependencies = [
  "http",
  "ipnet",
  "reqwest",
+ "sekisho-a2a",
  "sekisho-auth",
  "sekisho-catalog",
  "sekisho-cli",
@@ -3757,6 +3771,7 @@ name = "sekisho-store"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "sekisho-a2a",
  "sekisho-catalog",
  "sekisho-core",
  "sekisho-testkit",

@@ -179,6 +179,11 @@ pub(crate) fn router(state: AppState) -> Router {
             "/api/v1/catalog/mcp-servers/{source}/{name}/oauth-client",
             put(connections::put_client).delete(connections::delete_client),
         )
+        .route(
+            "/api/v1/catalog/a2a-agents/{source}/{name}/credential",
+            put(catalog_entries::put_agent_credential)
+                .delete(catalog_entries::delete_agent_credential),
+        )
         .route("/api/v1/catalog/{kind}", get(catalog_entries::list))
         .route(
             "/api/v1/catalog/{kind}/{source}/{name}",

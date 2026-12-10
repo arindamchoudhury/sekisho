@@ -1,0 +1,34 @@
+{
+  "name": "Weather",
+  "description": "Forecasts for any city. Docs: https://agent.example.com/docs",
+  "version": "2.1.0",
+  "provider": {"organization": "Acme", "url": "https://acme.example.com"},
+  "supportedInterfaces": [
+    {"url": "https://agent.example.com/grpc", "protocolBinding": "GRPC", "protocolVersion": "1.0"},
+    {"url": "https://agent.example.com/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
+    {"url": "https://agent.example.com/old", "protocolBinding": "JSONRPC", "protocolVersion": "0.3"}
+  ],
+  "capabilities": {
+    "streaming": true,
+    "pushNotifications": true,
+    "extendedAgentCard": true,
+    "extensions": [{"uri": "https://agent.example.com/ext"}]
+  },
+  "securitySchemes": {"agent": {"apiKeySecurityScheme": {"location": "header", "name": "x-agent-key"}}},
+  "securityRequirements": [{"schemes": {"agent": {"list": []}}}],
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["application/json"],
+  "skills": [
+    {
+      "id": "forecast",
+      "name": "Forecast",
+      "description": "Seven-day forecast",
+      "tags": ["weather"],
+      "examples": ["Weather in Oslo"],
+      "securityRequirements": [{"schemes": {"agent": {"list": ["read"]}}}]
+    }
+  ],
+  "signatures": [{"protected": "abc", "signature": "def"}],
+  "documentationUrl": "https://docs.example.com/weather",
+  "iconUrl": "https://example.com/icon.png"
+}

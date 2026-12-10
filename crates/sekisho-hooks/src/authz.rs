@@ -28,11 +28,19 @@
 //! this endpoint (D252) and every 401 says where the endpoint's metadata is;
 //! the key's environment and state; access; the method (POST, GET or
 //! DELETE, else 404). No model or budget check. An allowed request gets a
-//! subject token and the servers the caller can use now. A2A routes answer
-//! 404 until they are built.
+//! subject token and the servers the caller can use now.
+//!
+//! An A2A route (`/env/<env>/a2a/<agent>`, and its card) takes the same
+//! credentials as the model routes, never an MCP endpoint's token. The
+//! credential and access are checked before the agent is looked up, so
+//! nothing about agents shows to someone who may not use the environment; an
+//! agent that isn't there, isn't called, or has no interface is one 404 (see
+//! [`crate::a2a`]). The route is a POST whose body is checked here; the card
+//! is a GET.
 
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, ORIGIN, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -40,7 +48,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use sekisho_core::access::can_use;
 use sekisho_core::formats::{ClientApi, ProviderKind, reaches};
-use sekisho_core::names::EnvName;
+use sekisho_core::names::{EntryName, EnvName};
 use sekisho_core::routes::{RouteKind, mcp_resource, resource_metadata_url};
 use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
 use sekisho_store::{BudgetStatus, Store, StoreError};
@@ -49,8 +57,10 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use url::Url;
 
+use crate::a2a::{A2aDenied, CallerSigner, MAX_BODY, admit};
 use crate::cache::{AuthCache, CachedEnvironment};
 use crate::credential::{Accept, Authenticated, Refusal, authenticate, refusal};
+use crate::mcp_guard::Caller;
 use crate::ratelimit::Payer;
 
 /// The header each route adds to the hook request, naming its environment.
@@ -68,6 +78,14 @@ pub struct HooksState {
     /// The current time; tests fix it.
     pub clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
     pub mcp: McpAuthz,
+    pub a2a: A2aAuthz,
+}
+
+/// What checking an A2A route needs beyond the rest.
+#[derive(Clone)]
+pub struct A2aAuthz {
+    /// Signs the token that tells an agent who is calling.
+    pub signer: CallerSigner,
 }
 
 /// What checking an MCP route needs beyond the rest.
@@ -117,12 +135,48 @@ enum Decision {
         challenge: String,
     },
     BadOrigin,
+    /// An A2A call that may go on, with the token for the agent when its
+    /// entry asks for one.
+    AllowA2a {
+        payer: Payer,
+        env: EnvName,
+        caller_token: Option<String>,
+    },
+    A2a(A2aDenied),
+}
+
+/// The request's body, read only for an A2A route's POST.
+enum Body {
+    None,
+    Bytes(Bytes),
+    TooLarge,
 }
 
 async fn check(State(state): State<HooksState>, req: Request) -> Response {
-    let decision = decide(&state, req.method(), req.uri().path(), req.headers()).await;
+    let (parts, body) = req.into_parts();
+    let wants_body = parts.method == Method::POST
+        && matches!(
+            RouteKind::of(parts.uri.path()),
+            Some(RouteKind::A2a { card: false, .. })
+        );
+    let body = if wants_body {
+        match axum::body::to_bytes(body, MAX_BODY).await {
+            Ok(bytes) => Body::Bytes(bytes),
+            Err(_) => Body::TooLarge,
+        }
+    } else {
+        Body::None
+    };
+    let decision = decide(
+        &state,
+        &parts.method,
+        parts.uri.path(),
+        &parts.headers,
+        &body,
+    )
+    .await;
     if !decision.status().is_success() {
-        tracing::debug!(path = req.uri().path(), status = ?decision.status(), "request refused");
+        tracing::debug!(path = parts.uri.path(), status = ?decision.status(), "request refused");
     }
     decision.into_response()
 }
@@ -296,10 +350,112 @@ async fn decide_mcp(
     }
 }
 
-async fn decide(state: &HooksState, method: &Method, path: &str, headers: &HeaderMap) -> Decision {
+/// An A2A route's or card's decision. The credential and the environment are
+/// checked first, as for every route, so that nothing about agents shows
+/// before access is proved; then the agent.
+async fn decide_a2a(
+    state: &HooksState,
+    method: &Method,
+    (env, agent, card): (EnvName, EntryName, bool),
+    headers: &HeaderMap,
+    body: &Body,
+) -> Decision {
+    let now = (state.clock)();
+    // Tokens for Sekisho itself; an MCP endpoint's are bound to its URL and
+    // never pass `Accept::Sekisho`.
+    let authenticated = authenticate(
+        &state.cache,
+        &state.store,
+        single_authorization(headers),
+        now,
+        Accept::Sekisho,
+    )
+    .await;
+    let (payer, env) = match authenticated {
+        Authenticated::Refused(refused) => return refused_credential(refused),
+        Authenticated::Key { key, owner } => {
+            let Some(env) = (env == key.environment)
+                .then(|| state.cache.environment(&env))
+                .flatten()
+            else {
+                return Decision::Forbidden("wrong_environment");
+            };
+            if let Some(reason) = refusal(&key, now) {
+                return Decision::Forbidden(reason);
+            }
+            if !can_use(&owner.access, &env.access_groups) {
+                return Decision::Forbidden("invalid");
+            }
+            (
+                Payer {
+                    person: owner.id,
+                    key: Some(key.id),
+                },
+                env.name,
+            )
+        }
+        Authenticated::Session { user, .. } => {
+            let Some(env) = state.cache.environment(&env) else {
+                return Decision::Forbidden("wrong_environment");
+            };
+            if !can_use(&user.access, &env.access_groups) {
+                return Decision::Forbidden("no_access");
+            }
+            (
+                Payer {
+                    person: user.id,
+                    key: None,
+                },
+                env.name,
+            )
+        }
+    };
+    let wanted = if card { Method::GET } else { Method::POST };
+    if *method != wanted {
+        return Decision::A2a(A2aDenied::NotFound);
+    }
+    if card {
+        let callable = state
+            .cache
+            .a2a_agent(&env, agent.as_str())
+            .is_some_and(|a| a.callable().is_some());
+        return if callable {
+            Decision::Allow { payer, env }
+        } else {
+            Decision::A2a(A2aDenied::NotFound)
+        };
+    }
+    let bytes = match body {
+        Body::Bytes(bytes) => bytes.as_ref(),
+        Body::None => &[],
+        Body::TooLarge => return Decision::A2a(A2aDenied::TooLarge),
+    };
+    let caller = Caller {
+        user: payer.person,
+        key: payer.key.clone(),
+    };
+    match admit(state, &env, agent.as_str(), &caller, bytes, now).await {
+        Ok(admitted) => Decision::AllowA2a {
+            payer,
+            env,
+            caller_token: admitted.caller_token,
+        },
+        Err(denied) => Decision::A2a(denied),
+    }
+}
+
+async fn decide(
+    state: &HooksState,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    body: &Body,
+) -> Decision {
     match RouteKind::of(path) {
         Some(RouteKind::Mcp(env)) => return decide_mcp(state, method, env, headers).await,
-        Some(RouteKind::A2a { .. }) => return Decision::NotFound,
+        Some(RouteKind::A2a { env, agent, card }) => {
+            return decide_a2a(state, method, (env, agent, card), headers, body).await;
+        }
         Some(RouteKind::Model) | None => {}
     }
     let now = (state.clock)();
@@ -421,7 +577,15 @@ fn apis_reaching(kind: ProviderKind, model: &str) -> String {
 impl Decision {
     fn status(&self) -> StatusCode {
         match self {
-            Decision::Allow { .. } | Decision::AllowMcp { .. } => StatusCode::OK,
+            Decision::Allow { .. } | Decision::AllowMcp { .. } | Decision::AllowA2a { .. } => {
+                StatusCode::OK
+            }
+            Decision::A2a(denied) => match denied {
+                A2aDenied::NotFound | A2aDenied::UnknownTask(_) => StatusCode::NOT_FOUND,
+                A2aDenied::Refused(_) => StatusCode::FORBIDDEN,
+                A2aDenied::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+                A2aDenied::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            },
             Decision::Unauthorized(_) | Decision::McpUnauthorized { .. } => {
                 StatusCode::UNAUTHORIZED
             }
@@ -477,6 +641,44 @@ impl IntoResponse for Decision {
                 set(&mut headers, "x-sekisho-mcp", &targets.join(","));
                 return (status, headers).into_response();
             }
+            Decision::AllowA2a {
+                payer,
+                env,
+                caller_token,
+            } => {
+                let mut headers = caller_headers(&payer, &env);
+                if let Some(token) = caller_token {
+                    set(&mut headers, "x-sekisho-caller", &token);
+                }
+                return (status, headers).into_response();
+            }
+            Decision::A2a(denied) => match denied {
+                A2aDenied::NotFound => json!({
+                    "error": "not_found",
+                    "message": "no such agent",
+                }),
+                A2aDenied::Refused(refused) => json!({
+                    "error": "a2a_refused",
+                    "reason": refused.reason(),
+                    "message": refused.message(),
+                }),
+                A2aDenied::TooLarge => json!({
+                    "error": "a2a_refused",
+                    "reason": "too_large",
+                    "message": "the request is larger than Sekisho passes to an agent",
+                }),
+                // As an agent answers a task it doesn't know, so a caller
+                // learns no more than that.
+                A2aDenied::UnknownTask(id) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32001, "message": "Task not found" },
+                }),
+                A2aDenied::Unavailable => json!({
+                    "error": "unavailable",
+                    "message": "Sekisho couldn't check this request; try again",
+                }),
+            },
             Decision::McpUnauthorized { reason, challenge } => {
                 let mut response = Decision::Unauthorized(reason).into_response();
                 if let Ok(value) = HeaderValue::from_str(&challenge) {

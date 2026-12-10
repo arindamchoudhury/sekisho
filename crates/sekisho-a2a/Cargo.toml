@@ -1,0 +1,14 @@
+[package]
+name = "sekisho-a2a"
+description = "Sekisho's A2A rules: which requests an agent may get, the task and context IDs they name, and the card Sekisho serves for an agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sekisho-catalog = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }

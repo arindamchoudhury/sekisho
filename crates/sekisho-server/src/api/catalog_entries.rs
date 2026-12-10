@@ -5,12 +5,14 @@
 use axum::Extension;
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderValue, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sekisho_catalog::model::EntrySpec;
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+use sekisho_core::secret::Secret;
 use sekisho_store::{
     Entry, EntryKey, FileMeta, Quarantine, QuarantineRecord, Revision, ToolkitMember,
+    check_credential_header, check_credential_value,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -229,6 +231,52 @@ pub struct EntryBody {
     quarantine_history: Vec<QuarantineRecordBody>,
     toolkits: Vec<String>,
     environments: Vec<String>,
+    /// An A2A agent's: whether Sekisho can call it, and its credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    a2a: Option<A2aBody>,
+}
+
+/// What an admin needs to know about an A2A agent (D265, D267).
+#[derive(Serialize)]
+pub struct A2aBody {
+    /// Environments that list it give it a route only when this is true.
+    callable: bool,
+    /// The A2A version Sekisho speaks to it: `1.0` or `0.3`.
+    version: Option<&'static str>,
+    /// Why it has no route, in words.
+    reason: Option<String>,
+    /// The header of the credential Sekisho sends it, never the value.
+    credential_header: Option<String>,
+}
+
+async fn a2a_body(
+    state: &AppState,
+    key: &EntryKey,
+    applied: Option<&Revision>,
+) -> Result<Option<A2aBody>, ApiError> {
+    if key.kind != EntryKind::A2aAgent {
+        return Ok(None);
+    }
+    let credential_header = state.store().agent_credential_header(key).await?;
+    let found = match applied.map(|r| &r.spec) {
+        Some(EntrySpec::A2aAgent(spec)) => Some(state.store().agent_interface(spec)),
+        _ => None,
+    };
+    let (callable, version, reason) = match found {
+        Some(Ok(interface)) => (true, Some(interface.version.as_str()), None),
+        Some(Err(why)) => (false, None, Some(why.to_string())),
+        None => (
+            false,
+            None,
+            Some("no revision of it is applied yet".to_owned()),
+        ),
+    };
+    Ok(Some(A2aBody {
+        callable,
+        version,
+        reason,
+        credential_header,
+    }))
 }
 
 fn kind_segment(kind: &str) -> Result<EntryKind, ApiError> {
@@ -247,6 +295,7 @@ async fn entry_body(state: &AppState, key: &EntryKey) -> Result<EntryBody, ApiEr
     let store = state.store();
     let e = store.get_entry(key).await?;
     let history = store.quarantine_history(key).await?;
+    let a2a = a2a_body(state, key, e.applied.as_ref()).await?;
     Ok(EntryBody {
         kind: e.key.kind,
         source: e.key.source,
@@ -266,6 +315,7 @@ async fn entry_body(state: &AppState, key: &EntryKey) -> Result<EntryBody, ApiEr
         quarantine_history: history.into_iter().map(Into::into).collect(),
         toolkits: toolkit_names(&e.toolkits),
         environments: e.environments.iter().map(ToString::to_string).collect(),
+        a2a,
     })
 }
 
@@ -381,4 +431,55 @@ pub async fn lift(
         .await?;
     tracing::info!(entry = %format_args!("{kind}/{source}/{name}"), by = %caller.user.id, "lifted a catalog entry's quarantine");
     Ok(Json(entry_body(&state, &key).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentCredentialRequest {
+    #[serde(default)]
+    header: String,
+    #[serde(default)]
+    value: String,
+}
+
+fn agent_key(source: &str, name: &str) -> Result<EntryKey, ApiError> {
+    entry_key(EntryKind::A2aAgent.path_segment(), source, name)
+}
+
+/// The one header Sekisho adds to every call to the agent (D267). Sealed;
+/// the value is never answered.
+pub async fn put_agent_credential(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path((source, name)): Path<(String, String)>,
+    ApiJson(body): ApiJson<AgentCredentialRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let key = agent_key(&source, &name)?;
+    let mut fields = Fields::default();
+    fields.check("header", check_credential_header(&body.header));
+    fields.check("value", check_credential_value(&body.value));
+    fields.finish()?;
+    state.store().get_entry(&key).await?;
+    state
+        .store()
+        .set_agent_credential(
+            state.secret_box(),
+            &key,
+            &body.header,
+            &Secret::new(body.value),
+        )
+        .await?;
+    tracing::info!(agent = %format_args!("{source}/{name}"), header = %body.header, by = %caller.user.id, "set an A2A agent's credential");
+    Ok(Json(serde_json::json!({ "header": body.header })))
+}
+
+pub async fn delete_agent_credential(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path((source, name)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let key = agent_key(&source, &name)?;
+    state.store().delete_agent_credential(&key).await?;
+    tracing::info!(agent = %format_args!("{source}/{name}"), by = %caller.user.id, "removed an A2A agent's credential");
+    Ok(StatusCode::NO_CONTENT)
 }

@@ -120,10 +120,7 @@ impl AppState {
     ) -> Self {
         let bootstrap_sha256 = hash_secret(&settings.bootstrap_token);
         // By name here; `start_mcp_upkeep` adds what the names resolve to.
-        let own = OwnAddresses {
-            urls: vec![settings.public_url.clone(), settings.gateway_url.clone()],
-            internal: internal_targets(&settings.hooks),
-        };
+        let own = own_addresses(&settings);
         let connections = McpState::new(
             store.clone(),
             secret_box.clone(),
@@ -308,6 +305,15 @@ pub fn register_with_dex(state: &AppState, retry: Duration) -> JoinHandle<()> {
     })
 }
 
+/// Where Sekisho itself answers, by name: an MCP server or A2A agent there is
+/// refused.
+pub fn own_addresses(settings: &Settings) -> OwnAddresses {
+    OwnAddresses {
+        urls: vec![settings.public_url.clone(), settings.gateway_url.clone()],
+        internal: internal_targets(&settings.hooks),
+    }
+}
+
 fn internal_targets(hooks: &HookTargets) -> Vec<(String, u16)> {
     [&hooks.authz_http, &hooks.grpc, &hooks.services]
         .into_iter()
@@ -373,6 +379,13 @@ pub fn start_sign_in_upkeep(
                         Ok(0) => {}
                         Ok(purged) => tracing::info!(purged, "purged old sign-in records"),
                         Err(error) => tracing::error!(%error, "purging old sign-in records failed"),
+                    }
+                    // And the A2A task and context IDs nobody has used for 30
+                    // days (D290).
+                    match state.store().prune_a2a_ids(now).await {
+                        Ok(0) => {}
+                        Ok(pruned) => tracing::info!(pruned, "pruned old A2A task and context IDs"),
+                        Err(error) => tracing::error!(%error, "pruning old A2A IDs failed"),
                     }
                 }
                 _ = sweep.tick() => {

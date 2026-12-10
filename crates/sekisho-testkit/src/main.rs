@@ -101,7 +101,7 @@ use axum::{Json, Router};
 use sekisho_testkit::git_http::{self, Repo};
 use sekisho_testkit::stand_in_hooks::{self, Hooks};
 use sekisho_testkit::{
-    agents, eventstream, github, mcp_server, packages, registry, upstream_oauth,
+    a2a_agent, agents, eventstream, github, mcp_server, packages, registry, upstream_oauth,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -150,6 +150,7 @@ async fn main() {
         .with_state(seen.clone())
         .merge(outside)
         .merge(mcp_server::router(oauth.clone()))
+        .merge(a2a_agent::router())
         .merge(upstream_oauth::router(oauth))
         .fallback(unrouted)
         .layer(middleware::from_fn_with_state(seen, record));

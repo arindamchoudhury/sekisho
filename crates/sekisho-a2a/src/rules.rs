@@ -1,0 +1,481 @@
+//! What a request to an agent may be, and the IDs it and the answer name.
+//!
+//! The body is parsed strictly: one JSON object, no repeated key at any
+//! depth, at most 64 levels and nothing after it. The agent reads the same
+//! bytes, and parsers differ on a repeated key, so a request that could be
+//! read two ways is refused rather than guessed at (D248).
+
+use std::fmt;
+
+use serde::Deserializer;
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Value};
+
+/// The most levels of objects and arrays a request may have.
+pub const MAX_DEPTH: usize = 64;
+/// The most of a request's body Sekisho reads and passes to an agent. The
+/// gateway asks the hook for this much and answers a larger body with 413.
+pub const MAX_BODY: usize = 2 * 1024 * 1024;
+/// An ID longer than this is not recorded or accepted.
+const MAX_ID: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum A2aVersion {
+    V03,
+    V10,
+}
+
+impl A2aVersion {
+    /// As the protocol writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            A2aVersion::V03 => "0.3",
+            A2aVersion::V10 => "1.0",
+        }
+    }
+}
+
+/// A request that passed [`check`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct A2aCall {
+    /// The version the method belongs to.
+    pub version: A2aVersion,
+    pub method: String,
+    /// The answer is a stream of events.
+    pub streaming: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum A2aRefusal {
+    /// Not one JSON object: empty, malformed, not UTF-8, trailing data, a
+    /// scalar, or more than 64 levels deep.
+    NotJson,
+    Batch,
+    DuplicateKey,
+    MethodNotAllowed,
+    PushNotifications,
+    ListTasks,
+}
+
+impl A2aRefusal {
+    /// The `reason` a refusal carries, stable.
+    pub fn reason(self) -> &'static str {
+        match self {
+            A2aRefusal::NotJson => "not_json",
+            A2aRefusal::Batch => "batch",
+            A2aRefusal::DuplicateKey => "duplicate_key",
+            A2aRefusal::MethodNotAllowed => "method_not_allowed",
+            A2aRefusal::PushNotifications => "push_notifications",
+            A2aRefusal::ListTasks => "list_tasks",
+        }
+    }
+
+    /// What it says to a person.
+    pub fn message(self) -> &'static str {
+        match self {
+            A2aRefusal::NotJson => {
+                "the request isn't one JSON object (at most 64 levels deep, nothing after it)"
+            }
+            A2aRefusal::Batch => "Sekisho doesn't pass batches of requests to agents",
+            A2aRefusal::DuplicateKey => "the request repeats a key, so it could be read two ways",
+            A2aRefusal::MethodNotAllowed => "Sekisho doesn't pass this method to agents",
+            A2aRefusal::PushNotifications => {
+                "Sekisho doesn't allow push notifications: an agent would send task updates \
+                 to an address Sekisho can't govern"
+            }
+            A2aRefusal::ListTasks => {
+                "listing tasks is allowed only for agents that are told who is calling, so \
+                 each person sees their own"
+            }
+        }
+    }
+}
+
+/// Task and context IDs, each once, in the order they were named.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskIds {
+    pub tasks: Vec<String>,
+    pub contexts: Vec<String>,
+}
+
+impl TaskIds {
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty() && self.contexts.is_empty()
+    }
+
+    fn task(&mut self, id: &Value) {
+        push_id(&mut self.tasks, id);
+    }
+
+    fn context(&mut self, id: &Value) {
+        push_id(&mut self.contexts, id);
+    }
+}
+
+fn push_id(list: &mut Vec<String>, id: &Value) {
+    if let Some(id) = id.as_str().filter(|s| !s.is_empty() && s.len() <= MAX_ID)
+        && !list.iter().any(|known| known == id)
+    {
+        list.push(id.to_owned());
+    }
+}
+
+// ---- strict parsing ----
+
+const REPEATED: &str = "sekisho: repeated key";
+const TOO_DEEP: &str = "sekisho: too deep";
+
+/// A JSON value that refuses a repeated key and too many levels as it is
+/// read, so nothing it drops is ever seen by the agent but not by Sekisho.
+struct Strict {
+    depth: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for Strict {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Strict {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+        Ok(serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::String(v.to_owned()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        if self.depth > MAX_DEPTH {
+            return Err(de::Error::custom(TOO_DEEP));
+        }
+        let mut out = Vec::new();
+        while let Some(v) = seq.next_element_seed(Strict {
+            depth: self.depth + 1,
+        })? {
+            out.push(v);
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        if self.depth > MAX_DEPTH {
+            return Err(de::Error::custom(TOO_DEEP));
+        }
+        let mut out = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let value = map.next_value_seed(Strict {
+                depth: self.depth + 1,
+            })?;
+            if out.insert(key, value).is_some() {
+                return Err(de::Error::custom(REPEATED));
+            }
+        }
+        Ok(Value::Object(out))
+    }
+}
+
+/// Parses `body` strictly: one JSON object, no repeated key at any depth,
+/// at most [`MAX_DEPTH`] levels, nothing after it.
+pub fn parse(body: &[u8]) -> Result<Value, A2aRefusal> {
+    let mut de = serde_json::Deserializer::from_slice(body);
+    let value = Strict { depth: 1 }
+        .deserialize(&mut de)
+        .and_then(|v| de.end().map(|()| v))
+        .map_err(|e| {
+            if e.to_string().contains(REPEATED) {
+                A2aRefusal::DuplicateKey
+            } else {
+                A2aRefusal::NotJson
+            }
+        })?;
+    match value {
+        Value::Object(_) => Ok(value),
+        Value::Array(_) => Err(A2aRefusal::Batch),
+        _ => Err(A2aRefusal::NotJson),
+    }
+}
+
+// ---- methods ----
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Send,
+    Task,
+    List,
+}
+
+struct Method {
+    name: &'static str,
+    version: A2aVersion,
+    kind: Kind,
+    streaming: bool,
+}
+
+const METHODS: [Method; 12] = [
+    Method {
+        name: "SendMessage",
+        version: A2aVersion::V10,
+        kind: Kind::Send,
+        streaming: false,
+    },
+    Method {
+        name: "SendStreamingMessage",
+        version: A2aVersion::V10,
+        kind: Kind::Send,
+        streaming: true,
+    },
+    Method {
+        name: "GetTask",
+        version: A2aVersion::V10,
+        kind: Kind::Task,
+        streaming: false,
+    },
+    Method {
+        name: "CancelTask",
+        version: A2aVersion::V10,
+        kind: Kind::Task,
+        streaming: false,
+    },
+    Method {
+        name: "SubscribeToTask",
+        version: A2aVersion::V10,
+        kind: Kind::Task,
+        streaming: true,
+    },
+    Method {
+        name: "ListTasks",
+        version: A2aVersion::V10,
+        kind: Kind::List,
+        streaming: false,
+    },
+    Method {
+        name: "message/send",
+        version: A2aVersion::V03,
+        kind: Kind::Send,
+        streaming: false,
+    },
+    Method {
+        name: "message/stream",
+        version: A2aVersion::V03,
+        kind: Kind::Send,
+        streaming: true,
+    },
+    Method {
+        name: "tasks/get",
+        version: A2aVersion::V03,
+        kind: Kind::Task,
+        streaming: false,
+    },
+    Method {
+        name: "tasks/cancel",
+        version: A2aVersion::V03,
+        kind: Kind::Task,
+        streaming: false,
+    },
+    Method {
+        name: "tasks/resubscribe",
+        version: A2aVersion::V03,
+        kind: Kind::Task,
+        streaming: true,
+    },
+    Method {
+        name: "tasks/list",
+        version: A2aVersion::V03,
+        kind: Kind::List,
+        streaming: false,
+    },
+];
+
+fn method_of(call: &A2aCall) -> Option<&'static Method> {
+    METHODS.iter().find(|m| m.name == call.method)
+}
+
+/// Whether `key`, in lower case and without `_`, holds
+/// `pushnotification`.
+fn is_push_key(key: &str) -> bool {
+    key.chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .contains("pushnotification")
+}
+
+/// Whether any key at any depth of `value` is a push notification key.
+fn has_push_key(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(k, v)| is_push_key(k) || has_push_key(v)),
+        Value::Array(list) => list.iter().any(has_push_key),
+        _ => false,
+    }
+}
+
+/// [`check`], keeping what it parsed.
+pub fn inspect(body: &[u8], caller_identity: bool) -> Result<(A2aCall, Value), A2aRefusal> {
+    let value = parse(body)?;
+    let name = value
+        .get("method")
+        .and_then(Value::as_str)
+        .ok_or(A2aRefusal::MethodNotAllowed)?;
+    let method = METHODS
+        .iter()
+        .find(|m| m.name == name)
+        .ok_or(A2aRefusal::MethodNotAllowed)?;
+    if method.kind == Kind::List && !caller_identity {
+        return Err(A2aRefusal::ListTasks);
+    }
+    if method.kind == Kind::Send
+        && value
+            .pointer("/params/configuration")
+            .is_some_and(has_push_key)
+    {
+        return Err(A2aRefusal::PushNotifications);
+    }
+    let call = A2aCall {
+        version: method.version,
+        method: method.name.to_owned(),
+        streaming: method.streaming,
+    };
+    Ok((call, value))
+}
+
+/// Whether `body` may go to an agent, and what it asks for.
+pub fn check(body: &[u8], caller_identity: bool) -> Result<A2aCall, A2aRefusal> {
+    inspect(body, caller_identity).map(|(call, _)| call)
+}
+
+/// The request's `id`, for an error that answers it: a string, a number or
+/// `null`.
+pub fn request_id(body: &Value) -> Value {
+    match body.get("id") {
+        Some(id @ (Value::String(_) | Value::Number(_))) => id.clone(),
+        _ => Value::Null,
+    }
+}
+
+// ---- IDs ----
+
+/// The IDs a request names: `params.id` (and `params.name`, `tasks/<id>`)
+/// of the task methods, and `params.message.taskId`, `contextId` and
+/// `referenceTaskIds` of the sends. Both `id` and `name` are named when both
+/// are given, because the agent may read either.
+pub fn named_ids(call: &A2aCall, body: &Value) -> TaskIds {
+    let mut ids = TaskIds::default();
+    let Some(method) = method_of(call) else {
+        return ids;
+    };
+    let params = body.get("params");
+    match method.kind {
+        Kind::Task => {
+            if let Some(id) = params.and_then(|p| p.get("id")) {
+                ids.task(id);
+            }
+            if let Some(name) = params.and_then(|p| p.get("name")).and_then(Value::as_str) {
+                ids.task(&Value::String(
+                    name.strip_prefix("tasks/").unwrap_or(name).to_owned(),
+                ));
+            }
+        }
+        Kind::Send => {
+            let Some(message) = params.and_then(|p| p.get("message")) else {
+                return ids;
+            };
+            if let Some(id) = message.get("taskId") {
+                ids.task(id);
+            }
+            if let Some(id) = message.get("contextId") {
+                ids.context(id);
+            }
+            for id in message
+                .get("referenceTaskIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                ids.task(id);
+            }
+        }
+        Kind::List => {}
+    }
+    ids
+}
+
+/// The IDs an answer names: a JSON answer (with or without its JSON-RPC
+/// envelope), or one event of a stream. Which shapes count is the
+/// interface's version's; a list of tasks names none, because the agent's
+/// word on whose they are is not an owner.
+pub fn answer_ids(version: A2aVersion, value: &Value) -> TaskIds {
+    let mut ids = TaskIds::default();
+    let result = value.get("result").unwrap_or(value);
+    match version {
+        A2aVersion::V03 => match result.get("kind").and_then(Value::as_str) {
+            Some("task") => from_task(result, &mut ids),
+            Some("message" | "status-update" | "artifact-update") => from_event(result, &mut ids),
+            _ => {}
+        },
+        A2aVersion::V10 => {
+            let wrapped = ["task", "message", "statusUpdate", "artifactUpdate"]
+                .into_iter()
+                .find_map(|k| result.get(k).map(|v| (k, v)));
+            match wrapped {
+                Some(("task", task)) => from_task(task, &mut ids),
+                Some((_, event)) => from_event(event, &mut ids),
+                // GetTask and CancelTask answer with the task itself.
+                None if result.get("status").is_some() => from_task(result, &mut ids),
+                None => {}
+            }
+        }
+    }
+    ids
+}
+
+fn from_task(task: &Value, ids: &mut TaskIds) {
+    if let Some(id) = task.get("id") {
+        ids.task(id);
+    }
+    if let Some(id) = task.get("contextId") {
+        ids.context(id);
+    }
+}
+
+fn from_event(event: &Value, ids: &mut TaskIds) {
+    if let Some(id) = event.get("taskId") {
+        ids.task(id);
+    }
+    if let Some(id) = event.get("contextId") {
+        ids.context(id);
+    }
+}

@@ -26,8 +26,12 @@ mod setup_links;
 mod signing_keys;
 mod users;
 
+use std::sync::Arc;
+
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+use crate::address::OwnAddresses;
 
 pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
 pub use catalog::{
@@ -42,9 +46,11 @@ pub use error::{FieldError, StoreError};
 pub use install::{GatewaySecrets, PackageRegistries};
 pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
 pub use mcp::{
-    CONNECT_LINK_LIFETIME, ConnectFlow, ConnectLink, ConnectionInfo, ConnectionKey, ConnectionLock,
-    Disconnected, EnvServer, IssuedBy, NewConnection, OAuthServerClient, RegisteredKind,
-    RemoteServer, RevocationClient, ScopeCap, ServerSignIn, ServerState, effective_cap, targets,
+    A2A_ID_LIFETIME, AgentCredential, CONNECT_LINK_LIFETIME, ConnectFlow, ConnectLink,
+    ConnectionInfo, ConnectionKey, ConnectionLock, Disconnected, EnvAgent, EnvServer, IdsAdmitted,
+    IssuedBy, NewConnection, OAuthServerClient, RegisteredKind, RemoteServer, RevocationClient,
+    ScopeCap, ServerSignIn, ServerState, check_credential_header, check_credential_value,
+    effective_cap, named, targets,
 };
 pub use models::{Model, ModelPricing, NewModel};
 pub use notify::ChangeKind;
@@ -96,6 +102,7 @@ const CONNECTION_LIMITS: [(&str, &str); 2] = [
 #[derive(Clone, Debug)]
 pub struct Store {
     pool: PgPool,
+    own: Arc<OwnAddresses>,
 }
 
 impl Store {
@@ -105,7 +112,22 @@ impl Store {
             .max_connections(options.max_connections)
             .connect_with(connect)
             .await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            own: Arc::default(),
+        })
+    }
+
+    /// This handle, told where Sekisho itself answers: an A2A agent at one of
+    /// these addresses has no interface (D265). Left out, nothing counts as
+    /// Sekisho's own.
+    pub fn with_own_addresses(mut self, own: OwnAddresses) -> Self {
+        self.own = Arc::new(own);
+        self
+    }
+
+    pub fn own_addresses(&self) -> &OwnAddresses {
+        &self.own
     }
 
     /// Applies the migrations embedded at build time. Already-applied ones
@@ -129,6 +151,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         mcp::prune(&mut tx).await?;
         tx.commit().await?;
+        self.prune_a2a_ids(time::OffsetDateTime::now_utc()).await?;
         Ok(())
     }
 

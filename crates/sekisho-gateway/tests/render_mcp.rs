@@ -78,6 +78,7 @@ fn snapshot(mcp: Vec<McpRoute>) -> GatewaySnapshot {
         models: vec![],
         priced_models: vec![],
         mcp,
+        a2a: vec![],
         public_url: "https://sekisho.example.com".into(),
         gateway_url: "https://gw.example.com".into(),
         hooks: HookTargets {

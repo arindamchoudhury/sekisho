@@ -8,6 +8,7 @@
 //! transformation that sets the environment header and rewrites the path
 //! for the model router.
 
+mod a2a;
 mod mcp;
 
 use std::collections::{BTreeMap, HashMap};
@@ -145,9 +146,11 @@ pub fn render(snapshot: &GatewaySnapshot, options: &RenderOptions) -> String {
         }),
     );
     let mut routes = mcp::routes(snapshot);
+    // The inner gateway is for the MCP routes alone.
     if !routes.is_empty() {
         doc["gateways"][mcp::GATEWAY] = mcp::gateway();
     }
+    routes.extend(a2a::routes(snapshot));
     if options.bare_route {
         routes.extend(bare_route(&providers, &models));
     }

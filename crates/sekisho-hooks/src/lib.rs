@@ -2,6 +2,8 @@
 //! checks (`extAuthz`), spend charging (rate limit) and stream guarding
 //! (`ext_proc`). All of them read from the [`cache::AuthCache`].
 
+pub mod a2a;
+pub mod a2a_guard;
 pub mod authz;
 pub mod cache;
 pub mod credential;

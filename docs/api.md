@@ -115,6 +115,7 @@ Every error is JSON with an `error` code and a `message` for people:
 | `GET`, `PATCH /api/v1/catalog/{kind}/{source}/{name}` | An entry with its revisions (a toolkit's with their `members`); change its owner | [Entries](catalogs.md#entries), [Toolkits](catalogs.md#toolkits), [Owners](catalogs.md#owners) |
 | `GET /api/v1/catalog/{kind}/{source}/{name}/files/{path}` | A file of an entry's applied revision | [Entries](catalogs.md#entries) |
 | `POST`, `DELETE /api/v1/catalog/{kind}/{source}/{name}/quarantine` | Quarantine an entry, or lift that | [Quarantine](catalogs.md#quarantine) |
+| `PUT`, `DELETE /api/v1/catalog/a2a-agents/{source}/{name}/credential` | The one header Sekisho sends an A2A agent on every call (the value is never answered) | [Agent credentials](a2a-agents.md#agent-credentials) |
 | `PUT`, `DELETE /api/v1/catalog/mcp-servers/{source}/{name}/oauth-client` | The OAuth client Sekisho uses at a server | [Clients](mcp.md#the-oauth-client-sekisho-uses) |
 | `GET /api/v1/registry-credentials`, `PUT`, `DELETE /api/v1/registry-credentials/{host}` | Container registries' credentials | [Registry credentials](catalogs.md#registry-credentials) |
 | `GET`, `PUT /api/v1/mcp-settings` | How MCP clients may register | [MCP settings](mcp.md#settings) |

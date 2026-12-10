@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 http = { workspace = true }
+sekisho-a2a = { workspace = true }
 jsonschema = { workspace = true }
 reqwest = { workspace = true }
 sekisho-core = { workspace = true }

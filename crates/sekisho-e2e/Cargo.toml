@@ -22,3 +22,5 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 time = { workspace = true, features = ["formatting"] }
 # The stream hook's token count, for the bounds of an estimate.
 sekisho-hooks = { workspace = true }
+# A2A caller tokens, checked as an agent would.
+sekisho-core = { workspace = true }

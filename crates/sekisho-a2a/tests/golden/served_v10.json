@@ -1,0 +1,33 @@
+{
+  "name": "Weather",
+  "description": "Forecasts for any city. Docs: https://agent.example.com/docs",
+  "version": "2.1.0",
+  "provider": {"organization": "Acme", "url": "https://acme.example.com"},
+  "skills": [
+    {
+      "id": "forecast",
+      "name": "Forecast",
+      "description": "Seven-day forecast",
+      "tags": ["weather"],
+      "examples": ["Weather in Oslo"]
+    }
+  ],
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["application/json"],
+  "documentationUrl": "https://docs.example.com/weather",
+  "iconUrl": "https://example.com/icon.png",
+  "capabilities": {"streaming": true},
+  "supportedInterfaces": [
+    {"url": "https://gw.example.com/env/dev/a2a/weather", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+  ],
+  "securitySchemes": {
+    "sekisho": {
+      "httpAuthSecurityScheme": {
+        "scheme": "Bearer",
+        "bearerFormat": "JWT",
+        "description": "A Sekisho access token for the environment: an environment key, or a token from signing in to https://sekisho.example.com."
+      }
+    }
+  },
+  "securityRequirements": [{"schemes": {"sekisho": {"list": []}}}]
+}

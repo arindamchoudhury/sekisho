@@ -94,7 +94,7 @@ impl SigningKey {
         }
     }
 
-    fn encoding_key(&self) -> EncodingKey {
+    pub(crate) fn encoding_key(&self) -> EncodingKey {
         let mut der = Vec::with_capacity(PKCS8_ED25519_PREFIX.len() + self.seed.len());
         der.extend_from_slice(&PKCS8_ED25519_PREFIX);
         der.extend_from_slice(&self.seed);

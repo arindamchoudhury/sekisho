@@ -1,6 +1,7 @@
 //! Sekisho's domain types. Pure values and rules, no IO.
 
 pub mod access;
+pub mod caller_token;
 pub mod catalog;
 pub mod client_address;
 pub mod formats;

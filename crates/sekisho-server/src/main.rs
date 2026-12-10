@@ -12,7 +12,8 @@ use sekisho_auth::dex::{DexClient, DexConfig};
 use sekisho_cli::commands::{self, KeyAction, run_here};
 use sekisho_core::keys::hash_secret;
 use sekisho_gateway::agent::{AgentConfig, Url, run_agent};
-use sekisho_hooks::authz::{self, HooksState, McpAuthz};
+use sekisho_hooks::a2a::CallerSigner;
+use sekisho_hooks::authz::{self, A2aAuthz, HooksState, McpAuthz};
 use sekisho_hooks::cache::AuthCache;
 use sekisho_hooks::drain::Drain;
 use sekisho_hooks::extproc::StreamGuard;
@@ -448,6 +449,8 @@ async fn serve() -> anyhow::Result<()> {
     )
     .await
     .context("connecting to SEKISHO_DATABASE_URL")?;
+    // An A2A agent at Sekisho's own address has no interface (D265).
+    let store = store.with_own_addresses(sekisho_server::app::own_addresses(&config.settings));
 
     // A key signs from the start, before any replica answers a sign-in.
     store
@@ -479,6 +482,9 @@ async fn serve() -> anyhow::Result<()> {
         mcp: McpAuthz {
             subject_key: gateway_secrets.subject_key.clone(),
             gateway_url: gateway_url.to_owned(),
+        },
+        a2a: A2aAuthz {
+            signer: CallerSigner::new(config.secret_box.clone()),
         },
     };
     // What each stream relayed, for the estimate when one ends early: the

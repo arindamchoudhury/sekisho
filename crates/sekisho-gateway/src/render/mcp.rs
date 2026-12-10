@@ -19,9 +19,9 @@ const LOOPBACK: &str = "127.0.0.1";
 
 /// What the hook answers with, handed to the inner route in headers: its
 /// values don't cross the hop.
-const SUBJECT: &str = "x-sekisho-subject";
-const SERVERS: &str = "x-sekisho-mcp";
-const INSTRUCTIONS: &str = "x-sekisho-instructions";
+pub(super) const SUBJECT: &str = "x-sekisho-subject";
+pub(super) const SERVERS: &str = "x-sekisho-mcp";
+pub(super) const INSTRUCTIONS: &str = "x-sekisho-instructions";
 
 /// Sekisho's own server, on the services listener.
 const OWN: &str = "sekisho";
@@ -80,7 +80,7 @@ fn usable(environment: &McpRoute) -> Vec<&EnvServer> {
 }
 
 /// Why the gateway can't be given `url`, read as agentgateway reads it.
-fn refusal(url: &str) -> Option<&'static str> {
+pub(super) fn refusal(url: &str) -> Option<&'static str> {
     const UNREADABLE: &str = "its URL can't be read";
     let (Ok(uri), Ok(parsed)) = (url.parse::<http::Uri>(), Url::parse(url)) else {
         return Some(UNREADABLE);

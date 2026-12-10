@@ -1,0 +1,254 @@
+# A2A agents
+
+Each environment can list A2A agents from the [catalog](catalogs.md). A
+person's tool calls an agent at Sekisho, not at the agent: Sekisho checks who
+calls, what is asked and whose tasks are named, then passes the call on with
+the agent's own credential, if an admin gave it one. What the gateway
+refuses is in [The gateway](gateway.md#a2a-requests); this page is what an
+admin and an agent's author need to know.
+
+## The route and the card
+
+An environment's agent is at `SEKISHO_GATEWAY_URL` followed by:
+
+| Path | Method | Is |
+|---|---|---|
+| `/env/<environment>/a2a/<agent>` | `POST` | The agent: JSON-RPC over HTTP, answered as one JSON body or as server-sent events |
+| `/env/<environment>/a2a/<agent>/.well-known/agent-card.json` | `GET` | Its card, as Sekisho serves it |
+
+`<agent>` is the entry's name, or `<name>-<source>` where two agents of the
+environment share a name, as for [MCP servers](mcp.md). The environment
+lists an agent in `a2a_agents` ([Environments and keys](environments-and-keys.md)).
+An agent has a route only when it has a usable interface (below) and isn't
+[quarantined](catalogs.md#quarantine); a change reaches the gateway within a
+few seconds.
+
+Calls and cards take the same credentials as the model routes: an
+[environment key](environments-and-keys.md#environment-keys), or a token from
+`sekisho token` or the CLI's sign-in, held by a person who may use the
+environment. A token that an MCP client got for the environment's MCP
+endpoint is bound to that endpoint and is refused here. No model or budget is
+checked. An agent that doesn't exist, isn't listed, has no usable interface
+or is quarantined gets the same 404, `{"error": "not_found", "message": "no
+such agent"}`, so a person learns nothing about agents they can't call. The
+credential and the environment are checked first.
+
+### The card Sekisho serves
+
+A card is static text. Sekisho serves its own, made from the card it pinned
+when the entry was synced ([A2A agents and their
+cards](catalogs.md#a2a-agents-and-their-cards)), and never fetches the
+agent's card for a caller, so it works while the agent is down. It holds the
+fields people read (`name`, `description`, `version`, `provider`, `skills`
+without their own security, the input and output modes, `documentationUrl`,
+`iconUrl`), then:
+
+- one interface: the route above, JSON-RPC, speaking the version the agent
+  does;
+- `capabilities` with only `streaming`;
+- one security scheme: a bearer token for Sekisho.
+
+It never holds the agent's URL, its security schemes, its signatures or its
+extensions: those are the agent's, not Sekisho's, and a caller must not send
+the agent's credential anywhere but Sekisho.
+
+## Which interface Sekisho uses
+
+From the pinned card, Sekisho takes the JSON-RPC interface, A2A v1.0's before
+v0.3's, whose URL is on the same origin as the entry's `url`: a card is the
+agent's own word and must not be able to send a call, or the agent's
+credential, somewhere else. An agent has no usable interface, and so no route,
+when:
+
+- its card hasn't been fetched yet;
+- it offers no JSON-RPC interface (only REST or gRPC);
+- it offers no version Sekisho speaks (1.0 and 0.3);
+- its JSON-RPC interface is on another origin than its entry;
+- it is at one of Sekisho's own addresses, which would loop.
+
+An admin's entry page says which, in words:
+
+```
+GET /api/v1/catalog/a2a-agents/<source>/<name>
+```
+
+has an `a2a` object: `callable`, the `version` Sekisho speaks (`1.0` or
+`0.3`), the `reason` there is no route, and the `credential_header` (below).
+
+## What may be asked
+
+Sekisho reads each request body (at most 2 MiB; a larger one gets 413 from
+the gateway) and allows only these methods, for the version of the agent's
+interface:
+
+| v1.0 | v0.3 |
+|---|---|
+| `SendMessage` | `message/send` |
+| `SendStreamingMessage` | `message/stream` |
+| `GetTask` | `tasks/get` |
+| `CancelTask` | `tasks/cancel` |
+| `SubscribeToTask` | `tasks/resubscribe` |
+| `ListTasks` (only with `caller_identity`) | `tasks/list` (the same) |
+
+A method of the other version is refused. So is everything else, including
+every push-notification method, and a `configuration` that carries a push
+notification setting: a push would send an agent's events to an address
+Sekisho never checked (and an agent that wants to be told who calls can't
+tell whose address it is). The same words in a message's data part are
+allowed.
+
+The body must be one JSON object, read the way the agent will read it: a
+batch, a repeated key at any depth (parsers differ on which one wins), more
+than 64 levels, invalid UTF-8, an empty body and anything after the object
+are refused too.
+
+A refusal is 403 with:
+
+```json
+{"error": "a2a_refused", "reason": "method_not_allowed",
+ "message": "this agent's version 1.0 doesn't take message/send"}
+```
+
+`reason` is one of `not_json`, `batch`, `duplicate_key`,
+`method_not_allowed`, `push_notifications` and `list_tasks`. The agent
+receives nothing.
+
+`ListTasks` asks the agent for every task it has, and the agent can only
+filter them by who is calling if it is told. So it passes only for an agent
+with `caller_identity`, and then the agent must filter by the caller.
+
+## Tasks and contexts belong to a person
+
+An agent answers `GetTask` for any task ID, but a task is one person's. Sekisho
+records the task and context IDs each person's calls create, from the answers
+as they pass, and refuses a request that names an ID it hasn't recorded for the
+caller:
+
+- an ID another person made, one nobody made, and one not used for 30 days
+  all get the same answer: JSON-RPC error `-32001` ("Task not found") with
+  the request's `id`, at HTTP status 404, and the agent receives nothing.
+  Some A2A SDKs raise an HTTP error for a 404 instead of reading the error
+  object;
+- a message that continues a task, or brings a context, works only for the
+  person who started it;
+- a context ID a person brings that nobody owns becomes theirs at that call.
+  Two first messages racing for one new ID leave it with exactly one
+  person;
+- an answer that names a task or context another person owns is not passed
+  on: the caller gets 502 `unrecorded_ids` (a stream that has begun ends
+  instead), and the agent should be looked at.
+
+IDs belong to the person, not to the key: a person's second key, or their
+signed-in session, reaches the same tasks. Each use renews an ID for 30 days.
+
+Sekisho reads each answer before the caller does. A JSON answer is held whole
+and a stream is read one event at a time, and the IDs are recorded before the
+event is released, so an ID reaches a caller only after it is theirs.
+
+## What the agent receives
+
+The call goes to the agent's own host and path, with the `Host` it is
+addressed by. These are removed first: `Authorization`, `x-api-key`,
+`api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization` and every
+`x-sekisho-*` header the caller sent. The agent never sees the caller's key or
+session.
+
+Then two things are added, if they apply:
+
+- the **admin's credential** for the agent, if there is one (below);
+- the **caller token** in `x-sekisho-caller`, if the agent's entry says
+  `caller_identity: true`.
+
+### Agent credentials
+
+An admin can give an agent one header that Sekisho sends on every call, such
+as `Authorization: Bearer …` or `x-api-key: …`:
+
+```
+PUT    /api/v1/catalog/a2a-agents/<source>/<name>/credential
+DELETE /api/v1/catalog/a2a-agents/<source>/<name>/credential
+```
+
+`PUT` takes `{"header": "Authorization", "value": "Bearer …"}` and answers
+`{"header": "Authorization"}`; a second `PUT` replaces the first. The value is
+sealed in the database and never answered: not by the API, the entry page
+(which shows only the header's name), the logs or the gateway's debug output.
+Whatever a caller sent in that header is removed before the admin's is added.
+
+The header's name must be a real header name and may not be `Host`, `Cookie`,
+`Content-Length`, a hop-by-hop header (`Connection`, `Keep-Alive`,
+`Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, `TE`,
+`Trailer`, `Transfer-Encoding`, `Upgrade`) or any `x-sekisho-*`. The value is
+printable ASCII of at most 8 KiB, so it is one header line. A credential
+belongs to the catalog entry, so every environment that lists the agent
+sends it.
+
+### Telling the agent who calls
+
+With `caller_identity: true` in its entry, an agent gets `x-sekisho-caller`:
+a signed token that says who is calling, so it can serve each person their
+own data. Without it the agent sees only Sekisho. Sekisho overwrites the
+header on every call, so a caller can't forge it.
+
+The token is a JWT: algorithm `EdDSA`, header `typ` `sekisho-caller+jwt`, and
+a `kid` naming one of the keys in Sekisho's JWKS at
+`SEKISHO_PUBLIC_URL/oauth/jwks`. It lasts 120 seconds and holds:
+
+| Claim | Is |
+|---|---|
+| `iss` | `SEKISHO_PUBLIC_URL` |
+| `sub` | The person's user ID |
+| `aud` | The agent's URL, exactly as its catalog entry has it |
+| `env` | The environment the call was made in |
+| `key` | The environment key's ID, when a key made the call |
+| `iat`, `exp` | Issue and expiry, 120 seconds apart |
+| `jti` | Unique to the token, for an agent that wants to refuse a replay |
+
+No email, name or groups: the agent asks Sekisho (or its own directory) for
+what it needs about `sub`. An agent has to check **all** of these, because
+Sekisho's keys also sign other tokens:
+
+```python
+import jwt  # PyJWT, with the cryptography package
+
+ISSUER = "https://sekisho.example.com"        # SEKISHO_PUBLIC_URL
+MY_URL = "https://agents.example.com/billing"  # the entry's url, exactly
+keys = jwt.PyJWKClient(f"{ISSUER}/oauth/jwks")
+
+def caller(token: str) -> dict:
+    if jwt.get_unverified_header(token).get("typ") != "sekisho-caller+jwt":
+        raise PermissionError("not a caller token")
+    key = keys.get_signing_key_from_jwt(token).key
+    return jwt.decode(
+        token, key, algorithms=["EdDSA"],
+        audience=MY_URL, issuer=ISSUER,
+        options={"require": ["exp", "iss", "aud", "sub"]},
+    )
+```
+
+Without the `typ` check, a session token Sekisho signed for someone could
+pass as a caller token; without `aud`, a token made for another agent could.
+The signing key is read at most every 30 seconds, so a key that was just
+retired may still sign for up to 30 seconds; Sekisho keeps retired keys in
+the JWKS for longer than a token lives. A `ListTasks` call arrives only for an
+agent that was given this.
+
+## While a call runs
+
+A call is checked when it starts and again while it streams, as for the
+[other routes](gateway.md#while-a-request-runs): a key that is revoked, suspended or expires, or a
+person who loses access, cuts the stream about a second later, and so does
+removing the agent from the environment or quarantining it. The agent sees the connection close.
+
+The route's hooks never fail open: `SEKISHO_HOOKS_FAIL_OPEN` doesn't apply,
+because the hook is what decides whose tasks a request may name. If Sekisho's
+hooks can't be reached, A2A calls and cards are refused.
+
+## Limits
+
+- Only JSON-RPC. An agent with only REST or gRPC has no route.
+- A2A v1.0 and v0.3. Methods an agent adds are refused.
+- Push notifications are refused.
+- A request body is at most 2 MiB.
+- Tasks and contexts are the caller's for 30 days after their last use.
+- An agent's own extended card (`GetExtendedAgentCard`) is refused.

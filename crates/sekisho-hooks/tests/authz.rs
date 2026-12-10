@@ -17,7 +17,8 @@ use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token::{AUDIENCE, SessionClaims, SigningKey, issue};
 use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
 use sekisho_core::window::{BudgetWindow, WindowKind};
-use sekisho_hooks::authz::{HooksState, McpAuthz, ROUTE_MODEL_HEADER, router};
+use sekisho_hooks::a2a::CallerSigner;
+use sekisho_hooks::authz::{A2aAuthz, HooksState, McpAuthz, ROUTE_MODEL_HEADER, router};
 use sekisho_hooks::cache::AuthCache;
 use sekisho_store::{
     BudgetScope, ConnectionKey, EntryKey, EnvironmentSpec, FoundEntry, NewBudget, NewConnection,
@@ -208,6 +209,9 @@ async fn hook_without_refresh() -> Hook {
         mcp: McpAuthz {
             subject_key: SubjectKey::new([7; 32]),
             gateway_url: ISSUER.into(),
+        },
+        a2a: A2aAuthz {
+            signer: CallerSigner::new(secret_box.clone()),
         },
     };
     let routes = router(state);

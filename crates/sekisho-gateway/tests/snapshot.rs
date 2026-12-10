@@ -212,6 +212,7 @@ async fn snapshot_reflects_the_store() {
                 servers: Vec::new(),
             })
             .into(),
+        a2a: Vec::new(),
         public_url: "http://127.0.0.1:8080".into(),
         gateway_url: "http://127.0.0.1:3000".into(),
         hooks: hooks(),
@@ -621,4 +622,149 @@ async fn every_environment_has_an_mcp_route() {
         )
     );
     assert_eq!(server.tools, Some(vec!["list".to_owned()]));
+}
+
+#[tokio::test]
+async fn an_agent_an_environment_lists_gets_its_routes_with_the_card_and_credential() {
+    use sekisho_catalog::card::check_card;
+    use sekisho_catalog::model::A2aAgentSpec;
+    use sekisho_core::secret::Secret;
+    use sekisho_store::EntryKey;
+
+    let (store, sb) = common::store().await;
+    let admin = sekisho_testkit::people::person(&store, "admin@example.com", &[]).await;
+    let source = SourceName::parse("agents").unwrap();
+    store
+        .add_source(
+            &sb,
+            NewSource {
+                name: source.clone(),
+                kind: SourceKind::Catalog,
+                url: SourceUrl::parse("https://git.example.com/agents.git", false).unwrap(),
+                git_ref: None,
+                folder: Folder::default(),
+                username: None,
+                token: None,
+                allow_private_network: false,
+            },
+            admin,
+        )
+        .await
+        .unwrap();
+    let agent = |name: &str, url: &str, with_card: bool| CheckedEntry {
+        kind: EntryKind::A2aAgent,
+        name: EntryName::parse(name).unwrap(),
+        path: format!("{name}.yaml"),
+        spec: EntrySpec::A2aAgent(A2aAgentSpec {
+            description: format!("The {name} agent."),
+            url: url.into(),
+            card_url: None,
+            card: with_card.then(|| {
+                check_card(
+                    serde_json::json!({
+                        "name": name,
+                        "description": "An agent.",
+                        "version": "1.0.0",
+                        "supportedInterfaces": [
+                            {"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+                        ],
+                        "capabilities": {},
+                        "skills": [],
+                    })
+                    .to_string()
+                    .as_bytes(),
+                )
+                .unwrap()
+            }),
+            caller_identity: name == "weather",
+        }),
+        files: Vec::new(),
+    };
+    let now = OffsetDateTime::now_utc();
+    store
+        .record_sync(
+            &sb,
+            &source,
+            SyncRecord {
+                settings_at: None,
+                commit: Some("c1".into()),
+                started_at: now,
+                finished_at: now,
+                outcome: SyncOutcome::Ok(SyncFound {
+                    entries: vec![
+                        FoundEntry::from_checked(agent(
+                            "weather",
+                            "https://agent.example.com/a2a",
+                            true,
+                        )),
+                        // Nothing to serve as a card, so no interface to give.
+                        FoundEntry::from_checked(agent(
+                            "nocard",
+                            "https://nocard.example.com/a2a",
+                            false,
+                        )),
+                    ],
+                    refused: Vec::new(),
+                    warnings: Vec::new(),
+                    vmcps: Vec::new(),
+                    environments: serde_json::Value::Null,
+                }),
+            },
+            now + Duration::from_secs(3600),
+        )
+        .await
+        .unwrap();
+    let weather = EntryKey {
+        kind: EntryKind::A2aAgent,
+        source: source.clone(),
+        name: EntryName::parse("weather").unwrap(),
+    };
+    store
+        .set_agent_credential(&sb, &weather, "x-agent-key", &Secret::new("s3cr3t-value"))
+        .await
+        .unwrap();
+    store
+        .upsert_environment(
+            EnvironmentSpec {
+                a2a_agents: vec![
+                    EntryRef::parse("weather@agents").unwrap(),
+                    EntryRef::parse("nocard@agents").unwrap(),
+                ],
+                ..EnvironmentSpec::new(EnvName::parse("with").unwrap())
+            },
+            admin,
+        )
+        .await
+        .unwrap();
+    put_env(&store, "without", &[]).await;
+
+    let snapshot = build_snapshot(&store, &sb, &hooks(), PUBLIC_URL, GATEWAY_URL)
+        .await
+        .unwrap();
+    // Only an environment with a callable agent has routes.
+    let [route] = snapshot.a2a.as_slice() else {
+        panic!("{:?}", snapshot.a2a);
+    };
+    assert_eq!(route.env.as_str(), "with");
+    let [agent] = route.agents.as_slice() else {
+        panic!("{:?}", route.agents);
+    };
+    assert_eq!(agent.target, "weather");
+    assert_eq!(agent.url, "https://agent.example.com/a2a");
+    assert!(agent.caller_identity);
+    let credential = agent.credential.as_ref().unwrap();
+    assert_eq!(credential.header, "x-agent-key");
+    assert_eq!(credential.value.expose(), "s3cr3t-value");
+    // The card is the one Sekisho serves: its interface is the route.
+    let card = agent.card.as_ref().unwrap().to_string();
+    assert!(
+        card.contains("http://127.0.0.1:3000/env/with/a2a/weather"),
+        "{card}"
+    );
+    assert!(!card.contains("agent.example.com"), "{card}");
+
+    let yaml = render(&snapshot, &RenderOptions::default());
+    assert_eq!(validate(&yaml), Ok(()), "{yaml}");
+    assert!(yaml.contains("a2a.with.weather.card"));
+    assert!(!yaml.contains("a2a.with.nocard"));
 }

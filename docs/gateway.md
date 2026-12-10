@@ -195,7 +195,20 @@ is always fail-closed, whatever
 session could be used by someone else, and a refusal would reach the client
 as the server wrote it.
 
-A2A endpoints answer 404: they aren't built yet.
+## A2A requests
+
+Each A2A agent of an environment has a route,
+`/env/<environment>/a2a/<agent>`, and a card at
+`.../.well-known/agent-card.json`. They take an environment key or a
+`sekisho token`; a token an MCP client got is refused. No model or budget is
+checked. Sekisho's `authz` hook admits the call and its `extProc` hook reads
+the body and each event of the answer, so a call that isn't a JSON-RPC
+object of an allowed method (403 `a2a_refused`), or that names another
+person's task or context (404, `-32001`), never reaches the agent, and
+an answer that would hand a caller another person's task isn't passed
+on (502). An agent that doesn't exist, isn't listed, has no usable
+interface or is quarantined gets 404 `no such agent`. Both hooks fail closed
+here. [A2A agents](a2a-agents.md) has every case.
 
 ## While a request runs
 

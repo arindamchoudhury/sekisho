@@ -1,0 +1,25 @@
+{
+  "name": "Helper",
+  "description": "Answers questions",
+  "version": "0.9",
+  "provider": {"organization": "Acme", "url": "https://acme.example.com"},
+  "skills": [
+    {"id": "answer", "name": "Answer", "description": "Answers", "tags": ["qa"]}
+  ],
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["text/plain"],
+  "iconUrl": "https://example.com/helper.png",
+  "capabilities": {"streaming": false},
+  "protocolVersion": "0.3.0",
+  "url": "https://gw.example.com/env/dev/a2a/helper",
+  "preferredTransport": "JSONRPC",
+  "securitySchemes": {
+    "sekisho": {
+      "type": "http",
+      "scheme": "bearer",
+      "bearerFormat": "JWT",
+      "description": "A Sekisho access token for the environment: an environment key, or a token from signing in to https://sekisho.example.com."
+    }
+  },
+  "security": [{"sekisho": []}]
+}

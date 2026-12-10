@@ -143,7 +143,7 @@ over it keeps the instruction's or toolkit's last version.
 Machines read what an environment delivers from its delivery document
 ([What `sekisho use` reads](#what-sekisho-use-reads)), and
 [`sekisho use`](cli.md) writes it into each coding tool. The gateway's MCP
-and A2A routes are still to come.
+endpoint and A2A routes are described in [The gateway](gateway.md).
 
 ### Default models
 

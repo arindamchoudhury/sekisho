@@ -95,6 +95,7 @@ fn snapshot() -> GatewaySnapshot {
                 servers: vec![],
             })
             .collect(),
+        a2a: vec![],
         public_url: "http://127.0.0.1:8080".into(),
         gateway_url: "http://127.0.0.1:3000".into(),
         hooks: HookTargets {

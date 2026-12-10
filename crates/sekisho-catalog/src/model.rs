@@ -246,7 +246,7 @@ pub struct ToolPreview {
     pub description: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct A2aAgentSpec {
     pub description: String,
     pub url: String,
@@ -260,7 +260,7 @@ pub struct A2aAgentSpec {
 }
 
 /// An agent's card as pinned at sync ([`crate::card::check_card`]).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinnedCard {
     pub json: serde_json::Value,
     /// Protocol versions the card lists, in its order.

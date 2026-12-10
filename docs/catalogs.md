@@ -16,7 +16,7 @@ pinned copy ([What `sekisho use` reads](environments-and-keys.md#what-sekisho-us
 never from Git hosts, and [`sekisho use`](cli.md) writes them into the
 coding tools it supports so far. Remote MCP servers are called through
 each environment's [MCP endpoint](gateway.md#mcp-requests); A2A agents
-can't be called through Sekisho yet.
+at their own [routes](a2a-agents.md).
 
 ## Sources
 
@@ -291,7 +291,8 @@ A local server takes none of `oauth_scopes`, `sign_in` and
 such fields, so its servers get the defaults.
 
 An A2A agent may set `caller_identity: true` (off by default): Sekisho will
-tell that agent who is calling.
+tell that agent who is calling, in a signed token, and lets it be asked
+for `ListTasks` ([A2A agents](a2a-agents.md#telling-the-agent-who-calls)).
 
 ### `skills`
 
@@ -476,6 +477,11 @@ be a JSON object of at most 1 MiB with a `name` and either v1.0's
 `supportedInterfaces` or v0.3's `url`, without hidden characters. The
 checked card is kept with the entry's revision, so a changed card shows
 as an update.
+
+Sekisho serves callers a card of its own made from the pinned one, and
+calls the agent at the card's JSON-RPC interface on the entry's origin:
+[A2A agents](a2a-agents.md) says how, and what an entry's `a2a` object
+shows when it can't.
 
 ### Hidden characters
 

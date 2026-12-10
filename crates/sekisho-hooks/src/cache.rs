@@ -14,7 +14,7 @@ use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::PublicKey;
 use sekisho_store::{
-    AuthSnapshot, ChangeKind, ConnectionKey, EnvServer, ServerSignIn, Store, StoreError,
+    AuthSnapshot, ChangeKind, ConnectionKey, EnvAgent, EnvServer, ServerSignIn, Store, StoreError,
 };
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
@@ -72,6 +72,8 @@ struct Data {
     public_keys: HashMap<String, PublicKey>,
     /// Each environment's remote MCP servers.
     mcp_servers: HashMap<EnvName, Vec<EnvServer>>,
+    /// Each environment's A2A agents, without their cards.
+    a2a_agents: HashMap<EnvName, Vec<EnvAgent>>,
     /// The connections that can be used now.
     connected: HashSet<ConnectionKey>,
     /// The reload this was read by ([`ReloadStart`]); 0 before the first.
@@ -202,6 +204,7 @@ impl AuthCache {
                 .map(|k| (k.kid.clone(), k))
                 .collect(),
             mcp_servers: snapshot.mcp_servers,
+            a2a_agents: snapshot.a2a_agents,
             connected: snapshot.connected.into_iter().collect(),
             start,
         });
@@ -340,6 +343,18 @@ impl AuthCache {
             .into_iter()
             .flatten()
             .any(|server| server.target == target)
+    }
+
+    /// The agent `env` lists as `target`: not one quarantined or removed. It
+    /// may have no interface (see [`EnvAgent::interface`]).
+    pub fn a2a_agent(&self, env: &EnvName, target: &str) -> Option<EnvAgent> {
+        self.data()
+            .a2a_agents
+            .get(env)
+            .into_iter()
+            .flatten()
+            .find(|agent| agent.target == target)
+            .cloned()
     }
 
     /// Every session token's `iss`.

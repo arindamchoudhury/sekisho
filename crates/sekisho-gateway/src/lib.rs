@@ -11,5 +11,6 @@ mod snapshot;
 
 pub use render::{MODEL_ROUTE_RULE, RenderOptions, render, usd, validate};
 pub use snapshot::{
-    GatewaySnapshot, HookTargets, McpRoute, ModelEntry, PricedModel, ProviderEntry, build_snapshot,
+    A2aAgentRoute, A2aCredential, A2aRoute, GatewaySnapshot, HookTargets, McpRoute, ModelEntry,
+    PricedModel, ProviderEntry, build_snapshot,
 };

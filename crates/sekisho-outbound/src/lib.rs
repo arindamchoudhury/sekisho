@@ -9,7 +9,7 @@
 //! Sekisho stays as it was.
 
 use std::future::{Ready, ready};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -86,54 +86,7 @@ pub struct Outbound {
     pub allow_plain_http: bool,
 }
 
-/// Where Sekisho itself answers, which no MCP server or agent may be.
-#[derive(Clone, Debug, Default)]
-pub struct OwnAddresses {
-    /// Sekisho's public and gateway URLs.
-    pub urls: Vec<Url>,
-    /// Its internal targets (services, hooks, rate limit, the gateway
-    /// listener), each by name and by every address it resolves to.
-    pub internal: Vec<(String, u16)>,
-}
-
-impl OwnAddresses {
-    /// Adds the addresses each target resolves to now. One that doesn't
-    /// resolve is still matched by name.
-    pub async fn resolve(urls: Vec<Url>, targets: Vec<(String, u16)>) -> Self {
-        let mut internal = Vec::new();
-        for (host, port) in targets {
-            if let Ok(found) = tokio::net::lookup_host((host.as_str(), port)).await {
-                internal.extend(found.map(|a| (a.ip().to_canonical().to_string(), port)));
-            }
-            internal.push((host, port));
-        }
-        Self { urls, internal }
-    }
-}
-
-/// Same origin as one of `urls`, or the same host or resolved address and
-/// port as an internal target.
-pub fn is_own_address(url: &Url, resolved: &[IpAddr], own: &OwnAddresses) -> bool {
-    if own.urls.iter().any(|u| u.origin() == url.origin()) {
-        return true;
-    }
-    let Some(port) = url.port_or_known_default() else {
-        return false;
-    };
-    // A URL writes an IPv6 host in brackets; a target may or may not.
-    let bare = |host: &str| host.trim_matches(['[', ']']).to_ascii_lowercase();
-    let host = bare(url.host_str().unwrap_or_default());
-    own.internal.iter().any(|(target, target_port)| {
-        let target = bare(target);
-        *target_port == port
-            && (target == host
-                || target.parse::<IpAddr>().is_ok_and(|t| {
-                    resolved
-                        .iter()
-                        .any(|r| r.to_canonical() == t.to_canonical())
-                }))
-    })
-}
+pub use sekisho_store::address::{OwnAddresses, is_own_address};
 
 /// An error and its causes, which never hold the URL.
 fn describe(e: &(dyn std::error::Error + 'static)) -> String {
@@ -257,6 +210,8 @@ fn host_header(url: &Url) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::net::IpAddr;
+
     use super::*;
 
     fn own() -> OwnAddresses {

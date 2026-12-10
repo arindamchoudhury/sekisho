@@ -1,0 +1,30 @@
+{
+  "protocolVersion": "0.3.0",
+  "name": "Helper",
+  "description": "Answers questions",
+  "version": "0.9",
+  "url": "https://agent.example.com/rpc",
+  "preferredTransport": "JSONRPC",
+  "additionalInterfaces": [
+    {"url": "https://agent.example.com/grpc", "transport": "GRPC"},
+    {"url": "https://other.example.com/rpc", "transport": "JSONRPC"}
+  ],
+  "provider": {"organization": "Acme", "url": "https://acme.example.com"},
+  "capabilities": {"streaming": false, "pushNotifications": true, "stateTransitionHistory": true},
+  "securitySchemes": {"agent": {"type": "apiKey", "in": "header", "name": "x-agent-key"}},
+  "security": [{"agent": []}],
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["text/plain"],
+  "skills": [
+    {
+      "id": "answer",
+      "name": "Answer",
+      "description": "Answers",
+      "tags": ["qa"],
+      "security": [{"agent": []}]
+    }
+  ],
+  "supportsAuthenticatedExtendedCard": true,
+  "signatures": [{"protected": "abc", "signature": "def"}],
+  "iconUrl": "https://example.com/helper.png"
+}

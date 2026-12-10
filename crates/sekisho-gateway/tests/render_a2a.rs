@@ -1,0 +1,400 @@
+//! The A2A routes (D265–D267, D293): a call route and a card route for each
+//! agent an environment can call.
+
+use sekisho_core::names::EnvName;
+use sekisho_core::secret::Secret;
+use sekisho_gateway::{
+    A2aAgentRoute, A2aCredential, A2aRoute, GatewaySnapshot, HookTargets, RenderOptions, render,
+    validate,
+};
+use serde_json::{Value, json};
+
+const REMOVED: [&str; 14] = [
+    "authorization",
+    "x-api-key",
+    "api-key",
+    "x-goog-api-key",
+    "cookie",
+    "proxy-authorization",
+    "x-sekisho-env",
+    "x-sekisho-person",
+    "x-sekisho-key",
+    "x-sekisho-model",
+    "x-sekisho-tool",
+    "x-sekisho-subject",
+    "x-sekisho-mcp",
+    "x-sekisho-instructions",
+];
+
+fn card(name: &str) -> Value {
+    json!({ "name": name, "supportedInterfaces": [], "description": "Has a $ in it: ${NOT_EXPANDED}" })
+}
+
+fn agent(target: &str, url: &str) -> A2aAgentRoute {
+    A2aAgentRoute {
+        target: target.into(),
+        url: url.into(),
+        caller_identity: false,
+        card: Some(card(target)),
+        credential: None,
+    }
+}
+
+fn env(name: &str, agents: Vec<A2aAgentRoute>) -> A2aRoute {
+    A2aRoute {
+        env: EnvName::parse(name).unwrap(),
+        agents,
+    }
+}
+
+fn snapshot(a2a: Vec<A2aRoute>) -> GatewaySnapshot {
+    GatewaySnapshot {
+        providers: vec![],
+        models: vec![],
+        priced_models: vec![],
+        mcp: vec![],
+        a2a,
+        public_url: "https://sekisho.example.com".into(),
+        gateway_url: "https://gw.example.com".into(),
+        hooks: HookTargets {
+            authz_http: "sekisho:9080".into(),
+            grpc: "sekisho:9081".into(),
+            services: "sekisho:9082".into(),
+            charge_secret: "test-charge-secret".into(),
+            exchange_secret: "test-exchange-secret".into(),
+        },
+    }
+}
+
+/// The file as agentgateway reads it: it expands `$NAME` and `${NAME}` from
+/// its own environment first, and `$$` is a literal `$`.
+fn expanded(yaml: &str) -> String {
+    let lone = yaml.replace("$$", "");
+    assert!(
+        !lone.contains('$'),
+        "a `$` agentgateway would expand: {yaml}"
+    );
+    yaml.replace("$$", "$")
+}
+
+fn rendered_with(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
+    let yaml = render(snapshot, options);
+    assert_eq!(validate(&yaml), Ok(()), "{yaml}");
+    serde_yaml_ng::from_str(&expanded(&yaml)).unwrap()
+}
+
+fn rendered(a2a: Vec<A2aRoute>) -> Value {
+    rendered_with(&snapshot(a2a), &RenderOptions::default())
+}
+
+fn routes(doc: &Value) -> Vec<&Value> {
+    doc["routes"]
+        .as_array()
+        .map(|r| r.iter().collect())
+        .unwrap_or_default()
+}
+
+fn route<'a>(doc: &'a Value, name: &str) -> &'a Value {
+    routes(doc)
+        .into_iter()
+        .find(|r| r["name"] == name)
+        .unwrap_or_else(|| panic!("no route {name}"))
+}
+
+fn names(doc: &Value) -> Vec<&str> {
+    routes(doc)
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect()
+}
+
+fn one() -> Vec<A2aRoute> {
+    vec![env(
+        "data-team",
+        vec![agent("weather", "https://agent.example.com/a2a")],
+    )]
+}
+
+#[test]
+fn each_agent_gets_a_call_route_and_a_card_route_with_stable_names() {
+    let doc = rendered(vec![
+        env(
+            "ml-team",
+            vec![agent("planner", "http://planner.internal:8080/")],
+        ),
+        env(
+            "data-team",
+            vec![
+                agent("weather", "https://agent.example.com/a2a"),
+                agent("calendar", "https://cal.example.com/rpc"),
+            ],
+        ),
+    ]);
+    assert_eq!(
+        names(&doc),
+        [
+            "a2a.data-team.calendar",
+            "a2a.data-team.calendar.card",
+            "a2a.data-team.weather",
+            "a2a.data-team.weather.card",
+            "a2a.ml-team.planner",
+            "a2a.ml-team.planner.card",
+        ]
+    );
+    // The same snapshot always renders the same file.
+    let again = rendered(vec![
+        env(
+            "data-team",
+            vec![
+                agent("calendar", "https://cal.example.com/rpc"),
+                agent("weather", "https://agent.example.com/a2a"),
+            ],
+        ),
+        env(
+            "ml-team",
+            vec![agent("planner", "http://planner.internal:8080/")],
+        ),
+    ]);
+    assert_eq!(doc, again);
+}
+
+#[test]
+fn no_agents_no_routes() {
+    let doc = rendered(vec![]);
+    assert!(doc.get("routes").is_none());
+}
+
+#[test]
+fn a_call_goes_to_exactly_one_path_by_post() {
+    let doc = rendered(one());
+    let call = route(&doc, "a2a.data-team.weather");
+    assert_eq!(call["gateways"], "sekisho");
+    assert_eq!(
+        call["matches"],
+        json!([{ "path": { "exact": "/env/data-team/a2a/weather" }, "method": "POST" }])
+    );
+    assert_eq!(
+        call["policies"]["authorization"]["rules"],
+        json!([{ "require": "request.method == 'POST' && has(extauthz.person)" }])
+    );
+    assert_eq!(call["policies"]["a2a"], json!({}));
+}
+
+#[test]
+fn a_call_reaches_the_agent_at_its_own_host_and_path() {
+    let doc = rendered(vec![env(
+        "data-team",
+        vec![
+            agent("secure", "https://agent.example.com/a2a/v1"),
+            agent("plain", "http://plain.internal:8080/rpc"),
+            agent("root", "https://root.example.com"),
+        ],
+    )]);
+    let secure = route(&doc, "a2a.data-team.secure");
+    assert_eq!(secure["backends"][0]["host"], "agent.example.com:443");
+    assert_eq!(secure["backends"][0]["policies"]["backendTLS"], json!({}));
+    assert_eq!(
+        secure["policies"]["urlRewrite"],
+        json!({ "authority": { "full": "agent.example.com" }, "path": { "full": "/a2a/v1" } })
+    );
+    let plain = route(&doc, "a2a.data-team.plain");
+    assert_eq!(plain["backends"][0]["host"], "plain.internal:8080");
+    assert!(plain["backends"][0].get("policies").is_none());
+    assert_eq!(
+        plain["policies"]["urlRewrite"],
+        json!({ "authority": { "full": "plain.internal:8080" }, "path": { "full": "/rpc" } })
+    );
+    let root = route(&doc, "a2a.data-team.root");
+    assert_eq!(
+        root["policies"]["urlRewrite"]["path"],
+        json!({ "full": "/" })
+    );
+}
+
+#[test]
+fn the_hook_reads_the_body_up_to_the_limit_and_never_fails_open() {
+    let hostile = RenderOptions {
+        fail_open_authz: true,
+        fail_open_ratelimit: true,
+        fail_open_extproc: true,
+        bare_route: false,
+    };
+    for options in [RenderOptions::default(), hostile] {
+        let doc = rendered_with(&snapshot(one()), &options);
+        for name in ["a2a.data-team.weather", "a2a.data-team.weather.card"] {
+            assert_eq!(
+                route(&doc, name)["policies"]["extAuthz"]["failureMode"],
+                "deny",
+                "{name}"
+            );
+            assert_eq!(
+                route(&doc, name)["policies"]["extAuthz"]["host"],
+                "sekisho:9080"
+            );
+        }
+        let call = route(&doc, "a2a.data-team.weather");
+        assert_eq!(
+            call["policies"]["extAuthz"]["includeRequestBody"],
+            json!({ "maxRequestBytes": 2 * 1024 * 1024 })
+        );
+        assert_eq!(call["policies"]["extProc"]["failureMode"], "failClosed");
+        assert_eq!(call["policies"]["extProc"]["host"], "sekisho:9081");
+        assert_eq!(
+            call["policies"]["extProc"]["processingOptions"],
+            json!({ "requestBodyMode": "none", "responseBodyMode": "fullDuplexStreamed" })
+        );
+    }
+}
+
+#[test]
+fn the_clients_credentials_and_sekisho_headers_never_reach_the_agent() {
+    let doc = rendered(one());
+    let call = route(&doc, "a2a.data-team.weather");
+    let removed: Vec<&str> = call["policies"]["transformations"]["request"]["remove"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h.as_str().unwrap())
+        .collect();
+    for header in REMOVED {
+        assert!(
+            removed.contains(&header),
+            "{header} is not removed: {removed:?}"
+        );
+    }
+    // An agent that isn't told who calls never gets a caller header either.
+    assert!(removed.contains(&"x-sekisho-caller"));
+    assert!(
+        call["policies"]["transformations"]["request"]
+            .get("set")
+            .is_none()
+    );
+    assert!(
+        call["policies"]["extAuthz"]["protocol"]["http"]["metadata"]
+            .get("caller")
+            .is_none()
+    );
+}
+
+#[test]
+fn only_an_agent_told_who_calls_gets_the_caller_header() {
+    let mut who = agent("who", "https://who.example.com/a2a");
+    who.caller_identity = true;
+    let doc = rendered(vec![env(
+        "data-team",
+        vec![who, agent("weather", "https://w.example.com/a2a")],
+    )]);
+    let call = route(&doc, "a2a.data-team.who");
+    let transformation = &call["policies"]["transformations"]["request"];
+    assert_eq!(
+        transformation["set"],
+        json!({ "x-sekisho-caller": "extauthz.caller" })
+    );
+    // Set, so a client's copy is overwritten; not removed after being set.
+    assert!(
+        !transformation["remove"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("x-sekisho-caller"))
+    );
+    assert_eq!(
+        call["policies"]["extAuthz"]["protocol"]["http"]["metadata"]["caller"],
+        "default(response.headers[\"x-sekisho-caller\"], \"\")"
+    );
+    let other = route(&doc, "a2a.data-team.weather");
+    assert!(
+        other["policies"]["transformations"]["request"]
+            .get("set")
+            .is_none()
+    );
+}
+
+#[test]
+fn an_admins_credential_is_added_at_the_backend_after_the_clients_are_removed() {
+    let mut weather = agent("weather", "https://agent.example.com/a2a");
+    weather.credential = Some(A2aCredential {
+        header: "Authorization".into(),
+        value: Secret::new("Bearer abc${HOME}$x"),
+    });
+    let doc = rendered(vec![env("data-team", vec![weather])]);
+    let call = route(&doc, "a2a.data-team.weather");
+    // Still removed from the client's request, whatever the credential's name.
+    let removed = call["policies"]["transformations"]["request"]["remove"]
+        .as_array()
+        .unwrap();
+    assert!(removed.contains(&json!("authorization")));
+    assert_eq!(
+        call["backends"][0]["policies"]["requestHeaderModifier"],
+        json!({ "set": { "Authorization": "Bearer abc${HOME}$x" } })
+    );
+    // And only there: no route policy carries it.
+    let policies = serde_json::to_string(&call["policies"]).unwrap();
+    assert!(!policies.contains("abc"));
+}
+
+#[test]
+fn an_agents_credential_stays_out_of_the_card_route() {
+    let mut weather = agent("weather", "https://agent.example.com/a2a");
+    weather.credential = Some(A2aCredential {
+        header: "x-agent-key".into(),
+        value: Secret::new("s3cr3t-value"),
+    });
+    let doc = rendered(vec![env("data-team", vec![weather])]);
+    let card = serde_json::to_string(route(&doc, "a2a.data-team.weather.card")).unwrap();
+    assert!(!card.contains("s3cr3t-value"));
+    assert!(!card.contains("x-agent-key"));
+}
+
+#[test]
+fn the_card_is_static_text_behind_the_same_check() {
+    let doc = rendered(one());
+    let card_route = route(&doc, "a2a.data-team.weather.card");
+    assert_eq!(
+        card_route["matches"],
+        json!([{
+            "path": { "exact": "/env/data-team/a2a/weather/.well-known/agent-card.json" },
+            "method": "GET",
+        }])
+    );
+    assert_eq!(
+        card_route["policies"]["authorization"]["rules"],
+        json!([{ "require": "request.method == 'GET' && has(extauthz.person)" }])
+    );
+    let direct = &card_route["policies"]["directResponse"];
+    assert_eq!(direct["status"], 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(direct["body"].as_str().unwrap()).unwrap(),
+        card("weather")
+    );
+    assert_eq!(
+        card_route["policies"]["responseHeaderModifier"],
+        json!({ "set": { "content-type": "application/json" } })
+    );
+    // Same check, no body.
+    let authz = &card_route["policies"]["extAuthz"];
+    assert_eq!(authz["host"], "sekisho:9080");
+    assert!(authz.get("includeRequestBody").is_none());
+    // Nothing is sent to the agent for its card.
+    assert!(card_route.get("backends").is_none());
+}
+
+#[test]
+fn an_agent_that_cant_be_given_to_the_gateway_has_neither_route() {
+    let mut no_card = agent("nocard", "https://agent.example.com/a2a");
+    no_card.card = None;
+    let doc = rendered(vec![env(
+        "data-team",
+        vec![
+            no_card,
+            // The gateway's own computer, where the inner gateway trusts headers.
+            agent("loopback", "http://127.0.0.1:3001/mcp"),
+            agent("local", "http://localhost:3001/mcp"),
+            agent("query", "https://agent.example.com/a2a?x=1"),
+            agent("fine", "https://agent.example.com/a2a"),
+        ],
+    )]);
+    assert_eq!(
+        names(&doc),
+        ["a2a.data-team.fine", "a2a.data-team.fine.card"]
+    );
+}

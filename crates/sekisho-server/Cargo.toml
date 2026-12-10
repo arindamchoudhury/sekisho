@@ -27,6 +27,7 @@ base64 = { workspace = true }
 clap = { workspace = true }
 http = { workspace = true }
 ipnet = { workspace = true }
+sekisho-a2a = { workspace = true }
 sekisho-auth = { workspace = true }
 sekisho-catalog = { workspace = true }
 sekisho-cli = { workspace = true }

@@ -15,6 +15,7 @@ repository.workspace = true
 e2e = []
 
 [dependencies]
+sekisho-a2a = { workspace = true }
 sekisho-catalog = { workspace = true }
 sekisho-core = { workspace = true }
 base64 = { workspace = true }

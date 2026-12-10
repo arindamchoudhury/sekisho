@@ -1,0 +1,788 @@
+//! Each environment's A2A agents through agentgateway: the calls and cards
+//! of the agents it lists, what reaches an agent, and whose tasks are whose.
+
+use std::time::{Duration, Instant};
+
+use reqwest::StatusCode;
+use sekisho_core::caller_token;
+use sekisho_core::session_token::PublicKey;
+use sekisho_e2e::*;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+const VALUE: &str = "agent-secret-for-e2e-1234";
+
+// --- Cards, agents and environments ---
+
+fn v10_card(url: &str) -> Value {
+    json!({
+        "name": "Agent", "description": "An agent.", "version": "1.0.0",
+        "supportedInterfaces": [
+            {"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+        ],
+        "capabilities": {"streaming": true}, "skills": []
+    })
+}
+
+fn v03_card(url: &str) -> Value {
+    json!({
+        "name": "Agent", "description": "An agent.", "version": "1.0.0",
+        "protocolVersion": "0.3.0", "url": url, "preferredTransport": "JSONRPC",
+        "capabilities": {"streaming": true}, "skills": []
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Version {
+    V10,
+    V03,
+}
+
+/// One agent in a world: its mock's name, where the mock is, and its entry.
+#[derive(Clone)]
+struct Agent {
+    name: String,
+    url: String,
+    version: Version,
+}
+
+impl Agent {
+    fn method(&self, v10: &'static str, v03: &'static str) -> &'static str {
+        match self.version {
+            Version::V10 => v10,
+            Version::V03 => v03,
+        }
+    }
+
+    fn send(&self) -> &'static str {
+        self.method("SendMessage", "message/send")
+    }
+
+    fn stream(&self) -> &'static str {
+        self.method("SendStreamingMessage", "message/stream")
+    }
+
+    fn get(&self) -> &'static str {
+        self.method("GetTask", "tasks/get")
+    }
+}
+
+/// A catalog source with agents (`name`, version, `caller_identity`), and an
+/// environment that lists them all.
+struct World {
+    source: String,
+    env: String,
+    agents: Vec<Agent>,
+}
+
+async fn world(specs: &[(&str, Version, bool)]) -> World {
+    seed().await;
+    let source = unique("a2a");
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut agents = Vec::new();
+    for (name, version, caller_identity) in specs {
+        let mock = unique(name);
+        let url = format!("{MOCK_INTERNAL}/a2a/{mock}");
+        set_card(
+            &mock,
+            match version {
+                Version::V10 => v10_card(&url),
+                Version::V03 => v03_card(&url),
+            },
+        )
+        .await;
+        files.push((
+            format!("{name}.yaml"),
+            format!(
+                "apiVersion: sekisho/v1alpha1\nkind: A2AAgent\nname: {name}\n\
+                 description: The {name} agent.\nurl: {url}\ncaller_identity: {caller_identity}\n"
+            ),
+        ));
+        agents.push(Agent {
+            name: (*name).to_owned(),
+            url,
+            version: *version,
+        });
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    git_commit(&source, &files).await;
+    let report = add_source(&source, "catalog", &source).await;
+    assert_eq!(report["refused"], json!([]), "{report}");
+    let env = unique("a2a");
+    let listed: Vec<String> = specs
+        .iter()
+        .map(|(n, _, _)| format!("{n}@{source}"))
+        .collect();
+    let (s, body) = admin(
+        "PUT",
+        &format!("/api/v1/environments/{env}"),
+        Some(json!({ "access_groups": [GROUP], "a2a_agents": listed })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    World {
+        source,
+        env,
+        agents,
+    }
+}
+
+impl World {
+    fn target(&self, agent: &Agent) -> String {
+        format!("{GATEWAY}/env/{}/a2a/{}", self.env, agent.name)
+    }
+
+    /// The mock's name for the agent: the last segment of its URL.
+    fn mock(&self, agent: &Agent) -> String {
+        agent.url.rsplit('/').next().unwrap().to_owned()
+    }
+
+    /// Waits until the gateway serves the agent's card to `token`.
+    async fn ready(&self, agent: &Agent, token: &str) {
+        let start = Instant::now();
+        loop {
+            let status = self.card(agent, token).await.0;
+            if status == StatusCode::OK {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "{} never had a card: {status}",
+                agent.name
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+
+    async fn card(&self, agent: &Agent, token: &str) -> (StatusCode, Value) {
+        let response = http()
+            .get(format!(
+                "{}/.well-known/agent-card.json",
+                self.target(agent)
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn post(&self, agent: &Agent, token: &str, body: &Value) -> (StatusCode, Value) {
+        let response = self.raw(agent, token, body.to_string()).await;
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn raw(&self, agent: &Agent, token: &str, body: String) -> reqwest::Response {
+        http()
+            .post(self.target(agent))
+            .bearer_auth(token)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// What reached the agent's mock.
+    async fn received(&self, agent: &Agent) -> Vec<Value> {
+        http()
+            .get(format!("{MOCK}/a2a-requests/{}", self.mock(agent)))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    /// Calls only: the log also holds streams that were hung up.
+    async fn calls(&self, agent: &Agent) -> Vec<Value> {
+        let mut all = self.received(agent).await;
+        all.retain(|e| e["method"].is_string());
+        all
+    }
+}
+
+fn rpc(method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })
+}
+
+fn text(text: &str) -> Value {
+    json!({ "message": { "messageId": "m1", "role": "ROLE_USER", "parts": [{ "text": text }] } })
+}
+
+/// The events of a stream's body.
+fn events(body: &str) -> Vec<Value> {
+    body.lines()
+        .filter_map(|l| l.strip_prefix("data:"))
+        .filter_map(|l| serde_json::from_str(l.trim()).ok())
+        .collect()
+}
+
+// --- People ---
+
+struct Person {
+    id: Uuid,
+    api: String,
+}
+
+async fn person() -> Person {
+    let email = format!("{}@example.com", unique("a2a-person"));
+    let (id, password) = invite(&admin_token().await, &email, &[GROUP]).await;
+    let api = sign_in(&email, &password).await.access;
+    Person { id, api }
+}
+
+impl Person {
+    /// A key's ID and token for `env`.
+    async fn key(&self, env: &str) -> (String, String) {
+        let body = json!({ "environment": env, "name": unique("key") });
+        let (s, body) = by(&self.api, "POST", "/api/v1/me/keys", Some(body)).await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        (
+            body["id"].as_str().unwrap().to_owned(),
+            body["token"].as_str().unwrap().to_owned(),
+        )
+    }
+}
+
+fn header<'a>(entry: &'a Value, name: &str) -> Option<&'a str> {
+    entry["headers"][name].as_str()
+}
+
+// --- Tests ---
+
+#[tokio::test]
+#[ignore]
+async fn a_call_and_a_stream_work_on_each_version_and_nothing_of_sekishos_reaches_the_agent() {
+    let w = world(&[
+        ("modern", Version::V10, false),
+        ("legacy", Version::V03, false),
+    ])
+    .await;
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    for agent in &w.agents {
+        w.ready(agent, &key).await;
+        let (s, sent) = w.post(agent, &key, &rpc(agent.send(), text("hi"))).await;
+        assert_eq!(s, StatusCode::OK, "{sent}");
+        let task = match agent.version {
+            Version::V10 => sent["result"]["task"].clone(),
+            Version::V03 => sent["result"].clone(),
+        };
+        let id = task["id"].as_str().unwrap_or_else(|| panic!("{sent}"));
+        let (_, got) = w
+            .post(agent, &key, &rpc(agent.get(), json!({ "id": id })))
+            .await;
+        assert_eq!(got["result"]["id"], id, "{got}");
+
+        let response = w
+            .raw(
+                agent,
+                &key,
+                rpc(agent.stream(), text("stream:2")).to_string(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let streamed = events(&response.text().await.unwrap());
+        assert_eq!(streamed.len(), 3, "{streamed:?}");
+
+        // The agent got the calls, as the agent's own host and path, and
+        // none of the caller's credentials or Sekisho's headers.
+        let calls = w.calls(agent).await;
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        for call in &calls {
+            assert_eq!(call["path"], format!("/a2a/{}", w.mock(agent)));
+            assert_eq!(header(call, "host"), Some("mock-model:8000"), "{call}");
+            for name in [
+                "authorization",
+                "cookie",
+                "x-sekisho-caller",
+                "x-sekisho-key",
+            ] {
+                assert_eq!(header(call, name), None, "{name} reached the agent: {call}");
+            }
+            assert!(
+                call["headers"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .all(|k| !k.starts_with("x-sekisho-")),
+                "{call}"
+            );
+        }
+        // The card says where to call: Sekisho.
+        let (s, card) = w.card(agent, &key).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(card.to_string().contains(&w.target(agent)), "{card}");
+        assert!(!card.to_string().contains(&agent.url), "{card}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_agent_told_who_calls_gets_a_token_that_verifies_and_one_that_isnt_gets_none() {
+    let w = world(&[("told", Version::V10, true), ("blind", Version::V10, false)]).await;
+    let ana = person().await;
+    let (key_id, key) = ana.key(&w.env).await;
+    let (told, blind) = (&w.agents[0], &w.agents[1]);
+    w.ready(told, &key).await;
+    w.ready(blind, &key).await;
+    // A caller can't claim to be someone else.
+    for agent in [told, blind] {
+        let forged = http()
+            .post(w.target(agent))
+            .bearer_auth(&key)
+            .header("x-sekisho-caller", "forged")
+            .json(&rpc("SendMessage", text("hi")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forged.status(), StatusCode::OK);
+    }
+    let (told_calls, blind_calls) = (w.calls(told).await, w.calls(blind).await);
+    assert_eq!(header(&blind_calls[0], "x-sekisho-caller"), None);
+    let token = header(&told_calls[0], "x-sekisho-caller").expect("a caller token");
+    assert_ne!(token, "forged");
+
+    // Checked as an agent would: Sekisho's keys, the agent's own URL.
+    let jwks: Value = http()
+        .get(format!("{ADMIN}/oauth/jwks"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let keys: Vec<PublicKey> = jwks["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| {
+            use base64::Engine;
+            let x = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(k["x"].as_str().unwrap())
+                .unwrap();
+            PublicKey {
+                kid: k["kid"].as_str().unwrap().to_owned(),
+                x: x.try_into().unwrap(),
+            }
+        })
+        .collect();
+    let now = time::OffsetDateTime::now_utc();
+    let claims = caller_token::verify(
+        token,
+        |kid| keys.iter().find(|k| k.kid == kid).cloned(),
+        ADMIN,
+        &told.url,
+        now,
+    )
+    .unwrap_or_else(|e| panic!("the token doesn't verify: {e:?}"));
+    assert_eq!(claims.sub, ana.id.to_string());
+    assert_eq!(claims.env, w.env);
+    assert_eq!(claims.key.as_deref(), Some(key_id.as_str()));
+    // Not for another agent.
+    assert!(
+        caller_token::verify(
+            token,
+            |kid| keys.iter().find(|k| k.kid == kid).cloned(),
+            ADMIN,
+            &blind.url,
+            now
+        )
+        .is_err()
+    );
+    // A person's own session works too, and has no key.
+    let session_call = http()
+        .post(w.target(told))
+        .bearer_auth(&ana.api)
+        .json(&rpc("SendMessage", text("hi")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(session_call.status(), StatusCode::OK);
+    let calls = w.calls(told).await;
+    let session_token = header(calls.last().unwrap(), "x-sekisho-caller").unwrap();
+    let claims = caller_token::unverified_claims(session_token).unwrap();
+    assert_eq!(claims["sub"], ana.id.to_string());
+    assert!(claims.get("key").is_none_or(Value::is_null), "{claims}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_admins_credential_replaces_the_callers_and_goes_when_removed() {
+    let w = world(&[("guarded", Version::V10, false)]).await;
+    let agent = &w.agents[0];
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    w.ready(agent, &key).await;
+    let path = format!("/api/v1/catalog/a2a-agents/{}/guarded/credential", w.source);
+    let (s, body) = admin(
+        "PUT",
+        &path,
+        Some(json!({ "header": "Authorization", "value": format!("Bearer {VALUE}") })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains(VALUE));
+
+    // Until the gateway has the credential, the agent gets none.
+    let start = Instant::now();
+    loop {
+        let (s, _) = w.post(agent, &key, &rpc("SendMessage", text("hi"))).await;
+        assert_eq!(s, StatusCode::OK);
+        let last = w.calls(agent).await.pop().unwrap();
+        match header(&last, "authorization") {
+            None => {}
+            Some(got) => {
+                // The admin's, never the caller's own key.
+                assert_eq!(got, format!("Bearer {VALUE}"), "{last}");
+                break;
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the credential never reached the gateway"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    let (s, _) = admin("DELETE", &path, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let start = Instant::now();
+    loop {
+        w.post(agent, &key, &rpc("SendMessage", text("hi"))).await;
+        let last = w.calls(agent).await.pop().unwrap();
+        if header(&last, "authorization").is_none() {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the credential stayed after it was removed"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn every_refusal_leaves_the_agent_untouched() {
+    let w = world(&[
+        ("closed", Version::V10, false),
+        ("old", Version::V03, false),
+    ])
+    .await;
+    let (closed, old) = (&w.agents[0], &w.agents[1]);
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    w.ready(closed, &key).await;
+    w.ready(old, &key).await;
+
+    let refusals: Vec<(&str, String, &str)> = vec![
+        ("not_json", "not json".into(), "not_json"),
+        ("batch", json!([rpc("GetTask", json!({"id": "t"}))]).to_string(), "batch"),
+        (
+            "duplicate",
+            r#"{"jsonrpc":"2.0","id":1,"method":"GetTask","method":"GetTask","params":{"id":"t"}}"#
+                .into(),
+            "duplicate_key",
+        ),
+        (
+            "method",
+            rpc("CreateTaskPushNotificationConfig", json!({})).to_string(),
+            "method_not_allowed",
+        ),
+        (
+            "push",
+            rpc(
+                "SendMessage",
+                json!({ "message": { "parts": [] },
+                        "configuration": { "taskPushNotificationConfig": { "url": "https://x" } } }),
+            )
+            .to_string(),
+            "push_notifications",
+        ),
+        ("list", rpc("ListTasks", json!({})).to_string(), "list_tasks"),
+        (
+            "version",
+            rpc("message/send", text("hi")).to_string(),
+            "method_not_allowed",
+        ),
+    ];
+    for (what, body, reason) in refusals {
+        let response = w.raw(closed, &key, body).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{what}");
+        let answer: Value = response.json().await.unwrap();
+        assert_eq!(answer["error"], "a2a_refused", "{what}: {answer}");
+        assert_eq!(answer["reason"], reason, "{what}: {answer}");
+    }
+    // The other version's methods on the old agent.
+    let response = w
+        .raw(old, &key, rpc("SendMessage", text("hi")).to_string())
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // Too large to read, and a caller nobody knows.
+    let large = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{{"message":{{"parts":[{{"text":"{}"}}]}}}}}}"#,
+        "x".repeat(3 * 1024 * 1024)
+    );
+    assert_eq!(
+        w.raw(closed, &key, large).await.status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    let nobody = w
+        .raw(
+            closed,
+            "sek_nope_nope",
+            rpc("GetTask", json!({"id": "t"})).to_string(),
+        )
+        .await;
+    assert_eq!(nobody.status(), StatusCode::UNAUTHORIZED);
+    // An MCP endpoint's token is not an A2A caller.
+    let mcp_only = {
+        let email = format!("{}@example.com", unique("a2a-mcp"));
+        let (_, password) = invite(&admin_token().await, &email, &[GROUP]).await;
+        tool_sign_in(&email, &password, &format!("{GATEWAY}/env/{}/mcp", w.env))
+            .await
+            .access
+    };
+    let refused = w
+        .raw(
+            closed,
+            &mcp_only,
+            rpc("GetTask", json!({"id": "t"})).to_string(),
+        )
+        .await;
+    assert!(
+        refused.status() == StatusCode::UNAUTHORIZED || refused.status() == StatusCode::FORBIDDEN,
+        "{}",
+        refused.status()
+    );
+    // An agent the environment doesn't list is the same 404 as one that
+    // doesn't exist.
+    let url = format!("{GATEWAY}/env/{}/a2a/nobody", w.env);
+    let missing = http()
+        .post(url)
+        .bearer_auth(&key)
+        .json(&rpc("GetTask", json!({})))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    assert!(
+        w.calls(closed).await.is_empty(),
+        "{:?}",
+        w.calls(closed).await
+    );
+    assert!(w.calls(old).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_stream_is_cut_within_two_seconds_of_a_revocation() {
+    let w = world(&[("endless", Version::V10, false)]).await;
+    let agent = &w.agents[0];
+    let ana = person().await;
+    let (key_id, key) = ana.key(&w.env).await;
+    w.ready(agent, &key).await;
+    let mut stream = http()
+        .post(w.target(agent))
+        .bearer_auth(&key)
+        .json(&rpc("SendStreamingMessage", text("forever")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    assert!(stream.chunk().await.unwrap().is_some(), "no first event");
+    let cut = Instant::now();
+    let (s, body) = by(
+        &ana.api,
+        "POST",
+        &format!("/api/v1/me/keys/{key_id}/revoke"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+    loop {
+        match tokio::time::timeout(Duration::from_secs(8), stream.chunk()).await {
+            Ok(Ok(Some(_))) => continue,
+            Ok(_) => break,
+            Err(_) => panic!("the stream was still open 8 s after the revocation"),
+        }
+    }
+    let ended = cut.elapsed();
+    println!("a revoked key ended an A2A stream after {ended:?}");
+    assert!(ended <= Duration::from_millis(2500), "{ended:?}");
+    // The agent is told to stop.
+    let start = Instant::now();
+    while !w
+        .received(agent)
+        .await
+        .iter()
+        .any(|e| e["stream_closed"].is_u64())
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the agent never saw the hang-up"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_quarantined_agents_card_and_route_go_within_five_seconds() {
+    let w = world(&[("risky", Version::V10, false)]).await;
+    let agent = &w.agents[0];
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    w.ready(agent, &key).await;
+    let (s, _) = w.post(agent, &key, &rpc("SendMessage", text("hi"))).await;
+    assert_eq!(s, StatusCode::OK);
+
+    let path = format!("/api/v1/catalog/a2a-agents/{}/risky/quarantine", w.source);
+    let (s, body) = admin("POST", &path, Some(json!({ "reason": "Leaks data." }))).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let since = Instant::now();
+    loop {
+        let card = w.card(agent, &key).await.0;
+        let call = w.post(agent, &key, &rpc("SendMessage", text("hi"))).await.0;
+        if card == StatusCode::NOT_FOUND && call == StatusCode::NOT_FOUND {
+            break;
+        }
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "still there after 5 s: card {card}, call {call}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("quarantine took {:?}", since.elapsed());
+    let (s, body) = admin("DELETE", &path, None).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    w.ready(agent, &key).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_served_card_still_works_when_the_agent_is_down() {
+    seed().await;
+    let source = unique("a2a-down");
+    let mock = unique("down");
+    // Nothing listens at the agent's address; its card is at the mock's.
+    let url = "http://mock-model:9/a2a/down";
+    set_card(&mock, v10_card(url)).await;
+    let catalog = format!(
+        "apiVersion: sekisho/v1alpha1\nkind: A2AAgent\nname: down\ndescription: Down.\n\
+         url: {url}\ncard_url: {MOCK_INTERNAL}/a2a/{mock}/.well-known/agent-card.json\n"
+    );
+    git_commit(&source, &[("agents.yaml", &catalog)]).await;
+    let report = add_source(&source, "catalog", &source).await;
+    assert_eq!(report["refused"], json!([]), "{report}");
+    let env = unique("a2a");
+    let (s, body) = admin(
+        "PUT",
+        &format!("/api/v1/environments/{env}"),
+        Some(json!({ "access_groups": [GROUP], "a2a_agents": [format!("down@{source}")] })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let ana = person().await;
+    let (_, key) = ana.key(&env).await;
+    let w = World {
+        source,
+        env,
+        agents: vec![Agent {
+            name: "down".into(),
+            url: url.into(),
+            version: Version::V10,
+        }],
+    };
+    w.ready(&w.agents[0], &key).await;
+    let (s, card) = w.card(&w.agents[0], &key).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(card.to_string().contains(&w.target(&w.agents[0])), "{card}");
+    // The call itself fails where the agent is, not as a Sekisho error.
+    let (s, _) = w
+        .post(&w.agents[0], &key, &rpc("SendMessage", text("hi")))
+        .await;
+    assert!(s.is_server_error(), "{s}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn ben_cannot_use_anas_task_or_context_even_from_a_streams_first_event() {
+    let w = world(&[
+        ("shared", Version::V10, false),
+        ("sharedold", Version::V03, true),
+    ])
+    .await;
+    let (ana, ben) = (person().await, person().await);
+    let ((_, ana_key), (_, ben_key)) = (ana.key(&w.env).await, ben.key(&w.env).await);
+    for agent in &w.agents {
+        w.ready(agent, &ana_key).await;
+        // Ana's stream: its first event names her task and context.
+        let response = w
+            .raw(
+                agent,
+                &ana_key,
+                rpc(agent.stream(), text("stream:1")).to_string(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let first = events(&response.text().await.unwrap()).remove(0);
+        let task = match agent.version {
+            Version::V10 => first["result"]["task"].clone(),
+            Version::V03 => first["result"].clone(),
+        };
+        let (id, context) = (
+            task["id"].as_str().unwrap(),
+            task["contextId"].as_str().unwrap(),
+        );
+        let before = w.calls(agent).await.len();
+
+        let ids = |task: Option<&str>, context: Option<&str>| {
+            let mut message = text("hi");
+            if let Some(task) = task {
+                message["message"]["taskId"] = json!(task);
+            }
+            if let Some(context) = context {
+                message["message"]["contextId"] = json!(context);
+            }
+            rpc(agent.send(), message)
+        };
+        let attempts = [
+            rpc(agent.get(), json!({ "id": id })),
+            rpc(
+                agent.method("CancelTask", "tasks/cancel"),
+                json!({ "id": id }),
+            ),
+            rpc(
+                agent.method("SubscribeToTask", "tasks/resubscribe"),
+                json!({ "id": id }),
+            ),
+            ids(Some(id), None),
+            ids(None, Some(context)),
+            rpc(agent.get(), json!({ "id": "a-task-nobody-made" })),
+        ];
+        for attempt in &attempts {
+            let (s, answer) = w.post(agent, &ben_key, attempt).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{attempt}: {answer}");
+            assert_eq!(answer["error"]["code"], -32001, "{answer}");
+            assert_eq!(answer["id"], 1, "{answer}");
+        }
+        // Nothing of Ben's reached the agent, and Ana still has her task.
+        assert_eq!(w.calls(agent).await.len(), before);
+        let (s, mine) = w
+            .post(agent, &ana_key, &rpc(agent.get(), json!({ "id": id })))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{mine}");
+        assert_eq!(mine["result"]["id"], id);
+    }
+}

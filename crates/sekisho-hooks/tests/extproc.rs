@@ -765,7 +765,6 @@ async fn an_mcp_endpoint_takes_only_its_own_tokens_and_keys() {
         (mcp, &other, false),
         ("/env/data-team/openai/v1/chat/completions", &own, false),
         ("/env/data-team/a2a/triage", &own, false),
-        ("/env/data-team/a2a/triage", &cli, true),
     ] {
         let authorization = if token.starts_with("Bearer ") {
             token.clone()
@@ -786,4 +785,11 @@ async fn an_mcp_endpoint_takes_only_its_own_tokens_and_keys() {
             );
         }
     }
+    // A CLI token is let in on an A2A route; the rig lists no such agent, so
+    // the stream ends with the 404 the hook would have given.
+    let answer = headers_answer(&rig, "/env/data-team/a2a/triage", &format!("Bearer {cli}")).await;
+    assert_eq!(
+        answer.immediate_body(),
+        serde_json::json!({ "error": "not_found", "reason": "no_such_agent" })
+    );
 }

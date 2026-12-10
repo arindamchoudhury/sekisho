@@ -7,6 +7,7 @@
 //! [`upstream_oauth`] and [`stand_in_hooks`] stand in for MCP servers, their
 //! authorization server and Sekisho's gateway hooks.
 
+pub mod a2a_agent;
 pub mod agents;
 pub mod eventstream;
 pub mod fake_dex;

@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use prost_types::value::Kind;
+use sekisho_a2a::rules::A2aVersion;
 use sekisho_core::access::can_use;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
@@ -39,7 +40,7 @@ use sekisho_proto::ext_proc::{
     HttpHeaders, ImmediateResponse, ProcessingRequest, ProcessingResponse, StreamedBodyResponse,
     TrailersResponse,
 };
-use sekisho_store::Store;
+use sekisho_store::{EnvAgent, Store};
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
@@ -47,6 +48,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
+use crate::a2a_guard::{A2aStream, Step as A2aStep};
 use crate::cache::AuthCache;
 use crate::credential::{Accept, Authenticated, Refusal, authenticate, refusal};
 use crate::drain::Drain;
@@ -157,6 +159,8 @@ async fn guard(
     let mut credential: Option<Credential> = None;
     // Set for an MCP route.
     let mut mcp: Option<McpStream> = None;
+    // Set for an A2A route.
+    let mut a2a: Option<A2aStream> = None;
     let mut idle = tokio::time::interval(IDLE_CHECK);
     idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Finished when this function ends, however it ends.
@@ -174,11 +178,12 @@ async fn guard(
                 return;
             }
             // An MCP stream may be idle for hours: look for its end.
-            _ = idle.tick(), if mcp.is_some() => {
+            _ = idle.tick(), if mcp.is_some() || a2a.is_some() => {
                 let reason = credential
                     .as_ref()
                     .and_then(|c| stopped(&cache, c, clock()))
-                    .or_else(|| mcp.as_ref().and_then(|m| m.ended(&cache)));
+                    .or_else(|| mcp.as_ref().and_then(|m| m.ended(&cache)))
+                    .or_else(|| a2a.as_ref().and_then(|a| a.ended(&cache)));
                 if let Some(reason) = reason {
                     let _ = tx.try_send(Ok(refuse(reason)));
                     return;
@@ -196,11 +201,12 @@ async fn guard(
         if let (None, Message::RequestHeaders(headers)) = (&credential, &message) {
             let authorization = authorization(headers);
             let endpoint = mcp_endpoint(&cache, headers);
+            let a2a_target = a2a_endpoint(&cache, headers);
             let accept = endpoint
                 .as_ref()
                 .map_or(Accept::Sekisho, |(_, resource)| Accept::Resource(resource));
             let authorization = authorization.as_deref();
-            match authenticate(&cache, &store, authorization, clock(), accept).await {
+            let user = match authenticate(&cache, &store, authorization, clock(), accept).await {
                 Authenticated::Key { key, owner } => {
                     if let Some((env, _)) = endpoint {
                         let caller = Caller {
@@ -210,6 +216,7 @@ async fn guard(
                         mcp = Some(McpStream::new(env, caller, key.personal_connections));
                     }
                     credential = Some(Credential::Key(key.id));
+                    owner.id
                 }
                 Authenticated::Session { user, session } => {
                     if let Some((env, _)) = endpoint {
@@ -223,6 +230,7 @@ async fn guard(
                         user: user.id,
                         session,
                     });
+                    user.id
                 }
                 Authenticated::Refused(refused) => {
                     let reason = match refused {
@@ -233,6 +241,19 @@ async fn guard(
                     let _ = tx.send(Ok(refuse(reason))).await;
                     return;
                 }
+            };
+            match a2a_target {
+                Some(A2aEndpoint::Agent(env, agent, version)) => {
+                    a2a = Some(A2aStream::new(env, *agent, version, user));
+                }
+                // The agent was removed since the hook let the call in.
+                Some(A2aEndpoint::Missing) => {
+                    let _ = tx
+                        .send(Ok(immediate(404, "not_found", "no_such_agent")))
+                        .await;
+                    return;
+                }
+                None => {}
             }
         }
         // Checked before every answer, so a revocation lands on the next chunk.
@@ -240,10 +261,26 @@ async fn guard(
             None => Some("unknown_key"),
             Some(credential) => stopped(&cache, credential, clock()),
         }
-        .or_else(|| mcp.as_ref().and_then(|stream| stream.ended(&cache)));
+        .or_else(|| mcp.as_ref().and_then(|stream| stream.ended(&cache)))
+        .or_else(|| a2a.as_ref().and_then(|stream| stream.ended(&cache)));
         if let Some(reason) = refused {
             let _ = tx.send(Ok(refuse(reason))).await;
             return; // ending the stream tells agentgateway nothing more comes
+        }
+        if let Some(stream) = &mut a2a {
+            // An A2A route has no spend to tally.
+            match stream.handle(&store, clock(), message).await {
+                A2aStep::Send(response) => {
+                    if tx.send(Ok(response)).await.is_err() {
+                        return;
+                    }
+                }
+                A2aStep::Last(response) => {
+                    let _ = tx.send(Ok(response)).await;
+                    return;
+                }
+            }
+            continue;
         }
         if let Some(stream) = &mut mcp {
             // An MCP route has no spend to tally.
@@ -331,6 +368,34 @@ fn mcp_endpoint(cache: &AuthCache, headers: &HttpHeaders) -> Option<(EnvName, St
     }
 }
 
+/// What an A2A route's request is for.
+enum A2aEndpoint {
+    Agent(EnvName, Box<EnvAgent>, A2aVersion),
+    /// The agent isn't listed, or has no interface, now.
+    Missing,
+}
+
+/// The agent the request is for, if it is for an A2A route (not a card).
+fn a2a_endpoint(cache: &AuthCache, headers: &HttpHeaders) -> Option<A2aEndpoint> {
+    let path = header(headers, ":path")?;
+    let path = path.split_once('?').map_or(path.as_str(), |(path, _)| path);
+    let RouteKind::A2a {
+        env,
+        agent,
+        card: false,
+    } = RouteKind::of(path)?
+    else {
+        return None;
+    };
+    let found = cache
+        .a2a_agent(&env, agent.as_str())
+        .and_then(|a| a.callable().map(|i| i.version).map(|v| (a, v)));
+    Some(match found {
+        Some((agent, version)) => A2aEndpoint::Agent(env, Box::new(agent), version),
+        None => A2aEndpoint::Missing,
+    })
+}
+
 /// The `authorization` request header.
 fn authorization(headers: &HttpHeaders) -> Option<String> {
     header(headers, "authorization")
@@ -338,7 +403,7 @@ fn authorization(headers: &HttpHeaders) -> Option<String> {
 
 /// The one header called `name`. Ordinary headers arrive as `raw_value`
 /// bytes; `value` is accepted too.
-fn header(headers: &HttpHeaders, name: &str) -> Option<String> {
+pub(crate) fn header(headers: &HttpHeaders, name: &str) -> Option<String> {
     let mut found = headers
         .headers
         .as_ref()?
@@ -372,7 +437,7 @@ fn echo(body: HttpBody) -> BodyResponse {
 
 /// Lets each phase continue; body chunks are echoed as streamed responses,
 /// as `fullDuplexStreamed` requires.
-fn answer(message: Message) -> ProcessingResponse {
+pub(crate) fn answer(message: Message) -> ProcessingResponse {
     let response = match message {
         Message::RequestHeaders(_) => Answer::RequestHeaders(HeadersResponse::default()),
         Message::ResponseHeaders(_) => Answer::ResponseHeaders(HeadersResponse::default()),
@@ -392,7 +457,7 @@ fn refuse(reason: &'static str) -> ProcessingResponse {
 }
 
 /// Ends the request or stream with `code` and a JSON error.
-fn immediate(code: i32, error: &str, reason: &'static str) -> ProcessingResponse {
+pub(crate) fn immediate(code: i32, error: &str, reason: &'static str) -> ProcessingResponse {
     let body = serde_json::json!({ "error": error, "reason": reason }).to_string();
     ProcessingResponse {
         response: Some(Answer::ImmediateResponse(ImmediateResponse {
