@@ -668,6 +668,84 @@ async fn a_quarantined_agent_ends_the_call_within_two_seconds() {
     );
 }
 
+/// A call to an agent that never finishes, with `lose` done to the caller's
+/// access half a second in: how long it lasted, and what it said.
+async fn call_ended_by(
+    r: &Rig,
+    who: &Subject,
+    lose: impl std::future::Future<Output = ()>,
+) -> (Duration, CallToolResult) {
+    let started = Instant::now();
+    let (answer, ()) = tokio::join!(
+        r.call(who, "ask_weather", json!({"message": "forever"})),
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            lose.await;
+            r.hooks.cache.reload(&r.w.store).await.unwrap();
+        }
+    );
+    (started.elapsed(), answer)
+}
+
+#[tokio::test]
+async fn a_person_who_is_disabled_has_the_call_ended_within_two_seconds() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    let ana = r.session(r.w.user);
+    let (took, answer) = call_ended_by(&r, &ana, async {
+        r.w.store
+            .set_disabled(&r.w.user, true, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+    })
+    .await;
+    assert!(took < Duration::from_millis(500 + 2000), "{took:?}");
+    assert!(is_error(&answer), "{}", text(&answer));
+    assert!(
+        text(&answer).contains("no longer have access"),
+        "{}",
+        text(&answer)
+    );
+}
+
+#[tokio::test]
+async fn a_person_who_leaves_the_environments_group_has_the_call_ended_within_two_seconds() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    let ana = r.session(r.w.user);
+    let (took, answer) = call_ended_by(&r, &ana, async {
+        // The identity provider no longer lists any group at their next sign-in.
+        let again = sekisho_testkit::people::person(&r.w.store, "ada@example.com", &[]).await;
+        assert_eq!(again, r.w.user, "the same person");
+    })
+    .await;
+    assert!(took < Duration::from_millis(500 + 2000), "{took:?}");
+    assert!(is_error(&answer), "{}", text(&answer));
+    assert!(
+        text(&answer).contains("no longer have access"),
+        "{}",
+        text(&answer)
+    );
+}
+
+#[tokio::test]
+async fn a_key_revoked_during_a_call_ends_it_within_two_seconds() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    let key = r.key(r.w.user, false).await;
+    let SubjectCredential::Key { id, .. } = &key.credential else {
+        panic!("a key");
+    };
+    let (took, answer) = call_ended_by(&r, &key, async {
+        r.w.store.revoke_key(id).await.unwrap();
+    })
+    .await;
+    assert!(took < Duration::from_millis(500 + 2000), "{took:?}");
+    assert!(is_error(&answer), "{}", text(&answer));
+    assert!(
+        text(&answer).contains("key can no longer"),
+        "{}",
+        text(&answer)
+    );
+}
+
 #[tokio::test]
 async fn a_shutdown_ends_a_call_as_the_time_limit_does() {
     let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;

@@ -109,6 +109,37 @@ async fn a_token_the_server_refuses_is_found_before_the_next_call() {
     assert!(connection(&w).await.needs_sign_in);
 }
 
+/// What a check of a connection to a server that fails leaves as it was.
+async fn failing_server_changes_nothing(path: &str) {
+    let w = world(vec![("notes", path.into(), &plain)], true).await;
+    w.connect("notes").await;
+    age_connection(&w).await;
+    let before = connection(&w).await;
+    let asked = requests(&w, "notes").await;
+
+    check_now(&w.state, &person(&w), &env(), true)
+        .await
+        .unwrap();
+    assert!(requests(&w, "notes").await > asked, "the server was asked");
+    let after = connection(&w).await;
+    assert!(!after.needs_sign_in);
+    assert_eq!(after.wanted_scopes, before.wanted_scopes);
+    assert_eq!(after.scopes, before.scopes);
+}
+
+#[tokio::test]
+async fn a_server_that_answers_500_changes_nothing() {
+    failing_server_changes_nothing("/mcp/notes/auth-oauth/broken").await;
+}
+
+#[tokio::test]
+async fn a_server_that_never_answers_changes_nothing_and_the_check_ends() {
+    let started = std::time::Instant::now();
+    failing_server_changes_nothing("/mcp/notes/auth-oauth/hang").await;
+    // Sekisho gives a check ASKS_FOR, and no more.
+    assert!(started.elapsed() < sekisho_mcp::check::ASKS_FOR * 2);
+}
+
 #[tokio::test]
 async fn a_connection_is_checked_once_in_ten_minutes_by_any_replica() {
     let w = world(vec![("notes", NOTES.into(), &plain)], true).await;

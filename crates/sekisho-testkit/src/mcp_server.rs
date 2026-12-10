@@ -8,7 +8,9 @@
 //!   anyone, as some servers do;
 //! - `scope-a.b` answers 403 `insufficient_scope` to a token without both;
 //! - `fake-heading` adds a `[github]` line to the instructions;
-//! - `no-list-changed` offers no notice when its tools change.
+//! - `no-list-changed` offers no notice when its tools change;
+//! - `broken` answers 500 and `hang` never answers, to a request that
+//!   passed the checks above.
 //!
 //! The tools: `whoami` (every request header), `echo`, `count` (per
 //! session), `slow` (progress every 5 s, `steps` times), `task` (an MCP task
@@ -150,6 +152,14 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
                 );
             }
         }
+    }
+
+    if modes.contains(&"broken") {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if modes.contains(&"hang") {
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
 
     let service = servers
