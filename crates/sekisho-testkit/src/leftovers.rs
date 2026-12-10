@@ -142,7 +142,15 @@ mod tests {
         let removed = remove_leftovers().await;
 
         let left = |id: String| async move {
-            docker(&["ps", "--all", "--quiet", "--no-trunc", "--filter", &format!("id={id}")]).await
+            docker(&[
+                "ps",
+                "--all",
+                "--quiet",
+                "--no-trunc",
+                "--filter",
+                &format!("id={id}"),
+            ])
+            .await
         };
         let new_left = left(new_id.clone()).await;
         docker(&["rm", "--force", "--volumes", &new_id]).await;
