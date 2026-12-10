@@ -288,8 +288,10 @@ Every task request goes through the same checks as a call on the A2A route.
 
 Checked on a running stack with a 2026-07-28 client that declares the
 extension, beside another MCP server: a finished task, a cancelled one and
-another person's. **Not yet checked by hand:** that Claude Code's terminal app
-sends the task to the background and shows the answer when it arrives.
+another person's. Checked by hand with Claude Code 2.1.341's terminal app: a
+six-minute agent call went to the background after about 10 seconds, and its
+answer arrived in the chat when the agent finished. Other clients and
+versions haven't been tried.
 
 ## Limits
 
