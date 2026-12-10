@@ -196,3 +196,95 @@ async fn what_reaches_an_agent_is_logged_and_its_card_shares_the_path() {
         .unwrap();
     assert_eq!(wrong.status(), 404);
 }
+
+fn state_of(answer: &Value) -> &str {
+    answer["result"]["status"]["state"]
+        .as_str()
+        .or_else(|| answer["result"]["task"]["status"]["state"].as_str())
+        .unwrap_or_else(|| panic!("no state in {answer}"))
+}
+
+#[tokio::test]
+async fn a_task_can_work_for_a_while_end_in_any_state_and_refuse_to_be_canceled() {
+    let base = start().await;
+
+    // `later:MS:X` works for MS milliseconds, then is what X makes it.
+    let sent = rpc(
+        &base,
+        "legacy",
+        "message/send",
+        message("later:300:done:the answer"),
+    )
+    .await;
+    assert_eq!(state_of(&sent), "working");
+    let id = sent["result"]["id"].as_str().unwrap().to_owned();
+    let early = rpc(&base, "legacy", "tasks/get", json!({ "id": id })).await;
+    assert_eq!(state_of(&early), "working");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let late = rpc(&base, "legacy", "tasks/get", json!({ "id": id })).await;
+    assert_eq!(state_of(&late), "completed");
+    assert_eq!(
+        late["result"]["artifacts"][0]["parts"][0]["text"],
+        "the answer"
+    );
+
+    // `state:NAME:SAID` is a task in that state, with that status message.
+    for name in ["submitted", "auth-required", "rejected", "canceled"] {
+        let sent = rpc(
+            &base,
+            "weather",
+            "SendMessage",
+            message(&format!("state:{name}:because")),
+        )
+        .await;
+        let wire = format!("TASK_STATE_{}", name.to_ascii_uppercase());
+        assert_eq!(state_of(&sent), wire, "{name}");
+        assert_eq!(
+            sent["result"]["task"]["status"]["message"]["parts"][0]["text"],
+            "because"
+        );
+    }
+
+    // A canceled task stays canceled; `nocancel:` can't be.
+    let sent = rpc(
+        &base,
+        "weather",
+        "SendMessage",
+        message("later:60000:done:x"),
+    )
+    .await;
+    let id = sent["result"]["task"]["id"].as_str().unwrap().to_owned();
+    let canceled = rpc(&base, "weather", "CancelTask", json!({ "id": id })).await;
+    assert_eq!(state_of(&canceled), "TASK_STATE_CANCELED");
+    let after = rpc(&base, "weather", "GetTask", json!({ "id": id })).await;
+    assert_eq!(state_of(&after), "TASK_STATE_CANCELED");
+
+    let sent = rpc(
+        &base,
+        "weather",
+        "SendMessage",
+        message("later:60000:nocancel:done:x"),
+    )
+    .await;
+    let id = sent["result"]["task"]["id"].as_str().unwrap().to_owned();
+    let refused = rpc(&base, "weather", "CancelTask", json!({ "id": id })).await;
+    assert_eq!(refused["error"]["code"], -32002);
+    let still = rpc(&base, "weather", "GetTask", json!({ "id": id })).await;
+    assert_eq!(state_of(&still), "TASK_STATE_WORKING");
+}
+
+#[tokio::test]
+async fn an_answer_can_be_held_back_and_then_names_no_task() {
+    let base = start().await;
+    let started = std::time::Instant::now();
+    let sent = rpc(
+        &base,
+        "weather",
+        "SendMessage",
+        message("wait:400:say:late hello"),
+    )
+    .await;
+    assert!(started.elapsed() >= Duration::from_millis(400));
+    assert_eq!(sent["result"]["message"]["parts"][0]["text"], "late hello");
+    assert!(sent["result"]["task"].is_null());
+}

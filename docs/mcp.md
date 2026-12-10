@@ -315,6 +315,11 @@ An agent that answers with a message and no task has no conversation.
 token gets a progress note at least every 20 seconds. If the agent isn't done,
 the call ends with "still working", and the conversation ID: call
 `agent_result` with it, as often as wanted. The message is sent once.
+The gateway waits up to 300 seconds for a reply on the endpoint (agentgateway's
+own default is 10), so a call to Sekisho's tools can last its 270 seconds.
+
+A client that declares the MCP tasks extension is given a task after 10 seconds
+instead: see [long calls as MCP tasks](a2a-agents.md#long-calls-as-mcp-tasks).
 
 **What is not cancelled.** A client that cancels a call, or goes away,
 stops waiting: Sekisho doesn't send `CancelTask`, so the agent's work goes on

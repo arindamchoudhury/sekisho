@@ -28,6 +28,15 @@
 //!   `http` one, `file:`, `javascript:` and `data:` ones, a 10-byte file and
 //!   a 300 KiB one.
 //! - `big:N`: a completed task whose artifact is `N` bytes of text.
+//! - `state:NAME:SAID`: a task in that state (`submitted`, `working`,
+//!   `input-required`, `auth-required`, `completed`, `failed`, `canceled`,
+//!   `rejected`), whose status message says SAID when it isn't empty.
+//! - `later:MS:X`: a task that is working until MS milliseconds after it was
+//!   made, and then what X makes it. `GetTask` answers accordingly, a stream
+//!   keeps sending `working` until then, and a send answers `working`.
+//! - `nocancel:X` (after `later:MS:`): as X, but `CancelTask` is refused with
+//!   `-32002`. Any other task is canceled by `CancelTask`, and stays so.
+//! - `wait:MS:X` (sends that aren't streamed): X, answered MS milliseconds late.
 //! - anything else: one answer, a completed task with nothing in it.
 //!
 //! A task keeps the text it was made with, so `GetTask` answers as the
@@ -40,7 +49,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::Router;
@@ -60,8 +69,47 @@ enum Version {
     V10,
 }
 
-/// `(agent, task id)` to the task's context ID and the text it began with.
-type Tasks = Arc<Mutex<HashMap<(String, String), (String, String)>>>;
+/// A task: its context ID, the text it began with and when it was made.
+#[derive(Clone)]
+struct Made {
+    context: String,
+    text: String,
+    at: Instant,
+}
+
+/// `(agent, task id)` to the task.
+type Tasks = Arc<Mutex<HashMap<(String, String), Made>>>;
+
+/// `later:MS:X` is how long the task works, and X.
+fn split_later(text: &str) -> (Duration, &str) {
+    text.strip_prefix("later:")
+        .and_then(|rest| rest.split_once(':'))
+        .and_then(|(ms, inner)| Some((Duration::from_millis(ms.parse().ok()?), inner)))
+        .unwrap_or((Duration::ZERO, text))
+}
+
+/// What the task is by now: the text it is answered by, `None` while it works.
+fn settled(text: &str, age: Duration) -> Option<&str> {
+    let (wait, inner) = split_later(text);
+    (age >= wait).then_some(inner)
+}
+
+fn strip_nocancel(text: &str) -> &str {
+    text.strip_prefix("nocancel:").unwrap_or(text)
+}
+
+/// A kind that says something when it ends.
+fn says(text: &str) -> bool {
+    let text = strip_nocancel(text);
+    text.starts_with("say:")
+        || text.starts_with("done:")
+        || text.starts_with("needs:")
+        || text.starts_with("fail:")
+        || text.starts_with("state:")
+        || text.starts_with("big:")
+        || text == "data"
+        || text == "files"
+}
 
 #[derive(Clone, Default)]
 struct Agents {
@@ -186,9 +234,16 @@ fn artifact(version: Version, parts: Vec<Value>) -> Value {
 
 /// The task as `text` makes it: what `GetTask` and the end of a stream say.
 fn finished(version: Version, id: &str, context: &str, text: &str) -> Value {
+    let text = strip_nocancel(text);
     let mut task = task(version, id, context, "completed");
     let state = |name: &str| state_name(version, name);
-    if let Some(said) = text.strip_prefix("needs:") {
+    if let Some(rest) = text.strip_prefix("state:") {
+        let (name, said) = rest.split_once(':').unwrap_or((rest, ""));
+        task["status"] = json!({ "state": state(name) });
+        if !said.is_empty() {
+            task["status"]["message"] = message(version, said);
+        }
+    } else if let Some(said) = text.strip_prefix("needs:") {
         task["status"] =
             json!({ "state": state("input-required"), "message": message(version, said) });
     } else if let Some(said) = text.strip_prefix("fail:") {
@@ -229,6 +284,13 @@ fn finished(version: Version, id: &str, context: &str, text: &str) -> Value {
 
 /// What a send answers: a message for `say:`, else the task, finished.
 fn send_result(version: Version, id: &str, context: &str, text: &str) -> Value {
+    let Some(text) = settled(text, Duration::ZERO) else {
+        let task = task(version, id, context, "working");
+        return match version {
+            Version::V10 => json!({ "task": task }),
+            Version::V03 => task,
+        };
+    };
     if let Some(said) = text.strip_prefix("say:") {
         return match version {
             Version::V10 => json!({ "message": message(version, said) }),
@@ -300,10 +362,10 @@ async fn call(
     if path != agent {
         return StatusCode::NOT_FOUND.into_response();
     }
-    rpc(&agents, &agent, &bytes)
+    rpc(&agents, &agent, &bytes).await
 }
 
-fn rpc(agents: &Agents, agent: &str, bytes: &Bytes) -> Response {
+async fn rpc(agents: &Agents, agent: &str, bytes: &Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<Value>(bytes) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -329,17 +391,36 @@ fn rpc(agents: &Agents, agent: &str, bytes: &Bytes) -> Response {
             .get(&(agent.to_owned(), task.to_owned()))
             .cloned()
     };
-    let known_context = |task: &str| known(task).map(|(context, _)| context);
+    let known_context = |task: &str| known(task).map(|made| made.context);
     match method {
         "GetTask" | "tasks/get" | "CancelTask" | "tasks/cancel" => {
             let task_id = params["id"].as_str().unwrap_or_default();
-            let Some((context, text)) = known(task_id) else {
+            let Some(made) = known(task_id) else {
                 return not_found(&id);
             };
+            let context = made.context;
             let answer = if method.contains("ancel") {
+                if made.text.contains("nocancel:") {
+                    return Json(json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": { "code": -32002, "message": "Task cannot be canceled" },
+                    }))
+                    .into_response();
+                }
+                if let Some(kept) = agents
+                    .tasks
+                    .lock()
+                    .unwrap()
+                    .get_mut(&(agent.to_owned(), task_id.to_owned()))
+                {
+                    kept.text = "state:canceled:".to_owned();
+                }
                 task(version, task_id, &context, "canceled")
             } else {
-                finished(version, task_id, &context, &text)
+                match settled(&made.text, made.at.elapsed()) {
+                    Some(text) => finished(version, task_id, &context, text),
+                    None => task(version, task_id, &context, "working"),
+                }
             };
             Json(envelope(&id, answer)).into_response()
         }
@@ -374,10 +455,22 @@ fn rpc(agents: &Agents, agent: &str, bytes: &Bytes) -> Response {
                     (format!("task-{agent}-{n}"), context)
                 }
             };
-            let text = text_of(params);
+            let mut text = text_of(params);
+            let held = text.strip_prefix("wait:").and_then(|rest| {
+                let (ms, inner) = rest.split_once(':')?;
+                Some((ms.parse::<u64>().ok()?, inner.to_owned()))
+            });
+            if let Some((ms, inner)) = held {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                text = inner;
+            }
             agents.tasks.lock().unwrap().insert(
                 (agent.to_owned(), task_id.clone()),
-                (context.clone(), text.clone()),
+                Made {
+                    context: context.clone(),
+                    text: text.clone(),
+                    at: Instant::now(),
+                },
             );
             if streaming {
                 return stream(agents, agent, version, id, task_id, context, &text);
@@ -405,7 +498,8 @@ fn stream(
     context: String,
     text: &str,
 ) -> Response {
-    let (updates, forever, breaks) = match text {
+    let (wait, text) = split_later(text);
+    let (mut updates, forever, breaks) = match text {
         "forever" => (u64::MAX, true, false),
         "drop" => (1, false, true),
         other => (
@@ -417,15 +511,12 @@ fn stream(
             false,
         ),
     };
+    if !wait.is_zero() {
+        updates = ((wait.as_millis() / INTERVAL.as_millis()) as u64).max(1);
+    }
     let (log, agent) = (agents.log.clone(), agent.to_owned());
     // The kinds that say something end the stream with what they say.
-    let says = text.starts_with("say:")
-        || text.starts_with("done:")
-        || text.starts_with("needs:")
-        || text.starts_with("fail:")
-        || text.starts_with("big:")
-        || text == "data"
-        || text == "files";
+    let says = says(text);
     let text = text.to_owned();
     // The channel carries an error too: a broken stream is one to the client.
     let (etx, erx) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);

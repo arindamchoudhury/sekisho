@@ -254,6 +254,43 @@ own, which only the person who started it can use. A call waits up to 270
 seconds, then says the agent is still working; cancelling a call doesn't
 cancel the agent's task.
 
+### Long calls as MCP tasks
+
+A client that speaks MCP 2026-07-28 and declares the
+`io.modelcontextprotocol/tasks` extension **on the request** gets a task
+instead of a wait. When the agent has named its task but not answered within
+10 seconds, the call returns a task that polls every 5 seconds. A client that
+doesn't declare the extension on that request, or speaks 2025-11-25, gets the
+plain call above, and so does one whose agent answers within 10 seconds or
+never names a task. It applies to `ask_<agent>` and `agent_result`.
+
+- **The task's ID is the conversation ID.** Nothing more is stored, so any
+  Sekisho replica answers the polls. Through the environment's endpoint the
+  gateway shows it as `sekisho+<conversation ID>`. The task lives as long as
+  the conversation: 30 days from its last use, which each poll renews.
+- **`tasks/get`** asks the agent with one `GetTask` and shows the result as a
+  plain call would. An agent that is working stays `working`. One that is
+  completed, wants input or authorization, failed or refused the work ends
+  the MCP task as `completed`, with the result a plain call gives (an error
+  result for the last three, as the specification counts that as completed).
+  An agent that wants input ends the task with a result that asks for it, and
+  the `ask` tool continues the conversation. A canceled task is `cancelled`.
+  An agent that can't be reached for one poll is `working`, with a note, and
+  is asked again. An answer that is no good, an agent that was removed or
+  quarantined, or a person who lost access ends the task as `failed`.
+- **`tasks/cancel`** sends `CancelTask` to the agent, because the person asked
+  for it. An agent that refuses gives an error, and the task goes on.
+- **`tasks/update`** is refused: a task never asks for input.
+- A task that isn't yours, never was, or has expired gets the same answer:
+  "There is no such task."
+
+Every task request goes through the same checks as a call on the A2A route.
+
+Checked on a running stack with a 2026-07-28 client that declares the
+extension, beside another MCP server: a finished task, a cancelled one and
+another person's. **Not yet checked by hand:** that Claude Code's terminal app
+sends the task to the background and shows the answer when it arrives.
+
 ## Limits
 
 - Only JSON-RPC. An agent with only REST or gRPC has no route.

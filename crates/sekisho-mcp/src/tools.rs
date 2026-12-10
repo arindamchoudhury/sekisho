@@ -47,7 +47,10 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::check::may_connect;
+#[path = "tasks.rs"]
+mod tasks;
 use crate::{McpState, connect_link};
+pub use tasks::{Called, TASK_AFTER};
 
 /// The most characters a tool's description has.
 pub const DESCRIPTION_LIMIT: usize = 2000;
@@ -72,6 +75,9 @@ pub struct Tools {
     settings: Settings,
     /// How often a running call checks that its caller may go on.
     pub watch_every: Duration,
+    /// How long a call waits before it becomes a task for a client that
+    /// declared tasks.
+    pub task_after: Duration,
     shutdown: watch::Receiver<bool>,
 }
 
@@ -84,6 +90,8 @@ pub struct Call {
     pub progress: Option<mpsc::UnboundedSender<String>>,
     /// Ready when the client cancels the call.
     pub cancelled: Pin<Box<dyn Future<Output = ()> + Send>>,
+    /// The client declared `io.modelcontextprotocol/tasks` on this request.
+    pub tasks: bool,
 }
 
 impl Call {
@@ -92,6 +100,7 @@ impl Call {
             subject,
             progress: None,
             cancelled: Box::pin(std::future::pending()),
+            tasks: false,
         }
     }
 }
@@ -113,6 +122,10 @@ impl Who {
 
 fn failure(text: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(text.into())])
+}
+
+fn fail(text: impl Into<String>) -> Called {
+    Called::Result(failure(text))
 }
 
 fn schema(value: Value) -> std::sync::Arc<JsonObject> {
@@ -175,6 +188,7 @@ impl Tools {
             hooks,
             settings,
             watch_every: WATCH_EVERY,
+            task_after: TASK_AFTER,
             shutdown,
         }
     }
@@ -321,52 +335,55 @@ impl Tools {
     /// Runs one tool. An error is a result with `is_error`, which the model
     /// reads; nothing here is a protocol error.
     pub async fn call(&self, mut call: Call, name: &str, args: JsonObject) -> CallToolResult {
+        // Only a call that may become a task can be answered with one.
+        call.tasks = false;
+        match self.dispatch(call, name, args).await {
+            Called::Result(result) => result,
+            Called::Task(_) => failure(UNAVAILABLE),
+        }
+    }
+
+    async fn dispatch(&self, mut call: Call, name: &str, args: JsonObject) -> Called {
         let who = match self.who(&call.subject).await {
             Ok(who) => who,
             Err(error) => {
                 warn!(%error, "a tool call couldn't read the environment");
-                return failure(UNAVAILABLE);
+                return fail(UNAVAILABLE);
             }
         };
         if let Some(target) = name.strip_prefix("ask_") {
             return self.ask(&mut call, &who, target, &args).await;
         }
-        match name {
-            "agent_result" => self.result(&mut call, &who, &args).await,
+        Called::Result(match name {
+            "agent_result" => return self.result(&mut call, &who, &args).await,
             "connect" => self.connect(&who, &args).await,
             _ => failure(format!("There is no tool called {name}.")),
-        }
+        })
     }
 
-    async fn ask(
-        &self,
-        call: &mut Call,
-        who: &Who,
-        target: &str,
-        args: &JsonObject,
-    ) -> CallToolResult {
+    async fn ask(&self, call: &mut Call, who: &Who, target: &str, args: &JsonObject) -> Called {
         let Some(message) = args
             .get("message")
             .and_then(Value::as_str)
             .filter(|m| !m.is_empty())
         else {
-            return failure("Say what to ask in message.");
+            return fail("Say what to ask in message.");
         };
         let agent = match self.agents(who).await {
             Ok(agents) => agents.into_iter().find(|a| a.target == target),
             Err(error) => {
                 warn!(%error, "a tool call couldn't read the agents");
-                return failure(UNAVAILABLE);
+                return fail(UNAVAILABLE);
             }
         };
         let Some(agent) = agent else {
-            return failure(NO_AGENT);
+            return fail(NO_AGENT);
         };
         let previous = match args.get("conversation_id") {
             None | Some(Value::Null) => None,
             Some(id) => {
                 let Some(id) = id.as_str().and_then(|id| Uuid::parse_str(id).ok()) else {
-                    return failure(UNKNOWN_CONVERSATION);
+                    return fail(UNKNOWN_CONVERSATION);
                 };
                 match self
                     .mcp
@@ -375,10 +392,10 @@ impl Tools {
                     .await
                 {
                     Ok(Some(conversation)) => Some(conversation),
-                    Ok(None) => return failure(UNKNOWN_CONVERSATION),
+                    Ok(None) => return fail(UNKNOWN_CONVERSATION),
                     Err(error) => {
                         warn!(%error, "a tool call couldn't read the conversation");
-                        return failure(UNAVAILABLE);
+                        return fail(UNAVAILABLE);
                     }
                 }
             }
@@ -404,13 +421,13 @@ impl Tools {
             .await
     }
 
-    async fn result(&self, call: &mut Call, who: &Who, args: &JsonObject) -> CallToolResult {
+    async fn result(&self, call: &mut Call, who: &Who, args: &JsonObject) -> Called {
         let Some(id) = args
             .get("conversation_id")
             .and_then(Value::as_str)
             .and_then(|id| Uuid::parse_str(id).ok())
         else {
-            return failure(UNKNOWN_CONVERSATION);
+            return fail(UNKNOWN_CONVERSATION);
         };
         let now = self.now();
         let entry = match self
@@ -420,21 +437,21 @@ impl Tools {
             .await
         {
             Ok(Some(entry)) => entry,
-            Ok(None) => return failure(UNKNOWN_CONVERSATION),
+            Ok(None) => return fail(UNKNOWN_CONVERSATION),
             Err(error) => {
                 warn!(%error, "a tool call couldn't read the conversation");
-                return failure(UNAVAILABLE);
+                return fail(UNAVAILABLE);
             }
         };
         let agent = match self.agents(who).await {
             Ok(agents) => agents.into_iter().find(|a| a.entry_id == entry),
             Err(error) => {
                 warn!(%error, "a tool call couldn't read the agents");
-                return failure(UNAVAILABLE);
+                return fail(UNAVAILABLE);
             }
         };
         let Some(agent) = agent else {
-            return failure(NO_AGENT);
+            return fail(NO_AGENT);
         };
         let conversation = match self
             .mcp
@@ -443,14 +460,14 @@ impl Tools {
             .await
         {
             Ok(Some(conversation)) => conversation,
-            Ok(None) => return failure(UNKNOWN_CONVERSATION),
+            Ok(None) => return fail(UNKNOWN_CONVERSATION),
             Err(error) => {
                 warn!(%error, "a tool call couldn't read the conversation");
-                return failure(UNAVAILABLE);
+                return fail(UNAVAILABLE);
             }
         };
         let Some(task) = conversation.task_id else {
-            return failure("This conversation has no task whose answer can be fetched.");
+            return fail("This conversation has no task whose answer can be fetched.");
         };
         let job = Job::Fetch {
             task,
@@ -561,9 +578,9 @@ impl Tools {
         agent: &EnvAgent,
         conversation: Option<Uuid>,
         job: Job<'_>,
-    ) -> CallToolResult {
+    ) -> Called {
         let Some(interface) = agent.callable().cloned() else {
-            return failure(NO_AGENT);
+            return fail(NO_AGENT);
         };
         let transport = Via {
             tools: self,
@@ -575,6 +592,9 @@ impl Tools {
             transport: &transport,
             settings: self.settings,
         };
+        // A fetch already has its task; a question has one when the agent
+        // names it.
+        let (named, named_rx) = watch::channel(matches!(job, Job::Fetch { .. }));
         let mut saw = Saw {
             tools: self,
             who,
@@ -583,7 +603,9 @@ impl Tools {
             conversation,
             progress: call.progress.clone(),
             task: None,
+            named,
         };
+        let tasks = call.tasks;
         let ended = {
             let work = async {
                 match &job {
@@ -597,24 +619,27 @@ impl Tools {
                 result = work => Ended::Finished(result),
                 () = &mut call.cancelled => Ended::Cancelled,
                 reason = self.watch(who, &agent.target) => Ended::Lost(reason),
+                () = self.becomes_task(tasks, named_rx) => Ended::Task,
                 () = stopped(self.shutdown.clone()) => Ended::Shutdown,
             }
         };
         match ended {
             Ended::Finished(Ok(Outcome::Done(answer))) => {
-                self.answered(who, agent, &saw, answer).await
+                Called::Result(self.answered(who, agent, &saw, answer).await)
             }
-            Ended::Finished(Ok(Outcome::StillWorking { .. })) => waiting(&saw),
-            Ended::Finished(Err(error)) => failure(describe_error(&error)),
+            Ended::Finished(Ok(Outcome::StillWorking { .. })) => Called::Result(waiting(&saw)),
+            Ended::Finished(Err(error)) => fail(describe_error(&error)),
             // The client has gone; what is said is not read.
-            Ended::Cancelled => failure("The call was cancelled."),
-            Ended::Lost(reason) => failure(reason),
+            Ended::Cancelled => fail("The call was cancelled."),
+            Ended::Lost(reason) => fail(reason),
+            // The call goes on as a task, which the client polls.
+            Ended::Task => self.task_for(who, agent, &saw).await,
             // As after the time limit: the task goes on.
             Ended::Shutdown => {
                 if saw.task.is_some() && saw.conversation.is_some() {
-                    waiting(&saw)
+                    Called::Result(waiting(&saw))
                 } else {
-                    failure(
+                    fail(
                         "Sekisho is restarting and the agent hadn't named its task, so the \
                          answer can't be fetched later. Ask again.",
                     )
@@ -675,6 +700,8 @@ enum Ended {
     Finished(Result<Outcome, ClientError>),
     Cancelled,
     Lost(String),
+    /// The time came to hand a client that declared tasks one.
+    Task,
     Shutdown,
 }
 
@@ -828,6 +855,8 @@ struct Saw<'a> {
     conversation: Option<Uuid>,
     progress: Option<mpsc::UnboundedSender<String>>,
     task: Option<String>,
+    /// True once the call has a conversation and the agent has named its task.
+    named: watch::Sender<bool>,
 }
 
 #[async_trait]
@@ -872,6 +901,9 @@ impl Observer for Saw<'_> {
             if saved.is_some() {
                 self.conversation = saved;
             }
+        }
+        if self.task.is_some() && self.conversation.is_some() {
+            let _ = self.named.send(true);
         }
         Ok(())
     }

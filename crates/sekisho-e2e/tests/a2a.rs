@@ -1110,3 +1110,231 @@ async fn a_request_the_a2a_route_refuses_is_refused_by_the_tool_and_never_sent()
     assert!(error, "{said}");
     assert_eq!(w.calls(agent).await.len(), before, "nothing was sent");
 }
+
+// --- Long agent calls as MCP tasks (task 15) ---
+
+const NEW: &str = "2026-07-28";
+
+/// A client of the 2026-07-28 protocol, which declares the tasks extension
+/// on each request when `tasks` is set. It has no session.
+struct Later {
+    env: String,
+    key: String,
+    tasks: bool,
+}
+
+impl Later {
+    async fn post(&self, method: &str, mut params: Value, id: i64) -> (StatusCode, Value) {
+        let extensions = if self.tasks {
+            json!({ "io.modelcontextprotocol/tasks": {} })
+        } else {
+            json!({})
+        };
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": NEW,
+            "io.modelcontextprotocol/clientInfo": { "name": "e2e", "version": "1" },
+            "io.modelcontextprotocol/clientCapabilities": { "extensions": extensions },
+        });
+        let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let mut request = http()
+            .post(format!("{GATEWAY}/env/{}/mcp", self.env))
+            .bearer_auth(&self.key)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", NEW)
+            .header("mcp-method", method)
+            .json(&message);
+        if let Some(name) = params["name"].as_str().or(params["taskId"].as_str()) {
+            request = request.header("mcp-name", name);
+        }
+        let response = request.send().await.expect("the gateway answers");
+        let status = response.status();
+        (status, mcp_answer(response, id).await)
+    }
+
+    /// `tools/call` of `tool` with `message`, retried while the key or the
+    /// environment is new to the gateway.
+    async fn ask(&self, tool: &str, message: &str) -> Value {
+        let params = json!({ "name": tool, "arguments": { "message": message } });
+        let start = Instant::now();
+        loop {
+            let (status, body) = self.post("tools/call", params.clone(), 1).await;
+            if status == StatusCode::OK && body["result"].is_object() {
+                return body["result"].clone();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "never answered: {status} {body}"
+            );
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    async fn get(&self, task: &str) -> Value {
+        let (status, body) = self.post("tasks/get", json!({ "taskId": task }), 2).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+}
+
+/// An environment of `w`'s agents beside an MCP server that needs no
+/// sign-in, so the endpoint fans out to more than Sekisho's own server.
+async fn beside_another_server(w: &World) {
+    let name = unique("beside");
+    let item = format!(
+        "- apiVersion: sekisho/v1alpha1\n  kind: MCPServer\n  name: beside\n  \
+         remote:\n    url: {MOCK_INTERNAL}/mcp/open\n  sign_in: none\n"
+    );
+    git_commit(&name, &[("servers.yaml", &item)]).await;
+    let report = add_source(&name, "catalog", &name).await;
+    assert_eq!(report["refused"], json!([]), "{report}");
+    let listed: Vec<String> = w
+        .agents
+        .iter()
+        .map(|a| format!("{}@{}", a.name, w.source))
+        .collect();
+    let (s, body) = admin(
+        "PUT",
+        &format!("/api/v1/environments/{}", w.env),
+        Some(json!({
+            "access_groups": [GROUP], "a2a_agents": listed,
+            "mcp_servers": [format!("beside@{name}")]
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_long_agent_call_is_a_task_for_a_client_that_declares_tasks_and_finishes() {
+    let w = world(&[("slow", Version::V10, false)]).await;
+    beside_another_server(&w).await;
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    let client = Later {
+        env: w.env.clone(),
+        key,
+        tasks: true,
+    };
+
+    // The agent works for 13 s: the call is a task from the 10th.
+    let started = Instant::now();
+    let result = client
+        .ask("sekisho_ask_slow", "later:13000:done:all done")
+        .await;
+    assert_eq!(result["resultType"], "task", "{result}");
+    assert!(started.elapsed() >= Duration::from_secs(9), "{result}");
+    let id = result["taskId"].as_str().unwrap().to_owned();
+    // The gateway names the task for the server it came from (D107).
+    let conversation = id
+        .strip_prefix("sekisho+")
+        .unwrap_or_else(|| panic!("{id}"));
+    assert!(Uuid::parse_str(conversation).is_ok(), "{id}");
+    assert_eq!(result["pollIntervalMs"], 5000, "{result}");
+    assert!(result["ttlMs"].as_u64().unwrap() > 29 * 24 * 3600 * 1000);
+
+    let said: String;
+    let poll = Instant::now();
+    loop {
+        let done = client.get(&id).await;
+        let task = &done["result"];
+        match task["status"].as_str() {
+            Some("working") => {}
+            Some("completed") => {
+                said = task["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                break;
+            }
+            other => panic!("unexpected state {other:?}: {done}"),
+        }
+        assert!(poll.elapsed() < Duration::from_secs(30), "never finished");
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+    }
+    assert!(said.contains("all done"), "{said}");
+
+    // A client that doesn't declare tasks is never given one.
+    let plain = Later {
+        tasks: false,
+        env: w.env.clone(),
+        key: client.key.clone(),
+    };
+    let result = plain
+        .ask("sekisho_ask_slow", "later:12000:done:waited")
+        .await;
+    assert_ne!(result["resultType"], "task", "{result}");
+    assert!(result.to_string().contains("waited"), "{result}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_task_is_cancelled_with_the_agent_and_belongs_to_one_person() {
+    let w = world(&[("slow", Version::V10, false)]).await;
+    beside_another_server(&w).await;
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    let client = Later {
+        env: w.env.clone(),
+        key,
+        tasks: true,
+    };
+    let result = client
+        .ask("sekisho_ask_slow", "later:120000:done:never")
+        .await;
+    assert_eq!(result["resultType"], "task", "{result}");
+    let id = result["taskId"].as_str().unwrap().to_owned();
+    assert_eq!(client.get(&id).await["result"]["status"], "working");
+
+    // Nothing to answer, so an update is refused.
+    let (status, body) = client
+        .post(
+            "tasks/update",
+            json!({ "taskId": id, "inputResponses": {} }),
+            3,
+        )
+        .await;
+    assert!(
+        body["error"].is_object() || status != StatusCode::OK,
+        "{status} {body}"
+    );
+
+    // Another person finds nothing of it.
+    let ben = person().await;
+    let (_, ben_key) = ben.key(&w.env).await;
+    let theirs = Later {
+        env: w.env.clone(),
+        key: ben_key,
+        tasks: true,
+    };
+    let mut seen = Value::Null;
+    for _ in 0..60 {
+        let (_, body) = theirs.post("tasks/get", json!({ "taskId": id }), 4).await;
+        if body["error"].is_object() {
+            seen = body;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(
+        seen["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("no such task")),
+        "{seen}"
+    );
+
+    let (status, body) = client
+        .post("tasks/cancel", json!({ "taskId": id }), 5)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["error"].is_null(), "{body}");
+    assert_eq!(client.get(&id).await["result"]["status"], "cancelled");
+
+    // The agent was told.
+    let calls = w.calls(&w.agents[0]).await;
+    assert!(
+        calls.iter().any(|c| c["method"] == "CancelTask"
+            || c["body"].as_str().is_some_and(|b| b.contains("CancelTask"))),
+        "{calls:?}"
+    );
+}

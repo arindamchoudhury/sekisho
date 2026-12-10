@@ -312,6 +312,14 @@ fn get_request(version: A2aVersion, task: &str, id: u64) -> Vec<u8> {
     rpc(method, json!({ "id": task }), id)
 }
 
+fn cancel_request(version: A2aVersion, task: &str, id: u64) -> Vec<u8> {
+    let method = match version {
+        A2aVersion::V10 => "CancelTask",
+        A2aVersion::V03 => "tasks/cancel",
+    };
+    rpc(method, json!({ "id": task }), id)
+}
+
 fn subscribe_request(version: A2aVersion, task: &str, id: u64) -> Vec<u8> {
     let method = match version {
         A2aVersion::V10 => "SubscribeToTask",
@@ -735,6 +743,50 @@ impl<T: Transport + ?Sized> Client<'_, T> {
         .await
     }
 
+    /// How a task is now, as one `GetTask` tells (an MCP `tasks/get`): `Done`
+    /// when it ended or waits for the person, `StillWorking` otherwise.
+    pub async fn peek(
+        &self,
+        task_id: &str,
+        context_id: Option<&str>,
+        observer: &mut dyn Observer,
+    ) -> Result<Outcome, ClientError> {
+        let deadline = Instant::now() + self.settings.total;
+        let mut collector = Collector::new(self.version);
+        collector.answer.task_id = Some(task_id.to_owned());
+        collector.answer.context_id = context_id.map(str::to_owned);
+        let mut ids = Ids::default();
+        let id = ids.next();
+        let reply = self.post(get_request(self.version, task_id, id)).await?;
+        self.read(reply, id, &mut collector, observer, deadline)
+            .await?;
+        Ok(if collector.settled() {
+            Outcome::Done(collector.answer)
+        } else {
+            Outcome::StillWorking {
+                task_id: task_id.to_owned(),
+                context_id: collector.answer.context_id,
+            }
+        })
+    }
+
+    /// Asks the agent to cancel a task (`CancelTask`), because the person
+    /// asked for it. An agent that refuses is an [`ClientError::Rpc`].
+    pub async fn cancel(
+        &self,
+        task_id: &str,
+        observer: &mut dyn Observer,
+    ) -> Result<(), ClientError> {
+        let deadline = Instant::now() + self.settings.total;
+        let mut collector = Collector::new(self.version);
+        let mut ids = Ids::default();
+        let id = ids.next();
+        let reply = self.post(cancel_request(self.version, task_id, id)).await?;
+        self.read(reply, id, &mut collector, observer, deadline)
+            .await?;
+        Ok(())
+    }
+
     async fn post(&self, body: Vec<u8>) -> Result<Reply, ClientError> {
         self.transport.post(body).await.map_err(|f| match f {
             Failure::Refused(text) => ClientError::Refused(text),
@@ -977,7 +1029,7 @@ impl<T: Transport + ?Sized> Client<'_, T> {
 }
 
 /// Retrying can't help.
-fn permanent(error: &ClientError) -> bool {
+pub fn permanent(error: &ClientError) -> bool {
     match error {
         // Only a client error says the task or the request is wrong; a
         // server error, a timeout or a broken connection may pass.

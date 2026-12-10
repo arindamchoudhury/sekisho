@@ -455,6 +455,21 @@ fn every_inner_route_replaces_servers_instructions() {
 }
 
 #[test]
+fn every_inner_route_lets_a_call_wait_as_long_as_sekisho_does() {
+    // Sekisho's own tools wait up to 270 seconds for an agent (D268); the
+    // gateway's default of 10 seconds would cut such a call short.
+    let doc = rendered(vec![route("a", vec![]), route("b", every_kind())]);
+    for env in ["a", "b"] {
+        let inner = route_named(&doc, &format!("mcp-{env}-inner"));
+        assert_eq!(
+            inner["policies"]["timeout"],
+            json!({ "backendRequestTimeout": "300s" }),
+            "{env}"
+        );
+    }
+}
+
+#[test]
 fn one_metadata_route_answers_for_every_environment() {
     let mut s = snapshot(vec![route("a", vec![]), route("b", vec![])]);
     let doc = rendered_with(&s, &RenderOptions::default());

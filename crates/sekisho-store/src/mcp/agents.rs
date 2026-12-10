@@ -430,7 +430,7 @@ impl Store {
         let row = sqlx::query(
             "update agent_conversations set expires_at = $5 \
              where id = $1 and user_id = $2 and entry_id = $3 and environment_id = $4 \
-             and expires_at > $6 returning context_id, task_id, task_awaiting",
+             and expires_at > $6 returning context_id, task_id, task_awaiting, created_at",
         )
         .bind(id)
         .bind(user)
@@ -446,6 +446,8 @@ impl Store {
                 context_id: row.try_get("context_id")?,
                 task_id: row.try_get("task_id")?,
                 awaiting_input: row.try_get("task_awaiting")?,
+                created_at: row.try_get("created_at")?,
+                expires_at: now + A2A_ID_LIFETIME,
             })
         })
         .transpose()
@@ -551,6 +553,9 @@ pub struct Conversation {
     pub task_id: Option<String>,
     /// The task waits for the person's next message.
     pub awaiting_input: bool,
+    pub created_at: OffsetDateTime,
+    /// When it expires if it isn't used again: 30 days after this use.
+    pub expires_at: OffsetDateTime,
 }
 
 /// Makes the ID the person's when nobody owns it (or its owner's record has

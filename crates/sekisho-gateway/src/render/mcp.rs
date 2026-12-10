@@ -260,6 +260,9 @@ fn inner_route(
         "gateways": GATEWAY,
         "matches": path_match(environment),
         "policies": {
+            // A call to Sekisho's own tools waits up to 270 seconds for an
+            // agent; agentgateway's default of 10 would cut it short.
+            "timeout": { "backendRequestTimeout": "300s" },
             "mcpAuthorization": { "rules": rules(servers) },
             "mcpGuardrails": { "processors": [{
                 "kind": "expression",

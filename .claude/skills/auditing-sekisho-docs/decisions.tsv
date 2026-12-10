@@ -317,3 +317,6 @@ D315	An A2A entry's page shows an a2a object and an admin sets or removes the ag
 D316	A kept server's instructions text with any zero-width, bidirectional or tag character is kept as none (our call 2026-12-10)	D316	design plan5
 D317	A conversation exists and is shown only when the agent gave a task or context ID, and a task continues only after input-required (our call 2026-12-10)	D317	design plan5
 D318	The public MCP route's extAuthz is given the first 32 KiB of the request body, partial allowed, to compose the instructions (our call 2026-12-10)	D318	design plan5
+D319	A call becomes an MCP task only for a client declaring the tasks extension on that request, 10 s after the agent named its task, with the conversation ID as the task ID (our call 2026-12-10)	D319	design plan5
+D320	An agent's states show as working, completed with the plain call's result, cancelled or failed in an MCP task (our call 2026-12-10)	D320	design plan5
+D321	The inner MCP route sets backendRequestTimeout to 300 s so a call can wait 270 s (our call 2026-12-10)	D321	design plan5

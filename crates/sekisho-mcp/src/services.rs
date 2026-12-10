@@ -9,9 +9,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, post};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, DiscoverResult, InitializeRequestParams,
-    InitializeResult, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
-    ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CancelTaskParams, DiscoverResult, GetTaskParams,
+    GetTaskResult, InitializeRequestParams, InitializeResult, ListToolsResult,
+    PaginatedRequestParams, ProgressNotificationParam, ServerCapabilities, ServerConfig,
+    UpdateTaskParams,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -24,7 +25,7 @@ use time::OffsetDateTime;
 use tokio::sync::mpsc;
 
 use crate::check::check_connections;
-use crate::tools::{Call, Tools};
+use crate::tools::{Call, Called, Tools};
 use crate::{McpState, exchange};
 
 /// Names the caller on a request to Sekisho's own MCP server.
@@ -84,6 +85,7 @@ impl ServerHandler for Builtin {
         info.capabilities = ServerCapabilities::builder()
             .enable_tools()
             .enable_tool_list_changed()
+            .enable_tasks()
             .build();
         info
     }
@@ -155,17 +157,51 @@ impl ServerHandler for Builtin {
             subject,
             progress,
             cancelled: Box::pin(context.ct.clone().cancelled_owned()),
+            // Declared on this request, not remembered from an earlier one.
+            tasks: context
+                .client_capabilities()
+                .is_some_and(|caps| caps.supports_tasks()),
         };
-        let result = self
+        let called = self
             .tools
-            .call(call, &request.name, request.arguments.unwrap_or_default())
+            .call_or_task(call, &request.name, request.arguments.unwrap_or_default())
             .await;
         // The call is over, so the sender is gone: what it sent is still
         // delivered before the answer.
         if let Some(forwarder) = forwarder {
             let _ = forwarder.await;
         }
-        Ok(CallToolResponse::Complete(result))
+        Ok(match called {
+            Called::Result(result) => CallToolResponse::Complete(result),
+            Called::Task(task) => CallToolResponse::Task(task),
+        })
+    }
+
+    async fn get_task(
+        &self,
+        request: GetTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetTaskResult, McpError> {
+        let subject = subject_of(&context)?;
+        self.tools.task_get(&subject, &request.task_id).await
+    }
+
+    async fn cancel_task(
+        &self,
+        request: CancelTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        let subject = subject_of(&context)?;
+        self.tools.task_cancel(&subject, &request.task_id).await
+    }
+
+    async fn update_task(
+        &self,
+        _: UpdateTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        subject_of(&context)?;
+        Err(Tools::task_update_refused())
     }
 }
 
