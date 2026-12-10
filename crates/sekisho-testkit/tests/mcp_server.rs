@@ -210,7 +210,10 @@ async fn ask_sends_each_elicitation_as_its_protocol_shapes_it() {
     for mode in ["form", "url"] {
         // 2025-11-25: a request from the server on the stream.
         let old = connect(&format!("{base}/mcp/a"), OLD).await;
-        assert_eq!(text(&old, "ask", json!({ "mode": mode })).await, "declined");
+        assert_eq!(
+            text(&old, "ask", json!({ "mode": mode })).await,
+            "the client answered: decline"
+        );
         assert_asked(mode, &old.service().0.lock().unwrap()[0]);
 
         // 2026-07-28: inside the result.
