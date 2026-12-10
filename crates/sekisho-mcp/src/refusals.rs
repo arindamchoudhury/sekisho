@@ -78,14 +78,14 @@ fn beyond_cap(target: &str, beyond: &BeyondCap) -> ToolMessage {
 }
 
 /// Whether a person can sign in to the server, now.
-fn signs_in(server: &EnvServer) -> bool {
+pub(crate) fn signs_in(server: &EnvServer) -> bool {
     matches!(
         server.sign_in,
         ServerSignIn::OAuth | ServerSignIn::PersonalHeader { .. }
     )
 }
 
-fn connection_key(user: Uuid, server: &EnvServer) -> ConnectionKey {
+pub(crate) fn connection_key(user: Uuid, server: &EnvServer) -> ConnectionKey {
     ConnectionKey {
         user,
         entry: server.entry_id,
@@ -209,7 +209,7 @@ impl McpState {
     }
 
     /// The person's connection can't be used until they sign in.
-    async fn signed_out(
+    pub(crate) async fn signed_out(
         &self,
         caller: &Caller,
         server: &EnvServer,
@@ -344,7 +344,7 @@ impl McpState {
 }
 
 /// Whether the scopes a server asks for are all ones its cap allows.
-fn within_cap(server: &EnvServer, scopes: &[String]) -> Result<(), BeyondCap> {
+pub(crate) fn within_cap(server: &EnvServer, scopes: &[String]) -> Result<(), BeyondCap> {
     choose_scopes(Some(scopes), &[], &[], &server.cap, &[]).map(|_| ())
 }
 

@@ -244,6 +244,16 @@ The route's hooks never fail open: `SEKISHO_HOOKS_FAIL_OPEN` doesn't apply,
 because the hook is what decides whose tasks a request may name. If Sekisho's
 hooks can't be reached, A2A calls and cards are refused.
 
+## As tools
+
+A coding tool that speaks only MCP uses the agents as tools of the
+environment's [MCP endpoint](mcp.md#sekishos-own-tools): `ask_<agent>` and
+`agent_result`. Sekisho makes the request itself, with the checks of this
+page, and keeps the agent's task and context under a conversation ID of its
+own, which only the person who started it can use. A call waits up to 270
+seconds, then says the agent is still working; cancelling a call doesn't
+cancel the agent's task.
+
 ## Limits
 
 - Only JSON-RPC. An agent with only REST or gRPC has no route.

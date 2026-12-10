@@ -293,10 +293,17 @@ impl AuthCache {
         self.data().public_keys.get(kid).cloned()
     }
 
-    /// The names of the environment's MCP servers `user` can use now, sorted:
+    /// The environment's MCP servers `user` can use now, sorted by target:
     /// those that need no sign-in and, where `personal` allows the person's
-    /// own accounts, those they are connected to.
-    pub fn mcp_targets(&self, env: &EnvName, user: Uuid, personal: bool) -> Vec<String> {
+    /// own accounts, those they are connected to. `pick` keeps what it wants
+    /// of each.
+    fn usable_servers<T>(
+        &self,
+        env: &EnvName,
+        user: Uuid,
+        personal: bool,
+        pick: impl Fn(&EnvServer) -> Option<T>,
+    ) -> Vec<(String, T)> {
         let data = self.data();
         let usable = |server: &&EnvServer| match server.sign_in {
             ServerSignIn::None => true,
@@ -311,16 +318,44 @@ impl AuthCache {
             }
             ServerSignIn::Unknown | ServerSignIn::Unsupported(_) => false,
         };
-        let mut targets: Vec<String> = data
+        let mut servers: Vec<(String, T)> = data
             .mcp_servers
             .get(env)
             .into_iter()
             .flatten()
             .filter(usable)
-            .map(|server| server.target.clone())
+            .filter_map(|server| pick(server).map(|t| (server.target.clone(), t)))
             .collect();
-        targets.sort();
-        targets
+        servers.sort_by(|a, b| a.0.cmp(&b.0));
+        servers
+    }
+
+    /// The names of the environment's MCP servers `user` can use now, sorted:
+    /// those that need no sign-in and, where `personal` allows the person's
+    /// own accounts, those they are connected to.
+    pub fn mcp_targets(&self, env: &EnvName, user: Uuid, personal: bool) -> Vec<String> {
+        self.usable_servers(env, user, personal, |_| Some(()))
+            .into_iter()
+            .map(|(target, ())| target)
+            .collect()
+    }
+
+    /// The servers among those `user` can use now whose entries keep their
+    /// `instructions` (D296): target, entry and URL, in target order.
+    pub fn mcp_kept(
+        &self,
+        env: &EnvName,
+        user: Uuid,
+        personal: bool,
+    ) -> Vec<(String, Uuid, String)> {
+        self.usable_servers(env, user, personal, |server| {
+            server
+                .keep_instructions
+                .then(|| (server.entry_id, server.url.clone()))
+        })
+        .into_iter()
+        .map(|(target, (entry, url))| (target, entry, url))
+        .collect()
     }
 
     /// The names of every server `env` lists: not those quarantined or

@@ -786,3 +786,327 @@ async fn ben_cannot_use_anas_task_or_context_even_from_a_streams_first_event() {
         assert_eq!(mine["result"]["id"], id);
     }
 }
+
+// --- The agents as tools of Sekisho's own MCP server ---
+
+const PROTOCOL: &str = "2025-11-25";
+
+/// A session on `env`'s MCP endpoint with a key, calling Sekisho's tools.
+struct Tools {
+    env: String,
+    key: String,
+    session: Option<String>,
+}
+
+/// The answer to request `id` in a JSON body or an event stream.
+async fn mcp_answer(mut response: reqwest::Response, id: i64) -> Value {
+    let stream = response
+        .headers()
+        .get("content-type")
+        .is_some_and(|v| v.to_str().unwrap().starts_with("text/event-stream"));
+    if !stream {
+        let text = response.text().await.unwrap();
+        return serde_json::from_str(&text).unwrap_or(Value::String(text));
+    }
+    let mut seen = String::new();
+    while let Some(chunk) = response.chunk().await.unwrap() {
+        seen.push_str(&String::from_utf8_lossy(&chunk));
+        for message in events(&seen) {
+            if message["id"] == id {
+                return message;
+            }
+        }
+    }
+    Value::String(seen)
+}
+
+impl Tools {
+    async fn start(env: &str, key: &str) -> Self {
+        let mut tools = Self {
+            env: env.to_owned(),
+            key: key.to_owned(),
+            session: None,
+        };
+        let params = json!({
+            "protocolVersion": PROTOCOL, "capabilities": {},
+            "clientInfo": { "name": "e2e", "version": "1" }
+        });
+        // A new key and a config change take a moment to reach the hooks.
+        let start = Instant::now();
+        loop {
+            let (status, session, body) = tools.post("initialize", params.clone(), 1).await;
+            if status == StatusCode::OK {
+                tools.session = session;
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "never started: {status} {body}"
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        tools.post("notifications/initialized", json!({}), 0).await;
+        tools
+    }
+
+    async fn post(
+        &self,
+        method: &str,
+        params: Value,
+        id: i64,
+    ) -> (StatusCode, Option<String>, Value) {
+        let mut message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        if id > 0 {
+            message["id"] = id.into();
+        }
+        let mut request = http()
+            .post(format!("{GATEWAY}/env/{}/mcp", self.env))
+            .bearer_auth(&self.key)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", PROTOCOL)
+            .header("mcp-method", method)
+            .json(&message);
+        if let Some(session) = &self.session {
+            request = request.header("mcp-session-id", session);
+        }
+        let response = request.send().await.expect("the gateway answers");
+        let status = response.status();
+        let session = response
+            .headers()
+            .get("mcp-session-id")
+            .map(|v| v.to_str().unwrap().to_owned());
+        let body = if id > 0 {
+            mcp_answer(response, id).await
+        } else {
+            Value::Null
+        };
+        (status, session, body)
+    }
+
+    /// The tool names, sorted, once the gateway serves `expected` of them.
+    async fn listed(&self, expected: &[&str]) -> Vec<String> {
+        let start = Instant::now();
+        loop {
+            let (status, _, body) = self.post("tools/list", json!({}), 2).await;
+            let mut names: Vec<String> = body["result"]["tools"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .map(|t| t["name"].as_str().unwrap().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            if status == StatusCode::OK && names == expected {
+                return names;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "never listed {expected:?}: {status} {names:?} {body}"
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+
+    /// A tool's result: whether it is an error, and what it says.
+    async fn call(&self, tool: &str, arguments: Value) -> (bool, String) {
+        let params = json!({ "name": tool, "arguments": arguments });
+        let (status, _, body) = self.post("tools/call", params, 3).await;
+        let result = &body["result"];
+        // An answer is one or more blocks of text.
+        let said: Vec<&str> = result["content"]
+            .as_array()
+            .map(|blocks| blocks.iter().filter_map(|b| b["text"].as_str()).collect())
+            .unwrap_or_default();
+        if status == StatusCode::OK && !said.is_empty() {
+            (result["isError"] == true, said.join("\n"))
+        } else {
+            (true, format!("{status} {body}"))
+        }
+    }
+}
+
+/// The conversation ID a tool's answer names.
+fn conversation_in(said: &str) -> String {
+    said.lines()
+        .find_map(|l| l.strip_prefix("conversation_id: "))
+        .unwrap_or_else(|| panic!("no conversation id: {said}"))
+        .trim()
+        .to_owned()
+}
+
+#[tokio::test]
+#[ignore]
+async fn agents_are_asked_continued_and_fetched_as_tools_on_each_version() {
+    let w = world(&[
+        ("modern", Version::V10, false),
+        ("legacy", Version::V03, false),
+    ])
+    .await;
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    let tools = Tools::start(&w.env, &key).await;
+    // A key has the agents and `agent_result`, and never `connect`.
+    tools
+        .listed(&[
+            "sekisho_agent_result",
+            "sekisho_ask_legacy",
+            "sekisho_ask_modern",
+        ])
+        .await;
+    let (_, _, body) = tools.post("tools/list", json!({}), 2).await;
+    let description = body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "sekisho_ask_modern")
+        .unwrap()["description"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(description.starts_with("Agent: "), "{description}");
+    // The card's words, not the entry's.
+    assert!(description.contains("An agent."), "{description}");
+
+    for agent in &w.agents {
+        let ask = format!("sekisho_ask_{}", agent.name);
+        // An answer that is a message has no conversation.
+        let (error, said) = tools.call(&ask, json!({ "message": "say:hello" })).await;
+        assert!(!error && said.contains("hello"), "{said}");
+
+        // An agent that wants more: a conversation to continue.
+        let (error, said) = tools
+            .call(&ask, json!({ "message": "needs:which file?" }))
+            .await;
+        assert!(!error, "{said}");
+        assert!(said.contains("which file?"), "{said}");
+        let conversation = conversation_in(&said);
+        assert!(Uuid::parse_str(&conversation).is_ok(), "{conversation}");
+        // The agent's own IDs never reach the model.
+        assert!(!said.contains("task-") && !said.contains("ctx-"), "{said}");
+
+        let (error, said) = tools
+            .call(
+                &ask,
+                json!({ "message": "done:thanks", "conversation_id": conversation }),
+            )
+            .await;
+        assert!(!error && said.contains("thanks"), "{said}");
+
+        // The result is fetched by the conversation, as often as wanted.
+        for _ in 0..2 {
+            let (error, said) = tools
+                .call(
+                    "sekisho_agent_result",
+                    json!({ "conversation_id": conversation }),
+                )
+                .await;
+            assert!(!error && said.contains("thanks"), "{said}");
+        }
+
+        // The continued message went to the agent's task, not a new one.
+        let calls = w.calls(agent).await;
+        let continued = calls
+            .iter()
+            .filter(|c| {
+                c["body"]
+                    .as_str()
+                    .is_some_and(|b| b.contains("done:thanks"))
+            })
+            .count();
+        assert_eq!(continued, 1, "{calls:?}");
+        let body = calls
+            .iter()
+            .find(|c| {
+                c["body"]
+                    .as_str()
+                    .is_some_and(|b| b.contains("done:thanks"))
+            })
+            .unwrap()["body"]
+            .as_str()
+            .unwrap();
+        assert!(body.contains("task-"), "continues the agent's task: {body}");
+    }
+
+    // Another person's key finds nothing of Ana's, and the words for a
+    // conversation nobody made are the same.
+    let ben = person().await;
+    let (_, ben_key) = ben.key(&w.env).await;
+    let theirs = Tools::start(&w.env, &ben_key).await;
+    let (error, said) = tools
+        .call("sekisho_ask_modern", json!({ "message": "needs:again?" }))
+        .await;
+    assert!(!error, "{said}");
+    let conversation = conversation_in(&said);
+    let (foreign_error, foreign) = theirs
+        .call(
+            "sekisho_agent_result",
+            json!({ "conversation_id": conversation }),
+        )
+        .await;
+    let (unknown_error, unknown) = theirs
+        .call(
+            "sekisho_agent_result",
+            json!({ "conversation_id": Uuid::new_v4().to_string() }),
+        )
+        .await;
+    assert!(foreign_error && unknown_error);
+    assert_eq!(foreign, unknown);
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_agent_gets_a_caller_token_from_a_tool_only_when_its_entry_says_so() {
+    let w = world(&[("told", Version::V10, true), ("blind", Version::V10, false)]).await;
+    let ana = person().await;
+    let (key_id, key) = ana.key(&w.env).await;
+    let tools = Tools::start(&w.env, &key).await;
+    tools
+        .listed(&[
+            "sekisho_agent_result",
+            "sekisho_ask_blind",
+            "sekisho_ask_told",
+        ])
+        .await;
+    for name in ["told", "blind"] {
+        let (error, said) = tools
+            .call(
+                &format!("sekisho_ask_{name}"),
+                json!({ "message": "done:ok" }),
+            )
+            .await;
+        assert!(!error, "{said}");
+    }
+    let (told, blind) = (&w.agents[0], &w.agents[1]);
+    let (told_calls, blind_calls) = (w.calls(told).await, w.calls(blind).await);
+    assert_eq!(header(&blind_calls[0], "x-sekisho-caller"), None);
+    // The model's own credentials and Sekisho's headers don't go either way.
+    for call in told_calls.iter().chain(&blind_calls) {
+        assert_eq!(header(call, "authorization"), None, "{call}");
+    }
+    let token = header(&told_calls[0], "x-sekisho-caller").expect("a caller token");
+    let claims = caller_token::unverified_claims(token).unwrap();
+    assert_eq!(claims["sub"], ana.id.to_string());
+    assert_eq!(claims["env"], w.env);
+    assert_eq!(claims["key"], key_id);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_request_the_a2a_route_refuses_is_refused_by_the_tool_and_never_sent() {
+    let w = world(&[("closed", Version::V10, false)]).await;
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    let tools = Tools::start(&w.env, &key).await;
+    tools
+        .listed(&["sekisho_agent_result", "sekisho_ask_closed"])
+        .await;
+    let agent = &w.agents[0];
+    let before = w.calls(agent).await.len();
+    let huge = "x".repeat(sekisho_hooks::a2a::MAX_BODY + 1);
+    let (error, said) = tools
+        .call("sekisho_ask_closed", json!({ "message": huge }))
+        .await;
+    assert!(error, "{said}");
+    assert_eq!(w.calls(agent).await.len(), before, "nothing was sent");
+}

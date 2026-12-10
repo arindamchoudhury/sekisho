@@ -3,6 +3,7 @@
 //! the card Sekisho serves for an agent (D265).
 
 pub mod card;
+pub mod client;
 pub mod rules;
 
 pub use card::{Interface, NoInterface, interface, served_card};

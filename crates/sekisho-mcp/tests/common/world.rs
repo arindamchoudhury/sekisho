@@ -5,20 +5,29 @@
 
 use std::sync::Arc;
 
+use sekisho_catalog::card::check_card;
 use sekisho_catalog::environment::McpServerUse;
-use sekisho_catalog::model::{CheckedEntry, EntrySpec, McpRuntime, McpServerSpec, SignIn};
+use sekisho_catalog::model::{
+    A2aAgentSpec, CheckedEntry, EntrySpec, McpRuntime, McpServerSpec, SignIn,
+};
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_core::names::EnvName;
 use sekisho_core::secret_box::SecretBox;
+use sekisho_core::subject_token::SubjectKey;
+use sekisho_hooks::a2a::CallerSigner;
+use sekisho_hooks::authz::{A2aAuthz, HooksState, McpAuthz};
+use sekisho_hooks::cache::AuthCache;
 use sekisho_mcp::McpState;
 use sekisho_mcp::flow::{self, Answer, Started};
+use sekisho_mcp::tools::Tools;
 use sekisho_outbound::{Outbound, OwnAddresses};
 use sekisho_store::{
     ConnectionKey, EnvironmentSpec, FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord,
 };
 use sekisho_testkit::upstream_oauth::OAuth;
-use sekisho_testkit::{TestStore, mcp_server, upstream_oauth};
+use sekisho_testkit::{TestStore, a2a_agent, mcp_server, upstream_oauth};
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
@@ -58,11 +67,87 @@ fn entry(name: &str, url: String, change: &dyn Fn(&mut McpServerSpec)) -> Checke
 /// The mock MCP servers with their authorization server.
 pub async fn mock() -> (String, OAuth) {
     let oauth = OAuth::default();
-    let app = mcp_server::router(oauth.clone()).merge(upstream_oauth::router(oauth.clone()));
+    let app = mcp_server::router(oauth.clone())
+        .merge(upstream_oauth::router(oauth.clone()))
+        .merge(a2a_agent::router());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (base, oauth)
+}
+
+/// An agent at the mock, as a catalog entry says it.
+pub struct Agent<'a> {
+    pub name: &'a str,
+    /// Speaks v1.0, else v0.3.
+    pub v10: bool,
+    pub streaming: bool,
+    pub caller_identity: bool,
+    pub description: String,
+}
+
+impl<'a> Agent<'a> {
+    pub fn new(name: &'a str) -> Self {
+        Self {
+            name,
+            v10: true,
+            streaming: false,
+            caller_identity: false,
+            description: format!("The {name} agent."),
+        }
+    }
+
+    pub fn v03(mut self) -> Self {
+        self.v10 = false;
+        self
+    }
+
+    pub fn streaming(mut self) -> Self {
+        self.streaming = true;
+        self
+    }
+
+    pub fn knowing_the_caller(mut self) -> Self {
+        self.caller_identity = true;
+        self
+    }
+
+    pub fn described(mut self, description: &str) -> Self {
+        self.description = description.to_owned();
+        self
+    }
+}
+
+fn card_of(agent: &Agent<'_>, url: &str) -> Value {
+    if agent.v10 {
+        json!({
+            "name": agent.name,
+            "description": agent.description,
+            "version": "1.0.0",
+            "supportedInterfaces": [
+                {"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+            ],
+            "capabilities": {"streaming": agent.streaming},
+            "skills": [{
+                "id": "forecast", "name": "Forecast",
+                "description": "Says what the weather will be.", "tags": []
+            }],
+        })
+    } else {
+        json!({
+            "name": agent.name,
+            "description": agent.description,
+            "version": "1.0.0",
+            "protocolVersion": "0.3.0",
+            "url": url,
+            "preferredTransport": "JSONRPC",
+            "capabilities": {"streaming": agent.streaming},
+            "skills": [{
+                "id": "forecast", "name": "Forecast",
+                "description": "Says what the weather will be.", "tags": []
+            }],
+        })
+    }
 }
 
 pub type Server<'a> = (&'a str, String, &'a dyn Fn(&mut McpServerSpec));
@@ -164,11 +249,41 @@ pub async fn world(servers: Vec<Server<'_>>, allow_private: bool) -> World {
     }
 }
 
+pub const ISSUER: &str = "https://sekisho.test";
+
 pub fn env() -> EnvName {
     EnvName::parse("dev").unwrap()
 }
 
 impl World {
+    /// The hooks' state, as the gateway's hooks would hold it.
+    pub async fn hooks(&self) -> HooksState {
+        let cache = AuthCache::load(&self.store, ISSUER.into(), ISSUER.into())
+            .await
+            .unwrap();
+        HooksState {
+            cache,
+            store: (*self.store).clone(),
+            clock: Arc::new(OffsetDateTime::now_utc),
+            mcp: McpAuthz {
+                subject_key: SubjectKey::new([7; 32]),
+                gateway_url: ISSUER.into(),
+            },
+            a2a: A2aAuthz {
+                signer: CallerSigner::new(self.sb.clone()),
+            },
+        }
+    }
+
+    /// The tools of Sekisho's own server.
+    pub async fn tools(
+        &self,
+        settings: sekisho_a2a::client::Settings,
+        shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> Tools {
+        Tools::new(self.state.clone(), self.hooks().await, settings, shutdown)
+    }
+
     /// The source's next commit with `servers`, applied, and `uses` of them
     /// in the environment.
     pub async fn resync(&self, servers: &[(&str, String)], uses: &[&str]) {
@@ -203,6 +318,83 @@ impl World {
             .unwrap();
         self.store.apply_source(&source, now).await.unwrap();
         self.set_servers(uses).await;
+    }
+
+    /// `agents` at the mock, in the environment next to its servers.
+    pub async fn set_agents(&self, agents: &[Agent<'_>]) {
+        let source = SourceName::parse("agents").unwrap();
+        let _ = self
+            .store
+            .add_source(
+                &self.sb,
+                NewSource {
+                    name: source.clone(),
+                    kind: SourceKind::Catalog,
+                    url: SourceUrl::parse("https://git.example.com/agents.git", false).unwrap(),
+                    git_ref: None,
+                    folder: Folder::default(),
+                    username: None,
+                    token: None,
+                    allow_private_network: true,
+                },
+                self.user,
+            )
+            .await;
+        let entries = agents
+            .iter()
+            .map(|agent| {
+                let url = format!("{}/a2a/{}", self.mock, agent.name);
+                FoundEntry::from_checked(CheckedEntry {
+                    kind: EntryKind::A2aAgent,
+                    name: EntryName::parse(agent.name).unwrap(),
+                    path: format!("{}.yaml", agent.name),
+                    spec: EntrySpec::A2aAgent(A2aAgentSpec {
+                        description: agent.description.clone(),
+                        url: url.clone(),
+                        card_url: Some(format!("{url}/.well-known/agent-card.json")),
+                        card: Some(
+                            check_card(card_of(agent, &url).to_string().as_bytes()).unwrap(),
+                        ),
+                        caller_identity: agent.caller_identity,
+                    }),
+                    files: Vec::new(),
+                })
+            })
+            .collect();
+        let now = OffsetDateTime::now_utc();
+        let report = self
+            .store
+            .record_sync(
+                &self.sb,
+                &source,
+                SyncRecord {
+                    settings_at: None,
+                    commit: Some(Uuid::new_v4().to_string()),
+                    started_at: now,
+                    finished_at: now,
+                    outcome: SyncOutcome::Ok(SyncFound {
+                        entries,
+                        refused: Vec::new(),
+                        warnings: Vec::new(),
+                        vmcps: Vec::new(),
+                        environments: serde_json::Value::Null,
+                    }),
+                },
+                now + time::Duration::hours(1),
+            )
+            .await
+            .unwrap();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let _ = self.store.apply_source(&source, now).await;
+        let mut spec = self.store.get_environment(&env()).await.unwrap().spec;
+        spec.a2a_agents = agents
+            .iter()
+            .map(|a| EntryRef::parse(a.name).unwrap())
+            .collect();
+        self.store
+            .upsert_environment(spec, self.user)
+            .await
+            .unwrap();
     }
 
     pub async fn set_servers(&self, uses: &[&str]) {

@@ -3478,9 +3478,12 @@ dependencies = [
 name = "sekisho-a2a"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "base64 0.23.1",
  "sekisho-catalog",
  "serde",
  "serde_json",
+ "tokio",
  "url",
 ]
 
@@ -3678,6 +3681,7 @@ dependencies = [
  "http",
  "reqwest",
  "rmcp",
+ "sekisho-a2a",
  "sekisho-catalog",
  "sekisho-core",
  "sekisho-hooks",

@@ -905,3 +905,501 @@ async fn replicas_share_the_gateways_secrets_and_the_table_holds_them_sealed() {
         sb.open(&value).unwrap();
     }
 }
+
+fn kept(name: &str) -> CheckedEntry {
+    server_at(name, &url_of(name), |s| {
+        s.instructions = sekisho_catalog::model::ServerInstructions::Keep;
+    })
+}
+
+#[tokio::test]
+async fn a_connection_is_checked_once_in_ten_minutes_and_only_while_connected() {
+    use std::time::Duration as Wait;
+    let (store, sb) = common::store().await;
+    catalog(&store, &sb, "tools", vec![server("issues")]).await;
+    let env = environment(&store, "dev", vec![uses("issues", None)]).await;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let key = key_for(&store, env, ada, "issues").await;
+    let every = Wait::from_secs(600);
+    let t0 = now();
+
+    assert!(
+        !store.claim_connection_check(&key, t0, every).await.unwrap(),
+        "no connection"
+    );
+    store
+        .save_connection(&sb, &key, tokens("t", &["a"], None), 0)
+        .await
+        .unwrap();
+    assert!(store.claim_connection_check(&key, t0, every).await.unwrap());
+    // Another replica a minute later finds it claimed.
+    assert!(
+        !store
+            .claim_connection_check(&key, t0 + Duration::minutes(1), every)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .claim_connection_check(&key, t0 + Duration::minutes(9), every)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .claim_connection_check(&key, t0 + Duration::minutes(10), every)
+            .await
+            .unwrap()
+    );
+    // A connection that needs signing in again isn't checked.
+    let lock = store.lock_connection(&key).await.unwrap().unwrap();
+    lock.needs_sign_in(None).await.unwrap();
+    assert!(
+        !store
+            .claim_connection_check(&key, t0 + Duration::hours(2), every)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn two_replicas_claiming_at_once_get_one_check() {
+    use std::time::Duration as Wait;
+    let (store, sb) = common::store().await;
+    catalog(&store, &sb, "tools", vec![server("issues")]).await;
+    let env = environment(&store, "dev", vec![uses("issues", None)]).await;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let key = key_for(&store, env, ada, "issues").await;
+    store
+        .save_connection(&sb, &key, tokens("t", &[], None), 0)
+        .await
+        .unwrap();
+    let t0 = now();
+    let every = Wait::from_secs(600);
+    let (a, b, c, d) = tokio::join!(
+        store.claim_connection_check(&key, t0, every),
+        store.claim_connection_check(&key, t0, every),
+        store.claim_connection_check(&key, t0, every),
+        store.claim_connection_check(&key, t0, every),
+    );
+    let claimed = [a, b, c, d]
+        .into_iter()
+        .filter(|c| *c.as_ref().unwrap())
+        .count();
+    assert_eq!(claimed, 1);
+}
+
+#[tokio::test]
+async fn kept_instructions_belong_to_one_person_and_one_url() {
+    let (store, sb) = common::store().await;
+    catalog(&store, &sb, "tools", vec![kept("docs"), server("issues")]).await;
+    let env = environment(
+        &store,
+        "dev",
+        vec![uses("docs", None), uses("issues", None)],
+    )
+    .await;
+    let list = servers(&store, env).await;
+    let docs = list.iter().find(|s| s.target == "docs").unwrap();
+    let issues = list.iter().find(|s| s.target == "issues").unwrap();
+    assert!(docs.keep_instructions);
+    assert!(!issues.keep_instructions);
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let ben = common::person(&store, "ben@example.com", &["eng"]).await;
+    let ask = [(docs.entry_id, docs.url.clone())];
+
+    store
+        .save_instructions(
+            Some(ada),
+            docs.entry_id,
+            &docs.url,
+            "Use the search tool first.",
+            now(),
+        )
+        .await
+        .unwrap();
+    let got = store.kept_instructions(ada, &ask).await.unwrap();
+    assert_eq!(
+        got.get(&docs.entry_id).map(String::as_str),
+        Some("Use the search tool first.")
+    );
+    assert!(
+        store.kept_instructions(ben, &ask).await.unwrap().is_empty(),
+        "another person's"
+    );
+    // A server at another URL is another server.
+    let moved = [(docs.entry_id, url_of("moved"))];
+    assert!(
+        store
+            .kept_instructions(ada, &moved)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // A later read replaces the text.
+    store
+        .save_instructions(Some(ada), docs.entry_id, &docs.url, "New text.", now())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .kept_instructions(ada, &ask)
+            .await
+            .unwrap()
+            .get(&docs.entry_id)
+            .map(String::as_str),
+        Some("New text.")
+    );
+    assert_eq!(count(&store, "mcp_instructions").await, 1);
+}
+
+#[tokio::test]
+async fn a_server_without_sign_in_is_read_once_in_ten_minutes_for_everyone() {
+    use std::time::Duration as Wait;
+    let (store, sb) = common::store().await;
+    catalog(&store, &sb, "tools", vec![kept("docs")]).await;
+    let env = environment(&store, "dev", vec![uses("docs", None)]).await;
+    let docs = servers(&store, env).await.remove(0);
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let ben = common::person(&store, "ben@example.com", &["eng"]).await;
+    let every = Wait::from_secs(600);
+    let t0 = now();
+    let ask = [(docs.entry_id, docs.url.clone())];
+
+    assert!(
+        store
+            .claim_instructions_read(docs.entry_id, &docs.url, t0, every)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .claim_instructions_read(docs.entry_id, &docs.url, t0 + Duration::minutes(5), every)
+            .await
+            .unwrap()
+    );
+    store
+        .save_instructions(None, docs.entry_id, &docs.url, "For everyone.", t0)
+        .await
+        .unwrap();
+    for person in [ada, ben] {
+        assert_eq!(
+            store
+                .kept_instructions(person, &ask)
+                .await
+                .unwrap()
+                .get(&docs.entry_id)
+                .map(String::as_str),
+            Some("For everyone.")
+        );
+    }
+    // A person's own text wins over the shared one.
+    store
+        .save_instructions(Some(ada), docs.entry_id, &docs.url, "For Ada.", t0)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .kept_instructions(ada, &ask)
+            .await
+            .unwrap()
+            .get(&docs.entry_id)
+            .map(String::as_str),
+        Some("For Ada.")
+    );
+    assert_eq!(
+        store
+            .kept_instructions(ben, &ask)
+            .await
+            .unwrap()
+            .get(&docs.entry_id)
+            .map(String::as_str),
+        Some("For everyone.")
+    );
+    assert!(
+        store
+            .claim_instructions_read(docs.entry_id, &docs.url, t0 + Duration::minutes(11), every)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn disconnecting_and_leaving_delete_a_persons_kept_instructions() {
+    let (store, sb) = common::store().await;
+    catalog(&store, &sb, "tools", vec![kept("docs")]).await;
+    let env = environment(&store, "dev", vec![uses("docs", None)]).await;
+    let docs = servers(&store, env).await.remove(0);
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let ben = common::person(&store, "ben@example.com", &["eng"]).await;
+    for person in [ada, ben] {
+        let key = key_for(&store, env, person, "docs").await;
+        store
+            .save_connection(&sb, &key, tokens("t", &[], None), 0)
+            .await
+            .unwrap();
+        store
+            .save_instructions(Some(person), docs.entry_id, &docs.url, "text", now())
+            .await
+            .unwrap();
+    }
+    store
+        .save_instructions(None, docs.entry_id, &docs.url, "shared", now())
+        .await
+        .unwrap();
+    assert_eq!(count(&store, "mcp_instructions").await, 3);
+
+    let id = store.connections(ada).await.unwrap()[0].id;
+    store.disconnect(&sb, ada, id).await.unwrap().unwrap();
+    assert_eq!(
+        count(&store, "mcp_instructions").await,
+        2,
+        "Ada's went with her connection"
+    );
+
+    store.offboard(&ben, None, now()).await.unwrap();
+    assert_eq!(
+        count(&store, "mcp_instructions").await,
+        1,
+        "only the shared text is left"
+    );
+}
+
+#[tokio::test]
+async fn a_moved_url_or_a_dropped_keep_deletes_the_kept_instructions() {
+    let (store, sb) = common::store().await;
+    catalog(&store, &sb, "tools", vec![kept("docs"), kept("wiki")]).await;
+    let env = environment(&store, "dev", vec![uses("docs", None), uses("wiki", None)]).await;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    for server in servers(&store, env).await {
+        store
+            .save_instructions(Some(ada), server.entry_id, &server.url, "text", now())
+            .await
+            .unwrap();
+        store
+            .save_instructions(None, server.entry_id, &server.url, "shared", now())
+            .await
+            .unwrap();
+    }
+    assert_eq!(count(&store, "mcp_instructions").await, 4);
+
+    // `docs` moves; `wiki` stops keeping its instructions.
+    update(
+        &store,
+        &sb,
+        vec![
+            server_at("docs", &url_of("moved"), |s| {
+                s.instructions = sekisho_catalog::model::ServerInstructions::Keep;
+            }),
+            server("wiki"),
+        ],
+    )
+    .await;
+    assert_eq!(count(&store, "mcp_instructions").await, 0);
+}
+
+#[tokio::test]
+async fn a_conversation_answers_only_to_its_person_agent_and_environment() {
+    let (store, sb) = common::store().await;
+    catalog(&store, &sb, "tools", vec![server("issues"), server("docs")]).await;
+    let dev = environment(
+        &store,
+        "dev",
+        vec![uses("issues", None), uses("docs", None)],
+    )
+    .await;
+    let other = environment(&store, "stage", vec![uses("issues", None)]).await;
+    let list = servers(&store, dev).await;
+    let issues = list.iter().find(|s| s.target == "issues").unwrap().entry_id;
+    let docs = list.iter().find(|s| s.target == "docs").unwrap().entry_id;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let ben = common::person(&store, "ben@example.com", &["eng"]).await;
+    let t0 = now();
+
+    let id = store
+        .save_conversation(None, ada, issues, dev, Some("ctx-1"), None, t0)
+        .await
+        .unwrap()
+        .unwrap();
+    let got = store
+        .conversation(id, ada, issues, dev, t0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (got.context_id.as_deref(), got.task_id.as_deref()),
+        (Some("ctx-1"), None)
+    );
+    assert!(
+        store
+            .conversation(id, ben, issues, dev, t0)
+            .await
+            .unwrap()
+            .is_none(),
+        "Ben"
+    );
+    assert!(
+        store
+            .conversation(id, ada, docs, dev, t0)
+            .await
+            .unwrap()
+            .is_none(),
+        "other agent"
+    );
+    assert!(
+        store
+            .conversation(id, ada, issues, other, t0)
+            .await
+            .unwrap()
+            .is_none(),
+        "other env"
+    );
+    assert!(
+        store
+            .conversation(Uuid::new_v4(), ada, issues, dev, t0)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The task ID arrives later; the context stays.
+    assert_eq!(
+        store
+            .save_conversation(Some(id), ada, issues, dev, None, Some(("task-1", true)), t0)
+            .await
+            .unwrap(),
+        Some(id)
+    );
+    let got = store
+        .conversation(id, ada, issues, dev, t0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (got.context_id.as_deref(), got.task_id.as_deref()),
+        (Some("ctx-1"), Some("task-1"))
+    );
+    assert!(got.awaiting_input, "the task waits for the person");
+    // Which agent a conversation is with, for the person only.
+    assert_eq!(
+        store.conversation_entry(id, ada, dev, t0).await.unwrap(),
+        Some(issues)
+    );
+    assert_eq!(
+        store.conversation_entry(id, ben, dev, t0).await.unwrap(),
+        None,
+        "Ben"
+    );
+    assert_eq!(
+        store.conversation_entry(id, ada, other, t0).await.unwrap(),
+        None,
+        "other env"
+    );
+    assert_eq!(
+        store
+            .conversation_entry(Uuid::new_v4(), ada, dev, t0)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        !store.entry_allows_private(issues).await.unwrap(),
+        "the source is public"
+    );
+    // The next answer says the task is done.
+    store
+        .save_conversation(
+            Some(id),
+            ada,
+            issues,
+            dev,
+            None,
+            Some(("task-1", false)),
+            t0,
+        )
+        .await
+        .unwrap();
+    let got = store
+        .conversation(id, ada, issues, dev, t0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!got.awaiting_input);
+    // Not Ben's to update.
+    assert_eq!(
+        store
+            .save_conversation(
+                Some(id),
+                ben,
+                issues,
+                dev,
+                Some("x"),
+                Some(("y", false)),
+                t0
+            )
+            .await
+            .unwrap(),
+        None
+    );
+    let got = store
+        .conversation(id, ada, issues, dev, t0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.context_id.as_deref(), Some("ctx-1"));
+}
+
+#[tokio::test]
+async fn a_conversation_lasts_30_days_from_its_last_use() {
+    let (store, sb) = common::store().await;
+    catalog(&store, &sb, "tools", vec![server("issues")]).await;
+    let dev = environment(&store, "dev", vec![uses("issues", None)]).await;
+    let issues = servers(&store, dev).await[0].entry_id;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let t0 = now();
+    let id = store
+        .save_conversation(
+            None,
+            ada,
+            issues,
+            dev,
+            Some("ctx"),
+            Some(("task", false)),
+            t0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    // Used on day 20, it lasts until day 50.
+    assert!(
+        store
+            .conversation(id, ada, issues, dev, t0 + Duration::days(20))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .conversation(id, ada, issues, dev, t0 + Duration::days(49))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .conversation(id, ada, issues, dev, t0 + Duration::days(78))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .conversation(id, ada, issues, dev, t0 + Duration::days(110))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store.prune_a2a_ids(t0 + Duration::days(200)).await.unwrap();
+    assert_eq!(count(&store, "agent_conversations").await, 0);
+}

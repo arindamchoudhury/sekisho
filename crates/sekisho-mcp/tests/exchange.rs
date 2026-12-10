@@ -43,7 +43,9 @@ async fn connected() -> Exchange {
     let w = world(vec![("a", A.into(), &plain)], true).await;
     w.connect("a").await;
     let secrets = w.store.gateway_secrets(&w.sb).await.unwrap();
-    let router = sekisho_mcp::services::router(w.state.clone(), Arc::new(secrets.clone()));
+    let (_stop, shutdown) = tokio::sync::watch::channel(false);
+    let tools = w.tools(Default::default(), shutdown).await;
+    let router = sekisho_mcp::services::router(w.state.clone(), Arc::new(secrets.clone()), tools);
     let (session, _) = w
         .store
         .create_session(w.user, "sekisho-claude-code", OffsetDateTime::now_utc())

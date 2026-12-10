@@ -35,6 +35,7 @@ fn server(target: &str, url: &str, sign_in: ServerSignIn) -> EnvServer {
         tools: None,
         fixed_headers: Vec::new(),
         sign_in,
+        keep_instructions: false,
     }
 }
 
@@ -182,6 +183,9 @@ fn an_environment_has_a_public_and_an_inner_route() {
                 "authorization", "mcp-session-id", "mcp-protocol-version",
                 "origin", "mcp-method", "mcp-name",
             ],
+            // The hook reads the method to tell `initialize` (D297); a
+            // longer body is cut, not refused.
+            "includeRequestBody": { "maxRequestBytes": 32768, "allowPartialMessage": true },
             "failureMode": "deny",
         })
     );

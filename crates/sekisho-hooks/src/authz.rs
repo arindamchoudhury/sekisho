@@ -56,6 +56,7 @@ use serde_json::json;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use url::Url;
+use uuid::Uuid;
 
 use crate::a2a::{A2aDenied, CallerSigner, MAX_BODY, admit};
 use crate::cache::{AuthCache, CachedEnvironment};
@@ -128,6 +129,8 @@ enum Decision {
         env: EnvName,
         subject: String,
         targets: Vec<String>,
+        /// What the kept servers' instructions come to, for `initialize`.
+        instructions: Option<String>,
     },
     /// An MCP route's 401, with its `WWW-Authenticate` value.
     McpUnauthorized {
@@ -145,7 +148,7 @@ enum Decision {
     A2a(A2aDenied),
 }
 
-/// The request's body, read only for an A2A route's POST.
+/// The request's body, read only for an A2A or MCP route's POST.
 enum Body {
     None,
     Bytes(Bytes),
@@ -157,7 +160,7 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
     let wants_body = parts.method == Method::POST
         && matches!(
             RouteKind::of(parts.uri.path()),
-            Some(RouteKind::A2a { card: false, .. })
+            Some(RouteKind::A2a { card: false, .. } | RouteKind::Mcp(_))
         );
     let body = if wants_body {
         match axum::body::to_bytes(body, MAX_BODY).await {
@@ -267,6 +270,7 @@ async fn decide_mcp(
     method: &Method,
     env: EnvName,
     headers: &HeaderMap,
+    body: &Body,
 ) -> Decision {
     let gateway = &state.mcp.gateway_url;
     if !own_origin(headers, gateway) {
@@ -342,12 +346,63 @@ async fn decide_mcp(
         credential,
         env: env.clone(),
     };
+    let instructions = if *method == Method::POST && opens_session(body) {
+        kept_instructions(state, &env, payer.person, personal).await
+    } else {
+        None
+    };
     Decision::AllowMcp {
         subject: subject_token::issue(&state.mcp.subject_key, &subject, now),
         payer,
         env,
         targets,
+        instructions,
     }
+}
+
+/// Whether the body is a JSON-RPC `initialize` or `server/discover`: the
+/// requests whose answers carry a server's `instructions`. A body that was
+/// cut short, or isn't JSON-RPC, is not.
+fn opens_session(body: &Body) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Rpc {
+        method: Option<String>,
+    }
+    let Body::Bytes(bytes) = body else {
+        return false;
+    };
+    matches!(
+        serde_json::from_slice::<Rpc>(bytes),
+        Ok(Rpc { method: Some(m) }) if m == "initialize" || m == "server/discover"
+    )
+}
+
+/// The instructions of the kept servers this caller can use, as the answer
+/// to `initialize` carries them (D296, D297); what the store has for this
+/// person, never another's.
+async fn kept_instructions(
+    state: &HooksState,
+    env: &EnvName,
+    person: Uuid,
+    personal: bool,
+) -> Option<String> {
+    let kept = state.cache.mcp_kept(env, person, personal);
+    if kept.is_empty() {
+        return None;
+    }
+    let wanted: Vec<(Uuid, String)> = kept.iter().map(|(_, e, u)| (*e, u.clone())).collect();
+    let mut texts = match state.store.kept_instructions(person, &wanted).await {
+        Ok(texts) => texts,
+        Err(error) => {
+            tracing::warn!(%error, "couldn't read kept instructions");
+            return None;
+        }
+    };
+    let servers: Vec<(String, String)> = kept
+        .into_iter()
+        .filter_map(|(target, entry, _)| texts.remove(&entry).map(|text| (target, text)))
+        .collect();
+    crate::instructions::compose(&servers)
 }
 
 /// An A2A route's or card's decision. The credential and the environment are
@@ -452,7 +507,7 @@ async fn decide(
     body: &Body,
 ) -> Decision {
     match RouteKind::of(path) {
-        Some(RouteKind::Mcp(env)) => return decide_mcp(state, method, env, headers).await,
+        Some(RouteKind::Mcp(env)) => return decide_mcp(state, method, env, headers, body).await,
         Some(RouteKind::A2a { env, agent, card }) => {
             return decide_a2a(state, method, (env, agent, card), headers, body).await;
         }
@@ -634,11 +689,18 @@ impl IntoResponse for Decision {
                 env,
                 subject,
                 targets,
+                instructions,
             } => {
                 let mut headers = caller_headers(&payer, &env);
                 set(&mut headers, "x-sekisho-subject", &subject);
                 // Empty rather than missing when there are none.
                 set(&mut headers, "x-sekisho-mcp", &targets.join(","));
+                if let Some(text) = instructions {
+                    // Base64: the text has newlines and any character.
+                    use base64::Engine as _;
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+                    set(&mut headers, "x-sekisho-instructions", &encoded);
+                }
                 return (status, headers).into_response();
             }
             Decision::AllowA2a {

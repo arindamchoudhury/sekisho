@@ -17,7 +17,7 @@ use std::time::Duration;
 use http::header::{HOST, HeaderMap, HeaderValue, USER_AGENT};
 use http::{Method, Request};
 use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
+use hyper::body::{Bytes, Incoming};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::connect::dns::Name;
@@ -136,6 +136,68 @@ impl Outbound {
         body: Option<Vec<u8>>,
         limit: usize,
     ) -> Result<Fetched, String> {
+        let exchange = async {
+            let response = self
+                .start(method, url, allow_private, headers, body)
+                .await?;
+            let status = response.status().as_u16();
+            let headers = response.headers().clone();
+            let mut body = response.into_body();
+            let mut read = Vec::new();
+            while let Some(frame) = body.frame().await {
+                let frame = frame.map_err(|e| describe(&e))?;
+                if let Ok(chunk) = frame.into_data() {
+                    if read.len() + chunk.len() > limit {
+                        return Err(format!("the answer is larger than {limit} bytes"));
+                    }
+                    read.extend_from_slice(&chunk);
+                }
+            }
+            Ok(Fetched {
+                status,
+                headers,
+                body: read,
+            })
+        };
+        tokio::time::timeout(TIMEOUT, exchange)
+            .await
+            .map_err(|_| "the request timed out".to_owned())?
+    }
+
+    /// Like [`Outbound::send`], but returns once the answer's headers are
+    /// in, and the body is read as it comes. Only the wait for the headers
+    /// has the 30 s deadline: the caller decides how long to read.
+    pub async fn open(
+        &self,
+        method: Method,
+        url: &Url,
+        allow_private: bool,
+        headers: HeaderMap,
+        body: Option<Vec<u8>>,
+    ) -> Result<Streamed, String> {
+        let response = tokio::time::timeout(
+            TIMEOUT,
+            self.start(method, url, allow_private, headers, body),
+        )
+        .await
+        .map_err(|_| "the request timed out".to_owned())??;
+        Ok(Streamed {
+            status: response.status().as_u16(),
+            headers: response.headers().clone(),
+            body: response.into_body(),
+        })
+    }
+
+    /// The checks, the connection and the request, up to the answer's
+    /// headers.
+    async fn start(
+        &self,
+        method: Method,
+        url: &Url,
+        allow_private: bool,
+        headers: HeaderMap,
+        body: Option<Vec<u8>>,
+    ) -> Result<http::Response<Incoming>, String> {
         match url.scheme() {
             "https" => {}
             "http" if self.allow_plain_http => {}
@@ -170,31 +232,35 @@ impl Outbound {
         if let Ok(value) = HeaderValue::from_str(&host_header(url)) {
             request.headers_mut().insert(HOST, value);
         }
+        client.request(request).await.map_err(|e| describe(&e))
+    }
+}
 
-        let exchange = async {
-            let response = client.request(request).await.map_err(|e| describe(&e))?;
-            let status = response.status().as_u16();
-            let headers = response.headers().clone();
-            let mut body = response.into_body();
-            let mut read = Vec::new();
-            while let Some(frame) = body.frame().await {
-                let frame = frame.map_err(|e| describe(&e))?;
-                if let Ok(chunk) = frame.into_data() {
-                    if read.len() + chunk.len() > limit {
-                        return Err(format!("the answer is larger than {limit} bytes"));
+/// An answer whose body is still arriving.
+#[derive(Debug)]
+pub struct Streamed {
+    pub status: u16,
+    pub headers: HeaderMap,
+    body: Incoming,
+}
+
+impl Streamed {
+    /// The next bytes of the body, `None` at its end. Cancel-safe: a read
+    /// that is dropped takes nothing from the body.
+    pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
+        loop {
+            match self.body.frame().await {
+                None => return Ok(None),
+                Some(Err(e)) => return Err(describe(&e)),
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data()
+                        && !data.is_empty()
+                    {
+                        return Ok(Some(data.to_vec()));
                     }
-                    read.extend_from_slice(&chunk);
                 }
             }
-            Ok(Fetched {
-                status,
-                headers,
-                body: read,
-            })
-        };
-        tokio::time::timeout(TIMEOUT, exchange)
-            .await
-            .map_err(|_| "the request timed out".to_owned())?
+        }
     }
 }
 

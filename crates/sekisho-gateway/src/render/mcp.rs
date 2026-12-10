@@ -16,6 +16,8 @@ use crate::{GatewaySnapshot, McpRoute};
 pub(super) const GATEWAY: &str = "inner";
 const PORT: u16 = 3001;
 const LOOPBACK: &str = "127.0.0.1";
+/// How much of a request the hook is shown, to read its method from.
+const REQUEST_BODY: u32 = 32_768;
 
 /// What the hook answers with, handed to the inner route in headers: its
 /// values don't cross the hop.
@@ -161,6 +163,12 @@ fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
                     "mcp-method",
                     "mcp-name",
                 ],
+                // The hook reads the method to tell `initialize` (D297); a
+                // longer body is cut, not refused.
+                "includeRequestBody": {
+                    "maxRequestBytes": REQUEST_BODY,
+                    "allowPartialMessage": true,
+                },
                 "failureMode": "deny",
             },
             // Ties sessions to people, ends streams, answers a server's

@@ -10,6 +10,7 @@ pub mod credential;
 pub mod drain;
 pub mod elicitation;
 pub mod extproc;
+pub mod instructions;
 pub mod mcp_guard;
 pub mod ratelimit;
 pub mod session_binding;

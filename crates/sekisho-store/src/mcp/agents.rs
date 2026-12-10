@@ -403,12 +403,154 @@ impl Store {
 
     /// Deletes the IDs not used for 30 days. Returns how many.
     pub async fn prune_a2a_ids(&self, now: OffsetDateTime) -> Result<u64> {
+        // Conversations expire on the same clock and go with the IDs.
+        sqlx::query("delete from agent_conversations where expires_at <= $1")
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
         Ok(sqlx::query("delete from a2a_ids where expires_at <= $1")
             .bind(now)
             .execute(&self.pool)
             .await?
             .rows_affected())
     }
+
+    /// The person's conversation with an agent in an environment. It answers
+    /// only when all four match, so another person's ID, or one used with
+    /// another agent or environment, looks like an unknown one. A hit keeps
+    /// it 30 days from now.
+    pub async fn conversation(
+        &self,
+        id: Uuid,
+        user: Uuid,
+        entry: Uuid,
+        environment: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<Option<Conversation>> {
+        let row = sqlx::query(
+            "update agent_conversations set expires_at = $5 \
+             where id = $1 and user_id = $2 and entry_id = $3 and environment_id = $4 \
+             and expires_at > $6 returning context_id, task_id, task_awaiting",
+        )
+        .bind(id)
+        .bind(user)
+        .bind(entry)
+        .bind(environment)
+        .bind(now + A2A_ID_LIFETIME)
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            Ok(Conversation {
+                id,
+                context_id: row.try_get("context_id")?,
+                task_id: row.try_get("task_id")?,
+                awaiting_input: row.try_get("task_awaiting")?,
+            })
+        })
+        .transpose()
+    }
+
+    /// The agent a conversation is with, for the person who has it in this
+    /// environment; `None` for anyone else's, an expired or an unknown one.
+    /// It doesn't renew the conversation.
+    pub async fn conversation_entry(
+        &self,
+        id: Uuid,
+        user: Uuid,
+        environment: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<Option<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select entry_id from agent_conversations \
+             where id = $1 and user_id = $2 and environment_id = $3 and expires_at > $4",
+        )
+        .bind(id)
+        .bind(user)
+        .bind(environment)
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Whether the entry's source allows private network addresses.
+    pub async fn entry_allows_private(&self, entry: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "select s.allow_private_network from catalog_entries e \
+             join catalog_sources s on s.id = e.source_id where e.id = $1",
+        )
+        .bind(entry)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(false))
+    }
+
+    /// Keeps the agent's IDs for a conversation: a new one when `id` is
+    /// `None`, else the person's own (`None` back when it isn't theirs).
+    /// An ID that is not given stays as it was. `task` is the task's ID and
+    /// whether it waits for the person's next message. The agent's IDs are
+    /// never shown.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_conversation(
+        &self,
+        id: Option<Uuid>,
+        user: Uuid,
+        entry: Uuid,
+        environment: Uuid,
+        context_id: Option<&str>,
+        task: Option<(&str, bool)>,
+        now: OffsetDateTime,
+    ) -> Result<Option<Uuid>> {
+        let expires = now + A2A_ID_LIFETIME;
+        let (task_id, awaiting) = (task.map(|(t, _)| t), task.is_some_and(|(_, a)| a));
+        match id {
+            None => Ok(Some(
+                sqlx::query_scalar(
+                    "insert into agent_conversations \
+                     (user_id, entry_id, environment_id, context_id, task_id, task_awaiting, \
+                      expires_at) \
+                     values ($1, $2, $3, $4, $5, $6, $7) returning id",
+                )
+                .bind(user)
+                .bind(entry)
+                .bind(environment)
+                .bind(context_id)
+                .bind(task_id)
+                .bind(awaiting)
+                .bind(expires)
+                .fetch_one(&self.pool)
+                .await?,
+            )),
+            Some(id) => Ok(sqlx::query_scalar(
+                "update agent_conversations set expires_at = $5, \
+                 context_id = coalesce($6, context_id), task_id = coalesce($7, task_id), \
+                 task_awaiting = case when $7::text is null then task_awaiting else $8 end \
+                 where id = $1 and user_id = $2 and entry_id = $3 and environment_id = $4 \
+                 returning id",
+            )
+            .bind(id)
+            .bind(user)
+            .bind(entry)
+            .bind(environment)
+            .bind(expires)
+            .bind(context_id)
+            .bind(task_id)
+            .bind(awaiting)
+            .fetch_optional(&self.pool)
+            .await?),
+        }
+    }
+}
+
+/// A person's conversation with an agent: Sekisho's own ID, and the agent's
+/// IDs it stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conversation {
+    pub id: Uuid,
+    pub context_id: Option<String>,
+    pub task_id: Option<String>,
+    /// The task waits for the person's next message.
+    pub awaiting_input: bool,
 }
 
 /// Makes the ID the person's when nobody owns it (or its owner's record has

@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use sekisho_catalog::model::{ConfigTarget, EntrySpec, McpRuntime, McpServerSpec, SignIn};
+use sekisho_catalog::model::{
+    ConfigTarget, EntrySpec, McpRuntime, McpServerSpec, ServerInstructions, SignIn,
+};
 use sekisho_catalog::names::EntryKind;
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
@@ -28,6 +30,9 @@ pub struct EnvServer {
     pub tools: Option<Vec<String>>,
     pub fixed_headers: Vec<(String, String)>,
     pub sign_in: ServerSignIn,
+    /// The entry says `instructions: keep` (D296): what the server says in
+    /// `instructions` reaches the coding tool.
+    pub keep_instructions: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,6 +211,7 @@ pub(super) async fn servers_in(
                     tools: d.tools.clone(),
                     fixed_headers,
                     sign_in,
+                    keep_instructions: spec.instructions == ServerInstructions::Keep,
                 },
                 d.quarantined,
             ));

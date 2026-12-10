@@ -1,6 +1,7 @@
 //! Sekisho at remote MCP servers: finding how they sign people in, the
 //! connections people make, and keeping them usable.
 
+pub mod check;
 pub mod clients;
 mod connections;
 pub mod discovery;
@@ -11,6 +12,7 @@ pub mod probe;
 mod refusals;
 pub mod scopes;
 pub mod services;
+pub mod tools;
 
 use std::sync::Arc;
 

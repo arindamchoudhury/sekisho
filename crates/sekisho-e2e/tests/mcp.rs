@@ -1124,7 +1124,8 @@ async fn a_server_that_lists_to_anyone_but_refuses_calls_asks_for_a_sign_in() {
     // connect.
     let anna = person().await;
     let tokens = anna.tool(&env).await;
-    let mcp = session_with(&env, &tokens.access, &["late"]).await;
+    // `keyed` is known to need a sign-in by now, so `connect` is offered.
+    let mcp = session_with(&env, &tokens.access, &["late", "sekisho"]).await;
     let (reply, said) = mcp.call_said("late_whoami").await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.body["result"]["isError"], true, "{}", reply.body);
@@ -1445,4 +1446,189 @@ async fn an_mcp_endpoint_stays_closed_when_the_hooks_may_fail_open() {
     config_where_models("extProc", "failClosed").await;
     config_where_models("extAuthz", "deny").await;
     session_with(&env, &key, &["open"]).await;
+}
+
+// --- Sekisho's own tools: connecting accounts, and what instructions reach the model ---
+
+impl Mcp {
+    /// A tool call with `arguments`, however it was answered.
+    async fn call_with(&self, tool: &str, arguments: Value) -> (Reply, String) {
+        let reply = self
+            .request(
+                "tools/call",
+                json!({ "name": tool, "arguments": arguments }),
+            )
+            .await;
+        let said = said(&reply);
+        (reply, said)
+    }
+}
+
+/// The `instructions` a new session on `env` is given, once they hold
+/// `marker`: a check runs in the background after the first session.
+async fn instructions_with(env: &str, token: &str, marker: &str) -> String {
+    let start = Instant::now();
+    loop {
+        let mut mcp = Mcp::new(env, token);
+        let seen = match mcp.initialize().await {
+            Ok(result) => {
+                let text = result["instructions"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                if text.contains(marker) {
+                    return text;
+                }
+                text
+            }
+            Err(e) => format!("{e:?}"),
+        };
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{env} never had {marker} in its instructions: {seen}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_connect_tool_gives_a_link_and_the_servers_tools_follow() {
+    let github = unique("github");
+    let source = source(&[item(
+        "github",
+        &format!("{github}/auth-oauth"),
+        "  sign_in: oauth\n",
+    )])
+    .await;
+    let env = environment(json!([format!("github@{source}")])).await;
+    let anna = person().await;
+    let tokens = anna.tool(&env).await;
+
+    // Not connected: only `connect` is offered, and it gives the link.
+    let mcp = session_with(&env, &tokens.access, &["sekisho"]).await;
+    assert_eq!(mcp.tools().await, ["sekisho_connect"]);
+    let (reply, said) = mcp
+        .call_with("sekisho_connect", json!({ "server": "github" }))
+        .await;
+    assert_ne!(reply.body["result"]["isError"], true, "{}", reply.body);
+    assert!(said.contains("github"), "{said}");
+    let link = link_in(&said).unwrap_or_else(|| panic!("no link: {said}"));
+
+    let (status, page) = anna.connect_via(link).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    // The next session has the server's tools, and nothing to connect.
+    let mcp = session_with(&env, &tokens.access, &["github"]).await;
+    assert!(mcp.tools().await.iter().all(|t| !t.ends_with("_connect")));
+    mcp.whoami("github").await;
+
+    // A key has no `connect`, even for a person with accounts to connect.
+    let ben = person().await;
+    let key = ben.key(&env).await;
+    let keyed = session_with(&env, &key, &[]).await;
+    assert!(keyed.tools().await.is_empty());
+    let (reply, _) = keyed
+        .call_with("sekisho_connect", json!({ "server": "github" }))
+        .await;
+    assert!(
+        reply.status != StatusCode::OK || reply.body["result"]["isError"] == true,
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_token_the_server_ended_is_found_by_a_check_and_the_next_session_names_it() {
+    let github = unique("github");
+    let source = source(&[item(
+        "github",
+        &format!("{github}/auth-oauth"),
+        "  sign_in: oauth\n",
+    )])
+    .await;
+    let env = environment(json!([format!("github@{source}")])).await;
+    let anna = person().await;
+    let (status, page) = anna.connect(&env, "github").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    // The server ends every token, and neither a call nor Sekisho knows.
+    oauth_control(json!({ "revokeAll": true })).await;
+    // A 401 within 30 s of connecting says nothing about the token (D312).
+    tokio::time::sleep(Duration::from_secs(32)).await;
+
+    let tokens = anna.tool(&env).await;
+    // The first session starts the check; the next shows what it found.
+    let mut first = Mcp::new(&env, &tokens.access);
+    first.initialize().await.expect("a session");
+    let mcp = session_with(&env, &tokens.access, &["sekisho"]).await;
+    assert_eq!(mcp.tools().await, ["sekisho_connect"]);
+    let (reply, said) = mcp.call_with("sekisho_connect", json!({})).await;
+    assert_ne!(reply.body["result"]["isError"], true, "{}", reply.body);
+    assert!(said.contains("github"), "{said}");
+    let (_, said) = mcp
+        .call_with("sekisho_connect", json!({ "server": "github" }))
+        .await;
+    let link = link_in(&said).unwrap_or_else(|| panic!("no link: {said}"));
+    // Nothing the server or the gateway said gets through.
+    assert!(!said.contains("401") && !said.contains("Bearer"), "{said}");
+
+    let (status, page) = anna.connect_via(link).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    whoami_when_ready(&env, &tokens.access, "github").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_kept_servers_instructions_reach_the_next_session_and_a_dropped_ones_never_do() {
+    let (keep, drop, mine) = (unique("keep"), unique("drop"), unique("mine"));
+    let source = source(&[
+        item("keep", &keep, "  sign_in: none\n  instructions: keep\n"),
+        item("drop", &drop, "  sign_in: none\n"),
+        item(
+            "mine",
+            &format!("{mine}/auth-oauth"),
+            "  sign_in: oauth\n  instructions: keep\n",
+        ),
+    ])
+    .await;
+    let env = environment(json!([
+        format!("keep@{source}"),
+        format!("drop@{source}"),
+        format!("mine@{source}")
+    ]))
+    .await;
+    let anna = person().await;
+    let (status, page) = anna.connect(&env, "mine").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let key = anna.key(&env).await;
+
+    // The first session starts the reading; later ones are given the text.
+    session_with(&env, &key, &["drop", "keep", "mine"]).await;
+    let text = instructions_with(&env, &key, &format!("marker-{keep}")).await;
+    assert!(text.contains(&format!("marker-{mine}")), "{text}");
+    assert!(!text.contains(&format!("marker-{drop}")), "{text}");
+
+    // Someone who has not connected `mine` is given the others only.
+    let ben = person().await;
+    let ben_key = ben.key(&env).await;
+    let theirs = instructions_with(&env, &ben_key, &format!("marker-{keep}")).await;
+    assert!(!theirs.contains(&format!("marker-{mine}")), "{theirs}");
+    assert!(!theirs.contains(&format!("marker-{drop}")), "{theirs}");
+
+    // Disconnecting takes `mine` out of Anna's next session.
+    anna.disconnect("mine").await;
+    let start = Instant::now();
+    loop {
+        let mut mcp = Mcp::new(&env, &key);
+        let result = mcp.initialize().await.expect("a session");
+        let text = result["instructions"].as_str().unwrap_or_default();
+        if !text.contains(&format!("marker-{mine}")) {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "a disconnected server's instructions are still given: {text}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }

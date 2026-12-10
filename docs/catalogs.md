@@ -266,8 +266,8 @@ entry applied before this rule stays as it is.
 A remote server in Sekisho's format may also say how Sekisho treats it.
 `sign_in` and `oauth_scopes` apply when people
 [connect](mcp.md#connecting-your-accounts) and at the MCP endpoint.
-Keeping a server's instructions isn't built yet: the endpoint drops them
-all.
+A server's instructions reach the model only with `instructions: keep`
+([which ones, and when](mcp.md#servers-instructions)).
 
 ```yaml
 apiVersion: sekisho/v1alpha1
@@ -284,7 +284,7 @@ instructions: keep
 |---|---|
 | `oauth_scopes` | The most Sekisho may ask the server for. Left out, there is no cap. An empty list, a repeat and anything but an RFC 6749 scope are refused. An environment can [narrow it](environments-and-keys.md#oauth-scopes) |
 | `sign_in` | `auto` (the default) as the server asks, `oauth`, or `none` for a server that works without sign-in but also offers it. `none` takes no `oauth_scopes` |
-| `instructions` | `drop` (the default) or `keep`. A server's `instructions` are text it writes for the model. **Without `keep`, they never reach a tool**; `keep` it only for a server whose text you trust, as you review the entry |
+| `instructions` | `drop` (the default) or `keep`. A server's `instructions` are text it writes for the model. **Without `keep`, they never reach a tool**; `keep` it only for a server whose text you trust, as you review the entry. Kept text is limited to 4,096 UTF-16 units and refused if it holds hidden characters ([how it is shown](mcp.md#servers-instructions)) |
 
 A local server takes none of `oauth_scopes`, `sign_in` and
 `instructions: keep`: a tool talks to it directly. Obot's format has no

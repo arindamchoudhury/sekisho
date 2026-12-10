@@ -17,8 +17,10 @@ Limits:
 - Connecting or disconnecting an account ends your running sessions, so
   that the tool lists the tools again. A tool that doesn't do that (Cursor
   was seen not to) shows a newly connected server only after a restart.
-- Servers' own instructions are dropped: they would go into the model's
-  prompt from a server nobody reviewed.
+- A server's own instructions reach the model only when its catalog entry
+  says `instructions: keep`, and then in a limited form
+  ([below](#servers-instructions)): they would go into the model's prompt
+  from a server nobody reviewed.
 - A server can't send you to a web page (URL-mode elicitation): that could
   be a sign-in Sekisho never sees, and the account it signs in to would be
   the server's to use. The tool is told the endpoint doesn't support it, and
@@ -255,6 +257,106 @@ turned on for it, and the person who was refused gets a link (see below).
 A challenge Sekisho can't read cleanly (a parameter given twice, a quote
 that never ends, scopes that aren't scope names, more than 8 KiB) is not
 believed at all.
+
+## Sekisho's own tools
+
+Sekisho's own server sits beside the environment's servers on the same
+endpoint. The gateway gives its tools the prefix `sekisho_`, as it does
+for any server. A client sees these, and only what the caller may use:
+
+| Tool | Offered when | What it does |
+|---|---|---|
+| `sekisho_ask_<agent>` | The environment lists the [A2A agent](a2a-agents.md) | Sends `message` to the agent, and `conversation_id` to continue a conversation |
+| `sekisho_agent_result` | The environment lists any agent | Gives the result of a conversation whose call stopped waiting: `conversation_id` |
+| `sekisho_connect` | The caller is a person's tool, not a key, and a server needs sign-in that they haven't given | Without `server`, names the servers to connect. With it, gives the link ([Connecting your accounts](#connecting-your-accounts)) |
+
+A key gets no `connect`, with or without `personal_connections`: a key
+can't sign in. Nothing of Sekisho's is listed in an environment with no
+agents and nothing to connect.
+
+A tool's description is `Agent: ` and the agent's own card description and
+skills, cut at 2,000 characters. The full name of an ask tool is
+`sekisho_ask_` and the agent's name, which may have 63 characters: a name
+that long gives 75, and a client that refuses tool names over 64 characters
+won't list it. Keep agent names short.
+
+### Asking an agent
+
+Every request is checked as the [A2A route](a2a-agents.md#what-may-be-asked)
+checks one, on the exact bytes Sekisho sends, and the agent gets the same
+things: its own credential, a [token that says who is
+calling](a2a-agents.md#telling-the-agent-who-calls) only when its entry says
+so, and nothing of the person's credentials. A request that would be refused
+is a tool error and nothing is sent. Sekisho connects only to addresses
+the entry's source allows: a private one needs the source's
+`allow_private_network`, and Sekisho's own address never.
+
+**Conversations.** When an agent gives a task or a context, Sekisho keeps
+them under a conversation ID of its own, and the tool's answer says
+`conversation_id: <id>`. Pass it back to continue. The ID belongs to the
+person, the agent and the environment: anyone else's, one that was never
+made and one that is gone all get the same error. The agent's own IDs are
+never shown to the model. A conversation lasts 30 days after its last use.
+An agent that answers with a message and no task has no conversation.
+
+**What comes back.**
+
+- Text is text. A part holding data is given as JSON text, and also as the
+  result's `structuredContent`.
+- A file of at most 256 KiB comes embedded. A larger one is left out, and
+  the answer says so. A file given by an `https` URL is a resource link;
+  any other URL is not linked, since a model may follow it.
+- An answer over 1 MiB is cut, with a note saying so.
+- `input-required` is a normal answer: the agent's question, and the
+  conversation ID to answer in. `failed`, `canceled`, `rejected` and
+  `auth-required` are tool errors, with what the agent said.
+
+**Long calls.** A call waits up to 270 seconds. A client that sent a progress
+token gets a progress note at least every 20 seconds. If the agent isn't done,
+the call ends with "still working", and the conversation ID: call
+`agent_result` with it, as often as wanted. The message is sent once.
+
+**What is not cancelled.** A client that cancels a call, or goes away,
+stops waiting: Sekisho doesn't send `CancelTask`, so the agent's work goes on
+and `agent_result` finds it. Shutting Sekisho down ends calls as the 270
+seconds do. A call ends within about two seconds of the person losing access
+to the environment, a key being revoked or suspended, or the agent being
+quarantined or removed.
+
+### How Sekisho notices a connection that stopped working
+
+A server can end a token without telling Sekisho. So when a client sends
+`initialize`, `server/discover` or `tools/list` to Sekisho's own server,
+Sekisho asks each server the caller has an account at, in the background
+(the answer to the client isn't delayed). A connection is checked at most
+once every 10 minutes, however many replicas there are.
+
+- 401: Sekisho tries to refresh the token first; if the server won't, the
+  connection needs a sign-in, and the next session doesn't list that server
+  but offers `connect`, which names it. As for any 401, one within 30
+  seconds of connecting is ignored.
+- 403 `insufficient_scope`, for scopes within the [cap](#scope-caps): the
+  connection remembers them, as for a call.
+- Anything else, a slow server included, changes nothing.
+
+A key without `personal_connections` causes no check of a server that needs
+sign-in, and no token is ever sent to an address the source doesn't allow.
+
+### Servers' instructions
+
+A server's `instructions` are text it writes for the model. They reach the
+model only for an entry with `instructions: keep`, and only through a check
+like the one above, so they arrive in the session after the first:
+
+- A server that needs no sign-in is read once for everyone. One that needs
+  sign-in is read with the person's own account, and kept for that person
+  only; disconnecting removes it.
+- Text over 4,096 UTF-16 units, or holding hidden characters (zero-width,
+  bidirectional or tag characters), is kept as nothing.
+- The answer to `initialize` puts each kept server's text under a
+  `[<server>]` heading, in the order of the names, so a server can't pass
+  its text off as another's. The whole is at most 4,096 UTF-16 units. A text
+  that doesn't fit whole is left out, not cut, and a last line names it.
 
 ## When a server says no
 

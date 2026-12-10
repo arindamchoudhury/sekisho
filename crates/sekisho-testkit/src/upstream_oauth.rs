@@ -7,7 +7,9 @@
 //! `POST /upstream-oauth/control` takes any of `lifetimeSeconds`,
 //! `grantScope` (granted whatever was asked), `refuseRefresh`, `delayMs`
 //! (before every token answer), `tokenDown` (the token endpoint answers 503),
-//! `noRefreshToken` (answers carry none) and `tokens` (access tokens to
+//! `noRefreshToken` (answers carry none), `revokeAll` (every access and
+//! refresh token given so far ends, as when a person ends all their sessions
+//! at the server) and `tokens` (access tokens to
 //! accept for any resource, each with its scope, for a stand-in token
 //! exchange).
 
@@ -341,6 +343,10 @@ async fn control(State(oauth): State<OAuth>, Json(body): Json<Value>) -> StatusC
     }
     if let Some(none) = body["noRefreshToken"].as_bool() {
         data.no_refresh_token = none;
+    }
+    if body["revokeAll"].as_bool() == Some(true) {
+        data.access.clear();
+        data.refresh.clear();
     }
     for (token, scope) in body["tokens"].as_object().into_iter().flatten() {
         data.extra

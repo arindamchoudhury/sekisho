@@ -85,14 +85,17 @@ async fn check(s: &McpState, server: &RemoteServer) -> ServerState {
                 }
             }
         }
-        Asked::Unclear => ServerState::Unknown,
+        Asked::Forbidden(_) | Asked::Unclear => ServerState::Unknown,
     }
 }
 
-enum Asked {
+pub(crate) enum Asked {
     Open,
     /// A 401, with its `WWW-Authenticate`.
     Refused(Option<String>),
+    /// A 403 to a call that carried a credential, with its
+    /// `WWW-Authenticate`.
+    Forbidden(Option<String>),
     Unclear,
 }
 
@@ -103,6 +106,12 @@ struct Session<'a> {
     id: Option<HeaderValue>,
     /// The `MCP-Protocol-Version` header: none before `initialize`.
     version: Option<&'static str>,
+    /// Sent with every request: a person's credential and the entry's fixed
+    /// headers. None for the question that finds out whether sign-in is
+    /// needed.
+    credentials: HeaderMap,
+    /// What the server said in `instructions` when it started the session.
+    instructions: Option<String>,
 }
 
 impl Session<'_> {
@@ -118,6 +127,9 @@ impl Session<'_> {
         }
         if let Some(id) = &self.id {
             headers.insert(SESSION, id.clone());
+        }
+        for (name, value) in &self.credentials {
+            headers.insert(name.clone(), value.clone());
         }
         headers
     }
@@ -140,13 +152,18 @@ impl Session<'_> {
             )
             .await
             .map_err(|_| Asked::Unclear)?;
-        if fetched.status == 401 {
-            let challenge = fetched
+        let challenge = || {
+            fetched
                 .headers
                 .get(WWW_AUTHENTICATE)
                 .and_then(|v| v.to_str().ok())
-                .map(str::to_owned);
-            return Err(Asked::Refused(challenge));
+                .map(str::to_owned)
+        };
+        if fetched.status == 401 {
+            return Err(Asked::Refused(challenge()));
+        }
+        if fetched.status == 403 && !self.credentials.is_empty() {
+            return Err(Asked::Forbidden(challenge()));
         }
         if let Some(id) = fetched.headers.get(SESSION) {
             self.id = Some(id.clone());
@@ -158,7 +175,18 @@ impl Session<'_> {
     async fn call(&mut self, method: &str, params: Value) -> Result<bool, Asked> {
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
         let fetched = self.post(method, body).await?;
-        Ok(fetched.status == 200 && has_result(&fetched.body))
+        let result = (fetched.status == 200)
+            .then(|| result_of(&fetched.body))
+            .flatten();
+        if matches!(method, "initialize" | "server/discover")
+            && let Some(result) = &result
+        {
+            self.instructions = result
+                .get("instructions")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        Ok(result.is_some())
     }
 
     async fn end(&mut self) {
@@ -178,30 +206,49 @@ impl Session<'_> {
 }
 
 /// A JSON-RPC result, plain or as one server-sent event.
-fn has_result(body: &[u8]) -> bool {
-    let ok = |text: &[u8]| {
-        serde_json::from_slice::<Value>(text).is_ok_and(|v| v.get("result").is_some())
+fn result_of(body: &[u8]) -> Option<Value> {
+    let result = |text: &[u8]| {
+        serde_json::from_slice::<Value>(text)
+            .ok()
+            .and_then(|mut v| v.get_mut("result").map(Value::take))
     };
-    ok(body)
-        || String::from_utf8_lossy(body)
+    result(body).or_else(|| {
+        String::from_utf8_lossy(body)
             .lines()
             .filter_map(|line| line.strip_prefix("data:"))
-            .any(|data| ok(data.trim().as_bytes()))
+            .find_map(|data| result(data.trim().as_bytes()))
+    })
 }
 
 /// `server/discover`, else `initialize`, then `tools/list`: some servers
 /// only refuse the listing.
 async fn ask(s: &McpState, url: &Url, allow_private: bool) -> Asked {
+    ask_with(s, url, allow_private, HeaderMap::new()).await.0
+}
+
+/// [`ask`] with `credentials` sent on every request, and what the server
+/// said in `instructions` when it started the session.
+pub(crate) async fn ask_with(
+    s: &McpState,
+    url: &Url,
+    allow_private: bool,
+    credentials: HeaderMap,
+) -> (Asked, Option<String>) {
     let mut session = Session {
         s,
         url,
         allow_private,
         id: None,
         version: Some(PROTOCOL),
+        credentials,
+        instructions: None,
     };
     let asked = exchange(&mut session).await;
     session.end().await;
-    asked.unwrap_or_else(|refused| refused)
+    (
+        asked.unwrap_or_else(|refused| refused),
+        session.instructions.take(),
+    )
 }
 
 async fn exchange(session: &mut Session<'_>) -> Result<Asked, Asked> {

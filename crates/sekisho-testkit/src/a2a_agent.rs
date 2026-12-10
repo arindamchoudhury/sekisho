@@ -11,12 +11,27 @@
 //! picks what happens:
 //!
 //! - `stream:N` (streaming methods): the task, then `N` status updates 200
-//!   ms apart, the last one final. The default is 3.
+//!   ms apart, the last one final. The default is 3. The kinds below that
+//!   say something (`say:`, `done:`, `needs:`, `fail:`, `data`, `files`,
+//!   `big:`) stream as the default, and end with what they say instead of
+//!   a final status update.
 //! - `forever` (streaming methods): the task, then an update every 200 ms
 //!   until the caller hangs up.
 //! - `drop` (streaming methods): the task and one update, then the
 //!   connection breaks without a final event.
-//! - anything else: one answer.
+//! - `say:X`: a message that says X, with no task (non-streaming).
+//! - `done:X`: a completed task whose artifact says X.
+//! - `needs:X`: an `input-required` task whose status message says X.
+//! - `fail:X`: a failed task whose status message says X.
+//! - `data`: a completed task whose artifact is the data `{"k": 1}`.
+//! - `files`: a completed task whose artifact holds files: an `https` URL, an
+//!   `http` one, `file:`, `javascript:` and `data:` ones, a 10-byte file and
+//!   a 300 KiB one.
+//! - `big:N`: a completed task whose artifact is `N` bytes of text.
+//! - anything else: one answer, a completed task with nothing in it.
+//!
+//! A task keeps the text it was made with, so `GetTask` answers as the
+//! message did (the `forever` kind and the rest answer "completed").
 //!
 //! `GET /a2a-requests/{agent}` lists what reached the agent: method, path,
 //! headers and body, and `{"stream_closed": n}` entries for streams the
@@ -45,10 +60,12 @@ enum Version {
     V10,
 }
 
+/// `(agent, task id)` to the task's context ID and the text it began with.
+type Tasks = Arc<Mutex<HashMap<(String, String), (String, String)>>>;
+
 #[derive(Clone, Default)]
 struct Agents {
-    /// `(agent, task id)` to the task's context ID.
-    tasks: Arc<Mutex<HashMap<(String, String), String>>>,
+    tasks: Tasks,
     log: Arc<Mutex<HashMap<String, Vec<Value>>>>,
     next: Arc<AtomicU64>,
 }
@@ -116,6 +133,109 @@ fn task(version: Version, id: &str, context: &str, state: &str) -> Value {
 /// A task as the answer to a send: wrapped in v1.0.
 fn task_result(version: Version, id: &str, context: &str, state: &str) -> Value {
     let task = task(version, id, context, state);
+    match version {
+        Version::V10 => json!({ "task": task }),
+        Version::V03 => task,
+    }
+}
+
+fn text_part(version: Version, text: &str) -> Value {
+    match version {
+        Version::V10 => json!({ "text": text }),
+        Version::V03 => json!({ "kind": "text", "text": text }),
+    }
+}
+
+fn url_part(version: Version, url: &str, name: &str) -> Value {
+    match version {
+        Version::V10 => json!({ "url": url, "filename": name, "mediaType": "text/plain" }),
+        Version::V03 => json!({ "kind": "file", "file": {
+            "uri": url, "name": name, "mimeType": "text/plain",
+        } }),
+    }
+}
+
+fn bytes_part(version: Version, size: usize, name: &str) -> Value {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(vec![b'f'; size]);
+    match version {
+        Version::V10 => json!({ "raw": data, "filename": name, "mediaType": "text/plain" }),
+        Version::V03 => json!({ "kind": "file", "file": {
+            "bytes": data, "name": name, "mimeType": "text/plain",
+        } }),
+    }
+}
+
+fn message(version: Version, text: &str) -> Value {
+    match version {
+        Version::V10 => json!({
+            "messageId": "agent-msg", "role": "ROLE_AGENT",
+            "parts": [text_part(version, text)],
+        }),
+        Version::V03 => json!({
+            "kind": "message", "messageId": "agent-msg", "role": "agent",
+            "parts": [text_part(version, text)],
+        }),
+    }
+}
+
+fn artifact(version: Version, parts: Vec<Value>) -> Value {
+    let _ = version;
+    json!({ "artifactId": "a1", "name": "result", "parts": parts })
+}
+
+/// The task as `text` makes it: what `GetTask` and the end of a stream say.
+fn finished(version: Version, id: &str, context: &str, text: &str) -> Value {
+    let mut task = task(version, id, context, "completed");
+    let state = |name: &str| state_name(version, name);
+    if let Some(said) = text.strip_prefix("needs:") {
+        task["status"] =
+            json!({ "state": state("input-required"), "message": message(version, said) });
+    } else if let Some(said) = text.strip_prefix("fail:") {
+        task["status"] = json!({ "state": state("failed"), "message": message(version, said) });
+    } else if let Some(said) = text.strip_prefix("done:") {
+        task["artifacts"] = json!([artifact(version, vec![text_part(version, said)])]);
+    } else if text == "data" {
+        let part = match version {
+            Version::V10 => json!({ "data": { "k": 1 } }),
+            Version::V03 => json!({ "kind": "data", "data": { "k": 1 } }),
+        };
+        task["artifacts"] = json!([artifact(version, vec![part])]);
+    } else if text == "files" {
+        task["artifacts"] = json!([artifact(
+            version,
+            vec![
+                url_part(
+                    version,
+                    "https://files.example.com/report.txt",
+                    "report.txt"
+                ),
+                url_part(version, "http://files.example.com/plain.txt", "plain.txt"),
+                url_part(version, "file:///etc/passwd", "passwd"),
+                url_part(version, "javascript:alert(1)", "script"),
+                url_part(version, "data:text/plain;base64,aGk=", "inline"),
+                bytes_part(version, 10, "small.txt"),
+                bytes_part(version, 300 * 1024, "large.txt"),
+            ]
+        )]);
+    } else if let Some(n) = text
+        .strip_prefix("big:")
+        .and_then(|n| n.parse::<usize>().ok())
+    {
+        task["artifacts"] = json!([artifact(version, vec![text_part(version, &"x".repeat(n))])]);
+    }
+    task
+}
+
+/// What a send answers: a message for `say:`, else the task, finished.
+fn send_result(version: Version, id: &str, context: &str, text: &str) -> Value {
+    if let Some(said) = text.strip_prefix("say:") {
+        return match version {
+            Version::V10 => json!({ "message": message(version, said) }),
+            Version::V03 => message(version, said),
+        };
+    }
+    let task = finished(version, id, context, text);
     match version {
         Version::V10 => json!({ "task": task }),
         Version::V03 => task,
@@ -209,22 +329,23 @@ fn rpc(agents: &Agents, agent: &str, bytes: &Bytes) -> Response {
             .get(&(agent.to_owned(), task.to_owned()))
             .cloned()
     };
+    let known_context = |task: &str| known(task).map(|(context, _)| context);
     match method {
         "GetTask" | "tasks/get" | "CancelTask" | "tasks/cancel" => {
             let task_id = params["id"].as_str().unwrap_or_default();
-            let Some(context) = known(task_id) else {
+            let Some((context, text)) = known(task_id) else {
                 return not_found(&id);
             };
-            let state = if method.contains("ancel") {
-                "canceled"
+            let answer = if method.contains("ancel") {
+                task(version, task_id, &context, "canceled")
             } else {
-                "completed"
+                finished(version, task_id, &context, &text)
             };
-            Json(envelope(&id, task(version, task_id, &context, state))).into_response()
+            Json(envelope(&id, answer)).into_response()
         }
         "SubscribeToTask" | "tasks/resubscribe" => {
             let task_id = params["id"].as_str().unwrap_or_default();
-            let Some(context) = known(task_id) else {
+            let Some(context) = known_context(task_id) else {
                 return not_found(&id);
             };
             stream(
@@ -240,7 +361,7 @@ fn rpc(agents: &Agents, agent: &str, bytes: &Bytes) -> Response {
         _ => {
             let continued = params["message"]["taskId"].as_str();
             let (task_id, context) = match continued {
-                Some(task_id) => match known(task_id) {
+                Some(task_id) => match known_context(task_id) {
                     Some(context) => (task_id.to_owned(), context),
                     None => return not_found(&id),
                 },
@@ -253,18 +374,17 @@ fn rpc(agents: &Agents, agent: &str, bytes: &Bytes) -> Response {
                     (format!("task-{agent}-{n}"), context)
                 }
             };
-            agents
-                .tasks
-                .lock()
-                .unwrap()
-                .insert((agent.to_owned(), task_id.clone()), context.clone());
             let text = text_of(params);
+            agents.tasks.lock().unwrap().insert(
+                (agent.to_owned(), task_id.clone()),
+                (context.clone(), text.clone()),
+            );
             if streaming {
                 return stream(agents, agent, version, id, task_id, context, &text);
             }
             Json(envelope(
                 &id,
-                task_result(version, &task_id, &context, "completed"),
+                send_result(version, &task_id, &context, &text),
             ))
             .into_response()
         }
@@ -298,6 +418,15 @@ fn stream(
         ),
     };
     let (log, agent) = (agents.log.clone(), agent.to_owned());
+    // The kinds that say something end the stream with what they say.
+    let says = text.starts_with("say:")
+        || text.starts_with("done:")
+        || text.starts_with("needs:")
+        || text.starts_with("fail:")
+        || text.starts_with("big:")
+        || text == "data"
+        || text == "files";
+    let text = text.to_owned();
     // The channel carries an error too: a broken stream is one to the client.
     let (etx, erx) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     tokio::spawn(async move {
@@ -313,7 +442,11 @@ fn stream(
             n += 1;
             let last = !forever && n == updates && !breaks;
             let state = if last { "completed" } else { "working" };
-            let body = envelope(&id, update(version, &task_id, &context, state, last));
+            let body = if last && says {
+                envelope(&id, send_result(version, &task_id, &context, &text))
+            } else {
+                envelope(&id, update(version, &task_id, &context, state, last))
+            };
             if etx.send(Ok(event(&body))).await.is_err() {
                 log.lock()
                     .unwrap()

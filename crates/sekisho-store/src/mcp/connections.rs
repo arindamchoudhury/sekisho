@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
 
-use super::servers::{ScopeCap, drop_unused_clients, servers_in};
+use super::servers::{EnvServer, ScopeCap, drop_unused_clients, servers_in};
 use crate::catalog::{EntryKey, entry_name, source_name};
 use crate::error::bad_column;
 use crate::notify::{ChangeKind, notify};
@@ -92,7 +92,7 @@ fn url(s: &str) -> Result<Url> {
     Url::parse(s).map_err(|_| bad_column("endpoint", s))
 }
 
-fn cap_sha256(cap: &ScopeCap) -> Vec<u8> {
+pub(super) fn cap_sha256(cap: &ScopeCap) -> Vec<u8> {
     let json = serde_json::to_vec(&cap.0).expect("a list of strings serialises");
     Sha256::digest(json).to_vec()
 }
@@ -159,6 +159,10 @@ pub(crate) async fn forget_users(conn: &mut PgConnection, users: &[Uuid]) -> Res
     retire(conn, &ids).await?;
     sqlx::query("delete from mcp_connect_links where user_id = any($1)")
         .bind(users)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("delete from mcp_instructions where user_id = any($1)")
+        .bind(users)
         .execute(conn)
         .await?;
     Ok(())
@@ -183,17 +187,35 @@ pub(crate) async fn prune(conn: &mut PgConnection) -> Result<()> {
     let rows = sqlx::query("select id, entry_id, url, cap from mcp_connections order by id")
         .fetch_all(&mut *conn)
         .await?;
-    if rows.is_empty() {
+    let has_instructions: bool =
+        sqlx::query_scalar("select exists (select 1 from mcp_instructions)")
+            .fetch_one(&mut *conn)
+            .await?;
+    if rows.is_empty() && !has_instructions {
         return Ok(());
     }
     let environments: Vec<Uuid> = sqlx::query_scalar("select id from environments")
         .fetch_all(&mut *conn)
         .await?;
-    let usable: HashSet<(Uuid, String, ScopeCap)> = servers_in(conn, &environments)
+    let servers: Vec<EnvServer> = servers_in(conn, &environments)
         .await?
         .into_values()
         .flatten()
-        .map(|(s, _)| (s.entry_id, s.url, s.cap))
+        .map(|(s, _)| s)
+        .collect();
+    if has_instructions {
+        // Kept text is for a server that still keeps it, at its URL.
+        let kept: HashSet<(Uuid, String)> = servers
+            .iter()
+            .filter(|s| s.keep_instructions)
+            .map(|s| (s.entry_id, s.url.clone()))
+            .collect();
+        let kept: Vec<(Uuid, String)> = kept.into_iter().collect();
+        super::instructions::prune(conn, &kept).await?;
+    }
+    let usable: HashSet<(Uuid, String, ScopeCap)> = servers
+        .into_iter()
+        .map(|s| (s.entry_id, s.url, s.cap))
         .collect();
     let mut unusable = Vec::new();
     for row in rows {
@@ -516,6 +538,7 @@ impl Store {
             None => None,
         };
         let (access, refresh) = sealed_tokens(&row, secret_box)?;
+        super::instructions::forget(&mut tx, user, row.try_get("entry_id")?).await?;
         let allow_private: bool = sqlx::query_scalar(
             "select s.allow_private_network from catalog_entries e \
              join catalog_sources s on s.id = e.source_id where e.id = $1",

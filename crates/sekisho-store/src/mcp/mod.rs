@@ -6,12 +6,13 @@
 mod agents;
 mod connections;
 mod flows;
+mod instructions;
 mod links;
 mod names;
 mod servers;
 
 pub use agents::{
-    A2A_ID_LIFETIME, AgentCredential, EnvAgent, IdsAdmitted, check_credential_header,
+    A2A_ID_LIFETIME, AgentCredential, Conversation, EnvAgent, IdsAdmitted, check_credential_header,
     check_credential_value,
 };
 pub use connections::{

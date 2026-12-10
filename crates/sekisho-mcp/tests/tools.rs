@@ -1,0 +1,734 @@
+//! Sekisho's own MCP server's tools (D316): an `ask_<agent>` for each
+//! agent, `agent_result` to fetch a task's answer later, and `connect` to
+//! sign in to a server. The tests call them as plain functions; the HTTP
+//! server around them is the gateway's and rmcp's.
+
+mod common;
+#[path = "common/world.rs"]
+mod world;
+
+use std::time::{Duration, Instant};
+
+use sekisho_a2a::client::Settings;
+use sekisho_catalog::model::McpServerSpec;
+use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+use sekisho_core::secret::Secret;
+use sekisho_core::subject_token::{Subject, SubjectCredential};
+use sekisho_hooks::a2a::MAX_BODY;
+use sekisho_hooks::authz::HooksState;
+use sekisho_mcp::tools::{Call, Tools};
+use sekisho_store::EntryKey;
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+use world::{Agent, World, env, world};
+
+use rmcp::model::CallToolResult;
+
+fn plain(_: &mut McpServerSpec) {}
+
+struct Rig {
+    w: World,
+    hooks: HooksState,
+    tools: Tools,
+    /// Held so the server isn't told to shut down.
+    stop: watch::Sender<bool>,
+    ben: Uuid,
+}
+
+fn quick() -> Settings {
+    Settings {
+        total: Duration::from_secs(20),
+        progress_every: Duration::from_millis(150),
+        poll_first: Duration::from_millis(100),
+        poll_max: Duration::from_millis(200),
+    }
+}
+
+async fn rig(servers: Vec<world::Server<'_>>, agents: &[Agent<'_>], settings: Settings) -> Rig {
+    let w = world(servers, true).await;
+    if !agents.is_empty() {
+        w.set_agents(agents).await;
+    }
+    let ben = sekisho_testkit::people::person(&w.store, "ben@example.com", &["eng"]).await;
+    // Agents that are told who calls are sent a token signed with this.
+    w.store
+        .rotate_signing_key(&w.sb, OffsetDateTime::now_utc(), false)
+        .await
+        .unwrap();
+    let hooks = w.hooks().await;
+    let (stop, shutdown) = watch::channel(false);
+    let mut tools = Tools::new(w.state.clone(), hooks.clone(), settings, shutdown);
+    tools.watch_every = Duration::from_millis(100);
+    Rig {
+        w,
+        hooks,
+        tools,
+        stop,
+        ben,
+    }
+}
+
+impl Rig {
+    fn session(&self, user: Uuid) -> Subject {
+        Subject {
+            user,
+            credential: SubjectCredential::Session(Uuid::new_v4()),
+            env: env(),
+        }
+    }
+
+    async fn key(&self, user: Uuid, personal: bool) -> Subject {
+        let expires = OffsetDateTime::now_utc() + time::Duration::days(1);
+        let (key, _) = self
+            .w
+            .store
+            .create_key_with(
+                &env(),
+                user,
+                &format!("k-{}", Uuid::new_v4().simple()),
+                Some(expires),
+                personal,
+            )
+            .await
+            .unwrap();
+        self.hooks.cache.reload(&self.w.store).await.unwrap();
+        Subject {
+            user,
+            credential: SubjectCredential::Key {
+                id: key.id,
+                personal_connections: personal,
+            },
+            env: env(),
+        }
+    }
+
+    async fn call(&self, who: &Subject, name: &str, args: Value) -> CallToolResult {
+        self.tools
+            .call(
+                Call::new(who.clone()),
+                name,
+                args.as_object().cloned().unwrap_or_default(),
+            )
+            .await
+    }
+
+    async fn names(&self, who: &Subject) -> Vec<String> {
+        self.tools
+            .list(who)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect()
+    }
+
+    /// What reached the agent, as the mock logged it.
+    async fn log(&self, agent: &str) -> Vec<Value> {
+        self.w
+            .http
+            .get(format!("{}/a2a-requests/{agent}", self.w.mock))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    async fn quarantine(&self, agent: &str) {
+        let admin =
+            sekisho_testkit::people::person(&self.w.store, "admin@example.com", &["eng"]).await;
+        let key = EntryKey {
+            kind: EntryKind::A2aAgent,
+            source: SourceName::parse("agents").unwrap(),
+            name: EntryName::parse(agent).unwrap(),
+        };
+        self.w
+            .store
+            .quarantine(&key, "reported", admin, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+        self.hooks.cache.reload(&self.w.store).await.unwrap();
+    }
+}
+
+fn blocks(r: &CallToolResult) -> Vec<Value> {
+    r.content
+        .iter()
+        .map(|b| serde_json::to_value(b).unwrap())
+        .collect()
+}
+
+/// Every text block, one per line.
+fn text(r: &CallToolResult) -> String {
+    blocks(r)
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .map(|b| b["text"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn conversation_id(r: &CallToolResult) -> String {
+    let text = text(r);
+    let at = text
+        .find("conversation_id: ")
+        .unwrap_or_else(|| panic!("no conversation_id in {text:?}"))
+        + "conversation_id: ".len();
+    text[at..at + 36].to_owned()
+}
+
+fn is_error(r: &CallToolResult) -> bool {
+    r.is_error == Some(true)
+}
+
+fn rpc_methods(log: &[Value]) -> Vec<String> {
+    log.iter()
+        .map(|entry| {
+            let body: Value = serde_json::from_str(entry["body"].as_str().unwrap()).unwrap();
+            body["method"].as_str().unwrap_or_default().to_owned()
+        })
+        .collect()
+}
+
+fn notes() -> world::Server<'static> {
+    ("notes", "/mcp/notes/auth-oauth".to_owned(), &plain)
+}
+
+#[tokio::test]
+async fn each_kind_of_caller_is_listed_what_it_can_use() {
+    let r = rig(
+        vec![notes()],
+        &[Agent::new("weather"), Agent::new("legacy").v03()],
+        quick(),
+    )
+    .await;
+    let ana = r.session(r.w.user);
+    assert_eq!(
+        r.names(&ana).await,
+        ["ask_legacy", "ask_weather", "agent_result", "connect"]
+    );
+    // A key gets the agents, never `connect`, with or without the person's
+    // own accounts.
+    for personal in [false, true] {
+        let key = r.key(r.w.user, personal).await;
+        assert_eq!(
+            r.names(&key).await,
+            ["ask_legacy", "ask_weather", "agent_result"],
+            "personal_connections: {personal}"
+        );
+    }
+    let ask = r.tools.list(&ana).await.unwrap();
+    let weather = ask.iter().find(|t| t.name == "ask_weather").unwrap();
+    let description = weather.description.as_deref().unwrap();
+    assert!(description.starts_with("Agent: "), "{description}");
+    assert!(description.contains("The weather agent."), "{description}");
+    assert!(description.contains("Forecast"), "{description}");
+}
+
+#[tokio::test]
+async fn an_environment_with_nothing_lists_no_tools() {
+    let r = rig(vec![], &[], quick()).await;
+    assert!(r.names(&r.session(r.w.user)).await.is_empty());
+}
+
+#[tokio::test]
+async fn connect_is_listed_only_while_a_server_needs_a_sign_in() {
+    let r = rig(vec![notes()], &[], quick()).await;
+    let ana = r.session(r.w.user);
+    assert_eq!(r.names(&ana).await, ["connect"]);
+    r.w.connect("notes").await;
+    assert!(r.names(&ana).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_long_description_is_cut_at_2000_characters() {
+    let long = "a".repeat(5000);
+    let r = rig(vec![], &[Agent::new("weather").described(&long)], quick()).await;
+    let tools = r.tools.list(&r.session(r.w.user)).await.unwrap();
+    let description = tools[0].description.as_deref().unwrap();
+    assert_eq!(description.chars().count(), 2000);
+    assert!(description.starts_with("Agent: "));
+}
+
+#[tokio::test]
+async fn an_agent_answers_in_either_protocol() {
+    let r = rig(
+        vec![],
+        &[Agent::new("weather"), Agent::new("legacy").v03()],
+        quick(),
+    )
+    .await;
+    let ana = r.session(r.w.user);
+    for agent in ["weather", "legacy"] {
+        let said = r
+            .call(
+                &ana,
+                &format!("ask_{agent}"),
+                json!({"message": "say:hi there"}),
+            )
+            .await;
+        assert!(!is_error(&said), "{agent}: {}", text(&said));
+        assert!(text(&said).contains("hi there"), "{agent}: {}", text(&said));
+
+        let done = r
+            .call(
+                &ana,
+                &format!("ask_{agent}"),
+                json!({"message": "done:sunny"}),
+            )
+            .await;
+        assert!(!is_error(&done), "{agent}: {}", text(&done));
+        assert!(text(&done).contains("sunny"), "{agent}: {}", text(&done));
+        // A task has a conversation to continue.
+        assert_eq!(conversation_id(&done).len(), 36);
+    }
+}
+
+#[tokio::test]
+async fn data_is_text_and_structured_content() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let answer = r
+        .call(
+            &r.session(r.w.user),
+            "ask_weather",
+            json!({"message": "data"}),
+        )
+        .await;
+    assert!(!is_error(&answer), "{}", text(&answer));
+    assert!(text(&answer).contains("{\"k\":1}"), "{}", text(&answer));
+    assert_eq!(answer.structured_content, Some(json!({"k": 1})));
+}
+
+#[tokio::test]
+async fn files_are_embedded_or_linked_by_rule() {
+    for agent in [Agent::new("weather"), Agent::new("weather").v03()] {
+        let r = rig(vec![], &[agent], quick()).await;
+        let answer = r
+            .call(
+                &r.session(r.w.user),
+                "ask_weather",
+                json!({"message": "files"}),
+            )
+            .await;
+        assert!(!is_error(&answer), "{}", text(&answer));
+        let all = blocks(&answer);
+        let json = serde_json::to_string(&all).unwrap();
+        // An `https` address is a link; the others are never one, nor shown
+        // as one.
+        let links: Vec<&Value> = all
+            .iter()
+            .filter(|b| b["type"] == "resource_link")
+            .collect();
+        assert_eq!(links.len(), 1, "{json}");
+        assert_eq!(links[0]["uri"], "https://files.example.com/report.txt");
+        for refused in [
+            "http://files",
+            "file:///etc/passwd",
+            "javascript:",
+            "data:text",
+        ] {
+            assert!(!json.contains(refused), "{refused} in {json}");
+        }
+        // The small file is in the answer, the 300 KiB one is not.
+        let embedded: Vec<&Value> = all.iter().filter(|b| b["type"] == "resource").collect();
+        assert_eq!(embedded.len(), 1, "{json}");
+        assert!(text(&answer).contains("large.txt"), "{}", text(&answer));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_over_a_megabyte_says_it_was_cut() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let answer = r
+        .call(
+            &r.session(r.w.user),
+            "ask_weather",
+            json!({"message": format!("big:{}", 2 * 1024 * 1024)}),
+        )
+        .await;
+    assert!(!is_error(&answer));
+    let text = text(&answer);
+    assert!(text.len() < 1100 * 1024, "{}", text.len());
+    assert!(text.contains("cut"), "the answer says it is cut off");
+}
+
+#[tokio::test]
+async fn a_streamed_question_is_answered_in_the_same_conversation_too() {
+    // On each version: the shapes of the events differ.
+    for agent in [Agent::new("weather"), Agent::new("weather").v03()] {
+        streamed_conversation(agent.streaming()).await;
+    }
+}
+
+async fn streamed_conversation(agent: Agent<'_>) {
+    let r = rig(vec![], &[agent], quick()).await;
+    let ana = r.session(r.w.user);
+    let asked = r
+        .call(&ana, "ask_weather", json!({"message": "needs:Which city?"}))
+        .await;
+    assert!(!is_error(&asked), "{}", text(&asked));
+    assert!(text(&asked).contains("Which city?"), "{}", text(&asked));
+    let conversation = conversation_id(&asked);
+    let done = r
+        .call(
+            &ana,
+            "ask_weather",
+            json!({"message": "done:Paris is sunny", "conversation_id": conversation}),
+        )
+        .await;
+    assert!(!is_error(&done), "{}", text(&done));
+    assert!(text(&done).contains("Paris is sunny"), "{}", text(&done));
+}
+
+#[tokio::test]
+async fn the_person_answers_the_agents_question_in_the_same_conversation() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let ana = r.session(r.w.user);
+    let asked = r
+        .call(&ana, "ask_weather", json!({"message": "needs:Which city?"}))
+        .await;
+    assert!(!is_error(&asked), "{}", text(&asked));
+    assert!(text(&asked).contains("Which city?"));
+    let conversation = conversation_id(&asked);
+    // What the agent calls the conversation is not shown.
+    let log = r.log("weather").await;
+    let first: Value = serde_json::from_str(log[0]["body"].as_str().unwrap()).unwrap();
+    assert!(first["params"]["message"]["contextId"].is_null());
+
+    let done = r
+        .call(
+            &ana,
+            "ask_weather",
+            json!({"message": "done:Paris is sunny", "conversation_id": conversation}),
+        )
+        .await;
+    assert!(!is_error(&done), "{}", text(&done));
+    assert!(text(&done).contains("Paris is sunny"));
+    assert_eq!(conversation_id(&done), conversation);
+
+    // The second message carried the agent's own IDs, which the model never
+    // saw.
+    let log = r.log("weather").await;
+    let second: Value = serde_json::from_str(log[1]["body"].as_str().unwrap()).unwrap();
+    let message = &second["params"]["message"];
+    let (context, task) = (
+        message["contextId"].as_str().expect("the agent's context"),
+        message["taskId"].as_str().expect("the agent's task"),
+    );
+    for shown in [text(&asked), text(&done)] {
+        assert!(!shown.contains(context) && !shown.contains(task), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_task_is_an_error_with_the_agents_words() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let answer = r
+        .call(
+            &r.session(r.w.user),
+            "ask_weather",
+            json!({"message": "fail:the radar is down"}),
+        )
+        .await;
+    assert!(is_error(&answer));
+    assert!(
+        text(&answer).contains("the radar is down"),
+        "{}",
+        text(&answer)
+    );
+}
+
+#[tokio::test]
+async fn nobody_else_can_use_a_conversation() {
+    let r = rig(
+        vec![],
+        &[Agent::new("weather"), Agent::new("legacy").v03()],
+        quick(),
+    )
+    .await;
+    let ana = r.session(r.w.user);
+    let ben = r.session(r.ben);
+    let made = r
+        .call(&ana, "ask_weather", json!({"message": "done:mine"}))
+        .await;
+    let conversation = conversation_id(&made);
+    let unknown = r
+        .call(
+            &ben,
+            "ask_weather",
+            json!({"message": "hello", "conversation_id": Uuid::new_v4().to_string()}),
+        )
+        .await;
+    assert!(is_error(&unknown));
+    // Ana's, used by Ben; used with another agent; fetched by Ben: each
+    // looks like an ID nobody has.
+    for (who, tool, args) in [
+        (
+            &ben,
+            "ask_weather",
+            json!({"message": "hi", "conversation_id": conversation}),
+        ),
+        (
+            &ana,
+            "ask_legacy",
+            json!({"message": "hi", "conversation_id": conversation}),
+        ),
+        (
+            &ben,
+            "agent_result",
+            json!({"conversation_id": conversation}),
+        ),
+    ] {
+        let answer = r.call(who, tool, args).await;
+        assert!(is_error(&answer), "{tool}");
+        assert_eq!(text(&answer), text(&unknown), "{tool}");
+    }
+    // Only the first of those reached the agent: Ana's own message.
+    assert_eq!(rpc_methods(&r.log("weather").await).len(), 1);
+    assert!(r.log("legacy").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_request_sekisho_refuses_is_not_sent() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let answer = r
+        .call(
+            &r.session(r.w.user),
+            "ask_weather",
+            json!({"message": "x".repeat(MAX_BODY + 1)}),
+        )
+        .await;
+    assert!(is_error(&answer));
+    assert!(
+        r.log("weather").await.is_empty(),
+        "nothing reached the agent"
+    );
+}
+
+#[tokio::test]
+async fn the_agent_is_told_who_calls_only_when_its_entry_says_so() {
+    let r = rig(
+        vec![],
+        &[
+            Agent::new("weather"),
+            Agent::new("who").knowing_the_caller(),
+        ],
+        quick(),
+    )
+    .await;
+    let key = EntryKey {
+        kind: EntryKind::A2aAgent,
+        source: SourceName::parse("agents").unwrap(),
+        name: EntryName::parse("weather").unwrap(),
+    };
+    r.w.store
+        .set_agent_credential(&r.w.sb, &key, "x-agent-key", &Secret::new("agent-secret"))
+        .await
+        .unwrap();
+    r.hooks.cache.reload(&r.w.store).await.unwrap();
+    let ana = r.session(r.w.user);
+    for agent in ["weather", "who"] {
+        let answer = r
+            .call(&ana, &format!("ask_{agent}"), json!({"message": "say:ok"}))
+            .await;
+        assert!(!is_error(&answer), "{agent}: {}", text(&answer));
+    }
+    let weather = &r.log("weather").await[0]["headers"];
+    assert!(weather["x-sekisho-caller"].is_null());
+    assert_eq!(weather["x-agent-key"], "agent-secret");
+    let who = &r.log("who").await[0]["headers"];
+    assert!(
+        who["x-sekisho-caller"]
+            .as_str()
+            .is_some_and(|t| t.len() > 20)
+    );
+    assert!(who["x-agent-key"].is_null());
+}
+
+#[tokio::test]
+async fn progress_reaches_the_person_while_the_agent_works() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut call = Call::new(r.session(r.w.user));
+    call.progress = Some(tx);
+    let answer = r
+        .tools
+        .call(
+            call,
+            "ask_weather",
+            json!({"message": "stream:8"}).as_object().cloned().unwrap(),
+        )
+        .await;
+    assert!(!is_error(&answer), "{}", text(&answer));
+    let mut notes = 0;
+    while rx.try_recv().is_ok() {
+        notes += 1;
+    }
+    assert!(notes >= 2, "{notes} progress notes");
+}
+
+#[tokio::test]
+async fn a_task_still_working_is_fetched_with_agent_result_even_on_another_replica() {
+    let settings = Settings {
+        total: Duration::from_millis(900),
+        ..quick()
+    };
+    let r = rig(vec![], &[Agent::new("weather").streaming()], settings).await;
+    let ana = r.session(r.w.user);
+    let started = Instant::now();
+    let waiting = r
+        .call(&ana, "ask_weather", json!({"message": "forever"}))
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(!is_error(&waiting), "{}", text(&waiting));
+    assert!(
+        text(&waiting).contains("agent_result"),
+        "{}",
+        text(&waiting)
+    );
+    let conversation = conversation_id(&waiting);
+
+    // Another replica: its own state, the same database.
+    let (_stop, shutdown) = watch::channel(false);
+    let mut replica = Tools::new(r.w.state.clone(), r.hooks.clone(), quick(), shutdown);
+    replica.watch_every = Duration::from_millis(100);
+    let fetched = replica
+        .call(
+            Call::new(ana.clone()),
+            "agent_result",
+            json!({"conversation_id": conversation})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        )
+        .await;
+    assert!(!is_error(&fetched), "{}", text(&fetched));
+    assert!(
+        rpc_methods(&r.log("weather").await)
+            .iter()
+            .any(|m| m == "GetTask"),
+        "the answer was asked for with GetTask"
+    );
+    // The message was sent once.
+    let sends = rpc_methods(&r.log("weather").await)
+        .into_iter()
+        .filter(|m| m == "SendStreamingMessage")
+        .count();
+    assert_eq!(sends, 1);
+}
+
+#[tokio::test]
+async fn a_call_the_client_cancels_leaves_the_task_alone() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    let mut call = Call::new(r.session(r.w.user));
+    call.cancelled = Box::pin(tokio::time::sleep(Duration::from_millis(400)));
+    let started = Instant::now();
+    let answer = r
+        .tools
+        .call(
+            call,
+            "ask_weather",
+            json!({"message": "forever"}).as_object().cloned().unwrap(),
+        )
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "stopped waiting"
+    );
+    drop(answer);
+    let methods = rpc_methods(&r.log("weather").await);
+    assert!(!methods.iter().any(|m| m == "CancelTask"), "{methods:?}");
+}
+
+#[tokio::test]
+async fn a_quarantined_agent_ends_the_call_within_two_seconds() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    let ana = r.session(r.w.user);
+    let started = Instant::now();
+    let (answer, ()) = tokio::join!(
+        r.call(&ana, "ask_weather", json!({"message": "forever"})),
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            r.quarantine("weather").await;
+        }
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(500 + 2000),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(is_error(&answer), "{}", text(&answer));
+    assert!(
+        text(&answer).contains("no longer"),
+        "the call says the agent went away: {}",
+        text(&answer)
+    );
+}
+
+#[tokio::test]
+async fn a_shutdown_ends_a_call_as_the_time_limit_does() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    let ana = r.session(r.w.user);
+    let (answer, ()) = tokio::join!(
+        r.call(&ana, "ask_weather", json!({"message": "forever"})),
+        async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            r.stop.send(true).unwrap();
+        }
+    );
+    assert!(!is_error(&answer), "{}", text(&answer));
+    assert!(text(&answer).contains("agent_result"), "{}", text(&answer));
+}
+
+#[tokio::test]
+async fn connect_lists_servers_and_gives_a_link() {
+    let r = rig(vec![notes()], &[], quick()).await;
+    let ana = r.session(r.w.user);
+    let listed = r.call(&ana, "connect", json!({})).await;
+    assert!(!is_error(&listed), "{}", text(&listed));
+    assert!(text(&listed).contains("notes"), "{}", text(&listed));
+    assert!(text(&listed).contains("needs sign-in"), "{}", text(&listed));
+
+    let link = r.call(&ana, "connect", json!({"server": "notes"})).await;
+    assert!(!is_error(&link), "{}", text(&link));
+    assert!(
+        text(&link).contains("http://sekisho.test/connect/"),
+        "{}",
+        text(&link)
+    );
+
+    let unknown = r.call(&ana, "connect", json!({"server": "nope"})).await;
+    assert!(is_error(&unknown));
+
+    r.w.connect("notes").await;
+    let after = r.call(&ana, "connect", json!({})).await;
+    assert!(text(&after).contains("connected"), "{}", text(&after));
+}
+
+#[tokio::test]
+async fn a_key_cannot_connect_even_when_it_calls_the_tool_anyway() {
+    let r = rig(vec![notes()], &[], quick()).await;
+    for personal in [false, true] {
+        let key = r.key(r.w.user, personal).await;
+        let answer = r.call(&key, "connect", json!({"server": "notes"})).await;
+        assert!(is_error(&answer), "personal_connections: {personal}");
+        assert!(!text(&answer).contains("/connect/"), "{}", text(&answer));
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_tool_is_an_error() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let ana = r.session(r.w.user);
+    assert!(is_error(
+        &r.call(&ana, "ask_nobody", json!({"message": "x"})).await
+    ));
+    assert!(is_error(&r.call(&ana, "frobnicate", json!({})).await));
+    assert!(
+        is_error(&r.call(&ana, "ask_weather", json!({})).await),
+        "a message is required"
+    );
+}

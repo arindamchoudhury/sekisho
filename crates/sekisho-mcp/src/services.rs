@@ -8,14 +8,23 @@ use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, post};
-use rmcp::ServerHandler;
-use rmcp::model::{ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, DiscoverResult, InitializeRequestParams,
+    InitializeResult, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
+    ServerCapabilities, ServerConfig,
+};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use sekisho_core::subject_token;
+use rmcp::{ErrorData as McpError, ServerHandler};
+use sekisho_core::subject_token::{self, Subject, SubjectCredential};
+use sekisho_hooks::mcp_guard::Caller;
 use sekisho_store::GatewaySecrets;
 use time::OffsetDateTime;
+use tokio::sync::mpsc;
 
+use crate::check::check_connections;
+use crate::tools::{Call, Tools};
 use crate::{McpState, exchange};
 
 /// Names the caller on a request to Sekisho's own MCP server.
@@ -28,9 +37,45 @@ pub(crate) struct Services {
     tools: StreamableHttpService<Builtin, LocalSessionManager>,
 }
 
-/// Sekisho's own MCP server. It has no tools yet.
+/// Sekisho's own MCP server: the tools of [`crate::tools`].
 #[derive(Clone)]
-struct Builtin;
+struct Builtin {
+    tools: Tools,
+    mcp: McpState,
+}
+
+/// Who the gateway said is calling, as [`builtin`] verified.
+fn subject_of(context: &RequestContext<RoleServer>) -> Result<Subject, McpError> {
+    context
+        .extensions
+        .get::<http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<Subject>())
+        .cloned()
+        .ok_or_else(|| McpError::internal_error("the caller is not known", None))
+}
+
+impl Builtin {
+    /// Starts checking the caller's connections in the background (D289).
+    fn check(&self, subject: &Subject) {
+        let personal = matches!(
+            subject.credential,
+            SubjectCredential::Session(_)
+                | SubjectCredential::Key {
+                    personal_connections: true,
+                    ..
+                }
+        );
+        let key = match &subject.credential {
+            SubjectCredential::Key { id, .. } => Some(id.clone()),
+            SubjectCredential::Session(_) => None,
+        };
+        let caller = Caller {
+            user: subject.user,
+            key,
+        };
+        check_connections(&self.mcp, &caller, &subject.env, personal);
+    }
+}
 
 impl ServerHandler for Builtin {
     fn get_info(&self) -> ServerConfig {
@@ -42,19 +87,103 @@ impl ServerHandler for Builtin {
             .build();
         info
     }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, McpError> {
+        context.peer.set_peer_info(request.clone());
+        if let Ok(subject) = subject_of(&context) {
+            self.check(&subject);
+        }
+        self.negotiate_initialize(&request)
+    }
+
+    async fn discover(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> Result<DiscoverResult, McpError> {
+        if let Ok(subject) = subject_of(&context) {
+            self.check(&subject);
+        }
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
+        ))
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        let subject = subject_of(&context)?;
+        self.check(&subject);
+        let tools = self.tools.list(&subject).await.map_err(|error| {
+            tracing::warn!(%error, "listing the tools failed");
+            McpError::internal_error("the tools can't be listed just now", None)
+        })?;
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let subject = subject_of(&context)?;
+        // Progress only goes to a client that asked for it with a token.
+        let (progress, forwarder) = match context.meta.get_progress_token() {
+            Some(token) => {
+                let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+                let peer = context.peer.clone();
+                let forwarder = tokio::spawn(async move {
+                    let mut step = 0.0;
+                    while let Some(note) = rx.recv().await {
+                        step += 1.0;
+                        let note =
+                            ProgressNotificationParam::new(token.clone(), step).with_message(note);
+                        let _ = peer.notify_progress(note).await;
+                    }
+                });
+                (Some(tx), Some(forwarder))
+            }
+            None => (None, None),
+        };
+        let call = Call {
+            subject,
+            progress,
+            cancelled: Box::pin(context.ct.clone().cancelled_owned()),
+        };
+        let result = self
+            .tools
+            .call(call, &request.name, request.arguments.unwrap_or_default())
+            .await;
+        // The call is over, so the sender is gone: what it sent is still
+        // delivered before the answer.
+        if let Some(forwarder) = forwarder {
+            let _ = forwarder.await;
+        }
+        Ok(CallToolResponse::Complete(result))
+    }
 }
 
-pub fn router(mcp: McpState, secrets: Arc<GatewaySecrets>) -> Router {
+pub fn router(mcp: McpState, secrets: Arc<GatewaySecrets>, tools: Tools) -> Router {
     // No sessions, so GET and DELETE answer 405. The gateway reaches this
     // by whatever name the operator gave, so there is no Host allow-list.
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .disable_allowed_hosts();
+    let handler = Builtin {
+        tools,
+        mcp: mcp.clone(),
+    };
     let services = Services {
         mcp,
         secrets,
         tools: StreamableHttpService::new(
-            || Ok(Builtin),
+            move || Ok(handler.clone()),
             Arc::new(LocalSessionManager::default()),
             config,
         ),
@@ -88,5 +217,7 @@ async fn builtin(
     if subject.env.as_str() != env {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let mut request = request;
+    request.extensions_mut().insert(subject);
     services.tools.handle(request).await.into_response()
 }

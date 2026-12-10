@@ -4,7 +4,8 @@ use std::time::Duration;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use sekisho_catalog::environment::McpServerUse;
 use sekisho_catalog::model::{
-    CheckedEntry, ConfigField, ConfigTarget, EntrySpec, McpRuntime, McpServerSpec, SignIn,
+    CheckedEntry, ConfigField, ConfigTarget, EntrySpec, McpRuntime, McpServerSpec,
+    ServerInstructions, SignIn,
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
@@ -1113,6 +1114,15 @@ const MCP: &str = "/env/data-team/mcp";
 
 /// A remote server at `https://mcp.example.com/<name>`.
 fn remote(name: &str, sign_in: SignIn, personal_header: bool) -> FoundEntry {
+    remote_with(name, sign_in, personal_header, ServerInstructions::Drop)
+}
+
+fn remote_with(
+    name: &str,
+    sign_in: SignIn,
+    personal_header: bool,
+    instructions: ServerInstructions,
+) -> FoundEntry {
     let config = personal_header
         .then(|| ConfigField {
             key: "X-Api-Key".into(),
@@ -1141,7 +1151,7 @@ fn remote(name: &str, sign_in: SignIn, personal_header: bool) -> FoundEntry {
             static_oauth: false,
             oauth_scopes: None,
             sign_in,
-            instructions: Default::default(),
+            instructions,
         }),
         files: Vec::new(),
     })
@@ -1626,4 +1636,198 @@ async fn the_cache_picks_up_connections_and_quarantines() {
         .await
         .unwrap();
     listed("").await;
+}
+
+// -------------------------------------------------------- kept instructions
+
+/// An `initialize` request, or another method, as the body of a POST.
+fn rpc_body(method: &str) -> String {
+    serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": {} }).to_string()
+}
+
+async fn mcp_post(app: &Hook, token: &str, body: &str) -> Reply {
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(MCP)
+        .header(AUTHORIZATION.as_str(), bearer(token))
+        .body(axum::body::Body::from(body.to_owned()))
+        .unwrap();
+    let resp = app.routes.clone().oneshot(request).await.unwrap();
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    Reply {
+        status,
+        json: serde_json::from_str(&text).unwrap_or(Value::Null),
+        text,
+        headers,
+    }
+}
+
+/// The text of `x-sekisho-instructions`, if the reply has the header.
+fn instructions_of(reply: &Reply) -> Option<String> {
+    use base64::Engine as _;
+    let value = reply.headers.get("x-sekisho-instructions")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value.to_str().unwrap())
+        .expect("the header is base64");
+    Some(String::from_utf8(bytes).unwrap())
+}
+
+fn keeping(name: &str, sign_in: SignIn) -> FoundEntry {
+    remote_with(name, sign_in, false, ServerInstructions::Keep)
+}
+
+async fn entry_of(app: &Hook, target: &str) -> (Uuid, String) {
+    let key = connection_key(app, app.alice, target).await;
+    (key.entry, key.url)
+}
+
+#[tokio::test]
+async fn kept_instructions_come_with_initialize_and_discover_only() {
+    let app = hook_without_refresh().await;
+    with_servers(
+        &app,
+        vec![
+            keeping("docs", SignIn::None),
+            keeping("notes", SignIn::Oauth),
+            remote("plain", SignIn::None, false),
+        ],
+    )
+    .await;
+    connect(&app, &connection_key(&app, app.alice, "notes").await).await;
+    let now = OffsetDateTime::now_utc();
+    for (target, text) in [
+        ("docs", "Search the docs first."),
+        ("notes", "Notes are private."),
+        ("plain", "This server's text is dropped."),
+    ] {
+        let (entry, url) = entry_of(&app, target).await;
+        let user = (target == "notes").then_some(app.alice);
+        app.store
+            .save_instructions(user, entry, &url, text, now)
+            .await
+            .unwrap();
+    }
+    app.cache.reload(&app.store).await.unwrap();
+    let (session, _) = mcp_token(&app, "data-team").await;
+
+    for method in ["initialize", "server/discover"] {
+        let r = mcp_post(&app, &session, &rpc_body(method)).await;
+        assert_eq!(r.status, 200, "{method}");
+        assert_eq!(
+            instructions_of(&r).as_deref(),
+            Some("[docs]\nSearch the docs first.\n\n[notes]\nNotes are private."),
+            "{method}: the dropped server's text never comes"
+        );
+    }
+    for method in [
+        "tools/list",
+        "tools/call",
+        "notifications/initialized",
+        "ping",
+    ] {
+        let r = mcp_post(&app, &session, &rpc_body(method)).await;
+        assert_eq!(r.status, 200, "{method}");
+        assert_eq!(instructions_of(&r), None, "{method}");
+    }
+    // Not a POST with a JSON body, or not JSON-RPC at all.
+    for body in ["", "not json", "{\"method\": 7}", "[]"] {
+        let r = mcp_post(&app, &session, body).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(instructions_of(&r), None, "{body}");
+    }
+    let r = mcp(&app, "GET", MCP, Some(&bearer(&session)), &[]).await;
+    assert_eq!(instructions_of(&r), None);
+}
+
+#[tokio::test]
+async fn another_persons_instructions_and_unlisted_servers_are_never_used() {
+    let app = hook_without_refresh().await;
+    with_servers(
+        &app,
+        vec![
+            keeping("notes", SignIn::Oauth),
+            keeping("open", SignIn::None),
+        ],
+    )
+    .await;
+    connect(&app, &connection_key(&app, app.alice, "notes").await).await;
+    let bob = person(&app.store, "bob@example.com", &["eng"]).await;
+    let now = OffsetDateTime::now_utc();
+    let (notes, notes_url) = entry_of(&app, "notes").await;
+    let (open, open_url) = entry_of(&app, "open").await;
+    // Bob's text for a server alice is connected to, and text at another URL.
+    app.store
+        .save_instructions(Some(bob), notes, &notes_url, "Bob's notes.", now)
+        .await
+        .unwrap();
+    app.store
+        .save_instructions(
+            Some(app.alice),
+            open,
+            "https://mcp.example.com/old",
+            "Old.",
+            now,
+        )
+        .await
+        .unwrap();
+    app.cache.reload(&app.store).await.unwrap();
+    let (session, _) = mcp_token(&app, "data-team").await;
+    let r = mcp_post(&app, &session, &rpc_body("initialize")).await;
+    assert_eq!(instructions_of(&r), None);
+    app.store
+        .save_instructions(None, open, &open_url, "Shared.", now)
+        .await
+        .unwrap();
+    let r = mcp_post(&app, &session, &rpc_body("initialize")).await;
+    assert_eq!(instructions_of(&r).as_deref(), Some("[open]\nShared."));
+}
+
+#[tokio::test]
+async fn a_key_without_personal_connections_gets_only_what_needs_no_sign_in() {
+    let app = hook_without_refresh().await;
+    with_servers(
+        &app,
+        vec![
+            keeping("notes", SignIn::Oauth),
+            keeping("open", SignIn::None),
+        ],
+    )
+    .await;
+    connect(&app, &connection_key(&app, app.alice, "notes").await).await;
+    let now = OffsetDateTime::now_utc();
+    let (notes, notes_url) = entry_of(&app, "notes").await;
+    let (open, open_url) = entry_of(&app, "open").await;
+    app.store
+        .save_instructions(Some(app.alice), notes, &notes_url, "Notes.", now)
+        .await
+        .unwrap();
+    app.store
+        .save_instructions(None, open, &open_url, "Open.", now)
+        .await
+        .unwrap();
+    app.cache.reload(&app.store).await.unwrap();
+    let r = mcp_post(&app, &app.token, &rpc_body("initialize")).await;
+    assert_eq!(instructions_of(&r).as_deref(), Some("[open]\nOpen."));
+}
+
+#[tokio::test]
+async fn a_request_body_cut_short_is_not_an_initialize() {
+    let app = hook_without_refresh().await;
+    with_servers(&app, vec![keeping("open", SignIn::None)]).await;
+    let (open, url) = entry_of(&app, "open").await;
+    app.store
+        .save_instructions(None, open, &url, "Open.", OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    app.cache.reload(&app.store).await.unwrap();
+    let (session, _) = mcp_token(&app, "data-team").await;
+    let whole = rpc_body("initialize");
+    let r = mcp_post(&app, &session, &whole[..whole.len() - 10]).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(instructions_of(&r), None);
 }

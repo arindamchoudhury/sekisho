@@ -584,9 +584,6 @@ async fn serve() -> anyhow::Result<()> {
         "listening"
     );
 
-    let services =
-        sekisho_mcp::services::router(state.auth().connections.clone(), Arc::new(gateway_secrets));
-
     // One signal stops every server, and ends waiting long polls.
     let stopping = state.clone();
     tokio::spawn(async move {
@@ -594,6 +591,25 @@ async fn serve() -> anyhow::Result<()> {
         stopping.stop();
     });
     let stopped = state.clone();
+    // The agents' tools end a call that waits on an agent when the server
+    // stops, as they do at the time limit: the task goes on.
+    let (stop_tools, tools_stopped) = tokio::sync::watch::channel(false);
+    let stopping_tools = state.clone();
+    tokio::spawn(async move {
+        stopping_tools.stopped().await;
+        let _ = stop_tools.send(true);
+    });
+    let tools = sekisho_mcp::tools::Tools::new(
+        state.auth().connections.clone(),
+        hooks.clone(),
+        Default::default(),
+        tools_stopped,
+    );
+    let services = sekisho_mcp::services::router(
+        state.auth().connections.clone(),
+        Arc::new(gateway_secrets),
+        tools,
+    );
     // TCP_NODELAY on every connection: with Nagle's algorithm, a small answer
     // written in two parts waits for agentgateway's delayed ACK, about 40 ms
     // per hook call.
