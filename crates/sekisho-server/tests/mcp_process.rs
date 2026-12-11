@@ -14,7 +14,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use sekisho_catalog::delivery::{Defaults, Delivery, Registries};
+use sekisho_catalog::delivery::{Defaults, Delivery, McpEndpoint, Registries};
 use sekisho_core::names::EnvName;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -136,7 +136,11 @@ impl World {
             gateway_url: format!("{server}/env/dev"),
             models: Vec::new(),
             defaults: Defaults::default(),
-            mcp: None,
+            mcp: Some(McpEndpoint {
+                url: format!("{server}/env/dev/mcp"),
+                client_ids: Default::default(),
+                client_id: None,
+            }),
             entries: Vec::new(),
             quarantined: Vec::new(),
             registries: Registries::default(),
