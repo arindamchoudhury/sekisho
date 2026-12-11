@@ -1,0 +1,31 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.51s
+     Running tests\authz.rs (target\debug\deps\authz-35b475ef5236db0b.exe)
+
+running 8 tests
+test budget_check_failure_fails_closed ... ok
+test authz_rejects_malformed_and_foreign_credentials ... ok
+test environment_comes_from_the_route_not_the_path ... FAILED
+test budget_exhausted_is_429_with_message ... ok
+test revoked_key_is_403_reason_revoked ... ok
+test authz_allows_active_key ... ok
+test suspended_and_revoked_keys_are_refused ... ok
+test only_applicable_budgets_refuse ... ok
+
+failures:
+
+---- environment_comes_from_the_route_not_the_path stdout ----
+
+thread 'environment_comes_from_the_route_not_the_path' (8596) panicked at crates\sekisho-hooks\tests\authz.rs:426:5:
+assertion `left == right` failed
+  left: (200, Null)
+ right: (403, String("wrong_environment"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    environment_comes_from_the_route_not_the_path
+
+test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.36s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test authz`

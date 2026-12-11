@@ -1,0 +1,24 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.60s
+     Running tests\api.rs (target\debug\deps\api-eb4c6a0142b9e3f5.exe)
+
+running 1 test
+test missed_changes_are_published_by_the_timer ... FAILED
+
+failures:
+
+---- missed_changes_are_published_by_the_timer stdout ----
+
+thread 'missed_changes_are_published_by_the_timer' (5152) panicked at crates\sekisho-server\tests\api.rs:671:5:
+assertion `left == right` failed: no new version within the long poll
+  left: 204
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    missed_changes_are_published_by_the_timer
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 4.28s
+
+error: test failed, to rerun pass `-p sekisho-server --test api`

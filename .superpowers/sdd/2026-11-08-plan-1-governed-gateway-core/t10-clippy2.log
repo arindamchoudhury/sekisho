@@ -1,0 +1,34 @@
+    Checking hyper-util v0.1.21
+    Checking tower v0.5.3
+    Checking axum-core v0.5.6
+   Compiling prost v0.14.4
+   Compiling sqlx-core v0.9.0
+   Compiling tempfile v3.27.0
+    Checking parse-display v0.11.0
+   Compiling prost-types v0.14.4
+    Checking tower-http v0.6.11
+   Compiling prost-build v0.14.4
+   Compiling prost-reflect v0.16.5
+   Compiling protox-parse v0.10.0
+    Checking axum v0.8.9
+    Checking hyper-timeout v0.5.2
+    Checking hyper-named-pipe v0.1.1
+    Checking hyper-rustls v0.27.10
+    Checking reqwest v0.13.5
+   Compiling tonic-prost-build v0.14.6
+   Compiling sqlx-postgres v0.9.0
+   Compiling protox v0.10.0
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+    Checking tonic v0.14.6
+    Checking tonic-prost v0.14.6
+    Checking bollard-buildkit-proto v0.8.1
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+    Checking bollard-stubs v1.53.1-rc.29.3.1
+    Checking sqlx v0.9.0
+    Checking sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Checking sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Checking bollard v0.21.1
+    Checking testcontainers v0.28.0
+    Checking sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 24.38s

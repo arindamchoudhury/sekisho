@@ -1,0 +1,137 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+error[E0560]: struct `sekisho_gateway::ModelRoute` has no field named `options`
+  --> crates\sekisho-gateway\tests\render.rs:34:13
+   |
+34 |             options: ProviderOptions::None,
+   |             ^^^^^^^ `sekisho_gateway::ModelRoute` does not have this field
+   |
+   = note: available fields are: `api_key`
+
+error[E0560]: struct `sekisho_gateway::ModelRoute` has no field named `credential`
+  --> crates\sekisho-gateway\tests\render.rs:35:13
+   |
+35 |             credential: ProviderCredential::Key(format!("{provider}-key")),
+   |             ^^^^^^^^^^ `sekisho_gateway::ModelRoute` does not have this field
+   |
+   = note: available fields are: `api_key`
+
+error[E0560]: struct `sekisho_gateway::ModelRoute` has no field named `options`
+  --> crates\sekisho-gateway\tests\render.rs:81:13
+   |
+81 |             options,
+   |             ^^^^^^^ `sekisho_gateway::ModelRoute` does not have this field
+   |
+   = note: available fields are: `format`, `provider`, `kind`, `base_url`, `api_key`, `models`
+
+error[E0560]: struct `sekisho_gateway::ModelRoute` has no field named `credential`
+  --> crates\sekisho-gateway\tests\render.rs:82:13
+   |
+82 |             credential,
+   |             ^^^^^^^^^^ `sekisho_gateway::ModelRoute` does not have this field
+   |
+   = note: available fields are: `format`, `provider`, `kind`, `base_url`, `api_key`, `models`
+
+error[E0560]: struct `ModelRoute` has no field named `options`
+   --> crates\sekisho-gateway\tests\snapshot.rs:102:25
+    |
+102 |                         options: ProviderOptions::None,
+    |                         ^^^^^^^ `ModelRoute` does not have this field
+    |
+    = note: available fields are: `api_key`
+
+error[E0560]: struct `ModelRoute` has no field named `credential`
+   --> crates\sekisho-gateway\tests\snapshot.rs:103:25
+    |
+103 |                         credential: ProviderCredential::Key("sk-ant-secret".into()),
+    |                         ^^^^^^^^^^ `ModelRoute` does not have this field
+    |
+    = note: available fields are: `api_key`
+
+error[E0560]: struct `ModelRoute` has no field named `options`
+   --> crates\sekisho-gateway\tests\snapshot.rs:111:25
+    |
+111 |                         options: ProviderOptions::None,
+    |                         ^^^^^^^ `ModelRoute` does not have this field
+    |
+    = note: available fields are: `api_key`
+
+error[E0560]: struct `ModelRoute` has no field named `credential`
+   --> crates\sekisho-gateway\tests\snapshot.rs:112:25
+    |
+112 |                         credential: ProviderCredential::Key("mock-secret".into()),
+    |                         ^^^^^^^^^^ `ModelRoute` does not have this field
+    |
+    = note: available fields are: `api_key`
+
+error[E0560]: struct `ModelRoute` has no field named `options`
+   --> crates\sekisho-gateway\tests\snapshot.rs:229:17
+    |
+229 |                 options: ProviderOptions::None,
+    |                 ^^^^^^^ `ModelRoute` does not have this field
+    |
+    = note: available fields are: `api_key`
+
+error[E0560]: struct `ModelRoute` has no field named `credential`
+   --> crates\sekisho-gateway\tests\snapshot.rs:230:17
+    |
+230 |                 credential: ProviderCredential::Key("sk-ant".into()),
+    |                 ^^^^^^^^^^ `ModelRoute` does not have this field
+    |
+    = note: available fields are: `api_key`
+
+error[E0560]: struct `ModelRoute` has no field named `options`
+   --> crates\sekisho-gateway\tests\snapshot.rs:238:17
+    |
+238 |                 options: ProviderOptions::Bedrock {
+    |                 ^^^^^^^ `ModelRoute` does not have this field
+    |
+    = note: available fields are: `api_key`
+
+error[E0560]: struct `ModelRoute` has no field named `credential`
+   --> crates\sekisho-gateway\tests\snapshot.rs:241:17
+    |
+241 |                 credential: aws,
+    |                 ^^^^^^^^^^ `ModelRoute` does not have this field
+    |
+    = note: available fields are: `api_key`
+
+error[E0609]: no field `credential` on type `sekisho_gateway::ModelRoute`
+   --> crates\sekisho-gateway\tests\render.rs:692:37
+    |
+692 |     every.environments[2].routes[0].credential = fixtures::entra();
+    |                                     ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `format`, `provider`, `kind`, `base_url`, `api_key`, `models`
+
+error[E0609]: no field `options` on type `sekisho_gateway::ModelRoute`
+   --> crates\sekisho-gateway\tests\render.rs:740:39
+    |
+740 |     foundry.environments[2].routes[0].options =
+    |                                       ^^^^^^^ unknown field
+    |
+    = note: available fields are: `format`, `provider`, `kind`, `base_url`, `api_key`, `models`
+
+error[E0609]: no field `options` on type `sekisho_gateway::ModelRoute`
+   --> crates\sekisho-gateway\tests\render.rs:865:11
+    |
+865 |         r.options = match kind {
+    |           ^^^^^^^ unknown field
+    |
+    = note: available fields are: `format`, `provider`, `kind`, `base_url`, `api_key`, `models`
+
+error[E0609]: no field `credential` on type `sekisho_gateway::ModelRoute`
+   --> crates\sekisho-gateway\tests\render.rs:870:11
+    |
+870 |         r.credential = credential;
+    |           ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `format`, `provider`, `kind`, `base_url`, `api_key`, `models`
+
+For more information about this error, try `rustc --explain E0560`.
+error: could not compile `sekisho-gateway` (test "snapshot") due to 8 previous errors
+warning: build failed, waiting for other jobs to finish...
+Some errors have detailed explanations: E0560, E0609.
+For more information about an error, try `rustc --explain E0560`.
+error: could not compile `sekisho-gateway` (test "render") due to 8 previous errors

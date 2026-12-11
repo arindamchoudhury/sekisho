@@ -1,0 +1,29 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.45s
+     Running tests\api.rs (target\debug\deps\api-43aa5f08f561185d.exe)
+
+running 1 test
+test model_cache_prices_round_trip ... FAILED
+
+failures:
+
+---- model_cache_prices_round_trip stdout ----
+
+thread 'model_cache_prices_round_trip' (25452) panicked at crates\sekisho-server\tests\api.rs:1242:5:
+assertion `left == right` failed: {"error":"bad_request","message":"Failed to deserialize the JSON body into the target type: cache_read_price: unknown field `cache_read_price`, expected one of `name`, `provider`, `input_price`, `output_price` at line 1 column 98"}
+  left: 400
+ right: 201
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    model_cache_prices_round_trip
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 19 filtered out; finished in 2.47s
+
+error: test failed, to rerun pass `-p sekisho-server --test api`

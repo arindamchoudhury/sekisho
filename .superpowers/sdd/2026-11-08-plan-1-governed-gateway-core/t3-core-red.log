@@ -1,0 +1,40 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+error[E0599]: no variant, associated function, or constant named `ALL` found for enum `formats::ProviderKind` in the current scope
+  --> crates\sekisho-core\src\formats.rs:86:35
+   |
+28 | pub enum ProviderKind {
+   | --------------------- variant, associated function, or constant `ALL` not found for this enum
+...
+86 |         for kind in ProviderKind::ALL {
+   |                                   ^^^ variant, associated function, or constant not found in `formats::ProviderKind`
+
+error[E0599]: no variant, associated function, or constant named `parse` found for enum `formats::ProviderKind` in the current scope
+  --> crates\sekisho-core\src\formats.rs:89:38
+   |
+28 | pub enum ProviderKind {
+   | --------------------- variant, associated function, or constant `parse` not found for this enum
+...
+89 |             assert_eq!(ProviderKind::parse(kind.as_str()), Some(kind));
+   |                                      ^^^^^ variant, associated function, or constant not found in `formats::ProviderKind`
+
+error[E0599]: no variant, associated function, or constant named `parse` found for enum `formats::ProviderKind` in the current scope
+  --> crates\sekisho-core\src\formats.rs:91:34
+   |
+28 | pub enum ProviderKind {
+   | --------------------- variant, associated function, or constant `parse` not found for this enum
+...
+91 |         assert_eq!(ProviderKind::parse("open_ai"), None);
+   |                                  ^^^^^ variant, associated function, or constant not found in `formats::ProviderKind`
+
+error[E0599]: no variant, associated function, or constant named `parse` found for enum `formats::ProviderKind` in the current scope
+  --> crates\sekisho-core\src\formats.rs:92:34
+   |
+28 | pub enum ProviderKind {
+   | --------------------- variant, associated function, or constant `parse` not found for this enum
+...
+92 |         assert_eq!(ProviderKind::parse("OpenAI"), None);
+   |                                  ^^^^^ variant, associated function, or constant not found in `formats::ProviderKind`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `sekisho-core` (lib test) due to 4 previous errors
+warning: build failed, waiting for other jobs to finish...

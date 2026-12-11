@@ -1,0 +1,16 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.20s
+     Running tests\extproc.rs (target\debug\deps\extproc-fc3d110b3d383710.exe)
+
+running 7 tests
+test requests_get_an_id_in_dynamic_metadata ... ok
+test every_phase_is_answered_and_chunks_are_echoed_in_order ... ok
+test suspended_and_expired_keys_are_cut_with_their_reason ... ok
+test unknown_or_missing_keys_are_refused_at_headers ... ok
+test stream_cut_after_revocation ... ok
+test a_revoked_stream_is_tallied_too ... ok
+test answer_text_is_tallied_when_the_stream_ends ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.64s
+
+EXIT 0

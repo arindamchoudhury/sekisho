@@ -1,0 +1,449 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile.vendored
+#1 transferring dockerfile: 1.31kB done
+#1 DONE 0.0s
+
+#2 resolve image config for docker-image://docker.io/docker/dockerfile:1
+#2 DONE 0.5s
+
+#3 docker-image://docker.io/docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+#3 CACHED
+
+#4 [internal] load metadata for docker.io/library/debian:trixie-slim
+#4 ...
+
+#5 [internal] load metadata for docker.io/library/rust:1.99.1-slim-trixie
+#5 DONE 0.0s
+
+#6 [context vendor] load .dockerignore
+#6 transferring vendor: 2B done
+#6 DONE 0.0s
+
+#4 [internal] load metadata for docker.io/library/debian:trixie-slim
+#4 DONE 0.4s
+
+#7 [internal] load .dockerignore
+#7 transferring context: 236B done
+#7 DONE 0.0s
+
+#8 [stage-1 1/3] FROM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+#8 DONE 0.0s
+
+#9 [build 1/6] FROM docker.io/library/rust:1.99.1-slim-trixie
+#9 DONE 0.0s
+
+#10 [internal] load build context
+#10 transferring context: 6.90kB 0.0s done
+#10 DONE 0.0s
+
+#11 [build 2/6] WORKDIR /src
+#11 DONE 0.0s
+
+#12 [context vendor] load from client
+#12 ...
+
+#13 [build 3/6] COPY . .
+#13 DONE 0.2s
+
+#12 [context vendor] load from client
+#12 transferring vendor: 101.03MB 4.6s
+#12 transferring vendor: 200.55MB 9.8s
+#12 transferring vendor: 296.72MB 14.9s
+#12 transferring vendor: 411.81MB 20.0s
+#12 transferring vendor: 417.08MB 20.3s done
+#12 DONE 20.4s
+
+#14 [build 4/6] COPY --from=vendor . /vendor
+#14 DONE 8.8s
+
+#15 [build 5/6] RUN printf '[source.crates-io]\nreplace-with = "vendored"\n\n[source.vendored]\ndirectory = "/vendor"\n'     >> /usr/local/cargo/config.toml
+#15 DONE 0.4s
+
+#16 [build 6/6] RUN --mount=type=cache,target=/src/target     cargo build --release --locked --offline -p sekisho-server -p sekisho-testkit --bins         --features "sekisho-server/e2e"  && mkdir /out  && cp target/release/sekisho target/release/sekisho-mock-model /out/
+#16 2.006    Compiling proc-macro2 v1.0.107
+#16 2.006    Compiling unicode-ident v1.0.27
+#16 2.007    Compiling quote v1.0.47
+#16 2.007    Compiling libc v0.2.191
+#16 2.007    Compiling serde v1.0.229
+#16 2.009    Compiling serde_core v1.0.229
+#16 2.012    Compiling cfg-if v1.0.5
+#16 2.016    Compiling getrandom v0.4.3
+#16 2.019    Compiling pin-project-lite v0.2.17
+#16 2.021    Compiling memchr v2.8.3
+#16 2.022    Compiling once_cell v1.21.4
+#16 2.027    Compiling futures-core v0.3.34
+#16 2.031    Compiling bytes v1.12.1
+#16 2.040    Compiling itoa v1.0.18
+#16 2.047    Compiling equivalent v1.0.3
+#16 2.510    Compiling foldhash v0.2.0
+#16 2.522    Compiling allocator-api2 v0.2.21
+#16 2.601    Compiling typenum v1.20.1
+#16 2.677    Compiling version_check v0.9.5
+#16 2.885    Compiling futures-sink v0.3.34
+#16 2.916    Compiling zmij v1.0.23
+#16 2.916    Compiling tracing-core v0.1.36
+#16 2.922    Compiling rand_core v0.10.1
+#16 3.007    Compiling log v0.4.34
+#16 3.045    Compiling autocfg v1.5.1
+#16 3.097    Compiling slab v0.4.12
+#16 3.282    Compiling icu_properties_data v2.4.0
+#16 3.299    Compiling icu_normalizer_data v2.4.0
+#16 3.389    Compiling futures-channel v0.3.34
+#16 3.544    Compiling percent-encoding v2.3.2
+#16 3.591    Compiling hashbrown v0.17.1
+#16 3.650    Compiling futures-task v0.3.34
+#16 3.668    Compiling futures-io v0.3.34
+#16 3.959    Compiling anyhow v1.0.104
+#16 3.969    Compiling stable_deref_trait v1.2.1
+#16 4.002    Compiling generic-array v0.14.9
+#16 4.074    Compiling thiserror v2.0.21
+#16 4.308    Compiling http v1.5.0
+#16 4.325    Compiling parking_lot_core v0.9.12
+#16 4.662    Compiling serde_json v1.0.154
+#16 5.214    Compiling syn v3.0.9
+#16 5.226    Compiling syn v2.0.119
+#16 5.233    Compiling hybrid-array v0.4.15
+#16 5.341    Compiling num-traits v0.2.19
+#16 5.507    Compiling form_urlencoded v1.2.2
+#16 5.606    Compiling tower-service v0.3.3
+#16 5.669    Compiling httparse v1.10.1
+#16 5.740    Compiling aho-corasick v1.1.5
+#16 5.982    Compiling indexmap v2.14.2
+#16 6.084    Compiling try-lock v0.2.5
+#16 6.111    Compiling base64 v0.23.1
+#16 6.132    Compiling fnv v1.0.7
+#16 6.270    Compiling num-conv v0.2.2
+#16 6.294    Compiling regex-syntax v0.8.11
+#16 6.421    Compiling time-core v0.1.9
+#16 6.522    Compiling writeable v0.6.4
+#16 6.590    Compiling litemap v0.8.3
+#16 6.706    Compiling errno v0.3.14
+#16 6.747    Compiling socket2 v0.6.5
+#16 6.817    Compiling mio v1.2.4
+#16 6.882    Compiling signal-hook-registry v1.4.8
+#16 7.076    Compiling http-body v1.1.0
+#16 7.236    Compiling atomic-waker v1.1.2
+#16 7.390    Compiling crypto-common v0.2.2
+#16 7.485    Compiling time-macros v0.2.32
+#16 7.885    Compiling want v0.3.2
+#16 8.141    Compiling httpdate v1.0.3
+#16 8.223    Compiling rustix v1.1.5
+#16 8.374    Compiling crossbeam-utils v0.8.23
+#16 8.621    Compiling cmov v0.5.4
+#16 8.712    Compiling cpufeatures v0.3.1
+#16 8.788    Compiling utf8_iter v1.0.4
+#16 8.801    Compiling heck v0.5.0
+#16 8.819    Compiling bitflags v2.13.2
+#16 9.038    Compiling block-buffer v0.12.1
+#16 9.172    Compiling ctutils v0.4.6
+#16 9.258    Compiling ipnet v2.12.2
+#16 9.626    Compiling sync_wrapper v1.0.2
+#16 9.696    Compiling base64 v0.22.1
+#16 9.740    Compiling tower-layer v0.3.3
+#16 9.821    Compiling http-body-util v0.1.5
+#16 10.48    Compiling ryu v1.0.23
+#16 10.76    Compiling deranged v0.5.9
+#16 10.96    Compiling powerfmt v0.2.1
+#16 11.02    Compiling scopeguard v1.2.0
+#16 11.09    Compiling const-oid v0.10.2
+#16 11.24    Compiling lock_api v0.4.14
+#16 11.52    Compiling digest v0.11.3
+#16 11.63    Compiling chacha20 v0.10.2
+#16 11.85    Compiling regex-automata v0.4.18
+#16 11.87    Compiling num-integer v0.1.47
+#16 12.37    Compiling block-buffer v0.10.4
+#16 12.38    Compiling crypto-common v0.1.6
+#16 12.68    Compiling mime v0.3.17
+#16 13.23    Compiling tokio v1.54.1
+#16 13.32    Compiling digest v0.10.7
+#16 13.42    Compiling rand v0.10.3
+#16 13.54    Compiling serde_path_to_error v0.1.20
+#16 13.77    Compiling inout v0.2.5
+#16 13.89    Compiling crc-catalog v2.5.0
+#16 14.03    Compiling hashbrown v0.16.1
+#16 14.13    Compiling tinyvec v1.13.3
+#16 14.38    Compiling cpufeatures v0.2.17
+#16 14.49    Compiling matchit v0.8.4
+#16 14.89    Compiling find-msvc-tools v0.1.15
+#16 14.97    Compiling parking v2.2.1
+#16 15.47    Compiling shlex v2.0.1
+#16 15.69    Compiling futures-util v0.3.34
+#16 15.70    Compiling hashlink v0.11.1
+#16 15.81    Compiling event-listener v5.4.2
+#16 15.89    Compiling time v0.3.55
+#16 16.00    Compiling cc v1.10.0
+#16 16.05    Compiling unicode-normalization v0.1.26
+#16 16.10    Compiling crossbeam-queue v0.3.14
+#16 16.38    Compiling synstructure v0.14.0
+#16 16.46    Compiling sha2 v0.10.9
+#16 16.49    Compiling crc v3.4.0
+#16 17.31    Compiling hmac v0.13.0
+#16 17.78    Compiling num-bigint v0.4.8
+#16 17.87    Compiling unicode-properties v0.1.4
+#16 18.43    Compiling hex v0.4.3
+#16 18.45    Compiling uuid v1.29.0
+#16 18.97    Compiling unicode-bidi v0.3.18
+#16 19.44    Compiling cpubits v0.1.1
+#16 19.48    Compiling atoi v2.0.0
+#16 19.69    Compiling tracing-attributes v0.1.31
+#16 20.39    Compiling pin-project-internal v1.1.13
+#16 20.47    Compiling serde_derive v1.0.229
+#16 20.80    Compiling zerofrom-derive v0.1.8
+#16 21.36    Compiling yoke-derive v0.8.4
+#16 21.61    Compiling zerovec-derive v0.11.7
+#16 22.86    Compiling displaydoc v0.2.7
+#16 23.26    Compiling tokio-macros v2.7.2
+#16 23.57    Compiling tracing v0.1.44
+#16 23.59    Compiling futures-macro v0.3.34
+#16 24.28    Compiling zerofrom v0.1.8
+#16 24.41    Compiling thiserror-impl v2.0.21
+#16 24.50    Compiling yoke v0.8.4
+#16 24.64    Compiling axum-core v0.5.6
+#16 24.68    Compiling regex v1.13.1
+#16 24.95    Compiling tokio-stream v0.1.19
+#16 25.09    Compiling zerovec v0.11.9
+#16 25.64    Compiling zerotrie v0.2.5
+#16 26.76    Compiling pin-project v1.1.13
+#16 26.80    Compiling async-trait v0.1.92
+#16 26.99    Compiling num-rational v0.4.2
+#16 27.10    Compiling logos-codegen v0.16.1
+#16 27.20    Compiling ring v0.17.14
+#16 27.37    Compiling tinystr v0.8.5
+#16 27.72    Compiling potential_utf v0.1.6
+#16 27.81    Compiling icu_locale_core v2.4.0
+#16 27.93    Compiling icu_collections v2.4.0
+#16 28.58    Compiling stringprep v0.1.5
+#16 29.68    Compiling hkdf v0.13.0
+#16 29.70    Compiling cipher v0.5.2
+#16 29.91    Compiling sha2 v0.11.1
+#16 29.96    Compiling md-5 v0.11.0
+#16 30.16    Compiling num-iter v0.1.46
+#16 30.32    Compiling universal-hash v0.6.1
+#16 30.34    Compiling num-complex v0.4.6
+#16 30.53    Compiling icu_provider v2.4.0
+#16 30.83    Compiling prettyplease v0.2.37
+#16 31.34    Compiling byteorder v1.5.0
+#16 31.60    Compiling icu_properties v2.4.0
+#16 31.83    Compiling dotenvy v0.15.7
+#16 32.63    Compiling whoami v2.1.3
+#16 32.80    Compiling pulldown-cmark v0.13.5
+#16 33.84    Compiling logos-derive v0.16.1
+#16 33.87    Compiling num v0.4.3
+#16 34.10    Compiling polyval v0.7.3
+#16 34.53    Compiling either v1.19.0
+#16 34.54    Compiling smallvec v1.16.4
+#16 34.73    Compiling miette-derive v7.6.0
+#16 35.06    Compiling icu_normalizer v2.4.0
+#16 35.11    Compiling itertools v0.14.0
+#16 35.21    Compiling serde_urlencoded v0.7.1
+#16 35.92    Compiling parking_lot v0.12.5
+#16 36.23    Compiling idna_adapter v1.2.2
+#16 36.44    Compiling idna v1.1.0
+#16 37.02    Compiling futures-intrusive v0.5.0
+#16 37.30    Compiling url v2.5.8
+#16 38.19    Compiling foldhash v0.1.5
+#16 38.22    Compiling unicode-width v0.1.14
+#16 38.46    Compiling linux-raw-sys v0.12.1
+#16 38.51    Compiling unicase v2.10.0
+#16 38.76    Compiling zeroize v1.9.1
+#16 39.15    Compiling rustls-pki-types v1.15.1
+#16 39.43    Compiling sqlx-core v0.9.0
+#16 39.81    Compiling miette v7.6.0
+#16 40.08    Compiling hashbrown v0.15.5
+#16 40.35    Compiling prost-derive v0.14.4
+#16 41.22    Compiling logos v0.16.1
+#16 41.34    Compiling ghash v0.6.0
+#16 41.46    Compiling ctr v0.10.1
+#16 41.49    Compiling aes v0.9.3
+#16 41.58    Compiling aead v0.6.1
+#16 42.09    Compiling getrandom v0.2.17
+#16 42.40    Compiling untrusted v0.9.0
+#16 42.57    Compiling zerocopy v0.8.63
+#16 42.65    Compiling fastrand v2.5.0
+#16 42.88    Compiling fixedbitset v0.5.7
+#16 43.17    Compiling getrandom v0.3.4
+#16 43.36    Compiling petgraph v0.8.3
+#16 43.41    Compiling aes-gcm v0.11.1
+#16 43.45    Compiling pulldown-cmark-to-cmark v22.0.3
+#16 43.63    Compiling tokio-util v0.7.20
+#16 43.87    Compiling tempfile v3.27.0
+#16 44.03    Compiling ahash v0.8.12
+#16 44.13    Compiling rustls v0.23.46
+#16 44.22    Compiling multimap v0.10.1
+#16 44.34    Compiling ref-cast v1.0.27
+#16 44.41    Compiling strsim v0.11.1
+#16 44.42    Compiling rustc-hash v2.1.3
+#16 44.58    Compiling ident_case v1.0.1
+#16 44.64    Compiling prost v0.14.4
+#16 44.65    Compiling sekisho-core v0.1.0 (/src/crates/sekisho-core)
+#16 44.74    Compiling tonic-build v0.14.6
+#16 44.83    Compiling ref-cast-impl v1.0.27
+#16 45.08    Compiling darling_core v0.24.1
+#16 45.09    Compiling subtle v2.6.1
+#16 45.33    Compiling h2 v0.4.20
+#16 45.66    Compiling tower v0.5.3
+#16 45.73    Compiling prost-types v0.14.4
+#16 46.78    Compiling bollard-buildkit-proto v0.8.1
+#16 46.87    Compiling portable-atomic v1.15.0
+#16 47.18    Compiling structmeta-derive v0.3.0
+#16 47.57    Compiling sqlx-postgres v0.9.0
+#16 47.75    Compiling bit-vec v0.8.0
+#16 48.18    Compiling utf8parse v0.2.2
+#16 48.33    Compiling jsonschema-value v0.60.1
+#16 48.39    Compiling unicode-general-category v1.1.0
+#16 48.58    Compiling borrow-or-share v0.2.4
+#16 48.69    Compiling fluent-uri v0.4.1
+#16 48.73    Compiling anstyle-parse v1.0.0
+#16 48.89    Compiling bit-set v0.8.0
+#16 49.12    Compiling protox-parse v0.10.0
+#16 49.19    Compiling prost-build v0.14.4
+#16 49.22    Compiling prost-reflect v0.16.5
+#16 49.43    Compiling structmeta v0.3.0
+#16 50.11    Compiling fraction v0.17.0
+#16 50.37    Compiling serde_repr v0.1.21
+#16 51.11    Compiling tonic-prost-build v0.14.6
+#16 51.58    Compiling strum_macros v0.28.0
+#16 51.60    Compiling async-stream-impl v0.3.6
+#16 52.13    Compiling num-cmp v0.1.0
+#16 52.35    Compiling colorchoice v1.0.5
+#16 52.36    Compiling micromap v0.3.0
+#16 52.37    Compiling outref v0.5.2
+#16 52.47    Compiling anstyle-query v1.1.5
+#16 52.49    Compiling twox-hash v2.1.5
+#16 52.61    Compiling darling_macro v0.24.1
+#16 52.68    Compiling is_terminal_polyfill v1.70.2
+#16 52.78    Compiling bytecount v0.6.9
+#16 52.82    Compiling vsimd v0.8.0
+#16 52.88    Compiling openssl-probe v0.2.1
+#16 53.09    Compiling anstyle v1.0.14
+#16 53.23    Compiling darling v0.24.1
+#16 53.31    Compiling rustls-native-certs v0.8.5
+#16 53.32    Compiling ruzstd v0.9.1
+#16 53.33    Compiling async-stream v0.3.6
+#16 53.36    Compiling serde_with_macros v3.24.0
+#16 53.58    Compiling anstream v1.0.0
+#16 54.22    Compiling uuid-simd v0.8.0
+#16 54.64    Compiling parse-display-derive v0.11.0
+#16 54.99    Compiling tower-http v0.6.11
+#16 55.10    Compiling fancy-regex v0.19.2
+#16 55.57    Compiling xattr v1.6.1
+#16 55.74    Compiling futures-executor v0.3.34
+#16 56.29    Compiling protox v0.10.0
+#16 56.66    Compiling email_address v0.2.9
+#16 56.79    Compiling strum v0.28.0
+#16 56.81    Compiling jsonschema-regex v0.60.1
+#16 56.96    Compiling clap_lex v1.1.1
+#16 57.50    Compiling unsafe-libyaml v0.2.11
+#16 57.63    Compiling home v0.5.12
+#16 57.72    Compiling data-encoding v2.11.1
+#16 57.92    Compiling lazy_static v1.5.1
+#16 58.05    Compiling sharded-slab v0.1.7
+#16 58.51    Compiling sqlx-macros-core v0.9.0
+#16 58.58    Compiling parse-display v0.11.0
+#16 59.65    Compiling referencing v0.60.1
+#16 59.79    Compiling clap_builder v4.6.7
+#16 60.10    Compiling hyper v1.12.0
+#16 60.76    Compiling serde_yaml_ng v0.10.0
+#16 61.04    Compiling sekisho-proto v0.1.0 (/src/crates/sekisho-proto)
+#16 61.96    Compiling rustls-webpki v0.103.16
+#16 62.10    Compiling jsonschema v0.60.1
+#16 63.17    Compiling futures v0.3.34
+#16 63.31    Compiling astral-tokio-tar v0.6.4
+#16 63.31    Compiling tiktoken v4.1.2
+#16 63.75    Compiling serde_with v3.24.0
+#16 64.45    Compiling sqlx-macros v0.9.0
+#16 65.41    Compiling hyper-util v0.1.21
+#16 66.74    Compiling sqlx v0.9.0
+#16 66.96    Compiling sekisho-store v0.1.0 (/src/crates/sekisho-store)
+#16 67.26    Compiling ferroid v2.0.0
+#16 69.31    Compiling docker_credential v1.4.0
+#16 69.89    Compiling clap_derive v4.6.7
+#16 70.26    Compiling axum v0.8.9
+#16 71.58    Compiling hyper-timeout v0.5.2
+#16 71.67    Compiling hyperlocal v0.9.1
+#16 72.00    Compiling reqwest v0.13.5
+#16 72.49    Compiling tracing-log v0.2.0
+#16 72.49    Compiling etcetera v0.11.0
+#16 73.02    Compiling thread_local v1.1.10
+#16 73.17    Compiling nu-ansi-term v0.50.3
+#16 73.88    Compiling tracing-subscriber v0.3.23
+#16 74.35    Compiling clap v4.6.7
+#16 76.61    Compiling tokio-rustls v0.26.6
+#16 77.46    Compiling hyper-rustls v0.27.10
+#16 82.45    Compiling tonic v0.14.6
+#16 86.71    Compiling sekisho-gateway v0.1.0 (/src/crates/sekisho-gateway)
+#16 86.75    Compiling tonic-prost v0.14.6
+#16 89.32    Compiling sekisho-hooks v0.1.0 (/src/crates/sekisho-hooks)
+#16 94.04    Compiling sekisho-server v0.1.0 (/src/crates/sekisho-server)
+#16 94.50    Compiling bollard-stubs v1.53.1-rc.29.3.1
+#16 119.1    Compiling bollard v0.21.1
+#16 122.9    Compiling testcontainers v0.28.0
+#16 127.9    Compiling sekisho-testkit v0.1.0 (/src/crates/sekisho-testkit)
+#16 139.1     Finished `release` profile [optimized] target(s) in 2m 18s
+#16 DONE 139.4s
+
+#17 [stage-1 2/3] RUN mkdir /config && chown 65532:65532 /config
+#17 CACHED
+
+#18 [stage-1 3/3] COPY --from=build /out/ /usr/local/bin/
+#18 DONE 0.1s
+
+#19 exporting to image
+#19 exporting layers 0.1s done
+#19 writing image sha256:93bb567691fdffd11cddfb46c4a4884a5d7e09d4dc9315de463f1c909617e8f9 done
+#19 naming to docker.io/library/sekisho-e2e:dev done
+#19 DONE 0.1s
+
+View build details: docker-desktop://dashboard/build/desktop-linux/desktop-linux/tub3bn171vd0kgklvw1wfvxeq
+ Volume sekisho-e2e_agwcfg Creating 
+ Volume sekisho-e2e_agwcfg Creating 
+ Network sekisho-e2e_default Creating 
+ Network sekisho-e2e_default Creating 
+ Volume sekisho-e2e_agwcfg Created 
+ Volume sekisho-e2e_agwcfg Created 
+ Network sekisho-e2e_default Created 
+ Network sekisho-e2e_default Created 
+ Container sekisho-e2e-mock-model-1 Creating 
+ Container sekisho-e2e-postgres-1 Creating 
+ Container sekisho-e2e-mock-model-1 Created 
+ Container sekisho-e2e-postgres-1 Created 
+ Container sekisho-e2e-migrate-1 Creating 
+ Container sekisho-e2e-migrate-1 Created 
+ Container sekisho-e2e-sekisho-1 Creating 
+ Container sekisho-e2e-sekisho-1 Created 
+ Container sekisho-e2e-gateway-agent-1 Creating 
+ Container sekisho-e2e-gateway-agent-1 Created 
+ Container sekisho-e2e-agentgateway-1 Creating 
+ Container sekisho-e2e-agentgateway-1 Created 
+ Container sekisho-e2e-mock-model-1 Starting 
+ Container sekisho-e2e-postgres-1 Starting 
+ Container sekisho-e2e-mock-model-1 Started 
+ Container sekisho-e2e-postgres-1 Started 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-migrate-1 Starting 
+ Container sekisho-e2e-migrate-1 Started 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-sekisho-1 Starting 
+ Container sekisho-e2e-sekisho-1 Started 
+ Container sekisho-e2e-gateway-agent-1 Starting 
+ Container sekisho-e2e-gateway-agent-1 Started 
+ Container sekisho-e2e-gateway-agent-1 Waiting 
+ Container sekisho-e2e-gateway-agent-1 Healthy 
+ Container sekisho-e2e-agentgateway-1 Starting 
+ Container sekisho-e2e-agentgateway-1 Started 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-sekisho-1 Waiting 
+ Container sekisho-e2e-gateway-agent-1 Waiting 
+ Container sekisho-e2e-agentgateway-1 Waiting 
+ Container sekisho-e2e-mock-model-1 Waiting 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-gateway-agent-1 Healthy 
+ Container sekisho-e2e-sekisho-1 Healthy 
+ Container sekisho-e2e-mock-model-1 Healthy 
+ Container sekisho-e2e-agentgateway-1 Healthy 
+ Container sekisho-e2e-postgres-1 Healthy 
+EXIT 0

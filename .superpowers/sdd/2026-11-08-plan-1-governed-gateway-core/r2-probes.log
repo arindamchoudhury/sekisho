@@ -1,0 +1,27 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_e2e-8e4c8468df43bff5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-59ea0b6d32982d3b.exe)
+
+running 4 tests
+test probe_a_complete_openai_stream ... PROBE complete OpenAI stream: [DONE]=true spent=0.0033
+ok
+test probe_a_dropped_bedrock_stream ... PROBE Bedrock (Anthropic) stream dropped after 5 deltas: spent=0
+ok
+test probe_a_dropped_openai_stream ... PROBE OpenAI stream dropped after 5 chunks: spent=0
+ok
+test probe_a_revoked_openai_stream ... PROBE OpenAI stream cut by revocation (3 chunks, [DONE]=false): spent=0
+ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 16.12s
+
+   Doc-tests sekisho_e2e
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

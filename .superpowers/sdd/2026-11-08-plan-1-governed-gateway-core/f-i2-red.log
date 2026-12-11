@@ -1,0 +1,22 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+error[E0560]: struct `sekisho_gateway::HookTargets` has no field named `charge_secret`
+  --> crates\sekisho-gateway\tests\render.rs:17:13
+   |
+17 |             charge_secret: "test-charge-secret".into(),
+   |             ^^^^^^^^^^^^^ `sekisho_gateway::HookTargets` does not have this field
+   |
+   = note: all struct fields are already assigned
+
+error[E0560]: struct `HookTargets` has no field named `charge_secret`
+  --> crates\sekisho-gateway\tests\snapshot.rs:15:9
+   |
+15 |         charge_secret: "test-charge-secret".into(),
+   |         ^^^^^^^^^^^^^ `HookTargets` does not have this field
+   |
+   = note: all struct fields are already assigned
+
+For more information about this error, try `rustc --explain E0560`.
+error: could not compile `sekisho-gateway` (test "render") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `sekisho-gateway` (test "snapshot") due to 1 previous error

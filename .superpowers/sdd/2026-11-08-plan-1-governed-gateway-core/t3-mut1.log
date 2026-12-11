@@ -1,0 +1,22 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.57s
+     Running tests\providers_models.rs (target\debug\deps\providers_models-649ac3d574c2d69e.exe)
+
+running 1 test
+test listener_reports_everything_after_reconnect ... FAILED
+
+failures:
+
+---- listener_reports_everything_after_reconnect stdout ----
+
+thread 'listener_reports_everything_after_reconnect' (15764) panicked at crates\sekisho-store\tests\providers_models.rs:236:14:
+every kind within 10 s of the reconnect: Elapsed(())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    listener_reports_everything_after_reconnect
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 12.10s
+
+error: test failed, to rerun pass `-p sekisho-store --test providers_models`

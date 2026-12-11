@@ -16,9 +16,11 @@ cd "$root" || exit 2
 abs="$(pwd -W 2>/dev/null || pwd)"
 mem="${AUDIT_MEMORY_DIR:-$HOME/.claude/projects/$(printf '%s' "$abs" | sed 's/[^A-Za-z0-9]/-/g')/memory}"
 
-# Private files, kept out of Git by these .git/info/exclude rules. The last one
-# is a safety net: the superpowers skills save there by default.
-rules=(/.private/ /CLAUDE.local.md /docs/superpowers/)
+# A safety net in .git/info/exclude: the superpowers skills save there by
+# default. The private notes themselves are tracked since 2026-12-11.
+rules=(/docs/superpowers/)
+# Tracked private files: they may name home folders, never a secret.
+private='^(\.private/|\.superpowers/|CLAUDE\.local\.md$)'
 
 design=.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md
 tsv="$here/decisions.tsv"
@@ -195,11 +197,12 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   pat='[A-Za-z]:[\\/]Users[\\/]|C-{2}Users-|/home/[A-Za-z0-9_.-]+/|/Users/[A-Za-z0-9_.-]+/'
   email="$(git config user.email 2>/dev/null)"
   [ -n "$email" ] && pat="$pat|$(printf '%s' "$email" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
-  printf '%s\n' "$visible" | while read -r f; do
+  printf '%s\n' "$visible" | grep -v -E "$private" | while read -r f; do
     [ -f "$f" ] && grep -n -I -H -E "$pat" "$f" | sed 's/^/  PERSONAL DETAIL: /'
   done
-  echo "  tracked: $(git ls-files | tr '\n' ' ')"
-  echo "  git add -A would add: $(git ls-files --others --exclude-standard | tr '\n' ' ')"
+  echo "  tracked: $(git ls-files | grep -v -E "$private" | tr '\n' ' ')"
+  echo "  tracked private files: $(git ls-files | grep -c -E "$private")"
+  echo "  git add -A would add: $(git ls-files --others --exclude-standard | grep -v -E "$private" | tr '\n' ' ')"
   # The public docs: the README and docs/ (never docs/superpowers/).
   public_docs="README.md $(find docs -name '*.md' -not -path 'docs/superpowers/*' 2>/dev/null | sort | tr '\n' ' ')"
   links="$(cat $public_docs | grep -c -E '\]\((\./|\.\./)*(\.private/|CLAUDE\.local|docs/superpowers/|superpowers/)')"

@@ -1,0 +1,27 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.99s
+     Running tests\budgets.rs (target\debug\deps\budgets-30aaaf3dcc0a97dd.exe)
+
+running 10 tests
+test get_budget_by_id ... ok
+test spend_resets_in_new_window ... ok
+test charge_and_exhaust ... ok
+test charge_edge_cases ... ok
+test budget_crud_validation_and_notifications ... ok
+test applicable_budgets_by_scope ... ok
+test rolling_window_counts_from_creation ... ok
+test concurrent_charges_are_not_lost ... ok
+test concurrent_charges_across_budgets_in_any_order ... ok
+test threshold_crossed_exactly_once ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.54s
+
+     Running tests\gateway_config.rs (target\debug\deps\gateway_config-131d7ee24d0560de.exe)
+
+running 2 tests
+test versions_change_only_with_content ... ok
+test concurrent_saves_of_one_config_make_one_version ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.36s
+

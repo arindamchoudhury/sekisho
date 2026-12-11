@@ -1,0 +1,165 @@
+ Image sekisho-e2e:dev Building 
+ Image sekisho-e2e:dev Building 
+ Image sekisho-e2e:dev Building 
+ Image sekisho-e2e:dev Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 2.19kB done
+#1 DONE 0.0s
+
+#2 [sekisho internal] load build definition from Dockerfile
+#2 transferring dockerfile: 1.18kB done
+#2 DONE 0.0s
+
+#3 [mock-model] resolve image config for docker-image://docker.io/docker/dockerfile:1
+#3 ...
+
+#4 [auth] docker/dockerfile:pull token for registry-1.docker.io
+#4 DONE 0.0s
+
+#3 [mock-model] resolve image config for docker-image://docker.io/docker/dockerfile:1
+#3 DONE 1.3s
+
+#5 [mock-model] docker-image://docker.io/docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+#5 CACHED
+
+#6 [gateway-agent internal] load metadata for docker.io/library/rust:1.99.1-slim-trixie
+#6 ...
+
+#7 [auth] library/rust:pull token for registry-1.docker.io
+#7 DONE 0.0s
+
+#8 [auth] library/debian:pull token for registry-1.docker.io
+#8 DONE 0.0s
+
+#6 [sekisho internal] load metadata for docker.io/library/rust:1.99.1-slim-trixie
+#6 DONE 0.6s
+
+#9 [migrate internal] load metadata for docker.io/library/debian:trixie-slim
+#9 DONE 0.6s
+
+#10 [gateway-agent internal] load .dockerignore
+#10 transferring context: 236B done
+#10 DONE 0.0s
+
+#11 [mock-model build 1/4] FROM docker.io/library/rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7
+#11 DONE 0.0s
+
+#12 [mock-model stage-1 1/3] FROM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+#12 DONE 0.0s
+
+#13 [gateway-agent internal] load build context
+#13 transferring context: 66.27kB 0.0s done
+#13 transferring context: 66.27kB 0.0s done
+#13 DONE 0.0s
+
+#14 [sekisho build 2/4] WORKDIR /src
+#14 CACHED
+
+#15 [sekisho build 3/4] COPY . .
+#15 DONE 0.1s
+
+#16 [mock-model build 4/4] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/src/target     cargo build --release --locked -p sekisho-server -p sekisho-testkit --bins         --features "sekisho-server/e2e"  && mkdir /out  && cp target/release/sekisho target/release/sekisho-mock-model /out/
+#16 1.155    Compiling sekisho-hooks v0.1.0 (/src/crates/sekisho-hooks)
+#16 2.649    Compiling sekisho-server v0.1.0 (/src/crates/sekisho-server)
+#16 15.93     Finished `release` profile [optimized] target(s) in 15.60s
+#16 DONE 16.0s
+
+#16 [mock-model build 4/4] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/src/target     cargo build --release --locked -p sekisho-server -p sekisho-testkit --bins         --features "sekisho-server/e2e"  && mkdir /out  && cp target/release/sekisho target/release/sekisho-mock-model /out/
+#16 DONE 16.0s
+
+#17 [migrate stage-1 2/3] RUN mkdir /config && chown 65532:65532 /config
+#17 CACHED
+
+#18 [sekisho stage-1 3/3] COPY --from=build /out/ /usr/local/bin/
+#18 DONE 0.1s
+
+#19 [mock-model] exporting to image
+#19 exporting layers 0.1s done
+#19 writing image sha256:fd3f8441c2792a25a0a116a6883b5ef20f8fea774e6b6a075827d787879e7e04
+#19 writing image sha256:fd3f8441c2792a25a0a116a6883b5ef20f8fea774e6b6a075827d787879e7e04 done
+#19 naming to docker.io/library/sekisho-e2e:dev 0.0s done
+#19 DONE 0.1s
+
+#20 [gateway-agent] exporting to image
+#20 exporting layers 0.1s done
+#20 writing image sha256:3d30cd29603030f95402d9489b83f2d980feaf8b28b45895a4feff232062ca13 0.0s done
+#20 naming to docker.io/library/sekisho-e2e:dev 0.0s done
+#20 DONE 0.1s
+
+#21 [migrate] exporting to image
+#21 exporting layers 0.1s done
+#21 writing image sha256:93c4a485389fce0d6274f1dbdeb727981b967060efbda145edcb2d2ebfd8064a done
+#21 naming to docker.io/library/sekisho-e2e:dev 0.0s done
+#21 DONE 0.1s
+
+#22 [sekisho] exporting to image
+#22 exporting layers 0.1s done
+#22 writing image sha256:dfdffa79f4cf70a7b9c60d799fa911cfb8df27da74c0a03a33d837477709b697 0.0s done
+#22 naming to docker.io/library/sekisho-e2e:dev 0.0s done
+#22 DONE 0.1s
+
+#23 [gateway-agent] resolving provenance for metadata file
+#23 DONE 0.1s
+
+#24 [mock-model] resolving provenance for metadata file
+#24 DONE 0.0s
+
+#25 [migrate] resolving provenance for metadata file
+#25 DONE 0.0s
+
+#26 [sekisho] resolving provenance for metadata file
+#26 DONE 0.0s
+ Image sekisho-e2e:dev Built 
+ Image sekisho-e2e:dev Built 
+ Image sekisho-e2e:dev Built 
+ Image sekisho-e2e:dev Built 
+ Volume sekisho-e2e_agwcfg Creating 
+ Network sekisho-e2e_default Creating 
+ Volume sekisho-e2e_agwcfg Creating 
+ Network sekisho-e2e_default Creating 
+ Volume sekisho-e2e_agwcfg Created 
+ Volume sekisho-e2e_agwcfg Created 
+ Network sekisho-e2e_default Created 
+ Network sekisho-e2e_default Created 
+ Container sekisho-e2e-mock-model-1 Creating 
+ Container sekisho-e2e-postgres-1 Creating 
+ Container sekisho-e2e-mock-model-1 Created 
+ Container sekisho-e2e-postgres-1 Created 
+ Container sekisho-e2e-migrate-1 Creating 
+ Container sekisho-e2e-migrate-1 Created 
+ Container sekisho-e2e-sekisho-1 Creating 
+ Container sekisho-e2e-sekisho-1 Created 
+ Container sekisho-e2e-gateway-agent-1 Creating 
+ Container sekisho-e2e-gateway-agent-1 Created 
+ Container sekisho-e2e-agentgateway-1 Creating 
+ Container sekisho-e2e-agentgateway-1 Created 
+ Container sekisho-e2e-mock-model-1 Starting 
+ Container sekisho-e2e-postgres-1 Starting 
+ Container sekisho-e2e-mock-model-1 Started 
+ Container sekisho-e2e-postgres-1 Started 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-migrate-1 Starting 
+ Container sekisho-e2e-migrate-1 Started 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-sekisho-1 Starting 
+ Container sekisho-e2e-sekisho-1 Started 
+ Container sekisho-e2e-gateway-agent-1 Starting 
+ Container sekisho-e2e-gateway-agent-1 Started 
+ Container sekisho-e2e-gateway-agent-1 Waiting 
+ Container sekisho-e2e-gateway-agent-1 Healthy 
+ Container sekisho-e2e-agentgateway-1 Starting 
+ Container sekisho-e2e-agentgateway-1 Started 
+ Container sekisho-e2e-sekisho-1 Waiting 
+ Container sekisho-e2e-gateway-agent-1 Waiting 
+ Container sekisho-e2e-agentgateway-1 Waiting 
+ Container sekisho-e2e-mock-model-1 Waiting 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-mock-model-1 Healthy 
+ Container sekisho-e2e-gateway-agent-1 Healthy 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-agentgateway-1 Healthy 
+ Container sekisho-e2e-sekisho-1 Healthy 

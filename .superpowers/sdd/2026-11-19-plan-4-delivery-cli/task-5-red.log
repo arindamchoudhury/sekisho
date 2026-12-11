@@ -1,0 +1,75 @@
+   Compiling sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.36s
+     Running tests\launch.rs (target\debug\deps\launch-d404e303ffefcaff.exe)
+
+running 7 tests
+test config_values_come_from_the_persons_environment ... FAILED
+test images_run_by_digest_only ... FAILED
+test npx_gets_the_applied_time ... FAILED
+test registries_reach_each_server ... FAILED
+test runners_without_a_cutoff_warn_once ... FAILED
+test sensitive_values_are_never_written ... FAILED
+test uvx_gets_exclude_newer ... FAILED
+
+failures:
+
+---- config_values_come_from_the_persons_environment stdout ----
+
+thread 'config_values_come_from_the_persons_environment' (11672) panicked at crates\sekisho-cli\tests\launch.rs:91:5:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- images_run_by_digest_only stdout ----
+
+thread 'images_run_by_digest_only' (14852) panicked at crates\sekisho-cli\tests\launch.rs:91:5:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+
+---- npx_gets_the_applied_time stdout ----
+
+thread 'npx_gets_the_applied_time' (5852) panicked at crates\sekisho-cli\tests\launch.rs:91:5:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+
+---- registries_reach_each_server stdout ----
+
+thread 'registries_reach_each_server' (24632) panicked at crates\sekisho-cli\tests\launch.rs:200:68:
+called `Option::unwrap()` on a `None` value
+
+---- runners_without_a_cutoff_warn_once stdout ----
+
+thread 'runners_without_a_cutoff_warn_once' (6872) panicked at crates\sekisho-cli\tests\launch.rs:180:83:
+called `Result::unwrap()` on an `Err` value: "not built yet"
+
+---- sensitive_values_are_never_written stdout ----
+
+thread 'sensitive_values_are_never_written' (23740) panicked at crates\sekisho-cli\tests\launch.rs:91:5:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+
+---- uvx_gets_exclude_newer stdout ----
+
+thread 'uvx_gets_exclude_newer' (4840) panicked at crates\sekisho-cli\tests\launch.rs:91:5:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+
+
+failures:
+    config_values_come_from_the_persons_environment
+    images_run_by_digest_only
+    npx_gets_the_applied_time
+    registries_reach_each_server
+    runners_without_a_cutoff_warn_once
+    sensitive_values_are_never_written
+    uvx_gets_exclude_newer
+
+test result: FAILED. 0 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p sekisho-cli --test launch`

@@ -1,0 +1,71 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.14s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_gateway-400870bfaa27591a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\agent.rs (target\debug\deps\agent-b3ffaaab3135d334.exe)
+
+running 9 tests
+test https_is_refused_at_start ... ok
+test write_atomic_creates_a_missing_file ... ok
+test write_atomic_replaces_whole_file ... ok
+test writes_new_versions ... ok
+test follows_a_server_whose_versions_went_back ... ok
+test wrong_token_writes_nothing_and_retries ... ok
+test keeps_last_good_on_server_error_and_bad_yaml ... ok
+test an_instant_unchanged_answer_does_not_spin ... ok
+test unreachable_server_keeps_the_file ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests\render.rs (target\debug\deps\render-9951614f42a3a17f.exe)
+
+running 27 tests
+test debug_output_hides_provider_keys ... ok
+test each_route_names_its_environment_to_the_hook ... ok
+test each_format_names_its_model_endpoints ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test hooks_fail_closed_by_default ... ok
+test basic_matches_golden_and_schema ... ok
+test fail_open_option_switches_modes ... ok
+test env_without_models_renders_no_routes ... ok
+test descriptors_report_each_measure ... FAILED
+test inline_catalog_carries_cache_rates ... ok
+test each_hook_fails_open_on_its_own ... ok
+test usd_strings_are_exact ... ok
+test mutation_is_rejected_by_schema ... ok
+test cloud_identity_gets_explicit_auth_even_with_a_base_url ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test descriptors_name_the_person ... ok
+test every_kind_renders_sorted_and_valid ... ok
+test built_in_kinds_with_a_base_url_always_get_a_path_prefix ... ok
+test environment_backends_tokenize ... ok
+test routes_follow_the_provider_format ... ok
+test cloud_credentials_never_render_for_other_kinds ... ok
+test validation_errors_never_echo_config_values ... ok
+test bare_route_skips_the_hooks ... ok
+test render_is_deterministic ... ok
+test routes_match_only_posts ... ok
+test each_credential_renders_its_backend_auth ... ok
+test bedrock_and_azure_render_their_provider_blocks ... ok
+
+failures:
+
+---- descriptors_report_each_measure stdout ----
+
+thread 'descriptors_report_each_measure' (8512) panicked at crates\sekisho-gateway\tests\render.rs:1085:9:
+assertion `left == right` failed
+  left: ["env", "key", "person", "secret", "model", "request", "measure"]
+ right: ["env", "key", "secret", "model", "request", "measure"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    descriptors_report_each_measure
+
+test result: FAILED. 26 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test render`

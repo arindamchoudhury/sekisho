@@ -1,0 +1,9 @@
+    Checking sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Checking sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Checking sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Checking sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Checking sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Checking sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Checking sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Checking sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.34s

@@ -1,0 +1,13 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.54s
+     Running tests\snapshot.rs (target\debug\deps\snapshot-ab04fd5f398c8423.exe)
+
+running 3 tests
+test bedrock_routes_carry_their_credential_and_format ... ok
+test a_credential_renders_with_the_settings_saved_with_it ... ok
+test snapshot_reflects_the_store ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.78s
+

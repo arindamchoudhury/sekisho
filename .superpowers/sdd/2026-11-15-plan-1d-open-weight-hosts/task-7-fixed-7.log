@@ -1,0 +1,14 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.56s
+     Running tests\scale.rs (target\debug\deps\scale-2fe2fd6651de2873.exe)
+
+running 1 test
+our first environment was live 1.0251315s after it was saved
+added 300 environments x 5 models in 5.3400132s
+the last of the 300 was live 1.1517272s after it was saved
+median latency: 10.7513ms with one environment of ours, 11.2056ms with 300 more
+a new environment was live 1.1838538s after it was saved
+gateway config: 2532614 bytes
+test many_environments_add_no_latency ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.80s
+

@@ -1,0 +1,40 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.27s
+     Running tests\catalog.rs (target\debug\deps\catalog-09dd056b131f66c8.exe)
+
+running 32 tests
+test a_sync_of_settings_changed_meanwhile_is_not_kept ... ok
+test an_unchanged_digest_makes_no_revision ... ok
+test a_freed_name_can_be_taken ... ok
+test a_source_is_added_with_a_sealed_token ... ok
+test a_failed_sync_changes_no_entry ... ok
+test a_toolkit_naming_no_entry_or_two_is_refused ... ok
+test a_toolkit_cannot_bind_a_quarantined_or_removed_entry ... ok
+test a_first_sync_applies_itself ... ok
+test a_local_server_name_is_unique_but_a_remote_one_is_not ... ok
+test a_toolkits_bare_reference_prefers_its_own_source ... ok
+test a_server_turned_local_is_checked ... ok
+test bare_references_resolve_or_name_the_sources ... ok
+test a_source_resyncing_its_own_skill_is_not_a_clash ... ok
+test a_later_sync_waits_for_apply ... ok
+test a_toolkit_update_waits_for_apply ... ok
+test a_source_a_toolkit_uses_cannot_be_deleted ... ok
+test changing_the_url_needs_the_token_again ... ok
+test concurrent_applies_keep_one_holder ... ok
+test deleting_a_source_deletes_its_entries ... ok
+test identical_files_are_stored_once ... ok
+test old_toolkit_versions_never_keep_a_source ... ok
+test only_one_replica_claims_a_source ... ok
+test owners_must_be_enabled_users ... ok
+test quarantine_is_kept_with_its_history ... ok
+test refused_and_removed_entries_keep_their_revision ... ok
+test registry_passwords_are_sealed ... ok
+test quarantine_tells_environments_too ... ok
+test sync_reports_never_hold_the_token ... ok
+test the_first_applied_keeps_the_name ... ok
+test toolkit_members_are_bound_at_sync ... ok
+test toolkit_references_stay_bound ... ok
+test two_sources_cannot_hold_one_skill_name ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.33s
+

@@ -1,0 +1,66 @@
+   Compiling sqlx-core v0.9.0
+   Compiling testcontainers v0.28.0
+   Compiling sqlx-postgres v0.9.0
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.48s
+     Running tests\render.rs (target\debug\deps\render-94a5063167ed7330.exe)
+
+running 27 tests
+test debug_output_hides_provider_keys ... ok
+test each_route_names_its_environment_to_the_hook ... ok
+test each_format_names_its_model_endpoints ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test hooks_fail_closed_by_default ... ok
+test basic_matches_golden_and_schema ... ok
+test fail_open_option_switches_modes ... ok
+test env_without_models_renders_no_routes ... ok
+test descriptors_report_each_measure ... ok
+test inline_catalog_carries_cache_rates ... ok
+test each_hook_fails_open_on_its_own ... ok
+test usd_strings_are_exact ... ok
+test mutation_is_rejected_by_schema ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... FAILED
+test cloud_identity_gets_explicit_auth_even_with_a_base_url ... ok
+test every_kind_renders_sorted_and_valid ... ok
+test descriptors_name_the_person ... FAILED
+test routes_follow_the_provider_format ... ok
+test built_in_kinds_with_a_base_url_always_get_a_path_prefix ... ok
+test environment_backends_tokenize ... ok
+test cloud_credentials_never_render_for_other_kinds ... ok
+test validation_errors_never_echo_config_values ... ok
+test bare_route_skips_the_hooks ... ok
+test routes_match_only_posts ... ok
+test render_is_deterministic ... ok
+test each_credential_renders_its_backend_auth ... ok
+test bedrock_and_azure_render_their_provider_blocks ... ok
+
+failures:
+
+---- spend_is_charged_to_the_key_extauthz_verified stdout ----
+
+thread 'spend_is_charged_to_the_key_extauthz_verified' (9180) panicked at crates\sekisho-gateway\tests\render.rs:501:5:
+assertion `left == right` failed
+  left: Object {"key": String("response.headers[\"x-sekisho-key\"]")}
+ right: Object {"key": String("response.headers[\"x-sekisho-key\"]"), "person": String("response.headers[\"x-sekisho-person\"]")}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- descriptors_name_the_person stdout ----
+
+thread 'descriptors_name_the_person' (26036) panicked at crates\sekisho-gateway\tests\render.rs:544:13:
+assertion `left == right` failed
+  left: []
+ right: [Object {"key": String("person"), "value": String("extauthz.person")}]
+
+
+failures:
+    descriptors_name_the_person
+    spend_is_charged_to_the_key_extauthz_verified
+
+test result: FAILED. 25 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test render`

@@ -1,0 +1,66 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+warning: field `access_groups` is never read
+  --> crates\sekisho-store\src\keys.rs:92:5
+   |
+89 | struct KeyRow {
+   |        ------ field in this struct
+...
+92 |     access_groups: Vec<String>,
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+warning: `sekisho-store` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.69s
+     Running tests\people.rs (target\debug\deps\people-8438aca652ad52aa.exe)
+
+running 16 tests
+test groups_and_members ... ok
+test sign_in_creates_then_finds_by_subject ... ok
+test a_key_is_invalid_while_its_owner_lacks_access ... FAILED
+test person_budgets_name_a_user ... ok
+test auth_snapshot_lists_people ... ok
+test signing_in_again_clears_an_idp_refusal ... FAILED
+test environment_owner_defaults_to_the_creator ... ok
+test local_accounts_sign_in_by_their_dex_user_id ... ok
+test keys_need_an_owner_who_can_use_the_environment ... ok
+test a_disabled_user_cannot_sign_in ... ok
+test sign_in_never_links_by_email ... ok
+test disabling_ends_sessions ... ok
+test offboarding_refuses_a_bad_new_owner ... FAILED
+test migrated_owners_become_users ... ok
+test offboarding_hands_over_revokes_and_ends ... ok
+test sign_in_replaces_idp_groups_and_keeps_sekisho_groups ... ok
+
+failures:
+
+---- a_key_is_invalid_while_its_owner_lacks_access stdout ----
+
+thread 'a_key_is_invalid_while_its_owner_lacks_access' (2832) panicked at crates\sekisho-store\tests\people.rs:436:5:
+assertion `left == right` failed
+  left: [Active, Suspended]
+ right: [Invalid, Suspended]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- signing_in_again_clears_an_idp_refusal stdout ----
+
+thread 'signing_in_again_clears_an_idp_refusal' (25272) panicked at crates\sekisho-store\tests\people.rs:284:5:
+assertion `left == right` failed
+  left: Some(2026-11-12 22:21:38.747512 +00:00:00)
+ right: None
+
+---- offboarding_refuses_a_bad_new_owner stdout ----
+
+thread 'offboarding_refuses_a_bad_new_owner' (6148) panicked at crates\sekisho-store\tests\people.rs:681:67:
+called `Result::unwrap_err()` on an `Ok` value: Offboarded { dex_subject: Some("gh|ada"), ended_sessions: 1, revoked_keys: [EnvKeyId("sfx57jyyis6t")], handed_over: [EnvName("data-team")] }
+
+
+failures:
+    a_key_is_invalid_while_its_owner_lacks_access
+    offboarding_refuses_a_bad_new_owner
+    signing_in_again_clears_an_idp_refusal
+
+test result: FAILED. 13 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.35s
+
+error: test failed, to rerun pass `-p sekisho-store --test people`

@@ -1,0 +1,663 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-catalog v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-catalog)
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+   Compiling sekisho-outbound v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-outbound)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 38.01s
+     Running unittests src\lib.rs (target\debug\build\sekisho-auth/9ef334c5da761d05\out\sekisho_auth-9ef334c5da761d05.exe)
+
+running 16 tests
+test clients::tests::a_registered_loopback_uri_without_a_port_matches_any_port ... ok
+test clients::tests::the_cli_has_every_grant_and_other_clients_no_device_flow ... ok
+test clients::tests::https_needs_an_allowed_host_and_an_exact_match ... ok
+test clients::tests::each_tool_address_matches_on_any_port_and_no_other_path_does ... ok
+test dex::tests::dex_endpoints_are_on_the_http_url_under_the_issuer_path ... ok
+test dex::tests::secrets_stay_out_of_debug ... ok
+test clients::tests::only_loopback_literals_with_a_port_for_the_cli ... ok
+test pages::tests::values_are_escaped ... ok
+test oauth::tests::params_refuse_repeats_and_drop_empty_values ... ok
+test oauth::tests::s256_matches_rfc_7636_appendix_b ... ok
+test pages::tests::cookies_are_read_and_written ... ok
+test tokens::tests::a_grant_holds_only_for_its_client_redirect_and_verifier ... ok
+test dex::tests::only_a_400_from_the_token_endpoint_is_a_refusal ... ok
+test pages::tests::error_pages_escape_and_carry_the_security_headers ... ok
+test dex::tests::the_authorize_url_asks_for_pkce_and_federated_ids ... ok
+test dex::tests::id_token_checks ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests\device.rs (target\debug\build\sekisho-auth/85c177b9c9fd7778\out\device-85c177b9c9fd7778.exe)
+
+running 15 tests
+test only_clients_with_the_device_grant_start_it ... ok
+test a_cross_site_confirm_is_refused ... ok
+test an_unknown_or_expired_user_code_shows_an_error_page ... ok
+test pages_set_their_security_headers ... ok
+test device_codes_expire_after_10_minutes ... ok
+test polling_too_fast_is_slow_down ... ok
+test user_codes_are_case_and_dash_insensitive ... ok
+test a_denied_device_gets_access_denied ... ok
+test other_dex_errors_keep_the_device_pending ... ok
+test the_device_flow_issues_a_session ... ok
+test a_device_code_issues_tokens_once ... ok
+test a_forwarded_device_link_approves_nothing ... ok
+test dex_s_access_denied_denies_the_device ... ok
+test a_disabled_user_cannot_approve_a_device ... ok
+test a_browser_leaving_the_callback_still_approves_the_device ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.66s
+
+     Running tests\dex.rs (target\debug\build\sekisho-auth/f38acc25395b0d16\out\dex-f38acc25395b0d16.exe)
+
+running 11 tests
+test a_closed_port_is_unreachable ... ok
+test connectors_need_dex_s_flag ... ok
+test connectors_round_trip ... ok
+test a_local_password_signs_in_with_federated_ids ... ok
+test a_second_sign_in_replaces_the_first_refresh_token ... ok
+test sign_in_checks_the_verifier_and_the_nonce ... ok
+test revoking_the_refresh_token_ends_the_dex_sign_in ... ok
+test a_silent_dex_times_out_as_unreachable ... ok
+test ensure_client_is_idempotent_and_replaces_a_wrong_secret ... ok
+test a_deleted_password_fails_refresh_as_dex_s_own_error ... ok
+test refresh_rotates_the_token_and_keeps_the_identity ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.25s
+
+     Running tests\local.rs (target\debug\build\sekisho-auth/2f63632be269f0dc\out\local-2f63632be269f0dc.exe)
+
+running 16 tests
+test password_rules ... ok
+test only_local_accounts_are_reset_or_deleted ... ok
+test setup_pages_carry_their_security_headers ... ok
+test disabling_an_account_deletes_its_unused_links ... ok
+test deleting_a_local_account_removes_its_password_and_disables_it ... ok
+test bootstrap_guesses_are_refused_while_one_is_checked ... ok
+test passwords_follow_the_rules ... ok
+test deleting_a_local_account_mid_refresh_ends_the_refresh ... ok
+test the_password_never_reaches_the_database_or_the_log ... ok
+test admin_link_recovers_a_local_admin ... ok
+test setup_creates_the_first_admin_once ... ok
+test setup_needs_the_bootstrap_token ... ok
+test a_reset_removes_the_old_password_and_ends_sessions ... ok
+test one_link_submitted_twice_at_once_sets_one_password ... ok
+test a_setup_link_sets_the_password_in_dex_once ... ok
+test a_dex_failure_keeps_the_link ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.19s
+
+     Running tests\mcp_clients.rs (target\debug\build\sekisho-auth/b88c4ef39fd4d879\out\mcp_clients-b88c4ef39fd4d879.exe)
+
+running 10 tests
+test an_mcp_client_cannot_sign_in_before_it_can_be_approved ... ok
+test a_metadata_document_names_a_client_and_is_cached ... ok
+test the_metadata_names_what_registration_is_on ... ok
+test a_client_registers_as_a_public_client ... ok
+test a_document_is_cached_for_at_least_five_minutes ... ok
+test a_host_that_is_not_listed_is_refused_before_anything_is_fetched ... ok
+test every_rule_of_a_document_has_a_refusal ... ok
+test outside_tests_only_https_and_public_addresses_are_fetched ... ok
+test an_address_gets_80_at_once_and_one_more_every_10_s ... ok
+test a_replica_takes_300_valid_registrations_at_once_and_has_no_total ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.08s
+
+     Running tests\oauth.rs (target\debug\build\sekisho-auth/bed07efe3b4c3964\out\oauth-bed07efe3b4c3964.exe)
+
+running 26 tests
+test a_forwarded_dex_link_signs_nobody_in ... ok
+test access_tokens_last_the_configured_lifetime ... ok
+test authorize_errors_redirect_with_state_and_iss ... ok
+test a_lost_dex_answer_is_asked_again ... ok
+test authorize_never_redirects_to_an_unregistered_uri ... ok
+test a_sign_in_without_a_dex_refresh_token_is_refused ... ok
+test dex_errors_reach_the_client_for_what_they_are ... ok
+test a_code_works_once ... ok
+test a_disabled_user_is_refused_at_the_callback ... ok
+test an_unreachable_dex_keeps_the_session ... ok
+test a_refusal_recorded_mid_refresh_stands ... ok
+test a_dex_refusal_ends_every_session_of_the_user ... ok
+test a_client_hanging_up_mid_refresh_keeps_the_rotated_dex_token ... ok
+test concurrent_refreshes_share_one_dex_token ... ok
+test a_sign_in_during_a_refresh_ends_no_session ... ok
+test a_browser_leaving_the_callback_keeps_dex_s_new_token ... ok
+test jwks_publishes_the_signing_keys ... ok
+test disabling_a_person_mid_refresh_ends_the_refresh ... ok
+test metadata_is_found_for_an_issuer_with_a_path ... ok
+test metadata_names_every_endpoint_and_iss_support ... ok
+test refresh_rechecks_dex_and_rotates ... ok
+test offboarding_a_person_mid_refresh_ends_the_refresh ... ok
+test revoking_a_refresh_token_ends_its_session ... ok
+test revoking_a_resource_token_ends_its_session_for_its_own_client ... ok
+test the_code_flow_issues_a_session ... ok
+test the_sweep_makes_a_dropped_owners_keys_invalid ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.28s
+
+     Running unittests src\lib.rs (target\debug\build\sekisho-core/cb06e9aff0dbd096\out\sekisho_core-cb06e9aff0dbd096.exe)
+
+running 84 tests
+test access::tests::access_needs_a_shared_group ... ok
+test access::tests::admins_by_mark_or_group ... ok
+test access::tests::groups_are_sekisho_s_or_named_by_connector ... ok
+test catalog::tests::entries_without_both_prices_are_left_out ... ok
+test client_address::tests::a_faked_first_value_is_never_reached ... ok
+test client_address::tests::behind_one_proxy_or_two ... ok
+test client_address::tests::ipv6_and_ipv4_mapped ... ok
+test client_address::tests::no_header_or_a_bad_value ... ok
+test client_address::tests::without_a_trusted_proxy_the_header_is_ignored ... ok
+test formats::tests::api_format_text ... ok
+test formats::tests::a_format_reaches_a_model_through_every_api ... ok
+test formats::tests::claude_is_recognised_as_agentgateway_does ... ok
+test formats::tests::azure_endpoints_parse ... ok
+test formats::tests::client_api_names ... ok
+test catalog::tests::the_copy_is_agentgateways_file ... ok
+test formats::tests::host_api_text ... ok
+test formats::tests::host_apis_follow_their_rules ... ok
+test formats::tests::path_segments ... ok
+test formats::tests::provider_kind_text_matches_wire_names ... ok
+test formats::tests::provider_kind_wire_names ... ok
+test formats::tests::reach_follows_agentgateway ... ok
+test formats::tests::routes_are_classified_exactly ... ok
+test keys::tests::generated_key_debug_hides_the_token ... ok
+test keys::tests::generated_key_shape ... ok
+test keys::tests::hash_secret_is_sha256 ... ok
+test keys::tests::invalid_ranks_below_revoked_expired_suspended ... ok
+test keys::tests::key_id_parse ... ok
+test keys::tests::parse_is_strict_about_shape ... ok
+test keys::tests::parse_keeps_underscores_and_hyphens_in_the_secret ... ok
+test keys::tests::parse_rejects_garbage ... ok
+test keys::tests::random_secrets_are_32_url_safe_bytes ... ok
+test keys::tests::state_edges ... ok
+test keys::tests::state_priority ... ok
+test keys::tests::random_bytes_come_from_the_os ... ok
+test keys::tests::token_round_trip ... ok
+test money::tests::usd_decimal_strings_are_exact_and_short ... ok
+test money::tests::usd_display ... ok
+test money::tests::usd_ordering ... ok
+test money::tests::usd_parsing ... ok
+test money::tests::usd_parsing_edges ... ok
+test names::tests::env_name_edges ... ok
+test names::tests::env_name_rules ... ok
+test names::tests::group_and_connector_names ... ok
+test names::tests::model_name_rules ... ok
+test names::tests::names_are_json_strings_checked_on_the_way_in ... ok
+test names::tests::provider_name_rules ... ok
+test presets::tests::presets_match_agentgateway_and_are_valid ... ok
+test pricing::tests::cache_defaults_follow_the_model ... ok
+test pricing::tests::cache_parts_larger_than_the_input_leave_no_negative_input ... ok
+test pricing::tests::cost_prices_each_kind_of_token ... ok
+test pricing::tests::cost_rounds_half_up ... ok
+test pricing::tests::cost_saturates ... ok
+test pricing::tests::default_cache_rates_follow_the_defaults ... ok
+test pricing::tests::default_cache_rates_round_half_up ... ok
+test pricing::tests::measures_round_trip ... ok
+test routes::tests::an_mcp_endpoint_is_its_exact_url ... ok
+test routes::tests::metadata_sits_between_the_origin_and_the_path ... ok
+test routes::tests::paths_are_told_apart ... ok
+test secret_box::tests::debug_and_errors_never_show_the_key ... ok
+test secret_box::tests::key_must_be_base64_of_32_bytes ... ok
+test secret_box::tests::open_refuses_short_tampered_or_foreign_input ... ok
+test secret_box::tests::seal_uses_a_fresh_nonce_each_time ... ok
+test secret_box::tests::secret_box_round_trip_and_tamper ... ok
+test session_token::tests::signing_keys_have_hex_kids_and_hide_their_seed ... ok
+test window::tests::calendar_day_is_the_utc_date ... ok
+test window::tests::calendar_month_rolls_over_at_utc_midnight ... ok
+test window::tests::calendar_week_starts_monday ... ok
+test session_token::tests::jwt_shape ... ok
+test window::tests::rolling_week_is_7_days_and_month_is_30_days ... ok
+test window::tests::rolling_window_aligns_to_creation ... ok
+test window::tests::rolling_window_before_creation_does_not_panic ... ok
+test window::tests::window_kind_text ... ok
+test session_token::tests::a_token_of_another_type_is_refused ... ok
+test session_token::tests::a_resource_token_for_another_environment_is_refused ... ok
+test session_token::tests::a_sekisho_token_is_not_a_resource_token ... ok
+test session_token::tests::a_key_rebuilt_from_its_seed_verifies_its_tokens ... ok
+test session_token::tests::issued_tokens_verify ... ok
+test session_token::tests::jwk_matches_rfc_8037 ... ok
+test session_token::tests::a_resource_token_is_not_a_sekisho_token ... ok
+test session_token::tests::a_token_works_until_the_second_it_expires ... ok
+test catalog::tests::catalog_prices_known_models ... ok
+test catalog::tests::the_catalog_is_read_by_key ... ok
+test catalog::tests::every_kind_has_its_catalog_key ... ok
+test session_token::tests::forged_and_foreign_tokens_are_refused ... ok
+
+test result: ok. 84 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running unittests src\lib.rs (target\debug\build\sekisho-outbound/b4a929a3e97f241b\out\sekisho_outbound-b4a929a3e97f241b.exe)
+
+running 3 tests
+test tests::an_internal_target_by_name_or_resolved_address_and_port ... ok
+test tests::the_public_and_gateway_urls_are_own_with_or_without_a_default_port ... ok
+test tests::the_targets_addresses_are_resolved_into_the_list ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src\lib.rs (target\debug\build\sekisho-server/b7675cb01aa3771e\out\sekisho_server-b7675cb01aa3771e.exe)
+
+running 22 tests
+test api::keys::tests::every_key_state_has_its_api_name ... ok
+test catalog::git::tests::only_git_that_honours_the_pin_is_used ... ok
+test catalog::git::tests::git_errors_lose_the_token_and_are_cut ... ok
+test catalog::github::tests::contents_paths_stay_under_contents ... ok
+test catalog::github::tests::repositories_are_the_urls_last_two_segments ... ok
+test catalog::git::tests::every_git_call_is_hardened ... ok
+test catalog::registry::tests::challenges_are_read_as_registries_write_them ... ok
+test catalog::registry::tests::digests_are_sha256 ... ok
+test config::tests::debug_hides_secrets ... ok
+test config::tests::defaults_apply ... ok
+test config::tests::fail_open_and_bare_route_map_to_render_options ... ok
+test config::tests::a_missing_value_names_its_variable ... ok
+test config::tests::charge_secret_is_derived_from_the_gateway_token ... ok
+test config::tests::invalid_values_name_their_variable_without_echoing_secrets ... ok
+test config::tests::plain_http_needs_an_e2e_build ... ok
+test config::tests::short_access_tokens_need_an_e2e_build ... ok
+test config::tests::the_bare_route_needs_an_e2e_build ... ok
+test config::tests::the_pool_size_is_set_or_refused ... ok
+test config::tests::new_settings_are_required_and_checked ... ok
+test config::tests::trusted_proxies_are_addresses_or_ranges ... ok
+test config::tests::the_catalog_sync_interval_is_read_and_bounded ... ok
+test config::tests::the_shutdown_grace_is_read_and_bounded ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\build\sekisho-server/0eed44078cdf9cf2\out\sekisho-0eed44078cdf9cf2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api.rs (target\debug\build\sekisho-server/e5b5d29b9fa98f48\out\api-e5b5d29b9fa98f48.exe)
+
+running 31 tests
+test environments_made_before_plan_3_still_load ... ok
+test gateway_config_needs_gateway_token ... ok
+test format_is_no_longer_a_provider_field ... ok
+test admins_read_and_replace_the_mcp_settings ... ok
+test key_token_shown_once ... ok
+test a_token_bound_to_an_mcp_endpoint_is_no_api_token ... ok
+test budgets_and_status ... ok
+test bedrock_and_azure_providers_round_trip ... ok
+test long_poll_ends_when_shutdown_begins ... ok
+test a_preset_fills_in_the_host ... ok
+test long_poll_returns_204_when_unchanged ... ok
+test model_cache_prices_round_trip ... ok
+test an_environment_round_trips_as_yaml ... ok
+test presets_are_listed ... ok
+test an_agent_ahead_of_the_database_gets_the_newest ... ok
+test long_poll_wakes_when_config_changes ... ok
+test private_addresses_need_the_setting ... ok
+test provider_credentials_are_validated ... ok
+test provider_key_never_returned ... ok
+test provider_secrets_never_returned ... ok
+test missed_changes_are_published_by_the_timer ... ok
+test config_version_bumps_on_env_change_only ... ok
+test moving_a_provider_needs_its_secret_again ... ok
+test registration_is_limited_by_the_address_a_trusted_proxy_names ... ok
+test validation_errors_are_422_with_fields ... ok
+test switching_to_cloud_identity_republishes_without_the_key ... ok
+test a_hosts_apis_can_be_edited ... ok
+test providers_models_and_environments_round_trip ... ok
+test the_owner_changes_with_patch ... ok
+test yaml_with_an_owner_is_refused ... ok
+test provider_key_rotation_reaches_the_gateway ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.15s
+
+     Running tests\catalog_api.rs (target\debug\build\sekisho-server/f1880f8cbb767aba\out\catalog_api-f1880f8cbb767aba.exe)
+
+running 18 tests
+test obot_urls_become_catalog_sources ... ok
+test a_running_sync_conflicts ... ok
+test people_who_are_not_admins_are_forbidden ... ok
+test invalid_sources_are_refused_per_field ... ok
+test registry_credentials_never_answer_the_password ... ok
+test sources_never_answer_their_token ... ok
+test owners_change_and_offboarding_hands_entries_over ... ok
+test components_without_an_entry_are_left_out_and_listed ... ok
+test entries_show_files_and_serve_them ... ok
+test an_admin_adds_a_source_and_sees_its_entries ... ok
+test an_offer_becomes_an_environment ... ok
+test an_existing_environment_is_never_overwritten ... ok
+test quarantine_and_lift ... ok
+test vmcp_offers_are_listed_with_differences ... ok
+test environments_list_entries_and_keep_their_sources ... ok
+test a_toolkit_can_be_quarantined ... ok
+test apply_moves_an_update_to_environments ... ok
+test toolkits_show_members_and_entries_their_toolkits ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.06s
+
+     Running tests\catalog_sync.rs (target\debug\build\sekisho-server/f69a93b558c63508\out\catalog_sync-f69a93b558c63508.exe)
+
+running 16 tests
+test git_pins_the_checked_address ... ok
+test a_huge_repository_is_stopped ... ok
+test the_token_never_appears_in_errors_or_argv ... ok
+test git_goes_only_to_the_checked_address ... ok
+test the_scheduler_syncs_due_sources ... ok
+test outside_fetches_never_follow_redirects_or_reach_metadata ... ok
+test the_v02_card_path_is_tried_after_a_404 ... ok
+test an_unresolvable_image_refuses_its_entry ... ok
+test a_skills_source_syncs_and_applies_itself ... ok
+test an_unmoved_ref_is_unchanged ... ok
+test a_ref_and_a_folder_choose_what_is_read ... ok
+test symlinks_and_submodules_in_git_are_refused ... ok
+test a_moved_tag_is_an_update ... ok
+test a_new_commit_is_found_and_waits ... ok
+test agent_cards_are_pinned ... ok
+test image_tags_resolve_to_digests ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.32s
+
+     Running tests\cli_environment.rs (target\debug\build\sekisho-server/3688ba8e67f67467\out\cli_environment-3688ba8e67f67467.exe)
+
+running 5 tests
+test a_global_install_goes_to_the_folders_the_tools_variables_name ... ok
+test a_moved_home_is_refused_until_the_old_one_is_cleaned_up ... ok
+test use_runs_a_tools_own_program_from_the_path ... ok
+test an_older_installs_plugins_are_where_the_variable_says ... ok
+test uninstall_takes_plugins_out_of_the_home_they_were_installed_in ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.05s
+
+     Running tests\delivery.rs (target\debug\build\sekisho-server/b68e4bd1c057f2f6\out\delivery-b68e4bd1c057f2f6.exe)
+
+running 10 tests
+test plain_http_registries_need_plain_http_allowed ... ok
+test references_are_checked_for_anyone_signed_in ... ok
+test instructions_are_delivered_in_order ... ok
+test quarantined_entries_are_listed_for_removal ... ok
+test delivery_carries_models_defaults_and_entries ... ok
+test delivery_is_only_for_those_who_may_use_it ... ok
+test package_registries_are_https_and_reach_the_delivery ... ok
+test blobs_are_only_what_the_environment_delivers ... ok
+test people_see_the_spend_that_counts_them ... ok
+test the_revision_changes_when_anything_delivered_changes ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.36s
+
+     Running tests\git_mode.rs (target\debug\build\sekisho-server/77e66d9a408060b9\out\git_mode-77e66d9a408060b9.exe)
+
+running 10 tests
+test git_mode_applies_the_repository ... ok
+test turning_git_mode_off_keeps_the_environments ... ok
+test the_github_token_is_never_answered ... ok
+test the_api_refuses_edits_in_git_mode ... ok
+test a_proposal_is_checked_first ... ok
+test a_sync_never_deletes_an_environment ... ok
+test a_bad_file_keeps_its_environment ... ok
+test each_new_commit_is_applied ... ok
+test a_delete_proposal_removes_the_file ... ok
+test a_proposal_opens_a_pull_request ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.15s
+
+     Running tests\people.rs (target\debug\build\sekisho-server/802a102f14352934\out\people-802a102f14352934.exe)
+
+running 14 tests
+test offboarding_completes_when_dex_is_down ... ok
+test groups_api ... ok
+test users_api_disables_and_ends_sessions ... ok
+test person_budgets_take_a_user_id ... ok
+test environment_owner_defaults_to_the_creator ... ok
+test signing_key_rotation_on_demand ... ok
+test sign_in_waits_for_dex_registration ... ok
+test local_accounts_api ... ok
+test admins_cannot_remove_themselves ... ok
+test admin_routes_need_an_admin_session ... ok
+test connectors_api_never_returns_config ... ok
+test me_lists_only_usable_environments ... ok
+test offboarding_needs_a_new_owner_when_the_person_owns_environments ... ok
+test keys_are_created_by_their_owner ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.67s
+
+     Running unittests src\lib.rs (target\debug\build\sekisho-store/0bb5dda97a0c497c\out\sekisho_store-0bb5dda97a0c497c.exe)
+
+running 6 tests
+test address::tests::addresses_are_classified ... ok
+test providers::tests::guids_and_domains ... ok
+test providers::tests::cloud_hosts_are_matched_by_suffix ... ok
+test address::tests::base_urls_are_read_as_agentgateway_reads_them ... ok
+test address::tests::an_unresolvable_host_is_explained_in_one_sentence ... ok
+test address::tests::resolving_answers_only_checked_addresses ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests\budgets.rs (target\debug\build\sekisho-store/6af292f550c014a2\out\budgets-6af292f550c014a2.exe)
+
+running 10 tests
+test charge_and_exhaust ... ok
+test budget_crud_validation_and_notifications ... ok
+test applicable_budgets_by_scope ... ok
+test rolling_window_counts_from_creation ... ok
+test charge_edge_cases ... ok
+test spend_resets_in_new_window ... ok
+test get_budget_by_id ... ok
+test threshold_crossed_exactly_once ... ok
+test concurrent_charges_are_not_lost ... ok
+test concurrent_charges_across_budgets_in_any_order ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.28s
+
+     Running tests\catalog.rs (target\debug\build\sekisho-store/294aeb72d47af52b\out\catalog-294aeb72d47af52b.exe)
+
+running 32 tests
+test a_source_is_added_with_a_sealed_token ... ok
+test a_source_resyncing_its_own_skill_is_not_a_clash ... ok
+test a_first_sync_applies_itself ... ok
+test a_source_a_toolkit_uses_cannot_be_deleted ... ok
+test an_unchanged_digest_makes_no_revision ... ok
+test a_server_turned_local_is_checked ... ok
+test a_failed_sync_changes_no_entry ... ok
+test a_toolkits_bare_reference_prefers_its_own_source ... ok
+test a_toolkit_naming_no_entry_or_two_is_refused ... ok
+test a_later_sync_waits_for_apply ... ok
+test a_freed_name_can_be_taken ... ok
+test bare_references_resolve_or_name_the_sources ... ok
+test a_sync_of_settings_changed_meanwhile_is_not_kept ... ok
+test a_local_server_name_is_unique_but_a_remote_one_is_not ... ok
+test a_toolkit_cannot_bind_a_quarantined_or_removed_entry ... ok
+test a_toolkit_update_waits_for_apply ... ok
+test changing_the_url_needs_the_token_again ... ok
+test concurrent_applies_keep_one_holder ... ok
+test deleting_a_source_deletes_its_entries ... ok
+test identical_files_are_stored_once ... ok
+test old_toolkit_versions_never_keep_a_source ... ok
+test only_one_replica_claims_a_source ... ok
+test owners_must_be_enabled_users ... ok
+test quarantine_is_kept_with_its_history ... ok
+test refused_and_removed_entries_keep_their_revision ... ok
+test registry_passwords_are_sealed ... ok
+test quarantine_tells_environments_too ... ok
+test sync_reports_never_hold_the_token ... ok
+test the_first_applied_keeps_the_name ... ok
+test toolkit_members_are_bound_at_sync ... ok
+test toolkit_references_stay_bound ... ok
+test two_sources_cannot_hold_one_skill_name ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.19s
+
+     Running tests\environments_keys.rs (target\debug\build\sekisho-store/e0954292bc4c275b\out\environments_keys-e0954292bc4c275b.exe)
+
+running 27 tests
+test a_bare_name_in_two_sources_is_refused ... ok
+test a_source_with_listed_entries_cannot_be_deleted ... ok
+test delete_model_in_use_is_refused ... ok
+test environment_input_is_validated ... ok
+test effective_defaults_fall_back_to_the_first_reachable_model ... ok
+test a_saved_reference_stays_bound ... ok
+test an_environment_cannot_be_named_models ... ok
+test auth_snapshot_has_every_key_and_environment ... ok
+test delete_environment_cascades ... ok
+test defaults_must_be_listed_and_reach_their_format ... ok
+test a_quarantined_toolkit_drops_only_what_it_alone_brings ... ok
+test an_environment_over_16_kib_of_instructions_is_refused ... ok
+test environments_list_catalog_entries ... ok
+test allow_lists_from_toolkits_are_unioned ... ok
+test an_apply_that_would_pass_16_kib_keeps_the_last_version ... ok
+test instructions_keep_their_order_and_come_once ... ok
+test key_inputs_and_lookups ... ok
+test key_lifecycle ... ok
+test labels_are_stored_and_checked ... ok
+test quarantined_and_removed_entries_cannot_be_added_but_stay ... ok
+test the_auth_snapshot_lists_each_environments_models ... ok
+test an_environment_mixes_providers_of_one_format ... ok
+test the_owner_changes_on_its_own ... ok
+test token_secret_not_stored ... ok
+test toolkit_entries_reach_the_environment_once ... ok
+test upsert_and_read_environment ... ok
+test writes_notify_and_failures_do_not ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.94s
+
+     Running tests\gateway_config.rs (target\debug\build\sekisho-store/c6b4b3b4413a9de5\out\gateway_config-c6b4b3b4413a9de5.exe)
+
+running 4 tests
+test configs_are_sealed_at_rest ... ok
+test versions_change_only_with_content ... ok
+test only_recent_versions_are_kept ... ok
+test concurrent_saves_of_one_config_make_one_version ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.78s
+
+     Running tests\oauth_clients.rs (target\debug\build\sekisho-store/bbb3a0467bc64080\out\oauth_clients-bbb3a0467bc64080.exe)
+
+running 3 tests
+test mcp_settings_have_defaults_and_are_replaced_whole ... ok
+test a_registered_client_is_found_by_its_random_id ... ok
+test unused_clients_go_after_a_day_and_used_ones_30_days_after_their_last_session ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.23s
+
+     Running tests\people.rs (target\debug\build\sekisho-store/2aaf94ef1dd29164\out\people-2aaf94ef1dd29164.exe)
+
+running 20 tests
+test identity_provider_groups_carry_their_connector ... ok
+test a_disabled_user_cannot_sign_in ... ok
+test local_accounts_sign_in_by_their_dex_user_id ... ok
+test person_budgets_name_a_user ... ok
+test offboarding_refuses_a_bad_new_owner ... ok
+test keys_need_an_owner_who_can_use_the_environment ... ok
+test environment_owner_defaults_to_the_creator ... ok
+test offboarding_without_a_new_owner_is_refused_for_entry_owners ... ok
+test auth_snapshot_lists_people ... ok
+test offboarding_hands_over_catalog_entries ... ok
+test offboarding_hands_over_sources_and_git_mode ... ok
+test a_key_is_invalid_while_its_owner_lacks_access ... ok
+test offboarding_hands_over_revokes_and_ends ... ok
+test disabling_ends_sessions ... ok
+test migrated_owners_become_users ... ok
+test groups_and_members ... ok
+test sign_in_creates_then_finds_by_subject ... ok
+test sign_in_never_links_by_email ... ok
+test signing_in_again_clears_an_idp_refusal ... ok
+test sign_in_replaces_idp_groups_and_keeps_sekisho_groups ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.79s
+
+     Running tests\pool.rs (target\debug\build\sekisho-store/c2a910f5d5b5cfc6\out\pool-c2a910f5d5b5cfc6.exe)
+
+running 1 test
+test connections_bound_idle_transactions_and_lock_waits ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.97s
+
+     Running tests\providers_models.rs (target\debug\build\sekisho-store/ebfe917e712664e3\out\providers_models-ebfe917e712664e3.exe)
+
+running 36 tests
+test debug_hides_cloud_secrets ... ok
+test cache_prices_round_trip ... ok
+test claude_on_azure_needs_foundry_and_entra ... ok
+test cloud_settings_are_validated ... ok
+test credentials_must_fit_the_kind ... ok
+test changes_are_notified ... ok
+test a_metadata_address_cannot_hide_in_a_base_url ... ok
+test delete_provider_in_use_is_refused ... ok
+test base_urls_agentgateway_cannot_read_are_refused ... ok
+test duplicate_provider_is_conflict ... ok
+test bedrock_and_azure_round_trip ... ok
+test cache_prices_need_input_and_output ... ok
+test cloud_credentials_only_go_to_cloud_hosts ... ok
+test inputs_are_validated ... ok
+test every_write_notifies_its_kind_and_failures_notify_nothing ... ok
+test listener_reports_everything_after_reconnect ... ok
+test a_preset_hosts_model_known_to_the_catalog_needs_no_price ... ok
+test listener_stops_when_the_pool_closes ... ok
+test migrate_twice_is_harmless ... ok
+test migration_0008_keeps_existing_providers ... ok
+test base_urls_with_user_info_query_or_fragment_are_refused ... ok
+test model_pricing_reads_one_model ... ok
+test model_requires_existing_provider ... ok
+test model_round_trip ... ok
+test moving_a_stored_secret_needs_it_again ... ok
+test model_pricing_names_the_cache_defaults_and_catalog_key ... ok
+test one_bedrock_or_azure_provider_needs_no_format ... ok
+test provider_addresses_are_checked ... ok
+test provider_key_and_url_can_be_changed ... ok
+test provider_key_is_encrypted_and_readable ... ok
+test openai_compatible_models_need_prices ... ok
+test switching_credentials_drops_the_old_secret ... ok
+test an_open_weight_host_declares_its_apis ... ok
+test provider_round_trip_and_lookups ... ok
+test changing_the_catalog_key_keeps_every_model_priced ... ok
+test provider_updates_are_validated ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.59s
+
+     Running tests\sign_in_state.rs (target\debug\build\sekisho-store/a4102ecb0dc8a430\out\sign_in_state-a4102ecb0dc8a430.exe)
+
+running 14 tests
+test device_codes_poll_slow_down_and_issue_once ... ok
+test signing_keys_rotate_and_publish_ahead ... ok
+test sessions_end_after_30_idle_days ... ok
+test a_reused_refresh_token_after_the_grace_ends_the_session ... ok
+test concurrent_rotations_make_one_key ... ok
+test refresh_tokens_rotate_and_are_stored_hashed ... ok
+test dex_tokens_are_sealed_and_locked ... ok
+test old_sign_in_records_are_purged ... ok
+test install_settings_are_made_once ... ok
+test setup_links_work_once_expire_and_replace_older_ones ... ok
+test requests_and_codes_work_once_and_expire ... ok
+test a_reused_refresh_token_within_the_grace_keeps_the_session ... ok
+test idp_checks_are_claimed_once_a_day ... ok
+test user_codes_use_twenty_consonants ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.49s
+
+   Doc-tests sekisho_auth
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_outbound
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

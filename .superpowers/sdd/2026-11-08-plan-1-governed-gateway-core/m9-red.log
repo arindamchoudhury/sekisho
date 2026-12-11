@@ -1,0 +1,26 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.43s
+     Running tests\ratelimit.rs (target\debug\deps\ratelimit-8a912c993e0f31bc.exe)
+
+running 1 test
+test a_brief_database_failure_does_not_lose_spend ... FAILED
+
+failures:
+
+---- a_brief_database_failure_does_not_lose_spend stdout ----
+
+thread 'a_brief_database_failure_does_not_lose_spend' (18244) panicked at crates\sekisho-hooks\tests\ratelimit.rs:261:5:
+assertion `left == right` failed
+  left: [MicroUsd(0), MicroUsd(0), MicroUsd(0)]
+ right: [MicroUsd(4500), MicroUsd(4500), MicroUsd(4500)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_brief_database_failure_does_not_lose_spend
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 2.15s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test ratelimit`

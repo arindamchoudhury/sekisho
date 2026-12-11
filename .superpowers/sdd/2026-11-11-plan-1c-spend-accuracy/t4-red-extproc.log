@@ -1,0 +1,21 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+error[E0432]: unresolved imports `sekisho_hooks::tally::Tallies`, `sekisho_hooks::tally::Tally`
+ --> crates\sekisho-hooks\tests\extproc.rs:8:28
+  |
+8 | use sekisho_hooks::tally::{Tallies, Tally};
+  |                            ^^^^^^^  ^^^^^ no `Tally` in `tally`
+  |                            |
+  |                            no `Tallies` in `tally`
+
+error[E0560]: struct `StreamGuard` has no field named `tallies`
+  --> crates\sekisho-hooks\tests\extproc.rs:65:9
+   |
+65 |         tallies: tallies.clone(),
+   |         ^^^^^^^ `StreamGuard` does not have this field
+   |
+   = note: all struct fields are already assigned
+
+Some errors have detailed explanations: E0432, E0560.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `sekisho-hooks` (test "extproc") due to 2 previous errors
+EXIT 101

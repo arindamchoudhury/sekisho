@@ -1,0 +1,18 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.32s
+     Running tests\api.rs (target\debug\deps\api-26497da4b93def51.exe)
+
+running 10 tests
+test validation_errors_are_422_with_fields ... ok
+test gateway_config_needs_gateway_token ... ok
+test provider_key_never_returned ... ok
+test admin_routes_need_bootstrap_token ... ok
+test key_token_shown_once ... ok
+test providers_models_and_environments_round_trip ... ok
+test budgets_and_status ... ok
+test long_poll_returns_204_when_unchanged ... ok
+test long_poll_wakes_when_config_changes ... ok
+test config_version_bumps_on_env_change_only ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.45s
+

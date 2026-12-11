@@ -1,0 +1,129 @@
+   Compiling windows-sys v0.61.2
+   Compiling axum-core v0.5.6
+   Compiling mio v1.2.4
+   Compiling socket2 v0.6.5
+   Compiling etcetera v0.11.0
+   Compiling schannel v0.1.30
+   Compiling home v0.5.12
+   Compiling rustls-native-certs v0.8.5
+   Compiling tokio v1.54.1
+   Compiling tokio-util v0.7.20
+   Compiling tokio-stream v0.1.19
+   Compiling tokio-rustls v0.26.6
+   Compiling sqlx-core v0.9.0
+   Compiling astral-tokio-tar v0.6.4
+   Compiling h2 v0.4.20
+   Compiling tower v0.5.3
+   Compiling tower-http v0.6.11
+   Compiling sqlx-postgres v0.9.0
+   Compiling hyper v1.12.0
+   Compiling hyper-util v0.1.21
+   Compiling sqlx v0.9.0
+   Compiling axum v0.8.9
+   Compiling hyper-timeout v0.5.2
+   Compiling hyper-named-pipe v0.1.1
+   Compiling hyper-rustls v0.27.10
+   Compiling reqwest v0.13.5
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling tonic v0.14.6
+   Compiling tonic-prost v0.14.6
+   Compiling bollard-buildkit-proto v0.8.1
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling bollard-stubs v1.53.1-rc.29.3.1
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling bollard v0.21.1
+   Compiling testcontainers v0.28.0
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 51.74s
+     Running tests\catalog.rs (target\debug\deps\catalog-09dd056b131f66c8.exe)
+
+running 32 tests
+test a_later_sync_waits_for_apply ... ok
+test a_failed_sync_changes_no_entry ... ok
+test a_sync_of_settings_changed_meanwhile_is_not_kept ... ok
+test a_server_turned_local_is_checked ... FAILED
+test an_unchanged_digest_makes_no_revision ... ok
+test a_toolkit_cannot_bind_a_quarantined_or_removed_entry ... ok
+test a_source_resyncing_its_own_skill_is_not_a_clash ... ok
+test a_first_sync_applies_itself ... ok
+test a_source_is_added_with_a_sealed_token ... ok
+test a_toolkit_naming_no_entry_or_two_is_refused ... ok
+test a_local_server_name_is_unique_but_a_remote_one_is_not ... FAILED
+test a_toolkit_update_waits_for_apply ... ok
+test a_source_a_toolkit_uses_cannot_be_deleted ... ok
+test bare_references_resolve_or_name_the_sources ... ok
+test a_freed_name_can_be_taken ... FAILED
+test a_toolkits_bare_reference_prefers_its_own_source ... ok
+test changing_the_url_needs_the_token_again ... ok
+test concurrent_applies_keep_one_holder ... FAILED
+test deleting_a_source_deletes_its_entries ... ok
+test identical_files_are_stored_once ... ok
+test old_toolkit_versions_never_keep_a_source ... ok
+test only_one_replica_claims_a_source ... ok
+test owners_must_be_enabled_users ... ok
+test quarantine_is_kept_with_its_history ... ok
+test refused_and_removed_entries_keep_their_revision ... ok
+test registry_passwords_are_sealed ... ok
+test quarantine_tells_environments_too ... ok
+test sync_reports_never_hold_the_token ... ok
+test the_first_applied_keeps_the_name ... FAILED
+test toolkit_members_are_bound_at_sync ... ok
+test toolkit_references_stay_bound ... ok
+test two_sources_cannot_hold_one_skill_name ... FAILED
+
+failures:
+
+---- a_server_turned_local_is_checked stdout ----
+
+thread 'a_server_turned_local_is_checked' (4340) panicked at crates\sekisho-store\tests\catalog.rs:1780:5:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_local_server_name_is_unique_but_a_remote_one_is_not stdout ----
+
+thread 'a_local_server_name_is_unique_but_a_remote_one_is_not' (21712) panicked at crates\sekisho-store\tests\catalog.rs:1760:5:
+assertion `left == right` failed
+  left: []
+ right: [(Some(McpServer), Some("fetch"), "MCP server \"fetch\" is already source \"a\"'s; local MCP servers' names are unique across the install")]
+
+---- a_freed_name_can_be_taken stdout ----
+
+thread 'a_freed_name_can_be_taken' (18536) panicked at crates\sekisho-store\tests\catalog.rs:1888:5:
+assertion `left == right` failed
+  left: []
+ right: ["deploy"]
+
+---- concurrent_applies_keep_one_holder stdout ----
+
+thread 'concurrent_applies_keep_one_holder' (22056) panicked at crates\sekisho-store\tests\catalog.rs:1870:5:
+assertion `left == right` failed: Applied { updated: [(Skill, EntryName("deploy"))], removed: [], refused: [] } Applied { updated: [(Skill, EntryName("deploy"))], removed: [], refused: [] }
+  left: 2
+ right: 1
+
+---- the_first_applied_keeps_the_name stdout ----
+
+thread 'the_first_applied_keeps_the_name' (4440) panicked at crates\sekisho-store\tests\catalog.rs:1833:5:
+[(Skill, EntryName("deploy"))]
+
+---- two_sources_cannot_hold_one_skill_name stdout ----
+
+thread 'two_sources_cannot_hold_one_skill_name' (3052) panicked at crates\sekisho-store\tests\catalog.rs:1700:5:
+assertion `left == right` failed
+  left: []
+ right: [(Some(Skill), Some("deploy"), "skill \"deploy\" is already source \"a\"'s; skills' names are unique across the install")]
+
+
+failures:
+    a_freed_name_can_be_taken
+    a_local_server_name_is_unique_but_a_remote_one_is_not
+    a_server_turned_local_is_checked
+    concurrent_applies_keep_one_holder
+    the_first_applied_keeps_the_name
+    two_sources_cannot_hold_one_skill_name
+
+test result: FAILED. 26 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.25s
+
+error: test failed, to rerun pass `-p sekisho-store --test catalog`

@@ -1,0 +1,26 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.57s
+     Running tests\cache.rs (target\debug\deps\cache-00beae3227b71fb5.exe)
+
+running 5 tests
+test load_reflects_the_store ... ok
+test refresh_stops_when_the_cache_is_dropped ... ok
+test revocation_reaches_other_replica_within_one_second ... ok
+test safety_net_catches_unannounced_changes ... ok
+test changes_reach_the_cache ... FAILED
+
+failures:
+
+---- changes_reach_the_cache stdout ----
+
+thread 'changes_reach_the_cache' (28348) panicked at crates\sekisho-hooks\tests\cache.rs:26:9:
+new key not seen within 1s
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    changes_reach_the_cache
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.93s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test cache`

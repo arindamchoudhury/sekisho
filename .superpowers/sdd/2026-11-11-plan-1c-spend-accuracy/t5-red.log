@@ -1,0 +1,20 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+error[E0560]: struct `Charger` has no field named `tallies`
+   --> crates\sekisho-hooks\tests\ratelimit.rs:119:9
+    |
+119 |         tallies: tallies.clone(),
+    |         ^^^^^^^ `Charger` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `Charger` has no field named `tally_wait`
+   --> crates\sekisho-hooks\tests\ratelimit.rs:120:9
+    |
+120 |         tally_wait,
+    |         ^^^^^^^^^^ `Charger` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+For more information about this error, try `rustc --explain E0560`.
+error: could not compile `sekisho-hooks` (test "ratelimit") due to 2 previous errors
+EXIT 101

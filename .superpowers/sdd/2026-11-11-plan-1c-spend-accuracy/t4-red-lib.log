@@ -1,0 +1,80 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+error[E0422]: cannot find struct, variant or union type `Tally` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:144:18
+    |
+144 |             Some(Tally {
+    |                  ^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `Tally` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:157:18
+    |
+157 |             Some(Tally {
+    |                  ^^^^^ not found in this scope
+
+warning: unused import: `super::*`
+ --> crates\sekisho-hooks\src\tally.rs:6:9
+  |
+6 |     use super::*;
+  |         ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0433]: cannot find type `AnswerText` in this scope
+  --> crates\sekisho-hooks\src\tally.rs:63:24
+   |
+63 |             assert_eq!(AnswerText::default().push(&event(json)), count_text(text), "{json}");
+   |                        ^^^^^^^^^^ use of undeclared type `AnswerText`
+
+error[E0433]: cannot find type `AnswerText` in this scope
+  --> crates\sekisho-hooks\src\tally.rs:68:13
+   |
+68 |             AnswerText::default().push(crlf.as_bytes()),
+   |             ^^^^^^^^^^ use of undeclared type `AnswerText`
+
+error[E0433]: cannot find type `AnswerText` in this scope
+  --> crates\sekisho-hooks\src\tally.rs:78:13
+   |
+78 |             AnswerText::default().push(&two),
+   |             ^^^^^^^^^^ use of undeclared type `AnswerText`
+
+error[E0433]: cannot find type `AnswerText` in this scope
+  --> crates\sekisho-hooks\src\tally.rs:90:30
+   |
+90 |             let mut answer = AnswerText::default();
+   |                              ^^^^^^^^^^ use of undeclared type `AnswerText`
+
+error[E0433]: cannot find type `AnswerText` in this scope
+  --> crates\sekisho-hooks\src\tally.rs:98:26
+   |
+98 |         let mut answer = AnswerText::default();
+   |                          ^^^^^^^^^^ use of undeclared type `AnswerText`
+
+error[E0433]: cannot find type `AnswerText` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:120:24
+    |
+120 |             assert_eq!(AnswerText::default().push(chunk.as_bytes()), 0, "{chunk}");
+    |                        ^^^^^^^^^^ use of undeclared type `AnswerText`
+
+error[E0433]: cannot find type `Tallies` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:126:23
+    |
+126 |         let tallies = Tallies::new();
+    |                       ^^^^^^^ use of undeclared type `Tallies`
+
+error[E0433]: cannot find type `Tallies` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:171:23
+    |
+171 |         let tallies = Tallies::new();
+    |                       ^^^^^^^ use of undeclared type `Tallies`
+
+error[E0433]: cannot find type `Tallies` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:184:23
+    |
+184 |         let tallies = Tallies::with_clock(Arc::new(move || *clock_now.lock().unwrap()));
+    |                       ^^^^^^^ use of undeclared type `Tallies`
+
+Some errors have detailed explanations: E0422, E0433.
+For more information about an error, try `rustc --explain E0422`.
+warning: `sekisho-hooks` (lib test) generated 1 warning
+error: could not compile `sekisho-hooks` (lib test) due to 11 previous errors; 1 warning emitted
+EXIT 101

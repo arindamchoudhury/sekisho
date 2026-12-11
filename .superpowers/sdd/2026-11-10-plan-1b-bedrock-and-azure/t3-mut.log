@@ -1,0 +1,226 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.63s
+     Running tests\render.rs (target\debug\deps\render-0bd8d690004732f2.exe)
+
+running 23 tests
+test debug_output_hides_provider_keys ... ok
+test hooks_fail_closed_by_default ... ok
+test each_format_names_its_model_endpoints ... ok
+test each_route_names_its_environment_to_the_hook ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test render_is_deterministic ... ok
+test usd_strings_are_exact ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test routes_match_only_posts ... ok
+test basic_matches_golden_and_schema ... ok
+test fail_open_option_switches_modes ... ok
+test env_without_models_renders_no_routes ... ok
+test built_in_kinds_with_a_base_url_always_get_a_path_prefix ... FAILED
+test each_hook_fails_open_on_its_own ... ok
+test every_kind_renders_sorted_and_valid ... FAILED
+test bedrock_and_azure_render_their_provider_blocks ... FAILED
+test bare_route_skips_the_hooks ... FAILED
+test mutation_is_rejected_by_schema ... ok
+test cloud_identity_gets_explicit_auth_even_with_a_base_url ... FAILED
+test routes_follow_the_provider_format ... ok
+test validation_errors_never_echo_config_values ... ok
+test cloud_credentials_never_render_for_other_kinds ... ok
+test each_credential_renders_its_backend_auth ... FAILED
+
+failures:
+
+---- built_in_kinds_with_a_base_url_always_get_a_path_prefix stdout ----
+
+thread 'built_in_kinds_with_a_base_url_always_get_a_path_prefix' (8180) panicked at crates\sekisho-gateway\tests\render.rs:644:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/1/backends/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRouteBackend/properties/policies/anyOf (unexpected: azure, implict)"])
+ right: Ok(())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- every_kind_renders_sorted_and_valid stdout ----
+
+thread 'every_kind_renders_sorted_and_valid' (26880) panicked at crates\sekisho-gateway\tests\render.rs:417:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/1/backends/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRouteBackend/properties/policies/anyOf (unexpected: azure, implict)"])
+ right: Ok(())
+
+---- bedrock_and_azure_render_their_provider_blocks stdout ----
+
+thread 'bedrock_and_azure_render_their_provider_blocks' (26324) panicked at crates\sekisho-gateway\tests\render.rs:718:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/1/backends/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRouteBackend/properties/policies/anyOf (unexpected: azure, implict)"])
+ right: Ok(())
+
+---- bare_route_skips_the_hooks stdout ----
+
+thread 'bare_route_skips_the_hooks' (25852) panicked at crates\sekisho-gateway\tests\render.rs:562:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/1/backends/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRouteBackend/properties/policies/anyOf (unexpected: azure, implict)", "/binds/0/listeners/0/routes/6/backends/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRouteBackend/properties/policies/anyOf (unexpected: azure, implict)"])
+ right: Ok(())
+
+---- cloud_identity_gets_explicit_auth_even_with_a_base_url stdout ----
+
+thread 'cloud_identity_gets_explicit_auth_even_with_a_base_url' (25300) panicked at crates\sekisho-gateway\tests\render.rs:760:5:
+assertion `left == right` failed: binds:
+- port: 3000
+  listeners:
+  - name: sekisho
+    protocol: HTTP
+    routes:
+    - name: team-openai
+      matches:
+      - path:
+          pathPrefix: /env/team/openai
+        method: POST
+      policies:
+        requestHeaderModifier:
+          remove:
+          - x-api-key
+          - api-key
+          - x-goog-api-key
+        urlRewrite:
+          path:
+            prefix: /
+        extAuthz:
+          host: sekisho:9080
+          protocol:
+            http:
+              addRequestHeaders:
+                x-sekisho-env: '"team"'
+              metadata:
+                key: response.headers["x-sekisho-key"]
+          includeRequestHeaders:
+          - authorization
+          failureMode: deny
+        remoteRateLimit:
+          host: sekisho:9081
+          domain: sekisho
+          failureMode: failClosed
+          descriptors:
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            cost: int(llm.cost.total * 1000000.0)
+        extProc:
+          host: sekisho:9081
+          failureMode: failClosed
+          processingOptions:
+            requestBodyMode: none
+            responseBodyMode: fullDuplexStreamed
+      backends:
+      - ai:
+          name: azure
+          provider:
+            azure:
+              resourceName: my-resource
+              resourceType: openAI
+          hostOverride: mock:8000
+          pathPrefix: /
+        policies:
+          ai:
+            routes:
+              /v1/chat/completions: completions
+              /v1/responses: responses
+          backendAuth:
+            azure:
+              implict: {}
+          authorization:
+            rules:
+            - require: llm.requestModel in ["m"]
+
+  left: Err(["/binds/0/listeners/0/routes/0/backends/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRouteBackend/properties/policies/anyOf (unexpected: azure, implict)"])
+ right: Ok(())
+
+---- each_credential_renders_its_backend_auth stdout ----
+
+thread 'each_credential_renders_its_backend_auth' (26596) panicked at crates\sekisho-gateway\tests\render.rs:760:5:
+assertion `left == right` failed: binds:
+- port: 3000
+  listeners:
+  - name: sekisho
+    protocol: HTTP
+    routes:
+    - name: team-openai
+      matches:
+      - path:
+          pathPrefix: /env/team/openai
+        method: POST
+      policies:
+        requestHeaderModifier:
+          remove:
+          - x-api-key
+          - api-key
+          - x-goog-api-key
+        urlRewrite:
+          path:
+            prefix: /
+        extAuthz:
+          host: sekisho:9080
+          protocol:
+            http:
+              addRequestHeaders:
+                x-sekisho-env: '"team"'
+              metadata:
+                key: response.headers["x-sekisho-key"]
+          includeRequestHeaders:
+          - authorization
+          failureMode: deny
+        remoteRateLimit:
+          host: sekisho:9081
+          domain: sekisho
+          failureMode: failClosed
+          descriptors:
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            cost: int(llm.cost.total * 1000000.0)
+        extProc:
+          host: sekisho:9081
+          failureMode: failClosed
+          processingOptions:
+            requestBodyMode: none
+            responseBodyMode: fullDuplexStreamed
+      backends:
+      - ai:
+          name: azure
+          provider:
+            azure:
+              resourceName: my-resource
+              resourceType: openAI
+        policies:
+          ai:
+            routes:
+              /v1/chat/completions: completions
+              /v1/responses: responses
+          backendAuth:
+            azure:
+              implict: {}
+          authorization:
+            rules:
+            - require: llm.requestModel in ["m"]
+
+  left: Err(["/binds/0/listeners/0/routes/0/backends/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRouteBackend/properties/policies/anyOf (unexpected: azure, implict)"])
+ right: Ok(())
+
+
+failures:
+    bare_route_skips_the_hooks
+    bedrock_and_azure_render_their_provider_blocks
+    built_in_kinds_with_a_base_url_always_get_a_path_prefix
+    cloud_identity_gets_explicit_auth_even_with_a_base_url
+    each_credential_renders_its_backend_auth
+    every_kind_renders_sorted_and_valid
+
+test result: FAILED. 17 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test render`

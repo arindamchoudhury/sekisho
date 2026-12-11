@@ -1,0 +1,22 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.71s
+     Running tests\providers_models.rs (target\debug\deps\providers_models-881c3070d60cbc64.exe)
+
+running 1 test
+test openai_compatible_models_need_prices ... FAILED
+
+failures:
+
+---- openai_compatible_models_need_prices stdout ----
+
+thread 'openai_compatible_models_need_prices' (6600) panicked at crates\sekisho-store\tests\providers_models.rs:167:75:
+called `Result::unwrap_err()` on an `Ok` value: Model { id: ef5f4869-6a8d-4aad-a615-43ab7ba41452, name: ModelName("local"), provider: ProviderName("mock"), provider_kind: OpenAiCompatible, input_price: None, output_price: None }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    openai_compatible_models_need_prices
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 12 filtered out; finished in 2.02s
+
+error: test failed, to rerun pass `-p sekisho-store --test providers_models`

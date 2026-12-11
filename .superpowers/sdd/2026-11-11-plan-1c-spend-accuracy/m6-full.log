@@ -1,0 +1,23 @@
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.98s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_e2e-aa91f65e8759c571.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-94ef57cdf61f5218.exe)
+
+running 1 test
+test a_complete_claude_stream_is_charged_the_providers_count ... charged 3300 micro-USD
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 1.75s
+
+   Doc-tests sekisho_e2e
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+EXIT 0

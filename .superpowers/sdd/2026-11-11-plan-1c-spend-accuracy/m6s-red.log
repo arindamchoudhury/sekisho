@@ -1,0 +1,126 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+error[E0560]: struct `ProviderUsage` has no field named `start_output`
+   --> crates\sekisho-hooks\tests\extproc.rs:474:17
+    |
+474 |                 start_output: None,
+    |                 ^^^^^^^^^^^^ `ProviderUsage` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `tally::ProviderUsage` has no field named `start_output`
+    --> crates\sekisho-hooks\src\tally.rs:1027:21
+     |
+1027 |                     start_output: Some(1),
+     |                     ^^^^^^^^^^^^ `tally::ProviderUsage` does not have this field
+     |
+     = note: all struct fields are already assigned
+
+error[E0560]: struct `tally::ProviderUsage` has no field named `start_output`
+    --> crates\sekisho-hooks\src\tally.rs:1038:21
+     |
+1038 |                     start_output: Some(1),
+     |                     ^^^^^^^^^^^^ `tally::ProviderUsage` does not have this field
+     |
+     = note: all struct fields are already assigned
+
+error[E0560]: struct `tally::ProviderUsage` has no field named `start_output`
+    --> crates\sekisho-hooks\src\tally.rs:1056:21
+     |
+1056 |                     start_output: None,
+     |                     ^^^^^^^^^^^^ `tally::ProviderUsage` does not have this field
+     |
+     = note: all struct fields are already assigned
+
+error[E0560]: struct `tally::ProviderUsage` has no field named `start_output`
+    --> crates\sekisho-hooks\src\tally.rs:1067:21
+     |
+1067 |                     start_output: None,
+     |                     ^^^^^^^^^^^^ `tally::ProviderUsage` does not have this field
+     |
+     = note: all struct fields are already assigned
+
+error[E0560]: struct `tally::ProviderUsage` has no field named `start_output`
+    --> crates\sekisho-hooks\src\tally.rs:1078:21
+     |
+1078 |                     start_output: None,
+     |                     ^^^^^^^^^^^^ `tally::ProviderUsage` does not have this field
+     |
+     = note: all struct fields are already assigned
+
+error[E0560]: struct `tally::ProviderUsage` has no field named `start_output`
+    --> crates\sekisho-hooks\src\tally.rs:1088:21
+     |
+1088 |                     start_output: None,
+     |                     ^^^^^^^^^^^^ `tally::ProviderUsage` does not have this field
+     |
+     = note: all struct fields are already assigned
+
+error[E0560]: struct `ProviderUsage` has no field named `start_output`
+   --> crates\sekisho-hooks\tests\ratelimit.rs:775:13
+    |
+775 |             start_output: Some(1),
+    |             ^^^^^^^^^^^^ `ProviderUsage` does not have this field
+    |
+    = note: available fields are: `output`
+
+For more information about this error, try `rustc --explain E0560`.
+error: could not compile `sekisho-hooks` (test "extproc") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error[E0599]: no method named `stale` found for struct `tally::Tallies` in the current scope
+    --> crates\sekisho-hooks\src\tally.rs:1156:26
+     |
+ 145 | pub struct Tallies(Arc<Inner>);
+     | ------------------ method `stale` not found for this struct
+...
+1156 |         assert!(!tallies.stale(&id, 1), "no start count seen");
+     |                          ^^^^^ method not found in `tally::Tallies`
+
+error[E0560]: struct `tally::ProviderUsage` has no field named `start_output`
+    --> crates\sekisho-hooks\src\tally.rs:1158:13
+     |
+1158 |             start_output: Some(1),
+     |             ^^^^^^^^^^^^ `tally::ProviderUsage` does not have this field
+     |
+     = note: available fields are: `prompt`, `output`
+
+error[E0599]: no method named `stale` found for struct `tally::Tallies` in the current scope
+    --> crates\sekisho-hooks\src\tally.rs:1162:25
+     |
+ 145 | pub struct Tallies(Arc<Inner>);
+     | ------------------ method `stale` not found for this struct
+...
+1162 |         assert!(tallies.stale(&id, 1));
+     |                         ^^^^^ method not found in `tally::Tallies`
+
+error[E0599]: no method named `stale` found for struct `tally::Tallies` in the current scope
+    --> crates\sekisho-hooks\src\tally.rs:1163:26
+     |
+ 145 | pub struct Tallies(Arc<Inner>);
+     | ------------------ method `stale` not found for this struct
+...
+1163 |         assert!(!tallies.stale(&id, 20), "a count of its own");
+     |                          ^^^^^ method not found in `tally::Tallies`
+
+error[E0599]: no method named `stale` found for struct `tally::Tallies` in the current scope
+    --> crates\sekisho-hooks\src\tally.rs:1166:26
+     |
+ 145 | pub struct Tallies(Arc<Inner>);
+     | ------------------ method `stale` not found for this struct
+...
+1166 |         assert!(!tallies.stale(&id, 1));
+     |                          ^^^^^ method not found in `tally::Tallies`
+
+error[E0599]: no method named `stale` found for struct `tally::Tallies` in the current scope
+    --> crates\sekisho-hooks\src\tally.rs:1167:26
+     |
+ 145 | pub struct Tallies(Arc<Inner>);
+     | ------------------ method `stale` not found for this struct
+...
+1167 |         assert!(!tallies.stale("unknown", 1));
+     |                          ^^^^^ method not found in `tally::Tallies`
+
+error: could not compile `sekisho-hooks` (test "ratelimit") due to 1 previous error
+Some errors have detailed explanations: E0560, E0599.
+For more information about an error, try `rustc --explain E0560`.
+error: could not compile `sekisho-hooks` (lib test) due to 12 previous errors
+EXIT 101

@@ -1,0 +1,100 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.50s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_hooks-8ac9da1b94e6c6e2.exe)
+
+running 22 tests
+test catalog::tests::every_kind_has_its_catalog_name ... ok
+test catalog::tests::the_copy_is_agentgateways_file ... ok
+test tally::tests::finished_tallies_nobody_watches_go_soon ... ok
+test tally::tests::old_tallies_are_swept ... ok
+test tally::tests::usage_and_bookkeeping_events_add_nothing ... ok
+test tokens::tests::answer_tokens_round ... ok
+test tokens::tests::claude_versions_scale_like_agentgateway ... ok
+test tally::tests::a_request_side_start_never_replaces_reported_counts ... ok
+test tally::tests::an_estimate_refuses_a_late_report ... ok
+test tally::tests::start_records_once_and_replaces_the_usage ... ok
+test tally::tests::the_sweep_keeps_watched_tallies_and_estimates ... ok
+test tally::tests::wait_returns_a_finished_tally_once ... ok
+test catalog::tests::catalog_prices_known_models ... ok
+test tally::tests::wait_times_out_without_finish ... ok
+test tally::tests::a_report_takes_the_tally_first ... ok
+test tally::tests::an_unreported_stream_is_taken_after_its_end_and_the_grace ... ok
+test tally::tests::a_stream_that_never_ends_is_taken_after_the_longest_wait ... ok
+test tokens::tests::count_text_counts_o200k_tokens ... ok
+test tally::tests::each_format_yields_the_providers_counts ... ok
+test tally::tests::split_events_are_counted_once ... ok
+test tally::tests::each_format_yields_its_answer_text ... ok
+test tally::tests::a_stream_that_keeps_sending_is_not_cut_short ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+
+     Running tests\authz.rs (target\debug\deps\authz-b2582a679025db9d.exe)
+
+running 8 tests
+test environment_comes_from_the_route_not_the_path ... FAILED
+test revoked_key_is_403_reason_revoked ... FAILED
+test authz_rejects_malformed_and_foreign_credentials ... FAILED
+test only_applicable_budgets_refuse ... FAILED
+test authz_allows_active_key ... FAILED
+test budget_exhausted_is_429_with_message ... FAILED
+test budget_check_failure_fails_closed ... FAILED
+test suspended_and_revoked_keys_are_refused ... FAILED
+
+failures:
+
+---- environment_comes_from_the_route_not_the_path stdout ----
+
+thread 'environment_comes_from_the_route_not_the_path' (24160) panicked at crates\sekisho-testkit\src\lib.rs:50:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- revoked_key_is_403_reason_revoked stdout ----
+
+thread 'revoked_key_is_403_reason_revoked' (12812) panicked at crates\sekisho-testkit\src\lib.rs:50:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- authz_rejects_malformed_and_foreign_credentials stdout ----
+
+thread 'authz_rejects_malformed_and_foreign_credentials' (2080) panicked at crates\sekisho-testkit\src\lib.rs:50:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- only_applicable_budgets_refuse stdout ----
+
+thread 'only_applicable_budgets_refuse' (14300) panicked at crates\sekisho-testkit\src\lib.rs:50:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- authz_allows_active_key stdout ----
+
+thread 'authz_allows_active_key' (13936) panicked at crates\sekisho-testkit\src\lib.rs:50:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- budget_exhausted_is_429_with_message stdout ----
+
+thread 'budget_exhausted_is_429_with_message' (5088) panicked at crates\sekisho-testkit\src\lib.rs:50:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- budget_check_failure_fails_closed stdout ----
+
+thread 'budget_check_failure_fails_closed' (2472) panicked at crates\sekisho-testkit\src\lib.rs:50:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- suspended_and_revoked_keys_are_refused stdout ----
+
+thread 'suspended_and_revoked_keys_are_refused' (14204) panicked at crates\sekisho-testkit\src\lib.rs:50:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+
+failures:
+    authz_allows_active_key
+    authz_rejects_malformed_and_foreign_credentials
+    budget_check_failure_fails_closed
+    budget_exhausted_is_429_with_message
+    environment_comes_from_the_route_not_the_path
+    only_applicable_budgets_refuse
+    revoked_key_is_403_reason_revoked
+    suspended_and_revoked_keys_are_refused
+
+test result: FAILED. 0 passed; 8 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test authz`
+EXIT 101

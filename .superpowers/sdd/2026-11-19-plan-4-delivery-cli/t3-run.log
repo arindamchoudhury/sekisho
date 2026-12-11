@@ -1,0 +1,12 @@
+   Compiling sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.74s
+     Running tests\env_and_keys.rs (target\debug\deps\env_and_keys-cf886451430a4fbf.exe)
+
+running 4 tests
+test env_list_shows_what_i_may_use ... ok
+test expiry_accepts_days_or_a_date ... ok
+test a_key_name_must_be_unique ... ok
+test a_key_is_shown_once_and_never_stored ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.52s
+

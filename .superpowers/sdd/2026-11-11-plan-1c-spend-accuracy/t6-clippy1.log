@@ -1,0 +1,10 @@
+    Checking sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling prost-build v0.14.4
+    Checking tiktoken v4.1.2
+   Compiling tonic-prost-build v0.14.6
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+    Checking sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Checking sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Checking sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.63s
+EXIT 0

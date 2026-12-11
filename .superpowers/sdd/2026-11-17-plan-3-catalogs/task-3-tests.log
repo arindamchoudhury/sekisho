@@ -1,0 +1,91 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.37s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_catalog-44a486d9a9177ddd.exe)
+
+running 18 tests
+test apm::tests::hashes_normalise_as_apm_does ... ok
+test apm::tests::keys_are_checked_after_percent_decoding ... ok
+test model::tests::canonical_json_sorts_keys_at_every_depth ... ok
+test model::tests::sha256_is_lowercase_hex ... ok
+test obot::tests::config_keys_take_obots_normal_form ... ok
+test model::tests::specs_carry_their_kind ... ok
+test obot::tests::names_are_made_as_obot_sanitises_them ... ok
+test pins::tests::path_components_take_dockers_separators ... ok
+test pins::tests::errors_name_the_value_and_rule ... ok
+test pins::tests::pins_are_stored_as_their_canonical_text ... ok
+test pins::tests::registries_are_hosts_with_an_optional_port ... ok
+test source::tests::errors_never_quote_the_value ... ok
+test unicode::tests::columns_count_characters_not_bytes ... ok
+test source::tests::endpoints_may_have_a_query_but_no_fragment ... ok
+test source::tests::urls_keep_the_parsers_normal_form ... ok
+test skills::tests::frontmatter_is_found_as_obot_finds_it ... ok
+test unicode::tests::crlf_lines_count_once ... ok
+test unicode::tests::findings_say_where_and_what ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\catalog_source.rs (target\debug\deps\catalog_source-423460c91e8306d9.exe)
+
+running 15 tests
+test hosting_fields_are_ignored_and_listed ... ok
+test sensitive_values_in_a_catalog_are_refused ... ok
+test the_digest_follows_spec_and_files ... ok
+test inexact_and_unsupported_items_are_refused_with_reasons ... ok
+test duplicate_names_are_both_refused ... ok
+test sekisho_format_has_agents_and_servers ... ok
+test obot_items_become_entries ... ok
+test vmcp_items_become_offers_with_differences ... ok
+test cards_are_checked ... ok
+test entry_limits_are_kept ... ok
+test critical_characters_refuse_the_items_of_a_file ... ok
+test obotcatalogs_patterns_choose_the_files ... ok
+test urls_must_be_https ... ok
+test symlinks_and_escaping_paths_are_refused ... ok
+test more_than_1000_catalog_files_fail_the_source ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+
+     Running tests\content_sources.rs (target\debug\deps\content_sources-c33d1ed7103e6c51.exe)
+
+running 16 tests
+test stdio_launches_are_read_like_their_tools ... ok
+test a_marketplace_lists_its_plugins ... ok
+test environments_sources_wait_for_their_reader ... ok
+test skills_are_folders_with_skill_md ... ok
+test plugins_without_a_marketplace_are_found_by_manifest ... ok
+test marketplace_sources_cannot_leave_the_repository ... ok
+test prompts_are_markdown_files ... ok
+test manifest_mcp_servers_may_be_a_path_inside_the_plugin ... ok
+test plugin_names_must_agree ... ok
+test hidden_characters_refuse_or_warn ... ok
+test apm_bundles_are_plugins ... ok
+test plugin_mcp_servers_need_exact_versions ... ok
+test skill_frontmatter_follows_obots_rules ... ok
+test apm_bundle_hashes_are_checked ... ok
+test bundle_file_keys_cannot_leave_the_plugin ... ok
+test limits_refuse_an_entry ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.83s
+
+     Running tests\rules.rs (target\debug\deps\rules-0bcf95cbc63268e5.exe)
+
+running 11 tests
+test critical_characters_are_found_with_their_place ... ok
+test entry_names_follow_the_agent_skills_rule ... ok
+test environments_is_reserved_for_git_mode ... ok
+test kinds_have_names_and_path_segments ... ok
+test image_references_normalise_like_docker ... ok
+test npm_packages_need_one_exact_version ... ok
+test python_packages_need_one_exact_version ... ok
+test references_name_an_entry_and_maybe_a_source ... ok
+test labels_follow_the_rules ... ok
+test source_settings_cannot_be_options_or_escape ... ok
+test yaml_scalars_become_label_text ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_catalog
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

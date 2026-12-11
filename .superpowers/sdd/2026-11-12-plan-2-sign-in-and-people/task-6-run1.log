@@ -1,0 +1,146 @@
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.05s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_auth-90268375f5bf4cc9.exe)
+
+running 12 tests
+test clients::tests::the_cli_is_registered_with_every_grant ... ok
+test clients::tests::only_loopback_literals_with_a_port ... ok
+test dex::tests::dex_endpoints_are_on_the_http_url_under_the_issuer_path ... ok
+test dex::tests::secrets_stay_out_of_debug ... ok
+test pages::tests::values_are_escaped ... ok
+test oauth::tests::params_refuse_repeats_and_drop_empty_values ... ok
+test oauth::tests::s256_matches_rfc_7636_appendix_b ... ok
+test dex::tests::only_a_400_from_the_token_endpoint_is_a_refusal ... ok
+test tokens::tests::a_grant_holds_only_for_its_client_redirect_and_verifier ... ok
+test pages::tests::error_pages_escape_and_carry_the_security_headers ... ok
+test dex::tests::the_authorize_url_asks_for_pkce_and_federated_ids ... ok
+test dex::tests::id_token_checks ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests\oauth.rs (target\debug\deps\oauth-00ecc5a68a4139a5.exe)
+
+running 16 tests
+test a_client_hanging_up_mid_refresh_keeps_the_rotated_dex_token ... FAILED
+test an_unreachable_dex_keeps_the_session ... FAILED
+test jwks_publishes_the_signing_keys ... FAILED
+test a_sign_in_during_a_refresh_ends_no_session ... FAILED
+test a_dex_refusal_ends_every_session_of_the_user ... FAILED
+test concurrent_refreshes_share_one_dex_token ... FAILED
+test a_disabled_user_is_refused_at_the_callback ... FAILED
+test the_sweep_makes_a_dropped_owners_keys_invalid ... FAILED
+test a_code_works_once ... FAILED
+test metadata_names_every_endpoint_and_iss_support ... FAILED
+test authorize_never_redirects_to_an_unregistered_uri ... FAILED
+test refresh_rechecks_dex_and_rotates ... FAILED
+test the_code_flow_issues_a_session ... FAILED
+test a_sign_in_without_a_dex_refresh_token_is_refused ... FAILED
+test revoking_a_refresh_token_ends_its_session ... FAILED
+test authorize_errors_redirect_with_state_and_iss ... FAILED
+
+failures:
+
+---- a_client_hanging_up_mid_refresh_keeps_the_rotated_dex_token stdout ----
+
+thread 'a_client_hanging_up_mid_refresh_keeps_the_rotated_dex_token' (7964) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- an_unreachable_dex_keeps_the_session stdout ----
+
+thread 'an_unreachable_dex_keeps_the_session' (22872) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- jwks_publishes_the_signing_keys stdout ----
+
+thread 'jwks_publishes_the_signing_keys' (18272) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- a_sign_in_during_a_refresh_ends_no_session stdout ----
+
+thread 'a_sign_in_during_a_refresh_ends_no_session' (26788) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- a_dex_refusal_ends_every_session_of_the_user stdout ----
+
+thread 'a_dex_refusal_ends_every_session_of_the_user' (23492) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- concurrent_refreshes_share_one_dex_token stdout ----
+
+thread 'concurrent_refreshes_share_one_dex_token' (22984) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- a_disabled_user_is_refused_at_the_callback stdout ----
+
+thread 'a_disabled_user_is_refused_at_the_callback' (4344) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- the_sweep_makes_a_dropped_owners_keys_invalid stdout ----
+
+thread 'the_sweep_makes_a_dropped_owners_keys_invalid' (2140) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- a_code_works_once stdout ----
+
+thread 'a_code_works_once' (4744) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- metadata_names_every_endpoint_and_iss_support stdout ----
+
+thread 'metadata_names_every_endpoint_and_iss_support' (24916) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- authorize_never_redirects_to_an_unregistered_uri stdout ----
+
+thread 'authorize_never_redirects_to_an_unregistered_uri' (25176) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- refresh_rechecks_dex_and_rotates stdout ----
+
+thread 'refresh_rechecks_dex_and_rotates' (25024) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- the_code_flow_issues_a_session stdout ----
+
+thread 'the_code_flow_issues_a_session' (4160) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- a_sign_in_without_a_dex_refresh_token_is_refused stdout ----
+
+thread 'a_sign_in_without_a_dex_refresh_token_is_refused' (2320) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- revoking_a_refresh_token_ends_its_session stdout ----
+
+thread 'revoking_a_refresh_token_ends_its_session' (2416) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- authorize_errors_redirect_with_state_and_iss stdout ----
+
+thread 'authorize_errors_redirect_with_state_and_iss' (27460) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+
+failures:
+    a_client_hanging_up_mid_refresh_keeps_the_rotated_dex_token
+    a_code_works_once
+    a_dex_refusal_ends_every_session_of_the_user
+    a_disabled_user_is_refused_at_the_callback
+    a_sign_in_during_a_refresh_ends_no_session
+    a_sign_in_without_a_dex_refresh_token_is_refused
+    an_unreachable_dex_keeps_the_session
+    authorize_errors_redirect_with_state_and_iss
+    authorize_never_redirects_to_an_unregistered_uri
+    concurrent_refreshes_share_one_dex_token
+    jwks_publishes_the_signing_keys
+    metadata_names_every_endpoint_and_iss_support
+    refresh_rechecks_dex_and_rotates
+    revoking_a_refresh_token_ends_its_session
+    the_code_flow_issues_a_session
+    the_sweep_makes_a_dropped_owners_keys_invalid
+
+test result: FAILED. 0 passed; 16 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+error: test failed, to rerun pass `-p sekisho-auth --test oauth`

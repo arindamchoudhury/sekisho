@@ -1,0 +1,56 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.59s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_hooks-8ac9da1b94e6c6e2.exe)
+
+running 16 tests
+test tally::tests::usage_and_bookkeeping_events_add_nothing ... ok
+test tally::tests::old_tallies_are_swept ... ok
+test tally::tests::finished_tallies_nobody_watches_go_soon ... FAILED
+test tally::tests::an_estimate_refuses_a_late_report ... ok
+test tally::tests::the_sweep_keeps_watched_tallies_and_estimates ... ok
+test tally::tests::start_records_once_and_replaces_the_usage ... ok
+test tally::tests::a_request_side_start_never_replaces_reported_counts ... FAILED
+test tally::tests::wait_returns_a_finished_tally_once ... ok
+test tally::tests::wait_times_out_without_finish ... ok
+test tally::tests::a_report_takes_the_tally_first ... ok
+test tally::tests::an_unreported_stream_is_taken_after_its_end_and_the_grace ... ok
+test tally::tests::a_stream_that_never_ends_is_taken_after_the_longest_wait ... ok
+test tally::tests::each_format_yields_the_providers_counts ... ok
+test tally::tests::split_events_are_counted_once ... ok
+test tally::tests::each_format_yields_its_answer_text ... FAILED
+test tally::tests::a_stream_that_keeps_sending_is_not_cut_short ... ok
+
+failures:
+
+---- tally::tests::finished_tallies_nobody_watches_go_soon stdout ----
+
+thread 'tally::tests::finished_tallies_nobody_watches_go_soon' (11812) panicked at crates\sekisho-hooks\src\tally.rs:1110:9:
+assertion `left == right` failed
+  left: First
+ right: Unknown
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tally::tests::a_request_side_start_never_replaces_reported_counts stdout ----
+
+thread 'tally::tests::a_request_side_start_never_replaces_reported_counts' (11228) panicked at crates\sekisho-hooks\src\tally.rs:1090:9:
+assertion `left == right` failed
+  left: Start { key: EnvKeyId("aaaaaaaaaaaa"), env: EnvName("data-team"), model: "gpt-priced", usage: Usage { input: 8, cache_read: 0, cache_write: 0, output: 0 }, from_response: false }
+ right: Start { key: EnvKeyId("aaaaaaaaaaaa"), env: EnvName("data-team"), model: "gpt-priced", usage: Usage { input: 1000, cache_read: 600, cache_write: 0, output: 0 }, from_response: true }
+
+---- tally::tests::each_format_yields_its_answer_text stdout ----
+
+thread 'tally::tests::each_format_yields_its_answer_text' (8868) panicked at crates\sekisho-hooks\src\tally.rs:636:13:
+assertion `left == right` failed: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning":"Then the tests"}}]}
+  left: 0
+ right: 3
+
+
+failures:
+    tally::tests::a_request_side_start_never_replaces_reported_counts
+    tally::tests::each_format_yields_its_answer_text
+    tally::tests::finished_tallies_nobody_watches_go_soon
+
+test result: FAILED. 13 passed; 3 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.45s
+
+error: test failed, to rerun pass `-p sekisho-hooks --lib`
+EXIT 101

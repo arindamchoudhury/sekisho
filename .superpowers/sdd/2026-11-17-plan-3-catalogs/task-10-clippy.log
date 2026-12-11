@@ -1,0 +1,12 @@
+    Checking sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Checking sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Checking sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Checking sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Checking sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Checking sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Checking sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+error: failed to create work product index at `\\?\C:\Users\arind\Projects\sekisho\target\debug\incremental\sekisho_mock_model-10ruwbjlzol9w\s-ho9tk032va-07cpzn8-working\work-products.bin`: Access is denied. (os error 5)
+
+error: could not compile `sekisho-testkit` (bin "sekisho-mock-model" test) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+clippy exit 101

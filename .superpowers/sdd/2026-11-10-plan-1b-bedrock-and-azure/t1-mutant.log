@@ -1,0 +1,26 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.92s
+     Running tests\snapshot.rs (target\debug\deps\snapshot-2f0359db8c487803.exe)
+
+running 1 test
+test bedrock_and_azure_wait_for_their_backends ... FAILED
+
+failures:
+
+---- bedrock_and_azure_wait_for_their_backends stdout ----
+
+thread 'bedrock_and_azure_wait_for_their_backends' (20036) panicked at crates\sekisho-gateway\tests\snapshot.rs:210:5:
+assertion `left == right` failed
+  left: [(Anthropic, "bedrock"), (OpenAi, "openai")]
+ right: [(OpenAi, "openai")]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    bedrock_and_azure_wait_for_their_backends
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 2.09s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test snapshot`

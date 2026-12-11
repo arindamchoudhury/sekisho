@@ -1,0 +1,25 @@
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.39s
+     Running tests\hosts.rs (target\debug\deps\hosts-a0b4fc7bb55e0e91.exe)
+
+running 17 tests
+test a_chat_only_host_serves_every_tool ... ok
+test a_cut_off_translated_stream_is_charged_an_estimate ... ok
+test a_host_that_speaks_messages_gets_them_unchanged ... ok
+test a_host_that_speaks_responses_gets_them_unchanged ... ok
+test a_preset_hosts_model_is_charged_the_catalog_price ... ok
+test a_query_never_carries_a_token_to_a_provider ... ok
+test an_unlisted_model_is_refused_by_sekisho ... ok
+test cached_tokens_are_charged_by_each_hosts_rules ... ok
+test claude_and_an_open_weight_model_share_an_environment ... ok
+test claude_code_reaches_a_gemini_model ... ok
+test codex_gets_a_clear_answer_for_claude ... ok
+test count_tokens_is_never_charged ... ok
+test one_azure_provider_serves_gpt_through_both_openai_apis ... ok
+test one_bedrock_provider_serves_every_tool ... ok
+test spoofed_headers_cannot_cross_environments ... ok
+test the_gemini_route_reaches_gemini ... ok
+test two_providers_of_one_format_share_an_environment ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 42.87s
+

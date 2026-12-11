@@ -1,0 +1,36 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.83s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_core-573a00be0e016f84.exe)
+
+running 7 tests
+test session_token::tests::signing_keys_have_hex_kids_and_hide_their_seed ... ok
+test session_token::tests::jwt_shape ... ok
+test session_token::tests::a_key_rebuilt_from_its_seed_verifies_its_tokens ... ok
+test session_token::tests::issued_tokens_verify ... ok
+test session_token::tests::jwk_matches_rfc_8037 ... ok
+test session_token::tests::a_token_works_until_the_second_it_expires ... FAILED
+test session_token::tests::forged_and_foreign_tokens_are_refused ... FAILED
+
+failures:
+
+---- session_token::tests::a_token_works_until_the_second_it_expires stdout ----
+
+thread 'session_token::tests::a_token_works_until_the_second_it_expires' (16880) panicked at crates\sekisho-core\src\session_token.rs:295:9:
+assertion `left == right` failed
+  left: Ok(SessionClaims { iss: "https://sekisho.test", sub: "0194c4f0-7b7e-7000-8000-000000000001", aud: "sekisho", sid: "0194c4f0-7b7e-7000-8000-000000000002", client_id: "sekisho-cli", iat: 1794481201, exp: 1794484801 })
+ right: Err(Expired)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- session_token::tests::forged_and_foreign_tokens_are_refused stdout ----
+
+thread 'session_token::tests::forged_and_foreign_tokens_are_refused' (428) panicked at crates\sekisho-core\src\session_token.rs:454:65:
+wrong iss: SessionClaims { iss: "https://evil.test", sub: "0194c4f0-7b7e-7000-8000-000000000001", aud: "sekisho", sid: "0194c4f0-7b7e-7000-8000-000000000002", client_id: "sekisho-cli", iat: 1794484800, exp: 1794488400 }
+
+
+failures:
+    session_token::tests::a_token_works_until_the_second_it_expires
+    session_token::tests::forged_and_foreign_tokens_are_refused
+
+test result: FAILED. 5 passed; 2 failed; 0 ignored; 0 measured; 49 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p sekisho-core --lib`

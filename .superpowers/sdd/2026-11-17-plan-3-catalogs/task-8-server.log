@@ -1,0 +1,80 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 33.94s
+     Running tests\api.rs (C:\Users\arind\Projects\sekisho\target\debug\deps\api-8c2092e8bf4d35b0.exe)
+
+running 27 tests
+test gateway_config_needs_gateway_token ... ok
+test format_is_no_longer_a_provider_field ... ok
+test model_cache_prices_round_trip ... ok
+test environments_made_before_plan_3_still_load ... ok
+test bedrock_and_azure_providers_round_trip ... ok
+test key_token_shown_once ... ok
+test budgets_and_status ... ok
+test a_preset_fills_in_the_host ... ok
+test long_poll_returns_204_when_unchanged ... ok
+test moving_a_provider_needs_its_secret_again ... ok
+test an_environment_round_trips_as_yaml ... ok
+test presets_are_listed ... ok
+test missed_changes_are_published_by_the_timer ... ok
+test an_agent_ahead_of_the_database_gets_the_newest ... ok
+test long_poll_wakes_when_config_changes ... ok
+test private_addresses_need_the_setting ... ok
+test provider_credentials_are_validated ... ok
+test provider_key_never_returned ... ok
+test config_version_bumps_on_env_change_only ... ok
+test provider_secrets_never_returned ... ok
+test validation_errors_are_422_with_fields ... ok
+test switching_to_cloud_identity_republishes_without_the_key ... ok
+test a_hosts_apis_can_be_edited ... ok
+test providers_models_and_environments_round_trip ... ok
+test the_owner_changes_with_patch ... ok
+test yaml_with_an_owner_is_refused ... ok
+test provider_key_rotation_reaches_the_gateway ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.50s
+
+     Running tests\catalog_api.rs (C:\Users\arind\Projects\sekisho\target\debug\deps\catalog_api-e3bea6b34f25e0b7.exe)
+
+running 14 tests
+test registry_credentials_never_answer_the_password ... ok
+test a_running_sync_conflicts ... ok
+test people_who_are_not_admins_are_forbidden ... ok
+test invalid_sources_are_refused_per_field ... ok
+test obot_urls_become_catalog_sources ... ok
+test sources_never_answer_their_token ... ok
+test entries_show_files_and_serve_them ... ok
+test an_admin_adds_a_source_and_sees_its_entries ... ok
+test quarantine_and_lift ... ok
+test owners_change_and_offboarding_hands_entries_over ... ok
+test apply_moves_an_update_to_environments ... ok
+test a_toolkit_can_be_quarantined ... ok
+test toolkits_show_members_and_entries_their_toolkits ... ok
+test environments_list_entries_and_keep_their_sources ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.48s
+
+     Running tests\people.rs (C:\Users\arind\Projects\sekisho\target\debug\deps\people-a00482061c2b743a.exe)
+
+running 14 tests
+test offboarding_completes_when_dex_is_down ... ok
+test signing_key_rotation_on_demand ... ok
+test users_api_disables_and_ends_sessions ... ok
+test person_budgets_take_a_user_id ... ok
+test local_accounts_api ... ok
+test admin_routes_need_an_admin_session ... ok
+test connectors_api_never_returns_config ... ok
+test groups_api ... ok
+test environment_owner_defaults_to_the_creator ... ok
+test admins_cannot_remove_themselves ... ok
+test sign_in_waits_for_dex_registration ... ok
+test me_lists_only_usable_environments ... ok
+test offboarding_needs_a_new_owner_when_the_person_owns_environments ... ok
+test keys_are_created_by_their_owner ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.66s
+

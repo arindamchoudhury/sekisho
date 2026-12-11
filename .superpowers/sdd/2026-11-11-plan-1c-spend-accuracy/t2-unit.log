@@ -1,0 +1,30 @@
+    Updating crates.io index
+     Locking 3 packages to highest Rust 1.99.1 compatible versions
+      Adding ruzstd v0.9.1
+      Adding tiktoken v4.1.2
+      Adding twox-hash v2.1.5
+ Downloading crates ...
+  Downloaded ruzstd v0.9.1
+  Downloaded twox-hash v2.1.5
+  Downloaded tiktoken v4.1.2
+   Compiling tempfile v3.27.0
+   Compiling twox-hash v2.1.5
+   Compiling ruzstd v0.9.1
+   Compiling prost-build v0.14.4
+   Compiling tiktoken v4.1.2
+   Compiling tonic-prost-build v0.14.6
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.26s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_hooks-1491f4b6062219d5.exe)
+
+running 6 tests
+test tokens::tests::claude_versions_scale_like_agentgateway ... ok
+test tokens::tests::answer_tokens_round ... ok
+test catalog::tests::every_kind_has_its_catalog_name ... ok
+test catalog::tests::the_copy_is_agentgateways_file ... ok
+test catalog::tests::catalog_prices_known_models ... ok
+test tokens::tests::count_text_counts_o200k_tokens ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+

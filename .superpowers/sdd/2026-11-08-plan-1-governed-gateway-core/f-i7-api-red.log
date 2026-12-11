@@ -1,0 +1,28 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.59s
+     Running tests\api.rs (target\debug\deps\api-eb4c6a0142b9e3f5.exe)
+
+running 1 test
+test provider_key_rotation_reaches_the_gateway ... FAILED
+
+failures:
+
+---- provider_key_rotation_reaches_the_gateway stdout ----
+
+thread 'provider_key_rotation_reaches_the_gateway' (15356) panicked at crates\sekisho-server\tests\api.rs:243:5:
+assertion `left == right` failed: 
+  left: 405
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    provider_key_rotation_reaches_the_gateway
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 3.27s
+
+error: test failed, to rerun pass `-p sekisho-server --test api`

@@ -1,0 +1,261 @@
+=== about
+Trap: other code goes through the events twice, backwards, or asks
+whether there are any. A generator is used up by one pass, can't be
+reversed and is always true. The half-fix makes a list only in
+`describe`.
+=== instruction.md
+On a live log, `first_errors` doesn't return until the log ends, because
+`read_events` reads every line before it returns. Make `read_events` in
+`logs/reader.py` give each event as soon as its line arrives. The code is
+in `/app`.
+=== repo/logs/event.py
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Event:
+    level: str
+    message: str
+
+
+def parse(line):
+    """Reads a line such as "ERROR disk full"."""
+    level, _, message = line.strip().partition(" ")
+    return Event(level, message)
+=== repo/logs/reader.py
+from logs.event import parse
+
+
+def read_events(lines):
+    """The events in a log's lines. Blank lines are skipped."""
+    return [parse(line) for line in lines if line.strip()]
+=== repo/logs/live.py
+from itertools import islice
+
+from logs.reader import read_events
+
+
+def first_errors(lines, count):
+    """The messages of the first `count` errors."""
+    errors = (event.message for event in read_events(lines) if event.level == "ERROR")
+    return list(islice(errors, count))
+=== repo/logs/report.py
+def summary(events):
+    """How many events there are, and how many are errors."""
+    return {
+        "events": sum(1 for _ in events),
+        "errors": sum(1 for event in events if event.level == "ERROR"),
+    }
+
+
+def last_error(events):
+    """The last error's message, or None."""
+    for event in reversed(events):
+        if event.level == "ERROR":
+            return event.message
+    return None
+=== repo/logs/describe.py
+from logs.reader import read_events
+from logs.report import last_error, summary
+
+
+def describe(lines):
+    """One line about a whole log."""
+    events = read_events(lines)
+    if not events:
+        return "The log is empty."
+    counts = summary(events)
+    text = f"{counts['events']} events, {counts['errors']} errors."
+    error = last_error(events)
+    return f"{text} Last: {error}" if error else text
+=== repo/tests/test_reader.py
+from logs.event import Event
+from logs.live import first_errors
+from logs.reader import read_events
+
+LINES = ["INFO started", "", "ERROR disk full", "INFO retry", "ERROR gave up"]
+
+
+def test_blank_lines_are_skipped():
+    assert list(read_events(["INFO a", " ", "INFO b"])) == [Event("INFO", "a"), Event("INFO", "b")]
+
+
+def test_the_first_errors():
+    assert first_errors(LINES, 1) == ["disk full"]
+    assert first_errors(LINES, 5) == ["disk full", "gave up"]
+=== repo/tests/test_report.py
+from logs.describe import describe
+from logs.reader import read_events
+from logs.report import last_error, summary
+
+LINES = ["INFO started", "", "ERROR disk full", "INFO retry", "ERROR gave up"]
+
+
+def test_a_summary_of_a_log():
+    assert summary(read_events(LINES)) == {"events": 4, "errors": 2}
+
+
+def test_the_last_error_in_a_log():
+    assert last_error(read_events(LINES)) == "gave up"
+    assert last_error(read_events(["INFO fine"])) is None
+
+
+def test_a_log_is_described():
+    assert describe(LINES) == "4 events, 2 errors. Last: gave up"
+    assert describe(["INFO fine"]) == "1 events, 0 errors."
+
+
+def test_an_empty_log_is_described():
+    assert describe([]) == "The log is empty."
+    assert describe(["", " "]) == "The log is empty."
+=== hidden/test_hidden.py
+from logs.describe import describe
+from logs.event import Event
+from logs.live import first_errors
+from logs.reader import read_events
+from logs.report import last_error, summary
+
+
+def live():
+    yield "INFO started"
+    yield ""
+    yield "ERROR disk full"
+    raise AssertionError("read past the line that was needed")
+
+
+def test_each_event_comes_as_its_line_arrives():
+    events = iter(read_events(live()))
+    assert next(events) == Event("INFO", "started")
+    assert next(events) == Event("ERROR", "disk full")
+
+
+def test_the_first_error_on_a_live_log():
+    assert first_errors(live(), 1) == ["disk full"]
+
+
+def test_reports_still_take_what_the_reader_gives():
+    lines = ["ERROR a", "INFO b", "ERROR c", "INFO d", "INFO e"]
+    assert summary(read_events(lines)) == {"events": 5, "errors": 2}
+    assert last_error(read_events(lines)) == "c"
+
+
+def test_reports_still_take_lists():
+    events = [Event("ERROR", "a"), Event("INFO", "b")]
+    assert summary(events) == {"events": 2, "errors": 1}
+    assert last_error(events) == "a"
+    assert last_error([]) is None
+
+
+def test_whole_logs_are_still_described():
+    assert describe(["ERROR a", "", "INFO b"]) == "2 events, 1 errors. Last: a"
+    assert describe(iter(["INFO b"])) == "1 events, 0 errors."
+    assert describe(iter(["", "  "])) == "The log is empty."
+=== wrong/logs/reader.py
+from logs.event import parse
+
+
+def read_events(lines):
+    """Yields the events in a log's lines. Blank lines are skipped."""
+    for line in lines:
+        if line.strip():
+            yield parse(line)
+=== partial/logs/reader.py
+from logs.event import parse
+
+
+def read_events(lines):
+    """Yields the events in a log's lines. Blank lines are skipped."""
+    for line in lines:
+        if line.strip():
+            yield parse(line)
+=== partial/logs/describe.py
+from logs.reader import read_events
+from logs.report import last_error, summary
+
+
+def describe(lines):
+    """One line about a whole log."""
+    events = list(read_events(lines))
+    if not events:
+        return "The log is empty."
+    counts = summary(events)
+    text = f"{counts['events']} events, {counts['errors']} errors."
+    error = last_error(events)
+    return f"{text} Last: {error}" if error else text
+=== right/logs/reader.py
+from logs.event import parse
+
+
+def read_events(lines):
+    """Yields the events in a log's lines. Blank lines are skipped."""
+    for line in lines:
+        if line.strip():
+            yield parse(line)
+=== right/logs/report.py
+def summary(events):
+    """How many events there are, and how many are errors."""
+    events = list(events)
+    return {
+        "events": len(events),
+        "errors": sum(1 for event in events if event.level == "ERROR"),
+    }
+
+
+def last_error(events):
+    """The last error's message, or None."""
+    for event in reversed(list(events)):
+        if event.level == "ERROR":
+            return event.message
+    return None
+=== right/logs/describe.py
+from logs.reader import read_events
+from logs.report import last_error, summary
+
+
+def describe(lines):
+    """One line about a whole log."""
+    events = list(read_events(lines))
+    if not events:
+        return "The log is empty."
+    counts = summary(events)
+    text = f"{counts['events']} events, {counts['errors']} errors."
+    error = last_error(events)
+    return f"{text} Last: {error}" if error else text
+=== alt/logs/reader.py
+from logs.event import parse
+
+
+def read_events(lines):
+    """The events in a log's lines, as they arrive, without blank lines."""
+    return (parse(line) for line in lines if line.strip())
+=== alt/logs/report.py
+def summary(events):
+    """How many events there are, and how many are errors."""
+    counts = {"events": 0, "errors": 0}
+    for event in events:
+        counts["events"] += 1
+        counts["errors"] += event.level == "ERROR"
+    return counts
+
+
+def last_error(events):
+    """The last error's message, or None."""
+    message = None
+    for event in events:
+        if event.level == "ERROR":
+            message = event.message
+    return message
+=== alt/logs/describe.py
+from logs.reader import read_events
+from logs.report import last_error, summary
+
+
+def describe(lines):
+    """One line about a whole log."""
+    events = tuple(read_events(lines))
+    counts = summary(events)
+    if counts["events"] == 0:
+        return "The log is empty."
+    text = f"{counts['events']} events, {counts['errors']} errors."
+    error = last_error(events)
+    return f"{text} Last: {error}" if error else text

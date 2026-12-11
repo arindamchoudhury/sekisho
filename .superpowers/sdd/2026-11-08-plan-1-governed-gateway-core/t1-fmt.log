@@ -1,0 +1,306 @@
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\formats.rs:51:
+ 
+     #[test]
+     fn provider_formats() {
+[31m-        assert_eq!(ProviderKind::OpenAiCompatible.api_format(), ApiFormat::OpenAi);
+[0m[32m+        assert_eq!(
+[0m[32m+            ProviderKind::OpenAiCompatible.api_format(),
+[0m[32m+            ApiFormat::OpenAi
+[0m[32m+        );
+[0m         assert_eq!(ApiFormat::Gemini.path_segment(), "gemini");
+     }
+ 
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\money.rs:9:
+ 
+ #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+ pub enum MoneyError {
+[31m-    #[error("invalid USD amount {0:?}: use digits with an optional decimal point, such as 250 or 0.0045")]
+[0m[32m+    #[error(
+[0m[32m+        "invalid USD amount {0:?}: use digits with an optional decimal point, such as 250 or 0.0045"
+[0m[32m+    )]
+[0m     Invalid(String),
+     #[error("USD amount {0:?} is more precise than 1 micro-USD (6 decimal places)")]
+     TooPrecise(String),
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\money.rs:38:
+         }
+         let too_large = || MoneyError::TooLarge(s.to_owned());
+         let whole: i64 = whole.parse().map_err(|_| too_large())?;
+[31m-        let frac: i64 = format!("{frac:0<DECIMALS$}").parse().map_err(|_| too_large())?;
+[0m[32m+        let frac: i64 = format!("{frac:0<DECIMALS$}")
+[0m[32m+            .parse()
+[0m[32m+            .map_err(|_| too_large())?;
+[0m         whole
+             .checked_mul(MICROS_PER_USD)
+             .and_then(|w| w.checked_add(frac))
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\money.rs:64:
+     #[test]
+     fn usd_parsing() {
+         assert_eq!(MicroUsd::from_usd_str("0.0045").unwrap(), MicroUsd(4500));
+[31m-        assert_eq!(MicroUsd::from_usd_str("250").unwrap(), MicroUsd(250_000_000));
+[0m[32m+        assert_eq!(
+[0m[32m+            MicroUsd::from_usd_str("250").unwrap(),
+[0m[32m+            MicroUsd(250_000_000)
+[0m[32m+        );
+[0m         assert!(MicroUsd::from_usd_str("0.0000001").is_err()); // below 1 micro-USD
+         assert!(MicroUsd::from_usd_str("-1").is_err());
+         assert_eq!(MicroUsd(4500).to_string(), "$0.004500");
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\money.rs:80:
+             MicroUsd(i64::MAX)
+         );
+         for bad in [
+[31m-            "", ".", "1.", ".5", "+1", "1e3", " 1", "1 ", "1,000", "$1", "abc", "1.2.3",
+[0m[31m-            "9223372036854.775808", "99999999999999999999",
+[0m[32m+            "",
+[0m[32m+            ".",
+[0m[32m+            "1.",
+[0m[32m+            ".5",
+[0m[32m+            "+1",
+[0m[32m+            "1e3",
+[0m[32m+            " 1",
+[0m[32m+            "1 ",
+[0m[32m+            "1,000",
+[0m[32m+            "$1",
+[0m[32m+            "abc",
+[0m[32m+            "1.2.3",
+[0m[32m+            "9223372036854.775808",
+[0m[32m+            "99999999999999999999",
+[0m         ] {
+             assert!(MicroUsd::from_usd_str(bad).is_err(), "{bad:?}");
+         }
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\names.rs:13:
+ 
+ const SLUG_RULE: &str =
+     "use 1-63 lowercase letters, digits or hyphens, starting and ending with a letter or digit";
+[31m-const MODEL_RULE: &str = "use 1-128 letters, digits or the characters . _ : / -, starting with a letter or digit";
+[0m[32m+const MODEL_RULE: &str =
+[0m[32m+    "use 1-128 letters, digits or the characters . _ : / -, starting with a letter or digit";
+[0m 
+ /// Lowercase `[a-z0-9-]`, 1–63 characters, no leading or trailing hyphen.
+ fn is_slug(s: &str) -> bool {
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\names.rs:99:
+ 
+     #[test]
+     fn provider_name_rules() {
+[31m-        assert_eq!(ProviderName::parse("anthropic").unwrap().as_str(), "anthropic");
+[0m[32m+        assert_eq!(
+[0m[32m+            ProviderName::parse("anthropic").unwrap().as_str(),
+[0m[32m+            "anthropic"
+[0m[32m+        );
+[0m         for bad in ["", "OpenAI", "-x", "x-", "a_b", &"a".repeat(64)] {
+             assert!(ProviderName::parse(bad).is_err(), "{bad}");
+         }
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\window.rs:47:
+         WindowKind::Month => {
+             let first = today.replace_day(1).expect("day 1 exists in every month");
+             let next = match first.month() {
+[31m-                time::Month::December => Date::from_calendar_date(first.year() + 1, time::Month::January, 1),
+[0m[32m+                time::Month::December => {
+[0m[32m+                    Date::from_calendar_date(first.year() + 1, time::Month::January, 1)
+[0m[32m+                }
+[0m                 m => Date::from_calendar_date(first.year(), m.next(), 1),
+             }
+             .expect("the first of the next month is a valid date");
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\window.rs:83:
+ 
+     #[test]
+     fn calendar_month_rolls_over_at_utc_midnight() {
+[31m-        let w = BudgetWindow { kind: WindowKind::Month, calendar: true };
+[0m[31m-        let (s, e) = w.current(datetime!(2027-01-31 23:59:59 UTC), datetime!(2026-06-15 0:00 UTC));
+[0m[31m-        assert_eq!((s, e), (datetime!(2027-01-01 0:00 UTC), datetime!(2027-02-01 0:00 UTC)));
+[0m[32m+        let w = BudgetWindow {
+[0m[32m+            kind: WindowKind::Month,
+[0m[32m+            calendar: true,
+[0m[32m+        };
+[0m[32m+        let (s, e) = w.current(
+[0m[32m+            datetime!(2027-01-31 23:59:59 UTC),
+[0m[32m+            datetime!(2026-06-15 0:00 UTC),
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            (s, e),
+[0m[32m+            (
+[0m[32m+                datetime!(2027-01-01 0:00 UTC),
+[0m[32m+                datetime!(2027-02-01 0:00 UTC)
+[0m[32m+            )
+[0m[32m+        );
+[0m         // The end is exclusive: midnight starts the next month.
+[31m-        let (s, e) = w.current(datetime!(2027-02-01 0:00 UTC), datetime!(2026-06-15 0:00 UTC));
+[0m[31m-        assert_eq!((s, e), (datetime!(2027-02-01 0:00 UTC), datetime!(2027-03-01 0:00 UTC)));
+[0m[32m+        let (s, e) = w.current(
+[0m[32m+            datetime!(2027-02-01 0:00 UTC),
+[0m[32m+            datetime!(2026-06-15 0:00 UTC),
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            (s, e),
+[0m[32m+            (
+[0m[32m+                datetime!(2027-02-01 0:00 UTC),
+[0m[32m+                datetime!(2027-03-01 0:00 UTC)
+[0m[32m+            )
+[0m[32m+        );
+[0m         // December rolls into the next year.
+[31m-        let (s, e) = w.current(datetime!(2026-12-15 8:00 UTC), datetime!(2026-06-15 0:00 UTC));
+[0m[31m-        assert_eq!((s, e), (datetime!(2026-12-01 0:00 UTC), datetime!(2027-01-01 0:00 UTC)));
+[0m[32m+        let (s, e) = w.current(
+[0m[32m+            datetime!(2026-12-15 8:00 UTC),
+[0m[32m+            datetime!(2026-06-15 0:00 UTC),
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            (s, e),
+[0m[32m+            (
+[0m[32m+                datetime!(2026-12-01 0:00 UTC),
+[0m[32m+                datetime!(2027-01-01 0:00 UTC)
+[0m[32m+            )
+[0m[32m+        );
+[0m         // UTC decides, not the offset `now` carries: 00:30 +01:00 is still January in UTC.
+[31m-        let (s, _) = w.current(datetime!(2027-02-01 0:30 +1), datetime!(2026-06-15 0:00 UTC));
+[0m[32m+        let (s, _) = w.current(
+[0m[32m+            datetime!(2027-02-01 0:30 +1),
+[0m[32m+            datetime!(2026-06-15 0:00 UTC),
+[0m[32m+        );
+[0m         assert_eq!(s, datetime!(2027-01-01 0:00 UTC));
+     }
+ 
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\window.rs:100:
+     #[test]
+     fn calendar_week_starts_monday() {
+[31m-        let w = BudgetWindow { kind: WindowKind::Week, calendar: true };
+[0m[31m-        assert_eq!(w.current(datetime!(2026-11-08 12:00 UTC), datetime!(2026-01-01 0:00 UTC)).0, datetime!(2026-11-02 0:00 UTC));
+[0m[32m+        let w = BudgetWindow {
+[0m[32m+            kind: WindowKind::Week,
+[0m[32m+            calendar: true,
+[0m[32m+        };
+[0m[32m+        assert_eq!(
+[0m[32m+            w.current(
+[0m[32m+                datetime!(2026-11-08 12:00 UTC),
+[0m[32m+                datetime!(2026-01-01 0:00 UTC)
+[0m[32m+            )
+[0m[32m+            .0,
+[0m[32m+            datetime!(2026-11-02 0:00 UTC)
+[0m[32m+        );
+[0m         // A Monday at midnight starts its own week.
+[31m-        let (s, e) = w.current(datetime!(2026-11-09 0:00 UTC), datetime!(2026-01-01 0:00 UTC));
+[0m[31m-        assert_eq!((s, e), (datetime!(2026-11-09 0:00 UTC), datetime!(2026-11-16 0:00 UTC)));
+[0m[32m+        let (s, e) = w.current(
+[0m[32m+            datetime!(2026-11-09 0:00 UTC),
+[0m[32m+            datetime!(2026-01-01 0:00 UTC),
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            (s, e),
+[0m[32m+            (
+[0m[32m+                datetime!(2026-11-09 0:00 UTC),
+[0m[32m+                datetime!(2026-11-16 0:00 UTC)
+[0m[32m+            )
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\window.rs:110:
+     fn calendar_day_is_the_utc_date() {
+[31m-        let w = BudgetWindow { kind: WindowKind::Day, calendar: true };
+[0m[31m-        let (s, e) = w.current(datetime!(2026-11-08 23:30 -2), datetime!(2026-01-01 0:00 UTC));
+[0m[31m-        assert_eq!((s, e), (datetime!(2026-11-09 0:00 UTC), datetime!(2026-11-10 0:00 UTC)));
+[0m[32m+        let w = BudgetWindow {
+[0m[32m+            kind: WindowKind::Day,
+[0m[32m+            calendar: true,
+[0m[32m+        };
+[0m[32m+        let (s, e) = w.current(
+[0m[32m+            datetime!(2026-11-08 23:30 -2),
+[0m[32m+            datetime!(2026-01-01 0:00 UTC),
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            (s, e),
+[0m[32m+            (
+[0m[32m+                datetime!(2026-11-09 0:00 UTC),
+[0m[32m+                datetime!(2026-11-10 0:00 UTC)
+[0m[32m+            )
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\window.rs:117:
+     fn rolling_window_aligns_to_creation() {
+[31m-        let w = BudgetWindow { kind: WindowKind::Day, calendar: false };
+[0m[31m-        let (s, e) = w.current(datetime!(2026-11-08 09:00 UTC), datetime!(2026-11-01 10:30 UTC));
+[0m[31m-        assert_eq!((s, e), (datetime!(2026-11-07 10:30 UTC), datetime!(2026-11-08 10:30 UTC)));
+[0m[32m+        let w = BudgetWindow {
+[0m[32m+            kind: WindowKind::Day,
+[0m[32m+            calendar: false,
+[0m[32m+        };
+[0m[32m+        let (s, e) = w.current(
+[0m[32m+            datetime!(2026-11-08 09:00 UTC),
+[0m[32m+            datetime!(2026-11-01 10:30 UTC),
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            (s, e),
+[0m[32m+            (
+[0m[32m+                datetime!(2026-11-07 10:30 UTC),
+[0m[32m+                datetime!(2026-11-08 10:30 UTC)
+[0m[32m+            )
+[0m[32m+        );
+[0m         // At exactly one window length after creation, the next window starts.
+[31m-        let (s, _) = w.current(datetime!(2026-11-02 10:30 UTC), datetime!(2026-11-01 10:30 UTC));
+[0m[32m+        let (s, _) = w.current(
+[0m[32m+            datetime!(2026-11-02 10:30 UTC),
+[0m[32m+            datetime!(2026-11-01 10:30 UTC),
+[0m[32m+        );
+[0m         assert_eq!(s, datetime!(2026-11-02 10:30 UTC));
+     }
+ 
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\window.rs:126:
+     #[test]
+     fn rolling_week_is_7_days_and_month_is_30_days() {
+         let created = datetime!(2026-01-01 6:00 UTC);
+[31m-        let week = BudgetWindow { kind: WindowKind::Week, calendar: false };
+[0m[32m+        let week = BudgetWindow {
+[0m[32m+            kind: WindowKind::Week,
+[0m[32m+            calendar: false,
+[0m[32m+        };
+[0m         let (s, e) = week.current(datetime!(2026-01-20 0:00 UTC), created);
+[31m-        assert_eq!((s, e), (datetime!(2026-01-15 6:00 UTC), datetime!(2026-01-22 6:00 UTC)));
+[0m[31m-        let month = BudgetWindow { kind: WindowKind::Month, calendar: false };
+[0m[32m+        assert_eq!(
+[0m[32m+            (s, e),
+[0m[32m+            (
+[0m[32m+                datetime!(2026-01-15 6:00 UTC),
+[0m[32m+                datetime!(2026-01-22 6:00 UTC)
+[0m[32m+            )
+[0m[32m+        );
+[0m[32m+        let month = BudgetWindow {
+[0m[32m+            kind: WindowKind::Month,
+[0m[32m+            calendar: false,
+[0m[32m+        };
+[0m         let (s, e) = month.current(datetime!(2026-03-05 0:00 UTC), created);
+[31m-        assert_eq!((s, e), (datetime!(2026-03-02 6:00 UTC), datetime!(2026-04-01 6:00 UTC)));
+[0m[32m+        assert_eq!(
+[0m[32m+            (s, e),
+[0m[32m+            (
+[0m[32m+                datetime!(2026-03-02 6:00 UTC),
+[0m[32m+                datetime!(2026-04-01 6:00 UTC)
+[0m[32m+            )
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\window.rs:138:
+     fn rolling_window_before_creation_does_not_panic() {
+         // Clock skew between replicas: `now` slightly before `created_at`.
+[31m-        let w = BudgetWindow { kind: WindowKind::Day, calendar: false };
+[0m[31m-        let (s, e) = w.current(datetime!(2026-11-01 10:29 UTC), datetime!(2026-11-01 10:30 UTC));
+[0m[31m-        assert_eq!((s, e), (datetime!(2026-10-31 10:30 UTC), datetime!(2026-11-01 10:30 UTC)));
+[0m[32m+        let w = BudgetWindow {
+[0m[32m+            kind: WindowKind::Day,
+[0m[32m+            calendar: false,
+[0m[32m+        };
+[0m[32m+        let (s, e) = w.current(
+[0m[32m+            datetime!(2026-11-01 10:29 UTC),
+[0m[32m+            datetime!(2026-11-01 10:30 UTC),
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            (s, e),
+[0m[32m+            (
+[0m[32m+                datetime!(2026-10-31 10:30 UTC),
+[0m[32m+                datetime!(2026-11-01 10:30 UTC)
+[0m[32m+            )
+[0m[32m+        );
+[0m     }
+ }
+ 

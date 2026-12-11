@@ -1,0 +1,85 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.16s
+     Running tests\delivery.rs (target\debug\deps\delivery-6e54c2e245a79bb0.exe)
+
+running 8 tests
+test the_revision_changes_when_anything_delivered_changes ... FAILED
+test references_are_checked_for_anyone_signed_in ... FAILED
+test blobs_are_only_what_the_environment_delivers ... FAILED
+test delivery_carries_models_defaults_and_entries ... FAILED
+test quarantined_entries_are_listed_for_removal ... FAILED
+test package_registries_are_https_and_reach_the_delivery ... FAILED
+test delivery_is_only_for_those_who_may_use_it ... FAILED
+test people_see_the_spend_that_counts_them ... FAILED
+
+failures:
+
+---- the_revision_changes_when_anything_delivered_changes stdout ----
+
+thread 'the_revision_changes_when_anything_delivered_changes' (22908) panicked at crates\sekisho-server\tests\delivery.rs:233:5:
+assertion `left == right` failed: 
+  left: 404
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- references_are_checked_for_anyone_signed_in stdout ----
+
+thread 'references_are_checked_for_anyone_signed_in' (23292) panicked at crates\sekisho-server\tests\delivery.rs:631:5:
+assertion `left == right` failed: 
+  left: 404
+ right: 200
+
+---- blobs_are_only_what_the_environment_delivers stdout ----
+
+thread 'blobs_are_only_what_the_environment_delivers' (16540) panicked at crates\sekisho-server\tests\delivery.rs:433:5:
+assertion `left == right` failed
+  left: 404
+ right: 200
+
+---- delivery_carries_models_defaults_and_entries stdout ----
+
+thread 'delivery_carries_models_defaults_and_entries' (27232) panicked at crates\sekisho-server\tests\delivery.rs:262:5:
+assertion `left == right` failed: 
+  left: 404
+ right: 200
+
+---- quarantined_entries_are_listed_for_removal stdout ----
+
+thread 'quarantined_entries_are_listed_for_removal' (23428) panicked at crates\sekisho-server\tests\delivery.rs:240:10:
+called `Option::unwrap()` on a `None` value
+
+---- package_registries_are_https_and_reach_the_delivery stdout ----
+
+thread 'package_registries_are_https_and_reach_the_delivery' (23568) panicked at crates\sekisho-server\tests\delivery.rs:561:5:
+assertion `left == right` failed: 
+  left: 404
+ right: 200
+
+---- delivery_is_only_for_those_who_may_use_it stdout ----
+
+thread 'delivery_is_only_for_those_who_may_use_it' (22444) panicked at crates\sekisho-server\tests\delivery.rs:371:5:
+assertion `left == right` failed
+  left: 404
+ right: 200
+
+---- people_see_the_spend_that_counts_them stdout ----
+
+thread 'people_see_the_spend_that_counts_them' (13236) panicked at crates\sekisho-server\tests\delivery.rs:736:5:
+assertion `left == right` failed: 
+  left: 404
+ right: 200
+
+
+failures:
+    blobs_are_only_what_the_environment_delivers
+    delivery_carries_models_defaults_and_entries
+    delivery_is_only_for_those_who_may_use_it
+    package_registries_are_https_and_reach_the_delivery
+    people_see_the_spend_that_counts_them
+    quarantined_entries_are_listed_for_removal
+    references_are_checked_for_anyone_signed_in
+    the_revision_changes_when_anything_delivered_changes
+
+test result: FAILED. 0 passed; 8 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.71s
+
+error: test failed, to rerun pass `-p sekisho-server --test delivery`

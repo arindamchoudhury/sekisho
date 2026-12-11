@@ -1,0 +1,25 @@
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+warning: unused import: `super::*`
+ --> crates\sekisho-testkit\src\eventstream.rs:5:9
+  |
+5 |     use super::*;
+  |         ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0425]: cannot find function `frame` in this scope
+  --> crates\sekisho-testkit\src\eventstream.rs:18:17
+   |
+18 |         let f = frame("contentBlockDelta", payload);
+   |                 ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `message` in this scope
+  --> crates\sekisho-testkit\src\eventstream.rs:53:13
+   |
+53 |             message(&[], b""),
+   |             ^^^^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+warning: `sekisho-testkit` (lib test) generated 1 warning
+error: could not compile `sekisho-testkit` (lib test) due to 2 previous errors; 1 warning emitted
+warning: build failed, waiting for other jobs to finish...

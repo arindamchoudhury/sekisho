@@ -1,0 +1,28 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.07s
+     Running tests\ratelimit.rs (target\debug\deps\ratelimit-0c5800e0207b78be.exe)
+
+running 19 tests
+test an_unpriced_request_is_not_charged ... ok
+test precheck_with_zero_cost_charges_nothing ... ok
+test a_stream_that_ends_early_is_charged_an_estimate ... ok
+test a_claude_estimate_scales_the_answer ... ok
+test charge_records_exact_cost ... ok
+test a_complete_request_drops_its_tally ... ok
+test a_revoked_key_is_still_charged_for_its_last_request ... ok
+test an_estimate_without_an_admin_price_uses_the_catalog_copy ... ok
+test a_complete_request_with_an_admin_price_is_priced_by_sekisho ... ok
+test a_complete_request_without_an_admin_price_is_charged_the_catalog_cost ... ok
+test an_error_answer_is_not_charged ... ok
+test always_ok_but_charges_only_known_keys ... ok
+test a_brief_database_failure_does_not_lose_spend ... ok
+test a_missing_tally_charges_the_prompt_after_the_wait ... ok
+test a_stream_cut_before_any_text_is_charged_its_prompt ... ok
+test a_retry_never_charges_a_budget_twice ... ok
+test request_level_hits_addend_is_the_fallback ... ok
+test store_failure_still_answers_ok ... ok
+test the_answer_never_waits_for_the_database ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.19s
+
+EXIT 0

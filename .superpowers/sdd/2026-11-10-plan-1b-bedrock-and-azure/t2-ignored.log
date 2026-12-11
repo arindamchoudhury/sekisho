@@ -1,0 +1,21 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.68s
+     Running tests\api.rs (target\debug\deps\api-1d967befd726875c.exe)
+
+running 1 test
+test switching_to_cloud_identity_republishes_without_the_key ... FAILED
+
+failures:
+
+---- switching_to_cloud_identity_republishes_without_the_key stdout ----
+
+thread 'switching_to_cloud_identity_republishes_without_the_key' (4904) panicked at crates\sekisho-server\tests\api.rs:1197:5:
+assertion failed: before.body["yaml"].as_str().unwrap().contains("bedrock-key-123")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    switching_to_cloud_identity_republishes_without_the_key
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 3.23s
+
+error: test failed, to rerun pass `-p sekisho-server --test api`

@@ -1,0 +1,217 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+error[E0425]: cannot find type `Rates` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:11:77
+   |
+11 |     fn rates(input: i64, output: i64, cache_read: i64, cache_write: i64) -> Rates {
+   |                                                                             ^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `Rates` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:12:9
+   |
+12 |         Rates {
+   |         ^^^^^ not found in this scope
+
+error[E0425]: cannot find value `CATALOG_JSON` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:44:27
+   |
+44 |         let any_bedrock = CATALOG_JSON.contains("\"aws.bedrock\"");
+   |                           ^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `CATALOG_JSON` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:45:25
+   |
+45 |         let any_azure = CATALOG_JSON.contains("\"azure\"");
+   |                         ^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `CATALOG_JSON` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:56:20
+   |
+56 |         assert_eq!(CATALOG_JSON.len(), 784_448);
+   |                    ^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `CATALOG_JSON` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:57:18
+   |
+57 |         assert!(!CATALOG_JSON.contains('\r'));
+   |                  ^^^^^^^^^^^^ not found in this scope
+
+warning: unused import: `super::*`
+ --> crates\sekisho-hooks\src\catalog.rs:8:9
+  |
+8 |     use super::*;
+  |         ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `super::*`
+ --> crates\sekisho-hooks\src\tokens.rs:7:9
+  |
+7 |     use super::*;
+  |         ^^^^^^^^
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:23:27
+   |
+23 |             catalog_rates(ProviderKind::Anthropic, ApiFormat::Anthropic, "claude-fable-5"),
+   |                           ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:23:52
+   |
+23 |             catalog_rates(ProviderKind::Anthropic, ApiFormat::Anthropic, "claude-fable-5"),
+   |                                                    ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0425]: cannot find function `catalog_rates` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:23:13
+   |
+23 |             catalog_rates(ProviderKind::Anthropic, ApiFormat::Anthropic, "claude-fable-5"),
+   |             ^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:28:27
+   |
+28 |             catalog_rates(ProviderKind::OpenAi, ApiFormat::OpenAi, "gpt-4o-2024-08-06"),
+   |                           ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:28:49
+   |
+28 |             catalog_rates(ProviderKind::OpenAi, ApiFormat::OpenAi, "gpt-4o-2024-08-06"),
+   |                                                 ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0425]: cannot find function `catalog_rates` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:28:13
+   |
+28 |             catalog_rates(ProviderKind::OpenAi, ApiFormat::OpenAi, "gpt-4o-2024-08-06"),
+   |             ^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:32:27
+   |
+32 |             catalog_rates(ProviderKind::OpenAi, ApiFormat::OpenAi, "no-such-model"),
+   |                           ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:32:49
+   |
+32 |             catalog_rates(ProviderKind::OpenAi, ApiFormat::OpenAi, "no-such-model"),
+   |                                                 ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0425]: cannot find function `catalog_rates` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:32:13
+   |
+32 |             catalog_rates(ProviderKind::OpenAi, ApiFormat::OpenAi, "no-such-model"),
+   |             ^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:36:27
+   |
+36 |             catalog_rates(ProviderKind::OpenAiCompatible, ApiFormat::OpenAi, "gpt-4o"),
+   |                           ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:36:59
+   |
+36 |             catalog_rates(ProviderKind::OpenAiCompatible, ApiFormat::OpenAi, "gpt-4o"),
+   |                                                           ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0425]: cannot find function `catalog_rates` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:36:13
+   |
+36 |             catalog_rates(ProviderKind::OpenAiCompatible, ApiFormat::OpenAi, "gpt-4o"),
+   |             ^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:47:33
+   |
+47 |         assert_eq!(catalog_name(ProviderKind::Gemini), Some("gcp.gemini"));
+   |                                 ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0425]: cannot find function `catalog_name` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:47:20
+   |
+47 |         assert_eq!(catalog_name(ProviderKind::Gemini), Some("gcp.gemini"));
+   |                    ^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:48:33
+   |
+48 |         assert_eq!(catalog_name(ProviderKind::Bedrock), Some("aws.bedrock"));
+   |                                 ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0425]: cannot find function `catalog_name` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:48:20
+   |
+48 |         assert_eq!(catalog_name(ProviderKind::Bedrock), Some("aws.bedrock"));
+   |                    ^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:49:33
+   |
+49 |         assert_eq!(catalog_name(ProviderKind::Azure), Some("azure"));
+   |                                 ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0425]: cannot find function `catalog_name` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:49:20
+   |
+49 |         assert_eq!(catalog_name(ProviderKind::Azure), Some("azure"));
+   |                    ^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:50:33
+   |
+50 |         assert_eq!(catalog_name(ProviderKind::OpenAiCompatible), None);
+   |                                 ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0425]: cannot find function `catalog_name` in this scope
+  --> crates\sekisho-hooks\src\catalog.rs:50:20
+   |
+50 |         assert_eq!(catalog_name(ProviderKind::OpenAiCompatible), None);
+   |                    ^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `count_text` in this scope
+  --> crates\sekisho-hooks\src\tokens.rs:11:20
+   |
+11 |         assert_eq!(count_text("hello world"), 2);
+   |                    ^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `count_text` in this scope
+  --> crates\sekisho-hooks\src\tokens.rs:12:20
+   |
+12 |         assert_eq!(count_text(""), 0);
+   |                    ^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `claude_factor` in this scope
+  --> crates\sekisho-hooks\src\tokens.rs:31:24
+   |
+31 |             assert_eq!(claude_factor(model), factor, "{model}");
+   |                        ^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `answer_tokens` in this scope
+  --> crates\sekisho-hooks\src\tokens.rs:37:20
+   |
+37 |         assert_eq!(answer_tokens(10, "claude-sonnet-4-5"), 13);
+   |                    ^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `answer_tokens` in this scope
+  --> crates\sekisho-hooks\src\tokens.rs:38:20
+   |
+38 |         assert_eq!(answer_tokens(10, "claude-opus-4-7"), 16);
+   |                    ^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `answer_tokens` in this scope
+  --> crates\sekisho-hooks\src\tokens.rs:39:20
+   |
+39 |         assert_eq!(answer_tokens(10, "gpt-4o"), 10);
+   |                    ^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `answer_tokens` in this scope
+  --> crates\sekisho-hooks\src\tokens.rs:40:20
+   |
+40 |         assert_eq!(answer_tokens(5, "claude-sonnet-4-5"), 7); // 6.5 rounds up
+   |                    ^^^^^^^^^^^^^ not found in this scope
+
+Some errors have detailed explanations: E0422, E0425, E0433.
+For more information about an error, try `rustc --explain E0422`.
+warning: `sekisho-hooks` (lib test) generated 2 warnings
+error: could not compile `sekisho-hooks` (lib test) due to 33 previous errors; 2 warnings emitted

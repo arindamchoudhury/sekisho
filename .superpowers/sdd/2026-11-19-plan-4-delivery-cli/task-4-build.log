@@ -1,0 +1,4 @@
+   Compiling jsonc-parser v0.34.0
+   Compiling sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 25.15s

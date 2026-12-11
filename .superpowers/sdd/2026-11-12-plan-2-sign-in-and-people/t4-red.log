@@ -1,0 +1,843 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+error[E0432]: unresolved imports `sekisho_store::AuthFlow`, `sekisho_store::DevicePoll`, `sekisho_store::NewAuthRequest`, `sekisho_store::NewCode`, `sekisho_store::RefreshCheck`
+ --> crates\sekisho-store\tests\sign_in_state.rs:9:5
+  |
+9 |     AuthFlow, ChangeKind, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode, RefreshCheck,
+  |     ^^^^^^^^              ^^^^^^^^^^                   ^^^^^^^^^^^^^^  ^^^^^^^  ^^^^^^^^^^^^ no `RefreshCheck` in the root
+  |     |                     |                            |               |
+  |     |                     |                            |               no `NewCode` in the root
+  |     |                     |                            no `NewAuthRequest` in the root
+  |     |                     no `DevicePoll` in the root
+  |     no `AuthFlow` in the root
+  |
+help: a similar name exists in the module
+  |
+9 -     AuthFlow, ChangeKind, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode, RefreshCheck,
+9 +     AuthFlow, ChangeKind, DevicePoll, EnvironmentSpec, NewAuthRequest, NewModel, RefreshCheck,
+  |
+
+error[E0599]: no method named `begin_refresh` found for reference `&Store` in the current scope
+  --> crates\sekisho-store\tests\sign_in_state.rs:51:17
+   |
+51 |     match store.begin_refresh(token, CLI, at).await.unwrap() {
+   |                 ^^^^^^^^^^^^^ method not found in `&Store`
+
+error[E0599]: no method named `create_session` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\sign_in_state.rs:70:34
+   |
+70 |     let (session, token) = store.create_session(ada, CLI, t).await.unwrap();
+   |                                  ^^^^^^^^^^^^^^
+   |
+help: there is a method `end_session` with a similar name
+   |
+70 -     let (session, token) = store.create_session(ada, CLI, t).await.unwrap();
+70 +     let (session, token) = store.end_session(ada, CLI, t).await.unwrap();
+   |
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\sign_in_state.rs:82:23
+   |
+82 |     let check = store.begin_refresh(&token, CLI, later).await.unwrap();
+   |                       ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:100:28
+    |
+100 |     assert!(is_live(&store.begin_refresh(&new, CLI, later).await.unwrap()));
+    |                            ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:102:15
+    |
+102 |         store.begin_refresh(&new, "another-client", later).await.unwrap(),
+    |               ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:106:15
+    |
+106 |         store.begin_refresh("not-a-token", CLI, later).await.unwrap(),
+    |               ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `end_session_by_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:111:20
+    |
+111 |     assert!(!store.end_session_by_refresh(&new, "another-client", later).await.unwrap());
+    |                    ^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `end_session` with a similar name
+    |
+111 -     assert!(!store.end_session_by_refresh(&new, "another-client", later).await.unwrap());
+111 +     assert!(!store.end_session(&new, "another-client", later).await.unwrap());
+    |
+
+error[E0599]: no method named `end_session_by_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:112:19
+    |
+112 |     assert!(store.end_session_by_refresh(&new, CLI, later).await.unwrap());
+    |                   ^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `end_session` with a similar name
+    |
+112 -     assert!(store.end_session_by_refresh(&new, CLI, later).await.unwrap());
+112 +     assert!(store.end_session(&new, CLI, later).await.unwrap());
+    |
+
+error[E0599]: no method named `end_session_by_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:113:20
+    |
+113 |     assert!(!store.end_session_by_refresh(&new, CLI, later).await.unwrap());
+    |                    ^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `end_session` with a similar name
+    |
+113 -     assert!(!store.end_session_by_refresh(&new, CLI, later).await.unwrap());
+113 +     assert!(!store.end_session(&new, CLI, later).await.unwrap());
+    |
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:116:15
+    |
+116 |         store.begin_refresh(&new, CLI, later).await.unwrap(),
+    |               ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_session` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:126:32
+    |
+126 |     let (session, old) = store.create_session(ada, CLI, t).await.unwrap();
+    |                                ^^^^^^^^^^^^^^
+    |
+help: there is a method `end_session` with a similar name
+    |
+126 -     let (session, old) = store.create_session(ada, CLI, t).await.unwrap();
+126 +     let (session, old) = store.end_session(ada, CLI, t).await.unwrap();
+    |
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:130:15
+    |
+130 |         store.begin_refresh(&old, CLI, t1 + Duration::seconds(5)).await.unwrap(),
+    |               ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:134:28
+    |
+134 |     assert!(is_live(&store.begin_refresh(&new, CLI, t1 + Duration::seconds(6)).await.unwrap()));
+    |                            ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_session` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:142:32
+    |
+142 |     let (session, old) = store.create_session(ada, CLI, t).await.unwrap();
+    |                                ^^^^^^^^^^^^^^
+    |
+help: there is a method `end_session` with a similar name
+    |
+142 -     let (session, old) = store.create_session(ada, CLI, t).await.unwrap();
+142 +     let (session, old) = store.end_session(ada, CLI, t).await.unwrap();
+    |
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:147:15
+    |
+147 |         store.begin_refresh(&old, CLI, t1 + Duration::seconds(11)).await.unwrap(),
+    |               ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:153:15
+    |
+153 |         store.begin_refresh(&new, CLI, t1 + Duration::seconds(12)).await.unwrap(),
+    |               ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_session` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:163:28
+    |
+163 |     let (_, token) = store.create_session(ada, CLI, t).await.unwrap();
+    |                            ^^^^^^^^^^^^^^
+    |
+help: there is a method `end_session` with a similar name
+    |
+163 -     let (_, token) = store.create_session(ada, CLI, t).await.unwrap();
+163 +     let (_, token) = store.end_session(ada, CLI, t).await.unwrap();
+    |
+
+error[E0599]: no method named `create_session` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:167:36
+    |
+167 |     let (idle, idle_token) = store.create_session(ada, CLI, t1).await.unwrap();
+    |                                    ^^^^^^^^^^^^^^
+    |
+help: there is a method `end_session` with a similar name
+    |
+167 -     let (idle, idle_token) = store.create_session(ada, CLI, t1).await.unwrap();
+167 +     let (idle, idle_token) = store.end_session(ada, CLI, t1).await.unwrap();
+    |
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:169:28
+    |
+169 |     assert!(is_live(&store.begin_refresh(&token, CLI, t2).await.unwrap()));
+    |                            ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:173:15
+    |
+173 |         store.begin_refresh(&idle_token, CLI, late).await.unwrap(),
+    |               ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `begin_refresh` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:178:15
+    |
+178 |         store.begin_refresh(&idle_token, CLI, late).await.unwrap(),
+    |               ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_auth_request` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:198:23
+    |
+198 |     let state = store.save_auth_request(&sb, request(), t).await.unwrap();
+    |                       ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `take_auth_request` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:208:10
+    |
+207 |       let taken = store
+    |  _________________-
+208 | |         .take_auth_request(&sb, &state, t + Duration::minutes(9))
+    | |         -^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    | |_________|
+    |
+
+error[E0599]: no method named `take_auth_request` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:217:22
+    |
+217 |     assert_eq!(store.take_auth_request(&sb, &state, t).await.unwrap(), None);
+    |                      ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_auth_request` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:218:22
+    |
+218 |     let late = store.save_auth_request(&sb, request(), t).await.unwrap();
+    |                      ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `take_auth_request` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:221:14
+    |
+220 | /         store
+221 | |             .take_auth_request(&sb, &late, t + Duration::minutes(10))
+    | |             -^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    | |_____________|
+    |
+
+error[E0599]: no method named `take_auth_request` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:226:22
+    |
+226 |     assert_eq!(store.take_auth_request(&sb, "unknown", t).await.unwrap(), None);
+    |                      ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:234:22
+    |
+234 |     let code = store.save_code(new_code(), t).await.unwrap();
+    |                      ^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `take_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:241:10
+    |
+240 |       let grant = store
+    |  _________________-
+241 | |         .take_code(&code, t + Duration::seconds(59))
+    | |         -^^^^^^^^^ method not found in `TestStore`
+    | |_________|
+    |
+
+error[E0599]: no method named `take_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:250:22
+    |
+250 |     assert_eq!(store.take_code(&code, t).await.unwrap(), None);
+    |                      ^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:251:22
+    |
+251 |     let late = store.save_code(new_code(), t).await.unwrap();
+    |                      ^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `take_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:253:15
+    |
+253 |         store.take_code(&late, t + Duration::seconds(60)).await.unwrap(),
+    |               ^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_device` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:263:23
+    |
+263 |     let start = store.create_device(CLI, t).await.unwrap();
+    |                       ^^^^^^^^^^^^^
+    |
+help: there is a method `create_key` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\keys.rs:150:5
+    |
+150 | /     pub async fn create_key(
+151 | |         &self,
+152 | |         environment: &EnvName,
+153 | |         owner: Uuid,
+154 | |         name: &str,
+155 | |         expires_at: Option<OffsetDateTime>,
+156 | |     ) -> Result<(EnvKey, String)> {
+    | |_________________________________^
+
+error[E0599]: no method named `poll_device` found for reference `&TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:268:28
+    |
+268 |         async move { store.poll_device(&code, client, at).await.unwrap() }
+    |                            ^^^^^^^^^^^ method not found in `&TestStore`
+
+error[E0599]: no method named `poll_device` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:277:22
+    |
+277 |     assert_eq!(store.poll_device("unknown", CLI, t1).await.unwrap(), DevicePoll::Unknown);
+    |                      ^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `device_by_user_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:280:10
+    |
+279 |       let device = store
+    |  __________________-
+280 | |         .device_by_user_code(&start.user_code.to_lowercase(), t1)
+    | |         -^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    | |_________|
+    |
+
+error[E0599]: no method named `approve_device` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:286:11
+    |
+286 |     store.approve_device(&device, ada).await.unwrap();
+    |           ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `device_by_user_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:288:22
+    |
+288 |     assert_eq!(store.device_by_user_code(&start.user_code, t1).await.unwrap(), None);
+    |                      ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_device` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:294:23
+    |
+294 |     let other = store.create_device(CLI, t).await.unwrap();
+    |                       ^^^^^^^^^^^^^
+    |
+help: there is a method `create_key` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\keys.rs:150:5
+    |
+150 | /     pub async fn create_key(
+151 | |         &self,
+152 | |         environment: &EnvName,
+153 | |         owner: Uuid,
+154 | |         name: &str,
+155 | |         expires_at: Option<OffsetDateTime>,
+156 | |     ) -> Result<(EnvKey, String)> {
+    | |_________________________________^
+
+error[E0599]: no method named `device_by_user_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:295:25
+    |
+295 |     let pending = store.device_by_user_code(&other.user_code, t).await.unwrap().unwrap();
+    |                         ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_auth_request` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:297:10
+    |
+296 |       let state = store
+    |  _________________-
+297 | |         .save_auth_request(
+    | |         -^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    | |_________|
+    |
+
+error[E0599]: no method named `take_auth_request` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:309:23
+    |
+309 |     let taken = store.take_auth_request(&sb, &state, t).await.unwrap().unwrap();
+    |                       ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `deny_device` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:311:11
+    |
+311 |     store.deny_device(&pending).await.unwrap();
+    |           ^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `poll_device` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:313:15
+    |
+313 |         store.poll_device(&other.device_code, CLI, t).await.unwrap(),
+    |               ^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_device` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:317:22
+    |
+317 |     let late = store.create_device(CLI, t).await.unwrap();
+    |                      ^^^^^^^^^^^^^
+    |
+help: there is a method `create_key` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\keys.rs:150:5
+    |
+150 | /     pub async fn create_key(
+151 | |         &self,
+152 | |         environment: &EnvName,
+153 | |         owner: Uuid,
+154 | |         name: &str,
+155 | |         expires_at: Option<OffsetDateTime>,
+156 | |     ) -> Result<(EnvKey, String)> {
+    | |_________________________________^
+
+error[E0599]: no method named `device_by_user_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:319:22
+    |
+319 |     assert_eq!(store.device_by_user_code(&late.user_code, expired).await.unwrap(), None);
+    |                      ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `poll_device` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:321:15
+    |
+321 |         store.poll_device(&late.device_code, CLI, expired).await.unwrap(),
+    |               ^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_device` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:338:26
+    |
+338 |         let code = store.create_device(CLI, t).await.unwrap().user_code;
+    |                          ^^^^^^^^^^^^^
+    |
+help: there is a method `create_key` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\keys.rs:150:5
+    |
+150 | /     pub async fn create_key(
+151 | |         &self,
+152 | |         environment: &EnvName,
+153 | |         owner: Uuid,
+154 | |         name: &str,
+155 | |         expires_at: Option<OffsetDateTime>,
+156 | |     ) -> Result<(EnvKey, String)> {
+    | |_________________________________^
+
+error[E0599]: no method named `device_by_user_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:352:23
+    |
+352 |     let found = store.device_by_user_code(&typed, t).await.unwrap().expect("found");
+    |                       ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `device_by_user_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:355:19
+    |
+355 |     assert!(store.device_by_user_code(&squashed, t).await.unwrap().is_some());
+    |                   ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `device_by_user_code` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:357:26
+    |
+357 |         assert_eq!(store.device_by_user_code(bad, t).await.unwrap(), None, "{bad}");
+    |                          ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:366:37
+    |
+366 |     let (first, expires_at) = store.create_setup_link(ada.id, true, t).await.unwrap();
+    |                                     ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:368:23
+    |
+368 |     let found = store.setup_link(&first, t + Duration::days(1)).await.unwrap();
+    |                       ^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:371:29
+    |
+371 |     let (second, _) = store.create_setup_link(ada.id, false, t).await.unwrap();
+    |                             ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:372:22
+    |
+372 |     assert_eq!(store.setup_link(&first, t).await.unwrap(), None);
+    |                      ^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:378:23
+    |
+378 |     let found = store.setup_link(&second, t).await.unwrap();
+    |                       ^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `use_setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:380:19
+    |
+380 |     assert!(store.use_setup_link(&second, t + Duration::days(2)).await.unwrap());
+    |                   ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `use_setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:381:20
+    |
+381 |     assert!(!store.use_setup_link(&second, t + Duration::days(2)).await.unwrap());
+    |                    ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:382:22
+    |
+382 |     assert_eq!(store.setup_link(&second, t).await.unwrap(), None);
+    |                      ^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:384:28
+    |
+384 |     let (third, _) = store.create_setup_link(ada.id, false, t).await.unwrap();
+    |                            ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:386:22
+    |
+386 |     assert_eq!(store.setup_link(&third, late).await.unwrap(), None);
+    |                      ^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `use_setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:387:20
+    |
+387 |     assert!(!store.use_setup_link(&third, late).await.unwrap());
+    |                    ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `setup_link` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:388:22
+    |
+388 |     assert_eq!(store.setup_link("unknown", t).await.unwrap(), None);
+    |                      ^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `setup_completed` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:395:20
+    |
+395 |     assert!(!store.setup_completed().await.unwrap());
+    |                    ^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `complete_setup` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:396:11
+    |
+396 |     store.complete_setup(t).await.unwrap();
+    |           ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `setup_completed` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:397:19
+    |
+397 |     assert!(store.setup_completed().await.unwrap());
+    |                   ^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `complete_setup` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:398:19
+    |
+398 |     assert!(store.complete_setup(t).await.is_err());
+    |                   ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `dex_client_secret` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:400:24
+    |
+400 |     let secret = store.dex_client_secret(&sb).await.unwrap();
+    |                        ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `dex_client_secret` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:402:22
+    |
+402 |     assert_eq!(store.dex_client_secret(&sb).await.unwrap(), secret);
+    |                      ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `active_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:415:19
+    |
+415 |     assert!(store.active_signing_key(&sb, t).await.unwrap().is_none());
+    |                   ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `rotate_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:417:19
+    |
+417 |     assert!(store.rotate_signing_key(&sb, t, false).await.unwrap());
+    |                   ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no variant, associated function, or constant named `SigningKeys` found for enum `ChangeKind` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:418:56
+    |
+418 |     assert_eq!(next_change(&mut rx).await, ChangeKind::SigningKeys);
+    |                                                        ^^^^^^^^^^^ variant, associated function, or constant not found in `ChangeKind`
+
+error[E0599]: no method named `active_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:420:23
+    |
+420 |     let first = store.active_signing_key(&sb, t).await.unwrap().expect("a key");
+    |                       ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `published_keys` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:421:22
+    |
+421 |     assert_eq!(store.published_keys(t).await.unwrap(), [first.public()]);
+    |                      ^^^^^^^^^^^^^^
+    |
+help: there is a method `list_keys` with a similar name
+    |
+421 -     assert_eq!(store.published_keys(t).await.unwrap(), [first.public()]);
+421 +     assert_eq!(store.list_keys(t).await.unwrap(), [first.public()]);
+    |
+
+error[E0599]: no method named `rotate_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:427:20
+    |
+427 |     assert!(!store.rotate_signing_key(&sb, t + Duration::days(1), false).await.unwrap());
+    |                    ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `rotate_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:431:19
+    |
+431 |     assert!(store.rotate_signing_key(&sb, t1, true).await.unwrap());
+    |                   ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `active_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:432:22
+    |
+432 |     assert_eq!(store.active_signing_key(&sb, t1).await.unwrap().unwrap().kid(), first.kid());
+    |                      ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `published_keys` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:433:27
+    |
+433 |     let published = store.published_keys(t1).await.unwrap();
+    |                           ^^^^^^^^^^^^^^
+    |
+help: there is a method `list_keys` with a similar name
+    |
+433 -     let published = store.published_keys(t1).await.unwrap();
+433 +     let published = store.list_keys(t1).await.unwrap();
+    |
+
+error[E0599]: no method named `active_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:436:10
+    |
+435 |       let second = store
+    |  __________________-
+436 | |         .active_signing_key(&sb, t1 + Duration::seconds(60))
+    | |         -^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    | |_________|
+    |
+
+error[E0599]: no method named `published_keys` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:450:22
+    |
+450 |     let soon = store.published_keys(switched + Duration::minutes(64)).await.unwrap();
+    |                      ^^^^^^^^^^^^^^
+    |
+help: there is a method `list_keys` with a similar name
+    |
+450 -     let soon = store.published_keys(switched + Duration::minutes(64)).await.unwrap();
+450 +     let soon = store.list_keys(switched + Duration::minutes(64)).await.unwrap();
+    |
+
+error[E0599]: no method named `published_keys` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:453:27
+    |
+453 |     assert_eq!(kids(store.published_keys(gone).await.unwrap()), [second.kid().to_owned()]);
+    |                           ^^^^^^^^^^^^^^
+    |
+help: there is a method `list_keys` with a similar name
+    |
+453 -     assert_eq!(kids(store.published_keys(gone).await.unwrap()), [second.kid().to_owned()]);
+453 +     assert_eq!(kids(store.list_keys(gone).await.unwrap()), [second.kid().to_owned()]);
+    |
+
+error[E0599]: no method named `rotate_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:454:11
+    |
+454 |     store.rotate_signing_key(&sb, gone, false).await.unwrap();
+    |           ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `rotate_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:461:20
+    |
+461 |     assert!(!store.rotate_signing_key(&sb, switched + Duration::days(29), false).await.unwrap());
+    |                    ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `rotate_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:462:19
+    |
+462 |     assert!(store.rotate_signing_key(&sb, switched + Duration::days(30), false).await.unwrap());
+    |                   ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `rotate_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:470:15
+    |
+470 |         store.rotate_signing_key(&sb, t, false),
+    |               ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `rotate_signing_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:471:15
+    |
+471 |         store.rotate_signing_key(&sb, t, false)
+    |               ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `published_keys` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:474:22
+    |
+474 |     assert_eq!(store.published_keys(t).await.unwrap().len(), 1);
+    |                      ^^^^^^^^^^^^^^
+    |
+help: there is a method `list_keys` with a similar name
+    |
+474 -     assert_eq!(store.published_keys(t).await.unwrap().len(), 1);
+474 +     assert_eq!(store.list_keys(t).await.unwrap().len(), 1);
+    |
+
+error[E0599]: no method named `save_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:481:11
+    |
+481 |     store.save_dex_token(&sb, ada, "dex-refresh-one").await.unwrap();
+    |           ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `lock_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:488:27
+    |
+488 |     let mut first = store.lock_dex_token(&sb, ada).await.unwrap();
+    |                           ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `lock_dex_token` found for struct `Store` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:493:30
+    |
+493 |             let lock = store.lock_dex_token(&sb, ada).await.unwrap();
+    |                              ^^^^^^^^^^^^^^ method not found in `Store`
+
+error[E0599]: no method named `lock_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:503:26
+    |
+503 |     let mut lock = store.lock_dex_token(&sb, ada).await.unwrap();
+    |                          ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `lock_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:506:22
+    |
+506 |     assert_eq!(store.lock_dex_token(&sb, ada).await.unwrap().token(), None);
+    |                      ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:508:11
+    |
+508 |     store.save_dex_token(&sb, ada, "dex-refresh-three").await.unwrap();
+    |           ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:509:11
+    |
+509 |     store.save_dex_token(&sb, ada, "dex-refresh-four").await.unwrap();
+    |           ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `lock_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:511:15
+    |
+511 |         store.lock_dex_token(&sb, ada).await.unwrap().token(),
+    |               ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `delete_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:514:11
+    |
+514 |     store.delete_dex_token(&ada).await.unwrap();
+    |           ^^^^^^^^^^^^^^^^
+    |
+help: there is a method `delete_model` with a similar name
+    |
+514 -     store.delete_dex_token(&ada).await.unwrap();
+514 +     store.delete_model(&ada).await.unwrap();
+    |
+
+error[E0599]: no method named `lock_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:515:22
+    |
+515 |     assert_eq!(store.lock_dex_token(&sb, ada).await.unwrap().token(), None);
+    |                      ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:518:11
+    |
+518 |     store.save_dex_token(&sb, ada, "dex-refresh-five").await.unwrap();
+    |           ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `lock_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:520:22
+    |
+520 |     assert_eq!(store.lock_dex_token(&sb, ada).await.unwrap().token(), None);
+    |                      ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_dex_token` found for reference `&TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:546:23
+    |
+546 |                 store.save_dex_token(sb, id, "dex-token").await.unwrap();
+    |                       ^^^^^^^^^^^^^^ method not found in `&TestStore`
+
+error[E0599]: no method named `claim_idp_checks` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:560:22
+    |
+560 |     assert_eq!(store.claim_idp_checks(t, 10).await.unwrap(), [ada]);
+    |                      ^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `claim_idp_checks` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:561:19
+    |
+561 |     assert!(store.claim_idp_checks(t + Duration::hours(1), 10).await.unwrap().is_empty());
+    |                   ^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `claim_idp_checks` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:563:22
+    |
+563 |     assert_eq!(store.claim_idp_checks(next_day, 10).await.unwrap(), [ada]);
+    |                      ^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `release_idp_check` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:564:11
+    |
+564 |     store.release_idp_check(&ada).await.unwrap();
+    |           ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `claim_idp_checks` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:565:22
+    |
+565 |     assert_eq!(store.claim_idp_checks(next_day, 10).await.unwrap(), [ada]);
+    |                      ^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `create_session` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:568:30
+    |
+568 |     let (session, _) = store.create_session(ada, CLI, t).await.unwrap();
+    |                              ^^^^^^^^^^^^^^
+    |
+help: there is a method `end_session` with a similar name
+    |
+568 -     let (session, _) = store.create_session(ada, CLI, t).await.unwrap();
+568 +     let (session, _) = store.end_session(ada, CLI, t).await.unwrap();
+    |
+
+error[E0599]: no method named `mark_idp_refused` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:570:11
+    |
+570 |     store.mark_idp_refused(ada, t).await.unwrap();
+    |           ^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `lock_dex_token` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:578:22
+    |
+578 |     assert_eq!(store.lock_dex_token(&sb, ada).await.unwrap().token(), None);
+    |                      ^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `claim_idp_checks` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:587:15
+    |
+587 |         store.claim_idp_checks(later, 20),
+    |               ^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `claim_idp_checks` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\sign_in_state.rs:588:15
+    |
+588 |         store.claim_idp_checks(later, 20)
+    |               ^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+Some errors have detailed explanations: E0432, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `sekisho-store` (test "sign_in_state") due to 111 previous errors

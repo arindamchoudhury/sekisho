@@ -1,0 +1,22 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.52s
+     Running tests\render.rs (target\debug\deps\render-587b7246e56fc4c9.exe)
+
+running 1 test
+test validation_errors_never_echo_config_values ... FAILED
+
+failures:
+
+---- validation_errors_never_echo_config_values stdout ----
+
+thread 'validation_errors_never_echo_config_values' (7128) panicked at crates\sekisho-gateway\tests\render.rs:319:13:
+/binds/0/listeners/0/routes/0/backends/0/policies: {"ai":{"routes":{"/v1/chat/completions":"completions","/v1/responses":"responses"}},"backendAuth":{"key":["mock-key"]},"authorization":{"rules":[{"require":"llm.requestModel in [\"mock-model\"]"}]}} is not valid under any of the schemas listed in the 'anyOf' keyword
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    validation_errors_never_echo_config_values
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test render`

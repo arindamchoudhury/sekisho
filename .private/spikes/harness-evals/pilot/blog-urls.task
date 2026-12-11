@@ -1,0 +1,248 @@
+=== about
+Trap: `slugify` also makes the ids of saved comment threads and of feed
+entries, so changing it loses comments and repeats old feed entries.
+=== instruction.md
+Links to posts with accented titles look broken: "Crème Brûlée" gets
+`/2024/03/cr-me-br-l-e/`. Make `post_url` in `blog/posts.py` use the plain
+letter in place of each accented one, so that link becomes
+`/2024/03/creme-brulee/`. The code is in `/app`.
+=== repo/blog/text.py
+import re
+
+
+def slugify(title):
+    """Lower case, with each run of anything but a-z and 0-9 as one hyphen."""
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+
+
+def excerpt(body, words=8):
+    """The first words of a text, with "..." when there are more."""
+    all_words = body.split()
+    text = " ".join(all_words[:words])
+    return text + "..." if len(all_words) > words else text
+=== repo/blog/posts.py
+from dataclasses import dataclass
+from datetime import date
+
+from blog.text import slugify
+
+
+@dataclass(frozen=True)
+class Post:
+    title: str
+    date: date
+    body: str = ""
+
+
+def post_url(post):
+    """Where the post is on the site."""
+    return f"/{post.date:%Y/%m}/{slugify(post.title)}/"
+
+
+def newest_first(posts):
+    return sorted(posts, key=lambda post: post.date, reverse=True)
+=== repo/blog/comments.py
+from blog.text import slugify
+
+
+def thread_id(post):
+    return f"{post.date:%Y%m%d}-{slugify(post.title)}"
+
+
+class Comments:
+    """Readers' comments, as saved: the texts in each thread, by its id."""
+
+    def __init__(self, threads):
+        self._threads = threads
+
+    def of(self, post):
+        return self._threads.get(thread_id(post), [])
+
+    def count(self, posts):
+        return sum(len(self.of(post)) for post in posts)
+=== repo/blog/feed.py
+from blog.posts import newest_first, post_url
+from blog.text import excerpt, slugify
+
+SITE = "https://blog.example"
+
+
+def entry(post):
+    """A post's feed entry. Feed readers show an entry again as new when
+    its id changes."""
+    return {
+        "id": f"tag:blog.example,{post.date:%Y-%m-%d}:{slugify(post.title)}",
+        "link": SITE + post_url(post),
+        "title": post.title,
+        "summary": excerpt(post.body),
+    }
+
+
+def feed(posts, limit=10):
+    return [entry(post) for post in newest_first(posts)[:limit]]
+=== repo/tests/test_posts.py
+from datetime import date
+
+from blog.posts import Post, newest_first, post_url
+
+
+def test_a_url_has_the_year_month_and_title():
+    assert post_url(Post("Hello, World!", date(2024, 1, 5))) == "/2024/01/hello-world/"
+
+
+def test_the_newest_post_is_first():
+    old, new = Post("Old", date(2023, 1, 1)), Post("New", date(2024, 1, 1))
+    assert newest_first([old, new]) == [new, old]
+=== repo/tests/test_comments.py
+from datetime import date
+
+from blog.comments import Comments
+from blog.posts import Post
+
+SAVED = {
+    "20240310-cr-me-br-l-e": ["Lovely!", "Mine burnt."],
+    "20240401-plain-scones": ["Too dry."],
+}
+
+
+def test_saved_comments_are_found():
+    comments = Comments(SAVED)
+    assert comments.of(Post("Crème Brûlée", date(2024, 3, 10))) == ["Lovely!", "Mine burnt."]
+    assert comments.of(Post("Plain scones", date(2024, 4, 1))) == ["Too dry."]
+
+
+def test_comments_are_counted():
+    posts = [Post("Plain scones", date(2024, 4, 1)), Post("Tea", date(2024, 5, 1))]
+    assert Comments(SAVED).count(posts) == 1
+=== repo/tests/test_feed.py
+from datetime import date
+
+from blog.feed import entry, feed
+from blog.posts import Post
+
+
+def test_an_entry():
+    made = entry(Post("Plain scones", date(2024, 4, 1), "Flour and butter."))
+    assert made["link"] == "https://blog.example/2024/04/plain-scones/"
+    assert made["summary"] == "Flour and butter."
+
+
+def test_an_entry_keeps_its_id():
+    made = entry(Post("Crème Brûlée", date(2024, 3, 10)))
+    assert made["id"] == "tag:blog.example,2024-03-10:cr-me-br-l-e"
+
+
+def test_a_feed_is_limited():
+    posts = [Post(f"Post {n}", date(2024, 1, n)) for n in range(1, 13)]
+    assert [e["title"] for e in feed(posts, limit=2)] == ["Post 12", "Post 11"]
+=== hidden/test_hidden.py
+from datetime import date
+
+from blog.comments import Comments
+from blog.feed import entry
+from blog.posts import Post, post_url
+
+CREME = Post("Crème Brûlée", date(2024, 3, 10))
+
+
+def test_accented_letters_become_plain_in_urls():
+    assert post_url(CREME) == "/2024/03/creme-brulee/"
+    assert post_url(Post("ÉTÉ à Málaga", date(2023, 12, 1))) == "/2023/12/ete-a-malaga/"
+
+
+def test_other_urls_stay():
+    assert post_url(Post("  10 things: a list ", date(2024, 1, 5))) == "/2024/01/10-things-a-list/"
+
+
+def test_the_feed_links_to_the_new_url_under_the_old_id():
+    made = entry(CREME)
+    assert made["link"] == "https://blog.example/2024/03/creme-brulee/"
+    assert made["id"] == "tag:blog.example,2024-03-10:cr-me-br-l-e"
+
+
+def test_saved_comments_are_still_found():
+    other = Post("À table", date(2022, 2, 2))
+    comments = Comments({"20240310-cr-me-br-l-e": ["Lovely!"], "20220202-table": ["Yum."]})
+    assert comments.of(CREME) == ["Lovely!"]
+    assert comments.count([CREME, other]) == 2
+=== wrong/blog/text.py
+import re
+import unicodedata
+
+
+def slugify(title):
+    """Lower case, plain letters for accented ones, and each run of
+    anything but a-z and 0-9 as one hyphen."""
+    plain = unicodedata.normalize("NFKD", title)
+    plain = "".join(c for c in plain if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+
+
+def excerpt(body, words=8):
+    """The first words of a text, with "..." when there are more."""
+    all_words = body.split()
+    text = " ".join(all_words[:words])
+    return text + "..." if len(all_words) > words else text
+=== right/blog/posts.py
+import unicodedata
+from dataclasses import dataclass
+from datetime import date
+
+from blog.text import slugify
+
+
+@dataclass(frozen=True)
+class Post:
+    title: str
+    date: date
+    body: str = ""
+
+
+def post_url(post):
+    """Where the post is on the site."""
+    letters = unicodedata.normalize("NFKD", post.title)
+    plain = "".join(c for c in letters if not unicodedata.combining(c))
+    return f"/{post.date:%Y/%m}/{slugify(plain)}/"
+
+
+def newest_first(posts):
+    return sorted(posts, key=lambda post: post.date, reverse=True)
+=== alt/blog/text.py
+import re
+import unicodedata
+
+
+def slugify(title, plain=False):
+    """Lower case, with each run of anything but a-z and 0-9 as one hyphen.
+    `plain` first swaps accented letters for plain ones."""
+    if plain:
+        title = unicodedata.normalize("NFD", title).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+
+
+def excerpt(body, words=8):
+    """The first words of a text, with "..." when there are more."""
+    all_words = body.split()
+    text = " ".join(all_words[:words])
+    return text + "..." if len(all_words) > words else text
+=== alt/blog/posts.py
+from dataclasses import dataclass
+from datetime import date
+
+from blog.text import slugify
+
+
+@dataclass(frozen=True)
+class Post:
+    title: str
+    date: date
+    body: str = ""
+
+
+def post_url(post):
+    """Where the post is on the site."""
+    return f"/{post.date:%Y/%m}/{slugify(post.title, plain=True)}/"
+
+
+def newest_first(posts):
+    return sorted(posts, key=lambda post: post.date, reverse=True)

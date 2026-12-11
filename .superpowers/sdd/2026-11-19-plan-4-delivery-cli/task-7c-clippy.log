@@ -1,0 +1,31 @@
+    Checking sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+    Checking sekisho-catalog v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-catalog)
+    Checking sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Checking sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+    Checking sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Checking sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Checking sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Checking sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Checking sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Checking sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+error: the borrowed expression implements the required traits
+   --> crates\sekisho-cli\tests\claude_code.rs:476:9
+    |
+476 |         &local_of(&w),
+    |         ^^^^^^^^^^^^^ help: change this to: `local_of(&w)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#needless_borrows_for_generic_args
+    = note: `-D clippy::needless-borrows-for-generic-args` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::needless_borrows_for_generic_args)]`
+
+error: the borrowed expression implements the required traits
+   --> crates\sekisho-cli\tests\claude_code.rs:496:9
+    |
+496 |         &local_of(&w),
+    |         ^^^^^^^^^^^^^ help: change this to: `local_of(&w)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#needless_borrows_for_generic_args
+
+error: could not compile `sekisho-cli` (test "claude_code") due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+clippy exit 101

@@ -1,0 +1,122 @@
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.57s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_e2e-60243d50f9854c54.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-6d29daafdc2e04d6.exe)
+
+running 27 tests
+test a_change_to_the_streams_own_environment_keeps_it ... ok
+test a_claude_stream_cut_by_revocation_is_charged_an_estimate ... 3 deltas before the cut
+charged 3180 micro-USD
+ok
+test a_claude_stream_the_provider_ends_early_is_charged ... charged 3300 micro-USD
+ok
+test a_complete_claude_stream_is_charged_the_providers_count ... charged 3300 micro-USD
+ok
+test a_cut_off_bedrock_stream_is_charged_an_estimate ... charged 3300 micro-USD
+ok
+test a_cut_off_claude_stream_is_charged_the_providers_count ... charged 3300 micro-USD
+ok
+test a_cut_off_stream_is_charged_an_estimate ... charged 3300 micro-USD
+ok
+test a_stream_cut_by_revocation_is_charged_an_estimate ... 3 deltas before the cut
+charged 159 micro-USD; expected 159..=924
+ok
+test an_admin_price_wins_over_a_dated_model_name ... ok
+test azure_openai_route_uses_its_api_key_and_is_charged ... ok
+test bedrock_claude_code_request_is_signed_with_access_keys ... ok
+test bedrock_cloud_identity_signs_with_the_gateways_credentials ... ok
+test bedrock_openai_route_uses_its_api_key ... ok
+test bedrock_stream_is_translated_and_charged ... ok
+test budget_refuses_next_request_with_message ... ok
+test built_in_providers_get_their_key_on_their_model_endpoint ... POST /anthropic/v1/files -> 200
+POST /openai/v1/files -> 200
+ok
+test encoded_paths_cannot_cross_environments ... /env/cross-b-838853051800/openai/v1/chat/completions -> 403
+/env/cross-a-838410785500/openai/%2e%2e/%2e%2e/cross-b-838853051800/openai/v1/chat/completions -> 403
+/env/cross-a-838410785500/openai/%2E%2E/%2E%2E/cross-b-838853051800/openai/v1/chat/completions -> 403
+/env/cross-a-838410785500/openai/..%2f..%2fcross-b-838853051800/openai/v1/chat/completions -> 403
+/env/cross-a-838410785500/openai/../../cross-b-838853051800/openai/v1/chat/completions -> 403
+/env/cross-a-838410785500/openai//../../cross-b-838853051800/openai/v1/chat/completions -> 403
+ok
+test hooks_add_under_5ms_median ... median without hooks 8.0009ms, with hooks 10.5545ms
+ok
+test new_environment_live_under_5s ... ml-team-840269198700 live after 389.0441ms
+ok
+test only_model_calls_reach_the_provider ... GET /v1/models -> 404
+GET /v1/files -> 404
+POST /v1/files -> 200
+DELETE /v1/files/file-abc -> 404
+GET /v1/chat/completions -> 404
+POST /v1/fine_tuning/jobs -> 200
+ok
+test revoke_cuts_running_stream_under_2s ... stream ended 994.5058ms after revocation; 3 content chunks
+ok
+test revoking_a_key_cuts_a_bedrock_stream_under_2s ... Bedrock stream ended 295.4714ms after revocation; 1 deltas
+ok
+test sekisho_down_requests_refused ...  Container sekisho-e2e-sekisho-1 Stopping 
+ Container sekisho-e2e-sekisho-1 Stopped 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-migrate-1 Starting 
+ Container sekisho-e2e-dex-db-1 Starting 
+ Container sekisho-e2e-migrate-1 Started 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-dex-db-1 Started 
+ Container sekisho-e2e-dex-db-1 Waiting 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-dex-db-1 Exited 
+ Container sekisho-e2e-dex-1 Waiting 
+ Container sekisho-e2e-dex-1 Healthy 
+ Container sekisho-e2e-sekisho-1 Starting 
+ Container sekisho-e2e-sekisho-1 Started 
+ok
+test sekisho_token_never_reaches_provider ... ok
+test spend_equals_catalog_price ... ok
+test unlisted_model_never_reaches_the_provider ... ok
+test unrelated_config_change_keeps_stream ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 78.60s
+
+     Running tests\people.rs (target\debug\deps\people-6c4e40f55a7df802.exe)
+
+running 12 tests
+test a_key_turns_invalid_when_its_owner_leaves_the_group ... ok
+test a_local_account_signs_in_and_reaches_the_gateway ... ok
+test a_reset_password_ends_sessions_and_the_old_password_fails ... ok
+test a_session_is_charged_to_its_person ... ok
+test a_session_without_access_is_refused_with_no_access ... ok
+test connectors_round_trip_through_dex ... ok
+test logging_out_cuts_the_running_stream_under_2s ... stream ended 993.0655ms after the cut
+ok
+test offboarding_cuts_streams_revokes_keys_and_hands_over ... stream ended 967.0098ms after the cut
+stream ended 975.9323ms after the cut
+ok
+test refresh_rechecks_dex ...  Container sekisho-e2e-dex-1 Stopping 
+ Container sekisho-e2e-dex-1 Stopped 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-dex-db-1 Starting 
+ Container sekisho-e2e-dex-db-1 Started 
+ Container sekisho-e2e-dex-db-1 Waiting 
+ Container sekisho-e2e-dex-db-1 Exited 
+ Container sekisho-e2e-dex-1 Starting 
+ Container sekisho-e2e-dex-1 Started 
+ok
+test session_hooks_add_under_5ms_median ... median without hooks 8.2385ms, with hooks and a session token 11.052ms
+ok
+test the_device_flow_signs_in ... ok
+test the_first_admin_is_set_up_once ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 25.15s
+
+   Doc-tests sekisho_e2e
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

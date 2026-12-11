@@ -1,0 +1,70 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.54s
+     Running tests\extproc.rs (target\debug\deps\extproc-dee8710a6b43cfab.exe)
+
+running 12 tests
+test ending_a_session_cuts_its_stream ... ok
+test disabling_the_user_cuts_their_stream ... ok
+test requests_get_an_id_in_dynamic_metadata ... ok
+test every_phase_is_answered_and_chunks_are_echoed_in_order ... ok
+test unknown_or_missing_keys_are_refused_at_headers ... ok
+test an_invalid_key_cuts_its_stream ... ok
+test stream_cut_after_revocation ... ok
+test the_providers_counts_are_tallied ... ok
+test an_expiring_token_keeps_its_stream ... ok
+test suspended_and_expired_keys_are_cut_with_their_reason ... ok
+test a_revoked_stream_is_tallied_too ... ok
+test answer_text_is_tallied_when_the_stream_ends ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.95s
+
+     Running tests\ratelimit.rs (target\debug\deps\ratelimit-87340edda41c9704.exe)
+
+running 27 tests
+test a_revoked_key_is_still_charged_for_its_last_request ... ok
+test a_claude_estimate_scales_the_answer ... ok
+test a_brief_database_failure_does_not_lose_spend ... ok
+test a_report_without_output_is_estimated_once_the_stream_ends ... ok
+test a_call_without_a_person_charges_nothing ... FAILED
+test a_stream_that_ends_early_is_charged_an_estimate ... ok
+test a_session_is_charged_to_its_person ... ok
+test a_key_is_charged_to_its_key_and_owner ... ok
+test a_complete_request_without_an_admin_price_is_charged_the_catalog_cost ... ok
+test a_complete_request_drops_its_tally ... ok
+test a_complete_request_with_an_admin_price_is_priced_by_sekisho ... ok
+test a_late_report_is_not_charged_twice ... ok
+test a_missing_tally_charges_the_prompt ... ok
+test a_retry_never_charges_a_budget_twice ... ok
+test a_stream_cut_before_any_text_is_charged_its_prompt ... ok
+test a_report_of_the_streams_start_count_is_estimated ... ok
+test always_ok_but_charges_only_known_keys ... ok
+test an_answer_that_never_started_is_not_charged ... ok
+test an_error_answer_is_not_charged ... ok
+test an_estimate_uses_the_counts_the_provider_streamed ... ok
+test an_estimate_without_an_admin_price_uses_the_catalog_copy ... ok
+test charge_records_exact_cost ... ok
+test an_unpriced_request_is_not_charged ... ok
+test request_level_hits_addend_is_the_fallback ... ok
+test store_failure_still_answers_ok ... ok
+test precheck_with_zero_cost_charges_nothing ... ok
+test the_answer_never_waits_for_the_database ... ok
+
+failures:
+
+---- a_call_without_a_person_charges_nothing stdout ----
+
+thread 'a_call_without_a_person_charges_nothing' (25472) panicked at crates\sekisho-hooks\tests\ratelimit.rs:868:5:
+assertion `left == right` failed
+  left: [MicroUsd(18000), MicroUsd(13500), MicroUsd(0)]
+ right: [MicroUsd(0), MicroUsd(0), MicroUsd(0)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_call_without_a_person_charges_nothing
+
+test result: FAILED. 26 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.50s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test ratelimit`
+error: 1 target failed:
+    `-p sekisho-hooks --test ratelimit`

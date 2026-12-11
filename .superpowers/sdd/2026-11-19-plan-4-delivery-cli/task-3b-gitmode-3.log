@@ -1,0 +1,17 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.82s
+     Running tests\git_mode.rs (target\debug\deps\git_mode-d4a83aa48e8cb94f.exe)
+
+running 10 tests
+test the_github_token_is_never_answered ... ok
+test the_api_refuses_edits_in_git_mode ... ok
+test a_proposal_is_checked_first ... ok
+test turning_git_mode_off_keeps_the_environments ... ok
+test git_mode_applies_the_repository ... ok
+test a_sync_never_deletes_an_environment ... ok
+test a_bad_file_keeps_its_environment ... ok
+test each_new_commit_is_applied ... ok
+test a_delete_proposal_removes_the_file ... ok
+test a_proposal_opens_a_pull_request ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.84s
+

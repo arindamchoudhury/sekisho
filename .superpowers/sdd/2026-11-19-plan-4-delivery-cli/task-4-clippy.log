@@ -1,0 +1,20 @@
+    Checking sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+    Checking winnow v1.0.5
+    Checking toml_writer v1.2.0+spec-1.1.0
+    Checking toml_datetime v0.7.5+spec-1.1.0
+    Checking winnow v0.7.15
+    Checking jsonc-parser v0.34.0
+    Checking similar v3.2.1
+    Checking sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Checking toml_parser v1.1.5+spec-1.1.0
+    Checking sekisho-catalog v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-catalog)
+    Checking sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Checking toml_edit v0.23.10+spec-1.0.0
+    Checking sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+    Checking sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Checking sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Checking sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Checking sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Checking sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 19.26s

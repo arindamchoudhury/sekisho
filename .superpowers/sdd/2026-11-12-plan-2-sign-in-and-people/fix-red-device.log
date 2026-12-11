@@ -1,0 +1,42 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.61s
+     Running tests\device.rs (target\debug\deps\device-27823d20c2173aff.exe)
+
+running 15 tests
+test device_codes_expire_after_10_minutes ... ok
+test user_codes_are_case_and_dash_insensitive ... ok
+test an_unknown_or_expired_user_code_shows_an_error_page ... ok
+test other_dex_errors_keep_the_device_pending ... FAILED
+test a_denied_device_gets_access_denied ... ok
+test a_forwarded_device_link_approves_nothing ... ok
+test a_device_code_issues_tokens_once ... ok
+test pages_set_their_security_headers ... ok
+test the_device_flow_issues_a_session ... ok
+test dex_s_access_denied_denies_the_device ... ok
+test polling_too_fast_is_slow_down ... ok
+test only_clients_with_the_device_grant_start_it ... ok
+test a_cross_site_confirm_is_refused ... ok
+test a_disabled_user_cannot_approve_a_device ... ok
+test a_browser_leaving_the_callback_still_approves_the_device ... ok
+
+failures:
+
+---- other_dex_errors_keep_the_device_pending stdout ----
+
+thread 'other_dex_errors_keep_the_device_pending' (21068) panicked at crates\sekisho-auth\tests\device.rs:384:9:
+assertion `left == right` failed: Some("server_error"): <!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign-in cancelled · Sekisho</title><style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;line-height:1.5;color:#1a1a1a}h1{font-size:1.4rem}</style></head><body><h1>Sign-in cancelled</h1>
+<p>Nothing was granted. You can close this tab.</p>
+</body></html>
+
+  left: 200
+ right: 502
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    other_dex_errors_keep_the_device_pending
+
+test result: FAILED. 14 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.10s
+
+error: test failed, to rerun pass `-p sekisho-auth --test device`

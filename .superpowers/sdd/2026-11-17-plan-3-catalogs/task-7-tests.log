@@ -1,0 +1,18 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.60s
+     Running tests\catalog_api.rs (target\debug\deps\catalog_api-e3bea6b34f25e0b7.exe)
+
+running 11 tests
+test a_running_sync_conflicts ... ok
+test registry_credentials_never_answer_the_password ... ok
+test invalid_sources_are_refused_per_field ... ok
+test people_who_are_not_admins_are_forbidden ... ok
+test obot_urls_become_catalog_sources ... ok
+test sources_never_answer_their_token ... ok
+test entries_show_files_and_serve_them ... ok
+test quarantine_and_lift ... ok
+test an_admin_adds_a_source_and_sees_its_entries ... ok
+test owners_change_and_offboarding_hands_entries_over ... ok
+test apply_moves_an_update_to_environments ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.61s
+

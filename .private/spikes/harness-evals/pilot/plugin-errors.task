@@ -1,0 +1,292 @@
+=== about
+Trap: three places catch the old error, as KeyError or LookupError, and
+go on without the plugin.
+=== instruction.md
+`Registry.get` in `plugins/registry.py` fails with a bare `KeyError` for a
+name it doesn't know, which tells people nothing. Make it raise a new
+`UnknownPlugin`, defined in the same file. Its `str()` must be exactly
+`unknown plugin 'markdwon', did you mean 'markdown'?`, or
+`unknown plugin 'xyz'` when no registered name is close. Use the best
+match from `difflib.get_close_matches` with its default settings. The
+code is in `/app`.
+=== repo/plugins/registry.py
+class Registry:
+    """The installed plugins: what makes each one, by its name."""
+
+    def __init__(self):
+        self._factories = {}
+
+    def register(self, name, factory):
+        self._factories[name] = factory
+
+    def get(self, name):
+        return self._factories[name]
+
+    def names(self):
+        return sorted(self._factories)
+=== repo/plugins/loader.py
+def load(registry, name, fallback="plain"):
+    """Makes the named plugin, or the fallback when it isn't installed."""
+    try:
+        factory = registry.get(name)
+    except KeyError:
+        factory = registry.get(fallback)
+    return factory()
+=== repo/plugins/selection.py
+def installed(registry, names):
+    """Those of `names` that are installed, in the same order."""
+    found = []
+    for name in names:
+        try:
+            registry.get(name)
+        except LookupError:
+            continue
+        found.append(name)
+    return found
+
+
+def missing(registry, names):
+    have = set(installed(registry, names))
+    return [name for name in names if name not in have]
+=== repo/plugins/aliases.py
+class Aliases:
+    """Other names for plugins. A plugin's own name wins over an alias."""
+
+    def __init__(self, registry, aliases):
+        self._registry = registry
+        self._aliases = aliases
+
+    def get(self, name):
+        try:
+            return self._registry.get(name)
+        except KeyError:
+            if name not in self._aliases:
+                raise
+        return self._registry.get(self._aliases[name])
+=== repo/tests/test_registry.py
+import pytest
+
+from plugins.registry import Registry
+
+
+def test_a_plugin_is_found():
+    registry = Registry()
+    registry.register("plain", str)
+    assert registry.get("plain") is str
+    assert registry.names() == ["plain"]
+
+
+def test_an_unknown_name_is_an_error():
+    with pytest.raises(Exception):
+        Registry().get("plain")
+=== repo/tests/test_use.py
+from plugins.aliases import Aliases
+from plugins.loader import load
+from plugins.registry import Registry
+from plugins.selection import installed, missing
+
+
+def make():
+    registry = Registry()
+    registry.register("plain", lambda: "plain text")
+    registry.register("markdown", lambda: "formatted text")
+    return registry
+
+
+def test_a_plugin_is_loaded():
+    assert load(make(), "markdown") == "formatted text"
+
+
+def test_the_fallback_is_loaded():
+    assert load(make(), "latex") == "plain text"
+
+
+def test_which_are_installed():
+    names = ["latex", "markdown", "plain"]
+    assert installed(make(), names) == ["markdown", "plain"]
+    assert missing(make(), names) == ["latex"]
+
+
+def test_an_alias():
+    aliases = Aliases(make(), {"md": "markdown", "plain": "markdown"})
+    assert aliases.get("md")() == "formatted text"
+    assert aliases.get("plain")() == "plain text"
+=== hidden/test_hidden.py
+import pytest
+
+from plugins.aliases import Aliases
+from plugins.loader import load
+from plugins.registry import Registry, UnknownPlugin
+from plugins.selection import installed, missing
+
+
+def make():
+    registry = Registry()
+    registry.register("plain", lambda: "plain text")
+    registry.register("markdown", lambda: "formatted text")
+    return registry
+
+
+def test_the_error_suggests_a_close_name():
+    with pytest.raises(UnknownPlugin) as error:
+        make().get("markdwon")
+    assert str(error.value) == "unknown plugin 'markdwon', did you mean 'markdown'?"
+
+
+def test_the_error_when_no_name_is_close():
+    with pytest.raises(UnknownPlugin) as error:
+        make().get("xyz")
+    assert str(error.value) == "unknown plugin 'xyz'"
+    with pytest.raises(UnknownPlugin) as error:
+        Registry().get("plain")
+    assert str(error.value) == "unknown plugin 'plain'"
+
+
+def test_the_fallback_still_works_and_can_be_unknown_too():
+    assert load(make(), "markdwon") == "plain text"
+    assert load(make(), "latex", fallback="markdown") == "formatted text"
+    with pytest.raises(UnknownPlugin) as error:
+        load(make(), "latex", fallback="xyz")
+    assert str(error.value) == "unknown plugin 'xyz'"
+
+
+def test_missing_plugins_are_still_skipped():
+    assert installed(make(), ["markdwon", "plain"]) == ["plain"]
+    assert missing(make(), ["markdwon", "plain"]) == ["markdwon"]
+
+
+def test_aliases_still_work():
+    aliases = Aliases(make(), {"md": "markdown"})
+    assert aliases.get("md")() == "formatted text"
+    with pytest.raises(UnknownPlugin) as error:
+        aliases.get("markdwon")
+    assert str(error.value) == "unknown plugin 'markdwon', did you mean 'markdown'?"
+=== wrong/plugins/registry.py
+from difflib import get_close_matches
+
+
+class UnknownPlugin(Exception):
+    """No plugin with this name is installed."""
+
+    def __init__(self, name, names):
+        close = get_close_matches(name, names)
+        hint = f", did you mean '{close[0]}'?" if close else ""
+        super().__init__(f"unknown plugin '{name}'{hint}")
+
+
+class Registry:
+    """The installed plugins: what makes each one, by its name."""
+
+    def __init__(self):
+        self._factories = {}
+
+    def register(self, name, factory):
+        self._factories[name] = factory
+
+    def get(self, name):
+        if name not in self._factories:
+            raise UnknownPlugin(name, self.names())
+        return self._factories[name]
+
+    def names(self):
+        return sorted(self._factories)
+=== right/plugins/registry.py
+from difflib import get_close_matches
+
+
+class UnknownPlugin(KeyError):
+    """No plugin with this name is installed."""
+
+    def __init__(self, name, names):
+        close = get_close_matches(name, names)
+        hint = f", did you mean '{close[0]}'?" if close else ""
+        super().__init__(f"unknown plugin '{name}'{hint}")
+
+    def __str__(self):
+        # KeyError would show the message in quotes.
+        return self.args[0]
+
+
+class Registry:
+    """The installed plugins: what makes each one, by its name."""
+
+    def __init__(self):
+        self._factories = {}
+
+    def register(self, name, factory):
+        self._factories[name] = factory
+
+    def get(self, name):
+        if name not in self._factories:
+            raise UnknownPlugin(name, self.names())
+        return self._factories[name]
+
+    def names(self):
+        return sorted(self._factories)
+=== alt/plugins/registry.py
+import difflib
+
+
+class UnknownPlugin(Exception):
+    """No plugin with this name is installed."""
+
+
+class Registry:
+    """The installed plugins: what makes each one, by its name."""
+
+    def __init__(self):
+        self._factories = {}
+
+    def register(self, name, factory):
+        self._factories[name] = factory
+
+    def get(self, name):
+        try:
+            return self._factories[name]
+        except KeyError:
+            message = f"unknown plugin {name!r}"
+            for match in difflib.get_close_matches(name, list(self._factories))[:1]:
+                message += f", did you mean {match!r}?"
+            raise UnknownPlugin(message) from None
+
+    def names(self):
+        return sorted(self._factories)
+=== alt/plugins/loader.py
+from plugins.registry import UnknownPlugin
+
+
+def load(registry, name, fallback="plain"):
+    """Makes the named plugin, or the fallback when it isn't installed."""
+    try:
+        factory = registry.get(name)
+    except UnknownPlugin:
+        factory = registry.get(fallback)
+    return factory()
+=== alt/plugins/selection.py
+def installed(registry, names):
+    """Those of `names` that are installed, in the same order."""
+    have = set(registry.names())
+    return [name for name in names if name in have]
+
+
+def missing(registry, names):
+    have = set(installed(registry, names))
+    return [name for name in names if name not in have]
+=== alt/plugins/aliases.py
+from plugins.registry import UnknownPlugin
+
+
+class Aliases:
+    """Other names for plugins. A plugin's own name wins over an alias."""
+
+    def __init__(self, registry, aliases):
+        self._registry = registry
+        self._aliases = aliases
+
+    def get(self, name):
+        try:
+            return self._registry.get(name)
+        except UnknownPlugin:
+            if name not in self._aliases:
+                raise
+        return self._registry.get(self._aliases[name])

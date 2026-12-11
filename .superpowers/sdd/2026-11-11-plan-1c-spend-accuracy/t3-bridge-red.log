@@ -1,0 +1,22 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.07s
+     Running tests\ratelimit.rs (target\debug\deps\ratelimit-925ce92c3f13bb27.exe)
+
+running 1 test
+test only_the_catalog_measure_is_charged ... FAILED
+
+failures:
+
+---- only_the_catalog_measure_is_charged stdout ----
+
+thread 'only_the_catalog_measure_is_charged' (27032) panicked at crates\sekisho-hooks\tests\ratelimit.rs:144:9:
+spent [MicroUsd(5500), MicroUsd(5500), MicroUsd(5500)], expected MicroUsd(4500) each
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    only_the_catalog_measure_is_charged
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 7.06s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test ratelimit`

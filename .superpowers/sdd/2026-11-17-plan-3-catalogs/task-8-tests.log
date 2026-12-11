@@ -1,0 +1,36 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.67s
+     Running tests\environments_keys.rs (target\debug\deps\environments_keys-9f3d99f37c86da65.exe)
+
+running 24 tests
+test an_environment_cannot_be_named_models ... ok
+test a_saved_reference_stays_bound ... ok
+test delete_model_in_use_is_refused ... ok
+test a_source_with_listed_entries_cannot_be_deleted ... ok
+test environment_input_is_validated ... ok
+test defaults_must_be_listed_and_reach_their_format ... ok
+test effective_defaults_fall_back_to_the_first_reachable_model ... ok
+test auth_snapshot_has_every_key_and_environment ... ok
+test environments_list_catalog_entries ... ok
+test a_quarantined_toolkit_drops_only_what_it_alone_brings ... ok
+test key_lifecycle ... ok
+test allow_lists_from_toolkits_are_unioned ... ok
+test delete_environment_cascades ... ok
+test a_bare_name_in_two_sources_is_refused ... ok
+test key_inputs_and_lookups ... ok
+test labels_are_stored_and_checked ... ok
+test quarantined_and_removed_entries_cannot_be_added_but_stay ... ok
+test the_auth_snapshot_lists_each_environments_models ... ok
+test the_owner_changes_on_its_own ... ok
+test an_environment_mixes_providers_of_one_format has been running for over 60 seconds
+test token_secret_not_stored has been running for over 60 seconds
+test toolkit_entries_reach_the_environment_once has been running for over 60 seconds
+test upsert_and_read_environment has been running for over 60 seconds
+test writes_notify_and_failures_do_not has been running for over 60 seconds
+test token_secret_not_stored ... ok
+test toolkit_entries_reach_the_environment_once ... ok
+test an_environment_mixes_providers_of_one_format ... ok
+test upsert_and_read_environment ... ok
+test writes_notify_and_failures_do_not ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 655.81s
+

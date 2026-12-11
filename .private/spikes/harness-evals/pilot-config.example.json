@@ -1,0 +1,15 @@
+{
+  "mock": false,
+  "cap_usd": "REPLACE with the most the pilot may spend, such as 20",
+  "seed": 20261201,
+  "claude": {
+    "model": "REPLACE with Anthropic's model ID",
+    "input_price": "REPLACE with dollars per 1,000,000 input tokens",
+    "output_price": "REPLACE with dollars per 1,000,000 output tokens"
+  },
+  "codex": {
+    "model": "REPLACE with OpenAI's model ID",
+    "input_price": "REPLACE with dollars per 1,000,000 input tokens",
+    "output_price": "REPLACE with dollars per 1,000,000 output tokens"
+  }
+}

@@ -1,0 +1,96 @@
+   Compiling tempfile v3.27.0
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+error[E0560]: struct `sekisho_gateway::PricedModel` has no field named `format`
+   --> crates\sekisho-gateway\tests\render.rs:105:13
+    |
+105 |             format: kind.formats()[0],
+    |             ^^^^^^ `sekisho_gateway::PricedModel` does not have this field
+    |
+    = note: available fields are: `input`, `output`
+
+error[E0560]: struct `sekisho_gateway::PricedModel` has no field named `prices`
+   --> crates\sekisho-gateway\tests\render.rs:107:13
+    |
+107 |             prices: ModelPrices {
+    |             ^^^^^^ `sekisho_gateway::PricedModel` does not have this field
+    |
+    = note: available fields are: `input`, `output`
+
+error[E0560]: struct `sekisho_gateway::PricedModel` has no field named `format`
+   --> crates\sekisho-gateway\tests\render.rs:248:21
+    |
+248 |                     format: ApiFormat::OpenAi,
+    |                     ^^^^^^ `sekisho_gateway::PricedModel` does not have this field
+    |
+    = note: available fields are: `provider`, `kind`, `model`, `input`, `output`
+
+error[E0560]: struct `PricedModel` has no field named `format`
+   --> crates\sekisho-gateway\tests\snapshot.rs:136:17
+    |
+136 |                 format: ApiFormat::Anthropic,
+    |                 ^^^^^^ `PricedModel` does not have this field
+    |
+    = note: available fields are: `input`, `output`
+
+error[E0560]: struct `PricedModel` has no field named `prices`
+   --> crates\sekisho-gateway\tests\snapshot.rs:138:17
+    |
+138 |                 prices: ModelPrices {
+    |                 ^^^^^^ `PricedModel` does not have this field
+    |
+    = note: available fields are: `input`, `output`
+
+error[E0560]: struct `PricedModel` has no field named `format`
+   --> crates\sekisho-gateway\tests\snapshot.rs:147:17
+    |
+147 |                 format: ApiFormat::OpenAi,
+    |                 ^^^^^^ `PricedModel` does not have this field
+    |
+    = note: available fields are: `input`, `output`
+
+error[E0560]: struct `PricedModel` has no field named `prices`
+   --> crates\sekisho-gateway\tests\snapshot.rs:149:17
+    |
+149 |                 prices: ModelPrices {
+    |                 ^^^^^^ `PricedModel` does not have this field
+    |
+    = note: available fields are: `input`, `output`
+
+error[E0560]: struct `PricedModel` has no field named `format`
+   --> crates\sekisho-gateway\tests\snapshot.rs:158:17
+    |
+158 |                 format: ApiFormat::OpenAi,
+    |                 ^^^^^^ `PricedModel` does not have this field
+    |
+    = note: available fields are: `input`, `output`
+
+error[E0560]: struct `PricedModel` has no field named `prices`
+   --> crates\sekisho-gateway\tests\snapshot.rs:160:17
+    |
+160 |                 prices: ModelPrices {
+    |                 ^^^^^^ `PricedModel` does not have this field
+    |
+    = note: available fields are: `input`, `output`
+
+error[E0560]: struct `sekisho_gateway::PricedModel` has no field named `prices`
+    --> crates\sekisho-gateway\tests\render.rs:1084:13
+     |
+1084 |             prices: ModelPrices {
+     |             ^^^^^^ `sekisho_gateway::PricedModel` does not have this field
+     |
+     = note: available fields are: `provider`, `kind`, `model`, `input`, `output`
+
+error[E0609]: no field `prices` on type `sekisho_gateway::PricedModel`
+    --> crates\sekisho-gateway\tests\render.rs:1087:22
+     |
+1087 |                     .prices
+     |                      ^^^^^^ unknown field
+     |
+     = note: available fields are: `provider`, `kind`, `model`, `input`, `output`
+
+Some errors have detailed explanations: E0560, E0609.
+For more information about an error, try `rustc --explain E0560`.
+error: could not compile `sekisho-gateway` (test "render") due to 5 previous errors
+warning: build failed, waiting for other jobs to finish...
+For more information about this error, try `rustc --explain E0560`.
+error: could not compile `sekisho-gateway` (test "snapshot") due to 6 previous errors

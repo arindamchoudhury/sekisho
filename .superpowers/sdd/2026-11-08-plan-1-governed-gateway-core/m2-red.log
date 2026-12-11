@@ -1,0 +1,110 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+error[E0432]: unresolved import `sekisho_store::Saved`
+ --> crates\sekisho-store\tests\gateway_config.rs:6:21
+  |
+6 | use sekisho_store::{Saved, Store, StoreError};
+  |                     ^^^^^ no `Saved` in the root
+
+error[E0599]: no method named `latest_gateway_config_version` found for reference `&Store` in the current scope
+  --> crates\sekisho-store\tests\gateway_config.rs:11:26
+   |
+11 |     let based_on = store.latest_gateway_config_version().await.unwrap();
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: there is a method `save_gateway_config` with a similar name, but with different arguments
+  --> crates\sekisho-store\src\gateway_config.rs:26:5
+   |
+26 |     pub async fn save_gateway_config(&self, secret_box: &SecretBox, yaml: &str) -> Result<i64> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0061]: this method takes 2 arguments but 3 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:12:17
+   |
+12 |     match store.save_gateway_config(sb, yaml, based_on).await.unwrap() {
+   |                 ^^^^^^^^^^^^^^^^^^^           -------- unexpected argument #3
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:26:18
+   |
+26 |     pub async fn save_gateway_config(&self, secret_box: &SecretBox, yaml: &str) -> Result<i64> {
+   |                  ^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+12 -     match store.save_gateway_config(sb, yaml, based_on).await.unwrap() {
+12 +     match store.save_gateway_config(sb, yaml).await.unwrap() {
+   |
+
+error[E0599]: no method named `latest_gateway_config_version` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\gateway_config.rs:22:22
+   |
+22 |     assert_eq!(store.latest_gateway_config_version().await.unwrap(), 0);
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: there is a method `save_gateway_config` with a similar name, but with different arguments
+  --> crates\sekisho-store\src\gateway_config.rs:26:5
+   |
+26 |     pub async fn save_gateway_config(&self, secret_box: &SecretBox, yaml: &str) -> Result<i64> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `latest_gateway_config_version` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\gateway_config.rs:30:22
+   |
+30 |     assert_eq!(store.latest_gateway_config_version().await.unwrap(), latest);
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: there is a method `save_gateway_config` with a similar name, but with different arguments
+  --> crates\sekisho-store\src\gateway_config.rs:26:5
+   |
+26 |     pub async fn save_gateway_config(&self, secret_box: &SecretBox, yaml: &str) -> Result<i64> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0061]: this method takes 2 arguments but 3 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:60:14
+   |
+60 |             .save_gateway_config(&sb, "binds: [] # old\n", v1)
+   |              ^^^^^^^^^^^^^^^^^^^                           -- unexpected argument #3 of type `i64`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:26:18
+   |
+26 |     pub async fn save_gateway_config(&self, secret_box: &SecretBox, yaml: &str) -> Result<i64> {
+   |                  ^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+60 -             .save_gateway_config(&sb, "binds: [] # old\n", v1)
+60 +             .save_gateway_config(&sb, "binds: [] # old\n")
+   |
+
+error[E0061]: this method takes 2 arguments but 3 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:73:14
+   |
+73 |             .save_gateway_config(&sb, "binds: [] # new\n", v1)
+   |              ^^^^^^^^^^^^^^^^^^^                           -- unexpected argument #3 of type `i64`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:26:18
+   |
+26 |     pub async fn save_gateway_config(&self, secret_box: &SecretBox, yaml: &str) -> Result<i64> {
+   |                  ^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+73 -             .save_gateway_config(&sb, "binds: [] # new\n", v1)
+73 +             .save_gateway_config(&sb, "binds: [] # new\n")
+   |
+
+error[E0599]: no method named `latest_gateway_config_version` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\gateway_config.rs:129:22
+    |
+129 |     assert_eq!(store.latest_gateway_config_version().await.unwrap(), latest);
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `save_gateway_config` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\gateway_config.rs:26:5
+    |
+ 26 |     pub async fn save_gateway_config(&self, secret_box: &SecretBox, yaml: &str) -> Result<i64> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Some errors have detailed explanations: E0061, E0432, E0599.
+For more information about an error, try `rustc --explain E0061`.
+error: could not compile `sekisho-store` (test "gateway_config") due to 8 previous errors

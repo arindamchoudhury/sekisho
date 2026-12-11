@@ -1,0 +1,20 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+error[E0560]: struct `tally::Start` has no field named `from_response`
+   --> crates\sekisho-hooks\src\tally.rs:571:13
+    |
+571 |             from_response: false,
+    |             ^^^^^^^^^^^^^ `tally::Start` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `tally::Start` has no field named `from_response`
+    --> crates\sekisho-hooks\src\tally.rs:1076:13
+     |
+1076 |             from_response: true,
+     |             ^^^^^^^^^^^^^ `tally::Start` does not have this field
+     |
+     = note: available fields are: `key`, `env`, `model`
+
+For more information about this error, try `rustc --explain E0560`.
+error: could not compile `sekisho-hooks` (lib test) due to 2 previous errors
+EXIT 101

@@ -1,0 +1,6 @@
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+ledger: Task 5: complete (commits 77568a6..98daf99, tests: bash -c 'docker compose -f e2e/docker-compose.yml up -d --build --wait >/dev/null 2>&1 || exit 1; cargo test -p sekisho-e2e -- --ignored --test-threads=1; r=$?; docker compose -f e2e/docker-compose.yml down -v >/dev/null 2>&1; exit $r' → test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)

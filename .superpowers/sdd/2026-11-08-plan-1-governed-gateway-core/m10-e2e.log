@@ -1,0 +1,59 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_e2e-8e4c8468df43bff5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-59ea0b6d32982d3b.exe)
+
+running 13 tests
+test a_change_to_the_streams_own_environment_keeps_it ... ok
+test budget_refuses_next_request_with_message ... ok
+test built_in_providers_get_their_key_on_their_model_endpoint ... POST /anthropic/v1/files -> 200
+POST /openai/v1/files -> 200
+ok
+test encoded_paths_cannot_cross_environments ... /env/cross-b-678636616500/openai/v1/chat/completions -> 403
+/env/cross-a-678218073600/openai/%2e%2e/%2e%2e/cross-b-678636616500/openai/v1/chat/completions -> 403
+/env/cross-a-678218073600/openai/%2E%2E/%2E%2E/cross-b-678636616500/openai/v1/chat/completions -> 403
+/env/cross-a-678218073600/openai/..%2f..%2fcross-b-678636616500/openai/v1/chat/completions -> 403
+/env/cross-a-678218073600/openai/../../cross-b-678636616500/openai/v1/chat/completions -> 403
+/env/cross-a-678218073600/openai//../../cross-b-678636616500/openai/v1/chat/completions -> 403
+ok
+test hooks_add_under_5ms_median ... median without hooks 7.2672ms, with hooks 9.6423ms
+ok
+test new_environment_live_under_5s ... ml-team-679944190300 live after 310.5079ms
+ok
+test only_model_calls_reach_the_provider ... GET /v1/models -> 404
+GET /v1/files -> 404
+POST /v1/files -> 200
+DELETE /v1/files/file-abc -> 404
+GET /v1/chat/completions -> 404
+POST /v1/fine_tuning/jobs -> 200
+ok
+test revoke_cuts_running_stream_under_2s ... stream ended 998.0374ms after revocation; 3 content chunks
+ok
+test sekisho_down_requests_refused ...  Container sekisho-e2e-sekisho-1 Stopping 
+ Container sekisho-e2e-sekisho-1 Stopped 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-migrate-1 Starting 
+ Container sekisho-e2e-migrate-1 Started 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-sekisho-1 Starting 
+ Container sekisho-e2e-sekisho-1 Started 
+ok
+test sekisho_token_never_reaches_provider ... ok
+test spend_equals_catalog_price ... ok
+test unlisted_model_never_reaches_the_provider ... ok
+test unrelated_config_change_keeps_stream ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.74s
+
+   Doc-tests sekisho_e2e
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -1,0 +1,44 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.43s
+     Running tests\local.rs (target\debug\deps\local-b70ecac37ac4a848.exe)
+
+running 12 tests
+test password_rules ... ok
+test passwords_follow_the_rules ... FAILED
+test only_local_accounts_are_reset_or_deleted ... ok
+test setup_pages_carry_their_security_headers ... ok
+test deleting_a_local_account_removes_its_password_and_disables_it ... ok
+test setup_creates_the_first_admin_once ... ok
+test setup_needs_the_bootstrap_token ... ok
+test the_password_never_reaches_the_database_or_the_log ... ok
+test a_reset_removes_the_old_password_and_ends_sessions ... ok
+test admin_link_recovers_a_local_admin ... ok
+test a_setup_link_sets_the_password_in_dex_once ... ok
+test a_dex_failure_keeps_the_link ... ok
+
+failures:
+
+---- passwords_follow_the_rules stdout ----
+
+thread 'passwords_follow_the_rules' (22732) panicked at crates\sekisho-auth\tests\local.rs:278:9:
+don't match: <!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Set your password · Sekisho</title><style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;line-height:1.5;color:#1a1a1a}h1{font-size:1.4rem}</style></head><body><h1>Set your password</h1>
+<p role="alert"><strong>The two passwords don&#39;t match.</strong></p>
+<p>Choose the password for <strong>ada@example.com</strong>: at least 12 characters.</p>
+<form method="post" action="https://sekisho.test/setup/_GLYDSHuWzOHVOf9OcCkHjj7ax4CfMvADo1vs7aXqEM">
+<p><label for="password">Password</label><br><input id="password" name="password" type="password" value="" autocomplete="new-password" required></p>
+<p><label for="confirm">Password again</label><br><input id="confirm" name="confirm" type="password" value="" autocomplete="new-password" required></p>
+<p><button type="submit">Set password</button></p>
+</form>
+</body></html>
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    passwords_follow_the_rules
+
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.98s
+
+error: test failed, to rerun pass `-p sekisho-auth --test local`

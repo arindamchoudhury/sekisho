@@ -1,0 +1,147 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+error[E0432]: unresolved import `sekisho_core::pricing::ModelPrices`
+ --> crates\sekisho-store\tests\providers_models.rs:8:5
+  |
+8 | use sekisho_core::pricing::ModelPrices;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^-----------
+  |                            |
+  |                            no `ModelPrices` in `pricing`
+
+error[E0432]: unresolved import `sekisho_store::ModelPricing`
+  --> crates\sekisho-store\tests\providers_models.rs:11:45
+   |
+11 |     ChangeKind, CredentialKind, FieldError, ModelPricing, NewModel, NewProvider, ProviderCredential,
+   |                                             ^^^^^^^^^^^^ no `ModelPricing` in the root
+
+error[E0560]: struct `NewModel` has no field named `cache_read_price`
+   --> crates\sekisho-store\tests\providers_models.rs:125:9
+    |
+125 |         cache_read_price: None,
+    |         ^^^^^^^^^^^^^^^^ `NewModel` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `NewModel` has no field named `cache_write_price`
+   --> crates\sekisho-store\tests\providers_models.rs:126:9
+    |
+126 |         cache_write_price: None,
+    |         ^^^^^^^^^^^^^^^^^ `NewModel` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `NewModel` has no field named `cache_read_price`
+    --> crates\sekisho-store\tests\providers_models.rs:1518:13
+     |
+1518 |             cache_read_price: Some(MicroUsd(300_000)),
+     |             ^^^^^^^^^^^^^^^^ `NewModel` does not have this field
+     |
+     = note: available fields are: `name`, `provider`, `input_price`, `output_price`
+
+error[E0560]: struct `NewModel` has no field named `cache_write_price`
+    --> crates\sekisho-store\tests\providers_models.rs:1519:13
+     |
+1519 |             cache_write_price: Some(MicroUsd(3_750_000)),
+     |             ^^^^^^^^^^^^^^^^^ `NewModel` does not have this field
+     |
+     = note: available fields are: `name`, `provider`, `input_price`, `output_price`
+
+error[E0609]: no field `cache_read_price` on type `Model`
+    --> crates\sekisho-store\tests\providers_models.rs:1525:17
+     |
+1525 |         (priced.cache_read_price, priced.cache_write_price),
+     |                 ^^^^^^^^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `id`, `name`, `provider`, `provider_kind`, `input_price`, `output_price`
+
+error[E0609]: no field `cache_write_price` on type `Model`
+    --> crates\sekisho-store\tests\providers_models.rs:1525:42
+     |
+1525 |         (priced.cache_read_price, priced.cache_write_price),
+     |                                          ^^^^^^^^^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `id`, `name`, `provider`, `provider_kind`, `input_price`, `output_price`
+
+error[E0599]: no method named `prices` found for struct `Model` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1529:16
+     |
+1529 |         priced.prices(),
+     |                ^^^^^^ method not found in `Model`
+
+error[E0599]: no method named `prices` found for struct `Model` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1542:26
+     |
+1542 |         input_and_output.prices(),
+     |                          ^^^^^^ method not found in `Model`
+
+error[E0599]: no method named `prices` found for struct `Model` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1554:24
+     |
+1554 |     assert_eq!(catalog.prices(), None);
+     |                        ^^^^^^ method not found in `Model`
+
+error[E0560]: struct `NewModel` has no field named `cache_read_price`
+    --> crates\sekisho-store\tests\providers_models.rs:1571:17
+     |
+1571 |                 cache_read_price: Some(MicroUsd(300_000)),
+     |                 ^^^^^^^^^^^^^^^^ `NewModel` does not have this field
+     |
+     = note: available fields are: `name`, `provider`, `input_price`, `output_price`
+
+error[E0560]: struct `NewModel` has no field named `cache_read_price`
+    --> crates\sekisho-store\tests\providers_models.rs:1578:17
+     |
+1578 |                 cache_read_price: Some(MicroUsd(1)),
+     |                 ^^^^^^^^^^^^^^^^ `NewModel` does not have this field
+     |
+     = note: available fields are: `name`, `provider`, `input_price`, `output_price`
+
+error[E0560]: struct `NewModel` has no field named `cache_write_price`
+    --> crates\sekisho-store\tests\providers_models.rs:1579:17
+     |
+1579 |                 cache_write_price: Some(MicroUsd(1)),
+     |                 ^^^^^^^^^^^^^^^^^ `NewModel` does not have this field
+     |
+     = note: available fields are: `name`, `provider`, `input_price`, `output_price`
+
+error[E0560]: struct `NewModel` has no field named `cache_write_price`
+    --> crates\sekisho-store\tests\providers_models.rs:1586:17
+     |
+1586 |                 cache_write_price: Some(MicroUsd(-1)),
+     |                 ^^^^^^^^^^^^^^^^^ `NewModel` does not have this field
+     |
+     = note: available fields are: `name`, `provider`, `input_price`, `output_price`
+
+error[E0560]: struct `NewModel` has no field named `cache_read_price`
+    --> crates\sekisho-store\tests\providers_models.rs:1610:13
+     |
+1610 |             cache_read_price: Some(MicroUsd(3)),
+     |             ^^^^^^^^^^^^^^^^ `NewModel` does not have this field
+     |
+     = note: available fields are: `name`, `provider`, `input_price`, `output_price`
+
+error[E0599]: no method named `model_pricing` found for struct `TestStore` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1621:15
+     |
+1621 |         store.model_pricing(&name("gpt-oss")).await.unwrap(),
+     |               ^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `model_pricing` found for struct `TestStore` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1636:14
+     |
+1635 | /         store
+1636 | |             .model_pricing(&name("gpt-oss-catalog"))
+     | |             -^^^^^^^^^^^^^ method not found in `TestStore`
+     | |_____________|
+     |
+
+error[E0599]: no method named `model_pricing` found for struct `TestStore` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1643:22
+     |
+1643 |     assert_eq!(store.model_pricing(&name("nope")).await.unwrap(), None);
+     |                      ^^^^^^^^^^^^^ method not found in `TestStore`
+
+Some errors have detailed explanations: E0432, E0560, E0599, E0609.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `sekisho-store` (test "providers_models") due to 19 previous errors

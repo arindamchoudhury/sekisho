@@ -1,0 +1,364 @@
+   Compiling sqlx-core v0.9.0
+   Compiling hyper-rustls v0.27.10
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling bollard v0.21.1
+   Compiling sqlx-postgres v0.9.0
+   Compiling testcontainers v0.28.0
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-hooks\tests\extproc.rs:80:17
+   |
+80 |     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+   |                 ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+   |
+note: associated function defined here
+  --> crates\sekisho-hooks\src\cache.rs:50:18
+   |
+50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+   |                  ^^^^
+help: remove the extra argument
+   |
+80 -     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+80 +     let cache = AuthCache::load(&store).await.unwrap();
+   |
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\sekisho-hooks\tests\authz.rs:108:17
+    |
+108 |     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    |                 ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+    |
+note: associated function defined here
+   --> crates\sekisho-hooks\src\cache.rs:50:18
+    |
+ 50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+    |                  ^^^^
+help: remove the extra argument
+    |
+108 -     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+108 +     let cache = AuthCache::load(&store).await.unwrap();
+    |
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-hooks\tests\cache.rs:58:13
+   |
+58 |     let a = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+   |             ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+   |
+note: associated function defined here
+  --> crates\sekisho-hooks\src\cache.rs:50:18
+   |
+50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+   |                  ^^^^
+help: remove the extra argument
+   |
+58 -     let a = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+58 +     let a = AuthCache::load(&store).await.unwrap();
+   |
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-hooks\tests\cache.rs:60:13
+   |
+60 |     let b = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+   |             ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+   |
+note: associated function defined here
+  --> crates\sekisho-hooks\src\cache.rs:50:18
+   |
+50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+   |                  ^^^^
+help: remove the extra argument
+   |
+60 -     let b = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+60 +     let b = AuthCache::load(&store).await.unwrap();
+   |
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-hooks\tests\cache.rs:99:17
+   |
+99 |     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+   |                 ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+   |
+note: associated function defined here
+  --> crates\sekisho-hooks\src\cache.rs:50:18
+   |
+50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+   |                  ^^^^
+help: remove the extra argument
+   |
+99 -     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+99 +     let cache = AuthCache::load(&store).await.unwrap();
+   |
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\sekisho-hooks\tests\cache.rs:122:17
+    |
+122 |     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    |                 ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+    |
+note: associated function defined here
+   --> crates\sekisho-hooks\src\cache.rs:50:18
+    |
+ 50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+    |                  ^^^^
+help: remove the extra argument
+    |
+122 -     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+122 +     let cache = AuthCache::load(&store).await.unwrap();
+    |
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\sekisho-hooks\tests\cache.rs:168:17
+    |
+168 |     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    |                 ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+    |
+note: associated function defined here
+   --> crates\sekisho-hooks\src\cache.rs:50:18
+    |
+ 50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+    |                  ^^^^
+help: remove the extra argument
+    |
+168 -     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+168 +     let cache = AuthCache::load(&store).await.unwrap();
+    |
+
+error[E0560]: struct `StreamGuard` has no field named `store`
+  --> crates\sekisho-hooks\tests\extproc.rs:87:9
+   |
+87 |         store: store.clone(),
+   |         ^^^^^ `StreamGuard` does not have this field
+   |
+   = note: all struct fields are already assigned
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\sekisho-hooks\tests\cache.rs:185:17
+    |
+185 |     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    |                 ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+    |
+note: associated function defined here
+   --> crates\sekisho-hooks\src\cache.rs:50:18
+    |
+ 50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+    |                  ^^^^
+help: remove the extra argument
+    |
+185 -     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+185 +     let cache = AuthCache::load(&store).await.unwrap();
+    |
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\sekisho-hooks\tests\cache.rs:204:13
+    |
+204 |     let a = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    |             ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+    |
+note: associated function defined here
+   --> crates\sekisho-hooks\src\cache.rs:50:18
+    |
+ 50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+    |                  ^^^^
+help: remove the extra argument
+    |
+204 -     let a = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+204 +     let a = AuthCache::load(&store).await.unwrap();
+    |
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\sekisho-hooks\tests\cache.rs:206:13
+    |
+206 |     let b = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    |             ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+    |
+note: associated function defined here
+   --> crates\sekisho-hooks\src\cache.rs:50:18
+    |
+ 50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+    |                  ^^^^
+help: remove the extra argument
+    |
+206 -     let b = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+206 +     let b = AuthCache::load(&store).await.unwrap();
+    |
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\sekisho-hooks\tests\ratelimit.rs:129:17
+    |
+129 |     let cache = AuthCache::load(&store, "https://sekisho.test".into()).await.unwrap();
+    |                 ^^^^^^^^^^^^^^^         ----------------------------- unexpected argument #2
+    |
+note: associated function defined here
+   --> crates\sekisho-hooks\src\cache.rs:50:18
+    |
+ 50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+    |                  ^^^^
+help: remove the extra argument
+    |
+129 -     let cache = AuthCache::load(&store, "https://sekisho.test".into()).await.unwrap();
+129 +     let cache = AuthCache::load(&store).await.unwrap();
+    |
+
+error[E0599]: no method named `session_ended` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:208:16
+    |
+208 |     assert!(!a.session_ended(&session) && !b.session_ended(&session));
+    |                ^^^^^^^^^^^^^ method not found in `Arc<AuthCache>`
+
+error[E0599]: no method named `user` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\authz.rs:652:23
+    |
+652 |     assert!(app.cache.user(&dave).is_none());
+    |                       ^^^^ method not found in `Arc<AuthCache>`
+
+error[E0599]: no method named `session_ended` found for reference `&AuthCache` in the current scope
+   --> crates\sekisho-hooks\tests\extproc.rs:545:49
+    |
+545 |     wait_cache(&rig, "the ended session", |c| c.session_ended(&session)).await;
+    |                                                 ^^^^^^^^^^^^^ method not found in `&AuthCache`
+
+error[E0599]: no method named `session_ended` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:208:46
+    |
+208 |     assert!(!a.session_ended(&session) && !b.session_ended(&session));
+    |                                              ^^^^^^^^^^^^^ method not found in `Arc<AuthCache>`
+
+error[E0599]: no method named `user` found for reference `&AuthCache` in the current scope
+   --> crates\sekisho-hooks\tests\extproc.rs:559:11
+    |
+559 |         c.user(&rig.alice).is_some_and(|u| u.access.disabled)
+    |           ^^^^ method not found in `&AuthCache`
+
+error[E0599]: no method named `user_or_load` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\authz.rs:655:23
+    |
+655 |     assert!(app.cache.user_or_load(&app.store, &dave).await.unwrap().is_some());
+    |                       ^^^^^^^^^^^^
+    |
+help: there is a method `reload` with a similar name, but with different arguments
+   --> crates\sekisho-hooks\src\cache.rs:59:5
+    |
+ 59 |     pub async fn reload(&self, store: &Store) -> Result<(), StoreError> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `session_ended` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:216:11
+    |
+216 |         a.session_ended(&session) && b.session_ended(&session)
+    |           ^^^^^^^^^^^^^ method not found in `Arc<AuthCache>`
+
+error[E0599]: no method named `user` found for reference `&AuthCache` in the current scope
+   --> crates\sekisho-hooks\tests\extproc.rs:588:11
+    |
+588 |         c.user(&rig.alice).is_some_and(|u| u.access.groups.is_empty())
+    |           ^^^^ method not found in `&AuthCache`
+
+error[E0599]: no method named `session_ended` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:216:40
+    |
+216 |         a.session_ended(&session) && b.session_ended(&session)
+    |                                        ^^^^^^^^^^^^^ method not found in `Arc<AuthCache>`
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\sekisho-hooks\tests\cache.rs:239:17
+    |
+239 |     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    |                 ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+    |
+note: associated function defined here
+   --> crates\sekisho-hooks\src\cache.rs:50:18
+    |
+ 50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+    |                  ^^^^
+help: remove the extra argument
+    |
+239 -     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+239 +     let cache = AuthCache::load(&store).await.unwrap();
+    |
+
+error[E0599]: no method named `session_ended` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:242:19
+    |
+242 |     assert!(cache.session_ended(&session));
+    |                   ^^^^^^^^^^^^^ method not found in `Arc<AuthCache>`
+
+For more information about this error, try `rustc --explain E0061`.
+error: could not compile `sekisho-hooks` (test "ratelimit") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error[E0599]: no method named `session_ended` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:246:20
+    |
+246 |     assert!(!cache.session_ended(&session));
+    |                    ^^^^^^^^^^^^^ method not found in `Arc<AuthCache>`
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\sekisho-hooks\tests\cache.rs:256:17
+    |
+256 |     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+    |                 ^^^^^^^^^^^^^^^         ------------- unexpected argument #2
+    |
+note: associated function defined here
+   --> crates\sekisho-hooks\src\cache.rs:50:18
+    |
+ 50 |     pub async fn load(store: &Store) -> Result<Arc<Self>, StoreError> {
+    |                  ^^^^
+help: remove the extra argument
+    |
+256 -     let cache = AuthCache::load(&store, ISSUER.into()).await.unwrap();
+256 +     let cache = AuthCache::load(&store).await.unwrap();
+    |
+
+error[E0599]: no method named `issuer` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:257:22
+    |
+257 |     assert_eq!(cache.issuer(), ISSUER);
+    |                      ^^^^^^ method not found in `Arc<AuthCache>`
+
+Some errors have detailed explanations: E0061, E0560, E0599.
+For more information about an error, try `rustc --explain E0061`.
+Some errors have detailed explanations: E0061, E0599.
+error: could not compile `sekisho-hooks` (test "extproc") due to 5 previous errors
+error: could not compile `sekisho-hooks` (test "authz") due to 3 previous errors
+error[E0599]: no method named `user` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:258:22
+    |
+258 |     let user = cache.user(&alice).expect("alice");
+    |                      ^^^^ method not found in `Arc<AuthCache>`
+
+error[E0599]: no method named `user` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:260:19
+    |
+260 |     assert!(cache.user(&boss).unwrap().admin_mark);
+    |                   ^^^^ method not found in `Arc<AuthCache>`
+
+error[E0599]: no method named `environment` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:261:29
+    |
+261 |     let environment = cache.environment(&data).expect("data-team");
+    |                             ^^^^^^^^^^^
+    |
+help: there is a method `environment_exists` with a similar name
+    |
+261 |     let environment = cache.environment_exists(&data).expect("data-team");
+    |                                        +++++++
+
+error[E0599]: no method named `public_key` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:265:22
+    |
+265 |     assert_eq!(cache.public_key(&published[0].kid), Some(published[0].clone()));
+    |                      ^^^^^^^^^^ method not found in `Arc<AuthCache>`
+
+error[E0599]: no method named `public_key` found for struct `Arc<AuthCache>` in the current scope
+   --> crates\sekisho-hooks\tests\cache.rs:266:22
+    |
+266 |     assert_eq!(cache.public_key("0000000000000000"), None);
+    |                      ^^^^^^^^^^ method not found in `Arc<AuthCache>`
+
+error: could not compile `sekisho-hooks` (test "cache") due to 22 previous errors

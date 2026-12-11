@@ -1,0 +1,13 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.53s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_core-cbce27775c98fff2.exe)
+
+running 5 tests
+test money::tests::usd_decimal_strings_are_exact_and_short ... ok
+test money::tests::usd_display ... ok
+test money::tests::usd_ordering ... ok
+test money::tests::usd_parsing ... ok
+test money::tests::usd_parsing_edges ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 30 filtered out; finished in 0.00s
+

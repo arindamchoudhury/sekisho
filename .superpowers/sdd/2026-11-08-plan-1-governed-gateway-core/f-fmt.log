@@ -1,0 +1,499 @@
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-gateway\src\render.rs:179:
+         // With a host override and no prefix, agentgateway v1.7.0 sends a
+         // built-in kind the client's own path, which could be any of the
+         // provider's endpoints. A prefix makes it choose the model endpoint.
+[31m-        if let Some(prefix) = upstream.path_prefix.or_else(|| default_path_prefix(route.kind)) {
+[0m[32m+        if let Some(prefix) = upstream
+[0m[32m+            .path_prefix
+[0m[32m+            .or_else(|| default_path_prefix(route.kind))
+[0m[32m+        {
+[0m             ai.insert("pathPrefix".into(), json!(prefix));
+         }
+         if upstream.tls {
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-gateway\src\render.rs:186:
+             policies.insert("backendTLS".into(), json!({}));
+         }
+     }
+[31m-    policies.insert("ai".into(), json!({ "routes": model_endpoints(route.format) }));
+[0m[32m+    policies.insert(
+[0m[32m+        "ai".into(),
+[0m[32m+        json!({ "routes": model_endpoints(route.format) }),
+[0m[32m+    );
+[0m     policies.insert("backendAuth".into(), json!({ "key": route.api_key }));
+     let models: Vec<String> = route
+         .models
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-gateway\tests\render.rs:374:
+ fn each_route_names_its_environment_to_the_hook() {
+     let doc = parse(&render(&fixtures::every_kind(), &RenderOptions::default()));
+     for route in routes(&doc) {
+[31m-        let env = route["name"].as_str().unwrap().rsplit_once('-').unwrap().0.to_owned();
+[0m[32m+        let env = route["name"]
+[0m[32m+            .as_str()
+[0m[32m+            .unwrap()
+[0m[32m+            .rsplit_once('-')
+[0m[32m+            .unwrap()
+[0m[32m+            .0
+[0m[32m+            .to_owned();
+[0m         assert_eq!(
+             route["policies"]["extAuthz"]["protocol"]["http"]["addRequestHeaders"],
+             serde_json::json!({ "x-sekisho-env": format!("\"{env}\"") }),
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-gateway\tests\render.rs:543:
+ #[test]
+ fn debug_output_hides_provider_keys() {
+     let shown = format!("{:?}", fixtures::basic());
+[31m-    assert!(!shown.contains("mock-key") && !shown.contains("test-charge-secret"), "{shown}");
+[0m[32m+    assert!(
+[0m[32m+        !shown.contains("mock-key") && !shown.contains("test-charge-secret"),
+[0m[32m+        "{shown}"
+[0m[32m+    );
+[0m }
+ 
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\src\ratelimit.rs:68:
+         };
+         // Anyone who can reach this port could otherwise drain any budget.
+         if !entry("secret").is_some_and(|s| verify_secret(s, &self.charge_secret_sha256)) {
+[31m-            tracing::warn!(cost, "spend not recorded: the descriptor lacks this install's charge secret");
+[0m[32m+            tracing::warn!(
+[0m[32m+                cost,
+[0m[32m+                "spend not recorded: the descriptor lacks this install's charge secret"
+[0m[32m+            );
+[0m             return;
+         }
+         // The key id comes from Sekisho's own extAuthz answer (`extauthz.key`),
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\tests\authz.rs:104:
+ /// method and path, an empty body, the Authorization header, and the
+ /// route's `x-sekisho-env`.
+ async fn call_with(app: &Hook, method: &str, path: &str, authorization: &[HeaderValue]) -> Reply {
+[31m-    let env: Vec<HeaderValue> = route_env(path).map(|e| HeaderValue::from_str(e).unwrap()).into_iter().collect();
+[0m[32m+    let env: Vec<HeaderValue> = route_env(path)
+[0m[32m+        .map(|e| HeaderValue::from_str(e).unwrap())
+[0m[32m+        .into_iter()
+[0m[32m+        .collect();
+[0m     call_route(app, method, path, &env, authorization).await
+ }
+ 
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\tests\authz.rs:111:
+ /// Calls the hook with explicit `x-sekisho-env` values.
+[31m-async fn call_route(app: &Hook, method: &str, path: &str, env: &[HeaderValue], authorization: &[HeaderValue]) -> Reply {
+[0m[32m+async fn call_route(
+[0m[32m+    app: &Hook,
+[0m[32m+    method: &str,
+[0m[32m+    path: &str,
+[0m[32m+    env: &[HeaderValue],
+[0m[32m+    authorization: &[HeaderValue],
+[0m[32m+) -> Reply {
+[0m     let mut headers = HeaderMap::new();
+     for value in authorization {
+         headers.append(AUTHORIZATION, value.clone());
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\tests\authz.rs:326:
+     assert_eq!(r.status, 429);
+     assert_eq!(r.json["error"], "budget_exhausted");
+     // The calendar month after NOW starts at UTC midnight on the 1st.
+[31m-    let month = BudgetWindow { kind: WindowKind::Month, calendar: true };
+[0m[32m+    let month = BudgetWindow {
+[0m[32m+        kind: WindowKind::Month,
+[0m[32m+        calendar: true,
+[0m[32m+    };
+[0m     let resets_at = month.current(*NOW, *NOW).1.format(&Rfc3339).unwrap();
+     assert!(resets_at.ends_with("-01T00:00:00Z"), "{resets_at}");
+     assert_eq!(
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\tests\authz.rs:419:
+     let data = [HeaderValue::from_static("data-team")];
+     let ml = [HeaderValue::from_static("ml-team")];
+     // data-team's route, whatever the path says.
+[31m-    let r = call_route(&app, "POST", "/env/ml-team/../data-team/openai/v1/chat/completions", &data, &key).await;
+[0m[32m+    let r = call_route(
+[0m[32m+        &app,
+[0m[32m+        "POST",
+[0m[32m+        "/env/ml-team/../data-team/openai/v1/chat/completions",
+[0m[32m+        &data,
+[0m[32m+        &key,
+[0m[32m+    )
+[0m[32m+    .await;
+[0m     assert_eq!(r.status, 200);
+     // ml-team's route with a path that claims data-team.
+     let r = call_route(&app, "POST", PATH, &ml, &key).await;
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\tests\authz.rs:426:
+[31m-    assert_eq!((r.status, &r.json["reason"]), (403, &Value::from("wrong_environment")));
+[0m[32m+    assert_eq!(
+[0m[32m+        (r.status, &r.json["reason"]),
+[0m[32m+        (403, &Value::from("wrong_environment"))
+[0m[32m+    );
+[0m     // No route environment, or two of them: refused.
+[31m-    for env in [&[][..], &[data[0].clone(), ml[0].clone()][..], &[data[0].clone(), data[0].clone()][..]] {
+[0m[32m+    for env in [
+[0m[32m+        &[][..],
+[0m[32m+        &[data[0].clone(), ml[0].clone()][..],
+[0m[32m+        &[data[0].clone(), data[0].clone()][..],
+[0m[32m+    ] {
+[0m         let r = call_route(&app, "POST", PATH, env, &key).await;
+[31m-        assert_eq!((r.status, &r.json["reason"]), (403, &Value::from("wrong_environment")), "{env:?}");
+[0m[32m+        assert_eq!(
+[0m[32m+            (r.status, &r.json["reason"]),
+[0m[32m+            (403, &Value::from("wrong_environment")),
+[0m[32m+            "{env:?}"
+[0m[32m+        );
+[0m     }
+ }
+ 
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\tests\ratelimit.rs:190:
+     odd.push(no_key);
+     // Without the charge secret, or with a wrong one: not from our agentgateway.
+     let mut no_secret = req("data-team", rig.key.as_str(), 4500);
+[31m-    no_secret.descriptors[0].entries.retain(|e| e.key != "secret");
+[0m[32m+    no_secret.descriptors[0]
+[0m[32m+        .entries
+[0m[32m+        .retain(|e| e.key != "secret");
+[0m     odd.push(no_secret);
+     let mut wrong_secret = req("data-team", rig.key.as_str(), 4500);
+     wrong_secret.descriptors[0].entries[2].value = "guessed-secret".into();
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-server\src\app.rs:169:
+         );
+         return None;
+     }
+[31m-    match inner.store.save_gateway_config(&inner.secret_box, &yaml).await {
+[0m[32m+    match inner
+[0m[32m+        .store
+[0m[32m+        .save_gateway_config(&inner.secret_box, &yaml)
+[0m[32m+        .await
+[0m[32m+    {
+[0m         Ok(version) => {
+             let newer = inner.published.send_if_modified(|current| {
+                 let newer = version > *current;
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-server\src\config.rs:50:
+ /// derived from the gateway token so every replica agrees on it. Whoever has
+ /// the gateway token can read the rendered config anyway.
+ fn charge_secret(gateway_token: &str) -> String {
+[31m-    hash_secret(&format!("sekisho charge secret
+[0m[31m-{gateway_token}"))
+[0m[31m-        .iter()
+[0m[31m-        .map(|b| format!("{b:02x}"))
+[0m[31m-        .collect()
+[0m[32m+    hash_secret(&format!(
+[0m[32m+        "sekisho charge secret
+[0m[32m+{gateway_token}"
+[0m[32m+    ))
+[0m[32m+    .iter()
+[0m[32m+    .map(|b| format!("{b:02x}"))
+[0m[32m+    .collect()
+[0m }
+ 
+ impl ServerConfig {
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-server\src\config.rs:274:
+         assert!(secret.bytes().all(|c| c.is_ascii_hexdigit()));
+         assert!(!secret.contains("gateway-token"));
+         // Every replica derives the same one; another token, another secret.
+[31m-        assert_eq!(load(&required()).unwrap().settings.hooks.charge_secret, secret);
+[0m[32m+        assert_eq!(
+[0m[32m+            load(&required()).unwrap().settings.hooks.charge_secret,
+[0m[32m+            secret
+[0m[32m+        );
+[0m         let mut vars = required();
+         vars.insert("SEKISHO_GATEWAY_TOKEN", "another-gateway-token-0123456789");
+         assert_ne!(load(&vars).unwrap().settings.hooks.charge_secret, secret);
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-server\tests\api.rs:238:
+     let settled = app.settled_version().await;
+ 
+     let r = app
+[31m-        .admin("PATCH", "/api/v1/providers/mock", Some(json!({ "api_key": "rotated-key-456" })))
+[0m[32m+        .admin(
+[0m[32m+            "PATCH",
+[0m[32m+            "/api/v1/providers/mock",
+[0m[32m+            Some(json!({ "api_key": "rotated-key-456" })),
+[0m[32m+        )
+[0m         .await;
+     assert_eq!(r.status, 200, "{}", r.text);
+[31m-    assert_eq!((&r.body["name"], &r.body["base_url"]), (&json!("mock"), &json!("http://mock:8000/v1")));
+[0m[31m-    assert!(!r.text.contains("api_key") && !r.text.contains("rotated-key-456"), "{}", r.text);
+[0m[32m+    assert_eq!(
+[0m[32m+        (&r.body["name"], &r.body["base_url"]),
+[0m[32m+        (&json!("mock"), &json!("http://mock:8000/v1"))
+[0m[32m+    );
+[0m[32m+    assert!(
+[0m[32m+        !r.text.contains("api_key") && !r.text.contains("rotated-key-456"),
+[0m[32m+        "{}",
+[0m[32m+        r.text
+[0m[32m+    );
+[0m     let c = app
+[31m-        .call("GET", &format!("/internal/gateway/config?after={settled}"), Some(GATEWAY), None)
+[0m[32m+        .call(
+[0m[32m+            "GET",
+[0m[32m+            &format!("/internal/gateway/config?after={settled}"),
+[0m[32m+            Some(GATEWAY),
+[0m[32m+            None,
+[0m[32m+        )
+[0m         .await;
+     assert_eq!(c.status, 200, "no new version after the rotation");
+     let yaml = c.body["yaml"].as_str().unwrap();
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-server\tests\api.rs:251:
+     assert!(yaml.contains("rotated-key-456") && !yaml.contains("mock-secret-key"));
+ 
+     // A compatible provider keeps its URL; the kind and name never change.
+[31m-    let r = app.admin("PATCH", "/api/v1/providers/mock", Some(json!({ "base_url": null }))).await;
+[0m[31m-    assert_eq!((r.status, &r.body["fields"][0]["field"]), (422, &json!("base_url")), "{}", r.text);
+[0m[31m-    let r = app.admin("PATCH", "/api/v1/providers/mock", Some(json!({ "kind": "openai" }))).await;
+[0m[31m-    assert_eq!((r.status, &r.body["error"]), (400, &json!("bad_request")), "{}", r.text);
+[0m[31m-    let r = app.admin("PATCH", "/api/v1/providers/nope", Some(json!({ "api_key": "k" }))).await;
+[0m[32m+    let r = app
+[0m[32m+        .admin(
+[0m[32m+            "PATCH",
+[0m[32m+            "/api/v1/providers/mock",
+[0m[32m+            Some(json!({ "base_url": null })),
+[0m[32m+        )
+[0m[32m+        .await;
+[0m[32m+    assert_eq!(
+[0m[32m+        (r.status, &r.body["fields"][0]["field"]),
+[0m[32m+        (422, &json!("base_url")),
+[0m[32m+        "{}",
+[0m[32m+        r.text
+[0m[32m+    );
+[0m[32m+    let r = app
+[0m[32m+        .admin(
+[0m[32m+            "PATCH",
+[0m[32m+            "/api/v1/providers/mock",
+[0m[32m+            Some(json!({ "kind": "openai" })),
+[0m[32m+        )
+[0m[32m+        .await;
+[0m[32m+    assert_eq!(
+[0m[32m+        (r.status, &r.body["error"]),
+[0m[32m+        (400, &json!("bad_request")),
+[0m[32m+        "{}",
+[0m[32m+        r.text
+[0m[32m+    );
+[0m[32m+    let r = app
+[0m[32m+        .admin(
+[0m[32m+            "PATCH",
+[0m[32m+            "/api/v1/providers/nope",
+[0m[32m+            Some(json!({ "api_key": "k" })),
+[0m[32m+        )
+[0m[32m+        .await;
+[0m     assert_eq!(r.status, 404, "{}", r.text);
+ }
+ 
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-server\tests\api.rs:689:
+     app.provider_and_model().await;
+     let settled = app.settled_version().await;
+     // Written straight to the database: no notification is sent.
+[31m-    let env: uuid::Uuid = sqlx::query_scalar("insert into environments (name) values ('quiet-team') returning id")
+[0m[31m-        .fetch_one(app.store.pool())
+[0m[31m-        .await
+[0m[31m-        .unwrap();
+[0m[32m+    let env: uuid::Uuid =
+[0m[32m+        sqlx::query_scalar("insert into environments (name) values ('quiet-team') returning id")
+[0m[32m+            .fetch_one(app.store.pool())
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m     sqlx::query("insert into environment_models (environment_id, model_id, position) select $1, id, 0 from models where name = 'mock-model'")
+         .bind(env)
+         .execute(app.store.pool())
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-server\tests\api.rs:699:
+         .await
+         .unwrap();
+[31m-    let r = app.call("GET", &format!("/internal/gateway/config?after={settled}"), Some(GATEWAY), None).await;
+[0m[32m+    let r = app
+[0m[32m+        .call(
+[0m[32m+            "GET",
+[0m[32m+            &format!("/internal/gateway/config?after={settled}"),
+[0m[32m+            Some(GATEWAY),
+[0m[32m+            None,
+[0m[32m+        )
+[0m[32m+        .await;
+[0m     assert_eq!(r.status, 200, "no new version within the long poll");
+[31m-    assert!(r.body["yaml"].as_str().unwrap().contains("pathPrefix: /env/quiet-team/openai"));
+[0m[32m+    assert!(
+[0m[32m+        r.body["yaml"]
+[0m[32m+            .as_str()
+[0m[32m+            .unwrap()
+[0m[32m+            .contains("pathPrefix: /env/quiet-team/openai")
+[0m[32m+    );
+[0m }
+ 
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\src\providers.rs:115:
+         secret_box: &SecretBox,
+         new: NewProvider,
+     ) -> Result<Provider> {
+[31m-        check(validate(new.kind, new.base_url.as_deref(), Some(&new.api_key)))?;
+[0m[32m+        check(validate(
+[0m[32m+            new.kind,
+[0m[32m+            new.base_url.as_deref(),
+[0m[32m+            Some(&new.api_key),
+[0m[32m+        ))?;
+[0m         let ciphertext = secret_box.seal(new.api_key.as_bytes());
+         let mut tx = self.pool.begin().await?;
+         let row = sqlx::query(concat!(
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\src\providers.rs:185:
+                 .ok_or(StoreError::NotFound)?;
+         let kind = ProviderKind::parse(&kind).ok_or_else(|| bad_column("provider kind", &kind))?;
+         let base_url = update.base_url.unwrap_or(base_url);
+[31m-        check(validate(kind, base_url.as_deref(), update.api_key.as_deref()))?;
+[0m[32m+        check(validate(
+[0m[32m+            kind,
+[0m[32m+            base_url.as_deref(),
+[0m[32m+            update.api_key.as_deref(),
+[0m[32m+        ))?;
+[0m         let ciphertext = update.api_key.map(|key| secret_box.seal(key.as_bytes()));
+         let row = sqlx::query(concat!(
+             "update providers set base_url = $2,              api_key_ciphertext = coalesce($3, api_key_ciphertext)              where id = $1 returning ",
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\tests\gateway_config.rs:11:
+     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), None);
+     let v1 = store.save_gateway_config(&sb, "binds: []\n").await.unwrap();
+     assert!(v1 > 0);
+[31m-    assert_eq!(store.save_gateway_config(&sb, "binds: []\n").await.unwrap(), v1); // same content
+[0m[31m-    let v2 = store.save_gateway_config(&sb, "binds: [] # changed\n").await.unwrap();
+[0m[32m+    assert_eq!(
+[0m[32m+        store.save_gateway_config(&sb, "binds: []\n").await.unwrap(),
+[0m[32m+        v1
+[0m[32m+    ); // same content
+[0m[32m+    let v2 = store
+[0m[32m+        .save_gateway_config(&sb, "binds: [] # changed\n")
+[0m[32m+        .await
+[0m[32m+        .unwrap();
+[0m     assert!(v2 > v1);
+[31m-    assert_eq!(store.save_gateway_config(&sb, "binds: []\n").await.unwrap(), v2 + 1); // back again is a change
+[0m[32m+    assert_eq!(
+[0m[32m+        store.save_gateway_config(&sb, "binds: []\n").await.unwrap(),
+[0m[32m+        v2 + 1
+[0m[32m+    ); // back again is a change
+[0m     let latest = v2 + 1;
+ 
+[31m-    assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), Some((latest, "binds: []\n".into())));
+[0m[31m-    assert_eq!(store.gateway_config_after(&sb, v1).await.unwrap().unwrap().0, latest); // newest, not next
+[0m[32m+    assert_eq!(
+[0m[32m+        store.gateway_config_after(&sb, 0).await.unwrap(),
+[0m[32m+        Some((latest, "binds: []\n".into()))
+[0m[32m+    );
+[0m[32m+    assert_eq!(
+[0m[32m+        store
+[0m[32m+            .gateway_config_after(&sb, v1)
+[0m[32m+            .await
+[0m[32m+            .unwrap()
+[0m[32m+            .unwrap()
+[0m[32m+            .0,
+[0m[32m+        latest
+[0m[32m+    ); // newest, not next
+[0m     assert_eq!(store.gateway_config_after(&sb, latest).await.unwrap(), None);
+ }
+ 
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\tests\gateway_config.rs:34:
+         .await
+         .unwrap();
+     assert_eq!(rows.len(), 1);
+[31m-    assert!(!rows[0].contains("sk-provider-secret-123") && !rows[0].contains("binds"), "{}", rows[0]);
+[0m[31m-    assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), Some((version, yaml.into())));
+[0m[32m+    assert!(
+[0m[32m+        !rows[0].contains("sk-provider-secret-123") && !rows[0].contains("binds"),
+[0m[32m+        "{}",
+[0m[32m+        rows[0]
+[0m[32m+    );
+[0m[32m+    assert_eq!(
+[0m[32m+        store.gateway_config_after(&sb, 0).await.unwrap(),
+[0m[32m+        Some((version, yaml.into()))
+[0m[32m+    );
+[0m 
+     // Another encryption key can't read it.
+     let other = SecretBox::from_base64_key("CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=").unwrap();
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\tests\gateway_config.rs:42:
+[31m-    assert!(matches!(store.gateway_config_after(&other, 0).await, Err(StoreError::Secret(_))));
+[0m[32m+    assert!(matches!(
+[0m[32m+        store.gateway_config_after(&other, 0).await,
+[0m[32m+        Err(StoreError::Secret(_))
+[0m[32m+    ));
+[0m }
+ 
+ #[tokio::test]
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\tests\gateway_config.rs:47:
+     let (store, sb) = common::store().await;
+     let mut latest = 0;
+     for n in 0..25 {
+[31m-        latest = store.save_gateway_config(&sb, &format!("binds: [] # {n}\n")).await.unwrap();
+[0m[32m+        latest = store
+[0m[32m+            .save_gateway_config(&sb, &format!("binds: [] # {n}\n"))
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m     }
+[31m-    let versions: Vec<i64> = sqlx::query_scalar("select version from gateway_config order by version")
+[0m[31m-        .fetch_all(store.pool())
+[0m[31m-        .await
+[0m[31m-        .unwrap();
+[0m[32m+    let versions: Vec<i64> =
+[0m[32m+        sqlx::query_scalar("select version from gateway_config order by version")
+[0m[32m+            .fetch_all(store.pool())
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m     assert_eq!(versions.len(), 10);
+     assert_eq!(*versions.last().unwrap(), latest);
+[31m-    assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), Some((latest, "binds: [] # 24\n".into())));
+[0m[32m+    assert_eq!(
+[0m[32m+        store.gateway_config_after(&sb, 0).await.unwrap(),
+[0m[32m+        Some((latest, "binds: [] # 24\n".into()))
+[0m[32m+    );
+[0m }
+ 
+ #[tokio::test]
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\tests\providers_models.rs:117:
+ async fn provider_key_and_url_can_be_changed() {
+     let (store, sb) = common::store().await;
+     let p = store
+[31m-        .create_provider(&sb, new_provider("anthropic", ProviderKind::Anthropic, "old-key"))
+[0m[32m+        .create_provider(
+[0m[32m+            &sb,
+[0m[32m+            new_provider("anthropic", ProviderKind::Anthropic, "old-key"),
+[0m[32m+        )
+[0m         .await
+         .unwrap();
+     store
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\tests\providers_models.rs:135:
+     assert_eq!(next_change(&mut rx).await, ChangeKind::Providers);
+ 
+     let proxied = store
+[31m-        .update_provider(&sb, &p.name, update(None, Some(Some("https://proxy.example/v1"))))
+[0m[32m+        .update_provider(
+[0m[32m+            &sb,
+[0m[32m+            &p.name,
+[0m[32m+            update(None, Some(Some("https://proxy.example/v1"))),
+[0m[32m+        )
+[0m         .await
+         .unwrap();
+[31m-    assert_eq!(proxied.base_url.as_deref(), Some("https://proxy.example/v1"));
+[0m[32m+    assert_eq!(
+[0m[32m+        proxied.base_url.as_deref(),
+[0m[32m+        Some("https://proxy.example/v1")
+[0m[32m+    );
+[0m     assert_eq!(store.provider_api_key(&sb, p.id).await.unwrap(), "new-key"); // kept
+     assert_eq!(next_change(&mut rx).await, ChangeKind::Providers);
+     let cleared = store
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\tests\providers_models.rs:161:
+         (update(None, Some(None)), "base_url"), // a compatible provider needs one
+         (update(None, Some(Some("ftp://mock"))), "base_url"),
+     ] {
+[31m-        let err = store.update_provider(&sb, &mock.name, refused).await.unwrap_err();
+[0m[32m+        let err = store
+[0m[32m+            .update_provider(&sb, &mock.name, refused)
+[0m[32m+            .await
+[0m[32m+            .unwrap_err();
+[0m         assert_eq!(fields(err), [field]);
+     }
+     let unknown = ProviderName::parse("nope").unwrap();
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\tests\providers_models.rs:168:
+     assert!(matches!(
+[31m-        store.update_provider(&sb, &unknown, update(Some("k2"), None)).await,
+[0m[32m+        store
+[0m[32m+            .update_provider(&sb, &unknown, update(Some("k2"), None))
+[0m[32m+            .await,
+[0m         Err(StoreError::NotFound)
+     ));
+     assert_eq!(store.get_provider(&mock.name).await.unwrap(), mock);
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-store\tests\providers_models.rs:239:
+     compat.base_url = Some("http://mock:8000/v1".into());
+     store.create_provider(&sb, compat).await.unwrap();
+     assert_eq!(
+[31m-        fields(store.create_model(new_model("local", "mock", None)).await.unwrap_err()),
+[0m[32m+        fields(
+[0m[32m+            store
+[0m[32m+                .create_model(new_model("local", "mock", None))
+[0m[32m+                .await
+[0m[32m+                .unwrap_err()
+[0m[32m+        ),
+[0m         ["input_price", "output_price"]
+     );
+     assert!(store.list_models().await.unwrap().is_empty());

@@ -1,0 +1,12 @@
+    Checking axum-core v0.5.6
+    Checking tower v0.5.3
+    Checking sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Checking axum v0.8.9
+    Checking tonic v0.14.6
+    Checking tonic-prost v0.14.6
+    Checking bollard-buildkit-proto v0.8.1
+    Checking bollard-stubs v1.53.1-rc.29.3.1
+    Checking bollard v0.21.1
+    Checking testcontainers v0.28.0
+    Checking sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 21.90s

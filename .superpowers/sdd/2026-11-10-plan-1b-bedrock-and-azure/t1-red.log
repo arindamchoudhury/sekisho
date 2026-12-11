@@ -1,0 +1,623 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+error[E0432]: unresolved import `sekisho_store::ProviderOptions`
+  --> crates\sekisho-store\tests\environments_keys.rs:12:69
+   |
+12 |     ChangeKind, EnvironmentSpec, FieldError, NewModel, NewProvider, ProviderOptions, Store,
+   |                                                                     ^^^^^^^^^^^^^^^ no `ProviderOptions` in the root
+
+error[E0432]: unresolved imports `sekisho_core::formats::AzureEndpoint`, `sekisho_core::formats::AzureResourceType`
+ --> crates\sekisho-store\tests\providers_models.rs:6:40
+  |
+6 | use sekisho_core::formats::{ApiFormat, AzureEndpoint, AzureResourceType, ProviderKind};
+  |                                        ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^ no `AzureResourceType` in `formats`
+  |                                        |
+  |                                        no `AzureEndpoint` in `formats`
+
+error[E0432]: unresolved imports `sekisho_store::CredentialKind`, `sekisho_store::ProviderCredential`, `sekisho_store::ProviderOptions`
+  --> crates\sekisho-store\tests\providers_models.rs:10:17
+   |
+10 |     ChangeKind, CredentialKind, FieldError, NewModel, NewProvider, ProviderCredential,
+   |                 ^^^^^^^^^^^^^^ no `CredentialKind` in the root     ^^^^^^^^^^^^^^^^^^ no `ProviderCredential` in the root
+11 |     ProviderOptions, ProviderUpdate, Store, StoreError,
+   |     ^^^^^^^^^^^^^^^ no `ProviderOptions` in the root
+
+warning: unexpected `cfg` condition value: `e2e`
+    --> crates\sekisho-store\tests\providers_models.rs:1032:11
+     |
+1032 | #[cfg(not(feature = "e2e"))]
+     |           ^^^^^^^^^^^^^^^ help: remove the condition
+     |
+     = note: no expected values for `feature`
+     = help: consider adding `e2e` as a feature in `Cargo.toml`
+     = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+     = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: unexpected `cfg` condition value: `e2e`
+    --> crates\sekisho-store\tests\providers_models.rs:1145:7
+     |
+1145 | #[cfg(feature = "e2e")]
+     |       ^^^^^^^^^^^^^^^ help: remove the condition
+     |
+     = note: no expected values for `feature`
+     = help: consider adding `e2e` as a feature in `Cargo.toml`
+     = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+error[E0560]: struct `NewProvider` has no field named `allow_private_network`
+  --> crates\sekisho-store\tests\environments_keys.rs:48:17
+   |
+48 |                 allow_private_network: kind == ProviderKind::OpenAiCompatible,
+   |                 ^^^^^^^^^^^^^^^^^^^^^ `NewProvider` does not have this field
+   |
+   = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0599]: no associated function or constant named `keyed` found for struct `NewProvider` in the current scope
+  --> crates\sekisho-store\tests\environments_keys.rs:49:32
+   |
+49 |                 ..NewProvider::keyed(
+   |                                ^^^^^ associated function or constant not found in `NewProvider`
+
+error[E0599]: no associated function or constant named `keyed` found for struct `NewProvider` in the current scope
+  --> crates\sekisho-store\tests\providers_models.rs:21:18
+   |
+21 |     NewProvider::keyed(pname(name), kind, None, api_key)
+   |                  ^^^^^ associated function or constant not found in `NewProvider`
+
+error[E0560]: struct `NewProvider` has no field named `allow_private_network`
+  --> crates\sekisho-store\tests\providers_models.rs:28:9
+   |
+28 |         allow_private_network: true,
+   |         ^^^^^^^^^^^^^^^^^^^^^ `NewProvider` does not have this field
+   |
+   = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0599]: no associated function or constant named `keyed` found for struct `NewProvider` in the current scope
+  --> crates\sekisho-store\tests\providers_models.rs:29:24
+   |
+29 |         ..NewProvider::keyed(
+   |                        ^^^^^ associated function or constant not found in `NewProvider`
+
+error[E0599]: no variant, associated function, or constant named `Bedrock` found for enum `ProviderKind` in the current scope
+  --> crates\sekisho-store\tests\providers_models.rs:71:29
+   |
+71 |         kind: ProviderKind::Bedrock,
+   |                             ^^^^^^^ variant, associated function, or constant not found in `ProviderKind`
+
+error[E0560]: struct `NewProvider` has no field named `format`
+  --> crates\sekisho-store\tests\providers_models.rs:72:9
+   |
+72 |         format,
+   |         ^^^^^^ `NewProvider` does not have this field
+   |
+   = note: available fields are: `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `options`
+  --> crates\sekisho-store\tests\providers_models.rs:74:9
+   |
+74 |         options: ProviderOptions::Bedrock {
+   |         ^^^^^^^ `NewProvider` does not have this field
+   |
+   = note: available fields are: `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `credential`
+  --> crates\sekisho-store\tests\providers_models.rs:77:9
+   |
+77 |         credential,
+   |         ^^^^^^^^^^ `NewProvider` does not have this field
+   |
+   = note: available fields are: `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `allow_private_network`
+  --> crates\sekisho-store\tests\providers_models.rs:78:9
+   |
+78 |         allow_private_network: false,
+   |         ^^^^^^^^^^^^^^^^^^^^^ `NewProvider` does not have this field
+   |
+   = note: available fields are: `api_key`
+
+error[E0599]: no variant, associated function, or constant named `Azure` found for enum `ProviderKind` in the current scope
+  --> crates\sekisho-store\tests\providers_models.rs:90:29
+   |
+90 |         kind: ProviderKind::Azure,
+   |                             ^^^^^ variant, associated function, or constant not found in `ProviderKind`
+
+error[E0560]: struct `NewProvider` has no field named `format`
+  --> crates\sekisho-store\tests\providers_models.rs:91:9
+   |
+91 |         format,
+   |         ^^^^^^ `NewProvider` does not have this field
+   |
+   = note: available fields are: `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `options`
+  --> crates\sekisho-store\tests\providers_models.rs:93:9
+   |
+93 |         options: ProviderOptions::Azure {
+   |         ^^^^^^^ `NewProvider` does not have this field
+   |
+   = note: available fields are: `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `credential`
+  --> crates\sekisho-store\tests\providers_models.rs:96:9
+   |
+96 |         credential,
+   |         ^^^^^^^^^^ `NewProvider` does not have this field
+   |
+   = note: available fields are: `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `allow_private_network`
+  --> crates\sekisho-store\tests\providers_models.rs:97:9
+   |
+97 |         allow_private_network: false,
+   |         ^^^^^^^^^^^^^^^^^^^^^ `NewProvider` does not have this field
+   |
+   = note: available fields are: `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `format`
+   --> crates\sekisho-store\tests\environments_keys.rs:256:21
+    |
+256 |                     format,
+    |                     ^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `options`
+   --> crates\sekisho-store\tests\environments_keys.rs:257:21
+    |
+257 |                     options: ProviderOptions::Bedrock {
+    |                     ^^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0599]: no associated function or constant named `keyed` found for struct `NewProvider` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:260:36
+    |
+260 |                     ..NewProvider::keyed(
+    |                                    ^^^^^ associated function or constant not found in `NewProvider`
+
+error[E0599]: no method named `provider_credential` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:158:15
+    |
+158 |         store.provider_credential(&sb, p.id).await.unwrap(),
+    |               ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no variant, associated function, or constant named `Bedrock` found for enum `ProviderKind` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:262:39
+    |
+262 |                         ProviderKind::Bedrock,
+    |                                       ^^^^^^^ variant, associated function, or constant not found in `ProviderKind`
+
+error[E0609]: no field `format` on type `Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:176:21
+    |
+176 |     assert_eq!(mock.format, ApiFormat::OpenAi);
+    |                     ^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0609]: no field `options` on type `Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:178:21
+    |
+178 |     assert_eq!(mock.options, ProviderOptions::None);
+    |                     ^^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0609]: no field `credential` on type `Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:179:21
+    |
+179 |     assert_eq!(mock.credential, CredentialKind::Key);
+    |                     ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0609]: no field `allow_private_network` on type `Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:180:18
+    |
+180 |     assert!(mock.allow_private_network);
+    |                  ^^^^^^^^^^^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0609]: no field `format` on type `Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:181:26
+    |
+181 |     assert_eq!(anthropic.format, ApiFormat::Anthropic);
+    |                          ^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0609]: no field `allow_private_network` on type `Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:182:24
+    |
+182 |     assert!(!anthropic.allow_private_network);
+    |                        ^^^^^^^^^^^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0599]: no method named `provider_credential` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:196:15
+    |
+196 |         store.provider_credential(&sb, Uuid::nil()).await,
+    |               ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0560]: struct `ProviderUpdate` has no field named `credential`
+   --> crates\sekisho-store\tests\providers_models.rs:208:9
+    |
+208 |         credential: api_key.map(key),
+    |         ^^^^^^^^^^ `ProviderUpdate` does not have this field
+    |
+    = note: available fields are: `api_key`
+
+error[E0599]: no associated function or constant named `default` found for struct `ProviderUpdate` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:210:27
+    |
+210 |         ..ProviderUpdate::default()
+    |                           ^^^^^^^ associated function or constant not found in `ProviderUpdate`
+
+error[E0599]: no method named `provider_credential` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:238:15
+    |
+238 |         store.provider_credential(&sb, p.id).await.unwrap(),
+    |               ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `provider_credential` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:254:15
+    |
+254 |         store.provider_credential(&sb, p.id).await.unwrap(),
+    |               ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `provider_credential` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:295:15
+    |
+295 |         store.provider_credential(&sb, mock.id).await.unwrap(),
+    |               ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0609]: no field `format` on type `&Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:605:46
+    |
+605 |         .map(|p| (p.name.as_str(), p.kind, p.format, p.credential))
+    |                                              ^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0609]: no field `credential` on type `&Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:605:56
+    |
+605 |         .map(|p| (p.name.as_str(), p.kind, p.format, p.credential))
+    |                                                        ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0599]: no variant, associated function, or constant named `Azure` found for enum `ProviderKind` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:612:31
+    |
+612 |                 ProviderKind::Azure,
+    |                               ^^^^^ variant, associated function, or constant not found in `ProviderKind`
+
+error[E0599]: no variant, associated function, or constant named `Azure` found for enum `ProviderKind` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:618:31
+    |
+618 |                 ProviderKind::Azure,
+    |                               ^^^^^ variant, associated function, or constant not found in `ProviderKind`
+
+error[E0599]: no variant, associated function, or constant named `Bedrock` found for enum `ProviderKind` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:624:31
+    |
+624 |                 ProviderKind::Bedrock,
+    |                               ^^^^^^^ variant, associated function, or constant not found in `ProviderKind`
+
+error[E0599]: no variant, associated function, or constant named `Bedrock` found for enum `ProviderKind` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:630:31
+    |
+630 |                 ProviderKind::Bedrock,
+    |                               ^^^^^^^ variant, associated function, or constant not found in `ProviderKind`
+
+error[E0609]: no field `options` on type `&Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:636:51
+    |
+636 |     let options: Vec<_> = listed.iter().map(|p| p.options.clone()).collect();
+    |                                                   ^^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0609]: no field `allow_private_network` on type `&Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:665:49
+    |
+665 |             .all(|p| p.base_url.is_none() && !p.allow_private_network)
+    |                                                 ^^^^^^^^^^^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0599]: no method named `provider_credential` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:673:19
+    |
+673 |             store.provider_credential(&sb, p.id).await.unwrap(),
+    |                   ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0560]: struct `NewProvider` has no field named `credential`
+   --> crates\sekisho-store\tests\providers_models.rs:714:17
+    |
+714 |                 credential: aws(),
+    |                 ^^^^^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `credential`
+   --> crates\sekisho-store\tests\providers_models.rs:734:17
+    |
+734 |                 credential: ProviderCredential::CloudIdentity,
+    |                 ^^^^^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `format`
+   --> crates\sekisho-store\tests\providers_models.rs:761:17
+    |
+761 |                 format: ApiFormat::Anthropic,
+    |                 ^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `options`
+   --> crates\sekisho-store\tests\providers_models.rs:780:9
+    |
+780 |         options: ProviderOptions::None,
+    |         ^^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `options`
+   --> crates\sekisho-store\tests\providers_models.rs:818:9
+    |
+818 |         options: ProviderOptions::Azure { endpoint },
+    |         ^^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `options`
+   --> crates\sekisho-store\tests\providers_models.rs:822:9
+    |
+822 |         options: ProviderOptions::None,
+    |         ^^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `options`
+   --> crates\sekisho-store\tests\providers_models.rs:856:9
+    |
+856 |         options: ProviderOptions::Bedrock {
+    |         ^^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `options`
+   --> crates\sekisho-store\tests\providers_models.rs:863:9
+    |
+863 |         options: ProviderOptions::Azure {
+    |         ^^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `NewProvider` has no field named `options`
+   --> crates\sekisho-store\tests\providers_models.rs:870:9
+    |
+870 |         options: ProviderOptions::Azure {
+    |         ^^^^^^^ `NewProvider` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `ProviderUpdate` has no field named `credential`
+   --> crates\sekisho-store\tests\providers_models.rs:969:17
+    |
+969 |                 credential: Some(ProviderCredential::CloudIdentity),
+    |                 ^^^^^^^^^^ `ProviderUpdate` does not have this field
+    |
+    = note: available fields are: `api_key`, `base_url`
+
+error[E0599]: no associated function or constant named `default` found for struct `ProviderUpdate` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:970:35
+    |
+970 |                 ..ProviderUpdate::default()
+    |                                   ^^^^^^^ associated function or constant not found in `ProviderUpdate`
+
+error[E0609]: no field `credential` on type `Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:975:22
+    |
+975 |     assert_eq!(cloud.credential, CredentialKind::CloudIdentity);
+    |                      ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0599]: no method named `provider_credential` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:978:15
+    |
+978 |         store.provider_credential(&sb, p.id).await.unwrap(),
+    |               ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0609]: no field `credential` on type `Provider`
+   --> crates\sekisho-store\tests\providers_models.rs:987:22
+    |
+987 |     assert_eq!(keyed.credential, CredentialKind::Key);
+    |                      ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0599]: no method named `provider_credential` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:990:15
+    |
+990 |         store.provider_credential(&sb, p.id).await.unwrap(),
+    |               ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0560]: struct `ProviderUpdate` has no field named `credential`
+    --> crates\sekisho-store\tests\providers_models.rs:1009:17
+     |
+1009 |                 credential: Some(aws_keys("AKIAEXAMPLE0000001", "aws-secret", None)),
+     |                 ^^^^^^^^^^ `ProviderUpdate` does not have this field
+     |
+     = note: available fields are: `api_key`, `base_url`
+
+error[E0599]: no associated function or constant named `default` found for struct `ProviderUpdate` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1010:35
+     |
+1010 |                 ..ProviderUpdate::default()
+     |                                   ^^^^^^^ associated function or constant not found in `ProviderUpdate`
+
+error[E0599]: no method named `provider_credential` found for struct `TestStore` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1018:15
+     |
+1018 |         store.provider_credential(&sb, az.id).await.unwrap(),
+     |               ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0609]: no field `allow_private_network` on type `NewProvider`
+    --> crates\sekisho-store\tests\providers_models.rs:1041:13
+     |
+1041 |         new.allow_private_network = true;
+     |             ^^^^^^^^^^^^^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+error[E0560]: struct `ProviderUpdate` has no field named `allow_private_network`
+    --> crates\sekisho-store\tests\providers_models.rs:1136:17
+     |
+1136 |                 allow_private_network: Some(true),
+     |                 ^^^^^^^^^^^^^^^^^^^^^ `ProviderUpdate` does not have this field
+     |
+     = note: available fields are: `api_key`
+
+error[E0599]: no associated function or constant named `default` found for struct `ProviderUpdate` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1137:35
+     |
+1137 |                 ..ProviderUpdate::default()
+     |                                   ^^^^^^^ associated function or constant not found in `ProviderUpdate`
+
+error[E0599]: no method named `provider_credential` found for struct `TestStore` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1200:15
+     |
+1200 |         store.provider_credential(&sb, p.id).await.unwrap(),
+     |               ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0560]: struct `ProviderUpdate` has no field named `options`
+    --> crates\sekisho-store\tests\providers_models.rs:1205:9
+     |
+1205 |         options: Some(ProviderOptions::Bedrock { region: r.into() }),
+     |         ^^^^^^^ `ProviderUpdate` does not have this field
+     |
+     = note: available fields are: `api_key`, `base_url`
+
+error[E0599]: no associated function or constant named `default` found for struct `ProviderUpdate` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1206:27
+     |
+1206 |         ..ProviderUpdate::default()
+     |                           ^^^^^^^ associated function or constant not found in `ProviderUpdate`
+
+error[E0560]: struct `ProviderUpdate` has no field named `credential`
+    --> crates\sekisho-store\tests\providers_models.rs:1226:17
+     |
+1226 |                 credential: Some(aws()),
+     |                 ^^^^^^^^^^ `ProviderUpdate` does not have this field
+     |
+     = note: available fields are: `api_key`, `base_url`
+
+error[E0609]: no field `options` on type `Provider`
+    --> crates\sekisho-store\tests\providers_models.rs:1233:15
+     |
+1233 |         moved.options,
+     |               ^^^^^^^ unknown field
+     |
+     = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0560]: struct `ProviderUpdate` has no field named `options`
+    --> crates\sekisho-store\tests\providers_models.rs:1252:9
+     |
+1252 |         options: Some(ProviderOptions::Azure {
+     |         ^^^^^^^ `ProviderUpdate` does not have this field
+     |
+     = note: available fields are: `api_key`, `base_url`
+
+error[E0599]: no associated function or constant named `default` found for struct `ProviderUpdate` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1255:27
+     |
+1255 |         ..ProviderUpdate::default()
+     |                           ^^^^^^^ associated function or constant not found in `ProviderUpdate`
+
+error[E0560]: struct `ProviderUpdate` has no field named `options`
+    --> crates\sekisho-store\tests\providers_models.rs:1264:9
+     |
+1264 |         options: Some(ProviderOptions::Azure {
+     |         ^^^^^^^ `ProviderUpdate` does not have this field
+     |
+     = note: available fields are: `api_key`, `base_url`
+
+error[E0599]: no associated function or constant named `default` found for struct `ProviderUpdate` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1268:27
+     |
+1268 |         ..ProviderUpdate::default()
+     |                           ^^^^^^^ associated function or constant not found in `ProviderUpdate`
+
+error[E0609]: no field `options` on type `Provider`
+    --> crates\sekisho-store\tests\providers_models.rs:1290:15
+     |
+1290 |         moved.options,
+     |               ^^^^^^^ unknown field
+     |
+     = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error[E0560]: struct `NewProvider` has no field named `allow_private_network`
+    --> crates\sekisho-store\tests\providers_models.rs:1303:9
+     |
+1303 |         allow_private_network: allow,
+     |         ^^^^^^^^^^^^^^^^^^^^^ `NewProvider` does not have this field
+     |
+     = note: available fields are: `name`, `kind`, `base_url`, `api_key`
+
+Some errors have detailed explanations: E0432, E0560, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error[E0599]: no associated function or constant named `keyed` found for struct `NewProvider` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1304:24
+     |
+1304 |         ..NewProvider::keyed(
+     |                        ^^^^^ associated function or constant not found in `NewProvider`
+
+error[E0560]: struct `ProviderUpdate` has no field named `allow_private_network`
+    --> crates\sekisho-store\tests\providers_models.rs:1391:17
+     |
+1391 |                 allow_private_network: Some(false),
+     |                 ^^^^^^^^^^^^^^^^^^^^^ `ProviderUpdate` does not have this field
+     |
+     = note: available fields are: `api_key`, `base_url`
+
+error[E0599]: no associated function or constant named `default` found for struct `ProviderUpdate` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1392:35
+     |
+1392 |                 ..ProviderUpdate::default()
+     |                                   ^^^^^^^ associated function or constant not found in `ProviderUpdate`
+
+error[E0609]: no field `allow_private_network` on type `Provider`
+    --> crates\sekisho-store\tests\providers_models.rs:1403:14
+     |
+1403 |             .allow_private_network
+     |              ^^^^^^^^^^^^^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `id`, `name`, `kind`, `base_url`, `created_at`
+
+error: could not compile `sekisho-store` (test "environments_keys") due to 7 previous errors
+warning: build failed, waiting for other jobs to finish...
+error[E0560]: struct `ProviderUpdate` has no field named `credential`
+    --> crates\sekisho-store\tests\providers_models.rs:1474:21
+     |
+1474 |                     credential: Some(credential.clone()),
+     |                     ^^^^^^^^^^ `ProviderUpdate` does not have this field
+     |
+     = note: available fields are: `api_key`, `base_url`
+
+error[E0599]: no associated function or constant named `default` found for struct `ProviderUpdate` in the current scope
+    --> crates\sekisho-store\tests\providers_models.rs:1475:39
+     |
+1475 |                     ..ProviderUpdate::default()
+     |                                       ^^^^^^^ associated function or constant not found in `ProviderUpdate`
+
+Some errors have detailed explanations: E0432, E0560, E0599, E0609.
+warning: `sekisho-store` (test "providers_models") generated 2 warnings
+error: could not compile `sekisho-store` (test "providers_models") due to 75 previous errors; 2 warnings emitted

@@ -1,0 +1,51 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+warning: unexpected `cfg` condition value: `e2e`
+   --> crates\sekisho-server\src\config.rs:235:15
+    |
+235 |     #[cfg(not(feature = "e2e"))]
+    |               ^^^^^^^^^^^^^^^ help: remove the condition
+    |
+    = note: no expected values for `feature`
+    = help: consider adding `e2e` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+    = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: unexpected `cfg` condition value: `e2e`
+   --> crates\sekisho-server\src\config.rs:247:11
+    |
+247 |     #[cfg(feature = "e2e")]
+    |           ^^^^^^^^^^^^^^^ help: remove the condition
+    |
+    = note: no expected values for `feature`
+    = help: consider adding `e2e` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: `sekisho-server` (lib test) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.15s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_server-89861e7bc0f7593b.exe)
+
+running 7 tests
+test config::tests::a_missing_value_names_its_variable ... ok
+test config::tests::charge_secret_is_derived_from_the_gateway_token ... ok
+test config::tests::debug_hides_secrets ... ok
+test config::tests::fail_open_and_bare_route_map_to_render_options ... ok
+test config::tests::the_bare_route_needs_an_e2e_build ... FAILED
+test config::tests::defaults_apply ... ok
+test config::tests::invalid_values_name_their_variable_without_echoing_secrets ... ok
+
+failures:
+
+---- config::tests::the_bare_route_needs_an_e2e_build stdout ----
+
+thread 'config::tests::the_bare_route_needs_an_e2e_build' (24440) panicked at crates\sekisho-server\src\config.rs:179:20:
+called `Result::unwrap_err()` on an `Ok` value: ServerConfig { listen: 0.0.0.0:8080, hooks_http_listen: 0.0.0.0:9080, hooks_grpc_listen: 0.0.0.0:9081, settings: Settings { hooks: HookTargets { authz_http: "sekisho:9080", grpc: "sekisho:9081", .. }, render: RenderOptions { fail_open_authz: false, fail_open_ratelimit: false, fail_open_extproc: false, bare_route: true }, long_poll: 30s, republish: 30s, .. }, .. }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    config::tests::the_bare_route_needs_an_e2e_build
+
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p sekisho-server --lib`

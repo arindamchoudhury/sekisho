@@ -1,0 +1,39 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+error[E0599]: no method named `as_str` found for enum `window::WindowKind` in the current scope
+   --> crates\sekisho-core\src\window.rs:263:29
+    |
+  6 | pub enum WindowKind {
+    | ------------------- method `as_str` not found for this enum
+...
+263 |             assert_eq!(kind.as_str(), text);
+    |                             ^^^^^^ method not found in `window::WindowKind`
+
+error[E0599]: no variant, associated function, or constant named `parse` found for enum `window::WindowKind` in the current scope
+   --> crates\sekisho-core\src\window.rs:264:36
+    |
+  6 | pub enum WindowKind {
+    | ------------------- variant, associated function, or constant `parse` not found for this enum
+...
+264 |             assert_eq!(WindowKind::parse(text), Some(kind));
+    |                                    ^^^^^ variant, associated function, or constant not found in `window::WindowKind`
+
+error[E0599]: no variant, associated function, or constant named `ALL` found for enum `window::WindowKind` in the current scope
+   --> crates\sekisho-core\src\window.rs:266:32
+    |
+  6 | pub enum WindowKind {
+    | ------------------- variant, associated function, or constant `ALL` not found for this enum
+...
+266 |         assert_eq!(WindowKind::ALL.len(), 3);
+    |                                ^^^ variant, associated function, or constant not found in `window::WindowKind`
+
+error[E0599]: no variant, associated function, or constant named `parse` found for enum `window::WindowKind` in the current scope
+   --> crates\sekisho-core\src\window.rs:267:32
+    |
+  6 | pub enum WindowKind {
+    | ------------------- variant, associated function, or constant `parse` not found for this enum
+...
+267 |         assert_eq!(WindowKind::parse("Month"), None);
+    |                                ^^^^^ variant, associated function, or constant not found in `window::WindowKind`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `sekisho-core` (lib test) due to 4 previous errors

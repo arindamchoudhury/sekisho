@@ -1,0 +1,16 @@
+   Compiling hyper-util v0.1.21
+   Compiling tower v0.5.3
+   Compiling axum-core v0.5.6
+   Compiling prost-build v0.14.4
+   Compiling tonic-prost-build v0.14.6
+   Compiling tower-http v0.6.11
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling axum v0.8.9
+   Compiling hyper-timeout v0.5.2
+   Compiling reqwest v0.13.5
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling tonic v0.14.6
+   Compiling tonic-prost v0.14.6
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 26.73s

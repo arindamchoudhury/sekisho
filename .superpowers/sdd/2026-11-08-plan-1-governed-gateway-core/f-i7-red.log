@@ -1,0 +1,96 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+error[E0432]: unresolved import `sekisho_store::ProviderUpdate`
+ --> crates\sekisho-store\tests\providers_models.rs:9:68
+  |
+9 | use sekisho_store::{ChangeKind, FieldError, NewModel, NewProvider, ProviderUpdate, StoreError};
+  |                                                                    ^^^^^^^^^^^^^^ no `ProviderUpdate` in the root
+
+error[E0599]: no method named `update_provider` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:130:10
+    |
+129 |       let rotated = store
+    |  ___________________-
+130 | |         .update_provider(&sb, &p.name, update(Some("new-key"), None))
+    | |_________-^^^^^^^^^^^^^^^
+    |
+help: there is a method `create_provider` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\providers.rs:94:5
+    |
+ 94 | /     pub async fn create_provider(
+ 95 | |         &self,
+ 96 | |         secret_box: &SecretBox,
+ 97 | |         new: NewProvider,
+ 98 | |     ) -> Result<Provider> {
+    | |_________________________^
+
+error[E0599]: no method named `update_provider` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:138:10
+    |
+137 |       let proxied = store
+    |  ___________________-
+138 | |         .update_provider(&sb, &p.name, update(None, Some(Some("https://proxy.example/v1"))))
+    | |_________-^^^^^^^^^^^^^^^
+    |
+help: there is a method `create_provider` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\providers.rs:94:5
+    |
+ 94 | /     pub async fn create_provider(
+ 95 | |         &self,
+ 96 | |         secret_box: &SecretBox,
+ 97 | |         new: NewProvider,
+ 98 | |     ) -> Result<Provider> {
+    | |_________________________^
+
+error[E0599]: no method named `update_provider` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:145:10
+    |
+144 |       let cleared = store
+    |  ___________________-
+145 | |         .update_provider(&sb, &p.name, update(None, Some(None)))
+    | |_________-^^^^^^^^^^^^^^^
+    |
+help: there is a method `create_provider` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\providers.rs:94:5
+    |
+ 94 | /     pub async fn create_provider(
+ 95 | |         &self,
+ 96 | |         secret_box: &SecretBox,
+ 97 | |         new: NewProvider,
+ 98 | |     ) -> Result<Provider> {
+    | |_________________________^
+
+error[E0599]: no method named `update_provider` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:164:25
+    |
+164 |         let err = store.update_provider(&sb, &mock.name, refused).await.unwrap_err();
+    |                         ^^^^^^^^^^^^^^^
+    |
+help: there is a method `create_provider` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\providers.rs:94:5
+    |
+ 94 | /     pub async fn create_provider(
+ 95 | |         &self,
+ 96 | |         secret_box: &SecretBox,
+ 97 | |         new: NewProvider,
+ 98 | |     ) -> Result<Provider> {
+    | |_________________________^
+
+error[E0599]: no method named `update_provider` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\providers_models.rs:169:15
+    |
+169 |         store.update_provider(&sb, &unknown, update(Some("k2"), None)).await,
+    |               ^^^^^^^^^^^^^^^
+    |
+help: there is a method `create_provider` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\providers.rs:94:5
+    |
+ 94 | /     pub async fn create_provider(
+ 95 | |         &self,
+ 96 | |         secret_box: &SecretBox,
+ 97 | |         new: NewProvider,
+ 98 | |     ) -> Result<Provider> {
+    | |_________________________^
+
+Some errors have detailed explanations: E0432, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `sekisho-store` (test "providers_models") due to 6 previous errors

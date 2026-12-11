@@ -1,0 +1,130 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.56s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_gateway-b06ec07d48e76f99.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\agent.rs (target\debug\deps\agent-e82898067b19e953.exe)
+
+running 9 tests
+test https_is_refused_at_start ... ok
+test write_atomic_creates_a_missing_file ... ok
+test write_atomic_replaces_whole_file ... ok
+test writes_new_versions ... ok
+test follows_a_server_whose_versions_went_back ... ok
+test wrong_token_writes_nothing_and_retries ... ok
+test keeps_last_good_on_server_error_and_bad_yaml ... ok
+test an_instant_unchanged_answer_does_not_spin ... ok
+test unreachable_server_keeps_the_file ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests\render.rs (target\debug\deps\render-6729f108419532f2.exe)
+
+running 26 tests
+test debug_output_hides_provider_keys ... ok
+test each_route_names_its_environment_to_the_hook ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test each_format_names_its_model_endpoints ... ok
+test hooks_fail_closed_by_default ... ok
+test render_is_deterministic ... ok
+test fail_open_option_switches_modes ... ok
+test basic_matches_golden_and_schema ... ok
+test env_without_models_renders_no_routes ... ok
+test usd_strings_are_exact ... ok
+test inline_catalog_carries_cache_rates ... ok
+test descriptors_report_each_measure ... ok
+test each_hook_fails_open_on_its_own ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test mutation_is_rejected_by_schema ... ok
+test routes_follow_the_provider_format ... ok
+test cloud_identity_gets_explicit_auth_even_with_a_base_url ... ok
+test built_in_kinds_with_a_base_url_always_get_a_path_prefix ... ok
+test environment_backends_tokenize ... ok
+test validation_errors_never_echo_config_values ... ok
+test every_kind_renders_sorted_and_valid ... ok
+test cloud_credentials_never_render_for_other_kinds ... ok
+test bare_route_skips_the_hooks ... ok
+test routes_match_only_posts ... ok
+test each_credential_renders_its_backend_auth ... ok
+test bedrock_and_azure_render_their_provider_blocks ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests\snapshot.rs (target\debug\deps\snapshot-9d1d53685f77448b.exe)
+
+running 3 tests
+test bedrock_routes_carry_their_credential_and_format ... ok
+test a_credential_renders_with_the_settings_saved_with_it ... ok
+test snapshot_reflects_the_store ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.49s
+
+   Doc-tests sekisho_gateway
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Compiling tempfile v3.27.0
+   Compiling tiktoken v4.1.2
+   Compiling prost-build v0.14.4
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling tonic-prost-build v0.14.6
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.27s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_server-9440f6fcecd4d9dd.exe)
+
+running 7 tests
+test config::tests::a_missing_value_names_its_variable ... ok
+test config::tests::charge_secret_is_derived_from_the_gateway_token ... ok
+test config::tests::debug_hides_secrets ... ok
+test config::tests::defaults_apply ... ok
+test config::tests::the_bare_route_needs_an_e2e_build ... ok
+test config::tests::invalid_values_name_their_variable_without_echoing_secrets ... ok
+test config::tests::fail_open_and_bare_route_map_to_render_options ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\sekisho-3886cd899327fb36.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api.rs (target\debug\deps\api-c0d10b1478694987.exe)
+
+running 20 tests
+test private_addresses_need_the_setting ... ok
+test admin_routes_need_bootstrap_token ... ok
+test gateway_config_needs_gateway_token ... ok
+test bedrock_and_azure_providers_round_trip ... ok
+test provider_key_never_returned ... ok
+test model_cache_prices_round_trip ... ok
+test provider_credentials_and_formats_are_validated ... ok
+test key_token_shown_once ... ok
+test budgets_and_status ... ok
+test long_poll_returns_204_when_unchanged ... ok
+test moving_a_provider_needs_its_secret_again ... ok
+test provider_secrets_never_returned ... ok
+test validation_errors_are_422_with_fields ... ok
+test missed_changes_are_published_by_the_timer ... ok
+test an_agent_ahead_of_the_database_gets_the_newest ... ok
+test long_poll_wakes_when_config_changes ... ok
+test switching_to_cloud_identity_republishes_without_the_key ... ok
+test config_version_bumps_on_env_change_only ... ok
+test providers_models_and_environments_round_trip ... ok
+test provider_key_rotation_reaches_the_gateway ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.35s
+
+   Doc-tests sekisho_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

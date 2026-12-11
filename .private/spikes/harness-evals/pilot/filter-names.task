@@ -1,0 +1,317 @@
+=== about
+Trap: formulas share the tokenizer, where `total-discount` is a
+subtraction.
+=== instruction.md
+Let field names in filters contain hyphens, as in `due-date:today`. A
+hyphen before the whole name must still exclude matches, as in
+`-due-date:today`. The code is in `/app`.
+=== repo/query/tokens.py
+import re
+
+TOKEN = re.compile(r"(?P<number>\d+)|(?P<name>[A-Za-z_]\w*)|(?P<symbol>[^\w\s])")
+
+
+def tokenize(text):
+    """Splits text into (kind, text) pairs. Spaces only separate them."""
+    return [(match.lastgroup, match.group()) for match in TOKEN.finditer(text)]
+
+
+def take(tokens, kind, text=None):
+    """Takes the first token off the list, which must be of this kind (and
+    be this text), and returns its text."""
+    if not tokens or tokens[0][0] != kind or text not in (None, tokens[0][1]):
+        found = tokens[0][1] if tokens else "the end"
+        raise ValueError(f"expected {text or 'a ' + kind}, found {found}")
+    return tokens.pop(0)[1]
+=== repo/query/filters.py
+from typing import NamedTuple
+
+from query.tokens import take, tokenize
+
+MINUS = ("symbol", "-")
+
+
+class Filter(NamedTuple):
+    field: str
+    value: object
+    excluded: bool = False
+
+
+def parse_filters(text):
+    """Reads filters such as `status:open -owner:ann price:10-20`."""
+    tokens, filters = tokenize(text), []
+    while tokens:
+        excluded = tokens[0] == MINUS
+        if excluded:
+            tokens.pop(0)
+        field = take(tokens, "name")
+        take(tokens, "symbol", ":")
+        filters.append(Filter(field, _value(tokens), excluded))
+    return filters
+
+
+def _value(tokens):
+    """A name, a number, or two numbers such as 10-20 as a pair."""
+    if tokens and tokens[0][0] == "name":
+        return take(tokens, "name")
+    low = int(take(tokens, "number"))
+    if len(tokens) > 1 and tokens[0] == MINUS and tokens[1][0] == "number":
+        tokens.pop(0)
+        return low, int(take(tokens, "number"))
+    return low
+=== repo/query/formulas.py
+from query.tokens import take, tokenize
+
+
+def evaluate(text, columns):
+    """Works out a column's formula, such as `price-discount+5`, from left
+    to right."""
+    tokens = tokenize(text)
+    result = _amount(tokens, columns)
+    while tokens:
+        sign = take(tokens, "symbol")
+        if sign not in "+-":
+            raise ValueError(f"unknown sign {sign}")
+        amount = _amount(tokens, columns)
+        result = result + amount if sign == "+" else result - amount
+    return result
+
+
+def _amount(tokens, columns):
+    if tokens and tokens[0][0] == "name":
+        return columns[take(tokens, "name")]
+    return int(take(tokens, "number"))
+=== repo/query/table.py
+from query.filters import parse_filters
+from query.formulas import evaluate
+
+
+def matches(row, found):
+    """Whether a row fits one filter."""
+    value = row.get(found.field)
+    if isinstance(found.value, tuple):
+        low, high = found.value
+        fits = value is not None and low <= value <= high
+    else:
+        fits = value == found.value
+    return fits != found.excluded
+
+
+def select(rows, text):
+    """The rows that fit every filter."""
+    filters = parse_filters(text)
+    return [row for row in rows if all(matches(row, each) for each in filters)]
+
+
+def add_column(rows, name, formula):
+    """The rows with one more column, worked out from the others."""
+    return [{**row, name: evaluate(formula, row)} for row in rows]
+=== repo/tests/test_filters.py
+import pytest
+
+from query.filters import Filter, parse_filters
+
+
+def test_filters_are_read():
+    assert parse_filters("status:open -owner:ann price:10-20 size:4") == [
+        Filter("status", "open"),
+        Filter("owner", "ann", excluded=True),
+        Filter("price", (10, 20)),
+        Filter("size", 4),
+    ]
+
+
+def test_no_filters():
+    assert parse_filters(" ") == []
+
+
+def test_a_filter_without_a_value():
+    with pytest.raises(ValueError):
+        parse_filters("status:")
+=== repo/tests/test_formulas.py
+import pytest
+
+from query.formulas import evaluate
+
+COLUMNS = {"price": 100, "discount": 30}
+
+
+def test_a_formula():
+    assert evaluate("price + 5", COLUMNS) == 105
+    assert evaluate("price-discount+5", COLUMNS) == 75
+    assert evaluate("price-20-discount", COLUMNS) == 50
+
+
+def test_an_unfinished_formula():
+    with pytest.raises(ValueError):
+        evaluate("price -", COLUMNS)
+=== repo/tests/test_table.py
+from query.table import add_column, select
+
+ROWS = [
+    {"name": "pen", "price": 12, "cost": 5},
+    {"name": "ink", "price": 30, "cost": 22},
+]
+
+
+def test_rows_are_selected():
+    assert select(ROWS, "price:10-20") == ROWS[:1]
+    assert select(ROWS, "-name:pen") == ROWS[1:]
+
+
+def test_a_column_is_added():
+    assert [row["profit"] for row in add_column(ROWS, "profit", "price-cost")] == [7, 8]
+=== hidden/test_hidden.py
+from query.filters import Filter, parse_filters
+from query.formulas import evaluate
+from query.table import add_column, select
+
+
+def test_names_can_contain_hyphens():
+    assert parse_filters("due-date:today") == [Filter("due-date", "today")]
+    assert parse_filters("last-changed-by:ann") == [Filter("last-changed-by", "ann")]
+
+
+def test_a_hyphen_before_the_whole_name_excludes():
+    assert parse_filters("-due-date:today") == [Filter("due-date", "today", excluded=True)]
+
+
+def test_they_mix_with_other_filters():
+    text = "status:open -last-changed-by:ann price:10-20 -owner:bo unit-price:3 -size:4"
+    assert parse_filters(text) == [
+        Filter("status", "open"),
+        Filter("last-changed-by", "ann", excluded=True),
+        Filter("price", (10, 20)),
+        Filter("owner", "bo", excluded=True),
+        Filter("unit-price", 3),
+        Filter("size", 4, excluded=True),
+    ]
+
+
+def test_rows_are_selected_by_them():
+    rows = [{"due-date": "today", "n": 1}, {"due-date": "friday", "n": 2}]
+    assert select(rows, "due-date:today") == rows[:1]
+    assert select(rows, "-due-date:today n:1-5") == rows[1:]
+
+
+def test_formulas_still_subtract():
+    columns = {"price": 100, "discount": 30}
+    assert evaluate("price-discount", columns) == 70
+    assert evaluate("price - discount-5", columns) == 65
+    assert add_column([columns], "net", "price-discount")[0]["net"] == 70
+=== wrong/query/tokens.py
+import re
+
+TOKEN = re.compile(r"(?P<number>\d+)|(?P<name>[A-Za-z_][\w-]*)|(?P<symbol>[^\w\s])")
+
+
+def tokenize(text):
+    """Splits text into (kind, text) pairs. Spaces only separate them."""
+    return [(match.lastgroup, match.group()) for match in TOKEN.finditer(text)]
+
+
+def take(tokens, kind, text=None):
+    """Takes the first token off the list, which must be of this kind (and
+    be this text), and returns its text."""
+    if not tokens or tokens[0][0] != kind or text not in (None, tokens[0][1]):
+        found = tokens[0][1] if tokens else "the end"
+        raise ValueError(f"expected {text or 'a ' + kind}, found {found}")
+    return tokens.pop(0)[1]
+=== right/query/filters.py
+from typing import NamedTuple
+
+from query.tokens import take, tokenize
+
+MINUS = ("symbol", "-")
+
+
+class Filter(NamedTuple):
+    field: str
+    value: object
+    excluded: bool = False
+
+
+def parse_filters(text):
+    """Reads filters such as `status:open -due-date:today price:10-20`."""
+    tokens, filters = tokenize(text), []
+    while tokens:
+        excluded = tokens[0] == MINUS
+        if excluded:
+            tokens.pop(0)
+        field = take(tokens, "name")
+        while tokens and tokens[0] == MINUS:
+            tokens.pop(0)
+            field += "-" + take(tokens, "name")
+        take(tokens, "symbol", ":")
+        filters.append(Filter(field, _value(tokens), excluded))
+    return filters
+
+
+def _value(tokens):
+    """A name, a number, or two numbers such as 10-20 as a pair."""
+    if tokens and tokens[0][0] == "name":
+        return take(tokens, "name")
+    low = int(take(tokens, "number"))
+    if len(tokens) > 1 and tokens[0] == MINUS and tokens[1][0] == "number":
+        tokens.pop(0)
+        return low, int(take(tokens, "number"))
+    return low
+=== alt/query/tokens.py
+import re
+
+TOKEN = re.compile(r"(?P<number>\d+)|(?P<name>[A-Za-z_]\w*)|(?P<symbol>[^\w\s])")
+HYPHENS = re.compile(
+    r"(?P<number>\d+)|(?P<name>[A-Za-z_]\w*(?:-\w+)*)|(?P<symbol>[^\w\s])"
+)
+
+
+def tokenize(text, hyphens=False):
+    """Splits text into (kind, text) pairs. Spaces only separate them.
+    `hyphens` allows them inside names."""
+    pattern = HYPHENS if hyphens else TOKEN
+    return [(match.lastgroup, match.group()) for match in pattern.finditer(text)]
+
+
+def take(tokens, kind, text=None):
+    """Takes the first token off the list, which must be of this kind (and
+    be this text), and returns its text."""
+    if not tokens or tokens[0][0] != kind or text not in (None, tokens[0][1]):
+        found = tokens[0][1] if tokens else "the end"
+        raise ValueError(f"expected {text or 'a ' + kind}, found {found}")
+    return tokens.pop(0)[1]
+=== alt/query/filters.py
+from typing import NamedTuple
+
+from query.tokens import take, tokenize
+
+MINUS = ("symbol", "-")
+
+
+class Filter(NamedTuple):
+    field: str
+    value: object
+    excluded: bool = False
+
+
+def parse_filters(text):
+    """Reads filters such as `status:open -due-date:today price:10-20`."""
+    tokens, filters = tokenize(text, hyphens=True), []
+    while tokens:
+        excluded = tokens[0] == MINUS
+        if excluded:
+            tokens.pop(0)
+        field = take(tokens, "name")
+        take(tokens, "symbol", ":")
+        filters.append(Filter(field, _value(tokens), excluded))
+    return filters
+
+
+def _value(tokens):
+    """A name, a number, or two numbers such as 10-20 as a pair."""
+    if tokens and tokens[0][0] == "name":
+        return take(tokens, "name")
+    low = int(take(tokens, "number"))
+    if len(tokens) > 1 and tokens[0] == MINUS and tokens[1][0] == "number":
+        tokens.pop(0)
+        return low, int(take(tokens, "number"))
+    return low

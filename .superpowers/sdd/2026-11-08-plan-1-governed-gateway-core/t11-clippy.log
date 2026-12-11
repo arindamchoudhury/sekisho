@@ -1,0 +1,15 @@
+    Checking sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling windows_x86_64_msvc v0.52.6
+    Checking fastrand v2.5.0
+   Compiling windows-targets v0.52.6
+   Compiling windows-sys v0.52.0
+    Checking sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling tempfile v3.27.0
+   Compiling prost-build v0.14.4
+    Checking sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Checking sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling tonic-prost-build v0.14.6
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+    Checking sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Checking sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.45s

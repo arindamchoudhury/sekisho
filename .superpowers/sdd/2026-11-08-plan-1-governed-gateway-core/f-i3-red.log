@@ -1,0 +1,31 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+error[E0560]: struct `Settings` has no field named `republish`
+  --> crates\sekisho-server\tests\api.rs:37:9
+   |
+37 |         republish: Duration::from_millis(300),
+   |         ^^^^^^^^^ `Settings` does not have this field
+   |
+   = note: all struct fields are already assigned
+
+error[E0433]: cannot find module or crate `sqlx` in this scope
+   --> crates\sekisho-server\tests\api.rs:661:27
+    |
+661 |     let env: uuid::Uuid = sqlx::query_scalar("insert into environments (name) values ('quiet-team') returning id")
+    |                           ^^^^ use of unresolved module or unlinked crate `sqlx`
+    |
+    = help: if you wanted to use a crate named `sqlx`, use `cargo add sqlx` to add it to your `Cargo.toml`
+
+error[E0433]: cannot find module or crate `sqlx` in this scope
+   --> crates\sekisho-server\tests\api.rs:665:5
+    |
+665 |     sqlx::query("insert into environment_models (environment_id, model_id, position) select $1, id, 0 from models where name = 'moc...
+    |     ^^^^ use of unresolved module or unlinked crate `sqlx`
+    |
+    = help: if you wanted to use a crate named `sqlx`, use `cargo add sqlx` to add it to your `Cargo.toml`
+
+Some errors have detailed explanations: E0433, E0560.
+For more information about an error, try `rustc --explain E0433`.
+error: could not compile `sekisho-server` (test "api") due to 3 previous errors
+warning: build failed, waiting for other jobs to finish...

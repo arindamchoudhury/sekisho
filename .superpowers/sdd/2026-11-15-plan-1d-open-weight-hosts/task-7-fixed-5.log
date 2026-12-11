@@ -1,0 +1,15 @@
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.85s
+     Running tests\scale.rs (target\debug\deps\scale-2fe2fd6651de2873.exe)
+
+running 1 test
+our first environment was live 763.2782ms after it was saved
+added 300 environments x 5 models in 5.6747009s
+the last of the 300 was live 2.9550721s after it was saved
+median latency: 11.2747ms with one environment of ours, 10.963ms with 300 more
+a new environment was live 802.1906ms after it was saved
+gateway config: 1687744 bytes
+test many_environments_add_no_latency ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.15s
+

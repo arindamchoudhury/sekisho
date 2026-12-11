@@ -1,0 +1,22 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.01s
+     Running tests\providers_models.rs (target\debug\deps\providers_models-b4cd1174b6de5593.exe)
+
+running 1 test
+test provider_addresses_are_checked ... FAILED
+
+failures:
+
+---- provider_addresses_are_checked stdout ----
+
+thread 'provider_addresses_are_checked' (1568) panicked at crates\sekisho-store\tests\providers_models.rs:1389:10:
+called `Result::unwrap_err()` on an `Ok` value: Provider { id: db75ae7b-30c6-46b5-8740-e08a4023a690, name: ProviderName("two-colons"), kind: OpenAiCompatible, format: OpenAi, base_url: Some("http://ollama:11434:11434/v1"), options: None, credential: Key, allow_private_network: true, created_at: 2026-11-11 10:40:10.629597 +00:00:00 }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    provider_addresses_are_checked
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 23 filtered out; finished in 2.60s
+
+error: test failed, to rerun pass `-p sekisho-store --test providers_models`

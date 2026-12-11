@@ -1,0 +1,44 @@
+   Compiling sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.24s
+     Running tests\install.rs (target\debug\deps\install-b67055077457f4e4.exe)
+
+running 21 tests
+test paths_cannot_leave_the_root ... ok
+test hidden_characters_stop_the_install ... ok
+test a_changed_file_stops_the_install ... ok
+test dry_run_writes_nothing_and_shows_the_same_items ... ok
+test comments_and_other_keys_survive_a_toml_merge ... ok
+test a_first_install_writes_files_keys_and_the_lock ... ok
+test a_failed_write_leaves_the_previous_install ... ok
+test entries_that_left_are_removed ... ok
+test a_file_two_tools_share_goes_with_the_last ... ok
+test quarantined_entries_are_removed ... ok
+test a_clash_between_environments_is_refused ... ok
+test a_second_environment_adds_its_content ... ok
+test the_same_entry_at_another_digest_is_updated ... ok
+test a_global_install_of_another_environment_is_reported ... ok
+test the_exclude_block_lists_what_was_written ... ok
+test uninstall_removes_everything_it_wrote_and_nothing_else ... ok
+test models_come_from_one_environment_per_tool ... ok
+test the_same_entry_in_two_environments_is_shared ... ok
+test an_edited_file_is_kept_and_reported ... ok
+test the_users_files_and_keys_are_asked_about ... ok
+test uninstalling_one_environment_keeps_the_others ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests\launch.rs (target\debug\deps\launch-d404e303ffefcaff.exe)
+
+running 8 tests
+test npx_gets_the_applied_time ... ok
+test images_run_by_digest_only ... ok
+test uvx_gets_exclude_newer ... ok
+test config_values_come_from_the_persons_environment ... ok
+test registries_reach_each_server ... ok
+test runners_without_a_cutoff_warn_once ... ok
+test sensitive_values_are_never_written ... ok
+test a_local_server_reaches_the_tools_config ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+

@@ -1,0 +1,14 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.67s
+     Running tests\ratelimit.rs (target\debug\deps\ratelimit-8a912c993e0f31bc.exe)
+
+running 6 tests
+test precheck_with_zero_cost_charges_nothing ... ok
+test store_failure_still_answers_ok ... ok
+test always_ok_but_charges_only_known_keys ... ok
+test request_level_hits_addend_is_the_fallback ... ok
+test a_revoked_key_is_still_charged_for_its_last_request ... ok
+test charge_records_exact_cost ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.54s
+

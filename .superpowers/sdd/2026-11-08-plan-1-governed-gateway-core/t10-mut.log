@@ -1,0 +1,31 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.29s
+     Running tests\extproc.rs (target\debug\deps\extproc-ee67f3dd1dcf8958.exe)
+
+running 4 tests
+test every_phase_is_answered_and_chunks_are_echoed_in_order ... ok
+test unknown_or_missing_keys_are_refused_at_headers ... ok
+test suspended_and_expired_keys_are_cut_with_their_reason ... FAILED
+test stream_cut_after_revocation ... FAILED
+
+failures:
+
+---- suspended_and_expired_keys_are_cut_with_their_reason stdout ----
+
+thread 'suspended_and_expired_keys_are_cut_with_their_reason' (12700) panicked at crates\sekisho-hooks\tests\extproc.rs:120:82:
+not immediate: ProcessingResponse { dynamic_metadata: None, mode_override: None, override_message_timeout: None, response: Some(ResponseBody(BodyResponse { response: Some(CommonResponse { status: Continue, header_mutation: None, body_mutation: Some(BodyMutation { mutation: Some(StreamedResponse(StreamedBodyResponse { body: [120], end_of_stream: false })) }), trailers: None, clear_route_cache: false }) })) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- stream_cut_after_revocation stdout ----
+
+thread 'stream_cut_after_revocation' (29592) panicked at crates\sekisho-hooks\tests\extproc.rs:115:82:
+not immediate: ProcessingResponse { dynamic_metadata: None, mode_override: None, override_message_timeout: None, response: Some(ResponseBody(BodyResponse { response: Some(CommonResponse { status: Continue, header_mutation: None, body_mutation: Some(BodyMutation { mutation: Some(StreamedResponse(StreamedBodyResponse { body: [100, 97, 116, 97, 58, 32, 98, 10, 10], end_of_stream: false })) }), trailers: None, clear_route_cache: false }) })) }
+
+
+failures:
+    stream_cut_after_revocation
+    suspended_and_expired_keys_are_cut_with_their_reason
+
+test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.58s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test extproc`

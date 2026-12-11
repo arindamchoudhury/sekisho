@@ -1,0 +1,58 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.68s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_gateway-215e5725f1c50efc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\agent.rs (target\debug\deps\agent-5a4d88cee122f683.exe)
+
+running 7 tests
+test https_is_refused_at_start ... ok
+test write_atomic_creates_a_missing_file ... ok
+test write_atomic_replaces_whole_file ... ok
+test writes_new_versions ... ok
+test wrong_token_writes_nothing_and_retries ... ok
+test keeps_last_good_on_server_error_and_bad_yaml ... ok
+test unreachable_server_keeps_the_file ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests\render.rs (target\debug\deps\render-587b7246e56fc4c9.exe)
+
+running 18 tests
+test debug_output_hides_provider_keys ... ok
+test usd_strings_are_exact ... ok
+test hooks_fail_closed_by_default ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test each_format_names_its_model_endpoints ... ok
+test render_is_deterministic ... ok
+test routes_match_only_posts ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test each_route_names_its_environment_to_the_hook ... ok
+test fail_open_option_switches_modes ... ok
+test basic_matches_golden_and_schema ... ok
+test env_without_models_renders_no_routes ... ok
+test each_hook_fails_open_on_its_own ... ok
+test mutation_is_rejected_by_schema ... ok
+test built_in_kinds_with_a_base_url_always_get_a_path_prefix ... ok
+test validation_errors_never_echo_config_values ... ok
+test every_kind_renders_sorted_and_valid ... ok
+test bare_route_skips_the_hooks ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests\snapshot.rs (target\debug\deps\snapshot-0a8d5c075bd3c3d3.exe)
+
+running 1 test
+test snapshot_reflects_the_store ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.41s
+
+   Doc-tests sekisho_gateway
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

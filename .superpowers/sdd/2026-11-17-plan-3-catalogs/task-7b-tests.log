@@ -1,0 +1,32 @@
+   Compiling sekisho-catalog v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-catalog)
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.80s
+     Running tests\catalog.rs (target\debug\deps\catalog-b4b76b8853bb51a3.exe)
+
+running 20 tests
+test a_failed_sync_changes_no_entry ... ok
+test a_toolkit_update_waits_for_apply ... ok
+test a_later_sync_waits_for_apply ... ok
+test bare_references_resolve_or_name_the_sources ... ok
+test a_source_a_toolkit_uses_cannot_be_deleted ... ok
+test a_source_is_added_with_a_sealed_token ... ok
+test only_one_replica_claims_a_source ... ok
+test refused_and_removed_entries_keep_their_revision ... ok
+test a_first_sync_applies_itself ... ok
+test identical_files_are_stored_once ... ok
+test changing_the_url_needs_the_token_again ... ok
+test deleting_a_source_deletes_its_entries ... ok
+test an_unchanged_digest_makes_no_revision ... ok
+test a_toolkit_naming_no_entry_or_two_is_refused ... ok
+test owners_must_be_enabled_users ... ok
+test quarantine_is_kept_with_its_history ... ok
+test registry_passwords_are_sealed ... ok
+test sync_reports_never_hold_the_token ... ok
+test toolkit_members_are_bound_at_sync ... ok
+test toolkit_references_stay_bound ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.62s
+

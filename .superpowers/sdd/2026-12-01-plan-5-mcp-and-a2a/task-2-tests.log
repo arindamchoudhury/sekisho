@@ -1,0 +1,59 @@
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.15s
+     Running unittests src\lib.rs (target\debug\build\sekisho-testkit/1780cc7af7b3fc3b\out\sekisho_testkit-1780cc7af7b3fc3b.exe)
+
+running 13 tests
+test eventstream::tests::an_empty_message_matches_the_aws_test_vector ... ok
+test eventstream::tests::frames_follow_the_aws_layout ... ok
+test leftovers::tests::a_start_in_the_future_is_not_stale ... ok
+test leftovers::tests::lines_that_dont_parse_are_skipped ... ok
+test leftovers::tests::only_containers_older_than_two_hours_are_stale ... ok
+test packages::tests::tar_headers_checksum_and_pad ... ok
+test packages::tests::zip_lists_every_entry ... ok
+test packages::tests::wheels_record_their_files ... ok
+test tests::it_gives_up_after_its_tries_with_every_reason - should panic ... ok
+test tests::an_unreachable_try_is_started_again ... ok
+test tests::a_reachable_first_try_starts_once ... ok
+test packages::tests::gzip_frames_stored_blocks ... ok
+test leftovers::tests::a_leftover_is_removed_and_a_new_container_kept ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
+
+     Running unittests src\main.rs (target\debug\build\sekisho-testkit/4da0c5964bf2a606\out\sekisho_mock_model-4da0c5964bf2a606.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\mcp_server.rs (target\debug\build\sekisho-testkit/fa8d354dc38eb9d3\out\mcp_server-fa8d354dc38eb9d3.exe)
+
+running 10 tests
+test task_answers_with_a_task_only_to_a_client_that_declares_tasks ... ok
+test ask_url_error_answers_minus_32042 ... ok
+test control_sets_lifetimes_scopes_refused_refreshes_and_extra_tokens ... ok
+test an_old_server_takes_only_initialize_and_a_new_one_only_discover ... ok
+test a_refresh_rotates_and_the_old_tokens_then_fail ... ok
+test a_server_needing_oauth_names_its_metadata_and_takes_the_token ... ok
+test whoami_returns_a_header_the_client_sent_and_the_log_keeps_it ... ok
+test it_lists_its_tools_a_prompt_and_a_resource ... ok
+test count_is_kept_per_session ... ok
+test ask_sends_each_elicitation_as_its_protocol_shapes_it ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running tests\stand_in_hooks.rs (target\debug\build\sekisho-testkit/77d6745efb31963a\out\stand_in_hooks-77d6745efb31963a.exe)
+
+running 4 tests
+test ext_proc_answers_at_once_when_a_later_rule_says_so ... ok
+test ext_proc_rewrites_the_session_each_way_and_changes_headers_bodies_and_metadata ... ok
+test ext_authz_answers_by_its_rules_and_records_the_request ... ok
+test the_exchange_gives_a_token_for_the_subject_or_the_scripted_error ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+   Doc-tests sekisho_testkit
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

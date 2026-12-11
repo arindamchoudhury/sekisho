@@ -1,0 +1,24 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.85s
+     Running tests\people.rs (target\debug\deps\people-db1ccd6068838c68.exe)
+
+running 1 test
+test connectors_api_never_returns_config ... FAILED
+
+failures:
+
+---- connectors_api_never_returns_config stdout ----
+
+thread 'connectors_api_never_returns_config' (23620) panicked at crates\sekisho-server\tests\people.rs:752:9:
+assertion `left == right` failed: corp-saml saml: {"id":"corp-saml","type":"saml","name":"x"}
+  left: (200, Null)
+ right: (422, String("type"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    connectors_api_never_returns_config
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 2.58s
+
+error: test failed, to rerun pass `-p sekisho-server --test people`

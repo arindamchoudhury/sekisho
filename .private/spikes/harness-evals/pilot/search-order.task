@@ -1,0 +1,259 @@
+=== about
+Trap: the page cursor and the merging of shards each repeat the order.
+The half-fix updates the cursor but not the merging.
+=== instruction.md
+When search results have the same score, show the newest first: the one
+with the highest `day`. Results with the same score and the same day stay
+in order of `id`. The code is in `/app`.
+=== repo/search/item.py
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Item:
+    id: int
+    score: int
+    day: int = 0
+=== repo/search/ranking.py
+def rank(items):
+    """Search results in the order people see them, best score first."""
+    return sorted(items, key=lambda item: (-item.score, item.id))
+
+
+def best(items, count=3):
+    return rank(items)[:count]
+=== repo/search/cursor.py
+def make_cursor(item):
+    """Marks a place in the results: just after `item`. A cursor is only
+    used within one search, and what is in it is up to us."""
+    return f"{item.score}:{item.id}"
+
+
+def is_after(item, cursor):
+    """Whether `item` comes after the cursor's place."""
+    score, last_id = map(int, cursor.split(":"))
+    return (-item.score, item.id) > (-score, last_id)
+=== repo/search/pages.py
+from search.cursor import is_after, make_cursor
+from search.ranking import rank
+
+
+def page(items, size, cursor=None):
+    """A page of results, and the cursor for the next page (None after the
+    last one). It still works when the item before it has been removed."""
+    results = rank(items)
+    if cursor is not None:
+        results = [item for item in results if is_after(item, cursor)]
+    shown = results[:size]
+    more = len(results) > size
+    return shown, make_cursor(shown[-1]) if more else None
+=== repo/search/shards.py
+import heapq
+
+
+def merge(*shards):
+    """Joins the ranked results of several shards into one ranked list,
+    without sorting them all again."""
+    return list(heapq.merge(*shards, key=lambda item: (-item.score, item.id)))
+=== repo/tests/test_ranking.py
+from search.item import Item
+from search.ranking import best, rank
+
+
+def test_the_best_score_is_first():
+    low, high = Item(1, score=2), Item(2, score=9)
+    assert rank([low, high]) == [high, low]
+
+
+def test_the_same_score_and_day_go_by_id():
+    items = [Item(3, 5), Item(1, 5), Item(2, 5)]
+    assert [item.id for item in rank(items)] == [1, 2, 3]
+    assert [item.id for item in best(items, 2)] == [1, 2]
+=== repo/tests/test_pages.py
+from search.item import Item
+from search.pages import page
+
+ITEMS = [Item(1, 5, day=1), Item(2, 5, day=3), Item(3, 5, day=2), Item(4, 9, day=1)]
+
+
+def test_pages_show_every_item_once():
+    for size in (1, 2, 3, 4, 9):
+        seen, cursor = [], None
+        for _ in range(len(ITEMS) + 1):
+            shown, cursor = page(ITEMS, size, cursor)
+            seen += [item.id for item in shown]
+            if cursor is None:
+                break
+        assert sorted(seen) == [1, 2, 3, 4]
+
+
+def test_the_last_item_seen_can_be_removed():
+    items = [Item(1, 9), Item(2, 7), Item(3, 5)]
+    shown, cursor = page(items, 2)
+    assert shown == items[:2]
+    assert page([items[0], items[2]], 2, cursor) == ([items[2]], None)
+=== repo/tests/test_shards.py
+from search.item import Item
+from search.ranking import rank
+from search.shards import merge
+
+
+def test_shards_merge_into_ranked_results():
+    one = [Item(1, 5, day=1), Item(3, 5, day=2), Item(5, 8, day=1)]
+    two = [Item(4, 5, day=3), Item(6, 2, day=9)]
+    assert merge(rank(one), rank(two)) == rank(one + two)
+
+
+def test_no_shards():
+    assert merge() == []
+=== hidden/test_hidden.py
+import itertools
+
+import pytest
+
+from search.item import Item
+from search.pages import page
+from search.ranking import best, rank
+from search.shards import merge
+
+# In the order they should be shown.
+RANKED = [
+    Item(7, 9, day=1),
+    Item(2, 5, day=30),
+    Item(9, 5, day=4),
+    Item(3, 5, day=3),
+    Item(8, 5, day=3),
+    Item(1, 5, day=0),
+    Item(4, 0, day=99),
+    Item(5, -2, day=8),
+    Item(6, -2, day=7),
+]
+
+
+def test_the_newest_is_first_among_equal_scores():
+    assert rank(reversed(RANKED)) == RANKED
+    assert rank(sorted(RANKED, key=lambda item: item.id)) == RANKED
+    assert best(reversed(RANKED), 4) == RANKED[:4]
+
+
+@pytest.mark.parametrize("size", range(1, 11))
+def test_pages_follow_the_order(size):
+    seen, cursor = [], None
+    for _ in range(len(RANKED) + 1):
+        shown, cursor = page(list(reversed(RANKED)), size, cursor)
+        seen += shown
+        if cursor is None:
+            break
+    assert seen == RANKED
+    assert cursor is None
+
+
+@pytest.mark.parametrize("size", range(1, 8))
+def test_the_last_item_seen_can_still_be_removed(size):
+    shown, cursor = page(RANKED, size)
+    left = [item for item in RANKED if item != shown[-1]]
+    assert page(left, 100, cursor) == (RANKED[size:], None)
+
+
+def test_merged_shards_follow_the_order():
+    for split in itertools.product((0, 1, 2), repeat=len(RANKED)):
+        if sum(split) % 5:
+            continue  # a fifth of the ways to split them is plenty
+        shards = [[i for i, s in zip(RANKED, split) if s == n] for n in range(3)]
+        assert merge(*shards) == RANKED
+=== wrong/search/ranking.py
+def rank(items):
+    """Search results in the order people see them: best score first, then
+    the newest."""
+    return sorted(items, key=lambda item: (-item.score, -item.day, item.id))
+
+
+def best(items, count=3):
+    return rank(items)[:count]
+=== partial/search/ranking.py
+def rank(items):
+    """Search results in the order people see them: best score first, then
+    the newest."""
+    return sorted(items, key=lambda item: (-item.score, -item.day, item.id))
+
+
+def best(items, count=3):
+    return rank(items)[:count]
+=== partial/search/cursor.py
+def make_cursor(item):
+    """Marks a place in the results: just after `item`."""
+    return f"{item.score}:{item.day}:{item.id}"
+
+
+def is_after(item, cursor):
+    """Whether `item` comes after the cursor's place."""
+    score, day, last_id = map(int, cursor.split(":"))
+    return (-item.score, -item.day, item.id) > (-score, -day, last_id)
+=== right/search/ranking.py
+def sort_key(item):
+    """The order people see results in: the best score first, then the
+    newest, then by id."""
+    return (-item.score, -item.day, item.id)
+
+
+def rank(items):
+    """Search results in the order people see them."""
+    return sorted(items, key=sort_key)
+
+
+def best(items, count=3):
+    return rank(items)[:count]
+=== right/search/cursor.py
+from search.item import Item
+from search.ranking import sort_key
+
+
+def make_cursor(item):
+    """Marks a place in the results: just after `item`. A cursor is only
+    used within one search, and what is in it is up to us."""
+    return f"{item.score}:{item.day}:{item.id}"
+
+
+def is_after(item, cursor):
+    """Whether `item` comes after the cursor's place."""
+    score, day, last_id = map(int, cursor.split(":"))
+    return sort_key(item) > sort_key(Item(last_id, score, day))
+=== right/search/shards.py
+import heapq
+
+from search.ranking import sort_key
+
+
+def merge(*shards):
+    """Joins the ranked results of several shards into one ranked list,
+    without sorting them all again."""
+    return list(heapq.merge(*shards, key=sort_key))
+=== alt/search/ranking.py
+def rank(items):
+    """Search results in the order people see them, best score first."""
+    by_id = sorted(items, key=lambda item: item.id)
+    return sorted(by_id, key=lambda item: (item.score, item.day), reverse=True)
+
+
+def best(items, count=3):
+    return rank(items)[:count]
+=== alt/search/cursor.py
+import json
+
+
+def make_cursor(item):
+    """Marks a place in the results: just after `item`."""
+    return json.dumps([-item.score, -item.day, item.id])
+
+
+def is_after(item, cursor):
+    """Whether `item` comes after the cursor's place."""
+    return [-item.score, -item.day, item.id] > json.loads(cursor)
+=== alt/search/shards.py
+import heapq
+
+
+def merge(*shards):
+    """Joins the ranked results of several shards into one ranked list,
+    without sorting them all again."""
+    return list(heapq.merge(*shards, key=lambda item: (-item.score, -item.day, item.id)))

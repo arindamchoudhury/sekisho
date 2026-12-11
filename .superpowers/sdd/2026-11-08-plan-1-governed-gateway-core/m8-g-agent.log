@@ -1,0 +1,19 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.24s
+     Running tests\agent.rs (target\debug\deps\agent-5a4d88cee122f683.exe)
+
+running 9 tests
+test https_is_refused_at_start ... ok
+test write_atomic_creates_a_missing_file ... ok
+test write_atomic_replaces_whole_file ... ok
+test wrong_token_writes_nothing_and_retries ... ok
+test writes_new_versions ... ok
+test follows_a_server_whose_versions_went_back ... ok
+test keeps_last_good_on_server_error_and_bad_yaml ... ok
+test an_instant_unchanged_answer_does_not_spin ... ok
+test unreachable_server_keeps_the_file ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+

@@ -1,0 +1,17 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+error[E0432]: unresolved import `sekisho_hooks::extproc`
+ --> crates\sekisho-hooks\tests\extproc.rs:7:20
+  |
+7 | use sekisho_hooks::extproc::StreamGuard;
+  |                    ^^^^^^^ could not find `extproc` in `sekisho_hooks`
+
+error[E0432]: unresolved import `sekisho_hooks::ratelimit`
+ --> crates\sekisho-hooks\tests\ratelimit.rs:8:20
+  |
+8 | use sekisho_hooks::ratelimit::Charger;
+  |                    ^^^^^^^^^ could not find `ratelimit` in `sekisho_hooks`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `sekisho-hooks` (test "ratelimit") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `sekisho-hooks` (test "extproc") due to 1 previous error

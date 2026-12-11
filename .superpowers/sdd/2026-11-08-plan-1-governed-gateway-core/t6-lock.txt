@@ -1,0 +1,5 @@
+TOO NEW  jsonschema 0.60.2 (published 2026-10-26)  ->  cargo update -p jsonschema@0.60.2 --precise 0.60.1
+TOO NEW  jsonschema-regex 0.60.2 (published 2026-10-26)  ->  cargo update -p jsonschema-regex@0.60.2 --precise 0.60.1
+TOO NEW  jsonschema-value 0.60.2 (published 2026-10-26)  ->  cargo update -p jsonschema-value@0.60.2 --precise 0.60.1
+TOO NEW  referencing 0.60.2 (published 2026-10-26)  ->  cargo update -p referencing@0.60.2 --precise 0.60.1
+30 crates.io package(s) new since HEAD checked; 4 break the 14-day rule

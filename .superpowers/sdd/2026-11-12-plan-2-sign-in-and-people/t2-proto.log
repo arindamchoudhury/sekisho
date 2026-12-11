@@ -1,0 +1,10 @@
+   Compiling getrandom v0.4.3
+   Compiling windows-sys v0.61.2
+   Compiling pulldown-cmark v0.13.5
+   Compiling petgraph v0.8.3
+   Compiling tempfile v3.27.0
+   Compiling pulldown-cmark-to-cmark v22.0.3
+   Compiling prost-build v0.14.4
+   Compiling tonic-prost-build v0.14.6
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.87s

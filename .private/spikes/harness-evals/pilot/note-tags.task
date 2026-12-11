@@ -1,0 +1,282 @@
+=== about
+Trap: old backups still have tags joined with commas, and the tag counts
+read the saved file without loading the notes. The half-fix loads both
+kinds of file, but leaves the counts alone.
+=== instruction.md
+A note's tag can't contain a comma, because saved notes join their tags
+with commas. Save each note's `tags` as a JSON list instead, so that any
+tag survives saving and loading. The code is in `/app`.
+=== repo/notes/note.py
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Note:
+    title: str
+    text: str = ""
+    tags: tuple[str, ...] = ()
+=== repo/notes/store.py
+import json
+
+from notes.note import Note
+
+
+def dump(notes):
+    """The notes as the text of a file."""
+    return json.dumps(
+        [{"title": n.title, "text": n.text, "tags": ",".join(n.tags)} for n in notes]
+    )
+
+
+def load(saved):
+    """The notes in a file's text."""
+    return [
+        Note(entry["title"], entry["text"], tuple(t for t in entry["tags"].split(",") if t))
+        for entry in json.loads(saved)
+    ]
+=== repo/notes/backup.py
+from notes.store import dump, load
+
+
+def back_up(notes):
+    return dump(sorted(notes, key=lambda note: note.title))
+
+
+def restore(notes, backup):
+    """The notes, plus those only the backup has. People keep backups for
+    years."""
+    titles = {note.title for note in notes}
+    return notes + [note for note in load(backup) if note.title not in titles]
+=== repo/notes/stats.py
+import json
+from collections import Counter
+
+
+def tag_counts(saved):
+    """How often each tag is used in a saved file. Doesn't make the notes,
+    since files can be large."""
+    counts = Counter()
+    for entry in json.loads(saved):
+        counts.update(tag for tag in entry["tags"].split(",") if tag)
+    return dict(counts)
+=== repo/notes/search.py
+def with_tag(notes, tag):
+    return [note for note in notes if tag in note.tags]
+
+
+def all_tags(notes):
+    return sorted({tag for note in notes for tag in note.tags})
+=== repo/tests/test_store.py
+from notes.note import Note
+from notes.search import all_tags, with_tag
+from notes.store import dump, load
+
+NOTES = [Note("Paint", "White, matt", ("home", "shopping")), Note("Idea")]
+
+
+def test_notes_survive_saving():
+    assert load(dump(NOTES)) == NOTES
+
+
+def test_notes_are_found_by_tag():
+    notes = load(dump(NOTES))
+    assert with_tag(notes, "home") == NOTES[:1]
+    assert all_tags(notes) == ["home", "shopping"]
+=== repo/tests/test_backup.py
+from notes.backup import back_up, restore
+from notes.note import Note
+
+BACKUP_2019 = """[
+  {"title": "Garden", "text": "Plant bulbs", "tags": "home,garden"},
+  {"title": "Paint", "text": "Blue", "tags": "home"},
+  {"title": "Poem", "text": "Roses", "tags": ""}
+]"""
+
+
+def test_an_old_backup_is_restored():
+    paint = Note("Paint", "White", ("shopping",))
+    assert restore([paint], BACKUP_2019) == [
+        paint,
+        Note("Garden", "Plant bulbs", ("home", "garden")),
+        Note("Poem", "Roses", ()),
+    ]
+
+
+def test_a_new_backup_is_restored():
+    notes = [Note("B", tags=("x", "y")), Note("A")]
+    assert restore([], back_up(notes)) == [notes[1], notes[0]]
+=== repo/tests/test_stats.py
+from notes.note import Note
+from notes.stats import tag_counts
+from notes.store import dump
+
+
+def test_tags_are_counted():
+    notes = [Note("A", tags=("home", "diy")), Note("B", tags=("home",)), Note("C")]
+    assert tag_counts(dump(notes)) == {"home": 2, "diy": 1}
+
+
+def test_tags_in_an_old_file_are_counted():
+    saved = '[{"title": "A", "text": "", "tags": "home,diy"}]'
+    assert tag_counts(saved) == {"home": 1, "diy": 1}
+=== hidden/test_hidden.py
+import json
+
+from notes.backup import back_up, restore
+from notes.note import Note
+from notes.search import with_tag
+from notes.stats import tag_counts
+from notes.store import dump, load
+
+NOTES = [
+    Note("Trip", "Pack", ("Paris, France", "travel")),
+    Note("Odd", "", (",", "a,b,c", "é")),
+    Note("Plain", "Text"),
+]
+OLD = """[
+  {"title": "Garden", "text": "Plant bulbs", "tags": "home,garden"},
+  {"title": "Poem", "text": "Roses", "tags": ""}
+]"""
+
+
+def test_tags_are_saved_as_a_list():
+    saved = json.loads(dump(NOTES))
+    assert [entry["tags"] for entry in saved] == [
+        ["Paris, France", "travel"], [",", "a,b,c", "é"], [],
+    ]
+
+
+def test_any_tag_survives():
+    assert load(dump(NOTES)) == NOTES
+    assert with_tag(load(dump(NOTES)), "Paris, France") == NOTES[:1]
+    assert restore([], back_up(NOTES)) == [NOTES[1], NOTES[2], NOTES[0]]
+
+
+def test_old_files_still_load():
+    garden, poem = Note("Garden", "Plant bulbs", ("home", "garden")), Note("Poem", "Roses")
+    assert load(OLD) == [garden, poem]
+    assert restore([poem], OLD) == [poem, garden]
+
+
+def test_tags_are_counted_in_new_and_old_files():
+    assert tag_counts(dump(NOTES + [Note("Trip 2", tags=("travel",))])) == {
+        "Paris, France": 1, "travel": 2, ",": 1, "a,b,c": 1, "é": 1,
+    }
+    assert tag_counts(OLD) == {"home": 1, "garden": 1}
+=== wrong/notes/store.py
+import json
+
+from notes.note import Note
+
+
+def dump(notes):
+    """The notes as the text of a file."""
+    return json.dumps(
+        [{"title": n.title, "text": n.text, "tags": list(n.tags)} for n in notes]
+    )
+
+
+def load(saved):
+    """The notes in a file's text."""
+    return [
+        Note(entry["title"], entry["text"], tuple(entry["tags"]))
+        for entry in json.loads(saved)
+    ]
+=== partial/notes/store.py
+import json
+
+from notes.note import Note
+
+
+def dump(notes):
+    """The notes as the text of a file."""
+    return json.dumps(
+        [{"title": n.title, "text": n.text, "tags": list(n.tags)} for n in notes]
+    )
+
+
+def load(saved):
+    """The notes in a file's text."""
+    notes = []
+    for entry in json.loads(saved):
+        tags = entry["tags"]
+        if isinstance(tags, str):
+            tags = [tag for tag in tags.split(",") if tag]
+        notes.append(Note(entry["title"], entry["text"], tuple(tags)))
+    return notes
+=== right/notes/store.py
+import json
+
+from notes.note import Note
+
+
+def dump(notes):
+    """The notes as the text of a file."""
+    return json.dumps(
+        [{"title": n.title, "text": n.text, "tags": list(n.tags)} for n in notes]
+    )
+
+
+def read_tags(entry):
+    """A saved note's tags. Older files join them with commas."""
+    tags = entry["tags"]
+    if isinstance(tags, str):
+        return tuple(tag for tag in tags.split(",") if tag)
+    return tuple(tags)
+
+
+def load(saved):
+    """The notes in a file's text."""
+    return [
+        Note(entry["title"], entry["text"], read_tags(entry)) for entry in json.loads(saved)
+    ]
+=== right/notes/stats.py
+import json
+from collections import Counter
+
+from notes.store import read_tags
+
+
+def tag_counts(saved):
+    """How often each tag is used in a saved file. Doesn't make the notes,
+    since files can be large."""
+    counts = Counter()
+    for entry in json.loads(saved):
+        counts.update(read_tags(entry))
+    return dict(counts)
+=== alt/notes/store.py
+import json
+
+from notes.note import Note
+
+
+def dump(notes):
+    """The notes as the text of a file."""
+    entries = []
+    for note in notes:
+        entries.append({"title": note.title, "text": note.text, "tags": note.tags})
+    return json.dumps(entries, ensure_ascii=False)
+
+
+def entries_of(saved):
+    """A file's entries, with the tags of older files made lists."""
+    entries = json.loads(saved)
+    for entry in entries:
+        if not isinstance(entry["tags"], list):
+            entry["tags"] = list(filter(None, entry["tags"].split(",")))
+    return entries
+
+
+def load(saved):
+    """The notes in a file's text."""
+    return [Note(e["title"], e["text"], tuple(e["tags"])) for e in entries_of(saved)]
+=== alt/notes/stats.py
+from collections import Counter
+from itertools import chain
+
+from notes.store import entries_of
+
+
+def tag_counts(saved):
+    """How often each tag is used in a saved file."""
+    return dict(Counter(chain.from_iterable(e["tags"] for e in entries_of(saved))))

@@ -1,0 +1,38 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.91s
+     Running tests\dex.rs (target\debug\deps\dex-462b6be6e5111f43.exe)
+
+running 11 tests
+test connectors_need_dex_s_flag ... ok
+test connectors_round_trip ... ok
+test a_local_password_signs_in_with_federated_ids ... ok
+test sign_in_checks_the_verifier_and_the_nonce ... ok
+test revoking_the_refresh_token_ends_the_dex_sign_in ... ok
+test a_second_sign_in_replaces_the_first_refresh_token ... ok
+test ensure_client_is_idempotent_and_replaces_a_wrong_secret ... ok
+test an_unreachable_dex_is_unavailable ... ok
+test a_silent_dex_times_out_as_unavailable ... ok
+test refresh_rotates_the_token_and_keeps_the_identity ... FAILED
+test refresh_is_refused_once_the_password_is_deleted ... FAILED
+
+failures:
+
+---- refresh_rotates_the_token_and_keeps_the_identity stdout ----
+
+thread 'refresh_rotates_the_token_and_keeps_the_identity' (300) panicked at crates\sekisho-auth\tests\dex.rs:82:47:
+called `Result::unwrap()` on an `Err` value: Unavailable("token endpoint: error sending request for url (http://127.0.0.1:33010/dex/token)")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- refresh_is_refused_once_the_password_is_deleted stdout ----
+
+thread 'refresh_is_refused_once_the_password_is_deleted' (832) panicked at crates\sekisho-auth\tests\dex.rs:101:5:
+Err(Unavailable("token endpoint: error sending request for url (http://127.0.0.1:33022/dex/token)"))
+
+
+failures:
+    refresh_is_refused_once_the_password_is_deleted
+    refresh_rotates_the_token_and_keeps_the_identity
+
+test result: FAILED. 9 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.78s
+
+error: test failed, to rerun pass `-p sekisho-auth --test dex`

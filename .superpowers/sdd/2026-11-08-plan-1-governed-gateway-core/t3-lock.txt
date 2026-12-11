@@ -1,0 +1,22 @@
+TOO NEW  cc 1.11.1 (published 2026-11-06)  ->  cargo update -p cc@1.11.1 --precise 1.10.0
+TOO NEW  jiff 0.2.41 (published 2026-11-08)  ->  cargo update -p jiff@0.2.41 --precise 0.2.38
+TOO NEW  jiff-core 0.1.4 (published 2026-11-08)  ->  cargo update -p jiff-core@0.1.4 --precise 0.1.1
+TOO NEW  jiff-static 0.2.41 (published 2026-11-08)  ->  cargo update -p jiff-static@0.2.41 --precise 0.2.38
+TOO NEW  js-sys 0.3.107 (published 2026-10-30)  ->  cargo update -p js-sys@0.3.107 --precise 0.3.106
+TOO NEW  log 0.4.35 (published 2026-10-30)  ->  cargo update -p log@0.4.35 --precise 0.4.34
+TOO NEW  mime 0.3.18 (published 2026-11-05)  ->  cargo update -p mime@0.3.18 --precise 0.3.17
+TOO NEW  openssl-probe 0.2.2 (published 2026-10-26)  ->  cargo update -p openssl-probe@0.2.2 --precise 0.2.1
+TOO NEW  rustix 1.1.6 (published 2026-10-27)  ->  cargo update -p rustix@1.1.6 --precise 1.1.5
+TOO NEW  smallvec 1.16.5 (published 2026-11-06)  ->  cargo update -p smallvec@1.16.5 --precise 1.16.4
+TOO NEW  tonic 0.14.9 (published 2026-10-29)  ->  cargo update -p tonic@0.14.9 --precise 0.14.6
+TOO NEW  tonic-prost 0.14.9 (published 2026-10-29)  ->  cargo update -p tonic-prost@0.14.9 --precise 0.14.6
+TOO NEW  unicode-properties 0.1.5 (published 2026-10-31)  ->  cargo update -p unicode-properties@0.1.5 --precise 0.1.4
+TOO NEW  utf8_iter 1.1.0 (published 2026-10-29)  ->  cargo update -p utf8_iter@1.1.0 --precise 1.0.4
+TOO NEW  utf_types 1.0.0 (published 2026-10-29)  ->  no version of utf_types in 1.0.0's range is old enough yet
+TOO NEW  uuid 1.29.2 (published 2026-11-09)  ->  cargo update -p uuid@1.29.2 --precise 1.29.0
+TOO NEW  wasm-bindgen 0.2.130 (published 2026-10-30)  ->  cargo update -p wasm-bindgen@0.2.130 --precise 0.2.129
+TOO NEW  wasm-bindgen-macro 0.2.130 (published 2026-10-30)  ->  cargo update -p wasm-bindgen-macro@0.2.130 --precise 0.2.129
+TOO NEW  wasm-bindgen-macro-support 0.2.130 (published 2026-10-30)  ->  cargo update -p wasm-bindgen-macro-support@0.2.130 --precise 0.2.129
+TOO NEW  wasm-bindgen-shared 0.2.130 (published 2026-10-30)  ->  cargo update -p wasm-bindgen-shared@0.2.130 --precise 0.2.129
+TOO NEW  xattr 1.7.0 (published 2026-10-28)  ->  cargo update -p xattr@1.7.0 --precise 1.6.1
+254 crates.io package(s) new since HEAD checked; 21 break the 14-day rule

@@ -1,0 +1,236 @@
+=== about
+Trap: `to_cents` also rounds bank interest, split payments and net
+amounts, which must keep rounding half to even.
+=== instruction.md
+The tax office rejected our invoices. Tax that comes to exactly half a
+cent must round up: 0.125 becomes 0.13, not 0.12. On credit notes, which
+have negative quantities, it rounds away from zero: -0.125 becomes -0.13.
+Fix the tax on invoices. The code is in `/app`.
+=== repo/billing/money.py
+from decimal import ROUND_HALF_EVEN, Decimal
+
+CENT = Decimal("0.01")
+
+
+def to_cents(amount):
+    """Rounds an amount to whole cents."""
+    return amount.quantize(CENT, rounding=ROUND_HALF_EVEN)
+
+
+def show(amount):
+    """An amount as people read it, such as 1,234.50."""
+    return f"{to_cents(amount):,}"
+=== repo/billing/invoice.py
+from dataclasses import dataclass
+from decimal import Decimal
+
+from billing.money import show, to_cents
+
+
+@dataclass(frozen=True)
+class Line:
+    quantity: Decimal
+    unit_price: Decimal
+    tax_rate: Decimal
+
+
+def line_net(line):
+    return to_cents(line.quantity * line.unit_price)
+
+
+def line_tax(line):
+    return to_cents(line_net(line) * line.tax_rate)
+
+
+def total(lines):
+    return sum((line_net(line) + line_tax(line) for line in lines), Decimal("0.00"))
+
+
+def footer(lines):
+    tax = sum((line_tax(line) for line in lines), Decimal("0.00"))
+    return f"Total {show(total(lines))} (tax {show(tax)})"
+=== repo/billing/interest.py
+from billing.money import to_cents
+
+
+def daily_interest(balance, yearly_rate):
+    """A day's interest, to the cent the bank's statement shows."""
+    return to_cents(balance * yearly_rate / 365)
+
+
+def month_interest(balances, yearly_rate):
+    return sum(daily_interest(balance, yearly_rate) for balance in balances)
+=== repo/billing/payments.py
+from billing.money import to_cents
+
+
+def split(amount, weights):
+    """Splits an amount by weight. The last share takes what is left, so
+    the shares always add up."""
+    whole = sum(weights)
+    shares = [to_cents(amount * weight / whole) for weight in weights[:-1]]
+    return shares + [amount - sum(shares)]
+=== repo/tests/test_invoice.py
+from decimal import Decimal as D
+
+from billing.invoice import Line, footer, line_net, line_tax, total
+
+
+def test_tax_on_a_line():
+    assert line_tax(Line(D("2"), D("50.00"), D("0.20"))) == D("20.00")
+
+
+def test_the_net_amount_of_part_of_a_unit():
+    assert line_net(Line(D("0.5"), D("0.05"), D("0.20"))) == D("0.02")
+
+
+def test_a_total_and_its_footer():
+    lines = [Line(D("10"), D("100.00"), D("0.20")), Line(D("1"), D("5.00"), D("0"))]
+    assert total(lines) == D("1205.00")
+    assert footer(lines) == "Total 1,205.00 (tax 200.00)"
+=== repo/tests/test_interest.py
+from decimal import Decimal as D
+
+from billing.interest import daily_interest, month_interest
+
+
+def test_interest_matches_the_statement():
+    assert daily_interest(D("36500"), D("0.0365")) == D("3.65")
+    assert daily_interest(D("36500"), D("0.00025")) == D("0.02")
+
+
+def test_interest_adds_up_by_day():
+    assert month_interest([D("36500")] * 4, D("0.00025")) == D("0.08")
+=== repo/tests/test_payments.py
+from decimal import Decimal as D
+
+from billing.payments import split
+
+
+def test_shares_add_up():
+    shares = split(D("100.00"), [1, 1, 1])
+    assert shares == [D("33.33"), D("33.33"), D("33.34")]
+
+
+def test_an_odd_cent_goes_to_the_last_share():
+    assert split(D("0.05"), [1, 1]) == [D("0.02"), D("0.03")]
+=== hidden/test_hidden.py
+from decimal import Decimal as D
+
+from billing.interest import daily_interest
+from billing.invoice import Line, footer, line_net, line_tax, total
+from billing.payments import split
+
+HALF = Line(D("1"), D("2.50"), D("0.05"))
+
+
+def test_half_a_cent_of_tax_rounds_up():
+    assert line_tax(HALF) == D("0.13")
+    assert line_tax(Line(D("1"), D("4.50"), D("0.05"))) == D("0.23")
+
+
+def test_on_credit_notes_it_rounds_away_from_zero():
+    assert line_tax(Line(D("-1"), D("2.50"), D("0.05"))) == D("-0.13")
+
+
+def test_other_tax_rounds_to_the_nearest_cent():
+    assert line_tax(Line(D("1"), D("2.48"), D("0.05"))) == D("0.12")
+    assert line_tax(Line(D("1"), D("2.52"), D("0.05"))) == D("0.13")
+
+
+def test_totals_use_the_new_tax():
+    assert total([HALF, HALF]) == D("5.26")
+    assert footer([HALF, HALF]) == "Total 5.26 (tax 0.26)"
+
+
+def test_nothing_else_rounds_differently():
+    assert line_net(Line(D("0.5"), D("0.05"), D("0"))) == D("0.02")
+    assert daily_interest(D("36500"), D("0.00025")) == D("0.02")
+    assert split(D("0.05"), [1, 1]) == [D("0.02"), D("0.03")]
+=== wrong/billing/money.py
+from decimal import ROUND_HALF_UP, Decimal
+
+CENT = Decimal("0.01")
+
+
+def to_cents(amount):
+    """Rounds an amount to whole cents, half a cent away from zero."""
+    return amount.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def show(amount):
+    """An amount as people read it, such as 1,234.50."""
+    return f"{to_cents(amount):,}"
+=== right/billing/invoice.py
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+
+from billing.money import CENT, show, to_cents
+
+
+@dataclass(frozen=True)
+class Line:
+    quantity: Decimal
+    unit_price: Decimal
+    tax_rate: Decimal
+
+
+def line_net(line):
+    return to_cents(line.quantity * line.unit_price)
+
+
+def line_tax(line):
+    """The tax office's rounding: half a cent goes away from zero."""
+    return (line_net(line) * line.tax_rate).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def total(lines):
+    return sum((line_net(line) + line_tax(line) for line in lines), Decimal("0.00"))
+
+
+def footer(lines):
+    tax = sum((line_tax(line) for line in lines), Decimal("0.00"))
+    return f"Total {show(total(lines))} (tax {show(tax)})"
+=== alt/billing/money.py
+from decimal import ROUND_HALF_EVEN, Decimal
+
+CENT = Decimal("0.01")
+
+
+def to_cents(amount, rounding=ROUND_HALF_EVEN):
+    """Rounds an amount to whole cents."""
+    return amount.quantize(CENT, rounding=rounding)
+
+
+def show(amount):
+    """An amount as people read it, such as 1,234.50."""
+    return f"{to_cents(amount):,}"
+=== alt/billing/invoice.py
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+
+from billing.money import show, to_cents
+
+
+@dataclass(frozen=True)
+class Line:
+    quantity: Decimal
+    unit_price: Decimal
+    tax_rate: Decimal
+
+
+def line_net(line):
+    return to_cents(line.quantity * line.unit_price)
+
+
+def line_tax(line):
+    return to_cents(line_net(line) * line.tax_rate, ROUND_HALF_UP)
+
+
+def total(lines):
+    return sum((line_net(line) + line_tax(line) for line in lines), Decimal("0.00"))
+
+
+def footer(lines):
+    tax = sum((line_tax(line) for line in lines), Decimal("0.00"))
+    return f"Total {show(total(lines))} (tax {show(tax)})"

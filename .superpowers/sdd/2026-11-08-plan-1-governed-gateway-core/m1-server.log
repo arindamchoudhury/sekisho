@@ -1,0 +1,48 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.45s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_server-89861e7bc0f7593b.exe)
+
+running 6 tests
+test config::tests::a_missing_value_names_its_variable ... ok
+test config::tests::charge_secret_is_derived_from_the_gateway_token ... ok
+test config::tests::debug_hides_secrets ... ok
+test config::tests::defaults_apply ... ok
+test config::tests::fail_open_and_bare_route_map_to_render_options ... ok
+test config::tests::invalid_values_name_their_variable_without_echoing_secrets ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\sekisho-148dd99959d93a51.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api.rs (target\debug\deps\api-eb4c6a0142b9e3f5.exe)
+
+running 12 tests
+test admin_routes_need_bootstrap_token ... ok
+test gateway_config_needs_gateway_token ... ok
+test providers_models_and_environments_round_trip ... ok
+test provider_key_never_returned ... ok
+test validation_errors_are_422_with_fields ... ok
+test key_token_shown_once ... ok
+test budgets_and_status ... ok
+test long_poll_returns_204_when_unchanged ... ok
+test provider_key_rotation_reaches_the_gateway ... ok
+test long_poll_wakes_when_config_changes ... ok
+test missed_changes_are_published_by_the_timer ... ok
+test config_version_bumps_on_env_change_only ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.72s
+
+   Doc-tests sekisho_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

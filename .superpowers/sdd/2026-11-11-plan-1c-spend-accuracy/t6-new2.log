@@ -1,0 +1,32 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.96s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_e2e-aa91f65e8759c571.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-94ef57cdf61f5218.exe)
+
+running 4 tests
+test a_cut_off_bedrock_stream_is_charged_an_estimate ... charged 1194 micro-USD; expected 330..=1200
+ok
+test a_cut_off_stream_is_charged_an_estimate ... charged 924 micro-USD; expected 249..=924
+ok
+test a_stream_cut_by_revocation_is_charged_an_estimate ... 3 deltas before the cut
+charged 159 micro-USD; expected 159..=924
+ok
+test an_admin_price_wins_over_a_dated_model_name ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 24.77s
+
+   Doc-tests sekisho_e2e
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+EXIT 0

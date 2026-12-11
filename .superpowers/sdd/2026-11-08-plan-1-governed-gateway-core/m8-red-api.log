@@ -1,0 +1,28 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.73s
+     Running tests\api.rs (target\debug\deps\api-eb4c6a0142b9e3f5.exe)
+
+running 1 test
+test an_agent_ahead_of_the_database_gets_the_newest ... FAILED
+
+failures:
+
+---- an_agent_ahead_of_the_database_gets_the_newest stdout ----
+
+thread 'an_agent_ahead_of_the_database_gets_the_newest' (3596) panicked at crates\sekisho-server\tests\api.rs:780:5:
+assertion `left == right` failed: 
+  left: 204
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    an_agent_ahead_of_the_database_gets_the_newest
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 12 filtered out; finished in 4.31s
+
+error: test failed, to rerun pass `-p sekisho-server --test api`

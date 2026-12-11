@@ -1,0 +1,22 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.89s
+     Running tests\providers_models.rs (target\debug\deps\providers_models-649ac3d574c2d69e.exe)
+
+running 1 test
+test listener_stops_when_the_pool_closes ... FAILED
+
+failures:
+
+---- listener_stops_when_the_pool_closes stdout ----
+
+thread 'listener_stops_when_the_pool_closes' (13992) panicked at crates\sekisho-store\tests\providers_models.rs:249:10:
+the listener gives its connection back: Elapsed(())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    listener_stops_when_the_pool_closes
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 6.93s
+
+error: test failed, to rerun pass `-p sekisho-store --test providers_models`

@@ -1,0 +1,578 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+error[E0432]: unresolved imports `sekisho_store::Budget`, `sekisho_store::BudgetScope`, `sekisho_store::Charged`, `sekisho_store::NewBudget`
+  --> crates\sekisho-store\tests\budgets.rs:11:5
+   |
+11 |     Budget, BudgetScope, ChangeKind, Charged, EnvironmentSpec, FieldError, NewBudget, Store, StoreError,
+   |     ^^^^^^  ^^^^^^^^^^^              ^^^^^^^ no `Charged` in the root      ^^^^^^^^^ no `NewBudget` in the root
+   |     |       |
+   |     |       no `BudgetScope` in the root
+   |     no `Budget` in the root
+
+error[E0599]: no method named `create_budget` found for reference `&Store` in the current scope
+  --> crates\sekisho-store\tests\budgets.rs:42:10
+   |
+41 | /     store
+42 | |         .create_budget(new_budget("team", scope, usd, kind, true))
+   | |_________-^^^^^^^^^^^^^
+   |
+help: there is a method `create_model` with a similar name
+   |
+42 -         .create_budget(new_budget("team", scope, usd, kind, true))
+42 +         .create_model(new_budget("team", scope, usd, kind, true))
+   |
+
+error[E0599]: no method named `create_budget` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\budgets.rs:79:14
+   |
+78 | /         store
+79 | |             .create_budget(new_budget(name, scope, "10", WindowKind::Month, true))
+   | |_____________-^^^^^^^^^^^^^
+   |
+  ::: crates\sekisho-store\tests\common\mod.rs:19:1
+   |
+19 |   pub struct TestStore {
+   |   -------------------- method `create_budget` not found for this struct
+   |
+help: there is a method `create_model` with a similar name
+   |
+79 -             .create_budget(new_budget(name, scope, "10", WindowKind::Month, true))
+79 +             .create_model(new_budget(name, scope, "10", WindowKind::Month, true))
+   |
+
+error[E0599]: no method named `applicable_budgets` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\budgets.rs:84:10
+   |
+83 |       let applicable: HashSet<String> = store
+   |  _______________________________________-
+84 | |         .applicable_budgets(&data, &key.id, "alice@example.com")
+   | |         -^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+   | |_________|
+   |
+   |
+  ::: crates\sekisho-store\tests\common\mod.rs:19:1
+   |
+19 |   pub struct TestStore {
+   |   -------------------- method `applicable_budgets` not found for this struct
+
+error[E0599]: no method named `charge` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:100:15
+    |
+100 |         store.charge(&[b.id], MicroUsd(4500), now).await.unwrap();
+    |               ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `charge` not found for this struct
+
+error[E0599]: no method named `status` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:102:20
+    |
+102 |     let s = &store.status(&[b.clone()], now).await.unwrap()[0];
+    |                    ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `status` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `status`, perhaps you need to implement one of them:
+            candidate #1: `Control`
+            candidate #2: `futures_task::spawn::Spawn`
+
+error[E0599]: no method named `charge` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:106:19
+    |
+106 |     let c = store.charge(&[b.id], MicroUsd(500), now).await.unwrap();
+    |                   ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `charge` not found for this struct
+
+error[E0599]: no method named `charge` found for struct `Store` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:120:41
+    |
+120 |             tokio::spawn(async move { s.charge(&[id], MicroUsd(100), now).await })
+    |                                         ^^^^^^ method not found in `Store`
+
+error[E0599]: no method named `status` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:126:22
+    |
+126 |     assert_eq!(store.status(&[b], now).await.unwrap()[0].spent, MicroUsd(5000));
+    |                      ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `status` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `status`, perhaps you need to implement one of them:
+            candidate #1: `Control`
+            candidate #2: `futures_task::spawn::Spawn`
+
+error[E0599]: no method named `charge` found for struct `Store` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:140:41
+    |
+140 |             tokio::spawn(async move { s.charge(&[id], MicroUsd(100), now).await })
+    |                                         ^^^^^^ method not found in `Store`
+
+error[E0599]: no method named `charge` found for struct `Store` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:165:41
+    |
+165 |             tokio::spawn(async move { s.charge(&ids, MicroUsd(10), NOW).await })
+    |                                         ^^^^^^ method not found in `Store`
+
+error[E0599]: no method named `status` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:171:38
+    |
+171 |     let spent: Vec<MicroUsd> = store.status(&[a, b], NOW).await.unwrap().into_iter().map(|s| s.spent).collect();
+    |                                      ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `status` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `status`, perhaps you need to implement one of them:
+            candidate #1: `Control`
+            candidate #2: `futures_task::spawn::Spawn`
+
+error[E0599]: no method named `charge` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:180:11
+    |
+180 |     store.charge(&[b.id], MicroUsd(4500), NOW).await.unwrap();
+    |           ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `charge` not found for this struct
+
+error[E0599]: no method named `status` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:181:30
+    |
+181 |     let last_second = &store.status(&[b.clone()], datetime!(2026-11-30 23:59:59 UTC)).await.unwrap()[0];
+    |                              ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `status` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `status`, perhaps you need to implement one of them:
+            candidate #1: `Control`
+            candidate #2: `futures_task::spawn::Spawn`
+
+error[E0599]: no method named `status` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:183:27
+    |
+183 |     let december = &store.status(&[b.clone()], datetime!(2026-12-01 0:00 UTC)).await.unwrap()[0];
+    |                           ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `status` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `status`, perhaps you need to implement one of them:
+            candidate #1: `Control`
+            candidate #2: `futures_task::spawn::Spawn`
+
+error[E0599]: no method named `charge` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:188:19
+    |
+188 |     let c = store.charge(&[b.id], MicroUsd(100), datetime!(2026-12-01 0:00 UTC)).await.unwrap();
+    |                   ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `charge` not found for this struct
+
+error[E0599]: no method named `status` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:190:22
+    |
+190 |     assert_eq!(store.status(&[b], NOW).await.unwrap()[0].spent, MicroUsd(4500));
+    |                      ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `status` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `status`, perhaps you need to implement one of them:
+            candidate #1: `Control`
+            candidate #2: `futures_task::spawn::Spawn`
+
+error[E0599]: no method named `create_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:198:10
+    |
+197 |       let b = store
+    |  _____________-
+198 | |         .create_budget(new_budget("daily", BudgetScope::Environment(env), "1", WindowKind::Day, false))
+    | |_________-^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 |   pub struct TestStore {
+    |   -------------------- method `create_budget` not found for this struct
+    |
+help: there is a method `create_model` with a similar name
+    |
+198 -         .create_budget(new_budget("daily", BudgetScope::Environment(env), "1", WindowKind::Day, false))
+198 +         .create_model(new_budget("daily", BudgetScope::Environment(env), "1", WindowKind::Day, false))
+    |
+
+error[E0599]: no method named `charge` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:202:11
+    |
+202 |     store.charge(&[b.id], MicroUsd(700), b.created_at + hour).await.unwrap();
+    |           ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `charge` not found for this struct
+
+error[E0599]: no method named `status` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:203:27
+    |
+203 |     let same_day = &store.status(&[b.clone()], b.created_at + 23 * hour).await.unwrap()[0];
+    |                           ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `status` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `status`, perhaps you need to implement one of them:
+            candidate #1: `Control`
+            candidate #2: `futures_task::spawn::Spawn`
+
+error[E0599]: no method named `status` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:205:27
+    |
+205 |     let next_day = &store.status(&[b.clone()], b.created_at + 25 * hour).await.unwrap()[0];
+    |                           ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `status` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `status`, perhaps you need to implement one of them:
+            candidate #1: `Control`
+            candidate #2: `futures_task::spawn::Spawn`
+
+error[E0599]: no method named `create_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:218:29
+    |
+218 |     assert_eq!(fields(store.create_budget(bad).await.unwrap_err()), ["name", "person", "limit"]);
+    |                             ^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_budget` not found for this struct
+    |
+help: there is a method `create_model` with a similar name
+    |
+218 -     assert_eq!(fields(store.create_budget(bad).await.unwrap_err()), ["name", "person", "limit"]);
+218 +     assert_eq!(fields(store.create_model(bad).await.unwrap_err()), ["name", "person", "limit"]);
+    |
+
+error[E0599]: no method named `create_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:220:29
+    |
+220 |     assert_eq!(fields(store.create_budget(new_budget("x", unknown_env, "1", WindowKind::Week, true)).await.unwrap_err()), ["environ...
+    |                             ^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_budget` not found for this struct
+    |
+help: there is a method `create_model` with a similar name
+    |
+220 -     assert_eq!(fields(store.create_budget(new_budget("x", unknown_env, "1", WindowKind::Week, true)).await.unwrap_err()), ["environment"]);
+220 +     assert_eq!(fields(store.create_model(new_budget("x", unknown_env, "1", WindowKind::Week, true)).await.unwrap_err()), ["environment"]);
+    |
+
+error[E0599]: no method named `create_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:222:29
+    |
+222 |     assert_eq!(fields(store.create_budget(new_budget("x", unknown_person_env, "1", WindowKind::Week, true)).await.unwrap_err()), ["...
+    |                             ^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_budget` not found for this struct
+    |
+help: there is a method `create_model` with a similar name
+    |
+222 -     assert_eq!(fields(store.create_budget(new_budget("x", unknown_person_env, "1", WindowKind::Week, true)).await.unwrap_err()), ["environment"]);
+222 +     assert_eq!(fields(store.create_model(new_budget("x", unknown_person_env, "1", WindowKind::Week, true)).await.unwrap_err()), ["environment"]);
+    |
+
+error[E0599]: no method named `create_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:224:29
+    |
+224 |     assert_eq!(fields(store.create_budget(new_budget("x", unknown_key, "1", WindowKind::Week, true)).await.unwrap_err()), ["key"]);
+    |                             ^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_budget` not found for this struct
+    |
+help: there is a method `create_model` with a similar name
+    |
+224 -     assert_eq!(fields(store.create_budget(new_budget("x", unknown_key, "1", WindowKind::Week, true)).await.unwrap_err()), ["key"]);
+224 +     assert_eq!(fields(store.create_model(new_budget("x", unknown_key, "1", WindowKind::Week, true)).await.unwrap_err()), ["key"]);
+    |
+
+error[E0599]: no method named `create_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:227:10
+    |
+226 |       let weekly = store
+    |  __________________-
+227 | |         .create_budget(new_budget("weekly", BudgetScope::Key(key.id.clone()), "5", WindowKind::Week, false))
+    | |_________-^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 |   pub struct TestStore {
+    |   -------------------- method `create_budget` not found for this struct
+    |
+help: there is a method `create_model` with a similar name
+    |
+227 -         .create_budget(new_budget("weekly", BudgetScope::Key(key.id.clone()), "5", WindowKind::Week, false))
+227 +         .create_model(new_budget("weekly", BudgetScope::Key(key.id.clone()), "5", WindowKind::Week, false))
+    |
+
+error[E0599]: no method named `create_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:234:10
+    |
+233 |       let alice = store
+    |  _________________-
+234 | |         .create_budget(new_budget("alice", person("alice@example.com", Some(&data)), "2", WindowKind::Day, true))
+    | |_________-^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 |   pub struct TestStore {
+    |   -------------------- method `create_budget` not found for this struct
+    |
+help: there is a method `create_model` with a similar name
+    |
+234 -         .create_budget(new_budget("alice", person("alice@example.com", Some(&data)), "2", WindowKind::Day, true))
+234 +         .create_model(new_budget("alice", person("alice@example.com", Some(&data)), "2", WindowKind::Day, true))
+    |
+
+error[E0599]: no method named `create_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:238:10
+    |
+237 |       let team = store
+    |  ________________-
+238 | |         .create_budget(new_budget("team", BudgetScope::Environment(data.clone()), "0", WindowKind::Month, true))
+    | |_________-^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 |   pub struct TestStore {
+    |   -------------------- method `create_budget` not found for this struct
+    |
+help: there is a method `create_model` with a similar name
+    |
+238 -         .create_budget(new_budget("team", BudgetScope::Environment(data.clone()), "0", WindowKind::Month, true))
+238 +         .create_model(new_budget("team", BudgetScope::Environment(data.clone()), "0", WindowKind::Month, true))
+    |
+
+error[E0599]: no method named `list_budgets` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:241:22
+    |
+241 |     assert_eq!(store.list_budgets().await.unwrap(), vec![alice.clone(), team.clone(), weekly.clone()]); // by name
+    |                      ^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `list_budgets` not found for this struct
+    |
+help: there is a method `list_models` with a similar name
+    |
+241 -     assert_eq!(store.list_budgets().await.unwrap(), vec![alice.clone(), team.clone(), weekly.clone()]); // by name
+241 +     assert_eq!(store.list_models().await.unwrap(), vec![alice.clone(), team.clone(), weekly.clone()]); // by name
+    |
+
+error[E0599]: no method named `status` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:243:19
+    |
+243 |     assert!(store.status(&[team.clone()], NOW).await.unwrap()[0].exhausted());
+    |                   ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `status` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `status`, perhaps you need to implement one of them:
+            candidate #1: `Control`
+            candidate #2: `futures_task::spawn::Spawn`
+
+error[E0599]: no method named `delete_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:245:11
+    |
+245 |     store.delete_budget(weekly.id).await.unwrap();
+    |           ^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `delete_budget` not found for this struct
+    |
+help: there is a method `delete_model` with a similar name
+    |
+245 -     store.delete_budget(weekly.id).await.unwrap();
+245 +     store.delete_model(weekly.id).await.unwrap();
+    |
+
+error[E0599]: no method named `list_budgets` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:246:22
+    |
+246 |     assert_eq!(store.list_budgets().await.unwrap(), vec![alice, team]);
+    |                      ^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `list_budgets` not found for this struct
+    |
+help: there is a method `list_models` with a similar name
+    |
+246 -     assert_eq!(store.list_budgets().await.unwrap(), vec![alice, team]);
+246 +     assert_eq!(store.list_models().await.unwrap(), vec![alice, team]);
+    |
+
+error[E0599]: no method named `delete_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:247:28
+    |
+247 |     assert!(matches!(store.delete_budget(weekly.id).await, Err(StoreError::NotFound)));
+    |                            ^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `delete_budget` not found for this struct
+    |
+help: there is a method `delete_model` with a similar name
+    |
+247 -     assert!(matches!(store.delete_budget(weekly.id).await, Err(StoreError::NotFound)));
+247 +     assert!(matches!(store.delete_model(weekly.id).await, Err(StoreError::NotFound)));
+    |
+
+error[E0599]: no method named `delete_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:248:28
+    |
+248 |     assert!(matches!(store.delete_budget(Uuid::nil()).await, Err(StoreError::NotFound)));
+    |                            ^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `delete_budget` not found for this struct
+    |
+help: there is a method `delete_model` with a similar name
+    |
+248 -     assert!(matches!(store.delete_budget(Uuid::nil()).await, Err(StoreError::NotFound)));
+248 +     assert!(matches!(store.delete_model(Uuid::nil()).await, Err(StoreError::NotFound)));
+    |
+
+error[E0599]: no method named `charge` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:258:22
+    |
+258 |     let both = store.charge(&[a.id, b.id], MicroUsd(250), NOW).await.unwrap();
+    |                      ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `charge` not found for this struct
+
+error[E0599]: no method named `charge` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:262:22
+    |
+262 |     assert_eq!(store.charge(&[a.id], MicroUsd(0), NOW).await.unwrap(), []);
+    |                      ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `charge` not found for this struct
+
+error[E0599]: no method named `charge` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:263:29
+    |
+263 |     assert_eq!(fields(store.charge(&[a.id], MicroUsd(-1), NOW).await.unwrap_err()), ["amount"]);
+    |                             ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `charge` not found for this struct
+
+error[E0599]: no method named `delete_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:264:11
+    |
+264 |     store.delete_budget(b.id).await.unwrap();
+    |           ^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `delete_budget` not found for this struct
+    |
+help: there is a method `delete_model` with a similar name
+    |
+264 -     store.delete_budget(b.id).await.unwrap();
+264 +     store.delete_model(b.id).await.unwrap();
+    |
+
+error[E0599]: no method named `charge` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:265:30
+    |
+265 |     let after_delete = store.charge(&[b.id, a.id], MicroUsd(50), NOW).await.unwrap();
+    |                              ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `charge` not found for this struct
+
+error[E0599]: no method named `charge` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:267:22
+    |
+267 |     assert_eq!(store.charge(&[], MicroUsd(50), NOW).await.unwrap(), []);
+    |                      ^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `charge` not found for this struct
+
+Some errors have detailed explanations: E0432, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `sekisho-store` (test "budgets") due to 40 previous errors

@@ -1,0 +1,22 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.12s
+     Running tests\local.rs (target\debug\deps\local-2771eb608c05d20e.exe)
+
+running 13 tests
+test password_rules ... ok
+test only_local_accounts_are_reset_or_deleted ... ok
+test setup_pages_carry_their_security_headers ... ok
+test deleting_a_local_account_removes_its_password_and_disables_it ... ok
+test a_reset_removes_the_old_password_and_ends_sessions ... ok
+test admin_link_recovers_a_local_admin ... ok
+test setup_creates_the_first_admin_once ... ok
+test a_setup_link_sets_the_password_in_dex_once ... ok
+test wrong_bootstrap_tokens_wait_their_turn ... ok
+test passwords_follow_the_rules ... ok
+test setup_needs_the_bootstrap_token ... ok
+test the_password_never_reaches_the_database_or_the_log ... ok
+test a_dex_failure_keeps_the_link ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.78s
+

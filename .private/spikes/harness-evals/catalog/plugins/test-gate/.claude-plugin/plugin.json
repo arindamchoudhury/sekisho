@@ -1,0 +1,5 @@
+{
+  "name": "test-gate",
+  "description": "Runs the tests before Claude Code finishes.",
+  "version": "0.1.0"
+}

@@ -1,0 +1,9 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.10s
+     Running tests\providers_models.rs (target\debug\deps\providers_models-649ac3d574c2d69e.exe)
+
+running 1 test
+test listener_stops_when_the_pool_closes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 1.96s
+

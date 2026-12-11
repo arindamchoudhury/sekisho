@@ -1,0 +1,258 @@
+    Updating crates.io index
+     Locking 2 packages to highest Rust 1.99.1 compatible versions
+      Adding bcrypt v0.19.3
+      Adding blowfish v0.10.0
+ Downloading crates ...
+  Downloaded bcrypt v0.19.3
+  Downloaded blowfish v0.10.0
+   Compiling serde_core v1.0.229
+   Compiling futures-io v0.3.34
+   Compiling itertools v0.14.0
+   Compiling num-traits v0.2.19
+   Compiling tracing v0.1.44
+   Compiling axum-core v0.5.6
+   Compiling tokio-stream v0.1.19
+   Compiling icu_normalizer v2.4.0
+   Compiling getrandom v0.4.3
+   Compiling tokio-rustls v0.26.6
+   Compiling rustls-native-certs v0.8.5
+   Compiling either v1.19.0
+   Compiling byteorder v1.5.0
+   Compiling futures-util v0.3.34
+   Compiling tempfile v3.27.0
+   Compiling h2 v0.4.20
+   Compiling blowfish v0.10.0
+   Compiling bcrypt v0.19.3
+   Compiling idna_adapter v1.2.2
+   Compiling astral-tokio-tar v0.6.4
+   Compiling idna v1.1.0
+   Compiling num-integer v0.1.47
+   Compiling num-complex v0.4.6
+   Compiling num-iter v0.1.46
+   Compiling num-bigint v0.4.8
+   Compiling num-bigint-dig v0.8.6
+   Compiling prost-derive v0.14.4
+   Compiling rsa v0.9.10
+   Compiling num-rational v0.4.2
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.154
+   Compiling deranged v0.5.9
+   Compiling serde_with v3.24.0
+   Compiling prost v0.14.4
+   Compiling num v0.4.3
+   Compiling tower v0.5.3
+   Compiling futures-executor v0.3.34
+   Compiling futures v0.3.34
+   Compiling hyper v1.12.0
+   Compiling url v2.5.8
+   Compiling serde_urlencoded v0.7.1
+   Compiling prost-types v0.14.4
+   Compiling jsonwebtoken v11.1.0
+   Compiling docker_credential v1.4.0
+   Compiling time v0.3.55
+   Compiling axum v0.8.9
+   Compiling tower-http v0.6.11
+   Compiling protox-parse v0.10.0
+   Compiling prost-reflect v0.16.5
+   Compiling prost-build v0.14.4
+   Compiling hyper-util v0.1.21
+   Compiling tonic-prost-build v0.14.6
+   Compiling hyper-timeout v0.5.2
+   Compiling hyper-rustls v0.27.10
+   Compiling hyper-named-pipe v0.1.1
+   Compiling reqwest v0.13.5
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling protox v0.10.0
+   Compiling tonic v0.14.6
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling tonic-prost v0.14.6
+   Compiling bollard-buildkit-proto v0.8.1
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling bollard-stubs v1.53.1-rc.29.3.1
+   Compiling bollard v0.21.1
+   Compiling testcontainers v0.28.0
+error[E0432]: unresolved imports `sekisho_auth::dex::DexClient`, `sekisho_auth::dex::DexConfig`, `sekisho_auth::dex::DexPassword`
+  --> crates\sekisho-auth\tests\common\mod.rs:10:25
+   |
+10 | use sekisho_auth::dex::{DexClient, DexConfig, DexPassword};
+   |                         ^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^^ no `DexPassword` in `dex`
+   |                         |          |
+   |                         |          no `DexConfig` in `dex`
+   |                         no `DexClient` in `dex`
+
+error[E0432]: unresolved imports `sekisho_auth::dex::Dex`, `sekisho_auth::dex::DexClient`, `sekisho_auth::dex::DexConnector`, `sekisho_auth::dex::DexError`, `sekisho_auth::dex::DexIdentity`
+ --> crates\sekisho-auth\tests\dex.rs:9:25
+  |
+9 | use sekisho_auth::dex::{Dex, DexClient, DexConnector, DexError, DexIdentity};
+  |                         ^^^  ^^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^^ no `DexIdentity` in `dex`
+  |                         |    |          |             |
+  |                         |    |          |             no `DexError` in `dex`
+  |                         |    |          no `DexConnector` in `dex`
+  |                         |    no `DexClient` in `dex`
+  |                         no `Dex` in `dex`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `sekisho-auth` (test "dex") due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+error[E0425]: cannot find type `OffsetDateTime` in this scope
+  --> crates\sekisho-auth\src\dex.rs:22:17
+   |
+22 |     fn now() -> OffsetDateTime {
+   |                 ^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `JwkSet` in this scope
+  --> crates\sekisho-auth\src\dex.rs:26:38
+   |
+26 |     fn jwks(keys: &[&SigningKey]) -> JwkSet {
+   |                                      ^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `IdTokenCheck` in this scope
+  --> crates\sekisho-auth\src\dex.rs:58:38
+   |
+58 |     fn check(nonce: Option<&str>) -> IdTokenCheck {
+   |                                      ^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `IdTokenCheck` in this scope
+  --> crates\sekisho-auth\src\dex.rs:59:9
+   |
+59 |         IdTokenCheck {
+   |         ^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `DexConfig` in this scope
+   --> crates\sekisho-auth\src\dex.rs:131:20
+    |
+131 |     fn config() -> DexConfig {
+    |                    ^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `DexConfig` in this scope
+   --> crates\sekisho-auth\src\dex.rs:132:9
+    |
+132 |         DexConfig {
+    |         ^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `DexIdentity` in this scope
+   --> crates\sekisho-auth\src\dex.rs:169:18
+    |
+169 |         let id = DexIdentity {
+    |                  ^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `DexPassword` in this scope
+   --> crates\sekisho-auth\src\dex.rs:181:17
+    |
+181 |         let p = DexPassword {
+    |                 ^^^^^^^^^^^ not found in this scope
+
+warning: unused import: `super::*`
+ --> crates\sekisho-auth\src\dex.rs:7:9
+  |
+7 |     use super::*;
+  |         ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0425]: cannot find function `verify_id_token` in this scope
+  --> crates\sekisho-auth\src\dex.rs:75:17
+   |
+75 |         let c = verify_id_token(&sign(&key, &good()), &keys, &check(Some("n")), now()).unwrap();
+   |                 ^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `verify_id_token` in this scope
+  --> crates\sekisho-auth\src\dex.rs:85:17
+   |
+85 |         assert!(verify_id_token(&sign(&key, &listed), &keys, &check(Some("n")), now()).is_ok());
+   |                 ^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `verify_id_token` in this scope
+  --> crates\sekisho-auth\src\dex.rs:86:17
+   |
+86 |         assert!(verify_id_token(&sign(&key, &good()), &keys, &check(None), now()).is_ok());
+   |                 ^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `verify_id_token` in this scope
+   --> crates\sekisho-auth\src\dex.rs:109:21
+    |
+109 |             let r = verify_id_token(&token, &keys, &check(Some("n")), now());
+    |                     ^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `token_error` in this scope
+   --> crates\sekisho-auth\src\dex.rs:117:23
+    |
+117 |         let refused = token_error(400, body);
+    |                       ^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `token_error` in this scope
+   --> crates\sekisho-auth\src\dex.rs:122:26
+    |
+122 |         assert!(matches!(token_error(400, b"not json"), DexError::Refused(_)));
+    |                          ^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `token_error` in this scope
+   --> crates\sekisho-auth\src\dex.rs:126:21
+    |
+126 |             let e = token_error(status, br#"{"error":"invalid_request"}"#);
+    |                     ^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `Url` in this scope
+   --> crates\sekisho-auth\src\dex.rs:133:21
+    |
+133 |             issuer: Url::parse(ISSUER).unwrap(),
+    |                     ^^^ use of undeclared type `Url`
+
+error[E0433]: cannot find type `Url` in this scope
+   --> crates\sekisho-auth\src\dex.rs:134:23
+    |
+134 |             http_url: Url::parse("http://127.0.0.1:15556").unwrap(),
+    |                       ^^^ use of undeclared type `Url`
+
+error[E0433]: cannot find type `Url` in this scope
+   --> crates\sekisho-auth\src\dex.rs:138:27
+    |
+138 |             redirect_uri: Url::parse("https://sekisho.test/oauth/callback").unwrap(),
+    |                           ^^^ use of undeclared type `Url`
+
+error[E0433]: cannot find type `DexClient` in this scope
+   --> crates\sekisho-auth\src\dex.rs:144:19
+    |
+144 |         let dex = DexClient::new(config());
+    |                   ^^^^^^^^^ use of undeclared type `DexClient`
+
+error[E0425]: cannot find function `endpoint` in this scope
+   --> crates\sekisho-auth\src\dex.rs:161:20
+    |
+161 |         assert_eq!(endpoint(&c, "token").as_str(), "http://127.0.0.1:15556/dex/token");
+    |                    ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `endpoint` in this scope
+   --> crates\sekisho-auth\src\dex.rs:162:20
+    |
+162 |         assert_eq!(endpoint(&c, "keys").as_str(), "http://127.0.0.1:15556/dex/keys");
+    |                    ^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `DexError` in this scope
+   --> crates\sekisho-auth\src\dex.rs:110:37
+    |
+110 |             assert!(matches!(r, Err(DexError::Invalid(_))), "{what}: {r:?}");
+    |                                     ^^^^^^^^ use of undeclared type `DexError`
+
+error[E0433]: cannot find type `DexError` in this scope
+   --> crates\sekisho-auth\src\dex.rs:119:32
+    |
+119 |             matches!(&refused, DexError::Refused(m) if m.contains("invalid_grant")),
+    |                                ^^^^^^^^ use of undeclared type `DexError`
+
+error[E0433]: cannot find type `DexError` in this scope
+   --> crates\sekisho-auth\src\dex.rs:122:57
+    |
+122 |         assert!(matches!(token_error(400, b"not json"), DexError::Refused(_)));
+    |                                                         ^^^^^^^^ use of undeclared type `DexError`
+
+error[E0433]: cannot find type `DexError` in this scope
+   --> crates\sekisho-auth\src\dex.rs:127:33
+    |
+127 |             assert!(matches!(e, DexError::Unavailable(_)), "{status}: {e:?}");
+    |                                 ^^^^^^^^ use of undeclared type `DexError`
+
+Some errors have detailed explanations: E0422, E0425, E0433.
+For more information about an error, try `rustc --explain E0422`.
+warning: `sekisho-auth` (lib test) generated 1 warning
+error: could not compile `sekisho-auth` (lib test) due to 25 previous errors; 1 warning emitted

@@ -1,0 +1,16 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
+     Running tests\environments_keys.rs (target\debug\deps\environments_keys-84a76ce8e443eae5.exe)
+
+running 9 tests
+test environment_input_is_validated ... ok
+test key_inputs_and_lookups ... ok
+test delete_model_in_use_is_refused ... ok
+test key_lifecycle ... ok
+test token_secret_not_stored ... ok
+test upsert_and_read_environment ... ok
+test two_providers_same_format_rejected ... ok
+test delete_environment_cascades ... ok
+test writes_notify_and_failures_do_not ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.36s
+

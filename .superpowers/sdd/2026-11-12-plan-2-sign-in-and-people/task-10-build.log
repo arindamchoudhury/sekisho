@@ -1,0 +1,7 @@
+    Checking sqlx-core v0.9.0
+    Checking sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Checking sqlx-postgres v0.9.0
+    Checking sqlx v0.9.0
+    Checking sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Checking sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.46s

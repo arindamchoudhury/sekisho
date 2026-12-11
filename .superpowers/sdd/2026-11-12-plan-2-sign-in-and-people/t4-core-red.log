@@ -1,0 +1,15 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+error[E0425]: cannot find function `random_bytes` in this scope
+   --> crates\sekisho-core\src\keys.rs:320:27
+    |
+320 |         let a: [u8; 16] = random_bytes();
+    |                           ^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `random_bytes` in this scope
+   --> crates\sekisho-core\src\keys.rs:321:27
+    |
+321 |         let b: [u8; 16] = random_bytes();
+    |                           ^^^^^^^^^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `sekisho-core` (lib test) due to 2 previous errors

@@ -1,0 +1,46 @@
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.71s
+     Running tests\hosts.rs (target\debug\deps\hosts-a0b4fc7bb55e0e91.exe)
+
+running 17 tests
+test a_chat_only_host_serves_every_tool ... ok
+test a_cut_off_translated_stream_is_charged_an_estimate ... ok
+test a_host_that_speaks_messages_gets_them_unchanged ... ok
+test a_host_that_speaks_responses_gets_them_unchanged ... ok
+test a_preset_hosts_model_is_charged_the_catalog_price ... ok
+test a_query_never_carries_a_token_to_a_provider ... ok
+test an_unlisted_model_is_refused_by_sekisho ... ok
+test cached_tokens_are_charged_by_each_hosts_rules ... ok
+test claude_and_an_open_weight_model_share_an_environment ... ok
+test claude_code_reaches_a_gemini_model ... ok
+test codex_gets_a_clear_answer_for_claude ... ok
+test count_tokens_is_never_charged ... ok
+test one_azure_provider_serves_gpt_through_both_openai_apis ... ok
+test one_bedrock_provider_serves_every_tool ... ok
+test spoofed_headers_cannot_cross_environments ... FAILED
+test the_gemini_route_reaches_gemini ... FAILED
+test two_providers_of_one_format_share_an_environment ... ok
+
+failures:
+
+---- spoofed_headers_cannot_cross_environments stdout ----
+
+thread 'spoofed_headers_cannot_cross_environments' (9876) panicked at crates\sekisho-e2e\tests\hosts.rs:489:9:
+x-sekisho-model: {"headers":{"accept":"*/*","authorization":"Bearer e2e-chat-host-key","content-length":"80","content-type":"application/json","host":"mock-model","x-mock-chunks":"1","x-mock-interval-ms":"0","x-sekisho-model":"mistral-mock"},"method":"POST","path":"/v1/chat/completions"}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- the_gemini_route_reaches_gemini stdout ----
+
+thread 'the_gemini_route_reaches_gemini' (19592) panicked at crates\sekisho-e2e\tests\hosts.rs:412:9:
+assertion `left == right` failed: {"headers":{"accept":"*/*","authorization":"Bearer e2e-gemini-key","content-length":"54","content-type":"application/json","host":"mock-model","x-mock-chunks":"2","x-mock-interval-ms":"0"},"method":"POST","path":"/v1beta/models/gemini-mock:generateContent"}
+  left: ""
+ right: "e2e-gemini-key"
+
+
+failures:
+    spoofed_headers_cannot_cross_environments
+    the_gemini_route_reaches_gemini
+
+test result: FAILED. 15 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 40.86s
+
+error: test failed, to rerun pass `-p sekisho-e2e --test hosts`

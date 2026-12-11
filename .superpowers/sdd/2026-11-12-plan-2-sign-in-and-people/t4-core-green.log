@@ -1,0 +1,22 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.17s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_core-573a00be0e016f84.exe)
+
+running 14 tests
+test keys::tests::key_id_parse ... ok
+test keys::tests::hash_secret_is_sha256 ... ok
+test keys::tests::invalid_ranks_below_revoked_expired_suspended ... ok
+test keys::tests::generated_key_debug_hides_the_token ... ok
+test keys::tests::parse_rejects_garbage ... ok
+test keys::tests::parse_is_strict_about_shape ... ok
+test keys::tests::generated_key_shape ... ok
+test keys::tests::state_edges ... ok
+test keys::tests::state_priority ... ok
+test keys::tests::random_bytes_come_from_the_os ... ok
+test keys::tests::random_secrets_are_32_url_safe_bytes ... ok
+test keys::tests::parse_keeps_underscores_and_hyphens_in_the_secret ... ok
+test keys::tests::token_round_trip ... ok
+test session_token::tests::signing_keys_have_hex_kids_and_hide_their_seed ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 43 filtered out; finished in 0.00s
+

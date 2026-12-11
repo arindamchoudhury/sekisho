@@ -1,0 +1,28 @@
+   Compiling petgraph v0.8.3
+   Compiling prost-build v0.14.4
+   Compiling tonic-prost-build v0.14.6
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.21s
+     Running tests\extproc.rs (target\debug\deps\extproc-c8afe8b39a4f29b5.exe)
+
+running 4 tests
+test unknown_or_missing_keys_are_refused_at_headers ... ok
+test every_phase_is_answered_and_chunks_are_echoed_in_order ... ok
+test suspended_and_expired_keys_are_cut_with_their_reason ... ok
+test stream_cut_after_revocation ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.75s
+
+     Running tests\ratelimit.rs (target\debug\deps\ratelimit-ce07622c55644f75.exe)
+
+running 6 tests
+test store_failure_still_answers_ok ... ok
+test precheck_with_zero_cost_charges_nothing ... ok
+test charge_records_exact_cost ... ok
+test always_ok_but_charges_only_known_keys ... ok
+test request_level_hits_addend_is_the_fallback ... ok
+test a_revoked_key_is_still_charged_for_its_last_request ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.61s
+

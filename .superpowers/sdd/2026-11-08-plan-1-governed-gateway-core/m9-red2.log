@@ -1,0 +1,24 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.73s
+     Running tests\ratelimit.rs (target\debug\deps\ratelimit-8a912c993e0f31bc.exe)
+
+running 1 test
+test a_retry_never_charges_a_budget_twice ... FAILED
+
+failures:
+
+---- a_retry_never_charges_a_budget_twice stdout ----
+
+thread 'a_retry_never_charges_a_budget_twice' (24692) panicked at crates\sekisho-hooks\tests\ratelimit.rs:288:5:
+assertion `left == right` failed
+  left: [MicroUsd(4500), MicroUsd(9000), MicroUsd(9000)]
+ right: [MicroUsd(4500), MicroUsd(4500), MicroUsd(4500)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_retry_never_charges_a_budget_twice
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 2.35s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test ratelimit`

@@ -1,0 +1,16 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.40s
+     Running tests\delivery.rs (target\debug\deps\delivery-6e54c2e245a79bb0.exe)
+
+running 8 tests
+test references_are_checked_for_anyone_signed_in ... ok
+test delivery_carries_models_defaults_and_entries ... ok
+test quarantined_entries_are_listed_for_removal ... ok
+test delivery_is_only_for_those_who_may_use_it ... ok
+test package_registries_are_https_and_reach_the_delivery ... ok
+test blobs_are_only_what_the_environment_delivers ... ok
+test people_see_the_spend_that_counts_them ... ok
+test the_revision_changes_when_anything_delivered_changes ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.91s
+

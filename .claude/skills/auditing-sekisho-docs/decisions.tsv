@@ -28,7 +28,7 @@ D26	Session tokens 1 hour (our call)	JWT, 1 hour|tokens last 1 hour	design
 D27	Audit kept 90 days (our call)	kept 90 days|90 days by default	design
 D28	One organisation per install (our call)	organisation per install	design
 D29	Release 1 split into 8 plans plus 1b, 1c, 1d and 5b	eight plans|8 plans	plans memory
-D30	Internal docs never committed	committed	memdocs claude
+D30	Internal docs never committed (until 2026-12-11, when the repo went private: D326)	committed	memdocs claude
 D31	Fail closed by default, fail-open per hook, never for remote MCP servers and A2A agents (D256)	fail.open	body plan1 plans README
 D32	Mid-stream revocation via ext_proc	ext_proc	body plan1 agw spike
 D33	Catalogs in Obot-compatible formats (decided)	compatible with Obot's catalog|Obot-compatible|Obot's MCP catalogs	README design plan3
@@ -324,3 +324,4 @@ D322	A project's .mcp.json gets one MCP endpoint entry for Claude Code and Copil
 D323	The bridge's variables reach it by name: nothing for tools that pass their whole environment, Codex env_vars, Gemini CLI's redaction allowed list, Copilot CLI ${NAME} for those set at use (our call 2026-12-11)	D323	design plan5
 D324	The delivery document's mcp exists only with a remote MCP server or an A2A agent and carries client_ids by tool name; the CLI still reads the old client_id (our call 2026-12-11)	D324	design plan5
 D325	GET /api/v1/me/environments/{name}/connections lists the servers to connect; a key's choice of the bridge is never kept and --mcp-sign-in auto keeps its result (our call 2026-12-11)	D325	design plan5
+D326	Private notes (.private/, CLAUDE.local.md, .superpowers/) are tracked in Git since the repo went private, never linked from the public docs, and leave Git and its history before it is public again (decided 2026-12-11)	leave Git and its history|must leave Git	claude memdocs

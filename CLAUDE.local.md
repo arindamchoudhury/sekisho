@@ -1,0 +1,160 @@
+# Personal notes for this checkout
+
+Tracked in Git since the repository went private (2026-12-11); it leaves
+Git and its history before the repository is public again. Never a secret
+here. Claude Code loads this after
+`.claude/CLAUDE.md`. Anything personal or machine-specific goes here, never in
+`.claude/`, which is public.
+
+**Keep this file short: it is loaded into every session.** The full history
+of past tasks (commits, plan runs, research, decisions) is in
+`.private/state-log.md`; read it when you need background. Add new dated
+history entries there, never here, and update "Current state" below in place.
+
+## Current state (2026-12-11)
+
+- **Git:** `origin` is `github.com/arindamchoudhury/sekisho`, private since 2026-12-11 (the user made it so);
+  GitHub has only `main`. Claude works and commits directly on `main` (no
+  branches), only after the user's yes; the user pushes. When another
+  session has uncommitted work in this checkout, commit by path
+  (`git commit -- <paths>`).
+- **Plans:** 1, 1b, 1c, 2, 1d, 3 and 4 are complete and reviewed; their
+  deferred minors are in each plan's ledger and the plans index.
+  **Plan 5 (MCP and A2A) is running** Native (executing-plans) from
+  `03737cf`: `.private/superpowers/plans/2026-12-01-plan-5-mcp-and-a2a.md`,
+  ledger `.superpowers/sdd/2026-12-01-plan-5-mcp-and-a2a/progress.md`
+  (rulings there). Task 1 (agentgateway v1.8.1) is committed as `f249780`. Task 2 (spike, `.private/research/spike-mcp.md`) is done: `b663006`, and D309 (a loopback inner MCP route). Task 3 (tokens for one MCP endpoint) is committed as `3851210`. Task 4 (MCP clients register) is committed as `7d16936`. Task 5 (consent and MCP sign-in) is committed as `bf4262a`. Task 6 (new catalog, environment and key fields) is committed as `cafb5ce`. Task 7 (connections in the store) is committed as `73a4959`; Task 8 (connecting accounts, new crate `sekisho-mcp`) is committed as `562eb80`; Task 9 (token exchange, services listener) is committed as `e3d96c7`; Task 10 (`extAuthz` for MCP routes) is committed as `c0b10ac`; Task 11 (the MCP route) is committed as `ac88616`; Task 12 (watching MCP streams) as `6a71bcf`, with its docs re-measure `1b47b23` and the skill's "run e2e once" `6648124`; its race fix (a 401 just after connecting no longer marks the connection, D312) is `7a84caf`; its final e2e pass and workspace run passed and `task-done` is recorded (leftovers `8f0753b`, `f1cfe3f`). Task 13 (A2A routes, D313-D315) is committed as `625fdcb` (e2e `a2a` 8/8 in WSL2). Task 14 (Sekisho's MCP server: agents as tools, `connect`, connection checks, kept instructions; D316-D318) is built and tested (e2e `a2a` 11/11, `mcp` 18/18 in WSL2), committed as `13077c9`; follow-up tests `525d8cc`. Task 15 (long agent calls as MCP tasks, D319-D321) is committed as `3bb430b` (e2e `a2a` 13/13 in WSL2); the by-hand Claude Code check is asked of the user. Task 15b (`sekisho mcp`, the RFC 8693 exchange; bridge errors -32060..-32062) is committed as `e81019a` (e2e bridge tests and the device-flow test pass in WSL2). Task 16 (delivery and `sekisho connections`, D322-D325) is committed as `3d393e2`, test fix `11134fb`; next is Task 17. Rulings (the user, 2026-12-09): e2e suites run once, not twice. Before it, the move to a patched agentgateway (D310) was committed as `91083f1`; then the gateway agent's second write was removed (D311) as `684b520`. Open: at 3,000 environments a change takes 4.9–7.2 s, median 5.2 s (target 5 s; measured again 2026-12-09, after D311). Not planned (the user, 2026-12-09); ways to shrink it are in `.private/research/gateway-config-shrink.md`.
+  Plans 5b and 6–8 are each written just before they start.
+- **Decisions:** D1–D325, audit 325/325 (`audit.sh` takes about 2 min).
+  The Hacker News sweep's questions 1–7 are all decided. Waiting on the
+  user: the draft upstream issue
+  `.private/research/agentgateway-issue-stream-options.md` (approve, post).
+- **Harness-evals spike** (`.private/spikes/harness-evals/`, note
+  `.private/research/spike-harness-evals.md`): stage 0 passed; stage 1
+  (real providers) was put off by the user on 2026-11-30, so don't bring
+  it up unless they do. Its stack `sekisho-spike` is stopped, on
+  PostgreSQL 18.
+- **Known open items:**
+  - `docs/budgets-and-spend.md` says Codex stops at once on a 402, but it
+    retries five times (not corrected).
+  - agentgateway v1.8.1's catalog drops 137 models v1.7.0 priced, so such
+    a model without Sekisho prices is charged nothing (docs known limit;
+    plan 6).
+  - The gateway agent speaks plain HTTP only and refuses `https://` server
+    URLs (raise for plan 8).
+  - Flaky under a loaded full run, pass alone: `git_mode_applies_the_repository`
+    (server `git_mode.rs`), the gateway agent's timing tests
+    (`sekisho-gateway` `tests/agent.rs`), two `sekisho-auth` Dex tests. `git_mode_applies_the_repository` also failed alone once (2026-12-08): it reads the sync report before it is stored. The
+    scale test's 2 ms limit fails about 1 run in 5 here. `hooks_add_under_5ms_median` (e2e) failed in 2 of 3 full passes of Task 12 (5.58 ms once) but passes alone (9 of 9); quiet, bare 1.1 ms and hooked 3.0-3.2 ms, so hooks add about 2 ms (2026-12-10). Task 12 changed nothing on the model path beyond one idle interval. Unexplained:
+    `PortNotExposed` on the user's other Linux machine.
+
+## How to run things
+
+- **Patched agentgateway (D310):** worktree `../agentgateway-sekisho`, branch
+  `sekisho/v1.8.1`, pushed by URL to the fork
+  `https://github.com/arindamchoudhury/agentgateway.git` (the clone's
+  `origin` is upstream). Head `7c706b39` (Node 24 actions, pushed
+  2026-12-08); tag `sekisho-v1.8.1-1` is still on `a4e6d82b`. The image
+  workflow runs only on a `sekisho-v*` tag.
+- In WSL, `docker-credential-desktop.exe` fails ("exec format error", seen
+  2026-12-08): set `DOCKER_CONFIG` to a directory holding `{}`.
+
+- **e2e:** `docker compose -f e2e/docker-compose.yml up -d --build --wait`,
+  then `cargo test -p sekisho-e2e -- --ignored --test-threads=1`, then
+  `down -v`. The e2e image is built with `sekisho-server/e2e`; tests name
+  entries `name@source`, since the stack keeps earlier runs' entries.
+  `make check` runs prereqs, build, lint, test, unix, images and e2e.
+- **Offline image build** (Norton's TLS scanning, see "This machine"):
+  `cargo vendor --locked` into the scratchpad's `build/vendor` (again if a
+  build fails on a missing file); a copy of the Dockerfile with
+  `COPY --from=vendor . /vendor`, `COPY --from=cargoconf config.toml
+  /usr/local/cargo/config.toml` and `--offline`; then `docker buildx build
+  --load -t sekisho-e2e:dev --build-arg SEKISHO_FEATURES=sekisho-server/e2e
+  --build-context vendor=... --build-context cargoconf=...`, and
+  `up -d --no-build --wait`. The tools image: `docker buildx
+  --build-context sekisho=docker-image://sekisho-e2e:dev`.
+- **Database tests** start their own `postgres:19` container through
+  `sekisho-testkit` (about 10 s per suite) and need Docker Desktop, which
+  may be stopped at the start of a day. If its engine hangs, at the user's
+  yes: `taskkill //F //T` its processes, `wsl --terminate docker-desktop`,
+  start it again, check with `hello-world`.
+- **Linux:** WSL distro `Ubuntu` (24.04) at `~/sekisho` runs `make check`
+  (`docs/testing-on-wsl.md`). Symlink tests skip on Windows; run them in a
+  `rust` slim image offline from `cargo vendor`, with the Docker volume
+  `sekisho-linux-target` caching the build.
+- **`validate.sh`** can't reach GitHub from this shell: seed
+  `${TMPDIR:-/tmp}/sekisho-agw-schema/config-<tag>.schema.json` from
+  `git -C ../agentgateway show <tag>:schema/config.json`.
+- **By hand:** a check against the e2e stack needs a Compose override
+  setting `SEKISHO_GATEWAY_URL=http://127.0.0.1:3000`. `claude -p` from the
+  desktop app's shell needs `env -i` with only Windows' variables.
+- **Shell:** Git Bash heredocs eat backslashes and break on backticks or
+  quotes: write scripts with the Write tool. No `protoc` is needed
+  (`protox`). curl here has no HTTP/2, so gRPC can't be called from the
+  shell. curl reaches Hacker News' Algolia API; Python's urllib is reset.
+- **Clones:** the agentgateway clone is on the user's branch
+  `fix/config-watch-rearm-before-reload`: leave the checkout alone and read
+  the pinned version at its tag (see "This machine"). Other read-only
+  clones used for research: `C:/Users/arind/Projects/respan-gateway`,
+  `multi-user-mcp-servers`, `coral` and `Stroq`.
+
+## This machine
+
+- Windows 11, Git Bash, Docker Desktop with about 7.75 GB of RAM.
+- **ACH and Obot clones for `.claude/CLAUDE.md` rule 7:**
+  `C:\Users\arind\Projects\ach` (`ackstorm/ach`) and
+  `C:\Users\arind\Projects\obot` (`obot-platform/obot`), both on `main`. The
+  user wants these used and kept current, not scratchpad copies: `git fetch
+  origin`, then `git pull --ff-only` when `main` is behind and the tree is
+  clean. Read only; never run their code. Last fetched 2026-11-15: ACH
+  `f3e9348` (v1.1.17), Obot `7df51969c`.
+- **Other reference clones (the user's instruction, 2026-11-15):** use
+  these for every lookup, never a scratchpad copy or a fresh clone, and
+  fetch each before use (the same steps as ACH and Obot). Read only; never
+  run their code.
+
+  | Clone | Repository | Last fetched 2026-11-15 |
+  |---|---|---|
+  | `C:\Users\arind\Projects\agentgateway` | `agentgateway/agentgateway` | `main` `18f83707`; latest tag `v1.7.0` (`26f5aeb`) |
+  | `C:\Users\arind\Projects\apm` | `microsoft/apm` | `main` `f574a62c`; `v0.35.1` |
+  | `C:\Users\arind\Projects\agentic-identity-broker` | `zalando-incubator/agentic-identity-broker` | `main` `70759dc4`; `v0.1.146` |
+  | `C:\Users\arind\Projects\cupcake` | `eqtylab/cupcake` | `main` `27b94b8`; `v0.5.2` |
+
+  agentgateway facts for the pinned version are read at its tag without
+  touching the checkout: `git -C <clone> show v1.7.0:<path>`,
+  `git -C <clone> grep <pattern> v1.7.0`. Fetching with `--tags` also
+  answers the pin-bump check: on 2026-11-15 no release after v1.7.0 had
+  #4302 or #4304, which are on `main` only (`69843a6e`, `2faf7b45`). This
+  replaces the notes above that say to re-clone agentgateway into a
+  scratchpad.
+- Git for Windows' system config (`C:/Program Files/Git/etc/gitconfig`) sets
+  `core.autocrlf=true`. The repo's `.gitattributes` (`* text=auto eol=lf`)
+  overrides it. Without it, every checkout or merge rewrote the changed files
+  with CRLF, and `audit.sh` then reported every decision as `unknown-key`. If
+  CRLF ever shows up again: `sed -i 's/\r$//'` on the files, then `git add`
+  them. Count CRs with `tr -cd '\r' < f | wc -c`: `grep $'\r'` is unreliable
+  in Git Bash.
+- Norton's SSL/TLS scanning re-signs HTTPS with "Norton Web/Mail Shield
+  Root", which Windows trusts but containers don't, so a Docker build can't
+  download crates that aren't in BuildKit's cache (seen 2026-11-11 with
+  `tiktoken`). The user chose to vendor on the host instead: `cargo vendor
+  --locked <scratch>/vendor`, then build `sekisho-e2e:dev` from a scratch
+  copy of the Dockerfile that adds `COPY --from=vendor . /vendor`, a cargo
+  source replacement and `--offline`, with `docker buildx build
+  --build-context vendor=<scratch>/vendor ...`, then `docker compose ... up
+  -d --no-build --wait`. The repo's Dockerfile stays unchanged.
+- Something here (likely Norton) mangles loopback HTTP responses to
+  requests with an `mcp-protocol-version` header, so `sekisho-mcp`'s two
+  probe tests fail on Windows: run them in WSL.
+  Replies on `/mcp` paths are mangled too: test such routes in process
+  (`oneshot`).
+- **Always test with WSL2** (the user, 2026-12-08): every test run, not
+  only MCP, including e2e. Copy the checkout there first with `rsync`.
+- Norton AI Agent Protection flags `.git` deletions and some file reads. The
+  user has to approve them; they have been false positives so far.
+- The user's `gh` token is refused by the `ackstorm` org, so clone its repos
+  with `git clone`. It also can't change repo settings: `gh repo edit` on
+  `arindamchoudhury/sekisho` returns HTTP 403, so the user sets the
+  description and topics themselves.
+- Auto mode refuses to install tools from PyPI (for example `apm-cli`); ask
+  the user instead.

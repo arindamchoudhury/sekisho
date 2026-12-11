@@ -1,0 +1,21 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.88s
+     Running tests\render.rs (target\debug\deps\render-587b7246e56fc4c9.exe)
+
+running 13 tests
+test usd_strings_are_exact ... ok
+test debug_output_hides_provider_keys ... ok
+test hooks_fail_closed_by_default ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test render_is_deterministic ... ok
+test fail_open_option_switches_modes ... ok
+test basic_matches_golden_and_schema ... ok
+test env_without_models_renders_no_routes ... ok
+test each_hook_fails_open_on_its_own ... ok
+test mutation_is_rejected_by_schema ... ok
+test every_kind_renders_sorted_and_valid ... ok
+test bare_route_skips_the_hooks ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+

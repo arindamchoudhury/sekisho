@@ -1,0 +1,13 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.53s
+     Running tests\cache.rs (target\debug\deps\cache-00beae3227b71fb5.exe)
+
+running 5 tests
+test load_reflects_the_store ... ok
+test refresh_stops_when_the_cache_is_dropped ... ok
+test safety_net_catches_unannounced_changes ... ok
+test revocation_reaches_other_replica_within_one_second ... ok
+test changes_reach_the_cache ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.10s
+

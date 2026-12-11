@@ -1,0 +1,85 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+error[E0599]: no method named `gateway_config_after` found for struct `TestStore` in the current scope
+ --> crates\sekisho-store\tests\gateway_config.rs:8:22
+  |
+8 |     assert_eq!(store.gateway_config_after(0).await.unwrap(), None);
+  |                      ^^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `get_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:497:22
+    |
+497 |     assert_eq!(store.get_budget(b.id).await.unwrap(), b);
+    |                      ^^^^^^^^^^
+    |
+help: there is a method `create_budget` with a similar name
+    |
+497 -     assert_eq!(store.get_budget(b.id).await.unwrap(), b);
+497 +     assert_eq!(store.create_budget(b.id).await.unwrap(), b);
+    |
+
+error[E0599]: no method named `save_gateway_config` found for struct `TestStore` in the current scope
+ --> crates\sekisho-store\tests\gateway_config.rs:9:20
+  |
+9 |     let v1 = store.save_gateway_config("binds: []\n").await.unwrap();
+  |                    ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `get_budget` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\budgets.rs:498:28
+    |
+498 |     assert!(matches!(store.get_budget(Uuid::nil()).await, Err(StoreError::NotFound)));
+    |                            ^^^^^^^^^^
+    |
+help: there is a method `create_budget` with a similar name
+    |
+498 -     assert!(matches!(store.get_budget(Uuid::nil()).await, Err(StoreError::NotFound)));
+498 +     assert!(matches!(store.create_budget(Uuid::nil()).await, Err(StoreError::NotFound)));
+    |
+
+error[E0599]: no method named `save_gateway_config` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\gateway_config.rs:11:22
+   |
+11 |     assert_eq!(store.save_gateway_config("binds: []\n").await.unwrap(), v1); // same content
+   |                      ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_gateway_config` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\gateway_config.rs:12:20
+   |
+12 |     let v2 = store.save_gateway_config("binds: [] # changed\n").await.unwrap();
+   |                    ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_gateway_config` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\gateway_config.rs:14:22
+   |
+14 |     assert_eq!(store.save_gateway_config("binds: []\n").await.unwrap(), v2 + 1); // back again is a change
+   |                      ^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `gateway_config_after` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\gateway_config.rs:17:22
+   |
+17 |     assert_eq!(store.gateway_config_after(0).await.unwrap(), Some((latest, "binds: []\n".into())));
+   |                      ^^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `gateway_config_after` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\gateway_config.rs:18:22
+   |
+18 |     assert_eq!(store.gateway_config_after(v1).await.unwrap().unwrap().0, latest); // newest, not next
+   |                      ^^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `gateway_config_after` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\gateway_config.rs:19:22
+   |
+19 |     assert_eq!(store.gateway_config_after(latest).await.unwrap(), None);
+   |                      ^^^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+
+error[E0599]: no method named `save_gateway_config` found for struct `sekisho_store::Store` in the current scope
+  --> crates\sekisho-store\tests\gateway_config.rs:34:41
+   |
+34 |             tokio::spawn(async move { s.save_gateway_config("binds: [] # replicas\n").await })
+   |                                         ^^^^^^^^^^^^^^^^^^^ method not found in `sekisho_store::Store`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `sekisho-store` (test "gateway_config") due to 9 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `sekisho-store` (test "budgets") due to 2 previous errors

@@ -1,0 +1,72 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.51s
+     Running tests\authz.rs (target\debug\deps\authz-851af04590b6620c.exe)
+
+running 15 tests
+test person_budgets_refuse_a_session ... ok
+test budget_exhausted_is_429_with_message ... ok
+test authz_allows_active_key ... ok
+test a_session_token_is_allowed_and_names_its_person ... ok
+test authz_rejects_malformed_and_foreign_credentials ... ok
+test budget_check_failure_fails_closed ... ok
+test a_key_whose_owner_lost_access_is_403_invalid_until_access_returns ... ok
+test a_session_without_access_is_403_no_access ... ok
+test a_new_users_first_request_is_found ... ok
+test suspended_and_revoked_keys_are_refused ... ok
+test environment_comes_from_the_route_not_the_path ... ok
+test revoked_key_is_403_reason_revoked ... ok
+test forged_and_foreign_tokens_are_refused ... ok
+test an_ended_session_or_disabled_user_is_401_session_ended ... FAILED
+test only_applicable_budgets_refuse ... ok
+
+failures:
+
+---- an_ended_session_or_disabled_user_is_401_session_ended stdout ----
+
+thread 'an_ended_session_or_disabled_user_is_401_session_ended' (5476) panicked at crates\sekisho-hooks\tests\authz.rs:618:5:
+assertion `left == right` failed: {"error":"forbidden","message":"you may not use this environment","reason":"no_access"}
+  left: (403, "no_access")
+ right: (401, "session_ended")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    an_ended_session_or_disabled_user_is_401_session_ended
+
+test result: FAILED. 14 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.37s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test authz`
+     Running tests\extproc.rs (target\debug\deps\extproc-dee8710a6b43cfab.exe)
+
+running 12 tests
+test every_phase_is_answered_and_chunks_are_echoed_in_order ... ok
+test an_expiring_token_keeps_its_stream ... ok
+test suspended_and_expired_keys_are_cut_with_their_reason ... ok
+test disabling_the_user_cuts_their_stream ... FAILED
+test stream_cut_after_revocation ... ok
+test unknown_or_missing_keys_are_refused_at_headers ... ok
+test requests_get_an_id_in_dynamic_metadata ... ok
+test an_invalid_key_cuts_its_stream ... ok
+test ending_a_session_cuts_its_stream ... ok
+test the_providers_counts_are_tallied ... ok
+test a_revoked_stream_is_tallied_too ... ok
+test answer_text_is_tallied_when_the_stream_ends ... ok
+
+failures:
+
+---- disabling_the_user_cuts_their_stream stdout ----
+
+thread 'disabling_the_user_cuts_their_stream' (25764) panicked at crates\sekisho-hooks\tests\extproc.rs:245:13:
+not immediate: ProcessingResponse { dynamic_metadata: None, mode_override: None, override_message_timeout: None, response: Some(ResponseBody(BodyResponse { response: Some(CommonResponse { status: Continue, header_mutation: None, body_mutation: Some(BodyMutation { mutation: Some(StreamedResponse(StreamedBodyResponse { body: [100, 97, 116, 97, 58, 32, 98, 10, 10], end_of_stream: false })) }), trailers: None, clear_route_cache: false }) })) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    disabling_the_user_cuts_their_stream
+
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.55s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test extproc`
+error: 2 targets failed:
+    `-p sekisho-hooks --test authz`
+    `-p sekisho-hooks --test extproc`

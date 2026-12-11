@@ -1,0 +1,8 @@
+{
+  "mock": true,
+  "cap_usd": "5",
+  "seed": 20261130,
+  "cut_off_quiet_seconds": 75,
+  "claude": {"model": "spike-claude", "input_price": "3", "output_price": "15"},
+  "codex": {"model": "spike-gpt", "input_price": "3", "output_price": "15"}
+}

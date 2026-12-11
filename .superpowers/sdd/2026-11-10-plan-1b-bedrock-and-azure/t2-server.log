@@ -1,0 +1,52 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.88s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_server-888a43bfbd4de4dd.exe)
+
+running 7 tests
+test config::tests::a_missing_value_names_its_variable ... ok
+test config::tests::charge_secret_is_derived_from_the_gateway_token ... ok
+test config::tests::debug_hides_secrets ... ok
+test config::tests::defaults_apply ... ok
+test config::tests::fail_open_and_bare_route_map_to_render_options ... ok
+test config::tests::invalid_values_name_their_variable_without_echoing_secrets ... ok
+test config::tests::the_bare_route_needs_an_e2e_build ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\sekisho-f95635740e0791ff.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api.rs (target\debug\deps\api-1d967befd726875c.exe)
+
+running 19 tests
+test provider_credentials_and_formats_are_validated ... ok
+test key_token_shown_once ... ok
+test switching_to_cloud_identity_republishes_without_the_key ... ignored, needs Bedrock routes, which the gateway renders from plan 1b's Task 3 on
+test admin_routes_need_bootstrap_token ... ok
+test provider_key_never_returned ... ok
+test bedrock_and_azure_providers_round_trip ... ok
+test budgets_and_status ... ok
+test gateway_config_needs_gateway_token ... ok
+test private_addresses_need_the_setting ... ok
+test provider_secrets_never_returned ... ok
+test long_poll_returns_204_when_unchanged ... ok
+test moving_a_provider_needs_its_secret_again ... ok
+test validation_errors_are_422_with_fields ... ok
+test long_poll_wakes_when_config_changes ... ok
+test an_agent_ahead_of_the_database_gets_the_newest ... ok
+test missed_changes_are_published_by_the_timer ... ok
+test providers_models_and_environments_round_trip ... ok
+test config_version_bumps_on_env_change_only ... ok
+test provider_key_rotation_reaches_the_gateway ... ok
+
+test result: ok. 18 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 12.53s
+
+   Doc-tests sekisho_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

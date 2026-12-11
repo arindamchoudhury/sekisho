@@ -1,0 +1,88 @@
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\src\tally.rs:267:
+     }
+     // Gemini: text parts and function-call arguments as compact JSON.
+     for candidate in event["candidates"].as_array().into_iter().flatten() {
+[31m-        for part in candidate["content"]["parts"].as_array().into_iter().flatten() {
+[0m[32m+        for part in candidate["content"]["parts"]
+[0m[32m+            .as_array()
+[0m[32m+            .into_iter()
+[0m[32m+            .flatten()
+[0m[32m+        {
+[0m             emit(&part["text"], found);
+             let args = &part["functionCall"]["args"];
+             if !args.is_null() {
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\src\tally.rs:346:
+         ];
+         for (json, text) in cases {
+             assert!(count_text(text) > 0, "{text}");
+[31m-            assert_eq!(AnswerText::default().push(&event(json)), count_text(text), "{json}");
+[0m[32m+            assert_eq!(
+[0m[32m+                AnswerText::default().push(&event(json)),
+[0m[32m+                count_text(text),
+[0m[32m+                "{json}"
+[0m[32m+            );
+[0m         }
+         // `data:` without the space, and CRLF line ends.
+         let crlf = "data:{\"choices\":[{\"delta\":{\"content\":\"over CRLF\"}}]}\r\n\r\n";
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\src\tally.rs:379:
+             assert_eq!(first + second, count_text(text), "split at {at}");
+         }
+         // Split between the CR and the LF of a CRLF line end.
+[31m-        let crlf = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}\r\n\r\n");
+[0m[32m+        let crlf =
+[0m[32m+            format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}\r\n\r\n");
+[0m         let at = crlf.find('\r').unwrap() + 1;
+         let mut answer = AnswerText::default();
+         let total = answer.push(&crlf.as_bytes()[..at]) + answer.push(&crlf.as_bytes()[at..]);
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\src\tally.rs:412:
+         let tallies = Tallies::new();
+         let id = tallies.open();
+         assert_eq!(id.len(), 32);
+[31m-        assert!(id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+[0m[32m+        assert!(
+[0m[32m+            id.bytes()
+[0m[32m+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+[0m[32m+        );
+[0m         assert_ne!(tallies.open(), id, "every request gets its own ID");
+         tallies.set_status(&id, 200);
+         tallies.add(&id, 3);
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\src\tally.rs:481:
+             tallies.finish(id);
+         }
+         assert_eq!(tallies.wait(&old, Duration::ZERO).await, None, "swept");
+[31m-        assert!(tallies.wait(&busy, Duration::ZERO).await.is_some(), "touched 5 minutes ago");
+[0m[32m+        assert!(
+[0m[32m+            tallies.wait(&busy, Duration::ZERO).await.is_some(),
+[0m[32m+            "touched 5 minutes ago"
+[0m[32m+        );
+[0m         assert!(tallies.wait(&new, Duration::ZERO).await.is_some());
+     }
+ }
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\tests\extproc.rs:1:
+ use std::sync::{Arc, Mutex};
+ use std::time::Duration;
+ 
+[32m+use prost_types::value::Kind;
+[0m use sekisho_core::keys::EnvKeyId;
+ use sekisho_core::names::EnvName;
+ use sekisho_hooks::cache::AuthCache;
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\tests\extproc.rs:18:
+ };
+ use sekisho_store::EnvironmentSpec;
+ use sekisho_testkit::TestStore;
+[31m-use prost_types::value::Kind;
+[0m use time::OffsetDateTime;
+ use tokio::sync::mpsc;
+ use tokio::time::{Instant, sleep, timeout};
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-hooks\tests\extproc.rs:380:
+     let (_tx, mut out) = open_stream(&rig, Some(&token), true).await;
+     let id = request_id(&next(&mut out).await.unwrap());
+     assert_eq!(id.len(), 32);
+[31m-    assert!(id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+[0m[32m+    assert!(
+[0m[32m+        id.bytes()
+[0m[32m+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+[0m[32m+    );
+[0m     let (_tx, mut out) = open_stream(&rig, Some(&token), true).await;
+     assert_ne!(request_id(&next(&mut out).await.unwrap()), id);
+ }

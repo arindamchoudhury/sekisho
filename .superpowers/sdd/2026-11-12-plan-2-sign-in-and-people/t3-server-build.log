@@ -1,0 +1,36 @@
+   Compiling prost-derive v0.14.4
+   Compiling h2 v0.4.20
+   Compiling tower v0.5.3
+   Compiling sqlx-core v0.9.0
+   Compiling num v0.4.3
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling tempfile v3.27.0
+   Compiling tracing-subscriber v0.3.23
+   Compiling fraction v0.17.0
+   Compiling jsonschema-value v0.60.1
+   Compiling jsonschema v0.60.1
+   Compiling tower-http v0.6.11
+   Compiling prost v0.14.4
+   Compiling prost-types v0.14.4
+   Compiling sqlx-postgres v0.9.0
+   Compiling protox-parse v0.10.0
+   Compiling prost-reflect v0.16.5
+   Compiling prost-build v0.14.4
+   Compiling tonic-prost-build v0.14.6
+   Compiling hyper v1.12.0
+   Compiling protox v0.10.0
+   Compiling hyper-util v0.1.21
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling sqlx-macros-core v0.9.0
+   Compiling axum v0.8.9
+   Compiling hyper-timeout v0.5.2
+   Compiling reqwest v0.13.5
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling tonic v0.14.6
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling tonic-prost v0.14.6
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 35.12s

@@ -1,0 +1,58 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.97s
+     Running tests\sign_in_state.rs (target\debug\deps\sign_in_state-5550b1be92f1cb34.exe)
+
+running 13 tests
+test install_settings_are_made_once ... ok
+test setup_links_work_once_expire_and_replace_older_ones ... ok
+test sessions_end_after_30_idle_days ... ok
+test requests_and_codes_work_once_and_expire ... ok
+test device_codes_poll_slow_down_and_issue_once ... FAILED
+test concurrent_rotations_make_one_key ... ok
+test a_reused_refresh_token_within_the_grace_keeps_the_session ... ok
+test a_reused_refresh_token_after_the_grace_ends_the_session ... FAILED
+test refresh_tokens_rotate_and_are_stored_hashed ... ok
+test signing_keys_rotate_and_publish_ahead ... FAILED
+test idp_checks_are_claimed_once_a_day ... ok
+test dex_tokens_are_sealed_and_locked ... FAILED
+test user_codes_use_twenty_consonants ... ok
+
+failures:
+
+---- device_codes_poll_slow_down_and_issue_once stdout ----
+
+thread 'device_codes_poll_slow_down_and_issue_once' (25428) panicked at crates\sekisho-store\tests\sign_in_state.rs:272:5:
+assertion `left == right` failed
+  left: Pending
+ right: SlowDown
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_reused_refresh_token_after_the_grace_ends_the_session stdout ----
+
+thread 'a_reused_refresh_token_after_the_grace_ends_the_session' (23648) panicked at crates\sekisho-store\tests\sign_in_state.rs:146:5:
+assertion failed: matches!(store.begin_refresh(&old, CLI, t1 +
+    Duration::seconds(11)).await.unwrap(), RefreshCheck::Reused)
+
+---- signing_keys_rotate_and_publish_ahead stdout ----
+
+thread 'signing_keys_rotate_and_publish_ahead' (25008) panicked at crates\sekisho-store\tests\sign_in_state.rs:432:5:
+assertion `left == right` failed
+  left: "30607899921b06f2"
+ right: "7cf04331870611b8"
+
+---- dex_tokens_are_sealed_and_locked stdout ----
+
+thread 'dex_tokens_are_sealed_and_locked' (18336) panicked at crates\sekisho-store\tests\sign_in_state.rs:498:5:
+the second lock waits for the first
+
+
+failures:
+    a_reused_refresh_token_after_the_grace_ends_the_session
+    device_codes_poll_slow_down_and_issue_once
+    dex_tokens_are_sealed_and_locked
+    signing_keys_rotate_and_publish_ahead
+
+test result: FAILED. 9 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.11s
+
+error: test failed, to rerun pass `-p sekisho-store --test sign_in_state`

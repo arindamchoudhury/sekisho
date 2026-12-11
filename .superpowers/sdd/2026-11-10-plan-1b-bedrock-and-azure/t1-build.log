@@ -1,0 +1,40 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+warning: unused variable: `port`
+  --> crates\sekisho-store\src\address.rs:33:25
+   |
+33 |             Some((host, port)) => (host, &authority[host.len()..]),
+   |                         ^^^^ help: if this is intentional, prefix it with an underscore: `_port`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+warning: `sekisho-store` (lib) generated 1 warning (run `cargo fix --lib -p sekisho-store` to apply 1 suggestion)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+warning: `sekisho-store` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 53.33s
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_core-3c36d117fcefb4d9.exe)
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_e2e-36d6c1e3a7d93f47.exe)
+  Executable tests\e2e.rs (target\debug\deps\e2e-51421dbc545d80df.exe)
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_gateway-0febf99a16ba1628.exe)
+  Executable tests\agent.rs (target\debug\deps\agent-b1b416162cec4fa8.exe)
+  Executable tests\render.rs (target\debug\deps\render-26a807902efd788d.exe)
+  Executable tests\snapshot.rs (target\debug\deps\snapshot-e062ec95b0a7130d.exe)
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_hooks-caefbeaeac18bab0.exe)
+  Executable tests\authz.rs (target\debug\deps\authz-3184e3576150a80d.exe)
+  Executable tests\cache.rs (target\debug\deps\cache-d468ae6152acf336.exe)
+  Executable tests\extproc.rs (target\debug\deps\extproc-8d9625900dba7e57.exe)
+  Executable tests\ratelimit.rs (target\debug\deps\ratelimit-0e38485b0cfb6d4f.exe)
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_proto-7ba679329eb0758c.exe)
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_server-888a43bfbd4de4dd.exe)
+  Executable unittests src\main.rs (target\debug\deps\sekisho-f95635740e0791ff.exe)
+  Executable tests\api.rs (target\debug\deps\api-1d967befd726875c.exe)
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_store-c68047730a4167f1.exe)
+  Executable tests\budgets.rs (target\debug\deps\budgets-cf32ddd0f0b0c794.exe)
+  Executable tests\environments_keys.rs (target\debug\deps\environments_keys-d4d02ea9a45e10e4.exe)
+  Executable tests\gateway_config.rs (target\debug\deps\gateway_config-8a82614fee8e6326.exe)
+  Executable tests\providers_models.rs (target\debug\deps\providers_models-4a544c392ac224b9.exe)
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_testkit-c5b689183fc5b843.exe)
+  Executable unittests src\main.rs (target\debug\deps\sekisho_mock_model-93742902cf7b5093.exe)

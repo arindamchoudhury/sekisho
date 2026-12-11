@@ -1,0 +1,33 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.05s
+     Running tests\sign_in_state.rs (target\debug\deps\sign_in_state-5550b1be92f1cb34.exe)
+
+running 13 tests
+test device_codes_poll_slow_down_and_issue_once ... ok
+test setup_links_work_once_expire_and_replace_older_ones ... ok
+test requests_and_codes_work_once_and_expire ... ok
+test a_reused_refresh_token_within_the_grace_keeps_the_session ... ok
+test idp_checks_are_claimed_once_a_day ... FAILED
+test refresh_tokens_rotate_and_are_stored_hashed ... ok
+test install_settings_are_made_once ... ok
+test sessions_end_after_30_idle_days ... ok
+test a_reused_refresh_token_after_the_grace_ends_the_session ... ok
+test dex_tokens_are_sealed_and_locked ... ok
+test concurrent_rotations_make_one_key ... ok
+test signing_keys_rotate_and_publish_ahead ... ok
+test user_codes_use_twenty_consonants ... ok
+
+failures:
+
+---- idp_checks_are_claimed_once_a_day stdout ----
+
+thread 'idp_checks_are_claimed_once_a_day' (25548) panicked at crates\sekisho-store\tests\sign_in_state.rs:543:63:
+called `Result::unwrap()` on an `Err` value: Conflict("data-team already has a key named ci")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    idp_checks_are_claimed_once_a_day
+
+test result: FAILED. 12 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.76s
+
+error: test failed, to rerun pass `-p sekisho-store --test sign_in_state`

@@ -1,0 +1,85 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+error[E0425]: cannot find type `Rates` in this scope
+  --> crates\sekisho-core\src\pricing.rs:10:77
+   |
+10 |     fn rates(input: i64, output: i64, cache_read: i64, cache_write: i64) -> Rates {
+   |                                                                             ^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `Rates` in this scope
+  --> crates\sekisho-core\src\pricing.rs:11:9
+   |
+11 |         Rates {
+   |         ^^^^^ not found in this scope
+
+error[E0425]: cannot find type `Usage` in this scope
+  --> crates\sekisho-core\src\pricing.rs:19:77
+   |
+19 |     fn usage(input: u64, cache_read: u64, cache_write: u64, output: u64) -> Usage {
+   |                                                                             ^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `Usage` in this scope
+  --> crates\sekisho-core\src\pricing.rs:20:9
+   |
+20 |         Usage {
+   |         ^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `ModelPrices` in this scope
+  --> crates\sekisho-core\src\pricing.rs:60:22
+   |
+60 |         let prices = ModelPrices {
+   |                      ^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `ModelPrices` in this scope
+  --> crates\sekisho-core\src\pricing.rs:77:24
+   |
+77 |         let explicit = ModelPrices {
+   |                        ^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `ModelPrices` in this scope
+  --> crates\sekisho-core\src\pricing.rs:94:22
+   |
+94 |         let prices = ModelPrices {
+   |                      ^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `ModelPrices` in this scope
+   --> crates\sekisho-core\src\pricing.rs:101:22
+    |
+101 |         let prices = ModelPrices {
+    |                      ^^^^^^^^^^^ not found in this scope
+
+warning: unused import: `super::*`
+ --> crates\sekisho-core\src\pricing.rs:6:9
+  |
+6 |     use super::*;
+  |         ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0433]: cannot find type `Measure` in this scope
+   --> crates\sekisho-core\src\pricing.rs:110:32
+    |
+110 |         let names: Vec<&str> = Measure::ALL.iter().map(|m| m.as_str()).collect();
+    |                                ^^^^^^^ use of undeclared type `Measure`
+
+error[E0433]: cannot find type `Measure` in this scope
+   --> crates\sekisho-core\src\pricing.rs:115:24
+    |
+115 |         for measure in Measure::ALL {
+    |                        ^^^^^^^ use of undeclared type `Measure`
+
+error[E0433]: cannot find type `Measure` in this scope
+   --> crates\sekisho-core\src\pricing.rs:116:24
+    |
+116 |             assert_eq!(Measure::parse(measure.as_str()), Some(measure));
+    |                        ^^^^^^^ use of undeclared type `Measure`
+
+error[E0433]: cannot find type `Measure` in this scope
+   --> crates\sekisho-core\src\pricing.rs:118:20
+    |
+118 |         assert_eq!(Measure::parse("Input"), None);
+    |                    ^^^^^^^ use of undeclared type `Measure`
+
+Some errors have detailed explanations: E0422, E0425, E0433.
+For more information about an error, try `rustc --explain E0422`.
+warning: `sekisho-core` (lib test) generated 1 warning
+error: could not compile `sekisho-core` (lib test) due to 12 previous errors; 1 warning emitted

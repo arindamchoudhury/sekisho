@@ -1,0 +1,32 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.71s
+     Running tests\agent.rs (target\debug\deps\agent-5a4d88cee122f683.exe)
+
+running 9 tests
+test https_is_refused_at_start ... ok
+test write_atomic_creates_a_missing_file ... ok
+test write_atomic_replaces_whole_file ... ok
+test follows_a_server_whose_versions_went_back ... ok
+test writes_new_versions ... ok
+test wrong_token_writes_nothing_and_retries ... ok
+test keeps_last_good_on_server_error_and_bad_yaml ... ok
+test an_instant_unchanged_answer_does_not_spin ... FAILED
+test unreachable_server_keeps_the_file ... ok
+
+failures:
+
+---- an_instant_unchanged_answer_does_not_spin stdout ----
+
+thread 'an_instant_unchanged_answer_does_not_spin' (4732) panicked at crates\sekisho-gateway\tests\agent.rs:191:5:
+169 polls in 500 ms
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    an_instant_unchanged_answer_does_not_spin
+
+test result: FAILED. 8 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test agent`

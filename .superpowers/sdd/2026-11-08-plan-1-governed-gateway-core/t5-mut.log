@@ -1,0 +1,33 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.07s
+     Running tests\budgets.rs (target\debug\deps\budgets-32ede18f753a3688.exe)
+
+running 2 tests
+test concurrent_charges_across_budgets_in_any_order ... FAILED
+test concurrent_charges_are_not_lost ... FAILED
+
+failures:
+
+---- concurrent_charges_across_budgets_in_any_order stdout ----
+
+thread 'concurrent_charges_across_budgets_in_any_order' (20152) panicked at crates\sekisho-store\tests\budgets.rs:172:5:
+assertion `left == right` failed
+  left: [MicroUsd(10), MicroUsd(10)]
+ right: [MicroUsd(400), MicroUsd(400)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- concurrent_charges_are_not_lost stdout ----
+
+thread 'concurrent_charges_are_not_lost' (28112) panicked at crates\sekisho-store\tests\budgets.rs:126:5:
+assertion `left == right` failed
+  left: MicroUsd(100)
+ right: MicroUsd(5000)
+
+
+failures:
+    concurrent_charges_across_budgets_in_any_order
+    concurrent_charges_are_not_lost
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 7 filtered out; finished in 2.79s
+
+error: test failed, to rerun pass `-p sekisho-store --test budgets`

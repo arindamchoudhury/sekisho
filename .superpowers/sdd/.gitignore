@@ -1,0 +1,3 @@
+# Tracked on purpose: the plans' ledgers and briefs are kept in Git since
+# the repository went private (the owner's decision, 2026-12-11). The
+# superpowers scripts write "*" here only when this file is missing.

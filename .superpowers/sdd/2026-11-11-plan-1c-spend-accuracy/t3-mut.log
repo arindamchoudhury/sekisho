@@ -1,0 +1,557 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.65s
+     Running tests\render.rs (target\debug\deps\render-6729f108419532f2.exe)
+
+running 26 tests
+test debug_output_hides_provider_keys ... ok
+test basic_matches_golden_and_schema ... FAILED
+test hooks_fail_closed_by_default ... ok
+test each_route_names_its_environment_to_the_hook ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test each_format_names_its_model_endpoints ... ok
+test render_is_deterministic ... ok
+test routes_match_only_posts ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test usd_strings_are_exact ... ok
+test each_credential_renders_its_backend_auth ... FAILED
+test inline_catalog_carries_cache_rates ... FAILED
+test descriptors_report_each_measure ... FAILED
+test routes_follow_the_provider_format ... FAILED
+test each_hook_fails_open_on_its_own ... FAILED
+test cloud_identity_gets_explicit_auth_even_with_a_base_url ... FAILED
+test env_without_models_renders_no_routes ... FAILED
+test fail_open_option_switches_modes ... FAILED
+test every_kind_renders_sorted_and_valid ... FAILED
+test mutation_is_rejected_by_schema ... ok
+test bedrock_and_azure_render_their_provider_blocks ... FAILED
+test environment_backends_tokenize ... FAILED
+test bare_route_skips_the_hooks ... FAILED
+test built_in_kinds_with_a_base_url_always_get_a_path_prefix ... FAILED
+test validation_errors_never_echo_config_values ... ok
+test cloud_credentials_never_render_for_other_kinds ... ok
+
+failures:
+
+---- basic_matches_golden_and_schema stdout ----
+
+thread 'basic_matches_golden_and_schema' (26312) panicked at crates\sekisho-gateway\tests\render.rs:284:5:
+assertion `left == right` failed
+  left: "config:\n  modelCatalog:\n  - inline:\n      providers:\n        mock:\n          models:\n            mock-model:\n              rates:\n                input: '3'\n                output: '15'\n                cacheRead: '1.5'\n                cacheWrite: '3'\nbinds:\n- port: 3000\n  listeners:\n  - name: sekisho\n    protocol: HTTP\n    routes:\n    - name: data-team-openai\n      matches:\n      - path:\n          pathPrefix: /env/data-team/openai\n        method: POST\n      policies:\n        requestHeaderModifier:\n          remove:\n          - x-api-key\n          - api-key\n          - x-goog-api-key\n        urlRewrite:\n          path:\n            prefix: /\n        extAuthz:\n          host: sekisho:9080\n          protocol:\n            http:\n              addRequestHeaders:\n                x-sekisho-env: '\"data-team\"'\n              metadata:\n                key: response.headers[\"x-sekisho-key\"]\n          includeRequestHeaders:\n          - authorization\n          failureMode: deny\n        remoteRateLimit:\n          host: sekisho:9081\n          domain: sekisho\n          failureMode: failClosed\n          descriptors:\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"input\"'\n            costs: llm.inputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"cache_read\"'\n            costs: llm.cachedInputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"cache_write\"'\n            costs: llm.cacheCreationInputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"output\"'\n            costs: llm.outputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"catalog\"'\n            costs: int(llm.cost.total * 1000000.0 + 0.5)\n        extProc:\n          host: sekisho:9081\n          failureMode: failClosed\n          processingOptions:\n            requestBodyMode: none\n            responseBodyMode: fullDuplexStreamed\n      backends:\n      - ai:\n          name: mock\n          provider:\n            custom:\n              providerOverride: mock\n              formats:\n              - type: completions\n          tokenize: true\n          hostOverride: mock:8000\n          pathPrefix: /v1\n        policies:\n          ai:\n            routes:\n              /v1/chat/completions: completions\n              /v1/responses: responses\n          backendAuth:\n            key: mock-key\n          authorization:\n            rules:\n            - require: llm.requestModel in [\"mock-model\"]\n"
+ right: "config:\n  modelCatalog:\n  - inline:\n      providers:\n        mock:\n          models:\n            mock-model:\n              rates:\n                input: '3'\n                output: '15'\n                cacheRead: '1.5'\n                cacheWrite: '3'\nbinds:\n- port: 3000\n  listeners:\n  - name: sekisho\n    protocol: HTTP\n    routes:\n    - name: data-team-openai\n      matches:\n      - path:\n          pathPrefix: /env/data-team/openai\n        method: POST\n      policies:\n        requestHeaderModifier:\n          remove:\n          - x-api-key\n          - api-key\n          - x-goog-api-key\n        urlRewrite:\n          path:\n            prefix: /\n        extAuthz:\n          host: sekisho:9080\n          protocol:\n            http:\n              addRequestHeaders:\n                x-sekisho-env: '\"data-team\"'\n              metadata:\n                key: response.headers[\"x-sekisho-key\"]\n          includeRequestHeaders:\n          - authorization\n          failureMode: deny\n        remoteRateLimit:\n          host: sekisho:9081\n          domain: sekisho\n          failureMode: failClosed\n          descriptors:\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"input\"'\n            cost: llm.inputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"cache_read\"'\n            cost: llm.cachedInputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"cache_write\"'\n            cost: llm.cacheCreationInputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"output\"'\n            cost: llm.outputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"catalog\"'\n            cost: int(llm.cost.total * 1000000.0 + 0.5)\n        extProc:\n          host: sekisho:9081\n          failureMode: failClosed\n          processingOptions:\n            requestBodyMode: none\n            responseBodyMode: fullDuplexStreamed\n      backends:\n      - ai:\n          name: mock\n          provider:\n            custom:\n              providerOverride: mock\n              formats:\n              - type: completions\n          tokenize: true\n          hostOverride: mock:8000\n          pathPrefix: /v1\n        policies:\n          ai:\n            routes:\n              /v1/chat/completions: completions\n              /v1/responses: responses\n          backendAuth:\n            key: mock-key\n          authorization:\n            rules:\n            - require: llm.requestModel in [\"mock-model\"]\n"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- each_credential_renders_its_backend_auth stdout ----
+
+thread 'each_credential_renders_its_backend_auth' (424) panicked at crates\sekisho-gateway\tests\render.rs:780:5:
+assertion `left == right` failed: binds:
+- port: 3000
+  listeners:
+  - name: sekisho
+    protocol: HTTP
+    routes:
+    - name: team-anthropic
+      matches:
+      - path:
+          pathPrefix: /env/team/anthropic
+        method: POST
+      policies:
+        requestHeaderModifier:
+          remove:
+          - x-api-key
+          - api-key
+          - x-goog-api-key
+        urlRewrite:
+          path:
+            prefix: /
+        extAuthz:
+          host: sekisho:9080
+          protocol:
+            http:
+              addRequestHeaders:
+                x-sekisho-env: '"team"'
+              metadata:
+                key: response.headers["x-sekisho-key"]
+          includeRequestHeaders:
+          - authorization
+          failureMode: deny
+        remoteRateLimit:
+          host: sekisho:9081
+          domain: sekisho
+          failureMode: failClosed
+          descriptors:
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"input"'
+            costs: llm.inputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"cache_read"'
+            costs: llm.cachedInputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"cache_write"'
+            costs: llm.cacheCreationInputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"output"'
+            costs: llm.outputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"catalog"'
+            costs: int(llm.cost.total * 1000000.0 + 0.5)
+        extProc:
+          host: sekisho:9081
+          failureMode: failClosed
+          processingOptions:
+            requestBodyMode: none
+            responseBodyMode: fullDuplexStreamed
+      backends:
+      - ai:
+          name: bedrock
+          provider:
+            bedrock:
+              region: us-east-1
+          tokenize: true
+        policies:
+          ai:
+            routes:
+              /v1/messages: messages
+              /v1/messages/count_tokens: anthropicTokenCount
+          backendAuth:
+            key: bedrock-api-key
+          authorization:
+            rules:
+            - require: llm.requestModel in ["m"]
+
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- inline_catalog_carries_cache_rates stdout ----
+
+thread 'inline_catalog_carries_cache_rates' (23480) panicked at crates\sekisho-gateway\tests\render.rs:1114:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- descriptors_report_each_measure stdout ----
+
+thread 'descriptors_report_each_measure' (21944) panicked at crates\sekisho-gateway\tests\render.rs:1008:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- routes_follow_the_provider_format stdout ----
+
+thread 'routes_follow_the_provider_format' (21628) panicked at crates\sekisho-gateway\tests\render.rs:780:5:
+assertion `left == right` failed: binds:
+- port: 3000
+  listeners:
+  - name: sekisho
+    protocol: HTTP
+    routes:
+    - name: team-openai
+      matches:
+      - path:
+          pathPrefix: /env/team/openai
+        method: POST
+      policies:
+        requestHeaderModifier:
+          remove:
+          - x-api-key
+          - api-key
+          - x-goog-api-key
+        urlRewrite:
+          path:
+            prefix: /
+        extAuthz:
+          host: sekisho:9080
+          protocol:
+            http:
+              addRequestHeaders:
+                x-sekisho-env: '"team"'
+              metadata:
+                key: response.headers["x-sekisho-key"]
+          includeRequestHeaders:
+          - authorization
+          failureMode: deny
+        remoteRateLimit:
+          host: sekisho:9081
+          domain: sekisho
+          failureMode: failClosed
+          descriptors:
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"input"'
+            costs: llm.inputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"cache_read"'
+            costs: llm.cachedInputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"cache_write"'
+            costs: llm.cacheCreationInputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"output"'
+            costs: llm.outputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"catalog"'
+            costs: int(llm.cost.total * 1000000.0 + 0.5)
+        extProc:
+          host: sekisho:9081
+          failureMode: failClosed
+          processingOptions:
+            requestBodyMode: none
+            responseBodyMode: fullDuplexStreamed
+      backends:
+      - ai:
+          name: bedrock
+          provider:
+            bedrock:
+              region: eu-central-1
+          tokenize: true
+        policies:
+          ai:
+            routes:
+              /v1/chat/completions: completions
+              /v1/responses: responses
+          backendAuth:
+            key: bedrock-api-key
+          authorization:
+            rules:
+            - require: llm.requestModel in ["openai.gpt-oss-120b-1:0"]
+
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- each_hook_fails_open_on_its_own stdout ----
+
+thread 'each_hook_fails_open_on_its_own' (25160) panicked at crates\sekisho-gateway\tests\render.rs:346:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- cloud_identity_gets_explicit_auth_even_with_a_base_url stdout ----
+
+thread 'cloud_identity_gets_explicit_auth_even_with_a_base_url' (25376) panicked at crates\sekisho-gateway\tests\render.rs:780:5:
+assertion `left == right` failed: binds:
+- port: 3000
+  listeners:
+  - name: sekisho
+    protocol: HTTP
+    routes:
+    - name: team-anthropic
+      matches:
+      - path:
+          pathPrefix: /env/team/anthropic
+        method: POST
+      policies:
+        requestHeaderModifier:
+          remove:
+          - x-api-key
+          - api-key
+          - x-goog-api-key
+        urlRewrite:
+          path:
+            prefix: /
+        extAuthz:
+          host: sekisho:9080
+          protocol:
+            http:
+              addRequestHeaders:
+                x-sekisho-env: '"team"'
+              metadata:
+                key: response.headers["x-sekisho-key"]
+          includeRequestHeaders:
+          - authorization
+          failureMode: deny
+        remoteRateLimit:
+          host: sekisho:9081
+          domain: sekisho
+          failureMode: failClosed
+          descriptors:
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"input"'
+            costs: llm.inputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"cache_read"'
+            costs: llm.cachedInputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"cache_write"'
+            costs: llm.cacheCreationInputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"output"'
+            costs: llm.outputTokens
+          - type: tokens
+            entries:
+            - key: env
+              value: '"team"'
+            - key: key
+              value: extauthz.key
+            - key: secret
+              value: '"test-charge-secret"'
+            - key: model
+              value: llm.requestModel
+            - key: request
+              value: default(extproc.sekisho_request, "")
+            - key: measure
+              value: '"catalog"'
+            costs: int(llm.cost.total * 1000000.0 + 0.5)
+        extProc:
+          host: sekisho:9081
+          failureMode: failClosed
+          processingOptions:
+            requestBodyMode: none
+            responseBodyMode: fullDuplexStreamed
+      backends:
+      - ai:
+          name: bedrock
+          provider:
+            bedrock:
+              region: us-east-1
+          tokenize: true
+          hostOverride: mock:8000
+          pathPrefix: /
+        policies:
+          ai:
+            routes:
+              /v1/messages: messages
+              /v1/messages/count_tokens: anthropicTokenCount
+          backendAuth:
+            aws: {}
+          authorization:
+            rules:
+            - require: llm.requestModel in ["m"]
+
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- env_without_models_renders_no_routes stdout ----
+
+thread 'env_without_models_renders_no_routes' (3032) panicked at crates\sekisho-gateway\tests\render.rs:354:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- fail_open_option_switches_modes stdout ----
+
+thread 'fail_open_option_switches_modes' (26444) panicked at crates\sekisho-gateway\tests\render.rs:304:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- every_kind_renders_sorted_and_valid stdout ----
+
+thread 'every_kind_renders_sorted_and_valid' (24664) panicked at crates\sekisho-gateway\tests\render.rs:427:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/1/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/2/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/3/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/4/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/5/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- bedrock_and_azure_render_their_provider_blocks stdout ----
+
+thread 'bedrock_and_azure_render_their_provider_blocks' (12496) panicked at crates\sekisho-gateway\tests\render.rs:737:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/1/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/2/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/3/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/4/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/5/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- environment_backends_tokenize stdout ----
+
+thread 'environment_backends_tokenize' (11168) panicked at crates\sekisho-gateway\tests\render.rs:1069:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/1/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/2/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/3/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/4/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/5/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- bare_route_skips_the_hooks stdout ----
+
+thread 'bare_route_skips_the_hooks' (11648) panicked at crates\sekisho-gateway\tests\render.rs:575:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/1/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/2/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/3/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/4/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/5/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+---- built_in_kinds_with_a_base_url_always_get_a_path_prefix stdout ----
+
+thread 'built_in_kinds_with_a_base_url_always_get_a_path_prefix' (27380) panicked at crates\sekisho-gateway\tests\render.rs:663:5:
+assertion `left == right` failed
+  left: Err(["/binds/0/listeners/0/routes/0/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/1/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/2/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/3/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/4/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)", "/binds/0/listeners/0/routes/5/policies: fails the schema's `anyOf` rule at /$defs/LocalRoute/properties/policies/anyOf (unexpected: costs, descriptors, domain, failureMode, host)"])
+ right: Ok(())
+
+
+failures:
+    bare_route_skips_the_hooks
+    basic_matches_golden_and_schema
+    bedrock_and_azure_render_their_provider_blocks
+    built_in_kinds_with_a_base_url_always_get_a_path_prefix
+    cloud_identity_gets_explicit_auth_even_with_a_base_url
+    descriptors_report_each_measure
+    each_credential_renders_its_backend_auth
+    each_hook_fails_open_on_its_own
+    env_without_models_renders_no_routes
+    environment_backends_tokenize
+    every_kind_renders_sorted_and_valid
+    fail_open_option_switches_modes
+    inline_catalog_carries_cache_rates
+    routes_follow_the_provider_format
+
+test result: FAILED. 12 passed; 14 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test render`

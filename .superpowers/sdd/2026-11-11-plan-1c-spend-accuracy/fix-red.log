@@ -1,0 +1,106 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+error[E0425]: cannot find value `STALLED` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:812:57
+    |
+812 |                 .unreported(&estimated, Duration::ZERO, STALLED)
+    |                                                         ^^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `ProviderUsage` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:836:31
+    |
+836 |         let cases: [(&[&str], ProviderUsage); 7] = [
+    |                               ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `ProviderUsage` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:841:17
+    |
+841 |                 ProviderUsage {
+    |                 ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `ProviderUsage` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:851:17
+    |
+851 |                 ProviderUsage {
+    |                 ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `ProviderUsage` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:864:17
+    |
+864 |                 ProviderUsage {
+    |                 ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `ProviderUsage` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:872:17
+    |
+872 |                 ProviderUsage {
+    |                 ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `ProviderUsage` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:880:17
+    |
+880 |                 ProviderUsage {
+    |                 ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `ProviderUsage` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:887:17
+    |
+887 |                 ProviderUsage {
+    |                 ^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `ProviderUsage` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:859:17
+    |
+859 |                 ProviderUsage::default(),
+    |                 ^^^^^^^^^^^^^ use of undeclared type `ProviderUsage`
+
+error[E0599]: no method named `usage` found for struct `tally::AnswerText` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:898:31
+    |
+304 | pub struct AnswerText {
+    | --------------------- method `usage` not found for this struct
+...
+898 |             assert_eq!(answer.usage(), want, "{events:?}");
+    |                               ^^^^^ method not found in `tally::AnswerText`
+
+Some errors have detailed explanations: E0422, E0425, E0433, E0599.
+For more information about an error, try `rustc --explain E0422`.
+error: could not compile `sekisho-hooks` (lib test) due to 10 previous errors
+warning: build failed, waiting for other jobs to finish...
+error[E0432]: unresolved import `sekisho_hooks::tally::ProviderUsage`
+  --> crates\sekisho-hooks\tests\ratelimit.rs:12:28
+   |
+12 | use sekisho_hooks::tally::{ProviderUsage, Tallies};
+   |                            ^^^^^^^^^^^^^ no `ProviderUsage` in `tally`
+
+error[E0432]: unresolved import `sekisho_hooks::tally::ProviderUsage`
+  --> crates\sekisho-hooks\tests\extproc.rs:10:28
+   |
+10 | use sekisho_hooks::tally::{ProviderUsage, Tallies, Tally};
+   |                            ^^^^^^^^^^^^^ no `ProviderUsage` in `tally`
+
+error[E0560]: struct `Tally` has no field named `usage`
+   --> crates\sekisho-hooks\tests\extproc.rs:468:13
+    |
+468 |             usage: ProviderUsage {
+    |             ^^^^^ `Tally` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0599]: no method named `set_usage` found for struct `Tallies` in the current scope
+   --> crates\sekisho-hooks\tests\ratelimit.rs:725:17
+    |
+725 |     rig.tallies.set_usage(&id, ProviderUsage { prompt, output: None });
+    |                 ^^^^^^^^^ method not found in `Tallies`
+
+error[E0599]: no method named `set_usage` found for struct `Tallies` in the current scope
+   --> crates\sekisho-hooks\tests\ratelimit.rs:735:17
+    |
+735 |     rig.tallies.set_usage(
+    |     ------------^^^^^^^^^ method not found in `Tallies`
+
+Some errors have detailed explanations: E0432, E0560.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `sekisho-hooks` (test "extproc") due to 2 previous errors
+Some errors have detailed explanations: E0432, E0599.
+error: could not compile `sekisho-hooks` (test "ratelimit") due to 3 previous errors
+EXIT 101

@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.62s
+     Running tests\oauth.rs (target\debug\deps\oauth-00ecc5a68a4139a5.exe)
+
+running 17 tests
+test an_unreachable_dex_keeps_the_session ... ok
+test the_code_flow_issues_a_session ... ok
+test metadata_names_every_endpoint_and_iss_support ... ok
+test authorize_errors_redirect_with_state_and_iss ... ok
+test authorize_never_redirects_to_an_unregistered_uri ... ok
+test a_sign_in_without_a_dex_refresh_token_is_refused ... ok
+test jwks_publishes_the_signing_keys ... ok
+test revoking_a_refresh_token_ends_its_session ... ok
+test a_disabled_user_is_refused_at_the_callback ... ok
+test a_code_works_once ... ok
+test a_dex_refusal_ends_every_session_of_the_user ... ok
+test refresh_rechecks_dex_and_rotates ... ok
+test a_sign_in_during_a_refresh_ends_no_session ... ok
+test a_client_hanging_up_mid_refresh_keeps_the_rotated_dex_token ... ok
+test a_browser_leaving_the_callback_keeps_dex_s_new_token ... ok
+test concurrent_refreshes_share_one_dex_token ... ok
+test the_sweep_makes_a_dropped_owners_keys_invalid ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.35s
+

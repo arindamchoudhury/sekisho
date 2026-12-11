@@ -1,0 +1,95 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+error: expected identifier, found `:`
+   --> crates\sekisho-gateway\tests\snapshot.rs:239:18
+    |
+239 |             owner: None,
+    |                  ^ expected identifier
+    |
+   --> /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\alloc\src\macros.rs:47:5
+    |
+    = note: while parsing argument for this `expr` macro fragment
+
+error: could not compile `sekisho-gateway` (test "snapshot") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error[E0063]: missing field `owner` in initializer of `EnvironmentSpec`
+   --> crates\sekisho-server\src\api\environments.rs:108:29
+    |
+108 |         .upsert_environment(EnvironmentSpec {
+    |                             ^^^^^^^^^^^^^^^ missing `owner`
+
+error[E0061]: this method takes 2 arguments but 1 argument was supplied
+   --> crates\sekisho-server\src\api\environments.rs:108:10
+    |
+108 |           .upsert_environment(EnvironmentSpec {
+    |  __________^^^^^^^^^^^^^^^^^^-
+109 | |             name,
+110 | |             description: body.description,
+111 | |             notice: body.notice,
+112 | |             access_groups: body.access_groups,
+113 | |             models,
+114 | |         })
+    | |__________- argument #2 of type `Uuid` is missing
+    |
+note: method defined here
+   --> crates\sekisho-store\src\environments.rs:139:18
+    |
+139 |     pub async fn upsert_environment(
+    |                  ^^^^^^^^^^^^^^^^^^
+help: provide the argument
+    |
+108 |         .upsert_environment(EnvironmentSpec {
+...
+113 |             models,
+114 ~         }, /* Uuid */)
+    |
+
+error[E0308]: mismatched types
+   --> crates\sekisho-server\src\api\keys.rs:81:35
+    |
+ 81 |         .create_key(&environment, &body.owner, &body.name, body.expires_at)
+    |          ----------               ^^^^^^^^^^^ expected `Uuid`, found `&String`
+    |          |
+    |          arguments to this method are incorrect
+    |
+note: method defined here
+   --> crates\sekisho-store\src\keys.rs:150:18
+    |
+150 |     pub async fn create_key(
+    |                  ^^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> crates\sekisho-server\src\api\budgets.rs:76:13
+   |
+76 |             person,
+   |             ^^^^^^ expected `Option<String>`, found `Option<Uuid>`
+   |
+   = note: expected enum `Option<std::string::String>`
+              found enum `Option<Uuid>`
+
+error[E0308]: `?` operator has incompatible types
+   --> crates\sekisho-server\src\api\budgets.rs:125:25
+    |
+125 |                 person: person?,
+    |                         ^^^^^^^ expected `Uuid`, found `String`
+    |
+    = note: `?` operator cannot convert from `std::string::String` to `Uuid`
+
+error[E0308]: mismatched types
+  --> crates\sekisho-server\src\api\keys.rs:63:20
+   |
+63 |             owner: k.owner,
+   |                    ^^^^^^^ expected `String`, found `Uuid`
+   |
+help: try using a conversion method
+   |
+63 |             owner: k.owner.to_string(),
+   |                           ++++++++++++
+
+Some errors have detailed explanations: E0061, E0063, E0308.
+For more information about an error, try `rustc --explain E0061`.
+error: could not compile `sekisho-server` (lib test) due to 6 previous errors
+error: could not compile `sekisho-server` (lib) due to 6 previous errors

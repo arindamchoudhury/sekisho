@@ -1,0 +1,55 @@
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.97s
+     Running tests\ratelimit.rs (target\debug\deps\ratelimit-8a912c993e0f31bc.exe)
+
+running 6 tests
+test precheck_with_zero_cost_charges_nothing ... ok
+test charge_records_exact_cost ... FAILED
+test store_failure_still_answers_ok ... ok
+test a_revoked_key_is_still_charged_for_its_last_request ... FAILED
+test request_level_hits_addend_is_the_fallback ... FAILED
+test always_ok_but_charges_only_known_keys ... FAILED
+
+failures:
+
+---- charge_records_exact_cost stdout ----
+
+thread 'charge_records_exact_cost' (28424) panicked at crates\sekisho-hooks\tests\ratelimit.rs:137:5:
+assertion `left == right` failed
+  left: MicroUsd(0)
+ right: MicroUsd(4500)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_revoked_key_is_still_charged_for_its_last_request stdout ----
+
+thread 'a_revoked_key_is_still_charged_for_its_last_request' (28088) panicked at crates\sekisho-hooks\tests\ratelimit.rs:215:5:
+assertion `left == right` failed
+  left: [MicroUsd(0), MicroUsd(0), MicroUsd(0)]
+ right: [MicroUsd(4500), MicroUsd(4500), MicroUsd(4500)]
+
+---- request_level_hits_addend_is_the_fallback stdout ----
+
+thread 'request_level_hits_addend_is_the_fallback' (20456) panicked at crates\sekisho-hooks\tests\ratelimit.rs:170:5:
+assertion `left == right` failed
+  left: [MicroUsd(0), MicroUsd(0), MicroUsd(0)]
+ right: [MicroUsd(1234), MicroUsd(1234), MicroUsd(1234)]
+
+---- always_ok_but_charges_only_known_keys stdout ----
+
+thread 'always_ok_but_charges_only_known_keys' (11680) panicked at crates\sekisho-hooks\tests\ratelimit.rs:204:5:
+assertion `left == right` failed
+  left: [MicroUsd(4500), MicroUsd(4500), MicroUsd(4500)]
+ right: [MicroUsd(0), MicroUsd(0), MicroUsd(0)]
+
+
+failures:
+    a_revoked_key_is_still_charged_for_its_last_request
+    always_ok_but_charges_only_known_keys
+    charge_records_exact_cost
+    request_level_hits_addend_is_the_fallback
+
+test result: FAILED. 2 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.00s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test ratelimit`

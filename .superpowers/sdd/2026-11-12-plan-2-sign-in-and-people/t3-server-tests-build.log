@@ -1,0 +1,6 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 23.65s
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_server-2753ede48592c1ac.exe)
+  Executable unittests src\main.rs (target\debug\deps\sekisho-c30f49361ff96e40.exe)
+  Executable tests\api.rs (target\debug\deps\api-ddeee2ab986c7132.exe)

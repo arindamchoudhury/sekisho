@@ -1,0 +1,45 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_core-cbce27775c98fff2.exe)
+
+running 32 tests
+test formats::tests::every_kind_maps_to_its_format ... ok
+test formats::tests::provider_formats ... ok
+test formats::tests::provider_kind_wire_names ... ok
+test keys::tests::parse_rejects_garbage ... ok
+test keys::tests::generated_key_debug_hides_the_token ... ok
+test keys::tests::hash_secret_is_sha256 ... ok
+test keys::tests::generated_key_shape ... ok
+test keys::tests::parse_is_strict_about_shape ... ok
+test keys::tests::state_edges ... ok
+test keys::tests::token_round_trip ... ok
+test keys::tests::key_id_parse ... ok
+test money::tests::usd_display ... ok
+test money::tests::usd_parsing ... ok
+test keys::tests::state_priority ... ok
+test money::tests::usd_ordering ... ok
+test keys::tests::parse_keeps_underscores_and_hyphens_in_the_secret ... ok
+test money::tests::usd_parsing_edges ... ok
+test names::tests::env_name_edges ... ok
+test names::tests::env_name_rules ... ok
+test names::tests::model_name_rules ... ok
+test names::tests::provider_name_rules ... ok
+test secret_box::tests::debug_and_errors_never_show_the_key ... ok
+test secret_box::tests::key_must_be_base64_of_32_bytes ... ok
+test secret_box::tests::open_refuses_short_tampered_or_foreign_input ... ok
+test secret_box::tests::seal_uses_a_fresh_nonce_each_time ... ok
+test secret_box::tests::secret_box_round_trip_and_tamper ... ok
+test window::tests::calendar_day_is_the_utc_date ... ok
+test window::tests::calendar_month_rolls_over_at_utc_midnight ... ok
+test window::tests::calendar_week_starts_monday ... ok
+test window::tests::rolling_week_is_7_days_and_month_is_30_days ... ok
+test window::tests::rolling_window_aligns_to_creation ... ok
+test window::tests::rolling_window_before_creation_does_not_panic ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

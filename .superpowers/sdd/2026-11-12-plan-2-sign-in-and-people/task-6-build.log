@@ -1,0 +1,20 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+warning: unused `std::sync::MutexGuard` that must be used
+   --> crates\sekisho-testkit\src\fake_dex.rs:279:9
+    |
+279 |         self.grpc()?;
+    |         ^^^^^^^^^^^^
+    |
+    = note: if unused the Mutex will immediately unlock
+    = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+    |
+279 |         let _ = self.grpc()?;
+    |         +++++++
+
+warning: `sekisho-testkit` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 25.55s
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_auth-90268375f5bf4cc9.exe)
+  Executable tests\dex.rs (target\debug\deps\dex-59ce40297eb9c438.exe)
+  Executable tests\oauth.rs (target\debug\deps\oauth-00ecc5a68a4139a5.exe)

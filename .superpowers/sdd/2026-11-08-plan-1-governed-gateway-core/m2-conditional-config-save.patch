@@ -1,0 +1,429 @@
+diff --git a/crates/sekisho-server/src/app.rs b/crates/sekisho-server/src/app.rs
+index 32c6a1e..a587023 100644
+--- a/crates/sekisho-server/src/app.rs
++++ b/crates/sekisho-server/src/app.rs
+@@ -8,7 +8,7 @@ use axum::Router;
+ use sekisho_core::keys::hash_secret;
+ use sekisho_core::secret_box::SecretBox;
+ use sekisho_gateway::{HookTargets, RenderOptions, build_snapshot, render, validate};
+-use sekisho_store::{ChangeKind, Store, StoreError};
++use sekisho_store::{ChangeKind, Saved, Store, StoreError};
+ use tokio::sync::watch;
+ use tokio::task::JoinHandle;
+ use tokio_stream::StreamExt;
+@@ -150,10 +150,54 @@ pub async fn start_publisher(state: &AppState) -> Result<JoinHandle<()>, StoreEr
+     }))
+ }
+ 
++/// How many times a publish renders again after another replica saved a
++/// version meanwhile, before it counts as failed (and is retried after
++/// [`PUBLISH_RETRY`]).
++const PUBLISH_ATTEMPTS: usize = 3;
++
+ /// Renders, validates and saves the gateway config. An invalid render keeps
+-/// the previous version. Returns the latest version, or `None` on failure.
++/// the previous version. If another replica saved a version while this one
++/// was rendering, its render may come from older data, so it reads the store
++/// and renders again. Returns the latest version, or `None` on failure.
+ pub async fn publish(state: &AppState) -> Option<i64> {
+     let inner = &state.inner;
++    for _ in 0..PUBLISH_ATTEMPTS {
++        match render_and_save(inner).await? {
++            Saved::Latest(version) => {
++                let newer = inner.published.send_if_modified(|current| {
++                    let newer = version > *current;
++                    if newer {
++                        *current = version;
++                    }
++                    newer
++                });
++                if newer {
++                    tracing::info!(version, "gateway config published");
++                }
++                return Some(version);
++            }
++            Saved::Stale => {
++                tracing::debug!("another replica published meanwhile; rendering again");
++            }
++        }
++    }
++    tracing::warn!(
++        attempts = PUBLISH_ATTEMPTS,
++        "other replicas kept publishing meanwhile; trying again shortly"
++    );
++    None
++}
++
++/// One render and save, based on the version that was latest before the
++/// store was read. `None` on failure (logged).
++async fn render_and_save(inner: &Inner) -> Option<Saved> {
++    let based_on = match inner.store.latest_gateway_config_version().await {
++        Ok(version) => version,
++        Err(error) => {
++            tracing::error!(%error, "reading the latest gateway config version failed");
++            return None;
++        }
++    };
+     let snapshot = match build_snapshot(&inner.store, &inner.secret_box, &inner.hooks).await {
+         Ok(snapshot) => snapshot,
+         Err(error) => {
+@@ -171,22 +215,10 @@ pub async fn publish(state: &AppState) -> Option<i64> {
+     }
+     match inner
+         .store
+-        .save_gateway_config(&inner.secret_box, &yaml)
++        .save_gateway_config(&inner.secret_box, &yaml, based_on)
+         .await
+     {
+-        Ok(version) => {
+-            let newer = inner.published.send_if_modified(|current| {
+-                let newer = version > *current;
+-                if newer {
+-                    *current = version;
+-                }
+-                newer
+-            });
+-            if newer {
+-                tracing::info!(version, "gateway config published");
+-            }
+-            Some(version)
+-        }
++        Ok(saved) => Some(saved),
+         Err(error) => {
+             tracing::error!(%error, "saving the gateway config failed");
+             None
+diff --git a/crates/sekisho-server/tests/api.rs b/crates/sekisho-server/tests/api.rs
+index 41417c2..ccf33c2 100644
+--- a/crates/sekisho-server/tests/api.rs
++++ b/crates/sekisho-server/tests/api.rs
+@@ -1,6 +1,7 @@
+ use std::time::{Duration, Instant};
+ 
+ use sekisho_core::money::MicroUsd;
++use sekisho_core::secret_box::SecretBox;
+ use sekisho_gateway::{HookTargets, RenderOptions};
+ use sekisho_server::app::{AppState, Settings, router, start_publisher};
+ use sekisho_testkit::TestStore;
+@@ -14,6 +15,7 @@ struct TestApp {
+     base: String,
+     http: reqwest::Client,
+     store: TestStore,
++    secret_box: SecretBox,
+ }
+ 
+ struct Reply {
+@@ -22,9 +24,8 @@ struct Reply {
+     text: String,
+ }
+ 
+-async fn app() -> TestApp {
+-    let (store, secret_box) = sekisho_testkit::store().await;
+-    let settings = Settings {
++fn settings() -> Settings {
++    Settings {
+         bootstrap_token: BOOTSTRAP.into(),
+         gateway_token: GATEWAY.into(),
+         hooks: HookTargets {
+@@ -35,8 +36,12 @@ async fn app() -> TestApp {
+         render: RenderOptions::default(),
+         long_poll: Duration::from_secs(1),
+         republish: Duration::from_millis(300),
+-    };
+-    let state = AppState::new(store.clone(), secret_box, settings);
++    }
++}
++
++async fn app() -> TestApp {
++    let (store, secret_box) = sekisho_testkit::store().await;
++    let state = AppState::new(store.clone(), secret_box.clone(), settings());
+     start_publisher(&state).await.unwrap();
+     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+     let addr = listener.local_addr().unwrap();
+@@ -45,6 +50,7 @@ async fn app() -> TestApp {
+         base: format!("http://{addr}"),
+         http: reqwest::Client::new(),
+         store,
++        secret_box,
+     }
+ }
+ 
+@@ -759,3 +765,39 @@ async fn missed_changes_are_published_by_the_timer() {
+             .contains("pathPrefix: /env/quiet-team/openai")
+     );
+ }
++
++/// Two replicas publish from one store. Whichever saves, no version is
++/// rendered from older data than the version before it: environments are
++/// only added here, so the routes never shrink.
++#[tokio::test]
++async fn two_replicas_never_roll_the_config_back() {
++    let app = app().await;
++    let second = AppState::new(app.store.clone(), app.secret_box.clone(), settings());
++    start_publisher(&second).await.unwrap();
++    app.provider_and_model().await;
++    for n in 0..8 {
++        assert_eq!(
++            app.put_env(&format!("team-{n}"), &["mock-model"])
++                .await
++                .status,
++            200
++        );
++    }
++    app.settled_version().await;
++    let rows: Vec<(i64, Vec<u8>)> =
++        sqlx::query_as("select version, yaml_ciphertext from gateway_config order by version")
++            .fetch_all(app.store.pool())
++            .await
++            .unwrap();
++    let mut previous = 0;
++    for (version, sealed) in rows {
++        let yaml = String::from_utf8(app.secret_box.open(&sealed).unwrap()).unwrap();
++        let routes = yaml.matches("pathPrefix: /env/").count();
++        assert!(
++            routes >= previous,
++            "version {version} has {routes} routes after {previous}"
++        );
++        previous = routes;
++    }
++    assert_eq!(previous, 8);
++}
+diff --git a/crates/sekisho-store/src/gateway_config.rs b/crates/sekisho-store/src/gateway_config.rs
+index 320e87e..4ec456f 100644
+--- a/crates/sekisho-store/src/gateway_config.rs
++++ b/crates/sekisho-store/src/gateway_config.rs
+@@ -2,6 +2,11 @@
+ //!
+ //! A config holds decrypted provider keys, so it is stored sealed with the
+ //! install's `SecretBox`, and only the newest [`KEEP_VERSIONS`] are kept.
++//!
++//! Every replica renders and saves. A save names the version that was latest
++//! before its render read the store, and is refused if another version was
++//! saved since, so a config rendered from older data never replaces a newer
++//! one.
+ 
+ use sekisho_core::secret_box::{SecretBox, SecretError};
+ 
+@@ -14,16 +19,45 @@ const GATEWAY_CONFIG_LOCK: i64 = 0x0073_656b_6973_686f;
+ /// How many versions stay stored. Agents only ever fetch the newest.
+ pub const KEEP_VERSIONS: i64 = 10;
+ 
++/// What [`Store::save_gateway_config`] did.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Saved {
++    /// The config is the latest version: newly saved, or equal to the one
++    /// that already was.
++    Latest(i64),
++    /// Another version was saved after the one the render was based on, so
++    /// the config may come from older data. Nothing was saved; read the store
++    /// and render again.
++    Stale,
++}
++
+ fn open(secret_box: &SecretBox, sealed: &[u8]) -> Result<String> {
+     let yaml = secret_box.open(sealed)?;
+     String::from_utf8(yaml).map_err(|_| StoreError::Secret(SecretError::Decrypt))
+ }
+ 
+ impl Store {
+-    /// Saves `yaml` as a new version unless it equals the latest one, and
+-    /// returns the latest version either way. Older versions beyond
++    /// The latest version, or 0 when none was saved. A publisher reads it
++    /// before reading the store for a render, and passes it to
++    /// [`Store::save_gateway_config`].
++    pub async fn latest_gateway_config_version(&self) -> Result<i64> {
++        let latest: Option<i64> = sqlx::query_scalar("select max(version) from gateway_config")
++            .fetch_one(&self.pool)
++            .await?;
++        Ok(latest.unwrap_or(0))
++    }
++
++    /// Saves `yaml`, rendered from data read when `based_on` was the latest
++    /// version, as a new version. Content equal to the latest version saves
++    /// nothing. Content that differs is refused ([`Saved::Stale`]) when
++    /// another version was saved after `based_on`. Older versions beyond
+     /// [`KEEP_VERSIONS`] are deleted.
+-    pub async fn save_gateway_config(&self, secret_box: &SecretBox, yaml: &str) -> Result<i64> {
++    pub async fn save_gateway_config(
++        &self,
++        secret_box: &SecretBox,
++        yaml: &str,
++        based_on: i64,
++    ) -> Result<Saved> {
+         let mut tx = self.pool.begin().await?;
+         sqlx::query("select pg_advisory_xact_lock($1)")
+             .bind(GATEWAY_CONFIG_LOCK)
+@@ -36,10 +70,13 @@ impl Store {
+         .await?;
+         // Compared after decrypting, so no plaintext digest is stored. A
+         // latest version sealed under another key counts as different.
+-        if let Some((version, sealed)) = latest
+-            && open(secret_box, &sealed).ok().as_deref() == Some(yaml)
++        if let Some((version, sealed)) = &latest
++            && open(secret_box, sealed).ok().as_deref() == Some(yaml)
+         {
+-            return Ok(version);
++            return Ok(Saved::Latest(*version));
++        }
++        if latest.is_some_and(|(version, _)| version != based_on) {
++            return Ok(Saved::Stale);
+         }
+         let version: i64 = sqlx::query_scalar(
+             "insert into gateway_config (yaml_ciphertext) values ($1) returning version",
+@@ -52,7 +89,7 @@ impl Store {
+             .execute(&mut *tx)
+             .await?;
+         tx.commit().await?;
+-        Ok(version)
++        Ok(Saved::Latest(version))
+     }
+ 
+     /// The newest config if it is newer than `after`.
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index 4c39e47..04f202c 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -18,6 +18,7 @@ use sqlx::postgres::PgPoolOptions;
+ pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
+ pub use environments::{Environment, EnvironmentSpec};
+ pub use error::{FieldError, StoreError};
++pub use gateway_config::{KEEP_VERSIONS, Saved};
+ pub use keys::{AuthSnapshot, EnvKey};
+ pub use models::{Model, NewModel};
+ pub use notify::ChangeKind;
+diff --git a/crates/sekisho-store/tests/gateway_config.rs b/crates/sekisho-store/tests/gateway_config.rs
+index 20c2d33..85046fe 100644
+--- a/crates/sekisho-store/tests/gateway_config.rs
++++ b/crates/sekisho-store/tests/gateway_config.rs
+@@ -3,28 +3,31 @@ mod common;
+ use std::collections::HashSet;
+ 
+ use sekisho_core::secret_box::SecretBox;
+-use sekisho_store::StoreError;
++use sekisho_store::{Saved, Store, StoreError};
++
++/// Saves `yaml` as a publisher does: based on the latest version it saw
++/// before rendering. Returns the latest version.
++async fn save(store: &Store, sb: &SecretBox, yaml: &str) -> i64 {
++    let based_on = store.latest_gateway_config_version().await.unwrap();
++    match store.save_gateway_config(sb, yaml, based_on).await.unwrap() {
++        Saved::Latest(version) => version,
++        Saved::Stale => panic!("nothing else saved meanwhile"),
++    }
++}
+ 
+ #[tokio::test]
+ async fn versions_change_only_with_content() {
+     let (store, sb) = common::store().await;
+     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), None);
+-    let v1 = store.save_gateway_config(&sb, "binds: []\n").await.unwrap();
++    assert_eq!(store.latest_gateway_config_version().await.unwrap(), 0);
++    let v1 = save(&store, &sb, "binds: []\n").await;
+     assert!(v1 > 0);
+-    assert_eq!(
+-        store.save_gateway_config(&sb, "binds: []\n").await.unwrap(),
+-        v1
+-    ); // same content
+-    let v2 = store
+-        .save_gateway_config(&sb, "binds: [] # changed\n")
+-        .await
+-        .unwrap();
++    assert_eq!(save(&store, &sb, "binds: []\n").await, v1); // same content
++    let v2 = save(&store, &sb, "binds: [] # changed\n").await;
+     assert!(v2 > v1);
+-    assert_eq!(
+-        store.save_gateway_config(&sb, "binds: []\n").await.unwrap(),
+-        v2 + 1
+-    ); // back again is a change
++    assert_eq!(save(&store, &sb, "binds: []\n").await, v2 + 1); // back again is a change
+     let latest = v2 + 1;
++    assert_eq!(store.latest_gateway_config_version().await.unwrap(), latest);
+ 
+     assert_eq!(
+         store.gateway_config_after(&sb, 0).await.unwrap(),
+@@ -42,13 +45,50 @@ async fn versions_change_only_with_content() {
+     assert_eq!(store.gateway_config_after(&sb, latest).await.unwrap(), None);
+ }
+ 
++/// Replicas render from what they read before saving. A config rendered
++/// before another version was saved may come from older data, so it must
++/// not replace that version (it would roll the gateways back).
++#[tokio::test]
++async fn a_save_based_on_an_older_version_is_refused() {
++    let (store, sb) = common::store().await;
++    let v1 = save(&store, &sb, "binds: [] # old\n").await;
++    let v2 = save(&store, &sb, "binds: [] # new\n").await;
++    // A replica read the store when v1 was latest, rendered the old data,
++    // and saves only now.
++    assert_eq!(
++        store
++            .save_gateway_config(&sb, "binds: [] # old\n", v1)
++            .await
++            .unwrap(),
++        Saved::Stale
++    );
++    assert_eq!(
++        store.gateway_config_after(&sb, 0).await.unwrap(),
++        Some((v2, "binds: [] # new\n".into()))
++    );
++    // Content equal to the latest version changes nothing, so it is fine
++    // whatever it was based on.
++    assert_eq!(
++        store
++            .save_gateway_config(&sb, "binds: [] # new\n", v1)
++            .await
++            .unwrap(),
++        Saved::Latest(v2)
++    );
++    let count: i64 = sqlx::query_scalar("select count(*) from gateway_config")
++        .fetch_one(store.pool())
++        .await
++        .unwrap();
++    assert_eq!(count, 2);
++}
++
+ /// Rendered configs carry decrypted provider keys, so they are sealed like
+ /// the keys themselves.
+ #[tokio::test]
+ async fn configs_are_sealed_at_rest() {
+     let (store, sb) = common::store().await;
+     let yaml = "binds: []\n# backendAuth: sk-provider-secret-123\n";
+-    let version = store.save_gateway_config(&sb, yaml).await.unwrap();
++    let version = save(&store, &sb, yaml).await;
+     let rows: Vec<String> = sqlx::query_scalar("select row_to_json(g)::text from gateway_config g")
+         .fetch_all(store.pool())
+         .await
+@@ -77,10 +117,7 @@ async fn only_recent_versions_are_kept() {
+     let (store, sb) = common::store().await;
+     let mut latest = 0;
+     for n in 0..25 {
+-        latest = store
+-            .save_gateway_config(&sb, &format!("binds: [] # {n}\n"))
+-            .await
+-            .unwrap();
++        latest = save(&store, &sb, &format!("binds: [] # {n}\n")).await;
+     }
+     let versions: Vec<i64> =
+         sqlx::query_scalar("select version from gateway_config order by version")
+@@ -89,6 +126,7 @@ async fn only_recent_versions_are_kept() {
+             .unwrap();
+     assert_eq!(versions.len(), 10);
+     assert_eq!(*versions.last().unwrap(), latest);
++    assert_eq!(store.latest_gateway_config_version().await.unwrap(), latest);
+     assert_eq!(
+         store.gateway_config_after(&sb, 0).await.unwrap(),
+         Some((latest, "binds: [] # 24\n".into()))
+@@ -102,12 +140,12 @@ async fn concurrent_saves_of_one_config_make_one_version() {
+         .map(|_| {
+             let s = store.clone();
+             let sb = sb.clone();
+-            tokio::spawn(async move { s.save_gateway_config(&sb, "binds: [] # replicas\n").await })
++            tokio::spawn(async move { save(&s, &sb, "binds: [] # replicas\n").await })
+         })
+         .collect();
+     let mut versions = HashSet::new();
+     for t in tasks {
+-        versions.insert(t.await.unwrap().unwrap());
++        versions.insert(t.await.unwrap());
+     }
+     assert_eq!(versions.len(), 1);
+     let count: i64 = sqlx::query_scalar("select count(*) from gateway_config")

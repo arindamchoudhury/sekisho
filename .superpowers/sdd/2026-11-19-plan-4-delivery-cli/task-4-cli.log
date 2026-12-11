@@ -1,0 +1,80 @@
+   Compiling sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.55s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_cli-8e98fffe01f89076.exe)
+
+running 13 tests
+test config::tests::windows_keeps_the_lock_off_the_roaming_profile ... ok
+test credentials::tests::no_keyring_falls_back_to_memory ... ok
+test credentials::tests::errors_never_hold_the_stored_bytes ... ok
+test output::tests::tables_line_up_without_trailing_spaces ... ok
+test install::exclude::tests::the_block_is_stripped_whole ... ok
+test install::merge::tests::toml_tables_left_empty_go ... ok
+test install::merge::tests::json_keys_are_set_read_and_removed ... ok
+test credentials::tests::tokens_are_saved_in_one_write ... ok
+test config::tests::a_path_is_kept_without_its_slash ... ok
+test config::tests::e2e_plain_http_reaches_any_host_only_when_asked ... ok
+test config::tests::config_round_trips_and_is_private ... ok
+test config::tests::sekisho_url_comes_first ... ok
+test credentials::tests::windows_entries_stay_on_this_machine ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests\env_and_keys.rs (target\debug\deps\env_and_keys-df069d3d81117ca0.exe)
+
+running 4 tests
+test a_key_name_must_be_unique ... ok
+test env_list_shows_what_i_may_use ... ok
+test a_key_is_shown_once_and_never_stored ... ok
+test expiry_accepts_days_or_a_date ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.06s
+
+     Running tests\install.rs (target\debug\deps\install-b67055077457f4e4.exe)
+
+running 21 tests
+test paths_cannot_leave_the_root ... ok
+test hidden_characters_stop_the_install ... ok
+test a_changed_file_stops_the_install ... ok
+test dry_run_writes_nothing_and_shows_the_same_items ... ok
+test comments_and_other_keys_survive_a_toml_merge ... ok
+test a_first_install_writes_files_keys_and_the_lock ... ok
+test quarantined_entries_are_removed ... ok
+test entries_that_left_are_removed ... ok
+test a_file_two_tools_share_goes_with_the_last ... ok
+test a_failed_write_leaves_the_previous_install ... ok
+test a_clash_between_environments_is_refused ... ok
+test a_second_environment_adds_its_content ... ok
+test the_same_entry_at_another_digest_is_updated ... ok
+test a_global_install_of_another_environment_is_reported ... ok
+test the_exclude_block_lists_what_was_written ... ok
+test uninstall_removes_everything_it_wrote_and_nothing_else ... ok
+test models_come_from_one_environment_per_tool ... ok
+test the_same_entry_in_two_environments_is_shared ... ok
+test an_edited_file_is_kept_and_reported ... ok
+test the_users_files_and_keys_are_asked_about ... ok
+test uninstalling_one_environment_keeps_the_others ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests\sign_in.rs (target\debug\deps\sign_in-aed4565beaf3d081.exe)
+
+running 9 tests
+test server_urls_are_https_or_loopback ... ok
+test sekisho_key_wins_and_needs_no_config ... ok
+test redirects_are_never_followed ... ok
+test the_browser_flow_checks_state ... ok
+test an_access_token_is_reused_until_near_expiry ... ok
+test logout_revokes_and_forgets ... ok
+test concurrent_refreshes_use_the_token_once ... ok
+test tokens_never_reach_logs_or_errors ... ok
+test the_device_flow_signs_in ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.86s
+
+   Doc-tests sekisho_cli
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

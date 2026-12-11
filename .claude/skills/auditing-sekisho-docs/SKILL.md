@@ -76,7 +76,7 @@ problems were found by reading, not by the script.
 - Fixing a decision in its section but not in section 14, or the other way
   round.
 - Linking a private note from `README.md` or `docs/`.
-- Committing a private note: any path in `.git/info/exclude`.
+- A secret in any tracked file, private notes included.
 - Putting personal or machine-specific details in `.claude/`, which is public.
   They belong in `CLAUDE.local.md`.
 

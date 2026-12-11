@@ -1,0 +1,129 @@
+ Image cr.agentgateway.dev/agentgateway:v1.7.0 Pulling 
+ 2d2d231618e6 Pulling fs layer 0B
+ 39d9af6dbee0 Pulling fs layer 0B
+ 53abc9c20665 Pulling fs layer 0B
+ 213b151ad68a Pulling fs layer 0B
+ e09eb12dd774 Pulling fs layer 0B
+ 213b151ad68a Waiting 0B
+ b1b35bcd4cc1 Pulling fs layer 0B
+ b1b35bcd4cc1 Waiting 0B
+ e09eb12dd774 Waiting 0B
+ 39d9af6dbee0 Downloading 13.78kB
+ 39d9af6dbee0 Verifying Checksum 0B
+ 39d9af6dbee0 Download complete 0B
+ 213b151ad68a Downloading 11.73kB
+ 213b151ad68a Downloading 11.73kB
+ 213b151ad68a Download complete 0B
+ 53abc9c20665 Downloading 16.38kB
+ 53abc9c20665 Downloading 107.9kB
+ 53abc9c20665 Verifying Checksum 0B
+ 53abc9c20665 Download complete 0B
+ 2d2d231618e6 Downloading 49.15kB
+ 2d2d231618e6 Downloading 265.5kB
+ e09eb12dd774 Download complete 0B
+ 2d2d231618e6 Downloading 568.7kB
+ 2d2d231618e6 Downloading 1.55MB
+ 2d2d231618e6 Download complete 0B
+ 2d2d231618e6 Extracting 65.54kB
+ 2d2d231618e6 Extracting 3.358MB
+ b1b35bcd4cc1 Downloading 370.5kB
+ 2d2d231618e6 Pull complete 0B
+ 39d9af6dbee0 Extracting 32.77kB
+ 39d9af6dbee0 Extracting 1.346MB
+ 39d9af6dbee0 Pull complete 0B
+ 53abc9c20665 Extracting 32.77kB
+ 53abc9c20665 Extracting 107.9kB
+ b1b35bcd4cc1 Downloading 3.357MB
+ 53abc9c20665 Pull complete 0B
+ 213b151ad68a Extracting 11.73kB
+ 213b151ad68a Extracting 11.73kB
+ 213b151ad68a Pull complete 0B
+ e09eb12dd774 Extracting 8.489kB
+ e09eb12dd774 Extracting 8.489kB
+ b1b35bcd4cc1 Downloading 6.336MB
+ e09eb12dd774 Pull complete 0B
+ b1b35bcd4cc1 Downloading 8.966MB
+ b1b35bcd4cc1 Downloading 11.19MB
+ b1b35bcd4cc1 Downloading 13.79MB
+ b1b35bcd4cc1 Downloading 16.05MB
+ b1b35bcd4cc1 Downloading 18.66MB
+ b1b35bcd4cc1 Downloading 21.3MB
+ b1b35bcd4cc1 Downloading 23.9MB
+ b1b35bcd4cc1 Downloading 26.9MB
+ b1b35bcd4cc1 Downloading 29.9MB
+ b1b35bcd4cc1 Downloading 32.91MB
+ b1b35bcd4cc1 Downloading 36.27MB
+ b1b35bcd4cc1 Verifying Checksum 0B
+ b1b35bcd4cc1 Download complete 0B
+ b1b35bcd4cc1 Extracting 393.2kB
+ b1b35bcd4cc1 Extracting 5.505MB
+ b1b35bcd4cc1 Extracting 12.19MB
+ b1b35bcd4cc1 Extracting 18.87MB
+ b1b35bcd4cc1 Extracting 25.17MB
+ b1b35bcd4cc1 Extracting 32.24MB
+ b1b35bcd4cc1 Extracting 36.53MB
+ b1b35bcd4cc1 Pull complete 0B
+ Image cr.agentgateway.dev/agentgateway:v1.7.0 Pulled 
+ Network sekisho-e2e_default Creating 
+ Volume sekisho-e2e_agwcfg Creating 
+ Volume sekisho-e2e_agwcfg Created 
+ Network sekisho-e2e_default Created 
+ Container sekisho-e2e-mock-model-1 Creating 
+ Container sekisho-e2e-postgres-1 Creating 
+ Container sekisho-e2e-mock-model-1 Created 
+ Container sekisho-e2e-postgres-1 Created 
+ Container sekisho-e2e-dex-db-1 Creating 
+ Container sekisho-e2e-migrate-1 Creating 
+ Container sekisho-e2e-migrate-1 Created 
+ Container sekisho-e2e-dex-db-1 Created 
+ Container sekisho-e2e-dex-1 Creating 
+ Container sekisho-e2e-dex-1 Created 
+ Container sekisho-e2e-sekisho-1 Creating 
+ Container sekisho-e2e-sekisho-1 Created 
+ Container sekisho-e2e-gateway-agent-1 Creating 
+ Container sekisho-e2e-gateway-agent-1 Created 
+ Container sekisho-e2e-agentgateway-1 Creating 
+ Container sekisho-e2e-agentgateway-1 Created 
+ Container sekisho-e2e-postgres-1 Starting 
+ Container sekisho-e2e-mock-model-1 Starting 
+ Container sekisho-e2e-postgres-1 Started 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-mock-model-1 Started 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-dex-db-1 Starting 
+ Container sekisho-e2e-migrate-1 Starting 
+ Container sekisho-e2e-dex-db-1 Started 
+ Container sekisho-e2e-dex-db-1 Waiting 
+ Container sekisho-e2e-migrate-1 Started 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-dex-db-1 Exited 
+ Container sekisho-e2e-dex-1 Starting 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-dex-1 Started 
+ Container sekisho-e2e-dex-1 Waiting 
+ Container sekisho-e2e-dex-1 Healthy 
+ Container sekisho-e2e-sekisho-1 Starting 
+ Container sekisho-e2e-sekisho-1 Started 
+ Container sekisho-e2e-gateway-agent-1 Starting 
+ Container sekisho-e2e-gateway-agent-1 Started 
+ Container sekisho-e2e-gateway-agent-1 Waiting 
+ Container sekisho-e2e-gateway-agent-1 Healthy 
+ Container sekisho-e2e-agentgateway-1 Starting 
+ Container sekisho-e2e-agentgateway-1 Started 
+ Container sekisho-e2e-sekisho-1 Waiting 
+ Container sekisho-e2e-gateway-agent-1 Waiting 
+ Container sekisho-e2e-agentgateway-1 Waiting 
+ Container sekisho-e2e-mock-model-1 Waiting 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-dex-db-1 Waiting 
+ Container sekisho-e2e-dex-1 Waiting 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-dex-db-1 Exited 
+ Container sekisho-e2e-agentgateway-1 Healthy 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-dex-1 Healthy 
+ Container sekisho-e2e-sekisho-1 Healthy 
+ Container sekisho-e2e-mock-model-1 Healthy 
+ Container sekisho-e2e-gateway-agent-1 Healthy 
+UP 0

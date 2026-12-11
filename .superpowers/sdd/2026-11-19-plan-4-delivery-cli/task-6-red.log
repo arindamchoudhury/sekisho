@@ -1,0 +1,58 @@
+   Compiling sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.70s
+     Running tests\claude_code.rs (target\debug\deps\claude_code-183327aeb9840f62.exe)
+
+running 6 tests
+test its_plugins_are_a_marketplace ... FAILED
+test no_anthropic_default_skips_models ... FAILED
+test a_second_environment_adds_no_model_settings ... FAILED
+test claude_code_gets_models_and_the_helper ... FAILED
+test a_global_install_honours_claude_config_dir ... FAILED
+test a_global_skill_of_the_same_name_is_named_as_winning ... FAILED
+
+failures:
+
+---- its_plugins_are_a_marketplace stdout ----
+
+thread 'its_plugins_are_a_marketplace' (19600) panicked at crates\sekisho-cli\tests\claude_code.rs:183:68:
+C:\Users\arind\AppData\Local\Temp\.tmpnMNyvU\project\.sekisho/claude-plugins/a\.claude-plugin/marketplace.json: The system cannot find the path specified. (os error 3)
+
+---- no_anthropic_default_skips_models stdout ----
+
+thread 'no_anthropic_default_skips_models' (25428) panicked at crates\sekisho-cli\tests\claude_code.rs:258:5:
+assertion failed: w.project.join(".claude/skills/deploy/SKILL.md").exists()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_second_environment_adds_no_model_settings stdout ----
+
+thread 'a_second_environment_adds_no_model_settings' (248) panicked at crates\sekisho-cli\tests\claude_code.rs:183:68:
+C:\Users\arind\AppData\Local\Temp\.tmpMiTCOe\project\.claude/settings.local.json: The system cannot find the path specified. (os error 3)
+
+---- claude_code_gets_models_and_the_helper stdout ----
+
+thread 'claude_code_gets_models_and_the_helper' (18184) panicked at crates\sekisho-cli\tests\claude_code.rs:183:68:
+C:\Users\arind\AppData\Local\Temp\.tmpd0ix26\project\.claude/settings.local.json: The system cannot find the path specified. (os error 3)
+
+---- a_global_install_honours_claude_config_dir stdout ----
+
+thread 'a_global_install_honours_claude_config_dir' (2748) panicked at crates\sekisho-cli\tests\claude_code.rs:183:68:
+C:\Users\arind\AppData\Local\Temp\.tmpTTsQJq\claude-work\settings.json: The system cannot find the path specified. (os error 3)
+
+---- a_global_skill_of_the_same_name_is_named_as_winning stdout ----
+
+thread 'a_global_skill_of_the_same_name_is_named_as_winning' (14232) panicked at crates\sekisho-cli\tests\claude_code.rs:313:10:
+deploy is layered
+
+
+failures:
+    a_global_install_honours_claude_config_dir
+    a_global_skill_of_the_same_name_is_named_as_winning
+    a_second_environment_adds_no_model_settings
+    claude_code_gets_models_and_the_helper
+    its_plugins_are_a_marketplace
+    no_anthropic_default_skips_models
+
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p sekisho-cli --test claude_code`

@@ -1,0 +1,8 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.34s
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_store-f14578ccdc7c5a7d.exe)
+  Executable tests\budgets.rs (target\debug\deps\budgets-ef354cd9b6fbd3a8.exe)
+  Executable tests\environments_keys.rs (target\debug\deps\environments_keys-fb2e407733097390.exe)
+  Executable tests\gateway_config.rs (target\debug\deps\gateway_config-7f7525df9060b014.exe)
+  Executable tests\people.rs (target\debug\deps\people-8438aca652ad52aa.exe)
+  Executable tests\providers_models.rs (target\debug\deps\providers_models-e02fe21857f69b9f.exe)

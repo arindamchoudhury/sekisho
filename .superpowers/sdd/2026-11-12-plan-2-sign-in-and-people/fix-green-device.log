@@ -1,0 +1,23 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.52s
+     Running tests\device.rs (target\debug\deps\device-27823d20c2173aff.exe)
+
+running 15 tests
+test an_unknown_or_expired_user_code_shows_an_error_page ... ok
+test a_cross_site_confirm_is_refused ... ok
+test the_device_flow_issues_a_session ... ok
+test other_dex_errors_keep_the_device_pending ... ok
+test a_denied_device_gets_access_denied ... ok
+test a_forwarded_device_link_approves_nothing ... ok
+test only_clients_with_the_device_grant_start_it ... ok
+test device_codes_expire_after_10_minutes ... ok
+test user_codes_are_case_and_dash_insensitive ... ok
+test dex_s_access_denied_denies_the_device ... ok
+test a_device_code_issues_tokens_once ... ok
+test polling_too_fast_is_slow_down ... ok
+test a_disabled_user_cannot_approve_a_device ... ok
+test pages_set_their_security_headers ... ok
+test a_browser_leaving_the_callback_still_approves_the_device ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.28s
+

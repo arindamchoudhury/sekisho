@@ -1,0 +1,6 @@
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+ledger: Task 1: complete (commits 9c33781..7b16518, tests: bash -c 'cargo test -p sekisho-core && cargo test -p sekisho-store && cargo test -p sekisho-server' → test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)

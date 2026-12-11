@@ -1,0 +1,25 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+warning: variable does not need to be mutable
+   --> crates\sekisho-server\src\api\providers.rs:253:9
+    |
+253 |     let mut azure = |fields: &mut Fields, endpoint: &str| {
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `sekisho-server` (lib) generated 1 warning (run `cargo fix --lib -p sekisho-server` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.89s
+     Running tests\api.rs (target\debug\deps\api-1d967befd726875c.exe)
+
+running 6 tests
+test switching_to_cloud_identity_republishes_without_the_key ... ignored, needs Bedrock routes, which the gateway renders from plan 1b's Task 3 on
+test private_addresses_need_the_setting ... ok
+test bedrock_and_azure_providers_round_trip ... ok
+test provider_credentials_and_formats_are_validated ... ok
+test provider_secrets_never_returned ... ok
+test moving_a_provider_needs_its_secret_again ... ok
+
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 13 filtered out; finished in 6.64s
+

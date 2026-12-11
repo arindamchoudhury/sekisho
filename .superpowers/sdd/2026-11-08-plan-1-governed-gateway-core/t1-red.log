@@ -1,0 +1,454 @@
+info: syncing channel updates for 1.99.1-x86_64-pc-windows-msvc
+info: latest update on 2026-10-15 for version 1.99.1 (58cf8f9c3 2026-10-13)
+info: downloading 5 components
+warn: the missing active toolchain `1.99.1-x86_64-pc-windows-msvc` has been auto-installed
+warn: this might cause rustup commands to take longer time to finish than expected
+info: you may opt out with `RUSTUP_AUTO_INSTALL=0` or `rustup set auto-install disable`
+    Updating crates.io index
+     Locking 19 packages to highest Rust 1.99.1 compatible versions
+ Downloading crates ...
+  Downloaded deranged v0.5.9
+  Downloaded powerfmt v0.2.1
+  Downloaded itoa v1.0.19
+  Downloaded thiserror v2.0.21
+  Downloaded time-core v0.1.9
+  Downloaded unicode-ident v1.0.27
+  Downloaded num-conv v0.2.2
+  Downloaded thiserror-impl v2.0.21
+  Downloaded time-macros v0.2.32
+  Downloaded zmij v1.0.23
+  Downloaded quote v1.0.47
+  Downloaded serde_derive v1.0.229
+  Downloaded proc-macro2 v1.0.107
+  Downloaded serde_core v1.0.229
+  Downloaded serde v1.0.229
+  Downloaded memchr v2.8.3
+  Downloaded serde_json v1.0.154
+  Downloaded time v0.3.55
+  Downloaded syn v3.0.10
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling zmij v1.0.23
+   Compiling thiserror v2.0.21
+   Compiling num-conv v0.2.2
+   Compiling time-core v0.1.9
+   Compiling serde_json v1.0.154
+   Compiling deranged v0.5.9
+   Compiling powerfmt v0.2.1
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.19
+   Compiling time-macros v0.2.32
+   Compiling time v0.3.55
+   Compiling syn v3.0.10
+   Compiling thiserror-impl v2.0.21
+   Compiling serde_derive v1.0.229
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+error[E0425]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-core\src\formats.rs:29:47
+   |
+29 |             assert_eq!(serde_json::from_str::<ProviderKind>(wire).unwrap(), kind);
+   |                                               ^^^^^^^^^^^^ not found in this scope
+   |
+help: you might be missing a type parameter
+   |
+21 |     fn provider_kind_wire_names<ProviderKind>() {
+   |                                ++++++++++++++
+
+error[E0425]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-core\src\formats.rs:31:40
+   |
+31 |         assert!(serde_json::from_str::<ProviderKind>("\"open_ai\"").is_err());
+   |                                        ^^^^^^^^^^^^ not found in this scope
+   |
+help: you might be missing a type parameter
+   |
+21 |     fn provider_kind_wire_names<ProviderKind>() {
+   |                                ++++++++++++++
+
+error[E0422]: cannot find struct, variant or union type `BudgetWindow` in this scope
+ --> crates\sekisho-core\src\window.rs:8:17
+  |
+8 |         let w = BudgetWindow { kind: WindowKind::Month, calendar: true };
+  |                 ^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `BudgetWindow` in this scope
+  --> crates\sekisho-core\src\window.rs:24:17
+   |
+24 |         let w = BudgetWindow { kind: WindowKind::Week, calendar: true };
+   |                 ^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `BudgetWindow` in this scope
+  --> crates\sekisho-core\src\window.rs:33:17
+   |
+33 |         let w = BudgetWindow { kind: WindowKind::Day, calendar: true };
+   |                 ^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `BudgetWindow` in this scope
+  --> crates\sekisho-core\src\window.rs:40:17
+   |
+40 |         let w = BudgetWindow { kind: WindowKind::Day, calendar: false };
+   |                 ^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `BudgetWindow` in this scope
+  --> crates\sekisho-core\src\window.rs:51:20
+   |
+51 |         let week = BudgetWindow { kind: WindowKind::Week, calendar: false };
+   |                    ^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `BudgetWindow` in this scope
+  --> crates\sekisho-core\src\window.rs:54:21
+   |
+54 |         let month = BudgetWindow { kind: WindowKind::Month, calendar: false };
+   |                     ^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `BudgetWindow` in this scope
+  --> crates\sekisho-core\src\window.rs:62:17
+   |
+62 |         let w = BudgetWindow { kind: WindowKind::Day, calendar: false };
+   |                 ^^^^^^^^^^^^ not found in this scope
+
+warning: unused import: `super::*`
+ --> crates\sekisho-core\src\formats.rs:3:9
+  |
+3 |     use super::*;
+  |         ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `super::*`
+ --> crates\sekisho-core\src\money.rs:3:9
+  |
+3 |     use super::*;
+  |         ^^^^^^^^
+
+warning: unused import: `super::*`
+ --> crates\sekisho-core\src\names.rs:3:9
+  |
+3 |     use super::*;
+  |         ^^^^^^^^
+
+warning: unused import: `super::*`
+ --> crates\sekisho-core\src\window.rs:3:9
+  |
+3 |     use super::*;
+  |         ^^^^^^^^
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+ --> crates\sekisho-core\src\formats.rs:7:20
+  |
+7 |         assert_eq!(ProviderKind::OpenAiCompatible.api_format(), ApiFormat::OpenAi);
+  |                    ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+ --> crates\sekisho-core\src\formats.rs:7:65
+  |
+7 |         assert_eq!(ProviderKind::OpenAiCompatible.api_format(), ApiFormat::OpenAi);
+  |                                                                 ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+ --> crates\sekisho-core\src\formats.rs:8:20
+  |
+8 |         assert_eq!(ApiFormat::Gemini.path_segment(), "gemini");
+  |                    ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-core\src\formats.rs:13:20
+   |
+13 |         assert_eq!(ProviderKind::Anthropic.api_format(), ApiFormat::Anthropic);
+   |                    ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+  --> crates\sekisho-core\src\formats.rs:13:58
+   |
+13 |         assert_eq!(ProviderKind::Anthropic.api_format(), ApiFormat::Anthropic);
+   |                                                          ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-core\src\formats.rs:14:20
+   |
+14 |         assert_eq!(ProviderKind::OpenAi.api_format(), ApiFormat::OpenAi);
+   |                    ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+  --> crates\sekisho-core\src\formats.rs:14:55
+   |
+14 |         assert_eq!(ProviderKind::OpenAi.api_format(), ApiFormat::OpenAi);
+   |                                                       ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-core\src\formats.rs:15:20
+   |
+15 |         assert_eq!(ProviderKind::Gemini.api_format(), ApiFormat::Gemini);
+   |                    ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+  --> crates\sekisho-core\src\formats.rs:15:55
+   |
+15 |         assert_eq!(ProviderKind::Gemini.api_format(), ApiFormat::Gemini);
+   |                                                       ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+  --> crates\sekisho-core\src\formats.rs:16:20
+   |
+16 |         assert_eq!(ApiFormat::Anthropic.path_segment(), "anthropic");
+   |                    ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0433]: cannot find type `ApiFormat` in this scope
+  --> crates\sekisho-core\src\formats.rs:17:20
+   |
+17 |         assert_eq!(ApiFormat::OpenAi.path_segment(), "openai");
+   |                    ^^^^^^^^^ use of undeclared type `ApiFormat`
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-core\src\formats.rs:23:14
+   |
+23 |             (ProviderKind::Anthropic, "\"anthropic\""),
+   |              ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-core\src\formats.rs:24:14
+   |
+24 |             (ProviderKind::OpenAi, "\"openai\""),
+   |              ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-core\src\formats.rs:25:14
+   |
+25 |             (ProviderKind::Gemini, "\"gemini\""),
+   |              ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `ProviderKind` in this scope
+  --> crates\sekisho-core\src\formats.rs:26:14
+   |
+26 |             (ProviderKind::OpenAiCompatible, "\"openai_compatible\""),
+   |              ^^^^^^^^^^^^ use of undeclared type `ProviderKind`
+
+error[E0433]: cannot find type `MicroUsd` in this scope
+ --> crates\sekisho-core\src\money.rs:7:20
+  |
+7 |         assert_eq!(MicroUsd::from_usd_str("0.0045").unwrap(), MicroUsd(4500));
+  |                    ^^^^^^^^ use of undeclared type `MicroUsd`
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+ --> crates\sekisho-core\src\money.rs:7:63
+  |
+7 |         assert_eq!(MicroUsd::from_usd_str("0.0045").unwrap(), MicroUsd(4500));
+  |                                                               ^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `MicroUsd` in this scope
+ --> crates\sekisho-core\src\money.rs:8:20
+  |
+8 |         assert_eq!(MicroUsd::from_usd_str("250").unwrap(), MicroUsd(250_000_000));
+  |                    ^^^^^^^^ use of undeclared type `MicroUsd`
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+ --> crates\sekisho-core\src\money.rs:8:60
+  |
+8 |         assert_eq!(MicroUsd::from_usd_str("250").unwrap(), MicroUsd(250_000_000));
+  |                                                            ^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `MicroUsd` in this scope
+ --> crates\sekisho-core\src\money.rs:9:17
+  |
+9 |         assert!(MicroUsd::from_usd_str("0.0000001").is_err()); // below 1 micro-USD
+  |                 ^^^^^^^^ use of undeclared type `MicroUsd`
+
+error[E0433]: cannot find type `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:10:17
+   |
+10 |         assert!(MicroUsd::from_usd_str("-1").is_err());
+   |                 ^^^^^^^^ use of undeclared type `MicroUsd`
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:11:20
+   |
+11 |         assert_eq!(MicroUsd(4500).to_string(), "$0.004500");
+   |                    ^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:16:20
+   |
+16 |         assert_eq!(MicroUsd::from_usd_str("0").unwrap(), MicroUsd(0));
+   |                    ^^^^^^^^ use of undeclared type `MicroUsd`
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:16:58
+   |
+16 |         assert_eq!(MicroUsd::from_usd_str("0").unwrap(), MicroUsd(0));
+   |                                                          ^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:17:20
+   |
+17 |         assert_eq!(MicroUsd::from_usd_str("0.000001").unwrap(), MicroUsd(1));
+   |                    ^^^^^^^^ use of undeclared type `MicroUsd`
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:17:65
+   |
+17 |         assert_eq!(MicroUsd::from_usd_str("0.000001").unwrap(), MicroUsd(1));
+   |                                                                 ^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:18:20
+   |
+18 |         assert_eq!(MicroUsd::from_usd_str("1.5").unwrap(), MicroUsd(1_500_000));
+   |                    ^^^^^^^^ use of undeclared type `MicroUsd`
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:18:60
+   |
+18 |         assert_eq!(MicroUsd::from_usd_str("1.5").unwrap(), MicroUsd(1_500_000));
+   |                                                            ^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:20:13
+   |
+20 |             MicroUsd::from_usd_str("9223372036854.775807").unwrap(),
+   |             ^^^^^^^^ use of undeclared type `MicroUsd`
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:21:13
+   |
+21 |             MicroUsd(i64::MAX)
+   |             ^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:27:21
+   |
+27 |             assert!(MicroUsd::from_usd_str(bad).is_err(), "{bad:?}");
+   |                     ^^^^^^^^ use of undeclared type `MicroUsd`
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:33:20
+   |
+33 |         assert_eq!(MicroUsd(0).to_string(), "$0.000000");
+   |                    ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:34:20
+   |
+34 |         assert_eq!(MicroUsd(250_000_000).to_string(), "$250.000000");
+   |                    ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:35:20
+   |
+35 |         assert_eq!(MicroUsd(-4500).to_string(), "-$0.004500");
+   |                    ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:36:20
+   |
+36 |         assert_eq!(MicroUsd(i64::MIN).to_string(), "-$9223372036854.775808");
+   |                    ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:41:17
+   |
+41 |         assert!(MicroUsd(1) < MicroUsd(2));
+   |                 ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function, tuple struct or tuple variant `MicroUsd` in this scope
+  --> crates\sekisho-core\src\money.rs:41:31
+   |
+41 |         assert!(MicroUsd(1) < MicroUsd(2));
+   |                               ^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `EnvName` in this scope
+ --> crates\sekisho-core\src\names.rs:7:17
+  |
+7 |         assert!(EnvName::parse("data-team").is_ok());
+  |                 ^^^^^^^ use of undeclared type `EnvName`
+
+error[E0433]: cannot find type `EnvName` in this scope
+ --> crates\sekisho-core\src\names.rs:9:21
+  |
+9 |             assert!(EnvName::parse(bad).is_err(), "{bad}");
+  |                     ^^^^^^^ use of undeclared type `EnvName`
+
+error[E0433]: cannot find type `EnvName` in this scope
+  --> crates\sekisho-core\src\names.rs:16:24
+   |
+16 |             assert_eq!(EnvName::parse(good).unwrap().as_str(), good);
+   |                        ^^^^^^^ use of undeclared type `EnvName`
+
+error[E0433]: cannot find type `EnvName` in this scope
+  --> crates\sekisho-core\src\names.rs:19:21
+   |
+19 |             assert!(EnvName::parse(bad).is_err(), "{bad:?}");
+   |                     ^^^^^^^ use of undeclared type `EnvName`
+
+error[E0433]: cannot find type `ProviderName` in this scope
+  --> crates\sekisho-core\src\names.rs:25:20
+   |
+25 |         assert_eq!(ProviderName::parse("anthropic").unwrap().as_str(), "anthropic");
+   |                    ^^^^^^^^^^^^ use of undeclared type `ProviderName`
+
+error[E0433]: cannot find type `ProviderName` in this scope
+  --> crates\sekisho-core\src\names.rs:27:21
+   |
+27 |             assert!(ProviderName::parse(bad).is_err(), "{bad}");
+   |                     ^^^^^^^^^^^^ use of undeclared type `ProviderName`
+
+error[E0433]: cannot find type `ModelName` in this scope
+  --> crates\sekisho-core\src\names.rs:41:24
+   |
+41 |             assert_eq!(ModelName::parse(good).unwrap().as_str(), good);
+   |                        ^^^^^^^^^ use of undeclared type `ModelName`
+
+error[E0433]: cannot find type `ModelName` in this scope
+  --> crates\sekisho-core\src\names.rs:44:21
+   |
+44 |             assert!(ModelName::parse(bad).is_err(), "{bad:?}");
+   |                     ^^^^^^^^^ use of undeclared type `ModelName`
+
+error[E0433]: cannot find type `WindowKind` in this scope
+ --> crates\sekisho-core\src\window.rs:8:38
+  |
+8 |         let w = BudgetWindow { kind: WindowKind::Month, calendar: true };
+  |                                      ^^^^^^^^^^ use of undeclared type `WindowKind`
+
+error[E0433]: cannot find type `WindowKind` in this scope
+  --> crates\sekisho-core\src\window.rs:24:38
+   |
+24 |         let w = BudgetWindow { kind: WindowKind::Week, calendar: true };
+   |                                      ^^^^^^^^^^ use of undeclared type `WindowKind`
+
+error[E0433]: cannot find type `WindowKind` in this scope
+  --> crates\sekisho-core\src\window.rs:33:38
+   |
+33 |         let w = BudgetWindow { kind: WindowKind::Day, calendar: true };
+   |                                      ^^^^^^^^^^ use of undeclared type `WindowKind`
+
+error[E0433]: cannot find type `WindowKind` in this scope
+  --> crates\sekisho-core\src\window.rs:40:38
+   |
+40 |         let w = BudgetWindow { kind: WindowKind::Day, calendar: false };
+   |                                      ^^^^^^^^^^ use of undeclared type `WindowKind`
+
+error[E0433]: cannot find type `WindowKind` in this scope
+  --> crates\sekisho-core\src\window.rs:51:41
+   |
+51 |         let week = BudgetWindow { kind: WindowKind::Week, calendar: false };
+   |                                         ^^^^^^^^^^ use of undeclared type `WindowKind`
+
+error[E0433]: cannot find type `WindowKind` in this scope
+  --> crates\sekisho-core\src\window.rs:54:42
+   |
+54 |         let month = BudgetWindow { kind: WindowKind::Month, calendar: false };
+   |                                          ^^^^^^^^^^ use of undeclared type `WindowKind`
+
+error[E0433]: cannot find type `WindowKind` in this scope
+  --> crates\sekisho-core\src\window.rs:62:38
+   |
+62 |         let w = BudgetWindow { kind: WindowKind::Day, calendar: false };
+   |                                      ^^^^^^^^^^ use of undeclared type `WindowKind`
+
+Some errors have detailed explanations: E0422, E0425, E0433.
+For more information about an error, try `rustc --explain E0422`.
+warning: `sekisho-core` (lib test) generated 4 warnings
+error: could not compile `sekisho-core` (lib test) due to 61 previous errors; 4 warnings emitted

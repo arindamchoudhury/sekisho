@@ -1,0 +1,145 @@
+# Stage 0's stack: the e2e stack's services, from the spike's own image,
+# plus the scripted model. Test-only secrets, as in e2e/docker-compose.yml.
+# Trials join only `sekisho-spike-trials`, an internal network with no way
+# out: from it they reach Sekisho and the gateway. The ports are e2e's, so don't
+# run both stacks at once.
+
+name: sekisho-spike
+
+x-sekisho: &sekisho
+  image: sekisho-spike:aa5dd01
+  pull_policy: never
+
+services:
+  postgres:
+    image: postgres:18
+    command: ["postgres", "-c", "fsync=off"]
+    environment:
+      POSTGRES_PASSWORD: sekisho
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 1s
+      retries: 30
+
+  dex-db:
+    image: postgres:18
+    environment:
+      PGPASSWORD: sekisho
+    command:
+      - sh
+      - -c
+      - >-
+        psql -h postgres -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'dex'" | grep -q 1
+        || psql -h postgres -U postgres -c 'CREATE DATABASE dex'
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1
+    command: ["dex", "serve", "/etc/dex/sekisho.yaml"]
+    environment:
+      DEX_API_CONNECTORS_CRUD: "true"
+    volumes:
+      - ./dex.yaml:/etc/dex/sekisho.yaml:ro
+    ports:
+      - "127.0.0.1:5556:5556"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5556/dex/.well-known/openid-configuration"]
+      interval: 1s
+      retries: 60
+    depends_on:
+      dex-db:
+        condition: service_completed_successfully
+
+  migrate:
+    <<: *sekisho
+    command: ["migrate"]
+    environment:
+      SEKISHO_DATABASE_URL: postgres://postgres:sekisho@postgres:5432/postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  sekisho:
+    <<: *sekisho
+    command: ["serve"]
+    environment:
+      SEKISHO_DATABASE_URL: postgres://postgres:sekisho@postgres:5432/postgres
+      SEKISHO_ENCRYPTION_KEY: BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=
+      SEKISHO_BOOTSTRAP_TOKEN: e2e-bootstrap-token-0123456789
+      SEKISHO_GATEWAY_TOKEN: e2e-gateway-token-0123456789
+      SEKISHO_HOOKS_HTTP_TARGET: sekisho:9080
+      SEKISHO_HOOKS_GRPC_TARGET: sekisho:9081
+      # Catalog sources are the mock's Git repositories, over plain HTTP.
+      # The server only: trials never get this.
+      SEKISHO_E2E_PLAIN_HTTP: "1"
+      SEKISHO_PUBLIC_URL: http://127.0.0.1:18080
+      SEKISHO_DEX_ISSUER: http://127.0.0.1:5556/dex
+      SEKISHO_DEX_URL: http://dex:5556
+      SEKISHO_DEX_GRPC: dex:5557
+      SEKISHO_GATEWAY_URL: http://127.0.0.1:3000
+    networks: [default, trials]
+    ports:
+      - "127.0.0.1:18080:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      dex:
+        condition: service_healthy
+
+  gateway-agent:
+    <<: *sekisho
+    command: ["gateway-agent", "--server", "http://sekisho:8080/", "--config-path", "/config/config.yaml"]
+    environment:
+      SEKISHO_GATEWAY_TOKEN: e2e-gateway-token-0123456789
+    volumes:
+      - agwcfg:/config
+    healthcheck:
+      test: ["CMD", "test", "-s", "/config/config.yaml"]
+      interval: 1s
+      retries: 60
+    depends_on:
+      - sekisho
+
+  agentgateway:
+    image: cr.agentgateway.dev/agentgateway:v1.7.0
+    command: ["-f", "/config/config.yaml"]
+    environment:
+      SESSION_KEY: "e2e0000000000000000000000000000000000000000000000000000000000abc"
+    volumes:
+      - agwcfg:/config:ro
+    networks: [default, trials]
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      gateway-agent:
+        condition: service_healthy
+
+  # Serves the catalog's Git repositories only.
+  mock-model:
+    <<: *sekisho
+    entrypoint: ["sekisho-mock-model"]
+    ports:
+      - "127.0.0.1:18000:8000"
+
+  # Both providers.
+  scripted:
+    image: sekisho-spike-base:aa5dd01
+    pull_policy: never
+    command: ["python", "-u", "/mock/scripted_model.py"]
+    init: true
+    volumes:
+      - ./scripted_model.py:/mock/scripted_model.py:ro
+    ports:
+      - "127.0.0.1:18001:8000"
+
+networks:
+  default:
+    name: sekisho-spike
+  trials:
+    name: sekisho-spike-trials
+    internal: true
+
+volumes:
+  agwcfg:

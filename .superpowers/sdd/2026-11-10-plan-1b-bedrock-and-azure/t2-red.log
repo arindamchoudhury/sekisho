@@ -1,0 +1,59 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.43s
+     Running tests\api.rs (target\debug\deps\api-1d967befd726875c.exe)
+
+running 6 tests
+test switching_to_cloud_identity_republishes_without_the_key ... ignored, needs Bedrock routes, which the gateway renders from plan 1b's Task 3 on
+test provider_credentials_and_formats_are_validated ... FAILED
+test bedrock_and_azure_providers_round_trip ... FAILED
+test private_addresses_need_the_setting ... FAILED
+test provider_secrets_never_returned ... FAILED
+test moving_a_provider_needs_its_secret_again ... FAILED
+
+failures:
+
+---- provider_credentials_and_formats_are_validated stdout ----
+
+thread 'provider_credentials_and_formats_are_validated' (26588) panicked at crates\sekisho-server\tests\api.rs:973:9:
+assertion `left == right` failed: {"name":"b","kind":"bedrock","region":"us-east-1","api_key":"k"}: {"error":"bad_request","message":"Failed to deserialize the JSON body into the target type: region: unknown field `region`, expected one of `name`, `kind`, `base_url`, `api_key`, `allow_private_network` at line 1 column 37"}
+  left: (400, Null)
+ right: (422, String("format"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- bedrock_and_azure_providers_round_trip stdout ----
+
+thread 'bedrock_and_azure_providers_round_trip' (2576) panicked at crates\sekisho-server\tests\api.rs:818:5:
+assertion `left == right` failed: {"error":"bad_request","message":"Failed to deserialize the JSON body into the target type: format: unknown field `format`, expected one of `name`, `kind`, `base_url`, `api_key`, `allow_private_network` at line 1 column 50"}
+  left: 400
+ right: 201
+
+---- private_addresses_need_the_setting stdout ----
+
+thread 'private_addresses_need_the_setting' (22724) panicked at crates\sekisho-server\tests\api.rs:1147:5:
+assertion `left == right` failed: {"id":"0f5db06d-7f72-4dbe-99a4-ff22f2c4a083","name":"local","kind":"openai_compatible","base_url":"http://127.0.0.1:9/v1","created_at":"2026-11-10T16:03:50.116922Z"}
+  left: (201, Null)
+ right: (201, Bool(true))
+
+---- provider_secrets_never_returned stdout ----
+
+thread 'provider_secrets_never_returned' (20248) panicked at crates\sekisho-server\tests\api.rs:1043:9:
+{"error":"bad_request","message":"Failed to deserialize the JSON body into the target type: format: unknown field `format`, expected one of `name`, `kind`, `base_url`, `api_key`, `allow_private_network` at line 1 column 43"}
+
+---- moving_a_provider_needs_its_secret_again stdout ----
+
+thread 'moving_a_provider_needs_its_secret_again' (26280) panicked at crates\sekisho-server\tests\api.rs:1085:5:
+assertion `left == right` failed: {"error":"bad_request","message":"Failed to deserialize the JSON body into the target type: format: unknown field `format`, expected one of `name`, `kind`, `base_url`, `api_key`, `allow_private_network` at line 1 column 43"}
+  left: 400
+ right: 201
+
+
+failures:
+    bedrock_and_azure_providers_round_trip
+    moving_a_provider_needs_its_secret_again
+    private_addresses_need_the_setting
+    provider_credentials_and_formats_are_validated
+    provider_secrets_never_returned
+
+test result: FAILED. 0 passed; 5 failed; 1 ignored; 0 measured; 13 filtered out; finished in 6.25s
+
+error: test failed, to rerun pass `-p sekisho-server --test api`

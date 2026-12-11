@@ -1,0 +1,13 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.47s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_auth-fa6f9b38488534c2.exe)
+
+running 5 tests
+test dex::tests::dex_endpoints_are_on_the_http_url_under_the_issuer_path ... ok
+test dex::tests::secrets_stay_out_of_debug ... ok
+test dex::tests::only_a_400_from_the_token_endpoint_is_a_refusal ... ok
+test dex::tests::the_authorize_url_asks_for_pkce_and_federated_ids ... ok
+test dex::tests::id_token_checks ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+

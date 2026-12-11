@@ -1,0 +1,141 @@
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\session_token.rs:60:
+ impl SigningKey {
+     /// A new key: a random seed and a random kid, both from the OS.
+     pub fn generate() -> Self {
+[31m-        let kid = os_random::<8>().iter().map(|b| format!("{b:02x}")).collect();
+[0m[32m+        let kid = os_random::<8>()
+[0m[32m+            .iter()
+[0m[32m+            .map(|b| format!("{b:02x}"))
+[0m[32m+            .collect();
+[0m         Self {
+             kid,
+             seed: os_random(),
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\session_token.rs:186:
+ /// first starting `eyJ` (a JSON object). Tells session tokens from
+ /// environment keys before any check.
+ pub fn looks_like_jwt(s: &str) -> bool {
+[31m-    let base64url =
+[0m[31m-        |p: &str| !p.is_empty() && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
+[0m[32m+    let base64url = |p: &str| {
+[0m[32m+        !p.is_empty()
+[0m[32m+            && p.bytes()
+[0m[32m+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+[0m[32m+    };
+[0m     let mut parts = s.split('.');
+     match (parts.next(), parts.next(), parts.next(), parts.next()) {
+         (Some(header), Some(payload), Some(signature), None) => {
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\session_token.rs:313:
+         let kid = key.kid();
+         assert_eq!(kid.len(), 16, "{kid}");
+         assert!(
+[31m-            kid.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+[0m[32m+            kid.bytes()
+[0m[32m+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+[0m             "{kid}"
+         );
+         let other = SigningKey::generate();
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\session_token.rs:375:
+         aud_list["aud"] = json!([AUDIENCE]);
+         let swapped = {
+             let mine = issue(&key, &good);
+[31m-            let theirs = issue(&key, &SessionClaims {
+[0m[31m-                sub: "someone-else".into(),
+[0m[31m-                ..good.clone()
+[0m[31m-            });
+[0m[32m+            let theirs = issue(
+[0m[32m+                &key,
+[0m[32m+                &SessionClaims {
+[0m[32m+                    sub: "someone-else".into(),
+[0m[32m+                    ..good.clone()
+[0m[32m+                },
+[0m[32m+            );
+[0m             let sig = mine.rsplit('.').next().unwrap().to_owned();
+             let unsigned = theirs.rsplit_once('.').unwrap().0.to_owned();
+             format!("{unsigned}.{sig}")
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\session_token.rs:386:
+         let cases: Vec<(&str, String, TokenError)> = vec![
+             (
+                 "alg none, no signature",
+[31m-                format!("{}.{}.", part(&json!({"alg": "none", "kid": kid})), part(&payload)),
+[0m[32m+                format!(
+[0m[32m+                    "{}.{}.",
+[0m[32m+                    part(&json!({"alg": "none", "kid": kid})),
+[0m[32m+                    part(&payload)
+[0m[32m+                ),
+[0m                 Malformed,
+             ),
+             (
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\session_token.rs:402:
+             ),
+             (
+                 "RS256 header",
+[31m-                hand_made(json!({"alg": "RS256", "typ": "JWT", "kid": kid}), payload.clone(), &[1; 256]),
+[0m[32m+                hand_made(
+[0m[32m+                    json!({"alg": "RS256", "typ": "JWT", "kid": kid}),
+[0m[32m+                    payload.clone(),
+[0m[32m+                    &[1; 256],
+[0m[32m+                ),
+[0m                 Invalid,
+             ),
+[31m-            ("another key with the same kid", issue(&same_kid, &good), Invalid),
+[0m[32m+            (
+[0m[32m+                "another key with the same kid",
+[0m[32m+                issue(&same_kid, &good),
+[0m[32m+                Invalid,
+[0m[32m+            ),
+[0m             ("a signature over other claims", swapped, Invalid),
+             (
+                 "wrong iss",
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\session_token.rs:419:
+             ),
+             (
+                 "wrong aud",
+[31m-                issue(&key, &SessionClaims {
+[0m[31m-                    aud: "other".into(),
+[0m[31m-                    ..good.clone()
+[0m[31m-                }),
+[0m[32m+                issue(
+[0m[32m+                    &key,
+[0m[32m+                    &SessionClaims {
+[0m[32m+                        aud: "other".into(),
+[0m[32m+                        ..good.clone()
+[0m[32m+                    },
+[0m[32m+                ),
+[0m                 Invalid,
+             ),
+[31m-            ("aud as a list", signed_by(&key, header.clone(), aud_list), Invalid),
+[0m[32m+            (
+[0m[32m+                "aud as a list",
+[0m[32m+                signed_by(&key, header.clone(), aud_list),
+[0m[32m+                Invalid,
+[0m[32m+            ),
+[0m             ("no sid", signed_by(&key, header.clone(), no_sid), Invalid),
+             (
+                 "no kid",
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\session_token.rs:433:
+                 Invalid,
+             ),
+             ("exp == now", issue(&key, &claims(ISSUER, at(0))), Expired),
+[31m-            ("exp long past", issue(&key, &claims(ISSUER, at(-86_400))), Expired),
+[0m             (
+[32m+                "exp long past",
+[0m[32m+                issue(&key, &claims(ISSUER, at(-86_400))),
+[0m[32m+                Expired,
+[0m[32m+            ),
+[0m[32m+            (
+[0m                 "expired and signed by another key",
+                 issue(&same_kid, &claims(ISSUER, at(-86_400))),
+                 Invalid,
+Diff in \\?\C:\Users\arind\Projects\sekisho\crates\sekisho-core\src\session_token.rs:444:
+                 issue(&SigningKey::generate(), &good),
+                 UnknownKey,
+             ),
+[31m-            ("two parts", "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0".into(), Malformed),
+[0m[32m+            (
+[0m[32m+                "two parts",
+[0m[32m+                "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0".into(),
+[0m[32m+                Malformed,
+[0m[32m+            ),
+[0m             ("a header that isn't JSON", "eyJ.eyJ.c2ln".into(), Malformed),
+             ("garbage", "garbage".into(), Malformed),
+             ("an environment key", "sek_abcdefghijkl_x".into(), Malformed),

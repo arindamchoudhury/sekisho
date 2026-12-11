@@ -1,0 +1,9 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+error[E0432]: unresolved import `sekisho_server::app`
+ --> crates\sekisho-server\tests\api.rs:5:21
+  |
+5 | use sekisho_server::app::{AppState, Settings, router, start_publisher};
+  |                     ^^^ could not find `app` in `sekisho_server`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `sekisho-server` (test "api") due to 1 previous error

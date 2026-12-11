@@ -1,0 +1,39 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling sekisho-catalog v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-catalog)
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.70s
+     Running tests\e2e.rs (target\debug\build\sekisho-e2e/fd66e3054008a969\out\e2e-fd66e3054008a969.exe)
+
+running 3 tests
+test a_cut_off_bedrock_stream_is_charged_an_estimate ... charged 324 micro-USD
+
+thread 'a_cut_off_bedrock_stream_is_charged_an_estimate' (19312) panicked at crates\sekisho-e2e\tests\e2e.rs:1061:5:
+assertion `left == right` failed
+  left: 324
+ right: 3300
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test a_cut_off_stream_is_charged_an_estimate ... the mock's stream ended: {"closed":true,"id":"cut-off-703431833400","of":20,"sent":5}
+charged 249 micro-USD; expected 249..=923
+ok
+test the_gateway_follows_an_upstream_that_moved ...  Container sekisho-e2e-moved-model-1 Stopping 
+ Container sekisho-e2e-moved-model-1 Stopped 
+ Container sekisho-e2e-moved-model-1 Recreate 
+ Container sekisho-e2e-moved-model-1 Recreated 
+ Container sekisho-e2e-moved-model-1 Starting 
+ Container sekisho-e2e-moved-model-1 Started 
+moved-model moved from 172.21.0.4 to 172.21.0.13
+reached again after 574.4788ms
+ok
+
+failures:
+
+failures:
+    a_cut_off_bedrock_stream_is_charged_an_estimate
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 25 filtered out; finished in 32.04s
+
+error: test failed, to rerun pass `-p sekisho-e2e --test e2e`

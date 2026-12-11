@@ -1,0 +1,101 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.14s
+     Running tests\device.rs (target\debug\deps\device-20985320d141fd0d.exe)
+
+running 12 tests
+test the_device_flow_issues_a_session ... FAILED
+test device_codes_expire_after_10_minutes ... FAILED
+test a_device_code_issues_tokens_once ... FAILED
+test a_denied_device_gets_access_denied ... FAILED
+test polling_too_fast_is_slow_down ... FAILED
+test an_unknown_or_expired_user_code_shows_an_error_page ... FAILED
+test user_codes_are_case_and_dash_insensitive ... FAILED
+test only_clients_with_the_device_grant_start_it ... FAILED
+test a_forwarded_device_link_approves_nothing ... FAILED
+test a_cross_site_confirm_is_refused ... FAILED
+test pages_set_their_security_headers ... FAILED
+test a_disabled_user_cannot_approve_a_device ... FAILED
+
+failures:
+
+---- the_device_flow_issues_a_session stdout ----
+
+thread 'the_device_flow_issues_a_session' (27168) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- device_codes_expire_after_10_minutes stdout ----
+
+thread 'device_codes_expire_after_10_minutes' (8896) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+
+---- a_device_code_issues_tokens_once stdout ----
+
+thread 'a_device_code_issues_tokens_once' (28696) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+
+---- a_denied_device_gets_access_denied stdout ----
+
+thread 'a_denied_device_gets_access_denied' (3240) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+
+---- polling_too_fast_is_slow_down stdout ----
+
+thread 'polling_too_fast_is_slow_down' (24496) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+
+---- an_unknown_or_expired_user_code_shows_an_error_page stdout ----
+
+thread 'an_unknown_or_expired_user_code_shows_an_error_page' (28188) panicked at crates\sekisho-auth\tests\device.rs:234:9:
+assertion `left == right` failed: "BCDF-GHJK"
+  left: 404
+ right: 400
+
+---- user_codes_are_case_and_dash_insensitive stdout ----
+
+thread 'user_codes_are_case_and_dash_insensitive' (19728) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+
+---- only_clients_with_the_device_grant_start_it stdout ----
+
+thread 'only_clients_with_the_device_grant_start_it' (30604) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+
+---- a_forwarded_device_link_approves_nothing stdout ----
+
+thread 'a_forwarded_device_link_approves_nothing' (28936) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+
+---- a_cross_site_confirm_is_refused stdout ----
+
+thread 'a_cross_site_confirm_is_refused' (24344) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+
+---- pages_set_their_security_headers stdout ----
+
+thread 'pages_set_their_security_headers' (2280) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+
+---- a_disabled_user_cannot_approve_a_device stdout ----
+
+thread 'a_disabled_user_cannot_approve_a_device' (30412) panicked at crates\sekisho-auth\tests\common\app.rs:50:33:
+not JSON: 
+
+
+failures:
+    a_cross_site_confirm_is_refused
+    a_denied_device_gets_access_denied
+    a_device_code_issues_tokens_once
+    a_disabled_user_cannot_approve_a_device
+    a_forwarded_device_link_approves_nothing
+    an_unknown_or_expired_user_code_shows_an_error_page
+    device_codes_expire_after_10_minutes
+    only_clients_with_the_device_grant_start_it
+    pages_set_their_security_headers
+    polling_too_fast_is_slow_down
+    the_device_flow_issues_a_session
+    user_codes_are_case_and_dash_insensitive
+
+test result: FAILED. 0 passed; 12 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.61s
+
+error: test failed, to rerun pass `-p sekisho-auth --test device`

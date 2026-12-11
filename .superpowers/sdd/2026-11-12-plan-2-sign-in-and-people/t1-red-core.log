@@ -1,0 +1,615 @@
+   Compiling const-oid v0.9.6
+   Compiling subtle v2.6.1
+   Compiling base64ct v1.8.3
+   Compiling libm v0.2.16
+   Compiling base16ct v0.2.0
+   Compiling generic-array v0.14.9
+   Compiling getrandom v0.2.17
+   Compiling num-traits v0.2.19
+   Compiling semver v1.0.28
+   Compiling syn v2.0.119
+   Compiling ppv-lite86 v0.2.21
+   Compiling num-bigint-dig v0.8.6
+   Compiling spin v0.9.9
+   Compiling smallvec v1.16.4
+   Compiling lazy_static v1.5.1
+   Compiling rand_core v0.6.4
+   Compiling pem-rfc7468 v0.7.0
+   Compiling rustc_version v0.4.1
+   Compiling ff v0.13.1
+   Compiling rand_chacha v0.3.1
+   Compiling group v0.13.0
+   Compiling curve25519-dalek v4.1.3
+   Compiling rand v0.8.8
+   Compiling num-integer v0.1.47
+   Compiling num-iter v0.1.46
+   Compiling zeroize_derive v1.5.0
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling zeroize v1.9.1
+   Compiling der v0.7.10
+   Compiling crypto-common v0.1.6
+   Compiling block-buffer v0.10.4
+   Compiling crypto-bigint v0.5.5
+   Compiling digest v0.10.7
+   Compiling hmac v0.12.1
+   Compiling signature v2.2.0
+   Compiling sha2 v0.10.9
+   Compiling hkdf v0.12.4
+   Compiling rfc6979 v0.4.0
+   Compiling spki v0.7.3
+   Compiling pkcs8 v0.10.2
+   Compiling sec1 v0.7.3
+   Compiling ed25519 v2.2.3
+   Compiling pkcs1 v0.7.5
+   Compiling rsa v0.9.10
+   Compiling ed25519-dalek v2.2.0
+   Compiling elliptic-curve v0.13.8
+   Compiling primeorder v0.13.6
+   Compiling ecdsa v0.16.9
+   Compiling p384 v0.13.1
+   Compiling p256 v0.13.2
+   Compiling jsonwebtoken v11.1.0
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+error[E0432]: unresolved import `TokenError`
+   --> crates\sekisho-core\src\session_token.rs:167:13
+    |
+167 |         use TokenError::{Expired, Invalid, Malformed, UnknownKey};
+    |             ^^^^^^^^^^ use of undeclared type `TokenError`
+
+error[E0425]: cannot find type `Access` in this scope
+ --> crates\sekisho-core\src\access.rs:7:35
+  |
+7 |     fn access(groups: &[&str]) -> Access {
+  |                                   ^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `Access` in this scope
+ --> crates\sekisho-core\src\access.rs:8:9
+  |
+8 |         Access {
+  |         ^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `Access` in this scope
+  --> crates\sekisho-core\src\access.rs:28:24
+   |
+28 |         let disabled = Access {
+   |                        ^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `Access` in this scope
+  --> crates\sekisho-core\src\access.rs:33:23
+   |
+33 |         let refused = Access {
+   |                       ^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `Access` in this scope
+  --> crates\sekisho-core\src\access.rs:48:24
+   |
+48 |         let disabled = Access {
+   |                        ^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `OffsetDateTime` in this scope
+  --> crates\sekisho-core\src\session_token.rs:16:17
+   |
+16 |     fn now() -> OffsetDateTime {
+   |                 ^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `SessionClaims` in this scope
+  --> crates\sekisho-core\src\session_token.rs:24:39
+   |
+24 |     fn claims(iss: &str, exp: i64) -> SessionClaims {
+   |                                       ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `SessionClaims` in this scope
+  --> crates\sekisho-core\src\session_token.rs:25:9
+   |
+25 |         SessionClaims {
+   |         ^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `AUDIENCE` in this scope
+  --> crates\sekisho-core\src\session_token.rs:28:18
+   |
+28 |             aud: AUDIENCE.into(),
+   |                  ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `SigningKey` in this scope
+  --> crates\sekisho-core\src\session_token.rs:37:19
+   |
+37 |     fn only(key: &SigningKey) -> impl Fn(&str) -> Option<PublicKey> + '_ {
+   |                   ^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `PublicKey` in this scope
+  --> crates\sekisho-core\src\session_token.rs:37:58
+   |
+37 |     fn only(key: &SigningKey) -> impl Fn(&str) -> Option<PublicKey> + '_ {
+   |                                                          ^^^^^^^^^ not found in this scope
+   |
+help: you might be missing a type parameter
+   |
+37 |     fn only<PublicKey>(key: &SigningKey) -> impl Fn(&str) -> Option<PublicKey> + '_ {
+   |            +++++++++++
+
+error[E0425]: cannot find type `SigningKey` in this scope
+  --> crates\sekisho-core\src\session_token.rs:55:24
+   |
+55 |     fn signed_by(key: &SigningKey, header: Value, payload: Value) -> String {
+   |                        ^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `SessionClaims` in this scope
+  --> crates\sekisho-core\src\session_token.rs:61:35
+   |
+61 |     fn hs256(kid: &str, payload: &SessionClaims, secret: &[u8]) -> String {
+   |                                   ^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `AUDIENCE` in this scope
+   --> crates\sekisho-core\src\session_token.rs:156:26
+    |
+156 |         v.set_audience(&[AUDIENCE]);
+    |                          ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `SessionClaims` in this scope
+   --> crates\sekisho-core\src\session_token.rs:157:46
+    |
+157 |         let decoded = jsonwebtoken::decode::<SessionClaims>(
+    |                                              ^^^^^^^^^^^^^ not found in this scope
+    |
+help: you might be missing a type parameter
+    |
+132 |     fn jwk_matches_rfc_8037<SessionClaims>() {
+    |                            +++++++++++++++
+
+error[E0425]: cannot find value `AUDIENCE` in this scope
+   --> crates\sekisho-core\src\session_token.rs:178:34
+    |
+178 |         aud_list["aud"] = json!([AUDIENCE]);
+    |                                  ^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `SessionClaims` in this scope
+   --> crates\sekisho-core\src\session_token.rs:181:39
+    |
+181 |             let theirs = issue(&key, &SessionClaims {
+    |                                       ^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find type `TokenError` in this scope
+   --> crates\sekisho-core\src\session_token.rs:189:39
+    |
+189 |         let cases: Vec<(&str, String, TokenError)> = vec![
+    |                                       ^^^^^^^^^^ not found in this scope
+    |
+help: you might be missing a type parameter
+    |
+166 |     fn forged_and_foreign_tokens_are_refused<TokenError>() {
+    |                                             ++++++++++++
+
+error[E0422]: cannot find struct, variant or union type `SessionClaims` in this scope
+   --> crates\sekisho-core\src\session_token.rs:225:30
+    |
+225 |                 issue(&key, &SessionClaims {
+    |                              ^^^^^^^^^^^^^ not found in this scope
+
+warning: unused import: `super::*`
+ --> crates\sekisho-core\src\access.rs:5:9
+  |
+5 |     use super::*;
+  |         ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `super::*`
+ --> crates\sekisho-core\src\session_token.rs:5:9
+  |
+5 |     use super::*;
+  |         ^^^^^^^^
+
+error[E0425]: cannot find function `can_use` in this scope
+  --> crates\sekisho-core\src\access.rs:22:17
+   |
+22 |         assert!(can_use(&a, &strings(&["b"])));
+   |                 ^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `can_use` in this scope
+  --> crates\sekisho-core\src\access.rs:23:17
+   |
+23 |         assert!(can_use(&a, &strings(&["c", "a"])));
+   |                 ^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `can_use` in this scope
+  --> crates\sekisho-core\src\access.rs:24:18
+   |
+24 |         assert!(!can_use(&a, &[]));
+   |                  ^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `can_use` in this scope
+  --> crates\sekisho-core\src\access.rs:25:18
+   |
+25 |         assert!(!can_use(&a, &strings(&["c"])));
+   |                  ^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `can_use` in this scope
+  --> crates\sekisho-core\src\access.rs:26:18
+   |
+26 |         assert!(!can_use(&a, &strings(&["A"])), "group names match exactly");
+   |                  ^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `can_use` in this scope
+  --> crates\sekisho-core\src\access.rs:27:18
+   |
+27 |         assert!(!can_use(&access(&[]), &strings(&["a"])));
+   |                  ^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `can_use` in this scope
+  --> crates\sekisho-core\src\access.rs:32:18
+   |
+32 |         assert!(!can_use(&disabled, &strings(&["a"])));
+   |                  ^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `can_use` in this scope
+  --> crates\sekisho-core\src\access.rs:37:18
+   |
+37 |         assert!(!can_use(&refused, &strings(&["a"])));
+   |                  ^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `is_admin` in this scope
+  --> crates\sekisho-core\src\access.rs:43:17
+   |
+43 |         assert!(is_admin(true, &access(&[]), &[]));
+   |                 ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `is_admin` in this scope
+  --> crates\sekisho-core\src\access.rs:44:17
+   |
+44 |         assert!(is_admin(false, &ops, &strings(&["ops"])));
+   |                 ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `is_admin` in this scope
+  --> crates\sekisho-core\src\access.rs:45:17
+   |
+45 |         assert!(is_admin(false, &ops, &strings(&["admins", "ops"])));
+   |                 ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `is_admin` in this scope
+  --> crates\sekisho-core\src\access.rs:46:18
+   |
+46 |         assert!(!is_admin(false, &ops, &strings(&["admins"])));
+   |                  ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `is_admin` in this scope
+  --> crates\sekisho-core\src\access.rs:47:18
+   |
+47 |         assert!(!is_admin(false, &ops, &[]));
+   |                  ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `is_admin` in this scope
+  --> crates\sekisho-core\src\access.rs:52:18
+   |
+52 |         assert!(!is_admin(true, &disabled, &strings(&["ops"])));
+   |                  ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `is_admin` in this scope
+  --> crates\sekisho-core\src\access.rs:53:18
+   |
+53 |         assert!(!is_admin(false, &disabled, &strings(&["ops"])));
+   |                  ^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `with_access` in this scope
+   --> crates\sekisho-core\src\keys.rs:288:24
+    |
+288 |             assert_eq!(with_access(s, false), s);
+    |                        ^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `with_access` in this scope
+   --> crates\sekisho-core\src\keys.rs:289:24
+    |
+289 |             assert_eq!(with_access(s, true), s);
+    |                        ^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `with_access` in this scope
+   --> crates\sekisho-core\src\keys.rs:291:20
+    |
+291 |         assert_eq!(with_access(KeyState::Active, false), KeyState::Invalid);
+    |                    ^^^^^^^^^^^ not found in this scope
+
+error[E0599]: no variant, associated function, or constant named `Invalid` found for enum `keys::KeyState` in the current scope
+   --> crates\sekisho-core\src\keys.rs:291:68
+    |
+109 | pub enum KeyState {
+    | ----------------- variant, associated function, or constant `Invalid` not found for this enum
+...
+291 |         assert_eq!(with_access(KeyState::Active, false), KeyState::Invalid);
+    |                                                                    ^^^^^^^ variant, associated function, or constant not found in `keys::KeyState`
+
+error[E0425]: cannot find function `with_access` in this scope
+   --> crates\sekisho-core\src\keys.rs:292:20
+    |
+292 |         assert_eq!(with_access(KeyState::Active, true), KeyState::Active);
+    |                    ^^^^^^^^^^^ not found in this scope
+
+error[E0599]: no variant, associated function, or constant named `Invalid` found for enum `keys::KeyState` in the current scope
+   --> crates\sekisho-core\src\keys.rs:293:42
+    |
+109 | pub enum KeyState {
+    | ----------------- variant, associated function, or constant `Invalid` not found for this enum
+...
+293 |         assert_eq!(with_access(KeyState::Invalid, true), KeyState::Invalid);
+    |                                          ^^^^^^^ variant, associated function, or constant not found in `keys::KeyState`
+
+error[E0425]: cannot find function `with_access` in this scope
+   --> crates\sekisho-core\src\keys.rs:293:20
+    |
+293 |         assert_eq!(with_access(KeyState::Invalid, true), KeyState::Invalid);
+    |                    ^^^^^^^^^^^ not found in this scope
+
+error[E0599]: no variant, associated function, or constant named `Invalid` found for enum `keys::KeyState` in the current scope
+   --> crates\sekisho-core\src\keys.rs:293:68
+    |
+109 | pub enum KeyState {
+    | ----------------- variant, associated function, or constant `Invalid` not found for this enum
+...
+293 |         assert_eq!(with_access(KeyState::Invalid, true), KeyState::Invalid);
+    |                                                                    ^^^^^^^ variant, associated function, or constant not found in `keys::KeyState`
+
+error[E0425]: cannot find function `random_secret` in this scope
+   --> crates\sekisho-core\src\keys.rs:298:17
+    |
+298 |         let s = random_secret();
+    |                 ^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `random_secret` in this scope
+   --> crates\sekisho-core\src\keys.rs:301:20
+    |
+301 |         assert_ne!(random_secret(), s);
+    |                    ^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `GroupName` in this scope
+   --> crates\sekisho-core\src\names.rs:132:24
+    |
+132 |             assert_eq!(GroupName::parse(good).unwrap().as_str(), good);
+    |                        ^^^^^^^^^ use of undeclared type `GroupName`
+
+error[E0433]: cannot find type `GroupName` in this scope
+   --> crates\sekisho-core\src\names.rs:135:21
+    |
+135 |             assert!(GroupName::parse(bad).is_err(), "{bad:?}");
+    |                     ^^^^^^^^^ use of undeclared type `GroupName`
+
+error[E0433]: cannot find type `ConnectorId` in this scope
+   --> crates\sekisho-core\src\names.rs:138:24
+    |
+138 |             assert_eq!(ConnectorId::parse(good).unwrap().as_str(), good);
+    |                        ^^^^^^^^^^^ use of undeclared type `ConnectorId`
+
+error[E0433]: cannot find type `ConnectorId` in this scope
+   --> crates\sekisho-core\src\names.rs:141:21
+    |
+141 |             assert!(ConnectorId::parse(bad).is_err(), "{bad:?}");
+    |                     ^^^^^^^^^^^ use of undeclared type `ConnectorId`
+
+error[E0433]: cannot find type `ConnectorId` in this scope
+   --> crates\sekisho-core\src\names.rs:143:23
+    |
+143 |         let refused = ConnectorId::parse("local").unwrap_err().to_string();
+    |                       ^^^^^^^^^^^ use of undeclared type `ConnectorId`
+
+error[E0433]: cannot find type `SigningKey` in this scope
+  --> crates\sekisho-core\src\session_token.rs:79:19
+   |
+79 |         let key = SigningKey::generate();
+   |                   ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0425]: cannot find function `issue` in this scope
+  --> crates\sekisho-core\src\session_token.rs:81:17
+   |
+81 |         let t = issue(&key, &issued);
+   |                 ^^^^^
+   |
+help: a local variable with a similar name exists
+   |
+81 |         let t = issued(&key, &issued);
+   |                      +
+
+error[E0425]: cannot find function `looks_like_jwt` in this scope
+  --> crates\sekisho-core\src\session_token.rs:82:17
+   |
+82 |         assert!(looks_like_jwt(&t), "{t}");
+   |                 ^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `verify` in this scope
+  --> crates\sekisho-core\src\session_token.rs:87:17
+   |
+87 |         let c = verify(&t, only(&key), ISSUER, now()).unwrap();
+   |                 ^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `SigningKey` in this scope
+  --> crates\sekisho-core\src\session_token.rs:94:19
+   |
+94 |         let key = SigningKey::generate();
+   |                   ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0425]: cannot find function `issue` in this scope
+  --> crates\sekisho-core\src\session_token.rs:95:17
+   |
+95 |         let t = issue(&key, &claims(ISSUER, at(1)));
+   |                 ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `verify` in this scope
+  --> crates\sekisho-core\src\session_token.rs:96:17
+   |
+96 |         assert!(verify(&t, only(&key), ISSUER, now()).is_ok());
+   |                 ^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `verify` in this scope
+  --> crates\sekisho-core\src\session_token.rs:99:13
+   |
+99 |             verify(&t, only(&key), ISSUER, later),
+   |             ^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `TokenError` in this scope
+   --> crates\sekisho-core\src\session_token.rs:100:17
+    |
+100 |             Err(TokenError::Expired)
+    |                 ^^^^^^^^^^ use of undeclared type `TokenError`
+
+error[E0433]: cannot find type `SigningKey` in this scope
+   --> crates\sekisho-core\src\session_token.rs:106:19
+    |
+106 |         let key = SigningKey::generate();
+    |                   ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0433]: cannot find type `SigningKey` in this scope
+   --> crates\sekisho-core\src\session_token.rs:107:21
+    |
+107 |         let again = SigningKey::from_seed(key.kid().to_owned(), *key.seed());
+    |                     ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:109:17
+    |
+109 |         let t = issue(&again, &claims(ISSUER, at(3600)));
+    |                 ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `verify` in this scope
+   --> crates\sekisho-core\src\session_token.rs:110:17
+    |
+110 |         assert!(verify(&t, only(&key), ISSUER, now()).is_ok());
+    |                 ^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `SigningKey` in this scope
+   --> crates\sekisho-core\src\session_token.rs:115:19
+    |
+115 |         let key = SigningKey::generate();
+    |                   ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0433]: cannot find type `SigningKey` in this scope
+   --> crates\sekisho-core\src\session_token.rs:122:21
+    |
+122 |         let other = SigningKey::generate();
+    |                     ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0433]: cannot find type `SigningKey` in this scope
+   --> crates\sekisho-core\src\session_token.rs:138:19
+    |
+138 |         let key = SigningKey::from_seed("0123456789abcdef".into(), seed);
+    |                   ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:152:17
+    |
+152 |         let t = issue(&key, &claims(ISSUER, at(3600)));
+    |                 ^^^^^ not found in this scope
+
+error[E0433]: cannot find type `SigningKey` in this scope
+   --> crates\sekisho-core\src\session_token.rs:168:19
+    |
+168 |         let key = SigningKey::generate();
+    |                   ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0433]: cannot find type `SigningKey` in this scope
+   --> crates\sekisho-core\src\session_token.rs:171:24
+    |
+171 |         let same_kid = SigningKey::from_seed(kid.to_owned(), [7; 32]);
+    |                        ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:180:24
+    |
+180 |             let mine = issue(&key, &good);
+    |                        ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:181:26
+    |
+181 |             let theirs = issue(&key, &SessionClaims {
+    |                          ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:211:47
+    |
+211 |             ("another key with the same kid", issue(&same_kid, &good), Invalid),
+    |                                               ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:215:17
+    |
+215 |                 issue(&key, &claims("https://evil.test", at(3600))),
+    |                 ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:220:17
+    |
+220 |                 issue(&key, &claims("https://sekisho.test/", at(3600))),
+    |                 ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:225:17
+    |
+225 |                 issue(&key, &SessionClaims {
+    |                 ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:238:28
+    |
+238 |             ("exp == now", issue(&key, &claims(ISSUER, at(0))), Expired),
+    |                            ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:239:31
+    |
+239 |             ("exp long past", issue(&key, &claims(ISSUER, at(-86_400))), Expired),
+    |                               ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:242:17
+    |
+242 |                 issue(&same_kid, &claims(ISSUER, at(-86_400))),
+    |                 ^^^^^ not found in this scope
+
+error[E0433]: cannot find type `SigningKey` in this scope
+   --> crates\sekisho-core\src\session_token.rs:247:24
+    |
+247 |                 issue(&SigningKey::generate(), &good),
+    |                        ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:247:17
+    |
+247 |                 issue(&SigningKey::generate(), &good),
+    |                 ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `verify` in this scope
+   --> crates\sekisho-core\src\session_token.rs:257:23
+    |
+257 |             let err = verify(&token, only(&key), ISSUER, now()).expect_err(what);
+    |                       ^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `SigningKey` in this scope
+   --> crates\sekisho-core\src\session_token.rs:268:19
+    |
+268 |         let key = SigningKey::generate();
+    |                   ^^^^^^^^^^ use of undeclared type `SigningKey`
+
+error[E0425]: cannot find function `issue` in this scope
+   --> crates\sekisho-core\src\session_token.rs:269:33
+    |
+269 |         assert!(looks_like_jwt(&issue(&key, &claims(ISSUER, at(60)))));
+    |                                 ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `looks_like_jwt` in this scope
+   --> crates\sekisho-core\src\session_token.rs:269:17
+    |
+269 |         assert!(looks_like_jwt(&issue(&key, &claims(ISSUER, at(60)))));
+    |                 ^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `looks_like_jwt` in this scope
+   --> crates\sekisho-core\src\session_token.rs:270:17
+    |
+270 |         assert!(looks_like_jwt("eyJa.b.c"));
+    |                 ^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `looks_like_jwt` in this scope
+   --> crates\sekisho-core\src\session_token.rs:285:22
+    |
+285 |             assert!(!looks_like_jwt(bad), "{bad:?}");
+    |                      ^^^^^^^^^^^^^^ not found in this scope
+
+Some errors have detailed explanations: E0422, E0425, E0432, E0433, E0599.
+For more information about an error, try `rustc --explain E0422`.
+warning: `sekisho-core` (lib test) generated 2 warnings
+error: could not compile `sekisho-core` (lib test) due to 86 previous errors; 2 warnings emitted

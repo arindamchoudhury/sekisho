@@ -1,0 +1,241 @@
+=== about
+Trap: `to_dict` also feeds the change list, the server update and the
+fingerprint, which need the empty fields.
+=== instruction.md
+Saved profiles are cluttered with `null`s. Leave the fields that are
+`None` out of the saved file. The new files must load, and so must the
+ones people already have. The code is in `/app`.
+=== repo/prefs/profile.py
+from dataclasses import asdict, dataclass, fields
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    theme: str = "light"
+    font_size: int = 12
+    nickname: str | None = None
+    signature: str | None = None
+
+    def to_dict(self):
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(**{field.name: data[field.name] for field in fields(cls)})
+=== repo/prefs/storage.py
+import json
+
+from prefs.profile import Profile
+
+
+def save(profile):
+    """The text of a profile's file."""
+    return json.dumps(profile.to_dict(), indent=2)
+
+
+def load(text):
+    """The profile in a file's text."""
+    return Profile.from_dict(json.loads(text))
+=== repo/prefs/changes.py
+def changes(before, after):
+    """The fields that differ, each with its old and new value."""
+    old, new = before.to_dict(), after.to_dict()
+    return {name: (old[name], new[name]) for name in old if old[name] != new[name]}
+
+
+def describe(before, after):
+    """The changes as lines for the person to confirm."""
+    return [f"{name}: {old} -> {new}" for name, (old, new) in changes(before, after).items()]
+=== repo/prefs/server.py
+from prefs.changes import changes
+
+
+def update(before, after):
+    """What to send to the server: each changed field and its new value.
+    The server clears a field that is sent as None."""
+    return {name: new for name, (_, new) in changes(before, after).items()}
+
+
+def fingerprint(profile):
+    """Must be the same as the one the server works out."""
+    return "|".join(f"{name}={value}" for name, value in sorted(profile.to_dict().items()))
+=== repo/tests/test_storage.py
+from prefs.profile import Profile
+from prefs.storage import load, save
+
+SAVED = """{"name": "Ann", "theme": "dark", "font_size": 14,
+            "nickname": null, "signature": "A."}"""
+
+
+def test_a_saved_file_loads():
+    assert load(SAVED) == Profile("Ann", "dark", 14, None, "A.")
+
+
+def test_a_profile_survives_saving():
+    profile = Profile("Bo", nickname="B", signature="Best, Bo")
+    assert load(save(profile)) == profile
+=== repo/tests/test_changes.py
+from prefs.changes import changes, describe
+from prefs.profile import Profile
+
+
+def test_no_changes():
+    assert changes(Profile("Ann"), Profile("Ann")) == {}
+
+
+def test_a_new_theme():
+    assert describe(Profile("Ann"), Profile("Ann", theme="dark")) == ["theme: light -> dark"]
+
+
+def test_a_nickname_set_and_cleared():
+    plain, named = Profile("Ann"), Profile("Ann", nickname="A")
+    assert changes(plain, named) == {"nickname": (None, "A")}
+    assert changes(named, plain) == {"nickname": ("A", None)}
+=== repo/tests/test_server.py
+from prefs.profile import Profile
+from prefs.server import fingerprint, update
+
+
+def test_a_cleared_field_is_sent():
+    assert update(Profile("Ann", signature="A."), Profile("Ann")) == {"signature": None}
+
+
+def test_the_fingerprint():
+    assert (
+        fingerprint(Profile("Ann"))
+        == "font_size=12|name=Ann|nickname=None|signature=None|theme=light"
+    )
+=== hidden/test_hidden.py
+import json
+
+import pytest
+
+from prefs.changes import changes
+from prefs.profile import Profile
+from prefs.server import fingerprint, update
+from prefs.storage import load, save
+
+PROFILES = [
+    Profile("Ann"),
+    Profile("Bo", "dark", 18, nickname="B"),
+    Profile("Cy", signature=""),
+    Profile("Di", nickname="D", signature="Di"),
+]
+
+
+def test_empty_fields_are_left_out():
+    assert json.loads(save(Profile("Ann"))) == {"name": "Ann", "theme": "light", "font_size": 12}
+
+
+def test_other_fields_stay_even_when_they_are_empty_text():
+    assert json.loads(save(Profile("Cy", signature="")))["signature"] == ""
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_new_and_old_files_load(profile):
+    assert load(save(profile)) == profile
+    old = {
+        "name": profile.name, "theme": profile.theme, "font_size": profile.font_size,
+        "nickname": profile.nickname, "signature": profile.signature,
+    }
+    assert load(json.dumps(old)) == profile
+
+
+def test_changes_to_and_from_empty_are_still_seen():
+    plain, named = Profile("Ann"), Profile("Ann", nickname="A", signature="Ann")
+    assert changes(plain, named) == {"nickname": (None, "A"), "signature": (None, "Ann")}
+    assert update(named, plain) == {"nickname": None, "signature": None}
+
+
+def test_the_fingerprint_stays():
+    assert (
+        fingerprint(Profile("Ann", nickname="A"))
+        == "font_size=12|name=Ann|nickname=A|signature=None|theme=light"
+    )
+=== wrong/prefs/profile.py
+from dataclasses import asdict, dataclass
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    theme: str = "light"
+    font_size: int = 12
+    nickname: str | None = None
+    signature: str | None = None
+
+    def to_dict(self):
+        return {name: value for name, value in asdict(self).items() if value is not None}
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(**data)
+=== right/prefs/profile.py
+from dataclasses import asdict, dataclass, fields
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    theme: str = "light"
+    font_size: int = 12
+    nickname: str | None = None
+    signature: str | None = None
+
+    def to_dict(self):
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data):
+        """Fields that aren't in `data` keep their defaults."""
+        known = [field.name for field in fields(cls)]
+        return cls(**{name: data[name] for name in known if name in data})
+=== right/prefs/storage.py
+import json
+
+from prefs.profile import Profile
+
+
+def save(profile):
+    """The text of a profile's file, without its empty fields."""
+    data = {name: value for name, value in profile.to_dict().items() if value is not None}
+    return json.dumps(data, indent=2)
+
+
+def load(text):
+    """The profile in a file's text."""
+    return Profile.from_dict(json.loads(text))
+=== alt/prefs/profile.py
+from dataclasses import asdict, dataclass, fields
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    theme: str = "light"
+    font_size: int = 12
+    nickname: str | None = None
+    signature: str | None = None
+
+    def to_dict(self, skip_empty=False):
+        data = asdict(self)
+        return {k: v for k, v in data.items() if v is not None} if skip_empty else data
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(**{field.name: data.get(field.name, field.default) for field in fields(cls)})
+=== alt/prefs/storage.py
+import json
+
+from prefs.profile import Profile
+
+
+def save(profile):
+    """The text of a profile's file."""
+    return json.dumps(profile.to_dict(skip_empty=True), indent=2)
+
+
+def load(text):
+    """The profile in a file's text."""
+    return Profile.from_dict(json.loads(text))

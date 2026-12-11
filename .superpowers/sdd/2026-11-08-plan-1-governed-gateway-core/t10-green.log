@@ -1,0 +1,60 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.55s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_hooks-9523ed3bac610a34.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\authz.rs (target\debug\deps\authz-ab351189af3969b5.exe)
+
+running 7 tests
+test budget_check_failure_fails_closed ... ok
+test budget_exhausted_is_429_with_message ... ok
+test authz_allows_active_key ... ok
+test authz_rejects_malformed_and_foreign_credentials ... ok
+test revoked_key_is_403_reason_revoked ... ok
+test suspended_and_revoked_keys_are_refused ... ok
+test only_applicable_budgets_refuse ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.56s
+
+     Running tests\cache.rs (target\debug\deps\cache-b1f2d94857d449d1.exe)
+
+running 5 tests
+test load_reflects_the_store ... ok
+test refresh_stops_when_the_cache_is_dropped ... ok
+test safety_net_catches_unannounced_changes ... ok
+test changes_reach_the_cache ... ok
+test revocation_reaches_other_replica_within_one_second ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.92s
+
+     Running tests\extproc.rs (target\debug\deps\extproc-ee67f3dd1dcf8958.exe)
+
+running 4 tests
+test every_phase_is_answered_and_chunks_are_echoed_in_order ... ok
+test unknown_or_missing_keys_are_refused_at_headers ... ok
+test stream_cut_after_revocation ... ok
+test suspended_and_expired_keys_are_cut_with_their_reason ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.34s
+
+     Running tests\ratelimit.rs (target\debug\deps\ratelimit-2d164a0f2eea4192.exe)
+
+running 6 tests
+test precheck_with_zero_cost_charges_nothing ... ok
+test always_ok_but_charges_only_known_keys ... ok
+test store_failure_still_answers_ok ... ok
+test request_level_hits_addend_is_the_fallback ... ok
+test charge_records_exact_cost ... ok
+test a_revoked_key_is_still_charged_for_its_last_request ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.78s
+
+   Doc-tests sekisho_hooks
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

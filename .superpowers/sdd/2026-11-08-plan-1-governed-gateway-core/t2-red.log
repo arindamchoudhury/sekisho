@@ -1,0 +1,292 @@
+ Downloading crates ...
+  Downloaded aes v0.9.3
+  Downloaded itoa v1.0.18
+  Downloaded inout v0.2.5
+  Downloaded ctutils v0.4.6
+  Downloaded syn v3.0.9
+   Compiling rand_core v0.10.1
+   Compiling getrandom v0.4.3
+   Compiling typenum v1.20.1
+   Compiling cfg-if v1.0.5
+   Compiling cpufeatures v0.3.1
+   Compiling cmov v0.5.4
+   Compiling cpubits v0.1.1
+   Compiling const-oid v0.10.2
+   Compiling base64 v0.23.1
+   Compiling itoa v1.0.18
+   Compiling syn v3.0.9
+   Compiling chacha20 v0.10.2
+   Compiling serde_json v1.0.154
+   Compiling ctutils v0.4.6
+   Compiling hybrid-array v0.4.15
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.21
+   Compiling rand v0.10.3
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling inout v0.2.5
+   Compiling thiserror v2.0.21
+   Compiling universal-hash v0.6.1
+   Compiling cipher v0.5.2
+   Compiling digest v0.11.3
+   Compiling aead v0.6.1
+   Compiling polyval v0.7.3
+   Compiling sha2 v0.11.1
+   Compiling ghash v0.6.0
+   Compiling aes v0.9.3
+   Compiling ctr v0.10.1
+   Compiling aes-gcm v0.11.1
+   Compiling serde v1.0.229
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+warning: unused import: `super::*`
+ --> crates\sekisho-core\src\keys.rs:3:9
+  |
+3 |     use super::*;
+  |         ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `super::*`
+ --> crates\sekisho-core\src\secret_box.rs:3:9
+  |
+3 |     use super::*;
+  |         ^^^^^^^^
+
+error[E0425]: cannot find function `generate_key` in this scope
+  --> crates\sekisho-core\src\keys.rs:14:17
+   |
+14 |         let k = generate_key();
+   |                 ^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `parse_token` in this scope
+  --> crates\sekisho-core\src\keys.rs:16:28
+   |
+16 |         let (id, secret) = parse_token(&k.token).unwrap();
+   |                            ^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `verify_secret` in this scope
+  --> crates\sekisho-core\src\keys.rs:18:17
+   |
+18 |         assert!(verify_secret(&secret, &k.secret_sha256));
+   |                 ^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `verify_secret` in this scope
+  --> crates\sekisho-core\src\keys.rs:19:18
+   |
+19 |         assert!(!verify_secret("wrong", &k.secret_sha256));
+   |                  ^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `generate_key` in this scope
+  --> crates\sekisho-core\src\keys.rs:24:17
+   |
+24 |         let k = generate_key();
+   |                 ^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `hash_secret` in this scope
+  --> crates\sekisho-core\src\keys.rs:30:37
+   |
+30 |         assert_eq!(k.secret_sha256, hash_secret(secret));
+   |                                     ^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `generate_key` in this scope
+  --> crates\sekisho-core\src\keys.rs:32:21
+   |
+32 |         let other = generate_key();
+   |                     ^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `parse_token` in this scope
+  --> crates\sekisho-core\src\keys.rs:40:21
+   |
+40 |             assert!(parse_token(t).is_none(), "{t}");
+   |                     ^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `parse_token` in this scope
+  --> crates\sekisho-core\src\keys.rs:47:17
+   |
+47 |         assert!(parse_token(&ok).is_some());
+   |                 ^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `parse_token` in this scope
+  --> crates\sekisho-core\src\keys.rs:61:21
+   |
+61 |             assert!(parse_token(&bad).is_none(), "{bad:?}");
+   |                     ^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `parse_token` in this scope
+  --> crates\sekisho-core\src\keys.rs:69:25
+   |
+69 |         let (id, got) = parse_token(&format!("sek_{ID}_{secret}")).unwrap();
+   |                         ^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `EnvKeyId` in this scope
+  --> crates\sekisho-core\src\keys.rs:76:20
+   |
+76 |         assert_eq!(EnvKeyId::parse(ID).unwrap().as_str(), ID);
+   |                    ^^^^^^^^ use of undeclared type `EnvKeyId`
+
+error[E0433]: cannot find type `EnvKeyId` in this scope
+  --> crates\sekisho-core\src\keys.rs:77:20
+   |
+77 |         assert_eq!(EnvKeyId::parse(ID).unwrap().to_string(), ID);
+   |                    ^^^^^^^^ use of undeclared type `EnvKeyId`
+
+error[E0433]: cannot find type `EnvKeyId` in this scope
+  --> crates\sekisho-core\src\keys.rs:79:21
+   |
+79 |             assert!(EnvKeyId::parse(bad).is_none(), "{bad}");
+   |                     ^^^^^^^^ use of undeclared type `EnvKeyId`
+
+error[E0425]: cannot find function `hash_secret` in this scope
+  --> crates\sekisho-core\src\keys.rs:86:13
+   |
+86 |             hash_secret("abc"),
+   |             ^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `effective_state` in this scope
+  --> crates\sekisho-core\src\keys.rs:98:20
+   |
+98 |         assert_eq!(effective_state(Some(now), true, Some(now), now), KeyState::Revoked);
+   |                    ^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `KeyState` in this scope
+  --> crates\sekisho-core\src\keys.rs:98:70
+   |
+98 |         assert_eq!(effective_state(Some(now), true, Some(now), now), KeyState::Revoked);
+   |                                                                      ^^^^^^^^ use of undeclared type `KeyState`
+
+error[E0425]: cannot find function `effective_state` in this scope
+  --> crates\sekisho-core\src\keys.rs:99:20
+   |
+99 |         assert_eq!(effective_state(None, true, Some(now), now), KeyState::Expired); // expiry instant counts as expired
+   |                    ^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `KeyState` in this scope
+  --> crates\sekisho-core\src\keys.rs:99:65
+   |
+99 |         assert_eq!(effective_state(None, true, Some(now), now), KeyState::Expired); // expiry instant counts as expired
+   |                                                                 ^^^^^^^^ use of undeclared type `KeyState`
+
+error[E0425]: cannot find function `effective_state` in this scope
+   --> crates\sekisho-core\src\keys.rs:100:20
+    |
+100 |         assert_eq!(effective_state(None, true, None, now), KeyState::Suspended);
+    |                    ^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `KeyState` in this scope
+   --> crates\sekisho-core\src\keys.rs:100:60
+    |
+100 |         assert_eq!(effective_state(None, true, None, now), KeyState::Suspended);
+    |                                                            ^^^^^^^^ use of undeclared type `KeyState`
+
+error[E0425]: cannot find function `effective_state` in this scope
+   --> crates\sekisho-core\src\keys.rs:101:20
+    |
+101 |         assert_eq!(effective_state(None, false, None, now), KeyState::Active);
+    |                    ^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `KeyState` in this scope
+   --> crates\sekisho-core\src\keys.rs:101:61
+    |
+101 |         assert_eq!(effective_state(None, false, None, now), KeyState::Active);
+    |                                                             ^^^^^^^^ use of undeclared type `KeyState`
+
+error[E0425]: cannot find function `effective_state` in this scope
+   --> crates\sekisho-core\src\keys.rs:109:20
+    |
+109 |         assert_eq!(effective_state(None, false, Some(later), now), KeyState::Active);
+    |                    ^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `KeyState` in this scope
+   --> crates\sekisho-core\src\keys.rs:109:68
+    |
+109 |         assert_eq!(effective_state(None, false, Some(later), now), KeyState::Active);
+    |                                                                    ^^^^^^^^ use of undeclared type `KeyState`
+
+error[E0425]: cannot find function `effective_state` in this scope
+   --> crates\sekisho-core\src\keys.rs:111:20
+    |
+111 |         assert_eq!(effective_state(Some(later), false, None, now), KeyState::Revoked);
+    |                    ^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find type `KeyState` in this scope
+   --> crates\sekisho-core\src\keys.rs:111:68
+    |
+111 |         assert_eq!(effective_state(Some(later), false, None, now), KeyState::Revoked);
+    |                                                                    ^^^^^^^^ use of undeclared type `KeyState`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+ --> crates\sekisho-core\src\secret_box.rs:9:17
+  |
+9 |         let b = SecretBox::from_base64_key(&B64.encode([7u8; 32])).unwrap();
+  |                 ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:15:17
+   |
+15 |         assert!(SecretBox::from_base64_key("too-short").is_err());
+   |                 ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:20:17
+   |
+20 |         let b = SecretBox::from_base64_key(&B64.encode([7u8; 32])).unwrap();
+   |                 ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:29:17
+   |
+29 |         let b = SecretBox::from_base64_key(&B64.encode([7u8; 32])).unwrap();
+   |                 ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:30:21
+   |
+30 |         let other = SecretBox::from_base64_key(&B64.encode([8u8; 32])).unwrap();
+   |                     ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:44:17
+   |
+44 |         assert!(SecretBox::from_base64_key(&B64.encode([7u8; 31])).is_err());
+   |                 ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:45:17
+   |
+45 |         assert!(SecretBox::from_base64_key(&B64.encode([7u8; 33])).is_err());
+   |                 ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:46:17
+   |
+46 |         assert!(SecretBox::from_base64_key("").is_err());
+   |                 ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:47:17
+   |
+47 |         assert!(SecretBox::from_base64_key("!!!!").is_err());
+   |                 ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:49:17
+   |
+49 |         assert!(SecretBox::from_base64_key(&format!("{}\n", B64.encode([7u8; 32]))).is_ok());
+   |                 ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:55:17
+   |
+55 |         let b = SecretBox::from_base64_key(&key).unwrap();
+   |                 ^^^^^^^^^ use of undeclared type `SecretBox`
+
+error[E0433]: cannot find type `SecretBox` in this scope
+  --> crates\sekisho-core\src\secret_box.rs:59:19
+   |
+59 |         let err = SecretBox::from_base64_key(&bad_key).unwrap_err();
+   |                   ^^^^^^^^^ use of undeclared type `SecretBox`
+
+Some errors have detailed explanations: E0425, E0433.
+For more information about an error, try `rustc --explain E0425`.
+warning: `sekisho-core` (lib test) generated 2 warnings
+error: could not compile `sekisho-core` (lib test) due to 39 previous errors; 2 warnings emitted

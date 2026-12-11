@@ -1,0 +1,13 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.32s
+     Running tests\gateway_config.rs (target\debug\deps\gateway_config-e1a972ce2cae295e.exe)
+
+running 4 tests
+test versions_change_only_with_content ... ok
+test configs_are_sealed_at_rest ... ok
+test only_recent_versions_are_kept ... ok
+test concurrent_saves_of_one_config_make_one_version ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.30s
+

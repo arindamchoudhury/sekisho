@@ -1,0 +1,30 @@
+   Compiling slab v0.4.12
+   Compiling form_urlencoded v1.2.2
+   Compiling serde v1.0.229
+   Compiling tracing v0.1.44
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+   Compiling tokio v1.54.1
+   Compiling icu_normalizer v2.4.0
+   Compiling futures-util v0.3.34
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling hyper v1.12.0
+   Compiling tower v0.5.3
+   Compiling tower-http v0.6.11
+   Compiling hyper-util v0.1.21
+   Compiling reqwest v0.13.5
+warning: variable does not need to be mutable
+   --> crates\sekisho-e2e\tests\e2e.rs:273:9
+    |
+273 |     let mut time = async |path: &str, token: Option<&str>| {
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `sekisho-e2e` (test "e2e") generated 1 warning (run `cargo fix --test "e2e" -p sekisho-e2e` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.53s
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_e2e-48cb265bf09b89a2.exe)
+  Executable tests\e2e.rs (target\debug\deps\e2e-9fe3552eeeb858b2.exe)

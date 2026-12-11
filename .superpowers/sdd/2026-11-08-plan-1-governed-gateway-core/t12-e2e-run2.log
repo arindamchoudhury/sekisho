@@ -1,0 +1,40 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_e2e-48cb265bf09b89a2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-9fe3552eeeb858b2.exe)
+
+running 8 tests
+test budget_refuses_next_request_with_message ... ok
+test hooks_add_under_5ms_median ... median without hooks 8.6678ms, with hooks 10.9786ms
+ok
+test new_environment_live_under_5s ... ml-team-857688218200 live after 352.6949ms
+ok
+test revoke_cuts_running_stream_under_2s ... stream ended 996.7771ms after revocation; 3 content chunks
+ok
+test sekisho_down_requests_refused ...  Container sekisho-e2e-sekisho-1 Stopping 
+ Container sekisho-e2e-sekisho-1 Stopped 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-migrate-1 Starting 
+ Container sekisho-e2e-migrate-1 Started 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-sekisho-1 Starting 
+ Container sekisho-e2e-sekisho-1 Started 
+ok
+test sekisho_token_never_reaches_provider ... ok
+test spend_equals_catalog_price ... ok
+test unrelated_config_change_keeps_stream ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.18s
+
+   Doc-tests sekisho_e2e
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

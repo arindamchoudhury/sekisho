@@ -1,0 +1,32 @@
+   Compiling sqlx-core v0.9.0
+   Compiling num-bigint-dig v0.8.6
+   Compiling atoi v2.0.0
+   Compiling hyper-rustls v0.27.10
+   Compiling bollard v0.21.1
+   Compiling rsa v0.9.10
+   Compiling jsonwebtoken v11.1.0
+   Compiling sqlx-postgres v0.9.0
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling testcontainers v0.28.0
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+error[E0432]: unresolved imports `sekisho_store::SignIn`, `sekisho_store::SignInOutcome`
+ --> crates\sekisho-testkit\src\people.rs:3:21
+  |
+3 | use sekisho_store::{SignIn, SignInOutcome, Store};
+  |                     ^^^^^^  ^^^^^^^^^^^^^ no `SignInOutcome` in the root
+  |                     |
+  |                     no `SignIn` in the root
+
+error[E0599]: no method named `sign_in` found for reference `&Store` in the current scope
+  --> crates\sekisho-testkit\src\people.rs:19:17
+   |
+19 |     match store.sign_in(&sign_in, OffsetDateTime::now_utc()).await {
+   |                 ^^^^^^^ method not found in `&Store`
+
+Some errors have detailed explanations: E0432, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `sekisho-testkit` (lib) due to 2 previous errors

@@ -1,0 +1,32 @@
+   Compiling tokio v1.54.1
+   Compiling prost-derive v0.14.4
+   Compiling sqlx-core v0.9.0
+   Compiling num-bigint-dig v0.8.6
+   Compiling rsa v0.9.10
+   Compiling prost v0.14.4
+   Compiling jsonwebtoken v11.1.0
+   Compiling prost-types v0.14.4
+   Compiling prost-reflect v0.16.5
+   Compiling protox-parse v0.10.0
+   Compiling prost-build v0.14.4
+   Compiling sqlx-postgres v0.9.0
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling tonic-prost-build v0.14.6
+   Compiling tokio-util v0.7.20
+   Compiling tokio-stream v0.1.19
+   Compiling h2 v0.4.20
+   Compiling tower v0.5.3
+   Compiling protox v0.10.0
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling sqlx-macros-core v0.9.0
+   Compiling hyper v1.12.0
+   Compiling sqlx-macros v0.9.0
+   Compiling hyper-util v0.1.21
+   Compiling sqlx v0.9.0
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling axum v0.8.9
+   Compiling hyper-timeout v0.5.2
+   Compiling tonic v0.14.6
+   Compiling tonic-prost v0.14.6
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 25.55s

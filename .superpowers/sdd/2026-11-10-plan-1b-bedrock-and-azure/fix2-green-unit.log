@@ -1,0 +1,11 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.07s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_store-ec479f05bc5a13a7.exe)
+
+running 2 tests
+test address::tests::addresses_are_classified ... ok
+test address::tests::hosts_are_split_like_the_renderer ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+

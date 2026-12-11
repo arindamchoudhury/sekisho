@@ -1,0 +1,18 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+error[E0599]: no method named `to_usd_string` found for struct `money::MicroUsd` in the current scope
+   --> crates\sekisho-core\src\money.rs:127:40
+    |
+  8 | pub struct MicroUsd(pub i64);
+    | ------------------- method `to_usd_string` not found for this struct
+...
+127 |             assert_eq!(MicroUsd(micro).to_usd_string(), text);
+    |                                        ^^^^^^^^^^^^^
+    |
+help: there is a method `to_string` with a similar name
+    |
+127 -             assert_eq!(MicroUsd(micro).to_usd_string(), text);
+127 +             assert_eq!(MicroUsd(micro).to_string(), text);
+    |
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `sekisho-core` (lib test) due to 1 previous error

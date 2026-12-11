@@ -91,8 +91,9 @@ Global Constraints, Review Focus, test-first tasks and self-review.
   is half an hour of stack time, and a second green run proves little a
   first one didn't. A test whose timing is in doubt is repeated alone
   (a handful of times), not with the whole set.
-- Give commit steps explicit paths. Never include a private note (any path in
-  `.git/info/exclude`).
+- Give commit steps explicit paths. The plan, its ledger and the design are
+  tracked since 2026-12-11; commit them in their own commits, apart from
+  the code.
 
 ## After writing
 

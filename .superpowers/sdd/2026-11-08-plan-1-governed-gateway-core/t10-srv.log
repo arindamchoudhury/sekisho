@@ -1,0 +1,46 @@
+   Compiling tokio v1.54.1
+   Compiling either v1.19.0
+   Compiling futures-util v0.3.34
+   Compiling logos-codegen v0.16.1
+   Compiling url v2.5.8
+   Compiling miette v7.6.0
+   Compiling tempfile v3.27.0
+   Compiling petgraph v0.8.3
+   Compiling regex v1.13.1
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling jsonschema-value v0.60.1
+   Compiling clap v4.6.7
+   Compiling tracing-subscriber v0.3.23
+   Compiling itertools v0.14.0
+   Compiling jsonschema v0.60.1
+   Compiling logos-derive v0.16.1
+   Compiling logos v0.16.1
+   Compiling prost-derive v0.14.4
+   Compiling sqlx-core v0.9.0
+   Compiling prost v0.14.4
+   Compiling prost-types v0.14.4
+   Compiling protox-parse v0.10.0
+   Compiling prost-build v0.14.4
+   Compiling prost-reflect v0.16.5
+   Compiling tokio-util v0.7.20
+   Compiling tokio-stream v0.1.19
+   Compiling tonic-prost-build v0.14.6
+   Compiling h2 v0.4.20
+   Compiling tower v0.5.3
+   Compiling sqlx-postgres v0.9.0
+   Compiling protox v0.10.0
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling hyper v1.12.0
+   Compiling sqlx-macros-core v0.9.0
+   Compiling hyper-util v0.1.21
+   Compiling sqlx-macros v0.9.0
+   Compiling axum v0.8.9
+   Compiling hyper-timeout v0.5.2
+   Compiling sqlx v0.9.0
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling tonic v0.14.6
+   Compiling tonic-prost v0.14.6
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 39.54s

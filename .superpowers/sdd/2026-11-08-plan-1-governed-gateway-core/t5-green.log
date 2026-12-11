@@ -1,0 +1,16 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.64s
+     Running tests\budgets.rs (target\debug\deps\budgets-32ede18f753a3688.exe)
+
+running 9 tests
+test spend_resets_in_new_window ... ok
+test applicable_budgets_by_scope ... ok
+test rolling_window_counts_from_creation ... ok
+test charge_and_exhaust ... ok
+test charge_edge_cases ... ok
+test budget_crud_validation_and_notifications ... ok
+test concurrent_charges_across_budgets_in_any_order ... ok
+test concurrent_charges_are_not_lost ... ok
+test threshold_crossed_exactly_once ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.92s
+

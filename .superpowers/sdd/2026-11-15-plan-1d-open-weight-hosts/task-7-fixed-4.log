@@ -1,0 +1,20 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.56s
+     Running tests\scale.rs (target\debug\deps\scale-2fe2fd6651de2873.exe)
+
+running 1 test
+
+thread 'many_environments_add_no_latency' (25948) panicked at crates\sekisho-e2e\tests\scale.rs:45:9:
+assertion `left == right` failed: via-scale-first-58589302300
+  left: 404
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test many_environments_add_no_latency ... FAILED
+
+failures:
+
+failures:
+    many_environments_add_no_latency
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.47s
+
+error: test failed, to rerun pass `-p sekisho-e2e --test scale`

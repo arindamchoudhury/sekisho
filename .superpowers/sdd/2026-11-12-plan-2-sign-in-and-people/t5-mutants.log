@@ -1,0 +1,75 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.99s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_hooks-90ba400ae32271a4.exe)
+
+running 23 tests
+test catalog::tests::every_kind_has_its_catalog_name ... ok
+test tally::tests::a_report_of_the_start_count_is_stale ... ok
+test catalog::tests::the_copy_is_agentgateways_file ... ok
+test tally::tests::finished_tallies_nobody_watches_go_soon ... ok
+test tally::tests::old_tallies_are_swept ... ok
+test tally::tests::usage_and_bookkeeping_events_add_nothing ... ok
+test tokens::tests::answer_tokens_round ... ok
+test tokens::tests::claude_versions_scale_like_agentgateway ... ok
+test tally::tests::an_estimate_refuses_a_late_report ... ok
+test tally::tests::start_records_once_and_replaces_the_usage ... ok
+test tally::tests::a_request_side_start_never_replaces_reported_counts ... ok
+test tally::tests::the_sweep_keeps_watched_tallies_and_estimates ... ok
+test tally::tests::wait_returns_a_finished_tally_once ... ok
+test catalog::tests::catalog_prices_known_models ... ok
+test tally::tests::wait_times_out_without_finish ... ok
+test tally::tests::a_report_takes_the_tally_first ... ok
+test tally::tests::an_unreported_stream_is_taken_after_its_end_and_the_grace ... ok
+test tally::tests::a_stream_that_never_ends_is_taken_after_the_longest_wait ... ok
+test tokens::tests::count_text_counts_o200k_tokens ... ok
+test tally::tests::each_format_yields_the_providers_counts ... ok
+test tally::tests::split_events_are_counted_once ... ok
+test tally::tests::each_format_yields_its_answer_text ... ok
+test tally::tests::a_stream_that_keeps_sending_is_not_cut_short ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+
+     Running tests\authz.rs (target\debug\deps\authz-851af04590b6620c.exe)
+
+running 15 tests
+test budget_exhausted_is_429_with_message ... ok
+test budget_check_failure_fails_closed ... ok
+test revoked_key_is_403_reason_revoked ... ok
+test a_key_whose_owner_lost_access_is_403_invalid_until_access_returns ... FAILED
+test a_session_without_access_is_403_no_access ... ok
+test authz_rejects_malformed_and_foreign_credentials ... ok
+test a_session_token_is_allowed_and_names_its_person ... ok
+test a_new_users_first_request_is_found ... ok
+test an_ended_session_or_disabled_user_is_401_session_ended ... FAILED
+test person_budgets_refuse_a_session ... ok
+test environment_comes_from_the_route_not_the_path ... ok
+test suspended_and_revoked_keys_are_refused ... ok
+test authz_allows_active_key ... ok
+test forged_and_foreign_tokens_are_refused ... ok
+test only_applicable_budgets_refuse ... ok
+
+failures:
+
+---- a_key_whose_owner_lost_access_is_403_invalid_until_access_returns stdout ----
+
+thread 'a_key_whose_owner_lost_access_is_403_invalid_until_access_returns' (11744) panicked at crates\sekisho-hooks\tests\authz.rs:624:5:
+assertion `left == right` failed: null
+  left: (200, "")
+ right: (403, "invalid")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- an_ended_session_or_disabled_user_is_401_session_ended stdout ----
+
+thread 'an_ended_session_or_disabled_user_is_401_session_ended' (25068) panicked at crates\sekisho-hooks\tests\authz.rs:594:5:
+assertion `left == right` failed: null
+  left: (200, "")
+ right: (401, "session_ended")
+
+
+failures:
+    a_key_whose_owner_lost_access_is_403_invalid_until_access_returns
+    an_ended_session_or_disabled_user_is_401_session_ended
+
+test result: FAILED. 13 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.74s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test authz`

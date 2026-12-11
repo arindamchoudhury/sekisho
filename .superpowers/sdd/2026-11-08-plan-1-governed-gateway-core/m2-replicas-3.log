@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s
+     Running tests\api.rs (target\debug\deps\api-eb4c6a0142b9e3f5.exe)
+
+running 1 test
+test two_replicas_never_roll_the_config_back ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 3.28s
+

@@ -1,0 +1,28 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.44s
+     Running tests\api.rs (target\debug\deps\api-ddeee2ab986c7132.exe)
+
+running 1 test
+test owners_and_persons_are_user_ids ... FAILED
+
+failures:
+
+---- owners_and_persons_are_user_ids stdout ----
+
+thread 'owners_and_persons_are_user_ids' (9948) panicked at crates\sekisho-server\tests\api.rs:523:5:
+assertion `left == right` failed: {"error":"validation","message":"some fields are invalid","fields":[{"field":"owner","message":"name the environment's owner (a user ID)"}]}
+  left: (422, Null)
+ right: (200, String("c5b82c34-a2eb-4285-be07-affa369a42eb"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    owners_and_persons_are_user_ids
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 20 filtered out; finished in 2.32s
+
+error: test failed, to rerun pass `-p sekisho-server --test api`

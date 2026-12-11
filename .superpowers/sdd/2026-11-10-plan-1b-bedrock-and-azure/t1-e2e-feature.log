@@ -1,0 +1,10 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.23s
+     Running tests\providers_models.rs (target\debug\deps\providers_models-5fb287fab0d2033d.exe)
+
+running 1 test
+test an_e2e_build_lets_cloud_credentials_reach_a_mock ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 7.27s
+

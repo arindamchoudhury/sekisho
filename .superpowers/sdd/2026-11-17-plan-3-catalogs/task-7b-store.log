@@ -1,0 +1,44 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.52s
+     Running tests\catalog.rs (C:\Users\arind\Projects\sekisho\target\debug\deps\catalog-b4b76b8853bb51a3.exe)
+
+running 20 tests
+test a_failed_sync_changes_no_entry ... ok
+test identical_files_are_stored_once ... ok
+test changing_the_url_needs_the_token_again ... ok
+test a_first_sync_applies_itself ... ok
+test a_source_a_toolkit_uses_cannot_be_deleted ... ok
+test a_toolkit_naming_no_entry_or_two_is_refused ... FAILED
+test a_source_is_added_with_a_sealed_token ... ok
+test quarantine_is_kept_with_its_history ... ok
+test only_one_replica_claims_a_source ... ok
+test a_later_sync_waits_for_apply ... ok
+test deleting_a_source_deletes_its_entries ... ok
+test an_unchanged_digest_makes_no_revision ... ok
+test refused_and_removed_entries_keep_their_revision ... ok
+test owners_must_be_enabled_users ... ok
+test bare_references_resolve_or_name_the_sources ... ok
+test a_toolkit_update_waits_for_apply ... ok
+test registry_passwords_are_sealed ... ok
+test sync_reports_never_hold_the_token ... ok
+test toolkit_members_are_bound_at_sync ... ok
+test toolkit_references_stay_bound ... ok
+
+failures:
+
+---- a_toolkit_naming_no_entry_or_two_is_refused stdout ----
+
+thread 'a_toolkit_naming_no_entry_or_two_is_refused' (5152) panicked at crates\sekisho-store\tests\catalog.rs:1150:10:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_toolkit_naming_no_entry_or_two_is_refused
+
+test result: FAILED. 19 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.72s
+
+error: test failed, to rerun pass `--test catalog`

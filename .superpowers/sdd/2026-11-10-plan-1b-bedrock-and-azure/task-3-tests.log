@@ -1,0 +1,116 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.75s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_gateway-8e144d69cf563491.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\agent.rs (target\debug\deps\agent-2dc368bfdc766b04.exe)
+
+running 9 tests
+test https_is_refused_at_start ... ok
+test write_atomic_creates_a_missing_file ... ok
+test write_atomic_replaces_whole_file ... ok
+test writes_new_versions ... ok
+test follows_a_server_whose_versions_went_back ... ok
+test wrong_token_writes_nothing_and_retries ... ok
+test keeps_last_good_on_server_error_and_bad_yaml ... ok
+test unreachable_server_keeps_the_file ... ok
+test an_instant_unchanged_answer_does_not_spin ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests\render.rs (target\debug\deps\render-0bd8d690004732f2.exe)
+
+running 23 tests
+test debug_output_hides_provider_keys ... ok
+test hooks_fail_closed_by_default ... ok
+test each_format_names_its_model_endpoints ... ok
+test render_is_deterministic ... ok
+test each_route_names_its_environment_to_the_hook ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test usd_strings_are_exact ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test routes_match_only_posts ... ok
+test fail_open_option_switches_modes ... ok
+test basic_matches_golden_and_schema ... ok
+test env_without_models_renders_no_routes ... ok
+test each_hook_fails_open_on_its_own ... ok
+test mutation_is_rejected_by_schema ... ok
+test validation_errors_never_echo_config_values ... ok
+test built_in_kinds_with_a_base_url_always_get_a_path_prefix ... ok
+test routes_follow_the_provider_format ... ok
+test cloud_identity_gets_explicit_auth_even_with_a_base_url ... ok
+test every_kind_renders_sorted_and_valid ... ok
+test cloud_credentials_never_render_for_other_kinds ... ok
+test bare_route_skips_the_hooks ... ok
+test each_credential_renders_its_backend_auth ... ok
+test bedrock_and_azure_render_their_provider_blocks ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests\snapshot.rs (target\debug\deps\snapshot-2f0359db8c487803.exe)
+
+running 2 tests
+test bedrock_routes_carry_their_credential_and_format ... ok
+test snapshot_reflects_the_store ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.87s
+
+   Doc-tests sekisho_gateway
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.65s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_server-888a43bfbd4de4dd.exe)
+
+running 7 tests
+test config::tests::a_missing_value_names_its_variable ... ok
+test config::tests::charge_secret_is_derived_from_the_gateway_token ... ok
+test config::tests::debug_hides_secrets ... ok
+test config::tests::defaults_apply ... ok
+test config::tests::the_bare_route_needs_an_e2e_build ... ok
+test config::tests::invalid_values_name_their_variable_without_echoing_secrets ... ok
+test config::tests::fail_open_and_bare_route_map_to_render_options ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\sekisho-f95635740e0791ff.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api.rs (target\debug\deps\api-1d967befd726875c.exe)
+
+running 19 tests
+test provider_credentials_and_formats_are_validated ... ok
+test admin_routes_need_bootstrap_token ... ok
+test provider_key_never_returned ... ok
+test provider_secrets_never_returned ... ok
+test key_token_shown_once ... ok
+test bedrock_and_azure_providers_round_trip ... ok
+test gateway_config_needs_gateway_token ... ok
+test private_addresses_need_the_setting ... ok
+test budgets_and_status ... ok
+test long_poll_returns_204_when_unchanged ... ok
+test moving_a_provider_needs_its_secret_again ... ok
+test validation_errors_are_422_with_fields ... ok
+test missed_changes_are_published_by_the_timer ... ok
+test switching_to_cloud_identity_republishes_without_the_key ... ok
+test an_agent_ahead_of_the_database_gets_the_newest ... ok
+test long_poll_wakes_when_config_changes ... ok
+test providers_models_and_environments_round_trip ... ok
+test config_version_bumps_on_env_change_only ... ok
+test provider_key_rotation_reaches_the_gateway ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.59s
+
+   Doc-tests sekisho_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

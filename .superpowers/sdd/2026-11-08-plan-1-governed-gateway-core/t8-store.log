@@ -1,0 +1,10 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.12s
+     Running tests\environments_keys.rs (target\debug\deps\environments_keys-7ae630931d3c3dfb.exe)
+
+running 1 test
+test auth_snapshot_has_every_key_and_environment ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 1.88s
+

@@ -1,0 +1,71 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.31s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_gateway-5fb0b9ae218cd9b5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\agent.rs (target\debug\deps\agent-7c4ef1d1f6aa2d94.exe)
+
+running 9 tests
+test https_is_refused_at_start ... ok
+test write_atomic_creates_a_missing_file ... ok
+test write_atomic_replaces_whole_file ... ok
+test wrong_token_writes_nothing_and_retries ... ok
+test writes_new_versions ... ok
+test follows_a_server_whose_versions_went_back ... ok
+test keeps_last_good_on_server_error_and_bad_yaml ... ok
+test an_instant_unchanged_answer_does_not_spin ... ok
+test unreachable_server_keeps_the_file ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests\render.rs (target\debug\deps\render-91c68d3060ec32b9.exe)
+
+running 27 tests
+test debug_output_hides_provider_keys ... ok
+test an_environment_without_models_renders_no_entries ... ok
+test each_provider_is_written_once ... ok
+test base_urls_render_without_user_info_query_or_fragment ... ok
+test client_headers_never_choose_the_environment ... ok
+test basic_matches_golden_and_schema ... ok
+test each_hook_fails_open_on_its_own ... ok
+test descriptors_name_the_person ... ok
+test descriptors_report_each_measure ... ok
+test charges_read_the_environment_from_metadata ... ok
+test client_credentials_are_removed_before_the_provider ... ok
+test a_cloud_provider_without_its_setting_never_validates ... ok
+test usd_strings_are_exact ... ok
+test hooks_fail_closed_by_default ... ok
+test fail_open_option_switches_modes ... ok
+test model_entries_match_their_environment ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test only_two_queries_pass_the_rule ... ok
+test inline_catalog_carries_cache_rates ... ok
+test render_is_deterministic ... ok
+test cloud_credentials_never_render_for_other_kinds ... ok
+test mutation_is_rejected_by_schema ... ok
+test each_kind_renders_its_provider_block ... ok
+test bare_route_skips_the_hooks ... ok
+test validation_errors_never_echo_config_values ... ok
+test each_credential_renders_its_auth ... ok
+test built_in_kinds_get_their_base_path ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests\snapshot.rs (target\debug\deps\snapshot-aa5e538ad5396b79.exe)
+
+running 3 tests
+test a_bedrock_provider_carries_its_credential_and_region ... ok
+test a_credential_renders_with_the_settings_saved_with_it ... ok
+test snapshot_reflects_the_store ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.28s
+
+   Doc-tests sekisho_gateway
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

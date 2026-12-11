@@ -1,0 +1,53 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.72s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_cli-e73e7ee4e59f1489.exe)
+
+running 8 tests
+test config::tests::e2e_plain_http_reaches_any_host_only_when_asked ... ok
+test config::tests::a_path_is_kept_without_its_slash ... ok
+test credentials::tests::errors_never_hold_the_stored_bytes ... ok
+test credentials::tests::no_keyring_falls_back_to_memory ... ok
+test credentials::tests::tokens_are_saved_in_one_write ... ok
+test config::tests::config_round_trips_and_is_private ... ok
+test config::tests::sekisho_url_comes_first ... ok
+test credentials::tests::windows_entries_stay_on_this_machine ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests\sign_in.rs (target\debug\deps\sign_in-20185ec1a4eb6590.exe)
+
+running 9 tests
+test server_urls_are_https_or_loopback ... ok
+test sekisho_key_wins_and_needs_no_config ... ok
+test redirects_are_never_followed ... ok
+test the_browser_flow_checks_state ... ok
+test logout_revokes_and_forgets ... ok
+test an_access_token_is_reused_until_near_expiry ... FAILED
+test concurrent_refreshes_use_the_token_once ... FAILED
+test tokens_never_reach_logs_or_errors ... ok
+test the_device_flow_signs_in ... ok
+
+failures:
+
+---- an_access_token_is_reused_until_near_expiry stdout ----
+
+thread 'an_access_token_is_reused_until_near_expiry' (26700) panicked at crates\sekisho-cli\tests\sign_in.rs:233:5:
+assertion `left != right` failed: not refreshed 4 minutes before expiry
+  left: Session(<hidden>)
+ right: Session(<hidden>)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- concurrent_refreshes_use_the_token_once stdout ----
+
+thread 'concurrent_refreshes_use_the_token_once' (20828) panicked at crates\sekisho-cli\tests\sign_in.rs:261:5:
+assertion `left != right` failed
+  left: Session(<hidden>)
+ right: Session(<hidden>)
+
+
+failures:
+    an_access_token_is_reused_until_near_expiry
+    concurrent_refreshes_use_the_token_once
+
+test result: FAILED. 7 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.19s
+
+error: test failed, to rerun pass `-p sekisho-cli --test sign_in`

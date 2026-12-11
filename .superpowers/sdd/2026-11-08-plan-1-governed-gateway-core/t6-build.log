@@ -1,0 +1,38 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+error[E0716]: temporary value dropped while borrowed
+   --> crates\sekisho-gateway\tests\render.rs:126:26
+    |
+126 |     let route = &routes(&parse(&ratelimit))[0]["policies"];
+    |                          ^^^^^^^^^^^^^^^^^                - temporary value is freed at the end of this statement
+    |                          |
+    |                          creates a temporary value which is freed while still in use
+127 |     assert_eq!(
+128 |         (&route["extAuthz"]["failureMode"], &route["remoteRateLimit"]["failureMode"], &route["extProc"]["failureMode"]),
+    |           ----- borrow later used here
+    |
+help: consider using a `let` binding to create a longer lived value
+    |
+126 ~     let binding = parse(&ratelimit);
+127 ~     let route = &routes(&binding)[0]["policies"];
+    |
+
+error[E0716]: temporary value dropped while borrowed
+   --> crates\sekisho-gateway\tests\render.rs:132:26
+    |
+132 |     let route = &routes(&parse(&extproc))[0]["policies"];
+    |                          ^^^^^^^^^^^^^^^                - temporary value is freed at the end of this statement
+    |                          |
+    |                          creates a temporary value which is freed while still in use
+133 |     assert_eq!(
+134 |         (&route["remoteRateLimit"]["failureMode"], &route["extProc"]["failureMode"]),
+    |           ----- borrow later used here
+    |
+help: consider using a `let` binding to create a longer lived value
+    |
+132 ~     let binding = parse(&extproc);
+133 ~     let route = &routes(&binding)[0]["policies"];
+    |
+
+For more information about this error, try `rustc --explain E0716`.
+error: could not compile `sekisho-gateway` (test "render") due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...

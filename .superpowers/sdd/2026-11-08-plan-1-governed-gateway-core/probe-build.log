@@ -1,0 +1,4 @@
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.26s
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_e2e-8e4c8468df43bff5.exe)
+  Executable tests\e2e.rs (target\debug\deps\e2e-59ea0b6d32982d3b.exe)

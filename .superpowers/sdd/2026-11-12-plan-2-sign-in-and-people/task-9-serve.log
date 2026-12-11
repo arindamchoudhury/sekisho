@@ -1,0 +1,3 @@
+[2m2026-11-14T14:22:41.192341Z[0m [32m INFO[0m [2msekisho_server::app[0m[2m:[0m gateway config published [3mversion[0m[2m=[0m1
+[2m2026-11-14T14:22:41.192998Z[0m [32m INFO[0m [2msekisho[0m[2m:[0m listening [3madmin[0m[2m=[0m127.0.0.1:18080 [3mhooks_http[0m[2m=[0m127.0.0.1:19080 [3mhooks_grpc[0m[2m=[0m127.0.0.1:19081
+[2m2026-11-14T14:22:43.239003Z[0m [33m WARN[0m [2msekisho_server::app[0m[2m:[0m couldn't register with Dex; trying again [3merror[0m[2m=[0mDex is unreachable: gRPC Unavailable: tcp connect error

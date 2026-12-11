@@ -1,0 +1,98 @@
+   Compiling hashbrown v0.17.1
+   Compiling num-traits v0.2.19
+   Compiling serde_json v1.0.154
+   Compiling indexmap v2.14.2
+   Compiling zerocopy v0.8.63
+   Compiling getrandom v0.3.4
+   Compiling regex-automata v0.4.18
+   Compiling ahash v0.8.12
+   Compiling ref-cast v1.0.27
+   Compiling ref-cast-impl v1.0.27
+   Compiling unicode-general-category v1.1.0
+   Compiling jsonschema-value v0.60.2
+   Compiling borrow-or-share v0.2.4
+   Compiling bit-vec v0.8.0
+   Compiling strum_macros v0.28.0
+   Compiling outref v0.5.2
+   Compiling num-cmp v0.1.0
+   Compiling bit-set v0.8.0
+   Compiling bytecount v0.6.9
+   Compiling micromap v0.3.0
+   Compiling vsimd v0.8.0
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling jsonschema-regex v0.60.2
+   Compiling email_address v0.2.9
+   Compiling unsafe-libyaml v0.2.11
+   Compiling data-encoding v2.11.1
+   Compiling fluent-uri v0.4.1
+   Compiling uuid-simd v0.8.0
+   Compiling sqlx-core v0.9.0
+   Compiling num-integer v0.1.47
+   Compiling num-complex v0.4.6
+   Compiling atoi v2.0.0
+   Compiling h2 v0.4.20
+   Compiling tower v0.5.3
+   Compiling serde_yaml_ng v0.10.0
+   Compiling num-bigint v0.4.8
+   Compiling num-iter v0.1.46
+   Compiling strum v0.28.0
+   Compiling regex v1.13.1
+   Compiling axum v0.8.9
+   Compiling docker_credential v1.4.0
+   Compiling num-rational v0.4.2
+   Compiling fancy-regex v0.19.2
+   Compiling parse-display-derive v0.11.0
+   Compiling num v0.4.3
+   Compiling fraction v0.17.0
+   Compiling sqlx-postgres v0.9.0
+   Compiling parse-display v0.11.0
+   Compiling referencing v0.60.2
+   Compiling jsonschema v0.60.2
+   Compiling hyper v1.12.0
+   Compiling hyper-util v0.1.21
+   Compiling sqlx-macros-core v0.9.0
+   Compiling hyper-timeout v0.5.2
+   Compiling hyper-rustls v0.27.10
+   Compiling hyper-named-pipe v0.1.1
+   Compiling tonic v0.14.6
+   Compiling sqlx-macros v0.9.0
+   Compiling tonic-prost v0.14.6
+   Compiling bollard-buildkit-proto v0.8.1
+   Compiling sqlx v0.9.0
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling bollard-stubs v1.53.1-rc.29.3.1
+   Compiling bollard v0.21.1
+   Compiling testcontainers v0.28.0
+error[E0432]: unresolved imports `sekisho_gateway::EnvRoutes`, `sekisho_gateway::GatewaySnapshot`, `sekisho_gateway::HookTargets`, `sekisho_gateway::ModelRoute`, `sekisho_gateway::PricedModel`, `sekisho_gateway::build_snapshot`
+ --> crates\sekisho-gateway\tests\snapshot.rs:6:23
+  |
+6 | use sekisho_gateway::{EnvRoutes, GatewaySnapshot, HookTargets, ModelRoute, PricedModel, build_snapshot};
+  |                       ^^^^^^^^^  ^^^^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^^^^^ no `build_snapshot` in the root
+  |                       |          |                |            |           |
+  |                       |          |                |            |           no `PricedModel` in the root
+  |                       |          |                |            no `ModelRoute` in the root
+  |                       |          |                no `HookTargets` in the root
+  |                       |          no `GatewaySnapshot` in the root
+  |                       no `EnvRoutes` in the root
+
+error[E0432]: unresolved imports `sekisho_gateway::EnvRoutes`, `sekisho_gateway::GatewaySnapshot`, `sekisho_gateway::HookTargets`, `sekisho_gateway::ModelRoute`, `sekisho_gateway::PricedModel`, `sekisho_gateway::RenderOptions`, `sekisho_gateway::render`, `sekisho_gateway::usd`, `sekisho_gateway::validate`
+ --> crates\sekisho-gateway\tests\render.rs:5:5
+  |
+5 |     EnvRoutes, GatewaySnapshot, HookTargets, ModelRoute, PricedModel, RenderOptions, render, usd,
+  |     ^^^^^^^^^  ^^^^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^  ^^^ no `usd` in the root
+  |     |          |                |            |           |            |              |
+  |     |          |                |            |           |            |              no `render` in the root
+  |     |          |                |            |           |            no `RenderOptions` in the root
+  |     |          |                |            |           no `PricedModel` in the root
+  |     |          |                |            no `ModelRoute` in the root
+  |     |          |                no `HookTargets` in the root
+  |     |          no `GatewaySnapshot` in the root
+  |     no `EnvRoutes` in the root
+6 |     validate,
+  |     ^^^^^^^^ no `validate` in the root
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `sekisho-gateway` (test "render") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `sekisho-gateway` (test "snapshot") due to 1 previous error

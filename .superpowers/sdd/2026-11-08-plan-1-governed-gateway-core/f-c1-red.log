@@ -1,0 +1,241 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:11:22
+   |
+11 |     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), None);
+   |                      ^^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:41:18
+   |
+41 |     pub async fn gateway_config_after(&self, after: i64) -> Result<Option<(i64, String)>> {
+   |                  ^^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+11 -     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), None);
+11 +     assert_eq!(store.gateway_config_after(0).await.unwrap(), None);
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:12:20
+   |
+12 |     let v1 = store.save_gateway_config(&sb, "binds: []\n").await.unwrap();
+   |                    ^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:12:18
+   |
+12 |     pub async fn save_gateway_config(&self, yaml: &str) -> Result<i64> {
+   |                  ^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+12 -     let v1 = store.save_gateway_config(&sb, "binds: []\n").await.unwrap();
+12 +     let v1 = store.save_gateway_config("binds: []\n").await.unwrap();
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:14:22
+   |
+14 |     assert_eq!(store.save_gateway_config(&sb, "binds: []\n").await.unwrap(), v1); // same content
+   |                      ^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:12:18
+   |
+12 |     pub async fn save_gateway_config(&self, yaml: &str) -> Result<i64> {
+   |                  ^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+14 -     assert_eq!(store.save_gateway_config(&sb, "binds: []\n").await.unwrap(), v1); // same content
+14 +     assert_eq!(store.save_gateway_config("binds: []\n").await.unwrap(), v1); // same content
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:15:20
+   |
+15 |     let v2 = store.save_gateway_config(&sb, "binds: [] # changed\n").await.unwrap();
+   |                    ^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:12:18
+   |
+12 |     pub async fn save_gateway_config(&self, yaml: &str) -> Result<i64> {
+   |                  ^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+15 -     let v2 = store.save_gateway_config(&sb, "binds: [] # changed\n").await.unwrap();
+15 +     let v2 = store.save_gateway_config("binds: [] # changed\n").await.unwrap();
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:17:22
+   |
+17 |     assert_eq!(store.save_gateway_config(&sb, "binds: []\n").await.unwrap(), v2 + 1); // back again is a change
+   |                      ^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:12:18
+   |
+12 |     pub async fn save_gateway_config(&self, yaml: &str) -> Result<i64> {
+   |                  ^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+17 -     assert_eq!(store.save_gateway_config(&sb, "binds: []\n").await.unwrap(), v2 + 1); // back again is a change
+17 +     assert_eq!(store.save_gateway_config("binds: []\n").await.unwrap(), v2 + 1); // back again is a change
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:20:22
+   |
+20 |     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), Some((latest, "binds: []\n".into())));
+   |                      ^^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:41:18
+   |
+41 |     pub async fn gateway_config_after(&self, after: i64) -> Result<Option<(i64, String)>> {
+   |                  ^^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+20 -     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), Some((latest, "binds: []\n".into())));
+20 +     assert_eq!(store.gateway_config_after(0).await.unwrap(), Some((latest, "binds: []\n".into())));
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:21:22
+   |
+21 |     assert_eq!(store.gateway_config_after(&sb, v1).await.unwrap().unwrap().0, latest); // newest, not next
+   |                      ^^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:41:18
+   |
+41 |     pub async fn gateway_config_after(&self, after: i64) -> Result<Option<(i64, String)>> {
+   |                  ^^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+21 -     assert_eq!(store.gateway_config_after(&sb, v1).await.unwrap().unwrap().0, latest); // newest, not next
+21 +     assert_eq!(store.gateway_config_after(v1).await.unwrap().unwrap().0, latest); // newest, not next
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:22:22
+   |
+22 |     assert_eq!(store.gateway_config_after(&sb, latest).await.unwrap(), None);
+   |                      ^^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:41:18
+   |
+41 |     pub async fn gateway_config_after(&self, after: i64) -> Result<Option<(i64, String)>> {
+   |                  ^^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+22 -     assert_eq!(store.gateway_config_after(&sb, latest).await.unwrap(), None);
+22 +     assert_eq!(store.gateway_config_after(latest).await.unwrap(), None);
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:31:25
+   |
+31 |     let version = store.save_gateway_config(&sb, yaml).await.unwrap();
+   |                         ^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:12:18
+   |
+12 |     pub async fn save_gateway_config(&self, yaml: &str) -> Result<i64> {
+   |                  ^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+31 -     let version = store.save_gateway_config(&sb, yaml).await.unwrap();
+31 +     let version = store.save_gateway_config(yaml).await.unwrap();
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:38:22
+   |
+38 |     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), Some((version, yaml.into())));
+   |                      ^^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:41:18
+   |
+41 |     pub async fn gateway_config_after(&self, after: i64) -> Result<Option<(i64, String)>> {
+   |                  ^^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+38 -     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), Some((version, yaml.into())));
+38 +     assert_eq!(store.gateway_config_after(0).await.unwrap(), Some((version, yaml.into())));
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:42:28
+   |
+42 |     assert!(matches!(store.gateway_config_after(&other, 0).await, Err(StoreError::Secret(_))));
+   |                            ^^^^^^^^^^^^^^^^^^^^ ------ unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:41:18
+   |
+41 |     pub async fn gateway_config_after(&self, after: i64) -> Result<Option<(i64, String)>> {
+   |                  ^^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+42 -     assert!(matches!(store.gateway_config_after(&other, 0).await, Err(StoreError::Secret(_))));
+42 +     assert!(matches!(store.gateway_config_after(0).await, Err(StoreError::Secret(_))));
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:50:24
+   |
+50 |         latest = store.save_gateway_config(&sb, &format!("binds: [] # {n}\n")).await.unwrap();
+   |                        ^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:12:18
+   |
+12 |     pub async fn save_gateway_config(&self, yaml: &str) -> Result<i64> {
+   |                  ^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+50 -         latest = store.save_gateway_config(&sb, &format!("binds: [] # {n}\n")).await.unwrap();
+50 +         latest = store.save_gateway_config(&format!("binds: [] # {n}\n")).await.unwrap();
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:58:22
+   |
+58 |     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), Some((latest, "binds: [] # 24\n".into())));
+   |                      ^^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:41:18
+   |
+41 |     pub async fn gateway_config_after(&self, after: i64) -> Result<Option<(i64, String)>> {
+   |                  ^^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+58 -     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), Some((latest, "binds: [] # 24\n".into())));
+58 +     assert_eq!(store.gateway_config_after(0).await.unwrap(), Some((latest, "binds: [] # 24\n".into())));
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> crates\sekisho-store\tests\gateway_config.rs:68:41
+   |
+68 |             tokio::spawn(async move { s.save_gateway_config(&sb, "binds: [] # replicas\n").await })
+   |                                         ^^^^^^^^^^^^^^^^^^^ --- unexpected argument #1 of type `&SecretBox`
+   |
+note: method defined here
+  --> crates\sekisho-store\src\gateway_config.rs:12:18
+   |
+12 |     pub async fn save_gateway_config(&self, yaml: &str) -> Result<i64> {
+   |                  ^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+   |
+68 -             tokio::spawn(async move { s.save_gateway_config(&sb, "binds: [] # replicas\n").await })
+68 +             tokio::spawn(async move { s.save_gateway_config("binds: [] # replicas\n").await })
+   |
+
+For more information about this error, try `rustc --explain E0061`.
+error: could not compile `sekisho-store` (test "gateway_config") due to 14 previous errors

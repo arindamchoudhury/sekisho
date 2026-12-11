@@ -1,0 +1,15 @@
+   Compiling num-conv v0.2.2
+   Compiling time-core v0.1.9
+    Checking deranged v0.5.9
+    Checking powerfmt v0.2.1
+    Checking memchr v2.8.3
+    Checking itoa v1.0.19
+    Checking serde_core v1.0.229
+    Checking zmij v1.0.23
+    Checking thiserror v2.0.21
+   Compiling time-macros v0.2.32
+    Checking time v0.3.55
+    Checking serde v1.0.229
+    Checking serde_json v1.0.154
+    Checking sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.01s

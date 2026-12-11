@@ -1,0 +1,58 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.87s
+     Running tests\render.rs (target\debug\deps\render-587b7246e56fc4c9.exe)
+
+running 17 tests
+test debug_output_hides_provider_keys ... ok
+test usd_strings_are_exact ... ok
+test hooks_fail_closed_by_default ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test each_format_names_its_model_endpoints ... FAILED
+test each_route_names_its_environment_to_the_hook ... ok
+test routes_match_only_posts ... FAILED
+test render_is_deterministic ... ok
+test fail_open_option_switches_modes ... ok
+test basic_matches_golden_and_schema ... ok
+test env_without_models_renders_no_routes ... ok
+test each_hook_fails_open_on_its_own ... ok
+test mutation_is_rejected_by_schema ... ok
+test built_in_kinds_with_a_base_url_always_get_a_path_prefix ... FAILED
+test every_kind_renders_sorted_and_valid ... ok
+test bare_route_skips_the_hooks ... ok
+
+failures:
+
+---- each_format_names_its_model_endpoints stdout ----
+
+thread 'each_format_names_its_model_endpoints' (13524) panicked at crates\sekisho-gateway\tests\render.rs:467:5:
+assertion `left == right` failed
+  left: Null
+ right: Object {"/v1/messages": String("messages"), "/v1/messages/count_tokens": String("anthropicTokenCount")}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- routes_match_only_posts stdout ----
+
+thread 'routes_match_only_posts' (4260) panicked at crates\sekisho-gateway\tests\render.rs:454:9:
+assertion `left == right` failed: "data-team-anthropic"
+  left: Null
+ right: "POST"
+
+---- built_in_kinds_with_a_base_url_always_get_a_path_prefix stdout ----
+
+thread 'built_in_kinds_with_a_base_url_always_get_a_path_prefix' (17640) panicked at crates\sekisho-gateway\tests\render.rs:511:5:
+assertion `left == right` failed
+  left: None
+ right: Some(String("/v1"))
+
+
+failures:
+    built_in_kinds_with_a_base_url_always_get_a_path_prefix
+    each_format_names_its_model_endpoints
+    routes_match_only_posts
+
+test result: FAILED. 14 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test render`

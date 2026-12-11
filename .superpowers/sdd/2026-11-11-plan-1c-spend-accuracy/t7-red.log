@@ -1,0 +1,301 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+error[E0425]: cannot find type `Start` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:303:30
+    |
+303 |     fn start(prompt: u64) -> Start {
+    |                              ^^^^^ not found in this scope
+    |
+help: there is an enum variant `std::io::SeekFrom::Start`; try using the variant's enum
+    |
+303 -     fn start(prompt: u64) -> Start {
+303 +     fn start(prompt: u64) -> std::io::SeekFrom {
+    |
+
+error[E0422]: cannot find struct, variant or union type `Start` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:304:9
+    |
+304 |         Start {
+    |         ^^^^^ not found in this scope
+    |
+help: consider importing this variant
+    |
+293 +     use std::io::SeekFrom::Start;
+    |
+
+error[E0599]: no method named `start` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:522:28
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `start` not found for this struct
+...
+522 |         assert_eq!(tallies.start("unknown", start(10)), Recorded::Unknown);
+    |                            ^^^^^ method not found in `tally::Tallies`
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `start`, perhaps you need to implement one of them:
+            candidate #1: `regex_syntax::ast::visitor::Visitor`
+            candidate #2: `regex_syntax::hir::visitor::Visitor`
+            candidate #3: `rustls::crypto::SupportedKxGroup`
+            candidate #4: `rustls::crypto::hash::Hash`
+            candidate #5: `testcontainers::runners::AsyncRunner`
+
+error[E0433]: cannot find type `Recorded` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:522:57
+    |
+522 |         assert_eq!(tallies.start("unknown", start(10)), Recorded::Unknown);
+    |                                                         ^^^^^^^^ use of undeclared type `Recorded`
+
+error[E0599]: no method named `start` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:524:28
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `start` not found for this struct
+...
+524 |         assert_eq!(tallies.start(&id, start(10)), Recorded::First);
+    |                            ^^^^^ method not found in `tally::Tallies`
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `start`, perhaps you need to implement one of them:
+            candidate #1: `regex_syntax::ast::visitor::Visitor`
+            candidate #2: `regex_syntax::hir::visitor::Visitor`
+            candidate #3: `rustls::crypto::SupportedKxGroup`
+            candidate #4: `rustls::crypto::hash::Hash`
+            candidate #5: `testcontainers::runners::AsyncRunner`
+
+error[E0433]: cannot find type `Recorded` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:524:51
+    |
+524 |         assert_eq!(tallies.start(&id, start(10)), Recorded::First);
+    |                                                   ^^^^^^^^ use of undeclared type `Recorded`
+
+error[E0599]: no method named `start` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:526:28
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `start` not found for this struct
+...
+526 |         assert_eq!(tallies.start(&id, start(12)), Recorded::Again);
+    |                            ^^^^^ method not found in `tally::Tallies`
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `start`, perhaps you need to implement one of them:
+            candidate #1: `regex_syntax::ast::visitor::Visitor`
+            candidate #2: `regex_syntax::hir::visitor::Visitor`
+            candidate #3: `rustls::crypto::SupportedKxGroup`
+            candidate #4: `rustls::crypto::hash::Hash`
+            candidate #5: `testcontainers::runners::AsyncRunner`
+
+error[E0433]: cannot find type `Recorded` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:526:51
+    |
+526 |         assert_eq!(tallies.start(&id, start(12)), Recorded::Again);
+    |                                                   ^^^^^^^^ use of undeclared type `Recorded`
+
+error[E0599]: no method named `unreported` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:529:14
+    |
+ 68 |   pub struct Tallies(Arc<Inner>);
+    |   ------------------ method `unreported` not found for this struct
+...
+528 |           let (recorded, _) = tallies
+    |  _____________________________-
+529 | |             .unreported(&id, Duration::ZERO, Duration::from_secs(1))
+    | |             -^^^^^^^^^^ method not found in `tally::Tallies`
+    | |_____________|
+    |
+
+error[E0599]: no method named `start` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:539:17
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `start` not found for this struct
+...
+539 |         tallies.start(&id, start(10));
+    |                 ^^^^^ method not found in `tally::Tallies`
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `start`, perhaps you need to implement one of them:
+            candidate #1: `regex_syntax::ast::visitor::Visitor`
+            candidate #2: `regex_syntax::hir::visitor::Visitor`
+            candidate #3: `rustls::crypto::SupportedKxGroup`
+            candidate #4: `rustls::crypto::hash::Hash`
+            candidate #5: `testcontainers::runners::AsyncRunner`
+
+error[E0599]: no method named `unreported` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:546:22
+    |
+ 68 |   pub struct Tallies(Arc<Inner>);
+    |   ------------------ method `unreported` not found for this struct
+...
+545 | /                 tallies
+546 | |                     .unreported(&id, Duration::from_millis(100), Duration::from_secs(5))
+    | |                     -^^^^^^^^^^ method not found in `tally::Tallies`
+    | |_____________________|
+    |
+
+error[E0599]: no method named `unreported` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:567:18
+    |
+ 68 |   pub struct Tallies(Arc<Inner>);
+    |   ------------------ method `unreported` not found for this struct
+...
+566 | /             tallies
+567 | |                 .unreported("unknown", Duration::ZERO, Duration::from_secs(5))
+    | |                 -^^^^^^^^^^ method not found in `tally::Tallies`
+    | |_________________|
+    |
+
+error[E0599]: no method named `start` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:579:21
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `start` not found for this struct
+...
+579 |             tallies.start(&id, start(10));
+    |                     ^^^^^ method not found in `tally::Tallies`
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `start`, perhaps you need to implement one of them:
+            candidate #1: `regex_syntax::ast::visitor::Visitor`
+            candidate #2: `regex_syntax::hir::visitor::Visitor`
+            candidate #3: `rustls::crypto::SupportedKxGroup`
+            candidate #4: `rustls::crypto::hash::Hash`
+            candidate #5: `testcontainers::runners::AsyncRunner`
+
+error[E0599]: no method named `unreported` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:584:26
+    |
+ 68 |   pub struct Tallies(Arc<Inner>);
+    |   ------------------ method `unreported` not found for this struct
+...
+583 | /                     tallies
+584 | |                         .unreported(&id, Duration::from_millis(300), Duration::from_secs(5))
+    | |                         -^^^^^^^^^^ method not found in `tally::Tallies`
+    | |_________________________|
+    |
+
+error[E0599]: no method named `reported` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:592:29
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `reported` not found for this struct
+...
+592 |             assert!(tallies.reported(&id), "after the end: {after_the_end}");
+    |                             ^^^^^^^^ method not found in `tally::Tallies`
+
+error[E0599]: no method named `reported` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:597:25
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `reported` not found for this struct
+...
+597 |         assert!(tallies.reported("unknown"));
+    |                         ^^^^^^^^ method not found in `tally::Tallies`
+
+error[E0599]: no method named `start` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:604:17
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `start` not found for this struct
+...
+604 |         tallies.start(&id, start(10));
+    |                 ^^^^^ method not found in `tally::Tallies`
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `start`, perhaps you need to implement one of them:
+            candidate #1: `regex_syntax::ast::visitor::Visitor`
+            candidate #2: `regex_syntax::hir::visitor::Visitor`
+            candidate #3: `rustls::crypto::SupportedKxGroup`
+            candidate #4: `rustls::crypto::hash::Hash`
+            candidate #5: `testcontainers::runners::AsyncRunner`
+
+error[E0599]: no method named `unreported` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:608:18
+    |
+ 68 |   pub struct Tallies(Arc<Inner>);
+    |   ------------------ method `unreported` not found for this struct
+...
+607 | /             tallies
+608 | |                 .unreported(&id, Duration::ZERO, Duration::from_secs(1))
+    | |                 -^^^^^^^^^^ method not found in `tally::Tallies`
+    | |_________________|
+    |
+
+error[E0599]: no method named `reported` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:612:26
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `reported` not found for this struct
+...
+612 |         assert!(!tallies.reported(&id), "already estimated");
+    |                          ^^^^^^^^ method not found in `tally::Tallies`
+
+error[E0599]: no method named `start` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:613:28
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `start` not found for this struct
+...
+613 |         assert_eq!(tallies.start(&id, start(10)), Recorded::Estimated);
+    |                            ^^^^^ method not found in `tally::Tallies`
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `start`, perhaps you need to implement one of them:
+            candidate #1: `regex_syntax::ast::visitor::Visitor`
+            candidate #2: `regex_syntax::hir::visitor::Visitor`
+            candidate #3: `rustls::crypto::SupportedKxGroup`
+            candidate #4: `rustls::crypto::hash::Hash`
+            candidate #5: `testcontainers::runners::AsyncRunner`
+
+error[E0433]: cannot find type `Recorded` in this scope
+   --> crates\sekisho-hooks\src\tally.rs:613:51
+    |
+613 |         assert_eq!(tallies.start(&id, start(10)), Recorded::Estimated);
+    |                                                   ^^^^^^^^ use of undeclared type `Recorded`
+
+error[E0599]: no method named `start` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:620:17
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `start` not found for this struct
+...
+620 |         tallies.start(&id, start(10));
+    |                 ^^^^^ method not found in `tally::Tallies`
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `start`, perhaps you need to implement one of them:
+            candidate #1: `regex_syntax::ast::visitor::Visitor`
+            candidate #2: `regex_syntax::hir::visitor::Visitor`
+            candidate #3: `rustls::crypto::SupportedKxGroup`
+            candidate #4: `rustls::crypto::hash::Hash`
+            candidate #5: `testcontainers::runners::AsyncRunner`
+
+error[E0599]: no method named `unreported` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:624:14
+    |
+ 68 |   pub struct Tallies(Arc<Inner>);
+    |   ------------------ method `unreported` not found for this struct
+...
+623 |           let (_, tally) = tallies
+    |  __________________________-
+624 | |             .unreported(&id, Duration::from_secs(5), Duration::from_millis(200))
+    | |             -^^^^^^^^^^ method not found in `tally::Tallies`
+    | |_____________|
+    |
+
+error[E0599]: no method named `reported` found for struct `tally::Tallies` in the current scope
+   --> crates\sekisho-hooks\src\tally.rs:631:26
+    |
+ 68 | pub struct Tallies(Arc<Inner>);
+    | ------------------ method `reported` not found for this struct
+...
+631 |         assert!(!tallies.reported(&id));
+    |                          ^^^^^^^^ method not found in `tally::Tallies`
+
+Some errors have detailed explanations: E0422, E0425, E0433, E0599.
+For more information about an error, try `rustc --explain E0422`.
+error: could not compile `sekisho-hooks` (lib test) due to 24 previous errors
+warning: build failed, waiting for other jobs to finish...
+EXIT 101

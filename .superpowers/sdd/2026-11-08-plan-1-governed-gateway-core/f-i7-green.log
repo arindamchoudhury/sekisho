@@ -1,0 +1,24 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.76s
+     Running tests\providers_models.rs (target\debug\deps\providers_models-881c3070d60cbc64.exe)
+
+running 15 tests
+test migrate_twice_is_harmless ... ok
+test model_requires_existing_provider ... ok
+test duplicate_provider_is_conflict ... ok
+test openai_compatible_models_need_prices ... ok
+test delete_provider_in_use_is_refused ... ok
+test changes_are_notified ... ok
+test provider_key_and_url_can_be_changed ... ok
+test provider_round_trip_and_lookups ... ok
+test provider_key_is_encrypted_and_readable ... ok
+test listener_stops_when_the_pool_closes ... ok
+test model_round_trip ... ok
+test inputs_are_validated ... ok
+test every_write_notifies_its_kind_and_failures_notify_nothing ... ok
+test listener_reports_everything_after_reconnect ... ok
+test provider_updates_are_validated ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.33s
+

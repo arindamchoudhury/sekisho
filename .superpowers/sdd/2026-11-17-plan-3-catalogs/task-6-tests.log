@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.27s
+     Running tests\catalog_sync.rs (target\debug\deps\catalog_sync-be4a00c82ec65dea.exe)
+
+running 15 tests
+test git_pins_the_checked_address ... ok
+test a_huge_repository_is_stopped ... ok
+test the_token_never_appears_in_errors_or_argv ... ok
+test git_goes_only_to_the_checked_address ... ok
+test the_scheduler_syncs_due_sources ... ok
+test the_v02_card_path_is_tried_after_a_404 ... ok
+test outside_fetches_never_follow_redirects_or_reach_metadata ... ok
+test an_unresolvable_image_refuses_its_entry ... ok
+test a_skills_source_syncs_and_applies_itself ... ok
+test an_unmoved_ref_is_unchanged ... ok
+test a_ref_and_a_folder_choose_what_is_read ... ok
+test a_moved_tag_is_an_update ... ok
+test a_new_commit_is_found_and_waits ... ok
+test agent_cards_are_pinned ... ok
+test image_tags_resolve_to_digests ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.64s
+

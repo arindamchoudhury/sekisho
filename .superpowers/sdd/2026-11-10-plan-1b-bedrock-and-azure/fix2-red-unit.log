@@ -1,0 +1,26 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.01s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_store-ec479f05bc5a13a7.exe)
+
+running 2 tests
+test address::tests::addresses_are_classified ... ok
+test address::tests::hosts_are_split_like_the_renderer ... FAILED
+
+failures:
+
+---- address::tests::hosts_are_split_like_the_renderer stdout ----
+
+thread 'address::tests::hosts_are_split_like_the_renderer' (9148) panicked at crates\sekisho-store\src\address.rs:202:13:
+assertion `left == right` failed: http://ollama:11434:11434/v1
+  left: Some(("ollama:11434", 11434))
+ right: None
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    address::tests::hosts_are_split_like_the_renderer
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p sekisho-store --lib`

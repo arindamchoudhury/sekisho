@@ -1,0 +1,78 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.11s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_gateway-b06ec07d48e76f99.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\agent.rs (target\debug\deps\agent-e82898067b19e953.exe)
+
+running 9 tests
+test https_is_refused_at_start ... ok
+test write_atomic_creates_a_missing_file ... ok
+test write_atomic_replaces_whole_file ... ok
+test writes_new_versions ... ok
+test follows_a_server_whose_versions_went_back ... ok
+test wrong_token_writes_nothing_and_retries ... ok
+test keeps_last_good_on_server_error_and_bad_yaml ... ok
+test an_instant_unchanged_answer_does_not_spin ... ok
+test unreachable_server_keeps_the_file ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests\render.rs (target\debug\deps\render-6729f108419532f2.exe)
+
+running 26 tests
+test debug_output_hides_provider_keys ... ok
+test basic_matches_golden_and_schema ... FAILED
+test hooks_fail_closed_by_default ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test each_route_names_its_environment_to_the_hook ... ok
+test each_format_names_its_model_endpoints ... ok
+test render_is_deterministic ... ok
+test routes_match_only_posts ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test usd_strings_are_exact ... ok
+test fail_open_option_switches_modes ... ok
+test env_without_models_renders_no_routes ... ok
+test descriptors_report_each_measure ... ok
+test inline_catalog_carries_cache_rates ... ok
+test each_hook_fails_open_on_its_own ... ok
+test mutation_is_rejected_by_schema ... ok
+test routes_follow_the_provider_format ... ok
+test cloud_identity_gets_explicit_auth_even_with_a_base_url ... ok
+test validation_errors_never_echo_config_values ... ok
+test built_in_kinds_with_a_base_url_always_get_a_path_prefix ... ok
+test environment_backends_tokenize ... ok
+test bare_route_skips_the_hooks ... FAILED
+test every_kind_renders_sorted_and_valid ... ok
+test cloud_credentials_never_render_for_other_kinds ... ok
+test each_credential_renders_its_backend_auth ... ok
+test bedrock_and_azure_render_their_provider_blocks ... ok
+
+failures:
+
+---- basic_matches_golden_and_schema stdout ----
+
+thread 'basic_matches_golden_and_schema' (668) panicked at crates\sekisho-gateway\tests\render.rs:284:5:
+assertion `left == right` failed
+  left: "config:\n  modelCatalog:\n  - inline:\n      providers:\n        mock:\n          models:\n            mock-model:\n              rates:\n                input: '3'\n                output: '15'\n                cacheRead: '1.5'\n                cacheWrite: '3'\nbinds:\n- port: 3000\n  listeners:\n  - name: sekisho\n    protocol: HTTP\n    routes:\n    - name: data-team-openai\n      matches:\n      - path:\n          pathPrefix: /env/data-team/openai\n        method: POST\n      policies:\n        requestHeaderModifier:\n          remove:\n          - x-api-key\n          - api-key\n          - x-goog-api-key\n        urlRewrite:\n          path:\n            prefix: /\n        extAuthz:\n          host: sekisho:9080\n          protocol:\n            http:\n              addRequestHeaders:\n                x-sekisho-env: '\"data-team\"'\n              metadata:\n                key: response.headers[\"x-sekisho-key\"]\n          includeRequestHeaders:\n          - authorization\n          failureMode: deny\n        remoteRateLimit:\n          host: sekisho:9081\n          domain: sekisho\n          failureMode: failClosed\n          descriptors:\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"input\"'\n            cost: llm.inputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"cache_read\"'\n            cost: llm.cachedInputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"cache_write\"'\n            cost: llm.cacheCreationInputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"output\"'\n            cost: llm.outputTokens\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            - key: model\n              value: llm.requestModel\n            - key: request\n              value: default(extproc.sekisho_request, \"\")\n            - key: measure\n              value: '\"catalog\"'\n            cost: int(llm.cost.total * 1000000.0 + 0.5)\n        extProc:\n          host: sekisho:9081\n          failureMode: failClosed\n          processingOptions:\n            requestBodyMode: none\n            responseBodyMode: fullDuplexStreamed\n      backends:\n      - ai:\n          name: mock\n          provider:\n            custom:\n              providerOverride: mock\n              formats:\n              - type: completions\n          tokenize: true\n          hostOverride: mock:8000\n          pathPrefix: /v1\n        policies:\n          ai:\n            routes:\n              /v1/chat/completions: completions\n              /v1/responses: responses\n          backendAuth:\n            key: mock-key\n          authorization:\n            rules:\n            - require: llm.requestModel in [\"mock-model\"]\n"
+ right: "config:\n  modelCatalog:\n  - inline:\n      providers:\n        mock:\n          models:\n            mock-model:\n              rates:\n                input: '3'\n                output: '15'\nbinds:\n- port: 3000\n  listeners:\n  - name: sekisho\n    protocol: HTTP\n    routes:\n    - name: data-team-openai\n      matches:\n      - path:\n          pathPrefix: /env/data-team/openai\n        method: POST\n      policies:\n        requestHeaderModifier:\n          remove:\n          - x-api-key\n          - api-key\n          - x-goog-api-key\n        urlRewrite:\n          path:\n            prefix: /\n        extAuthz:\n          host: sekisho:9080\n          protocol:\n            http:\n              addRequestHeaders:\n                x-sekisho-env: '\"data-team\"'\n              metadata:\n                key: response.headers[\"x-sekisho-key\"]\n          includeRequestHeaders:\n          - authorization\n          failureMode: deny\n        remoteRateLimit:\n          host: sekisho:9081\n          domain: sekisho\n          failureMode: failClosed\n          descriptors:\n          - type: tokens\n            entries:\n            - key: env\n              value: '\"data-team\"'\n            - key: key\n              value: extauthz.key\n            - key: secret\n              value: '\"test-charge-secret\"'\n            cost: int(llm.cost.total * 1000000.0)\n        extProc:\n          host: sekisho:9081\n          failureMode: failClosed\n          processingOptions:\n            requestBodyMode: none\n            responseBodyMode: fullDuplexStreamed\n      backends:\n      - ai:\n          name: mock\n          provider:\n            custom:\n              providerOverride: mock\n              formats:\n              - type: completions\n          hostOverride: mock:8000\n          pathPrefix: /v1\n        policies:\n          ai:\n            routes:\n              /v1/chat/completions: completions\n              /v1/responses: responses\n          backendAuth:\n            key: mock-key\n          authorization:\n            rules:\n            - require: llm.requestModel in [\"mock-model\"]\n"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- bare_route_skips_the_hooks stdout ----
+
+thread 'bare_route_skips_the_hooks' (23100) panicked at crates\sekisho-gateway\tests\render.rs:591:5:
+assertion `left == right` failed
+  left: Array [Object {"ai": Object {"name": String("azure"), "provider": Object {"azure": Object {"resourceName": String("my-resource"), "resourceType": String("openAI")}}}, "policies": Object {"ai": Object {"routes": Object {"/v1/chat/completions": String("completions"), "/v1/responses": String("responses")}}, "backendAuth": Object {"azure": Object {"implicit": Object {}}}, "authorization": Object {"rules": Array [Object {"require": String("llm.requestModel in [\"gpt-deployment\"]")}]}}}]
+ right: Array [Object {"ai": Object {"name": String("azure"), "provider": Object {"azure": Object {"resourceName": String("my-resource"), "resourceType": String("openAI")}}, "tokenize": Bool(true)}, "policies": Object {"ai": Object {"routes": Object {"/v1/chat/completions": String("completions"), "/v1/responses": String("responses")}}, "backendAuth": Object {"azure": Object {"implicit": Object {}}}, "authorization": Object {"rules": Array [Object {"require": String("llm.requestModel in [\"gpt-deployment\"]")}]}}}]
+
+
+failures:
+    bare_route_skips_the_hooks
+    basic_matches_golden_and_schema
+
+test result: FAILED. 24 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test render`

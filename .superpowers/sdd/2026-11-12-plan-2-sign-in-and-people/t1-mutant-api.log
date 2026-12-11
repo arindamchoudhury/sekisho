@@ -1,0 +1,24 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.87s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_server-c492d4c152dd5390.exe)
+
+running 1 test
+test api::keys::tests::every_key_state_has_its_api_name ... FAILED
+
+failures:
+
+---- api::keys::tests::every_key_state_has_its_api_name stdout ----
+
+thread 'api::keys::tests::every_key_state_has_its_api_name' (25552) panicked at crates\sekisho-server\src\api\keys.rs:127:9:
+assertion `left == right` failed
+  left: "suspended"
+ right: "invalid"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    api::keys::tests::every_key_state_has_its_api_name
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p sekisho-server --lib`

@@ -1,0 +1,15 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s
+     Running tests\catalogs.rs (target\debug\deps\catalogs-a638425451dfeefc.exe)
+
+running 8 tests
+test a_toolkit_reaches_the_environments_that_list_it ... ok
+test agent_cards_are_pinned_and_updates_wait ... ok
+test an_update_reaches_environments_only_when_applied ... ok
+test git_mode_round_trip ... ok
+test obot_catalogs_and_skills_appear ... ok
+test obot_virtual_servers_become_environments ... ok
+test plugins_and_apm_bundles_sync ... ok
+test quarantine_marks_every_environment ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 85.82s
+

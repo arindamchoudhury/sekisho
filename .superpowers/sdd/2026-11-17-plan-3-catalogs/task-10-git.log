@@ -1,0 +1,32 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.89s
+     Running tests\git_mode.rs (C:\Users\arind\Projects\sekisho\target\debug\deps\git_mode-add258386cc45477.exe)
+
+running 10 tests
+test a_proposal_is_checked_first ... ok
+test the_github_token_is_never_answered ... ok
+test git_mode_applies_the_repository ... ok
+test the_api_refuses_edits_in_git_mode ... ok
+test turning_git_mode_off_keeps_the_environments ... ok
+test a_delete_proposal_removes_the_file ... FAILED
+test each_new_commit_is_applied ... ok
+test a_sync_never_deletes_an_environment ... ok
+test a_bad_file_keeps_its_environment ... ok
+test a_proposal_opens_a_pull_request ... ok
+
+failures:
+
+---- a_delete_proposal_removes_the_file stdout ----
+
+thread 'a_delete_proposal_removes_the_file' (11040) panicked at crates\sekisho-server\tests\git_mode.rs:371:5:
+assertion `left == right` failed: {"error":"unavailable","message":"GitHub: committing the change: GitHub answered 422: the change couldn't be committed"}
+  left: 503
+ right: 201
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_delete_proposal_removes_the_file
+
+test result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.18s
+
+error: test failed, to rerun pass `--test git_mode`

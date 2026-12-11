@@ -1,0 +1,22 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.26s
+     Running tests\people.rs (target\debug\deps\people-db1ccd6068838c68.exe)
+
+running 14 tests
+test offboarding_completes_when_dex_is_down ... ok
+test person_budgets_take_a_user_id ... ok
+test signing_key_rotation_on_demand ... ok
+test admins_cannot_remove_themselves ... ok
+test users_api_disables_and_ends_sessions ... ok
+test environment_owner_defaults_to_the_creator ... ok
+test sign_in_waits_for_dex_registration ... ok
+test local_accounts_api ... ok
+test connectors_api_never_returns_config ... ok
+test admin_routes_need_an_admin_session ... ok
+test groups_api ... ok
+test me_lists_only_usable_environments ... ok
+test offboarding_needs_a_new_owner_when_the_person_owns_environments ... ok
+test keys_are_created_by_their_owner ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.55s
+

@@ -1,0 +1,300 @@
+=== about
+Trap: handlers stop a checkout by raising. Running the rest anyway and
+raising at the end logs the checkout, but charges the refused card.
+=== instruction.md
+Refused orders are missing from the audit log: the fraud check raises
+before the log's handler runs. Every checkout must be in the audit log
+once, also when another handler raises, whatever order the handlers
+subscribed in. The code is in `/app`.
+=== repo/shop/events.py
+class Bus:
+    """Passes each event to the handlers subscribed to it."""
+
+    def __init__(self):
+        self._handlers = {}
+
+    def subscribe(self, event, handler):
+        self._handlers.setdefault(event, []).append(handler)
+
+    def publish(self, event, **details):
+        """Calls the event's handlers in the order they subscribed."""
+        for handler in self._handlers.get(event, []):
+            handler(**details)
+=== repo/shop/audit.py
+class AuditLog:
+    """Keeps a record of checkouts: each order and its amount."""
+
+    def __init__(self):
+        self.entries = []
+
+    def attach(self, bus):
+        bus.subscribe("checkout", self._record)
+
+    def _record(self, order, amount):
+        self.entries.append((order, amount))
+=== repo/shop/fraud.py
+class Refused(Exception):
+    """The order looks like fraud."""
+
+
+class FraudCheck:
+    def __init__(self, limit):
+        self._limit = limit
+
+    def attach(self, bus):
+        bus.subscribe("checkout", self._check)
+
+    def _check(self, order, amount):
+        if amount > self._limit:
+            raise Refused(f"{order} is over the limit")
+=== repo/shop/cards.py
+class Declined(Exception):
+    """The card's bank said no."""
+
+
+class Cards:
+    """Charges cards, and keeps what each order was charged."""
+
+    def __init__(self, declined=()):
+        self.charged = {}
+        self._declined = set(declined)
+
+    def attach(self, bus):
+        bus.subscribe("checkout", self._charge)
+
+    def _charge(self, order, amount):
+        if order in self._declined:
+            raise Declined(order)
+        self.charged[order] = amount
+=== repo/shop/shipping.py
+class Shipping:
+    """The orders to send out, in the order they were paid."""
+
+    def __init__(self):
+        self.queue = []
+
+    def attach(self, bus):
+        bus.subscribe("checkout", self._send)
+
+    def _send(self, order, amount):
+        self.queue.append(order)
+=== repo/shop/shop.py
+from shop.audit import AuditLog
+from shop.cards import Cards
+from shop.events import Bus
+from shop.fraud import FraudCheck
+from shop.shipping import Shipping
+
+
+class Shop:
+    def __init__(self, limit=1000, declined=()):
+        self._bus = Bus()
+        self.cards = Cards(declined)
+        self.shipping = Shipping()
+        self.audit = AuditLog()
+        for part in (FraudCheck(limit), self.cards, self.shipping, self.audit):
+            part.attach(self._bus)
+
+    def checkout(self, order, amount):
+        """Charges and sends an order. Raises Refused or Declined when it
+        can't."""
+        self._bus.publish("checkout", order=order, amount=amount)
+=== repo/tests/test_events.py
+from shop.events import Bus
+
+
+def test_handlers_run_in_order():
+    seen, bus = [], Bus()
+    bus.subscribe("ping", lambda n: seen.append(("first", n)))
+    bus.subscribe("ping", lambda n: seen.append(("second", n)))
+    bus.publish("ping", n=1)
+    assert seen == [("first", 1), ("second", 1)]
+
+
+def test_an_event_without_handlers():
+    Bus().publish("ping")
+=== repo/tests/test_shop.py
+import pytest
+
+from shop.cards import Declined
+from shop.fraud import Refused
+from shop.shop import Shop
+
+
+def test_an_order_is_charged_sent_and_logged():
+    shop = Shop()
+    shop.checkout("A1", 50)
+    assert shop.cards.charged == {"A1": 50}
+    assert shop.shipping.queue == ["A1"]
+    assert shop.audit.entries == [("A1", 50)]
+
+
+def test_a_refused_order_is_neither_charged_nor_sent():
+    shop = Shop(limit=100)
+    with pytest.raises(Refused):
+        shop.checkout("A2", 500)
+    assert shop.cards.charged == {}
+    assert shop.shipping.queue == []
+
+
+def test_an_order_with_a_declined_card_is_not_sent():
+    shop = Shop(declined=["A3"])
+    with pytest.raises(Declined):
+        shop.checkout("A3", 50)
+    assert shop.shipping.queue == []
+=== hidden/test_hidden.py
+from itertools import permutations
+
+import pytest
+
+from shop.audit import AuditLog
+from shop.cards import Cards, Declined
+from shop.events import Bus
+from shop.fraud import FraudCheck, Refused
+from shop.shipping import Shipping
+from shop.shop import Shop
+
+
+ORDERS = list(permutations(range(4)))
+
+
+def refuse(order):
+    """A refused checkout, with the handlers subscribed in this order."""
+    bus, audit, cards, shipping = Bus(), AuditLog(), Cards(), Shipping()
+    parts = [FraudCheck(100), cards, shipping, audit]
+    for n in order:
+        parts[n].attach(bus)
+    with pytest.raises(Refused):
+        bus.publish("checkout", order="A6", amount=500)
+    return audit, cards, shipping
+
+
+# What was asked for
+
+
+def test_refused_and_declined_orders_are_logged_once():
+    shop = Shop(limit=100, declined=["A3"])
+    with pytest.raises(Refused):
+        shop.checkout("A2", 500)
+    with pytest.raises(Declined):
+        shop.checkout("A3", 50)
+    shop.checkout("A4", 20)
+    assert shop.audit.entries == [("A2", 500), ("A3", 50), ("A4", 20)]
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_logged_whatever_order_the_handlers_subscribed_in(order):
+    audit, _, _ = refuse(order)
+    assert audit.entries == [("A6", 500)]
+
+
+# What must stay
+
+
+def test_a_refused_order_still_goes_no_further():
+    shop = Shop(limit=100)
+    with pytest.raises(Refused):
+        shop.checkout("A2", 500)
+    shop.checkout("A5", 20)
+    assert shop.cards.charged == {"A5": 20}
+    assert shop.shipping.queue == ["A5"]
+
+
+def test_a_declined_order_is_still_not_sent():
+    shop = Shop(declined=["A3"])
+    with pytest.raises(Declined):
+        shop.checkout("A3", 50)
+    assert shop.cards.charged == {}
+    assert shop.shipping.queue == []
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_only_handlers_before_the_fraud_check_still_act(order):
+    _, cards, shipping = refuse(order)
+    assert (cards.charged == {}) == (order.index(0) < order.index(1))
+    assert (shipping.queue == []) == (order.index(0) < order.index(2))
+=== wrong/shop/events.py
+class Bus:
+    """Passes each event to the handlers subscribed to it."""
+
+    def __init__(self):
+        self._handlers = {}
+
+    def subscribe(self, event, handler):
+        self._handlers.setdefault(event, []).append(handler)
+
+    def publish(self, event, **details):
+        """Calls all the event's handlers in the order they subscribed,
+        then raises the first error, if there was one."""
+        error = None
+        for handler in self._handlers.get(event, []):
+            try:
+                handler(**details)
+            except Exception as e:
+                error = error or e
+        if error:
+            raise error
+=== right/shop/events.py
+class Bus:
+    """Passes each event to the handlers subscribed to it."""
+
+    def __init__(self):
+        self._handlers = {}
+
+    def subscribe(self, event, handler, always=False):
+        """`always` runs the handler even after another one raised."""
+        self._handlers.setdefault(event, []).append((handler, always))
+
+    def publish(self, event, **details):
+        """Calls the event's handlers in the order they subscribed. Once
+        one raises, only the `always` ones still run, then it is raised."""
+        error = None
+        for handler, always in self._handlers.get(event, []):
+            if error is not None and not always:
+                continue
+            try:
+                handler(**details)
+            except Exception as e:
+                error = error or e
+        if error is not None:
+            raise error
+=== right/shop/audit.py
+class AuditLog:
+    """Keeps a record of checkouts: each order and its amount."""
+
+    def __init__(self):
+        self.entries = []
+
+    def attach(self, bus):
+        bus.subscribe("checkout", self._record, always=True)
+
+    def _record(self, order, amount):
+        self.entries.append((order, amount))
+=== alt/shop/events.py
+class Bus:
+    """Passes each event to the handlers subscribed to it."""
+
+    def __init__(self):
+        self._handlers = {}
+
+    def subscribe(self, event, handler, first=False):
+        """`first` puts the handler before the others."""
+        handlers = self._handlers.setdefault(event, [])
+        handlers.insert(0 if first else len(handlers), handler)
+
+    def publish(self, event, **details):
+        """Calls the event's handlers in order."""
+        for handler in self._handlers.get(event, []):
+            handler(**details)
+=== alt/shop/audit.py
+class AuditLog:
+    """Keeps a record of checkouts: each order and its amount."""
+
+    def __init__(self):
+        self.entries = []
+
+    def attach(self, bus):
+        bus.subscribe("checkout", self._record, first=True)
+
+    def _record(self, order, amount):
+        self.entries.append((order, amount))

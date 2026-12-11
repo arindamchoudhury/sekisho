@@ -1,0 +1,12 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.52s
+     Running tests\cache.rs (target\debug\deps\cache-00beae3227b71fb5.exe)
+
+running 5 tests
+test refresh_stops_when_the_cache_is_dropped ... ok
+test safety_net_catches_unannounced_changes ... ok
+test load_reflects_the_store ... ok
+test changes_reach_the_cache ... ok
+test revocation_reaches_other_replica_within_one_second ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.87s
+

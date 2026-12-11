@@ -1,0 +1,68 @@
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+error[E0609]: no field `public_url` on type `Settings`
+   --> crates\sekisho-server\src\config.rs:296:31
+    |
+296 |         assert_eq!(c.settings.public_url.as_str(), "https://sekisho.example.com/");
+    |                               ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `bootstrap_token`, `gateway_token`, `hooks`, `render`, `long_poll`, `republish`
+
+error[E0609]: no field `dex` on type `config::ServerConfig`
+   --> crates\sekisho-server\src\config.rs:297:22
+    |
+297 |         assert_eq!(c.dex.issuer.as_str(), "https://sekisho.example.com/dex");
+    |                      ^^^ unknown field
+    |
+    = note: available fields are: `database_url`, `secret_box`, `listen`, `hooks_http_listen`, `hooks_grpc_listen`, `settings`
+
+error[E0609]: no field `dex` on type `config::ServerConfig`
+   --> crates\sekisho-server\src\config.rs:298:22
+    |
+298 |         assert_eq!(c.dex.http_url.as_str(), "https://sekisho.example.com/");
+    |                      ^^^ unknown field
+    |
+    = note: available fields are: `database_url`, `secret_box`, `listen`, `hooks_http_listen`, `hooks_grpc_listen`, `settings`
+
+error[E0609]: no field `dex` on type `config::ServerConfig`
+   --> crates\sekisho-server\src\config.rs:299:22
+    |
+299 |         assert_eq!(c.dex.grpc, "dex:5557");
+    |                      ^^^ unknown field
+    |
+    = note: available fields are: `database_url`, `secret_box`, `listen`, `hooks_http_listen`, `hooks_grpc_listen`, `settings`
+
+error[E0609]: no field `admin_groups` on type `Settings`
+   --> crates\sekisho-server\src\config.rs:300:28
+    |
+300 |         assert!(c.settings.admin_groups.is_empty());
+    |                            ^^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `bootstrap_token`, `gateway_token`, `hooks`, `render`, `long_poll`, `republish`
+
+error[E0609]: no field `public_url` on type `Settings`
+   --> crates\sekisho-server\src\config.rs:307:31
+    |
+307 |         assert_eq!(c.settings.public_url.as_str(), "https://sekisho.example.com/sekisho");
+    |                               ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `bootstrap_token`, `gateway_token`, `hooks`, `render`, `long_poll`, `republish`
+
+error[E0609]: no field `dex` on type `config::ServerConfig`
+   --> crates\sekisho-server\src\config.rs:308:22
+    |
+308 |         assert_eq!(c.dex.http_url.as_str(), "http://dex:5556/");
+    |                      ^^^ unknown field
+    |
+    = note: available fields are: `database_url`, `secret_box`, `listen`, `hooks_http_listen`, `hooks_grpc_listen`, `settings`
+
+error[E0609]: no field `admin_groups` on type `Settings`
+   --> crates\sekisho-server\src\config.rs:309:31
+    |
+309 |         assert_eq!(c.settings.admin_groups, vec!["platform", "acme:admins"]);
+    |                               ^^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `bootstrap_token`, `gateway_token`, `hooks`, `render`, `long_poll`, `republish`
+
+For more information about this error, try `rustc --explain E0609`.
+error: could not compile `sekisho-server` (lib test) due to 8 previous errors
+warning: build failed, waiting for other jobs to finish...

@@ -1,0 +1,36 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.31s
+     Running tests\agent.rs (target\debug\deps\agent-04848dd20079069f.exe)
+
+running 7 tests
+test https_is_refused_at_start ... ok
+test write_atomic_creates_a_missing_file ... ok
+test write_atomic_replaces_whole_file ... ok
+test writes_new_versions ... FAILED
+test keeps_last_good_on_server_error_and_bad_yaml ... FAILED
+test wrong_token_writes_nothing_and_retries ... ok
+test unreachable_server_keeps_the_file ... ok
+
+failures:
+
+---- writes_new_versions stdout ----
+
+thread 'writes_new_versions' (8236) panicked at crates\sekisho-gateway\tests\agent.rs:97:20:
+range end index 3 out of range for slice of length 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- keeps_last_good_on_server_error_and_bad_yaml stdout ----
+
+thread 'keeps_last_good_on_server_error_and_bad_yaml' (2876) panicked at crates\sekisho-gateway\tests\agent.rs:113:5:
+assertion `left == right` failed
+  left: Some("binds: 3\n")
+ right: Some("binds: [] # v1\n")
+
+
+failures:
+    keeps_last_good_on_server_error_and_bad_yaml
+    writes_new_versions
+
+test result: FAILED. 5 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test agent`

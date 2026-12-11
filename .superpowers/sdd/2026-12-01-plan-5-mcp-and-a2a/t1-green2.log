@@ -1,0 +1,11 @@
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.47s
+     Running tests\e2e.rs (target\debug\build\sekisho-e2e/fd66e3054008a969\out\e2e-fd66e3054008a969.exe)
+
+running 1 test
+the mock's stream ended: {"closed":true,"id":"bedrock-cut-760971366200","of":20,"sent":5}
+charged 324 micro-USD; expected 303..=3299
+test a_cut_off_bedrock_stream_is_charged_an_estimate ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 18.13s
+

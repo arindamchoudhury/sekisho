@@ -1,0 +1,31 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.97s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_core-b70d0abf724b9292.exe)
+
+running 17 tests
+test formats::tests::every_kind_maps_to_its_format ... ok
+test formats::tests::provider_formats ... ok
+test money::tests::usd_display ... ok
+test money::tests::usd_ordering ... ok
+test formats::tests::provider_kind_wire_names ... ok
+test money::tests::usd_parsing ... ok
+test names::tests::env_name_rules ... ok
+test money::tests::usd_parsing_edges ... ok
+test names::tests::env_name_edges ... ok
+test names::tests::model_name_rules ... ok
+test names::tests::provider_name_rules ... ok
+test window::tests::calendar_week_starts_monday ... ok
+test window::tests::rolling_week_is_7_days_and_month_is_30_days ... ok
+test window::tests::calendar_month_rolls_over_at_utc_midnight ... ok
+test window::tests::calendar_day_is_the_utc_date ... ok
+test window::tests::rolling_window_aligns_to_creation ... ok
+test window::tests::rolling_window_before_creation_does_not_panic ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

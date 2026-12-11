@@ -17,11 +17,12 @@ chosen by model, one `llm:` block, Sekisho's model checks), plan 3
 (the delivery CLI for the eight coding tools) are built and merged; plans
 5–8 are next, each written just before it starts.
 
-## Maintainers' private notes (not in Git)
+## Maintainers' private notes
 
-The design and plans are working notes kept outside Git, so a fresh clone
-doesn't have them. Without them, the README and the code are the source of
-truth. Where a maintainer has them:
+The design and plans are working notes in `.private/`. Since the repository
+went private (the owner's decision, 2026-12-11) they are tracked in Git,
+with `CLAUDE.local.md` and the plans' ledgers in `.superpowers/`. They are
+still never part of the public documentation. Where they are:
 
 | What | Path |
 |---|---|
@@ -34,24 +35,26 @@ truth. Where a maintainer has them:
 
 ## Rules
 
-1. **Private notes are never committed** and never linked from the README.
-   They all live in `.private/`. Each maintainer excludes them in
-   `.git/info/exclude` with `/.private/`, `/CLAUDE.local.md` and, as a safety
-   net, `/docs/superpowers/`. The superpowers skills save specs and plans to
+1. **Private notes stay out of the public documentation.** They live in
+   `.private/` and are committed like the code (the owner's decision,
+   2026-12-11, once the repository went private), but never linked from
+   the README or `docs/`. The superpowers skills save specs and plans to
    `docs/superpowers/` by default: save them to `.private/superpowers/`
-   instead, and ignore those skills' "commit the doc" steps.
-   If `.git` is ever re-created, restore these lines before the first
-   `git add`. Before committing, check `git status --short --ignored`.
+   instead. `.git/info/exclude` keeps `/docs/superpowers/` as a safety
+   net. **Before the repository is made public again,** `.private/`,
+   `CLAUDE.local.md` and `.superpowers/` must leave Git and its history.
 2. **Tracked files:** `README.md`; `LICENSE` (the official Apache-2.0 text,
    SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`);
    `.claude/` (this file and the project skills); `docs/`, the public
-   documentation of what works today (never `docs/superpowers/`); the code.
+   documentation of what works today (never `docs/superpowers/`); the code;
+   `.private/`, `CLAUDE.local.md` and `.superpowers/` (rule 1).
    Each change updates the pages it affects in `docs/`, in the same
    commit; the README describes the whole release and links there.
-3. **`.claude/` is public**, shared with everyone who clones the repo. Keep
-   secrets, personal details and notes about one person's machine out of it.
-   Put those in `CLAUDE.local.md` at the repo root, which Claude Code loads
-   after this file.
+3. **`.claude/` is tracked in Git: write it as if it were public**, as it was until 2026-12-11
+   and may be again. Keep secrets, personal details and notes about one
+   person's machine out of it. Put those in `CLAUDE.local.md` at the repo
+   root, which Claude Code loads after this file. No file in Git, private
+   notes included, ever holds a secret.
 4. **Ask before acting on Git or GitHub:** commit, push, force-push, add a
    remote, or create, rename or delete a GitHub repo only after the user's
    explicit yes.

@@ -1,0 +1,11 @@
+   Compiling axum-core v0.5.6
+   Compiling tower v0.5.3
+   Compiling axum v0.8.9
+   Compiling tonic v0.14.6
+   Compiling tonic-prost v0.14.6
+   Compiling bollard-buildkit-proto v0.8.1
+   Compiling bollard-stubs v1.53.1-rc.29.3.1
+   Compiling bollard v0.21.1
+   Compiling testcontainers v0.28.0
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 33.59s

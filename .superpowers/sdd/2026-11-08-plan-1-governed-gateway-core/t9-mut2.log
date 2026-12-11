@@ -1,0 +1,30 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.51s
+     Running tests\authz.rs (target\debug\deps\authz-9972f99465cea5ae.exe)
+
+running 7 tests
+test budget_check_failure_fails_closed ... ok
+test authz_rejects_malformed_and_foreign_credentials ... FAILED
+test budget_exhausted_is_429_with_message ... ok
+test authz_allows_active_key ... ok
+test revoked_key_is_403_reason_revoked ... ok
+test suspended_and_revoked_keys_are_refused ... ok
+test only_applicable_budgets_refuse ... ok
+
+failures:
+
+---- authz_rejects_malformed_and_foreign_credentials stdout ----
+
+thread 'authz_rejects_malformed_and_foreign_credentials' (23316) panicked at crates\sekisho-hooks\tests\authz.rs:139:9:
+assertion `left == right` failed: Some("Bearer sek_gj3wjlxtxkuk_6sVjYQwejnmGW60QxOEc9mOK-zphH2mU-gnBNKepk1s")
+  left: 200
+ right: 403
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    authz_rejects_malformed_and_foreign_credentials
+
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.99s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test authz`

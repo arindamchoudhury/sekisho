@@ -1,0 +1,32 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.42s
+     Running tests\dex.rs (target\debug\deps\dex-462b6be6e5111f43.exe)
+
+running 11 tests
+test an_unreachable_dex_is_unavailable ... ok
+test connectors_need_dex_s_flag ... ok
+test connectors_round_trip ... ok
+test revoking_the_refresh_token_ends_the_dex_sign_in ... ok
+test a_local_password_signs_in_with_federated_ids ... ok
+test a_second_sign_in_replaces_the_first_refresh_token ... ok
+test a_silent_dex_times_out_as_unavailable ... ok
+test sign_in_checks_the_verifier_and_the_nonce ... ok
+test ensure_client_is_idempotent_and_replaces_a_wrong_secret ... ok
+test refresh_is_refused_once_the_password_is_deleted ... FAILED
+test refresh_rotates_the_token_and_keeps_the_identity ... ok
+
+failures:
+
+---- refresh_is_refused_once_the_password_is_deleted stdout ----
+
+thread 'refresh_is_refused_once_the_password_is_deleted' (8272) panicked at crates\sekisho-auth\tests\dex.rs:101:5:
+Err(Unavailable("HTTP 500 from the token endpoint: invalid_request"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    refresh_is_refused_once_the_password_is_deleted
+
+test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.17s
+
+error: test failed, to rerun pass `-p sekisho-auth --test dex`

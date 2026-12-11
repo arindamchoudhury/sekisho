@@ -1,0 +1,168 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.09s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_server-8bfd685d7baa19a3.exe)
+
+running 9 tests
+test api::keys::tests::every_key_state_has_its_api_name ... ok
+test config::tests::the_bare_route_needs_an_e2e_build ... ok
+test config::tests::defaults_apply ... ok
+test config::tests::debug_hides_secrets ... ok
+test config::tests::invalid_values_name_their_variable_without_echoing_secrets ... ok
+test config::tests::charge_secret_is_derived_from_the_gateway_token ... ok
+test config::tests::fail_open_and_bare_route_map_to_render_options ... ok
+test config::tests::a_missing_value_names_its_variable ... ok
+test config::tests::new_settings_are_required_and_checked ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\sekisho-cd6eebb7886dc16a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api.rs (target\debug\deps\api-de20ca4d6d1bc05e.exe)
+
+running 19 tests
+test missed_changes_are_published_by_the_timer ... FAILED
+test key_token_shown_once ... FAILED
+test config_version_bumps_on_env_change_only ... FAILED
+test provider_key_never_returned ... FAILED
+test model_cache_prices_round_trip ... FAILED
+test long_poll_wakes_when_config_changes ... FAILED
+test an_agent_ahead_of_the_database_gets_the_newest ... FAILED
+test bedrock_and_azure_providers_round_trip ... FAILED
+test provider_secrets_never_returned ... FAILED
+test gateway_config_needs_gateway_token ... FAILED
+test provider_key_rotation_reaches_the_gateway ... FAILED
+test long_poll_returns_204_when_unchanged ... FAILED
+test budgets_and_status ... FAILED
+test validation_errors_are_422_with_fields ... FAILED
+test switching_to_cloud_identity_republishes_without_the_key ... FAILED
+test providers_models_and_environments_round_trip ... FAILED
+test private_addresses_need_the_setting ... FAILED
+test moving_a_provider_needs_its_secret_again ... FAILED
+test provider_credentials_and_formats_are_validated ... FAILED
+
+failures:
+
+---- missed_changes_are_published_by_the_timer stdout ----
+
+thread 'missed_changes_are_published_by_the_timer' (3436) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- key_token_shown_once stdout ----
+
+thread 'key_token_shown_once' (21196) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- config_version_bumps_on_env_change_only stdout ----
+
+thread 'config_version_bumps_on_env_change_only' (18592) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- provider_key_never_returned stdout ----
+
+thread 'provider_key_never_returned' (8008) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- model_cache_prices_round_trip stdout ----
+
+thread 'model_cache_prices_round_trip' (18296) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- long_poll_wakes_when_config_changes stdout ----
+
+thread 'long_poll_wakes_when_config_changes' (20008) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- an_agent_ahead_of_the_database_gets_the_newest stdout ----
+
+thread 'an_agent_ahead_of_the_database_gets_the_newest' (21116) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- bedrock_and_azure_providers_round_trip stdout ----
+
+thread 'bedrock_and_azure_providers_round_trip' (4136) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- provider_secrets_never_returned stdout ----
+
+thread 'provider_secrets_never_returned' (2192) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- gateway_config_needs_gateway_token stdout ----
+
+thread 'gateway_config_needs_gateway_token' (7380) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- provider_key_rotation_reaches_the_gateway stdout ----
+
+thread 'provider_key_rotation_reaches_the_gateway' (18260) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- long_poll_returns_204_when_unchanged stdout ----
+
+thread 'long_poll_returns_204_when_unchanged' (16980) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- budgets_and_status stdout ----
+
+thread 'budgets_and_status' (12384) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- validation_errors_are_422_with_fields stdout ----
+
+thread 'validation_errors_are_422_with_fields' (20268) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- switching_to_cloud_identity_republishes_without_the_key stdout ----
+
+thread 'switching_to_cloud_identity_republishes_without_the_key' (16812) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- providers_models_and_environments_round_trip stdout ----
+
+thread 'providers_models_and_environments_round_trip' (21252) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- private_addresses_need_the_setting stdout ----
+
+thread 'private_addresses_need_the_setting' (17504) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- moving_a_provider_needs_its_secret_again stdout ----
+
+thread 'moving_a_provider_needs_its_secret_again' (21080) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+---- provider_credentials_and_formats_are_validated stdout ----
+
+thread 'provider_credentials_and_formats_are_validated' (7200) panicked at crates\sekisho-testkit\src\lib.rs:55:10:
+start postgres:18 (is Docker running?): Client(CreateContainer(HyperLegacyError { err: hyper_util::client::legacy::Error(Connect, Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }) }))
+
+
+failures:
+    an_agent_ahead_of_the_database_gets_the_newest
+    bedrock_and_azure_providers_round_trip
+    budgets_and_status
+    config_version_bumps_on_env_change_only
+    gateway_config_needs_gateway_token
+    key_token_shown_once
+    long_poll_returns_204_when_unchanged
+    long_poll_wakes_when_config_changes
+    missed_changes_are_published_by_the_timer
+    model_cache_prices_round_trip
+    moving_a_provider_needs_its_secret_again
+    private_addresses_need_the_setting
+    provider_credentials_and_formats_are_validated
+    provider_key_never_returned
+    provider_key_rotation_reaches_the_gateway
+    provider_secrets_never_returned
+    providers_models_and_environments_round_trip
+    switching_to_cloud_identity_republishes_without_the_key
+    validation_errors_are_422_with_fields
+
+test result: FAILED. 0 passed; 19 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+error: test failed, to rerun pass `-p sekisho-server --test api`

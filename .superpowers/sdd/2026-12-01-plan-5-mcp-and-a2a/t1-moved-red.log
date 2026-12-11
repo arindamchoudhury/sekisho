@@ -1,0 +1,32 @@
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.27s
+     Running tests\e2e.rs (target\debug\build\sekisho-e2e/fd66e3054008a969\out\e2e-fd66e3054008a969.exe)
+
+running 1 test
+ Container sekisho-e2e-moved-model-1 Stopping 
+ Container sekisho-e2e-moved-model-1 Stopped 
+ Container sekisho-e2e-moved-model-1 Recreate 
+ Container sekisho-e2e-moved-model-1 Recreated 
+ Container sekisho-e2e-moved-model-1 Starting 
+ Container sekisho-e2e-moved-model-1 Started 
+ Container sekisho-e2e-moved-model-1 Stopping 
+ Container sekisho-e2e-moved-model-1 Stopped 
+ Container sekisho-e2e-moved-model-1 Recreate 
+ Container sekisho-e2e-moved-model-1 Recreated 
+ Container sekisho-e2e-moved-model-1 Starting 
+ Container sekisho-e2e-moved-model-1 Started 
+moved-model moved from 172.21.0.11 to 172.21.0.12
+
+thread 'the_gateway_follows_an_upstream_that_moved' (24668) panicked at crates\sekisho-e2e\tests\e2e.rs:948:13:
+the gateway can't reach moved-model: Ok(503)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test the_gateway_follows_an_upstream_that_moved ... FAILED
+
+failures:
+
+failures:
+    the_gateway_follows_an_upstream_that_moved
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 27 filtered out; finished in 25.63s
+
+error: test failed, to rerun pass `-p sekisho-e2e --test e2e`

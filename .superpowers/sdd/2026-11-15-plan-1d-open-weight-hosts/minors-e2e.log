@@ -1,0 +1,67 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.54s
+     Running tests\e2e.rs (target\debug\deps\e2e-a85e777e98afad65.exe)
+
+running 27 tests
+test a_change_to_the_streams_own_environment_keeps_it ... ok
+test a_claude_stream_cut_by_revocation_is_charged_an_estimate ... ok
+test a_claude_stream_the_provider_ends_early_is_charged ... ok
+test a_complete_claude_stream_is_charged_the_providers_count ... ok
+test a_cut_off_bedrock_stream_is_charged_an_estimate ... ok
+test a_cut_off_claude_stream_is_charged_the_providers_count ... ok
+test a_cut_off_stream_is_charged_an_estimate ... ok
+test a_stream_cut_by_revocation_is_charged_an_estimate ... ok
+test an_admin_price_wins_over_a_dated_model_name ... ok
+test azure_openai_route_uses_its_api_key_and_is_charged ... ok
+test bedrock_claude_code_request_is_signed_with_access_keys ... ok
+test bedrock_cloud_identity_signs_with_the_gateways_credentials ... ok
+test bedrock_openai_route_uses_its_api_key ... ok
+test bedrock_stream_is_translated_and_charged ... ok
+test budget_refuses_next_request_with_message ... ok
+test built_in_providers_get_their_key_on_their_model_endpoint ... ok
+test encoded_paths_cannot_cross_environments ... ok
+test hooks_add_under_5ms_median ... FAILED
+test new_environment_live_under_5s ... ok
+test only_model_calls_reach_the_provider ... ok
+test revoke_cuts_running_stream_under_2s ... ok
+test revoking_a_key_cuts_a_bedrock_stream_under_2s ... ok
+test sekisho_down_requests_refused ...  Container sekisho-e2e-sekisho-1 Stopping 
+ Container sekisho-e2e-sekisho-1 Stopped 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-dex-db-1 Starting 
+ Container sekisho-e2e-migrate-1 Starting 
+ Container sekisho-e2e-dex-db-1 Started 
+ Container sekisho-e2e-dex-db-1 Waiting 
+ Container sekisho-e2e-migrate-1 Started 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-dex-db-1 Exited 
+ Container sekisho-e2e-dex-1 Waiting 
+ Container sekisho-e2e-dex-1 Healthy 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-sekisho-1 Starting 
+ Container sekisho-e2e-sekisho-1 Started 
+ok
+test sekisho_token_never_reaches_provider ... ok
+test spend_equals_catalog_price ... ok
+test unlisted_model_never_reaches_the_provider ... ok
+test unrelated_config_change_keeps_stream ... ok
+
+failures:
+
+---- hooks_add_under_5ms_median stdout ----
+median without hooks 26.8384ms, with hooks 33.8112ms
+
+thread 'hooks_add_under_5ms_median' (26112) panicked at crates\sekisho-e2e\tests\e2e.rs:156:5:
+hooks add 6.9728ms
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    hooks_add_under_5ms_median
+
+test result: FAILED. 26 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 109.10s
+
+error: test failed, to rerun pass `-p sekisho-e2e --test e2e`

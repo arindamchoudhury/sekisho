@@ -1,0 +1,25 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.60s
+     Running tests\gateway_config.rs (target\debug\deps\gateway_config-e1a972ce2cae295e.exe)
+
+running 1 test
+test versions_change_only_with_content ... FAILED
+
+failures:
+
+---- versions_change_only_with_content stdout ----
+
+thread 'versions_change_only_with_content' (2344) panicked at crates\sekisho-store\tests\gateway_config.rs:44:5:
+assertion `left == right` failed
+  left: None
+ right: Some((3, "binds: []\n"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    versions_change_only_with_content
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 2.14s
+
+error: test failed, to rerun pass `-p sekisho-store --test gateway_config`

@@ -1,0 +1,48 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.75s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_e2e-8e4c8468df43bff5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-59ea0b6d32982d3b.exe)
+
+running 19 tests
+test a_change_to_the_streams_own_environment_keeps_it ... ok
+test azure_openai_route_uses_its_api_key_and_is_charged ... ok
+test bedrock_claude_code_request_is_signed_with_access_keys ... ok
+test bedrock_cloud_identity_signs_with_the_gateways_credentials ... ok
+test bedrock_openai_route_uses_its_api_key ... ok
+test bedrock_stream_is_translated_and_charged ... ok
+test budget_refuses_next_request_with_message ... ok
+test built_in_providers_get_their_key_on_their_model_endpoint ... ok
+test encoded_paths_cannot_cross_environments ... ok
+test hooks_add_under_5ms_median ... ok
+test new_environment_live_under_5s ... ok
+test only_model_calls_reach_the_provider ... ok
+test revoke_cuts_running_stream_under_2s ... ok
+test revoking_a_key_cuts_a_bedrock_stream_under_2s ... ok
+test sekisho_down_requests_refused ...  Container sekisho-e2e-sekisho-1 Stopping 
+ Container sekisho-e2e-sekisho-1 Stopped 
+ Container sekisho-e2e-postgres-1 Waiting 
+ Container sekisho-e2e-postgres-1 Healthy 
+ Container sekisho-e2e-migrate-1 Starting 
+ Container sekisho-e2e-migrate-1 Started 
+ Container sekisho-e2e-migrate-1 Waiting 
+ Container sekisho-e2e-migrate-1 Exited 
+ Container sekisho-e2e-sekisho-1 Starting 
+ Container sekisho-e2e-sekisho-1 Started 
+ok
+test sekisho_token_never_reaches_provider ... ok
+test spend_equals_catalog_price ... ok
+test unlisted_model_never_reaches_the_provider ... ok
+test unrelated_config_change_keeps_stream ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.72s
+
+   Doc-tests sekisho_e2e
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

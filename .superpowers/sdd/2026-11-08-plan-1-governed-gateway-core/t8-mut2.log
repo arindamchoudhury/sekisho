@@ -1,0 +1,22 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.27s
+     Running tests\cache.rs (target\debug\deps\cache-00beae3227b71fb5.exe)
+
+running 1 test
+test revocation_reaches_other_replica_within_one_second ... FAILED
+
+failures:
+
+---- revocation_reaches_other_replica_within_one_second stdout ----
+
+thread 'revocation_reaches_other_replica_within_one_second' (14768) panicked at crates\sekisho-hooks\tests\cache.rs:46:9:
+assertion failed: start.elapsed() < Duration::from_secs(1)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    revocation_reaches_other_replica_within_one_second
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 3.39s
+
+error: test failed, to rerun pass `-p sekisho-hooks --test cache`

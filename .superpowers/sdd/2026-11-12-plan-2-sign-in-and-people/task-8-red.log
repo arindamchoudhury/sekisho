@@ -1,0 +1,9 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+error[E0432]: unresolved import `sekisho_auth::local`
+  --> crates\sekisho-auth\tests\local.rs:13:19
+   |
+13 | use sekisho_auth::local::{self, PasswordError, SetupLink, check_password, hash_password};
+   |                   ^^^^^ could not find `local` in `sekisho_auth`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `sekisho-auth` (test "local") due to 1 previous error

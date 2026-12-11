@@ -1,0 +1,67 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.64s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_auth-90268375f5bf4cc9.exe)
+
+running 12 tests
+test clients::tests::the_cli_is_registered_with_every_grant ... ok
+test clients::tests::only_loopback_literals_with_a_port ... ok
+test dex::tests::dex_endpoints_are_on_the_http_url_under_the_issuer_path ... ok
+test dex::tests::secrets_stay_out_of_debug ... ok
+test dex::tests::only_a_400_from_the_token_endpoint_is_a_refusal ... ok
+test oauth::tests::s256_matches_rfc_7636_appendix_b ... ok
+test tokens::tests::a_grant_holds_only_for_its_client_redirect_and_verifier ... ok
+test pages::tests::values_are_escaped ... ok
+test oauth::tests::params_refuse_repeats_and_drop_empty_values ... ok
+test pages::tests::error_pages_escape_and_carry_the_security_headers ... ok
+test dex::tests::the_authorize_url_asks_for_pkce_and_federated_ids ... ok
+test dex::tests::id_token_checks ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests\dex.rs (target\debug\deps\dex-59ce40297eb9c438.exe)
+
+running 11 tests
+test a_closed_port_is_unreachable ... ok
+test connectors_round_trip ... ok
+test connectors_need_dex_s_flag ... ok
+test a_silent_dex_times_out_as_unreachable ... ok
+test a_local_password_signs_in_with_federated_ids ... ok
+test revoking_the_refresh_token_ends_the_dex_sign_in ... ok
+test a_second_sign_in_replaces_the_first_refresh_token ... ok
+test sign_in_checks_the_verifier_and_the_nonce ... ok
+test ensure_client_is_idempotent_and_replaces_a_wrong_secret ... ok
+test a_deleted_password_fails_refresh_as_dex_s_own_error ... ok
+test refresh_rotates_the_token_and_keeps_the_identity ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.34s
+
+     Running tests\oauth.rs (target\debug\deps\oauth-00ecc5a68a4139a5.exe)
+
+running 17 tests
+test refresh_rechecks_dex_and_rotates ... ok
+test revoking_a_refresh_token_ends_its_session ... ok
+test a_disabled_user_is_refused_at_the_callback ... ok
+test metadata_names_every_endpoint_and_iss_support ... ok
+test a_browser_leaving_the_callback_keeps_dex_s_new_token ... ok
+test the_code_flow_issues_a_session ... ok
+test authorize_never_redirects_to_an_unregistered_uri ... ok
+test jwks_publishes_the_signing_keys ... ok
+test a_sign_in_without_a_dex_refresh_token_is_refused ... ok
+test authorize_errors_redirect_with_state_and_iss ... ok
+test a_dex_refusal_ends_every_session_of_the_user ... ok
+test a_code_works_once ... ok
+test an_unreachable_dex_keeps_the_session ... ok
+test a_sign_in_during_a_refresh_ends_no_session ... ok
+test a_client_hanging_up_mid_refresh_keeps_the_rotated_dex_token ... ok
+test concurrent_refreshes_share_one_dex_token ... ok
+test the_sweep_makes_a_dropped_owners_keys_invalid ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.36s
+
+   Doc-tests sekisho_auth
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

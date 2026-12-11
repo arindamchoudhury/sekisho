@@ -1,0 +1,47 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_e2e-8e4c8468df43bff5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-59ea0b6d32982d3b.exe)
+
+running 4 tests
+test built_in_providers_get_their_key_on_their_model_endpoint ... 
+thread 'built_in_providers_get_their_key_on_their_model_endpoint' (13672) panicked at crates\sekisho-e2e\tests\e2e.rs:703:5:
+assertion `left == right` failed: not an Anthropic answer: {"choices":[{"finish_reason":"stop","index":0,"message":{"content":"t0 ","role":"assistant"}}],"created":1794302014,"id":"msg_mock","model":"claude-mock","object":"chat.completion","usage":{"completion_tokens":1,"prompt_tokens":1000,"total_tokens":1001}}
+  left: Null
+ right: "message"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test encoded_paths_cannot_cross_environments ... /env/cross-b-14847307600/openai/v1/chat/completions -> 403
+/env/cross-a-14438862800/openai/%2e%2e/%2e%2e/cross-b-14847307600/openai/v1/chat/completions -> 403
+/env/cross-a-14438862800/openai/%2E%2E/%2E%2E/cross-b-14847307600/openai/v1/chat/completions -> 403
+/env/cross-a-14438862800/openai/..%2f..%2fcross-b-14847307600/openai/v1/chat/completions -> 403
+/env/cross-a-14438862800/openai/../../cross-b-14847307600/openai/v1/chat/completions -> 403
+/env/cross-a-14438862800/openai//../../cross-b-14847307600/openai/v1/chat/completions -> 403
+ok
+test only_model_calls_reach_the_provider ... GET /v1/models -> 405
+GET /v1/files -> 405
+POST /v1/files -> 200
+DELETE /v1/files/file-abc -> 405
+GET /v1/chat/completions -> 405
+POST /v1/fine_tuning/jobs -> 200
+
+thread 'only_model_calls_reach_the_provider' (26328) panicked at crates\sekisho-e2e\tests\e2e.rs:607:9:
+assertion `left == right` failed: {"headers":{"authorization":"Bearer mock-provider-key-e2e","content-length":"66","content-type":"application/json","host":"mock-model","x-mock-chunks":"1","x-mock-interval-ms":"0"},"method":"GET","path":"/v1/chat/completions"}
+  left: (Some("GET"), Some("/v1/chat/completions"))
+ right: (Some("POST"), Some("/v1/chat/completions"))
+FAILED
+test unlisted_model_never_reaches_the_provider ... ok
+
+failures:
+
+failures:
+    built_in_providers_get_their_key_on_their_model_endpoint
+    only_model_calls_reach_the_provider
+
+test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 8 filtered out; finished in 2.27s
+
+error: test failed, to rerun pass `-p sekisho-e2e --test e2e`

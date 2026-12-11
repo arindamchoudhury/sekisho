@@ -1,0 +1,37 @@
+   Compiling sekisho-cli v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.66s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_cli-e73e7ee4e59f1489.exe)
+
+running 8 tests
+test config::tests::a_path_is_kept_without_its_slash ... ok
+test config::tests::e2e_plain_http_reaches_any_host_only_when_asked ... ok
+test credentials::tests::errors_never_hold_the_stored_bytes ... ok
+test credentials::tests::no_keyring_falls_back_to_memory ... ok
+test credentials::tests::tokens_are_saved_in_one_write ... ok
+test config::tests::config_round_trips_and_is_private ... ok
+test config::tests::sekisho_url_comes_first ... ok
+test credentials::tests::windows_entries_stay_on_this_machine ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests\sign_in.rs (target\debug\deps\sign_in-20185ec1a4eb6590.exe)
+
+running 9 tests
+test server_urls_are_https_or_loopback ... ok
+test sekisho_key_wins_and_needs_no_config ... ok
+test redirects_are_never_followed ... ok
+test the_browser_flow_checks_state ... ok
+test logout_revokes_and_forgets ... ok
+test an_access_token_is_reused_until_near_expiry ... ok
+test concurrent_refreshes_use_the_token_once ... ok
+test tokens_never_reach_logs_or_errors ... ok
+test the_device_flow_signs_in ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.26s
+
+   Doc-tests sekisho_cli
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

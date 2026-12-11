@@ -1,0 +1,339 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 42.33s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_core-3c36d117fcefb4d9.exe)
+
+running 35 tests
+test formats::tests::every_kind_maps_to_its_format ... ok
+test formats::tests::provider_formats ... ok
+test formats::tests::provider_kind_text_matches_wire_names ... ok
+test formats::tests::provider_kind_wire_names ... ok
+test keys::tests::generated_key_debug_hides_the_token ... ok
+test keys::tests::generated_key_shape ... ok
+test keys::tests::hash_secret_is_sha256 ... ok
+test keys::tests::key_id_parse ... ok
+test keys::tests::parse_is_strict_about_shape ... ok
+test keys::tests::parse_keeps_underscores_and_hyphens_in_the_secret ... ok
+test keys::tests::parse_rejects_garbage ... ok
+test keys::tests::state_edges ... ok
+test keys::tests::token_round_trip ... ok
+test money::tests::usd_decimal_strings_are_exact_and_short ... ok
+test keys::tests::state_priority ... ok
+test money::tests::usd_display ... ok
+test money::tests::usd_ordering ... ok
+test money::tests::usd_parsing ... ok
+test money::tests::usd_parsing_edges ... ok
+test names::tests::env_name_edges ... ok
+test names::tests::env_name_rules ... ok
+test names::tests::model_name_rules ... ok
+test names::tests::provider_name_rules ... ok
+test secret_box::tests::debug_and_errors_never_show_the_key ... ok
+test secret_box::tests::key_must_be_base64_of_32_bytes ... ok
+test secret_box::tests::open_refuses_short_tampered_or_foreign_input ... ok
+test secret_box::tests::seal_uses_a_fresh_nonce_each_time ... ok
+test secret_box::tests::secret_box_round_trip_and_tamper ... ok
+test window::tests::calendar_day_is_the_utc_date ... ok
+test window::tests::calendar_month_rolls_over_at_utc_midnight ... ok
+test window::tests::calendar_week_starts_monday ... ok
+test window::tests::rolling_week_is_7_days_and_month_is_30_days ... ok
+test window::tests::rolling_window_aligns_to_creation ... ok
+test window::tests::rolling_window_before_creation_does_not_panic ... ok
+test window::tests::window_kind_text ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\deps\sekisho_e2e-36d6c1e3a7d93f47.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-51421dbc545d80df.exe)
+
+running 12 tests
+test budget_refuses_next_request_with_message ... ignored
+test built_in_providers_get_their_key_on_their_model_endpoint ... ignored
+test encoded_paths_cannot_cross_environments ... ignored
+test hooks_add_under_5ms_median ... ignored
+test new_environment_live_under_5s ... ignored
+test only_model_calls_reach_the_provider ... ignored
+test revoke_cuts_running_stream_under_2s ... ignored
+test sekisho_down_requests_refused ... ignored
+test sekisho_token_never_reaches_provider ... ignored
+test spend_equals_catalog_price ... ignored
+test unlisted_model_never_reaches_the_provider ... ignored
+test unrelated_config_change_keeps_stream ... ignored
+
+test result: ok. 0 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\sekisho_gateway-d2f171decac656c2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\agent.rs (target\debug\deps\agent-1f302f6a04165c09.exe)
+
+running 7 tests
+test https_is_refused_at_start ... ok
+test write_atomic_creates_a_missing_file ... ok
+test write_atomic_replaces_whole_file ... ok
+test wrong_token_writes_nothing_and_retries ... ok
+test writes_new_versions ... ok
+test keeps_last_good_on_server_error_and_bad_yaml ... ok
+test unreachable_server_keeps_the_file ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests\render.rs (target\debug\deps\render-687743403b106499.exe)
+
+running 17 tests
+test debug_output_hides_provider_keys ... ok
+test usd_strings_are_exact ... ok
+test hooks_fail_closed_by_default ... ok
+test spend_is_charged_to_the_key_extauthz_verified ... ok
+test client_credentials_are_stripped_on_every_route ... ok
+test each_route_names_its_environment_to_the_hook ... ok
+test each_format_names_its_model_endpoints ... ok
+test routes_match_only_posts ... ok
+test render_is_deterministic ... ok
+test basic_matches_golden_and_schema ... ok
+test fail_open_option_switches_modes ... ok
+test env_without_models_renders_no_routes ... ok
+test each_hook_fails_open_on_its_own ... ok
+test mutation_is_rejected_by_schema ... ok
+test every_kind_renders_sorted_and_valid ... ok
+test built_in_kinds_with_a_base_url_always_get_a_path_prefix ... ok
+test bare_route_skips_the_hooks ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests\snapshot.rs (target\debug\deps\snapshot-e28cab08976170b7.exe)
+
+running 1 test
+test snapshot_reflects_the_store ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.34s
+
+     Running unittests src\lib.rs (target\debug\deps\sekisho_hooks-ac5ed68a6cd99484.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\authz.rs (target\debug\deps\authz-68c76d14eba8fe9b.exe)
+
+running 8 tests
+test budget_exhausted_is_429_with_message ... ok
+test budget_check_failure_fails_closed ... ok
+test environment_comes_from_the_route_not_the_path ... ok
+test suspended_and_revoked_keys_are_refused ... ok
+test revoked_key_is_403_reason_revoked ... ok
+test authz_rejects_malformed_and_foreign_credentials ... ok
+test authz_allows_active_key ... ok
+test only_applicable_budgets_refuse ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.34s
+
+     Running tests\cache.rs (target\debug\deps\cache-14917c8a58cb1ed5.exe)
+
+running 5 tests
+test refresh_stops_when_the_cache_is_dropped ... ok
+test load_reflects_the_store ... ok
+test safety_net_catches_unannounced_changes ... ok
+test changes_reach_the_cache ... ok
+test revocation_reaches_other_replica_within_one_second ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.93s
+
+     Running tests\extproc.rs (target\debug\deps\extproc-af7ccdd928338ce5.exe)
+
+running 4 tests
+test every_phase_is_answered_and_chunks_are_echoed_in_order ... ok
+test unknown_or_missing_keys_are_refused_at_headers ... ok
+test suspended_and_expired_keys_are_cut_with_their_reason ... ok
+test stream_cut_after_revocation ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.35s
+
+     Running tests\ratelimit.rs (target\debug\deps\ratelimit-e3f136776ad09f4d.exe)
+
+running 6 tests
+test a_revoked_key_is_still_charged_for_its_last_request ... ok
+test precheck_with_zero_cost_charges_nothing ... ok
+test always_ok_but_charges_only_known_keys ... ok
+test store_failure_still_answers_ok ... ok
+test charge_records_exact_cost ... ok
+test request_level_hits_addend_is_the_fallback ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.47s
+
+     Running unittests src\lib.rs (target\debug\deps\sekisho_proto-7ba679329eb0758c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\sekisho_server-89861e7bc0f7593b.exe)
+
+running 6 tests
+test config::tests::a_missing_value_names_its_variable ... ok
+test config::tests::charge_secret_is_derived_from_the_gateway_token ... ok
+test config::tests::defaults_apply ... ok
+test config::tests::debug_hides_secrets ... ok
+test config::tests::fail_open_and_bare_route_map_to_render_options ... ok
+test config::tests::invalid_values_name_their_variable_without_echoing_secrets ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\sekisho-148dd99959d93a51.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api.rs (target\debug\deps\api-eb4c6a0142b9e3f5.exe)
+
+running 12 tests
+test provider_key_never_returned ... ok
+test validation_errors_are_422_with_fields ... ok
+test admin_routes_need_bootstrap_token ... ok
+test key_token_shown_once ... ok
+test budgets_and_status ... ok
+test gateway_config_needs_gateway_token ... ok
+test providers_models_and_environments_round_trip ... ok
+test long_poll_returns_204_when_unchanged ... ok
+test missed_changes_are_published_by_the_timer ... ok
+test provider_key_rotation_reaches_the_gateway ... ok
+test long_poll_wakes_when_config_changes ... ok
+test config_version_bumps_on_env_change_only ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.44s
+
+     Running unittests src\lib.rs (target\debug\deps\sekisho_store-a17ae1049452dd2a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\budgets.rs (target\debug\deps\budgets-48478f3da56038ac.exe)
+
+running 10 tests
+test applicable_budgets_by_scope ... ok
+test rolling_window_counts_from_creation ... ok
+test get_budget_by_id ... ok
+test spend_resets_in_new_window ... ok
+test charge_and_exhaust ... ok
+test charge_edge_cases ... ok
+test budget_crud_validation_and_notifications ... ok
+test concurrent_charges_across_budgets_in_any_order ... ok
+test threshold_crossed_exactly_once ... ok
+test concurrent_charges_are_not_lost ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.48s
+
+     Running tests\environments_keys.rs (target\debug\deps\environments_keys-4856bbf199870700.exe)
+
+running 10 tests
+test key_lifecycle ... ok
+test two_providers_same_format_rejected ... ok
+test token_secret_not_stored ... ok
+test key_inputs_and_lookups ... ok
+test delete_model_in_use_is_refused ... ok
+test environment_input_is_validated ... ok
+test delete_environment_cascades ... ok
+test auth_snapshot_has_every_key_and_environment ... ok
+test upsert_and_read_environment ... ok
+test writes_notify_and_failures_do_not ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.43s
+
+     Running tests\gateway_config.rs (target\debug\deps\gateway_config-50d3cb2b06a3d7f9.exe)
+
+running 4 tests
+test configs_are_sealed_at_rest ... ok
+test versions_change_only_with_content ... ok
+test only_recent_versions_are_kept ... ok
+test concurrent_saves_of_one_config_make_one_version ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.32s
+
+     Running tests\providers_models.rs (target\debug\deps\providers_models-8f21d321eae835de.exe)
+
+running 15 tests
+test duplicate_provider_is_conflict ... ok
+test openai_compatible_models_need_prices ... ok
+test delete_provider_in_use_is_refused ... ok
+test every_write_notifies_its_kind_and_failures_notify_nothing ... ok
+test provider_key_is_encrypted_and_readable ... ok
+test model_requires_existing_provider ... ok
+test listener_stops_when_the_pool_closes ... ok
+test provider_round_trip_and_lookups ... ok
+test migrate_twice_is_harmless ... ok
+test changes_are_notified ... ok
+test model_round_trip ... ok
+test inputs_are_validated ... ok
+test listener_reports_everything_after_reconnect ... ok
+test provider_key_and_url_can_be_changed ... ok
+test provider_updates_are_validated ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.45s
+
+     Running unittests src\lib.rs (target\debug\deps\sekisho_testkit-bf552f2778f1e22f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\sekisho_mock_model-0dce6eb33d292c65.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_e2e
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_gateway
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_hooks
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sekisho_testkit
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

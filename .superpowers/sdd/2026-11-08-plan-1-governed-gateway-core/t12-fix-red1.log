@@ -1,0 +1,25 @@
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.30s
+     Running tests\render.rs (target\debug\deps\render-587b7246e56fc4c9.exe)
+
+running 1 test
+test spend_is_charged_to_the_key_extauthz_verified ... FAILED
+
+failures:
+
+---- spend_is_charged_to_the_key_extauthz_verified stdout ----
+
+thread 'spend_is_charged_to_the_key_extauthz_verified' (25264) panicked at crates\sekisho-gateway\tests\render.rs:355:5:
+assertion `left == right` failed
+  left: Null
+ right: Object {"key": String("response.headers[\"x-sekisho-key\"]")}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    spend_is_charged_to_the_key_extauthz_verified
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p sekisho-gateway --test render`

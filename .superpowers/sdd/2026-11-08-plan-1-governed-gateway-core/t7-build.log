@@ -1,0 +1,24 @@
+   Compiling anyhow v1.0.104
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+   Compiling prost-derive v0.14.4
+warning: variable does not need to be mutable
+   --> crates\sekisho-server\src\api\budgets.rs:103:9
+    |
+103 |     let mut not_for = |fields: &mut Fields, field: &str, value: &Option<String>| {
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling prost v0.14.4
+   Compiling tonic-prost v0.14.6
+   Compiling prost-types v0.14.4
+   Compiling bollard-buildkit-proto v0.8.1
+warning: `sekisho-server` (lib) generated 1 warning (run `cargo fix --lib -p sekisho-server` to apply 1 suggestion)
+   Compiling bollard-stubs v1.53.1-rc.29.3.1
+   Compiling bollard v0.21.1
+   Compiling testcontainers v0.28.0
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+warning: `sekisho-server` (lib test) generated 1 warning (1 duplicate)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 41.43s

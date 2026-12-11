@@ -1,0 +1,15 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.81s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_core-cbce27775c98fff2.exe)
+
+running 7 tests
+test pricing::tests::cache_parts_larger_than_the_input_leave_no_negative_input ... ok
+test pricing::tests::cost_prices_each_kind_of_token ... ok
+test pricing::tests::cost_rounds_half_up ... ok
+test pricing::tests::default_cache_rates_follow_the_format ... ok
+test pricing::tests::cost_saturates ... ok
+test pricing::tests::default_cache_rates_round_half_up ... ok
+test pricing::tests::measures_round_trip ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.00s
+

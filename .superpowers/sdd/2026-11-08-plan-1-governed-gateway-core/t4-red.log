@@ -1,0 +1,733 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+error[E0432]: unresolved import `sekisho_store::EnvironmentSpec`
+  --> crates\sekisho-store\tests\environments_keys.rs:10:33
+   |
+10 | use sekisho_store::{ChangeKind, EnvironmentSpec, FieldError, NewModel, NewProvider, Store, StoreError};
+   |                                 ^^^^^^^^^^^^^^^ no `EnvironmentSpec` in the root
+
+error[E0599]: no method named `find_key` found for reference `&Store` in the current scope
+  --> crates\sekisho-store\tests\environments_keys.rs:63:26
+   |
+63 |     let (key, _) = store.find_key(id).await.unwrap().expect("key exists");
+   |                          ^^^^^^^^ method not found in `&Store`
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\environments_keys.rs:83:25
+   |
+83 |     let created = store.upsert_environment(want.clone()).await.unwrap();
+   |                         ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+   |
+  ::: crates\sekisho-store\tests\common\mod.rs:19:1
+   |
+19 | pub struct TestStore {
+   | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `get_environment` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\environments_keys.rs:85:21
+   |
+85 |     let got = store.get_environment(&want.name).await.unwrap();
+   |                     ^^^^^^^^^^^^^^^ method not found in `TestStore`
+   |
+  ::: crates\sekisho-store\tests\common\mod.rs:19:1
+   |
+19 | pub struct TestStore {
+   | -------------------- method `get_environment` not found for this struct
+
+error[E0599]: no method named `list_environments` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\environments_keys.rs:87:22
+   |
+87 |     assert_eq!(store.list_environments().await.unwrap(), vec![created.clone()]);
+   |                      ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+   |
+  ::: crates\sekisho-store\tests\common\mod.rs:19:1
+   |
+19 | pub struct TestStore {
+   | -------------------- method `list_environments` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\environments_keys.rs:92:25
+   |
+92 |     let updated = store.upsert_environment(changed.clone()).await.unwrap();
+   |                         ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+   |
+  ::: crates\sekisho-store\tests\common\mod.rs:19:1
+   |
+19 | pub struct TestStore {
+   | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `get_environment` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\environments_keys.rs:95:22
+   |
+95 |     assert_eq!(store.get_environment(&changed.name).await.unwrap().spec, changed);
+   |                      ^^^^^^^^^^^^^^^ method not found in `TestStore`
+   |
+  ::: crates\sekisho-store\tests\common\mod.rs:19:1
+   |
+19 | pub struct TestStore {
+   | -------------------- method `get_environment` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\environments_keys.rs:97:23
+   |
+97 |     let empty = store.upsert_environment(spec("empty", &[])).await.unwrap();
+   |                       ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+   |
+  ::: crates\sekisho-store\tests\common\mod.rs:19:1
+   |
+19 | pub struct TestStore {
+   | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `list_environments` found for struct `TestStore` in the current scope
+  --> crates\sekisho-store\tests\environments_keys.rs:98:31
+   |
+98 |     let names: Vec<_> = store.list_environments().await.unwrap().into_iter().map(|e| e.spec.name).collect();
+   |                               ^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+   |
+  ::: crates\sekisho-store\tests\common\mod.rs:19:1
+   |
+19 | pub struct TestStore {
+   | -------------------- method `list_environments` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:108:10
+    |
+107 |       let err = store
+    |  _______________-
+108 | |         .upsert_environment(spec("data-team", &["claude-sonnet-5-5", "gpt-5", "claude-sonnet-5-5"]))
+    | |         -^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    | |_________|
+    |
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 |   pub struct TestStore {
+    |   -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:114:29
+    |
+114 |     assert_eq!(fields(store.upsert_environment(groups).await.unwrap_err()), ["access_groups[0]", "access_groups[2]"]);
+    |                             ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `get_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:115:28
+    |
+115 |     assert!(matches!(store.get_environment(&env_name("data-team")).await, Err(StoreError::NotFound)));
+    |                            ^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `get_environment` not found for this struct
+
+error[E0599]: no method named `delete_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:116:28
+    |
+116 |     assert!(matches!(store.delete_environment(&env_name("data-team")).await, Err(StoreError::NotFound)));
+    |                            ^^^^^^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `delete_environment` not found for this struct
+    |
+help: there is a method `delete_model` with a similar name
+    |
+116 -     assert!(matches!(store.delete_environment(&env_name("data-team")).await, Err(StoreError::NotFound)));
+116 +     assert!(matches!(store.delete_model(&env_name("data-team")).await, Err(StoreError::NotFound)));
+    |
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:124:21
+    |
+124 |     let err = store.upsert_environment(spec("data-team", &["m-a", "m-b"])).await.unwrap_err();
+    |                     ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:130:29
+    |
+130 |     assert_eq!(fields(store.upsert_environment(spec("data-team", &["gpt-5", "mock-model"])).await.unwrap_err()), ["models"]);
+    |                             ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:133:11
+    |
+133 |     store.upsert_environment(spec("data-team", &["m-a", "gpt-5"])).await.unwrap();
+    |           ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:140:11
+    |
+140 |     store.upsert_environment(spec("data-team", &["claude-sonnet-5-5"])).await.unwrap();
+    |           ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:145:11
+    |
+145 |     store.upsert_environment(spec("data-team", &[])).await.unwrap();
+    |           ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:152:21
+    |
+152 |     let env = store.upsert_environment(spec("data-team", &[])).await.unwrap().spec.name;
+    |                     ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:153:30
+    |
+153 |     let (key, token) = store.create_key(&env, "alice@example.com", "ci", None).await.unwrap();
+    |                              ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `set_suspended` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:157:11
+    |
+157 |     store.set_suspended(&key.id, true).await.unwrap();
+    |           ^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `set_suspended` not found for this struct
+
+error[E0599]: no method named `set_suspended` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:159:11
+    |
+159 |     store.set_suspended(&key.id, false).await.unwrap();
+    |           ^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `set_suspended` not found for this struct
+
+error[E0599]: no method named `revoke_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:161:11
+    |
+161 |     store.revoke_key(&key.id).await.unwrap();
+    |           ^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `revoke_key` not found for this struct
+
+error[E0599]: no method named `set_suspended` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:163:19
+    |
+163 |     assert!(store.set_suspended(&key.id, false).await.is_err()); // revoked is final
+    |                   ^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `set_suspended` not found for this struct
+
+error[E0599]: no method named `set_suspended` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:164:28
+    |
+164 |     assert!(matches!(store.set_suspended(&key.id, true).await, Err(StoreError::Conflict(ref m)) if m == "revoked"));
+    |                            ^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `set_suspended` not found for this struct
+
+error[E0599]: no method named `find_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:167:23
+    |
+167 |     let first = store.find_key(&key.id).await.unwrap().unwrap().0.revoked_at;
+    |                       ^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `find_key` not found for this struct
+
+error[E0599]: no method named `revoke_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:168:11
+    |
+168 |     store.revoke_key(&key.id).await.unwrap();
+    |           ^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `revoke_key` not found for this struct
+
+error[E0599]: no method named `find_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:169:22
+    |
+169 |     assert_eq!(store.find_key(&key.id).await.unwrap().unwrap().0.revoked_at, first);
+    |                      ^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `find_key` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:175:21
+    |
+175 |     let env = store.upsert_environment(spec("data-team", &[])).await.unwrap().spec.name;
+    |                     ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:176:30
+    |
+176 |     let (key, token) = store.create_key(&env, "alice@example.com", "ci", None).await.unwrap();
+    |                              ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `find_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:179:30
+    |
+179 |     let (found, sha) = store.find_key(&key.id).await.unwrap().unwrap();
+    |                              ^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `find_key` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:193:21
+    |
+193 |     let env = store.upsert_environment(spec("data-team", &[])).await.unwrap().spec.name;
+    |                     ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:195:28
+    |
+195 |     assert!(matches!(store.create_key(&unknown_env, "alice@example.com", "ci", None).await, Err(StoreError::NotFound)));
+    |                            ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `list_keys` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:196:28
+    |
+196 |     assert!(matches!(store.list_keys(&unknown_env).await, Err(StoreError::NotFound)));
+    |                            ^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `list_keys` not found for this struct
+    |
+help: there is a method `list_models` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:124:5
+    |
+124 |     pub async fn list_models(&self) -> Result<Vec<Model>> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:199:21
+    |
+199 |     let err = store.create_key(&env, "", "a\u{7}b", Some(past)).await.unwrap_err();
+    |                     ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:201:29
+    |
+201 |     assert_eq!(fields(store.create_key(&env, "alice@example.com", "", None).await.unwrap_err()), ["name"]);
+    |                             ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:204:25
+    |
+204 |     let (ci, _) = store.create_key(&env, "alice@example.com", "ci", Some(soon)).await.unwrap();
+    |                         ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:205:29
+    |
+205 |     let (deploy, _) = store.create_key(&env, "bob@example.com", "deploy", None).await.unwrap();
+    |                             ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:206:21
+    |
+206 |     let err = store.create_key(&env, "carol@example.com", "ci", None).await.unwrap_err();
+    |                     ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `list_keys` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:208:22
+    |
+208 |     assert_eq!(store.list_keys(&env).await.unwrap(), vec![ci.clone(), deploy]);
+    |                      ^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `list_keys` not found for this struct
+    |
+help: there is a method `list_models` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:124:5
+    |
+124 |     pub async fn list_models(&self) -> Result<Vec<Model>> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `find_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:212:22
+    |
+212 |     assert_eq!(store.find_key(&missing).await.unwrap(), None);
+    |                      ^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `find_key` not found for this struct
+
+error[E0599]: no method named `set_suspended` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:213:28
+    |
+213 |     assert!(matches!(store.set_suspended(&missing, true).await, Err(StoreError::NotFound)));
+    |                            ^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `set_suspended` not found for this struct
+
+error[E0599]: no method named `revoke_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:214:28
+    |
+214 |     assert!(matches!(store.revoke_key(&missing).await, Err(StoreError::NotFound)));
+    |                            ^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `revoke_key` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:220:21
+    |
+220 |     let env = store.upsert_environment(spec("data-team", &[])).await.unwrap();
+    |                     ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:221:23
+    |
+221 |     let other = store.upsert_environment(spec("ml-team", &[])).await.unwrap().spec.name;
+    |                       ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:222:26
+    |
+222 |     let (key, _) = store.create_key(&env.spec.name, "alice@example.com", "ci", None).await.unwrap();
+    |                          ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:223:27
+    |
+223 |     let (kept, _) = store.create_key(&other, "alice@example.com", "ci", None).await.unwrap();
+    |                           ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `delete_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:239:11
+    |
+239 |     store.delete_environment(&env.spec.name).await.unwrap();
+    |           ^^^^^^^^^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `delete_environment` not found for this struct
+    |
+help: there is a method `delete_model` with a similar name
+    |
+239 -     store.delete_environment(&env.spec.name).await.unwrap();
+239 +     store.delete_model(&env.spec.name).await.unwrap();
+    |
+
+error[E0599]: no method named `get_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:246:28
+    |
+246 |     assert!(matches!(store.get_environment(&env.spec.name).await, Err(StoreError::NotFound)));
+    |                            ^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `get_environment` not found for this struct
+
+error[E0599]: no method named `find_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:247:22
+    |
+247 |     assert_eq!(store.find_key(&key.id).await.unwrap(), None);
+    |                      ^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `find_key` not found for this struct
+
+error[E0599]: no method named `find_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:248:19
+    |
+248 |     assert!(store.find_key(&kept.id).await.unwrap().is_some());
+    |                   ^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `find_key` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:260:21
+    |
+260 |     let env = store.upsert_environment(spec("data-team", &[])).await.unwrap().spec.name;
+    |                     ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:262:26
+    |
+262 |     let (key, _) = store.create_key(&env, "alice@example.com", "ci", None).await.unwrap();
+    |                          ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `set_suspended` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:264:11
+    |
+264 |     store.set_suspended(&key.id, true).await.unwrap();
+    |           ^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `set_suspended` not found for this struct
+
+error[E0599]: no method named `revoke_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:266:11
+    |
+266 |     store.revoke_key(&key.id).await.unwrap();
+    |           ^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `revoke_key` not found for this struct
+
+error[E0599]: no method named `upsert_environment` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:269:19
+    |
+269 |     assert!(store.upsert_environment(spec("data-team", &["gpt-5"])).await.is_err());
+    |                   ^^^^^^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `upsert_environment` not found for this struct
+
+error[E0599]: no method named `create_key` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:270:19
+    |
+270 |     assert!(store.create_key(&env, "alice@example.com", "ci", None).await.is_err());
+    |                   ^^^^^^^^^^
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `create_key` not found for this struct
+    |
+help: there is a method `create_model` with a similar name, but with different arguments
+   --> crates\sekisho-store\src\models.rs:81:5
+    |
+ 81 |     pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `set_suspended` found for struct `TestStore` in the current scope
+   --> crates\sekisho-store\tests\environments_keys.rs:271:19
+    |
+271 |     assert!(store.set_suspended(&key.id, false).await.is_err());
+    |                   ^^^^^^^^^^^^^ method not found in `TestStore`
+    |
+   ::: crates\sekisho-store\tests\common\mod.rs:19:1
+    |
+ 19 | pub struct TestStore {
+    | -------------------- method `set_suspended` not found for this struct
+
+Some errors have detailed explanations: E0432, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `sekisho-store` (test "environments_keys") due to 58 previous errors

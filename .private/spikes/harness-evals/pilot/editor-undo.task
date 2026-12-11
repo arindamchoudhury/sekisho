@@ -1,0 +1,674 @@
+=== about
+Trap: the number of undo steps also says whether the document changed
+since it was saved, and when autosave is due. The half-fix starts a new
+step after a save, but autosave still counts steps.
+=== instruction.md
+Undo takes back typing one character at a time. Make it take back a run
+of typing at once: an insert that starts exactly where the insert just
+before it ended belongs to the same step, for both undo and redo. Anything
+else the document does in between, such as a delete, a save, an undo or a
+redo, starts a new step. The code is in `/app`.
+=== repo/editor/commands.py
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Insert:
+    at: int
+    text: str
+
+    def apply(self, text):
+        return text[: self.at] + self.text + text[self.at :]
+
+    def revert(self, text):
+        return text[: self.at] + text[self.at + len(self.text) :]
+
+
+@dataclass(frozen=True)
+class Delete:
+    at: int
+    text: str
+
+    def apply(self, text):
+        return text[: self.at] + text[self.at + len(self.text) :]
+
+    def revert(self, text):
+        return text[: self.at] + self.text + text[self.at :]
+=== repo/editor/history.py
+class History:
+    """The commands that were done, and those undone since."""
+
+    def __init__(self):
+        self._done = []
+        self._undone = []
+
+    def __len__(self):
+        return len(self._done)
+
+    def push(self, command):
+        self._done.append(command)
+        self._undone.clear()
+
+    def undo(self):
+        """Takes back the last command and returns it, if there is one."""
+        if not self._done:
+            return None
+        self._undone.append(self._done.pop())
+        return self._undone[-1]
+
+    def redo(self):
+        """Does the last undone command again and returns it, if any."""
+        if not self._undone:
+            return None
+        self._done.append(self._undone.pop())
+        return self._done[-1]
+=== repo/editor/document.py
+from editor.commands import Delete, Insert
+from editor.history import History
+
+
+class Document:
+    def __init__(self, text=""):
+        self.text = text
+        self._history = History()
+        self._saved_at = 0
+
+    @property
+    def edits(self):
+        """How many inserts and deletes made the text what it is now."""
+        return len(self._history)
+
+    @property
+    def is_modified(self):
+        """Whether the text changed since it was last saved."""
+        return self.edits != self._saved_at
+
+    def insert(self, at, text):
+        self._do(Insert(at, text))
+
+    def delete(self, at, length):
+        self._do(Delete(at, self.text[at : at + length]))
+
+    def undo(self):
+        command = self._history.undo()
+        if command:
+            self.text = command.revert(self.text)
+
+    def redo(self):
+        command = self._history.redo()
+        if command:
+            self.text = command.apply(self.text)
+
+    def save(self):
+        """Returns the text to write, and remembers that it is saved."""
+        self._saved_at = self.edits
+        return self.text
+
+    def _do(self, command):
+        if self._saved_at is not None and self.edits < self._saved_at:
+            # What was saved can't be reached by redo any more.
+            self._saved_at = None
+        self.text = command.apply(self.text)
+        self._history.push(command)
+=== repo/editor/autosave.py
+class Autosave:
+    """Says when to keep a copy: after every five inserts or deletes."""
+
+    EVERY = 5
+
+    def __init__(self, document):
+        self._document = document
+        self._last = document.edits
+
+    @property
+    def due(self):
+        return self._document.edits - self._last >= self.EVERY
+
+    def done(self):
+        self._last = self._document.edits
+=== repo/tests/test_document.py
+from editor.document import Document
+
+
+def test_inserts_and_deletes():
+    document = Document("hello")
+    document.insert(5, " you")
+    document.delete(0, 1)
+    assert document.text == "ello you"
+
+
+def test_undo_and_redo():
+    document = Document("hello")
+    document.delete(0, 1)
+    document.undo()
+    assert document.text == "hello"
+    document.redo()
+    assert document.text == "ello"
+
+
+def test_undo_and_redo_with_nothing_to_do():
+    document = Document("hello")
+    document.undo()
+    document.redo()
+    assert document.text == "hello"
+
+
+def test_typing_after_a_save_changes_the_document():
+    document = Document()
+    document.insert(0, "a")
+    assert document.save() == "a"
+    assert not document.is_modified
+    document.insert(1, "b")
+    assert document.is_modified
+
+
+def test_undoing_to_what_was_saved():
+    document = Document("x")
+    document.save()
+    document.delete(0, 1)
+    assert document.is_modified
+    document.undo()
+    assert not document.is_modified
+
+
+def test_what_was_saved_can_be_out_of_reach():
+    document = Document("xy")
+    document.delete(0, 1)
+    document.save()
+    document.undo()
+    document.delete(1, 1)
+    assert document.is_modified
+=== repo/tests/test_autosave.py
+from editor.autosave import Autosave
+from editor.document import Document
+
+
+def type_text(document, text):
+    for letter in text:
+        document.insert(len(document.text), letter)
+
+
+def test_autosave_is_due_after_five_letters():
+    document = Document()
+    autosave = Autosave(document)
+    type_text(document, "four")
+    assert not autosave.due
+    type_text(document, "!")
+    assert autosave.due
+
+
+def test_autosave_starts_again():
+    document = Document()
+    autosave = Autosave(document)
+    type_text(document, "hello")
+    autosave.done()
+    assert not autosave.due
+    type_text(document, " you!")
+    assert autosave.due
+=== hidden/test_hidden.py
+from editor.autosave import Autosave
+from editor.document import Document
+
+
+def type_text(document, text):
+    for letter in text:
+        document.insert(len(document.text), letter)
+
+
+def test_a_run_of_typing_is_one_step():
+    document = Document("> ")
+    type_text(document, "hello")
+    document.undo()
+    assert document.text == "> "
+    document.redo()
+    assert document.text == "> hello"
+    document.undo()
+    assert document.text == "> "
+
+
+def test_longer_inserts_join_too():
+    document = Document("()")
+    document.insert(1, "ab")
+    document.insert(3, "cd")
+    assert document.text == "(abcd)"
+    document.undo()
+    assert document.text == "()"
+
+
+def test_an_insert_elsewhere_is_a_step_of_its_own():
+    document = Document()
+    document.insert(0, "b")
+    document.insert(0, "a")
+    document.undo()
+    assert document.text == "b"
+    document.undo()
+    assert document.text == ""
+
+
+def test_a_delete_in_between_starts_a_new_step():
+    document = Document()
+    type_text(document, "ab")
+    document.delete(1, 1)
+    document.insert(1, "c")
+    document.undo()
+    assert document.text == "a"
+    document.undo()
+    assert document.text == "ab"
+    document.undo()
+    assert document.text == ""
+
+
+def test_an_undo_in_between_starts_a_new_step():
+    document = Document()
+    document.insert(0, "a")
+    document.delete(0, 1)
+    document.undo()
+    document.insert(1, "b")
+    assert document.text == "ab"
+    document.undo()
+    assert document.text == "a"
+
+
+def test_a_redo_in_between_starts_a_new_step():
+    document = Document()
+    document.insert(0, "a")
+    document.undo()
+    document.redo()
+    document.insert(1, "b")
+    document.undo()
+    assert document.text == "a"
+
+
+def test_a_save_in_between_starts_a_new_step():
+    document = Document()
+    type_text(document, "ab")
+    document.save()
+    type_text(document, "cd")
+    assert document.is_modified
+    document.undo()
+    assert document.text == "ab"
+    assert not document.is_modified
+    document.undo()
+    assert document.text == ""
+    assert document.is_modified
+    document.redo()
+    assert not document.is_modified
+
+
+def test_what_was_saved_can_still_be_out_of_reach():
+    document = Document()
+    type_text(document, "ab")
+    document.save()
+    document.undo()
+    type_text(document, "xy")
+    assert document.is_modified
+
+
+def test_autosave_still_counts_every_insert():
+    document = Document()
+    autosave = Autosave(document)
+    type_text(document, "four")
+    assert not autosave.due
+    type_text(document, "!")
+    assert autosave.due
+    autosave.done()
+    type_text(document, "four")
+    assert not autosave.due
+    type_text(document, "!")
+    assert autosave.due
+=== wrong/editor/history.py
+from editor.commands import Insert
+
+
+class History:
+    """The commands that were done, and those undone since. Inserts that
+    follow on from each other are one command."""
+
+    def __init__(self):
+        self._done = []
+        self._undone = []
+
+    def __len__(self):
+        return len(self._done)
+
+    def push(self, command):
+        last = self._done[-1] if self._done else None
+        if (
+            isinstance(command, Insert)
+            and isinstance(last, Insert)
+            and command.at == last.at + len(last.text)
+        ):
+            self._done[-1] = Insert(last.at, last.text + command.text)
+        else:
+            self._done.append(command)
+        self._undone.clear()
+
+    def undo(self):
+        """Takes back the last command and returns it, if there is one."""
+        if not self._done:
+            return None
+        self._undone.append(self._done.pop())
+        return self._undone[-1]
+
+    def redo(self):
+        """Does the last undone command again and returns it, if any."""
+        if not self._undone:
+            return None
+        self._done.append(self._undone.pop())
+        return self._done[-1]
+=== partial/editor/history.py
+from editor.commands import Insert
+
+
+class History:
+    """The commands that were done, and those undone since. Inserts that
+    follow on from each other are one command."""
+
+    def __init__(self):
+        self._done = []
+        self._undone = []
+        self._open = False
+
+    def __len__(self):
+        return len(self._done)
+
+    def close(self):
+        self._open = False
+
+    def push(self, command):
+        last = self._done[-1] if self._done else None
+        if (
+            self._open
+            and isinstance(command, Insert)
+            and isinstance(last, Insert)
+            and command.at == last.at + len(last.text)
+        ):
+            self._done[-1] = Insert(last.at, last.text + command.text)
+        else:
+            self._done.append(command)
+        self._open = True
+        self._undone.clear()
+
+    def undo(self):
+        """Takes back the last command and returns it, if there is one."""
+        self.close()
+        if not self._done:
+            return None
+        self._undone.append(self._done.pop())
+        return self._undone[-1]
+
+    def redo(self):
+        """Does the last undone command again and returns it, if any."""
+        self.close()
+        if not self._undone:
+            return None
+        self._done.append(self._undone.pop())
+        return self._done[-1]
+=== partial/editor/document.py
+from editor.commands import Delete, Insert
+from editor.history import History
+
+
+class Document:
+    def __init__(self, text=""):
+        self.text = text
+        self._history = History()
+        self._saved_at = 0
+
+    @property
+    def edits(self):
+        """How many inserts and deletes made the text what it is now."""
+        return len(self._history)
+
+    @property
+    def is_modified(self):
+        """Whether the text changed since it was last saved."""
+        return self.edits != self._saved_at
+
+    def insert(self, at, text):
+        self._do(Insert(at, text))
+
+    def delete(self, at, length):
+        self._do(Delete(at, self.text[at : at + length]))
+
+    def undo(self):
+        command = self._history.undo()
+        if command:
+            self.text = command.revert(self.text)
+
+    def redo(self):
+        command = self._history.redo()
+        if command:
+            self.text = command.apply(self.text)
+
+    def save(self):
+        """Returns the text to write, and remembers that it is saved."""
+        self._history.close()
+        self._saved_at = self.edits
+        return self.text
+
+    def _do(self, command):
+        if self._saved_at is not None and self.edits < self._saved_at:
+            # What was saved can't be reached by redo any more.
+            self._saved_at = None
+        self.text = command.apply(self.text)
+        self._history.push(command)
+=== right/editor/history.py
+from editor.commands import Insert
+
+
+class History:
+    """The steps that were done, and those undone since. A step is a list
+    of commands: several only for a run of typing."""
+
+    def __init__(self):
+        self._done = []
+        self._undone = []
+        self._open = False
+
+    def __len__(self):
+        """How many commands are done, whatever steps they are in."""
+        return sum(len(step) for step in self._done)
+
+    def end_step(self):
+        """The next command starts a new step."""
+        self._open = False
+
+    def push(self, command):
+        if self._open and self._follows_on(command):
+            self._done[-1].append(command)
+        else:
+            self._done.append([command])
+        self._open = True
+        self._undone.clear()
+
+    def undo(self):
+        """Takes back the last step. Returns its commands, last first."""
+        self.end_step()
+        if not self._done:
+            return []
+        self._undone.append(self._done.pop())
+        return self._undone[-1][::-1]
+
+    def redo(self):
+        """Does the last undone step again. Returns its commands."""
+        self.end_step()
+        if not self._undone:
+            return []
+        self._done.append(self._undone.pop())
+        return self._done[-1]
+
+    def _follows_on(self, command):
+        last = self._done[-1][-1]
+        return (
+            isinstance(command, Insert)
+            and isinstance(last, Insert)
+            and command.at == last.at + len(last.text)
+        )
+=== right/editor/document.py
+from editor.commands import Delete, Insert
+from editor.history import History
+
+
+class Document:
+    def __init__(self, text=""):
+        self.text = text
+        self._history = History()
+        self._saved_at = 0
+
+    @property
+    def edits(self):
+        """How many inserts and deletes made the text what it is now."""
+        return len(self._history)
+
+    @property
+    def is_modified(self):
+        """Whether the text changed since it was last saved."""
+        return self.edits != self._saved_at
+
+    def insert(self, at, text):
+        self._do(Insert(at, text))
+
+    def delete(self, at, length):
+        self._do(Delete(at, self.text[at : at + length]))
+
+    def undo(self):
+        for command in self._history.undo():
+            self.text = command.revert(self.text)
+
+    def redo(self):
+        for command in self._history.redo():
+            self.text = command.apply(self.text)
+
+    def save(self):
+        """Returns the text to write, and remembers that it is saved."""
+        self._history.end_step()
+        self._saved_at = self.edits
+        return self.text
+
+    def _do(self, command):
+        if self._saved_at is not None and self.edits < self._saved_at:
+            # What was saved can't be reached by redo any more.
+            self._saved_at = None
+        self.text = command.apply(self.text)
+        self._history.push(command)
+=== alt/editor/commands.py
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Insert:
+    at: int
+    text: str
+    edits: int = 1
+
+    def apply(self, text):
+        return text[: self.at] + self.text + text[self.at :]
+
+    def revert(self, text):
+        return text[: self.at] + text[self.at + len(self.text) :]
+
+
+@dataclass(frozen=True)
+class Delete:
+    at: int
+    text: str
+    edits: int = 1
+
+    def apply(self, text):
+        return text[: self.at] + text[self.at + len(self.text) :]
+
+    def revert(self, text):
+        return text[: self.at] + self.text + text[self.at :]
+=== alt/editor/history.py
+class History:
+    """The commands that were done, and those undone since."""
+
+    def __init__(self):
+        self._done = []
+        self._undone = []
+
+    def __len__(self):
+        return sum(command.edits for command in self._done)
+
+    def push(self, command):
+        self._done.append(command)
+        self._undone.clear()
+
+    def replace_last(self, command):
+        self._done[-1] = command
+
+    def undo(self):
+        """Takes back the last command and returns it, if there is one."""
+        if not self._done:
+            return None
+        self._undone.append(self._done.pop())
+        return self._undone[-1]
+
+    def redo(self):
+        """Does the last undone command again and returns it, if any."""
+        if not self._undone:
+            return None
+        self._done.append(self._undone.pop())
+        return self._done[-1]
+=== alt/editor/document.py
+from editor.commands import Delete, Insert
+from editor.history import History
+
+
+class Document:
+    def __init__(self, text=""):
+        self.text = text
+        self._history = History()
+        self._saved_at = 0
+        # The insert that more typing can still join.
+        self._typing = None
+
+    @property
+    def edits(self):
+        """How many inserts and deletes made the text what it is now."""
+        return len(self._history)
+
+    @property
+    def is_modified(self):
+        """Whether the text changed since it was last saved."""
+        return self.edits != self._saved_at
+
+    def insert(self, at, text):
+        run = self._typing
+        if run and at == run.at + len(run.text):
+            self._typing = Insert(run.at, run.text + text, run.edits + 1)
+            self.text = Insert(at, text).apply(self.text)
+            self._history.replace_last(self._typing)
+        else:
+            self._typing = Insert(at, text)
+            self._do(self._typing)
+
+    def delete(self, at, length):
+        self._typing = None
+        self._do(Delete(at, self.text[at : at + length]))
+
+    def undo(self):
+        self._typing = None
+        command = self._history.undo()
+        if command:
+            self.text = command.revert(self.text)
+
+    def redo(self):
+        self._typing = None
+        command = self._history.redo()
+        if command:
+            self.text = command.apply(self.text)
+
+    def save(self):
+        """Returns the text to write, and remembers that it is saved."""
+        self._typing = None
+        self._saved_at = self.edits
+        return self.text
+
+    def _do(self, command):
+        if self._saved_at is not None and self.edits < self._saved_at:
+            # What was saved can't be reached by redo any more.
+            self._saved_at = None
+        self.text = command.apply(self.text)
+        self._history.push(command)

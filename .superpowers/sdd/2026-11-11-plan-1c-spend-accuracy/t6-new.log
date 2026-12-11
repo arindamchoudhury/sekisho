@@ -1,0 +1,79 @@
+   Compiling windows-sys v0.61.2
+   Compiling tracing v0.1.44
+   Compiling time-macros v0.2.32
+   Compiling prost-derive v0.14.4
+   Compiling num-traits v0.2.19
+   Compiling axum-core v0.5.6
+   Compiling atoi v2.0.0
+   Compiling time v0.3.55
+   Compiling prost v0.14.4
+   Compiling prost-types v0.14.4
+   Compiling prost-reflect v0.16.5
+   Compiling protox-parse v0.10.0
+   Compiling socket2 v0.6.5
+   Compiling mio v1.2.4
+   Compiling etcetera v0.11.0
+   Compiling tempfile v3.27.0
+   Compiling prost-build v0.14.4
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling tokio v1.54.1
+   Compiling tonic-prost-build v0.14.6
+   Compiling protox v0.10.0
+   Compiling sekisho-proto v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-proto)
+   Compiling tokio-stream v0.1.19
+   Compiling tokio-util v0.7.20
+   Compiling sqlx-core v0.9.0
+   Compiling h2 v0.4.20
+   Compiling tower v0.5.3
+   Compiling tower-http v0.6.11
+   Compiling sqlx-postgres v0.9.0
+   Compiling hyper v1.12.0
+   Compiling hyper-util v0.1.21
+   Compiling sqlx-macros-core v0.9.0
+   Compiling hyper-timeout v0.5.2
+   Compiling axum v0.8.9
+   Compiling reqwest v0.13.5
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling tonic v0.14.6
+   Compiling tonic-prost v0.14.6
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-e2e v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 43.72s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_e2e-aa91f65e8759c571.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-94ef57cdf61f5218.exe)
+
+running 4 tests
+test a_cut_off_bedrock_stream_is_charged_an_estimate ... 
+thread 'a_cut_off_bedrock_stream_is_charged_an_estimate' (16656) panicked at crates\sekisho-e2e\tests\e2e.rs:1239:9:
+nothing charged within 10 s
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test a_cut_off_stream_is_charged_an_estimate ... 
+thread 'a_cut_off_stream_is_charged_an_estimate' (8440) panicked at crates\sekisho-e2e\tests\e2e.rs:1239:9:
+nothing charged within 10 s
+FAILED
+test a_stream_cut_by_revocation_is_charged_an_estimate ... 3 deltas before the cut
+
+thread 'a_stream_cut_by_revocation_is_charged_an_estimate' (13232) panicked at crates\sekisho-e2e\tests\e2e.rs:1239:9:
+nothing charged within 10 s
+FAILED
+test an_admin_price_wins_over_a_dated_model_name ... ok
+
+failures:
+
+failures:
+    a_cut_off_bedrock_stream_is_charged_an_estimate
+    a_cut_off_stream_is_charged_an_estimate
+    a_stream_cut_by_revocation_is_charged_an_estimate
+
+test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 19 filtered out; finished in 33.48s
+
+error: test failed, to rerun pass `-p sekisho-e2e --test e2e`
+EXIT 101

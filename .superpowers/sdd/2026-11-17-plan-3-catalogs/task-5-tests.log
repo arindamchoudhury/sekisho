@@ -1,0 +1,178 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 35.13s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_store-bd033e5575e40b71.exe)
+
+running 4 tests
+test address::tests::addresses_are_classified ... ok
+test providers::tests::guids_and_domains ... ok
+test providers::tests::cloud_hosts_are_matched_by_suffix ... ok
+test address::tests::base_urls_are_read_as_agentgateway_reads_them ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\budgets.rs (target\debug\deps\budgets-710e5255830521bc.exe)
+
+running 10 tests
+test get_budget_by_id ... ok
+test charge_edge_cases ... ok
+test charge_and_exhaust ... ok
+test rolling_window_counts_from_creation ... ok
+test spend_resets_in_new_window ... ok
+test budget_crud_validation_and_notifications ... ok
+test applicable_budgets_by_scope ... ok
+test threshold_crossed_exactly_once ... ok
+test concurrent_charges_across_budgets_in_any_order ... ok
+test concurrent_charges_are_not_lost ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.19s
+
+     Running tests\catalog.rs (target\debug\deps\catalog-b4b76b8853bb51a3.exe)
+
+running 15 tests
+test deleting_a_source_deletes_its_entries ... ok
+test a_source_is_added_with_a_sealed_token ... ok
+test bare_references_resolve_or_name_the_sources ... ok
+test refused_and_removed_entries_keep_their_revision ... ok
+test identical_files_are_stored_once ... ok
+test a_failed_sync_changes_no_entry ... ok
+test owners_must_be_enabled_users ... ok
+test a_first_sync_applies_itself ... ok
+test a_later_sync_waits_for_apply ... ok
+test changing_the_url_needs_the_token_again ... ok
+test registry_passwords_are_sealed ... ok
+test sync_reports_never_hold_the_token ... ok
+test an_unchanged_digest_makes_no_revision ... ok
+test only_one_replica_claims_a_source ... ok
+test quarantine_is_kept_with_its_history ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.99s
+
+     Running tests\environments_keys.rs (target\debug\deps\environments_keys-9f3d99f37c86da65.exe)
+
+running 12 tests
+test writes_notify_and_failures_do_not ... ok
+test delete_model_in_use_is_refused ... ok
+test upsert_and_read_environment ... ok
+test token_secret_not_stored ... ok
+test key_inputs_and_lookups ... ok
+test auth_snapshot_has_every_key_and_environment ... ok
+test key_lifecycle ... ok
+test delete_environment_cascades ... ok
+test an_environment_cannot_be_named_models ... ok
+test environment_input_is_validated ... ok
+test the_auth_snapshot_lists_each_environments_models ... ok
+test an_environment_mixes_providers_of_one_format ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.13s
+
+     Running tests\gateway_config.rs (target\debug\deps\gateway_config-80e67b2028f170a6.exe)
+
+running 4 tests
+test configs_are_sealed_at_rest ... ok
+test versions_change_only_with_content ... ok
+test only_recent_versions_are_kept ... ok
+test concurrent_saves_of_one_config_make_one_version ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.39s
+
+     Running tests\people.rs (target\debug\deps\people-6f2992d60461a28e.exe)
+
+running 17 tests
+test sign_in_never_links_by_email ... ok
+test auth_snapshot_lists_people ... ok
+test a_key_is_invalid_while_its_owner_lacks_access ... ok
+test disabling_ends_sessions ... ok
+test environment_owner_defaults_to_the_creator ... ok
+test offboarding_refuses_a_bad_new_owner ... ok
+test groups_and_members ... ok
+test identity_provider_groups_carry_their_connector ... ok
+test person_budgets_name_a_user ... ok
+test sign_in_creates_then_finds_by_subject ... ok
+test a_disabled_user_cannot_sign_in ... ok
+test keys_need_an_owner_who_can_use_the_environment ... ok
+test local_accounts_sign_in_by_their_dex_user_id ... ok
+test offboarding_hands_over_revokes_and_ends ... ok
+test migrated_owners_become_users ... ok
+test sign_in_replaces_idp_groups_and_keeps_sekisho_groups ... ok
+test signing_in_again_clears_an_idp_refusal ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.94s
+
+     Running tests\pool.rs (target\debug\deps\pool-4ba1e78fa42f4af5.exe)
+
+running 1 test
+test connections_bound_idle_transactions_and_lock_waits ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.88s
+
+     Running tests\providers_models.rs (target\debug\deps\providers_models-8c78e2d4ad3eb00e.exe)
+
+running 36 tests
+test debug_hides_cloud_secrets ... ok
+test claude_on_azure_needs_foundry_and_entra ... ok
+test a_metadata_address_cannot_hide_in_a_base_url ... ok
+test base_urls_agentgateway_cannot_read_are_refused ... ok
+test duplicate_provider_is_conflict ... ok
+test changes_are_notified ... ok
+test delete_provider_in_use_is_refused ... ok
+test bedrock_and_azure_round_trip ... ok
+test cloud_settings_are_validated ... ok
+test credentials_must_fit_the_kind ... ok
+test cache_prices_round_trip ... ok
+test cache_prices_need_input_and_output ... ok
+test cloud_credentials_only_go_to_cloud_hosts ... ok
+test a_preset_hosts_model_known_to_the_catalog_needs_no_price ... ok
+test inputs_are_validated ... ok
+test every_write_notifies_its_kind_and_failures_notify_nothing ... ok
+test listener_reports_everything_after_reconnect ... ok
+test listener_stops_when_the_pool_closes ... ok
+test migrate_twice_is_harmless ... ok
+test migration_0008_keeps_existing_providers ... ok
+test base_urls_with_user_info_query_or_fragment_are_refused ... ok
+test model_pricing_reads_one_model ... ok
+test model_requires_existing_provider ... ok
+test model_round_trip ... ok
+test moving_a_stored_secret_needs_it_again ... ok
+test one_bedrock_or_azure_provider_needs_no_format ... ok
+test model_pricing_names_the_cache_defaults_and_catalog_key ... ok
+test provider_addresses_are_checked ... ok
+test provider_key_and_url_can_be_changed ... ok
+test provider_key_is_encrypted_and_readable ... ok
+test switching_credentials_drops_the_old_secret ... ok
+test openai_compatible_models_need_prices ... ok
+test an_open_weight_host_declares_its_apis ... ok
+test provider_round_trip_and_lookups ... ok
+test changing_the_catalog_key_keeps_every_model_priced ... ok
+test provider_updates_are_validated ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.75s
+
+     Running tests\sign_in_state.rs (target\debug\deps\sign_in_state-d3d8db114dca0705.exe)
+
+running 14 tests
+test concurrent_rotations_make_one_key ... ok
+test a_reused_refresh_token_within_the_grace_keeps_the_session ... ok
+test a_reused_refresh_token_after_the_grace_ends_the_session ... ok
+test sessions_end_after_30_idle_days ... ok
+test device_codes_poll_slow_down_and_issue_once ... ok
+test setup_links_work_once_expire_and_replace_older_ones ... ok
+test install_settings_are_made_once ... ok
+test refresh_tokens_rotate_and_are_stored_hashed ... ok
+test requests_and_codes_work_once_and_expire ... ok
+test old_sign_in_records_are_purged ... ok
+test signing_keys_rotate_and_publish_ahead ... ok
+test dex_tokens_are_sealed_and_locked ... ok
+test idp_checks_are_claimed_once_a_day ... ok
+test user_codes_use_twenty_consonants ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.99s
+
+   Doc-tests sekisho_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

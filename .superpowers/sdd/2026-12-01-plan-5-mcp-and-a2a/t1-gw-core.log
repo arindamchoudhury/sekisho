@@ -1,0 +1,104 @@
+   Compiling sekisho-core v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-core)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.05s
+     Running unittests src\lib.rs (target\debug\build\sekisho-core/f4fe6a864a5767a9\out\sekisho_core-f4fe6a864a5767a9.exe)
+
+running 72 tests
+test access::tests::access_needs_a_shared_group ... ok
+test access::tests::admins_by_mark_or_group ... ok
+test access::tests::groups_are_sekisho_s_or_named_by_connector ... ok
+test catalog::tests::the_copy_is_agentgateways_file ... FAILED
+test formats::tests::a_format_reaches_a_model_through_every_api ... ok
+test formats::tests::api_format_text ... ok
+test formats::tests::path_segments ... ok
+test catalog::tests::entries_without_both_prices_are_left_out ... ok
+test formats::tests::host_apis_follow_their_rules ... ok
+test formats::tests::azure_endpoints_parse ... ok
+test formats::tests::claude_is_recognised_as_agentgateway_does ... ok
+test formats::tests::client_api_names ... ok
+test formats::tests::host_api_text ... ok
+test formats::tests::provider_kind_text_matches_wire_names ... ok
+test formats::tests::provider_kind_wire_names ... ok
+test formats::tests::reach_follows_agentgateway ... ok
+test formats::tests::routes_are_classified_exactly ... ok
+test keys::tests::generated_key_debug_hides_the_token ... ok
+test keys::tests::hash_secret_is_sha256 ... ok
+test keys::tests::generated_key_shape ... ok
+test keys::tests::invalid_ranks_below_revoked_expired_suspended ... ok
+test keys::tests::key_id_parse ... ok
+test keys::tests::parse_is_strict_about_shape ... ok
+test keys::tests::parse_keeps_underscores_and_hyphens_in_the_secret ... ok
+test keys::tests::parse_rejects_garbage ... ok
+test keys::tests::random_bytes_come_from_the_os ... ok
+test keys::tests::random_secrets_are_32_url_safe_bytes ... ok
+test keys::tests::state_edges ... ok
+test keys::tests::state_priority ... ok
+test keys::tests::token_round_trip ... ok
+test money::tests::usd_decimal_strings_are_exact_and_short ... ok
+test money::tests::usd_display ... ok
+test money::tests::usd_ordering ... ok
+test money::tests::usd_parsing ... ok
+test money::tests::usd_parsing_edges ... ok
+test names::tests::env_name_edges ... ok
+test names::tests::env_name_rules ... ok
+test names::tests::group_and_connector_names ... ok
+test names::tests::model_name_rules ... ok
+test names::tests::names_are_json_strings_checked_on_the_way_in ... ok
+test names::tests::provider_name_rules ... ok
+test presets::tests::presets_match_agentgateway_and_are_valid ... ok
+test pricing::tests::cache_defaults_follow_the_model ... ok
+test pricing::tests::cache_parts_larger_than_the_input_leave_no_negative_input ... ok
+test pricing::tests::cost_prices_each_kind_of_token ... ok
+test pricing::tests::cost_rounds_half_up ... ok
+test pricing::tests::cost_saturates ... ok
+test pricing::tests::default_cache_rates_follow_the_defaults ... ok
+test pricing::tests::default_cache_rates_round_half_up ... ok
+test pricing::tests::measures_round_trip ... ok
+test secret_box::tests::debug_and_errors_never_show_the_key ... ok
+test secret_box::tests::key_must_be_base64_of_32_bytes ... ok
+test secret_box::tests::open_refuses_short_tampered_or_foreign_input ... ok
+test secret_box::tests::seal_uses_a_fresh_nonce_each_time ... ok
+test secret_box::tests::secret_box_round_trip_and_tamper ... ok
+test session_token::tests::signing_keys_have_hex_kids_and_hide_their_seed ... ok
+test window::tests::calendar_day_is_the_utc_date ... ok
+test window::tests::calendar_month_rolls_over_at_utc_midnight ... ok
+test window::tests::calendar_week_starts_monday ... ok
+test window::tests::rolling_week_is_7_days_and_month_is_30_days ... ok
+test window::tests::rolling_window_aligns_to_creation ... ok
+test session_token::tests::jwt_shape ... ok
+test window::tests::rolling_window_before_creation_does_not_panic ... ok
+test window::tests::window_kind_text ... ok
+test session_token::tests::issued_tokens_verify ... ok
+test session_token::tests::jwk_matches_rfc_8037 ... ok
+test session_token::tests::a_key_rebuilt_from_its_seed_verifies_its_tokens ... ok
+test session_token::tests::a_token_works_until_the_second_it_expires ... ok
+test catalog::tests::catalog_prices_known_models ... ok
+test catalog::tests::every_kind_has_its_catalog_key ... ok
+test catalog::tests::the_catalog_is_read_by_key ... FAILED
+test session_token::tests::forged_and_foreign_tokens_are_refused ... ok
+
+failures:
+
+---- catalog::tests::the_copy_is_agentgateways_file stdout ----
+
+thread 'catalog::tests::the_copy_is_agentgateways_file' (24416) panicked at crates\sekisho-core\src\catalog.rs:158:9:
+assertion `left == right` failed
+  left: 1078363
+ right: 784448
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- catalog::tests::the_catalog_is_read_by_key stdout ----
+
+thread 'catalog::tests::the_catalog_is_read_by_key' (16236) panicked at crates\sekisho-core\src\catalog.rs:124:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Rates { input: MicroUsd(200000), output: MicroUsd(600000), cache_read: MicroUsd(200000), cache_write: MicroUsd(200000) })
+
+
+failures:
+    catalog::tests::the_catalog_is_read_by_key
+    catalog::tests::the_copy_is_agentgateways_file
+
+test result: FAILED. 70 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p sekisho-core --lib`

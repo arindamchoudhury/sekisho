@@ -1,0 +1,5 @@
+   Compiling sekisho-auth v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-auth)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.06s
+  Executable unittests src\lib.rs (target\debug\deps\sekisho_auth-90268375f5bf4cc9.exe)
+  Executable tests\dex.rs (target\debug\deps\dex-59ce40297eb9c438.exe)
+  Executable tests\oauth.rs (target\debug\deps\oauth-00ecc5a68a4139a5.exe)

@@ -1,0 +1,15 @@
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.70s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_hooks-8ac9da1b94e6c6e2.exe)
+
+running 6 tests
+test tally::tests::old_tallies_are_swept ... ok
+test tally::tests::usage_and_bookkeeping_events_add_nothing ... ok
+test tally::tests::wait_returns_a_finished_tally_once ... ok
+test tally::tests::wait_times_out_without_finish ... ok
+test tally::tests::split_events_are_counted_once ... ok
+test tally::tests::each_format_yields_its_answer_text ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.29s
+
+EXIT 0

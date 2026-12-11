@@ -1,0 +1,45 @@
+   Compiling sekisho-store v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-store)
+   Compiling sekisho-gateway v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-gateway)
+   Compiling sekisho-hooks v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-hooks)
+   Compiling sekisho-testkit v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-testkit)
+   Compiling sekisho-server v0.1.0 (C:\Users\arind\Projects\sekisho\crates\sekisho-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.27s
+     Running unittests src\lib.rs (target\debug\deps\sekisho_server-b77d9dea2c2e7817.exe)
+
+running 5 tests
+test config::tests::a_missing_value_names_its_variable ... ok
+test config::tests::debug_hides_secrets ... ok
+test config::tests::defaults_apply ... ok
+test config::tests::fail_open_and_bare_route_map_to_render_options ... ok
+test config::tests::invalid_values_name_their_variable_without_echoing_secrets ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\sekisho-1e5975df8b875f39.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api.rs (target\debug\deps\api-ee1eb125f0a9079b.exe)
+
+running 10 tests
+test providers_models_and_environments_round_trip ... ok
+test gateway_config_needs_gateway_token ... ok
+test provider_key_never_returned ... ok
+test validation_errors_are_422_with_fields ... ok
+test admin_routes_need_bootstrap_token ... ok
+test budgets_and_status ... ok
+test key_token_shown_once ... ok
+test long_poll_returns_204_when_unchanged ... ok
+test long_poll_wakes_when_config_changes ... ok
+test config_version_bumps_on_env_change_only ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.36s
+
+   Doc-tests sekisho_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
