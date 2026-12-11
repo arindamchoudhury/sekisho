@@ -9,6 +9,7 @@ pub mod endpoint_token;
 pub mod install;
 pub mod login;
 pub mod mcp_bridge;
+pub mod mcp_sign_in;
 pub mod output;
 pub mod run;
 pub mod server;

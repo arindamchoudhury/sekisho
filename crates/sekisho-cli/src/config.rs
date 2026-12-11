@@ -22,14 +22,23 @@ pub struct Vars(HashMap<String, String>);
 
 impl Vars {
     /// The process environment's `SEKISHO_*` variables; `PATH` and
-    /// `PATHEXT`, where `use` finds a tool's own program (D235); and those
-    /// that move a tool's home. All but the first are asked for by name:
-    /// Windows spells `PATH` as `Path` and ignores case.
+    /// `PATHEXT`, where `use` finds a tool's own program (D235); those
+    /// that move a tool's home; `SSH_CONNECTION` and `SSH_TTY`, which make
+    /// `use` pick the bridge for MCP sign-in, and what Secret Service needs
+    /// on Linux, which the bridge is given (D280). All but the first are
+    /// asked for by name: Windows spells `PATH` as `Path` and ignores case.
     pub fn from_process() -> Self {
-        let named = ["PATH", "PATHEXT"]
-            .into_iter()
-            .chain(Tool::ALL.map(ToolHomes::variable))
-            .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)));
+        let named = [
+            "PATH",
+            "PATHEXT",
+            "SSH_CONNECTION",
+            "SSH_TTY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_RUNTIME_DIR",
+        ]
+        .into_iter()
+        .chain(Tool::ALL.map(ToolHomes::variable))
+        .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)));
         Self(
             std::env::vars()
                 .filter(|(k, _)| k.starts_with("SEKISHO_"))

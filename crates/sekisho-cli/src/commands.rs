@@ -5,6 +5,7 @@
 //! their own folders and store; they return what goes to stdout.
 
 mod check;
+mod connections;
 mod env;
 mod keys;
 mod run;
@@ -31,6 +32,7 @@ use crate::server::Server;
 use crate::token::{self, Sources};
 
 pub use check::{CheckArgs, CheckOutput, check};
+pub use connections::{ConnectionRow, ConnectionsAction, connections, open_in_browser};
 pub use env::env_list;
 pub use keys::{KeyAction, keys_act, keys_create, keys_list};
 pub use run::run_tool;

@@ -17,6 +17,7 @@ use sekisho_catalog::delivery::{Delivery, EntryAddress};
 use sekisho_catalog::model::EntrySpec;
 use sekisho_core::formats::ClientApi;
 
+use super::translate;
 use super::{
     Adapter, AdapterError, FileWrite, Format, KeyWrite, Layer, Layering, Origin, Registered,
     RelPath, RenderContext, Rendered, Root, ScopeKind, Skipped, Tool, ToolCommand, UnmanagedItem,
@@ -26,6 +27,7 @@ use super::{ConfigList, ContentKind as Kind, unmanaged_in};
 use crate::install::Scope;
 use crate::install::launch::{EnvValue, LocalServer};
 use crate::install::merge::{self, item_key, line_key};
+use crate::mcp_sign_in::McpSignIn;
 
 /// `apiKeyHelper`'s cache lifetime: 50 minutes, inside a session token's
 /// hour (D193).
@@ -451,13 +453,32 @@ impl Adapter for ClaudeCode {
             });
         }
 
-        // The environment's MCP endpoint, once plan 5 serves it (D216).
+        // The environment's MCP endpoint (D216, D273, D280). A project's
+        // `.mcp.json` is GitHub Copilot CLI's too: both write one value.
         if let Some(endpoint) = &d.mcp {
             let name = format!("sekisho-{env}");
-            let mut value = json!({"type": "http", "url": endpoint.url});
-            if let Some(client) = &endpoint.client_id {
-                value["oauth"] = json!({"clientId": client});
-            }
+            let value = if project {
+                translate::shared_endpoint(d, ctx).expect("the endpoint is there")
+            } else {
+                match ctx.mcp_sign_in {
+                    McpSignIn::Tool => {
+                        let mut value = json!({
+                            "type": "http",
+                            "url": endpoint.url,
+                            "headers": { sekisho_core::TOOL_HEADER: Tool::ClaudeCode.as_str() },
+                        });
+                        if let Some(client) = endpoint.client_for(Tool::ClaudeCode.as_str()) {
+                            value["oauth"] = json!({"clientId": client});
+                        }
+                        value
+                    }
+                    // Claude Code hands its servers its whole environment.
+                    McpSignIn::Cli => json!({
+                        "command": ctx.sekisho,
+                        "args": ["mcp", env, "--tool", Tool::ClaudeCode.as_str()],
+                    }),
+                }
+            };
             out.keys.push(KeyWrite {
                 root: mcp_root,
                 file: mcp_file.clone(),

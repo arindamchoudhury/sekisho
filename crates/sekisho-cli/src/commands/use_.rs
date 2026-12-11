@@ -14,6 +14,7 @@ use super::Context;
 use crate::adapters::{self, Adapter, ScopeKind, Tool};
 use crate::install::lock::Lock;
 use crate::install::{self, InstallError, Options, Report, Scope, Sign, ToolHomes};
+use crate::mcp_sign_in::{self, McpSignInFlag};
 use crate::output::{CliError, warn};
 
 /// `use`'s options.
@@ -28,6 +29,8 @@ pub struct UseArgs {
     pub dry_run: bool,
     pub yes: bool,
     pub force: bool,
+    /// `--mcp-sign-in` (D280).
+    pub mcp_sign_in: Option<McpSignInFlag>,
 }
 
 /// `uninstall`'s options.
@@ -351,12 +354,20 @@ pub async fn use_(
     };
     let (before, _) = scope.read_lock_or_fresh()?;
     let was_registered = registered(&adapters, &scope);
+    let kept = before.environments.get(env.as_str()).and_then(|e| e.mcp);
+    let choice = mcp_sign_in::choose(args.mcp_sign_in, kept, &ctx.vars);
     let mut options = Options {
         dry_run: args.dry_run,
         yes: args.yes,
         force: args.force,
         models: args.models,
         sekisho: Some(ctx.sekisho.clone()),
+        mcp: Some(choice),
+        set_vars: mcp_sign_in::bridge_vars()
+            .into_iter()
+            .filter(|v| ctx.vars.get(v).is_some())
+            .map(str::to_owned)
+            .collect(),
     };
     let report = match install::install(&d, &adapters, &scope, &options, &fetch) {
         Err(InstallError::NeedsConsent(items)) if !args.dry_run && ask(&items) => {
@@ -391,6 +402,17 @@ pub async fn use_(
     }
     for notice in use_notices(&report, &models_of(&before), environments) {
         let _ = writeln!(out, "{notice}");
+    }
+    if d.mcp.is_some() {
+        let verb = if args.dry_run { "would sign" } else { "sign" };
+        let _ = writeln!(out, "Tools {verb} in to {env}'s MCP endpoint {choice}.");
+        if !args.dry_run {
+            for line in super::connections::unconnected_lines(
+                &super::connections::unconnected(ctx, env.as_str()).await,
+            ) {
+                let _ = writeln!(out, "{line}");
+            }
+        }
     }
     if !args.dry_run {
         for a in &adapters {

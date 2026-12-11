@@ -336,7 +336,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | `gateway_url` | `<SEKISHO_GATEWAY_URL>/env/<name>`, the base of the environment's model routes ([Running Sekisho](running.md#settings)) |
 | `models` | The environment's models in its order, each `{name, apis}`: the client APIs that reach it through the gateway (`messages`, `chat_completions`, `responses`, `gemini`; [The gateway](gateway.md)) |
 | `defaults` | `{anthropic, openai, gemini, small}`: each format's default model with its fallback, as `effective_default_models` ([Default models](#default-models)) |
-| `mcp` | The environment's MCP endpoint; always `null` for now |
+| `mcp` | The environment's [MCP endpoint](mcp.md) when it has a remote MCP server or an A2A agent, else `null`: its `url`, and `client_ids`, the [client Sekisho registered](mcp.md#pre-registered) for each coding tool, by the tool's name. An older server sent one `client_id`, which `sekisho use` still reads |
 | `entries` | What the environment [delivers](#what-an-environment-delivers), each entry once, at its applied revision: `kind`, `source`, `name`, `commit`, `digest`, `applied_at`, `tools` (an MCP server's allowed tools, `null` for all), `spec` (the entry's definition, as the catalog read it) and `files` |
 | `quarantined` | Entries the environment delivers that are quarantined, each `{kind, source, name}`: they are left out of `entries`, and a machine removes them |
 | `registries` | `{npm, python}`: the install's [package registries](catalogs.md#package-registries), or `null` |

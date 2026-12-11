@@ -7,7 +7,8 @@ mod common;
 
 use common::{Reply, TestApp, app, app_from, settings};
 use sekisho_catalog::model::{
-    CheckedEntry, EntrySpec, InstructionSpec, PluginSpec, SkillSpec, ToolkitServer, ToolkitSpec,
+    A2aAgentSpec, CheckedEntry, EntrySpec, InstructionSpec, McpRuntime, McpServerSpec, PluginSpec,
+    SignIn, SkillSpec, ToolkitServer, ToolkitSpec,
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
@@ -994,4 +995,109 @@ async fn instructions_are_delivered_in_order() {
         .await;
     assert_eq!(r.status, 201, "{}", r.text);
     assert_eq!(r.body["kind"], "instructions");
+}
+
+fn remote_server(name: &str) -> CheckedEntry {
+    CheckedEntry {
+        kind: EntryKind::McpServer,
+        name: EntryName::parse(name).unwrap(),
+        path: format!("{name}.yaml"),
+        spec: EntrySpec::McpServer(McpServerSpec {
+            description: format!("The {name} server."),
+            runtime: McpRuntime::Remote {
+                url: format!("https://{name}.example.com/mcp"),
+            },
+            config: Vec::new(),
+            tool_preview: Vec::new(),
+            unsupported_tools: Vec::new(),
+            static_oauth: false,
+            oauth_scopes: None,
+            sign_in: SignIn::Auto,
+            instructions: Default::default(),
+        }),
+        files: Vec::new(),
+    }
+}
+
+fn agent(name: &str) -> CheckedEntry {
+    CheckedEntry {
+        kind: EntryKind::A2aAgent,
+        name: EntryName::parse(name).unwrap(),
+        path: format!("{name}.yaml"),
+        spec: EntrySpec::A2aAgent(A2aAgentSpec {
+            description: format!("The {name} agent."),
+            url: format!("https://{name}.example.com/a2a"),
+            card_url: None,
+            card: None,
+            caller_identity: false,
+        }),
+        files: Vec::new(),
+    }
+}
+
+/// An environment with a remote MCP server or an A2A agent names its MCP
+/// endpoint and each tool's client ID (D216, D273); one with nothing to
+/// serve has none, and loses it with its last server.
+#[tokio::test]
+async fn the_mcp_endpoint_is_delivered_when_there_is_something_to_serve() {
+    let app = app().await;
+    world(&app).await;
+    sync(
+        &app,
+        "team",
+        "c2",
+        vec![
+            pdf(PDF_MD),
+            skill("notes", vec![file("SKILL.md", "Take notes.\n", false)]),
+            skill("lint", vec![file("SKILL.md", "Lint things.\n", false)]),
+            plugin("fmt"),
+            toolkit("kit", &["notes", "pdf"]),
+            remote_server("issues"),
+            agent("helper"),
+        ],
+    )
+    .await;
+    let applied = app
+        .admin("POST", "/api/v1/catalog-sources/team/apply", None)
+        .await;
+    assert_eq!(applied.status, 200, "{}", applied.text);
+    put_env(
+        &app,
+        "remote",
+        json!({"models": ["mock-model"], "mcp_servers": ["issues@team"]}),
+    )
+    .await;
+    put_env(
+        &app,
+        "agents",
+        json!({"models": ["mock-model"], "a2a_agents": ["helper@team"]}),
+    )
+    .await;
+    let dev = developer(&app).await;
+    let clients = json!({
+        "claude-code": "sekisho-claude-code",
+        "gemini-cli": "sekisho-gemini-cli",
+        "opencode": "sekisho-opencode",
+        "copilot-cli": "sekisho-copilot-cli",
+        "pi": "sekisho-pi",
+        "qwen-code": "sekisho-qwen-code",
+        "kilo-cli": "sekisho-kilo-cli",
+    });
+    for env in ["remote", "agents"] {
+        let r = delivery(&app, &dev, env).await;
+        assert_eq!(r.status, 200, "{}", r.text);
+        assert_eq!(
+            r.body["mcp"],
+            json!({"url": format!("https://sekisho.test/env/{env}/mcp"), "client_ids": clients}),
+            "{env}"
+        );
+    }
+    let r = delivery(&app, &dev, "ops").await;
+    assert_eq!(r.body["mcp"], Value::Null);
+
+    let before = delivery(&app, &dev, "remote").await.body["revision"].clone();
+    put_env(&app, "remote", json!({"models": ["mock-model"]})).await;
+    let r = delivery(&app, &dev, "remote").await;
+    assert_eq!(r.body["mcp"], Value::Null);
+    assert_ne!(r.body["revision"], before);
 }

@@ -12,7 +12,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use sekisho_catalog::delivery::{Defaults, Delivery, Registries};
+use sekisho_catalog::delivery::{Defaults, Delivery, McpEndpoint, Registries};
 use sekisho_cli::config::ServerUrl;
 use sekisho_cli::endpoint_token::EndpointToken;
 use sekisho_cli::mcp_bridge::{self, Bridge, FetchToken, FindEndpoint, Level, codes, serve};
@@ -921,7 +921,11 @@ fn delivery(gateway_url: &str) -> Delivery {
         gateway_url: gateway_url.to_owned(),
         models: Vec::new(),
         defaults: Defaults::default(),
-        mcp: None,
+        mcp: Some(McpEndpoint {
+            url: format!("{gateway_url}/mcp"),
+            client_ids: Default::default(),
+            client_id: None,
+        }),
         entries: Vec::new(),
         quarantined: Vec::new(),
         registries: Registries::default(),
@@ -955,6 +959,19 @@ fn the_endpoint_is_the_delivered_gateways_and_only_https_or_this_computer() {
         mcp_bridge::endpoint_of(&changed, "dev").is_err(),
         "a document not matching its revision"
     );
+    // An environment with nothing to serve has no endpoint, and one
+    // elsewhere than its gateway is refused.
+    let mut none = delivery("https://gw.example.com/env/dev");
+    none.mcp = None;
+    let refused = mcp_bridge::endpoint_of(&none.seal(), "dev").unwrap_err();
+    assert!(
+        refused.message.contains("no MCP endpoint"),
+        "{}",
+        refused.message
+    );
+    let mut elsewhere = delivery("https://gw.example.com/env/dev");
+    elsewhere.mcp.as_mut().unwrap().url = "https://evil.example.com/mcp".into();
+    assert!(mcp_bridge::endpoint_of(&elsewhere.seal(), "dev").is_err());
 }
 
 #[tokio::test]

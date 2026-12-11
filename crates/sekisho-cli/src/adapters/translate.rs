@@ -20,6 +20,8 @@ use super::{
 };
 use crate::install::instructions::is_agents_md;
 use crate::install::launch::{self, EnvValue};
+use crate::install::merge::item_key;
+use crate::mcp_sign_in::{McpSignIn, bridge_vars};
 
 /// How a remote MCP server is written.
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +62,41 @@ pub(crate) enum UserVars {
     Forward,
 }
 
+/// Where a tool's endpoint entry names the OAuth client Sekisho
+/// registered for it (D273), read from each tool at its pin.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Client {
+    /// Codex: Sekisho registered none, so it registers itself.
+    None,
+    /// `oauth.clientId`, with `oauth.enabled` where the tool needs it
+    /// (Gemini CLI, Qwen Code).
+    OAuth { enabled: bool },
+    /// GitHub Copilot CLI: `oauthClientId`, a public client.
+    Copilot,
+    /// A file another tool reads too (a project's `.mcp.json`, read by
+    /// Claude Code and GitHub Copilot CLI): [`shared_endpoint`]'s value,
+    /// with neither tool's client nor header.
+    Shared,
+}
+
+/// How the bridge, `sekisho mcp`, gets its variables from a tool (D280):
+/// by name, never by value, and an unset one never arrives empty.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BridgeVars {
+    /// The tool hands its servers its whole environment: nothing written.
+    Inherit,
+    /// Codex: each name in `env_vars`, which skips an unset one.
+    Forward,
+    /// GitHub Copilot CLI, which hands its servers a few variables of its
+    /// own: `${NAME}` in `env` for each set as `use` runs.
+    Reference,
+    /// Gemini CLI: each name in `security.environmentVariableRedaction.
+    /// allowed`, since it hides `*KEY*` variables from its servers (and
+    /// every variable in GitHub Actions); a reference in `env` would be
+    /// expanded from what it already hid.
+    Allowed,
+}
+
 /// The file a tool keeps its MCP servers in, and the key they go under.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Servers {
@@ -80,6 +117,8 @@ pub(crate) struct Layout {
     pub base: &'static str,
     pub remote: RemoteKey,
     pub user_vars: UserVars,
+    pub client: Client,
+    pub bridge: BridgeVars,
     /// Where `skills/<name>/` folders go: a root and a path ending in `/`.
     pub skills: (Root, &'static str),
     pub servers: Servers,
@@ -339,21 +378,143 @@ pub(crate) fn content(
         out.warnings.push(w);
     }
 
-    // The environment's MCP endpoint, once plan 5 serves it (D216).
-    if let Some(endpoint) = &d.mcp {
-        let mut value = remote(layout, &endpoint.url, false, None);
-        if let (Some(client), RemoteKey::UrlAndType | RemoteKey::HttpUrl) =
-            (&endpoint.client_id, layout.remote)
-        {
-            value["oauth"] = json!({"enabled": true, "clientId": client});
-        }
-        out.keys.push(layout.server(
-            &format!("sekisho-{}", d.environment),
-            value,
-            Origin::Environment,
-        )?);
+    endpoint(d, ctx, layout, out)
+}
+
+/// `sekisho mcp <env>` as a server's command and arguments; `--tool` names
+/// the tool unless the entry is shared.
+fn bridge_args(d: &Delivery, tool: Option<Tool>) -> Vec<String> {
+    let mut args = vec!["mcp".to_owned(), d.environment.to_string()];
+    if let Some(tool) = tool {
+        args.extend(["--tool".to_owned(), tool.as_str().to_owned()]);
     }
+    args
+}
+
+/// The endpoint's entry in a file Claude Code and GitHub Copilot CLI both
+/// read (a project's `.mcp.json`), the same from either adapter so neither
+/// install undoes the other's: with their own sign-in, the URL with no
+/// client ID or header, so each registers itself; through the bridge, no
+/// `--tool`, and `${NAME}` for each variable set as `use` runs, which
+/// Copilot CLI needs and Claude Code expands from what it hands on anyway.
+pub(crate) fn shared_endpoint(d: &Delivery, ctx: &RenderContext<'_>) -> Option<Value> {
+    let endpoint = d.mcp.as_ref()?;
+    Some(match ctx.mcp_sign_in {
+        McpSignIn::Tool => json!({"type": "http", "url": endpoint.url}),
+        McpSignIn::Cli => {
+            let mut value = json!({"command": ctx.sekisho, "args": bridge_args(d, None)});
+            let env: Map<String, Value> = referenced(ctx)
+                .map(|name| (name.to_owned(), Value::String(format!("${{{name}}}"))))
+                .collect();
+            if !env.is_empty() {
+                value["env"] = Value::Object(env);
+            }
+            value
+        }
+    })
+}
+
+/// The bridge's variables set as `use` runs, in the bridge's order.
+fn referenced<'a>(ctx: &'a RenderContext<'_>) -> impl Iterator<Item = &'static str> + 'a {
+    bridge_vars()
+        .into_iter()
+        .filter(|name| ctx.set_vars.contains(*name))
+}
+
+/// The environment's MCP endpoint as `sekisho-<env>` (D216, D273, D280),
+/// when it has one.
+fn endpoint(
+    d: &Delivery,
+    ctx: &RenderContext<'_>,
+    layout: &Layout,
+    out: &mut Rendered,
+) -> Result<(), AdapterError> {
+    let Some(endpoint) = &d.mcp else {
+        return Ok(());
+    };
+    let name = format!("sekisho-{}", d.environment);
+    let tool = layout.tool.as_str();
+    if let Client::Shared = layout.client {
+        let value = shared_endpoint(d, ctx).expect("the endpoint is there");
+        out.keys
+            .push(layout.server(&name, value, Origin::Environment)?);
+        return Ok(());
+    }
+    let value = match ctx.mcp_sign_in {
+        McpSignIn::Tool => {
+            let headers = json!({ sekisho_core::TOOL_HEADER: tool });
+            let mut value = remote(layout, &endpoint.url, false, Some(&headers));
+            match (layout.client, endpoint.client_for(tool)) {
+                (Client::OAuth { enabled: true }, Some(client)) => {
+                    value["oauth"] = json!({"enabled": true, "clientId": client});
+                }
+                (Client::OAuth { enabled: false }, Some(client)) => {
+                    value["oauth"] = json!({"clientId": client});
+                }
+                (Client::Copilot, Some(client)) => {
+                    value["oauthClientId"] = json!(client);
+                    value["oauthPublicClient"] = json!(true);
+                }
+                _ => {}
+            }
+            value
+        }
+        McpSignIn::Cli => {
+            let env: Vec<(String, EnvValue)> = match layout.bridge {
+                BridgeVars::Inherit | BridgeVars::Allowed => Vec::new(),
+                BridgeVars::Forward => bridge_vars()
+                    .into_iter()
+                    .map(|n| from_user(n, false))
+                    .collect(),
+                BridgeVars::Reference => referenced(ctx).map(|n| from_user(n, true)).collect(),
+            };
+            let args = bridge_args(d, Some(layout.tool));
+            let mut value = local(layout, ctx.sekisho, &args, &env);
+            if let BridgeVars::Reference = layout.bridge {
+                // Only the names set now: never one that would arrive
+                // as an unexpanded or empty value.
+                let fixed: Map<String, Value> = referenced(ctx)
+                    .map(|n| (n.to_owned(), Value::String(format!("${{{n}}}"))))
+                    .collect();
+                if fixed.is_empty() {
+                    if let Some(m) = value.as_object_mut() {
+                        m.remove("env");
+                    }
+                } else {
+                    value["env"] = Value::Object(fixed);
+                }
+            }
+            if let BridgeVars::Allowed = layout.bridge {
+                for var in bridge_vars() {
+                    out.keys.push(KeyWrite {
+                        root: layout.root,
+                        file: layout.settings()?,
+                        format: Format::Jsonc,
+                        key: item_key(
+                            &["security", "environmentVariableRedaction", "allowed"],
+                            var,
+                        ),
+                        value: json!(var),
+                        origin: Origin::Environment,
+                    });
+                }
+            }
+            value
+        }
+    };
+    out.keys
+        .push(layout.server(&name, value, Origin::Environment)?);
     Ok(())
+}
+
+fn from_user(name: &str, required: bool) -> (String, EnvValue) {
+    (
+        name.to_owned(),
+        EnvValue::FromUser {
+            name: name.to_owned(),
+            required,
+        },
+    )
 }
 
 /// A plugin's server: its name and its definition.

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use sekisho_catalog::delivery::Delivery;
 
-use super::translate::{self, Commands, Layout, RemoteKey, Servers, UserVars};
+use super::translate::{self, BridgeVars, Client, Commands, Layout, RemoteKey, Servers, UserVars};
 use super::{
     Adapter, AdapterError, FileWrite, Format, KeyWrite, Layer, Layering, Origin, RelPath,
     RenderContext, Rendered, Root, RunSpec, ScopeKind, Skipped, Tool, UnmanagedItem, on_path,
@@ -72,6 +72,8 @@ impl GeminiCli {
             // (no *TOKEN*, *KEY*, *SECRET* names), so every variable is
             // named; an unset one becomes empty.
             user_vars: UserVars::Reference(|_, name, _| Some(format!("${{{name}}}"))),
+            client: Client::OAuth { enabled: true },
+            bridge: BridgeVars::Allowed,
             skills: if project {
                 (Root::Project, ".gemini/skills/")
             } else {

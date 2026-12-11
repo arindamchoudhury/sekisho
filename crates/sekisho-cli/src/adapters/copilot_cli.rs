@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use sekisho_catalog::delivery::Delivery;
 
-use super::translate::{self, Commands, Layout, RemoteKey, Servers, UserVars};
+use super::translate::{self, BridgeVars, Client, Commands, Layout, RemoteKey, Servers, UserVars};
 use super::{
     Adapter, AdapterError, FileWrite, Format, Layer, Layering, RelPath, RenderContext, Rendered,
     Root, RunSpec, ScopeKind, Skipped, Tool, UnmanagedItem, on_path,
@@ -52,6 +52,12 @@ impl CopilotCli {
                     format!("${{{name}:-}}")
                 })
             }),
+            client: if project {
+                Client::Shared
+            } else {
+                Client::Copilot
+            },
+            bridge: BridgeVars::Reference,
             skills: if project {
                 (Root::Project, ".agents/skills/")
             } else {

@@ -11,7 +11,9 @@ in [The gateway](gateway.md#mcp-requests).
 Give a tool the endpoint's URL, and let it sign in, or send an
 [environment key](environments-and-keys.md#environment-keys) as a bearer
 token. Over SSH and in CI, give it [`sekisho mcp`](#over-ssh-and-in-ci-sekisho-mcp)
-as a local server instead. `sekisho use` doesn't set the endpoint up yet.
+as a local server instead. `sekisho use` sets the endpoint up in each
+tool as the server `sekisho-<environment>`, one way or the other
+([The CLI](cli.md#the-mcp-endpoint)).
 
 Limits:
 
@@ -167,8 +169,9 @@ with a token of its own:
 `--tool` names the coding tool to the gateway as
 [`x-sekisho-tool`](gateway.md#which-coding-tool-made-a-call): `claude-code`,
 `codex`, `gemini-cli`, `opencode`, `copilot-cli`, `pi`, `qwen-code` or
-`kilo-cli`. `sekisho use` doesn't write this entry yet: add it to the
-tool's MCP settings yourself.
+`kilo-cli`. `sekisho use` writes this entry for each tool over SSH and
+with `SEKISHO_KEY`, or with `--mcp-sign-in cli`, and passes it the
+variables it needs by name ([The CLI](cli.md#the-mcp-endpoint)).
 
 The endpoint's address comes from Sekisho's
 [delivery document](environments-and-keys.md#what-sekisho-use-reads) for
@@ -283,8 +286,16 @@ Some servers act as you: they sign you in with OAuth, or take a header
 value of your own, such as a personal token. You connect each one once, and
 Sekisho keeps what it gets sealed. The coding tool never sees it.
 
-Ask for a link, naming the environment and the server's name on its
-endpoint, then open it in your browser:
+From the CLI ([`sekisho connections`](cli.md#your-accounts-at-mcp-servers-sekisho-connections)):
+
+```bash
+sekisho connections                       # what you have connected, everywhere
+sekisho connections connect team issues   # opens a one-time link in your browser
+sekisho connections disconnect team issues
+```
+
+Through the API, ask for a link, naming the environment and the server's
+name on its endpoint, then open it in your browser:
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
@@ -311,6 +322,12 @@ sent to somebody else can't attach their account to yours. After that:
 the `scopes` the server granted, and `needs_sign_in` when it has to be
 connected again. A connection belongs to a server's URL and scope cap, so
 changing either means connecting again.
+
+`GET /api/v1/me/environments/{name}/connections` lists, for one
+environment you may use, each server that signs people in: its name on
+the endpoint, `source`, `url`, and your `connection` as above, or `null`.
+It is 404 for an environment you can't use. Like the routes above, it
+takes a signed-in person, not an environment key.
 
 `DELETE /api/v1/me/connections/{id}` removes one. Sekisho then asks the
 server to revoke the tokens, and answers `{"revoked": true}` if it did.

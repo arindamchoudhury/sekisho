@@ -161,6 +161,7 @@ Kilo CLI.
 | `--global` | Your own config instead, for every folder: `~/.claude` (or `$CLAUDE_CONFIG_DIR`), `~/.codex` (or `$CODEX_HOME`), `~/.gemini` (or `.gemini` in `$GEMINI_CLI_HOME`), `~/.config/opencode` and `~/.config/kilo` (in `$XDG_CONFIG_HOME` when set), `~/.copilot` (or `$COPILOT_HOME`), `~/.pi/agent` (or `$PI_CODING_AGENT_DIR`), `~/.qwen` (or `$QWEN_HOME`); skills for Codex, OpenCode, Copilot CLI, Pi and Kilo CLI in `~/.agents/skills` |
 | `--dir <path>` | The project folder, instead of the current one |
 | `--models` | Make this environment the one these tools take their models from |
+| `--mcp-sign-in auto\|tool\|cli` | How the tools sign in to the environment's [MCP endpoint](#the-mcp-endpoint): `auto` (the default) uses the bridge `sekisho mcp` over SSH and with `SEKISHO_KEY`, each tool's own browser sign-in otherwise |
 | `--dry-run` | Show what would change, with each update's diff, and write nothing |
 | `--yes` | Overwrite your own files and settings that are in the way, without asking |
 | `--force` | Replace or remove files and settings you edited since Sekisho wrote them |
@@ -362,6 +363,89 @@ and the project config, the folder's winning a key both set, and load
 both scopes' `instructions` entries. Pi loads MCP servers, skills and
 prompts from both, the folder's first, but the folder's
 `APPEND_SYSTEM.md` replaces the global one.
+
+### The MCP endpoint
+
+When the environment has a remote MCP server or an A2A agent, `use` gives
+each tool the environment's [MCP endpoint](mcp.md) as one MCP server,
+`sekisho-<env>`. The remote servers come through it, so none is written
+on its own; a plugin's own servers are separate, as before. When the
+environment's last remote server and agent go, the next `use` removes the
+entry.
+
+How the tools sign in to it, chosen by `--mcp-sign-in`:
+
+| `--mcp-sign-in` | What the tools get |
+|---|---|
+| `tool` | The endpoint's URL. Each tool signs in itself, in a browser, the first time it uses it |
+| `cli` | A local server, the bridge [`sekisho mcp`](#the-mcp-endpoint-over-ssh-and-in-ci-sekisho-mcp), which signs in as the CLI does: no browser on this machine needed |
+| `auto` (the default) | `cli` with `SEKISHO_KEY` set, or in an SSH session (`SSH_CONNECTION` or `SSH_TTY` set); otherwise `tool` |
+
+The [lock file](#the-lock-file) keeps the choice for each environment, so
+a folder used both over SSH and at the desk doesn't switch back and
+forth: later installs keep it until `--mcp-sign-in` is given. With
+`SEKISHO_KEY`, an install always uses `cli`, and that isn't kept; a lock
+from before this has no choice, so `auto` decides. `use` says which it
+chose and why, then names each server that signs you in and that you
+haven't [connected](#your-accounts-at-mcp-servers-sekisho-connections)
+yet. It never waits for that, and with `SEKISHO_KEY` it says nothing
+about connections:
+
+```text
+Tools sign in to pay's MCP endpoint through `sekisho mcp`, since this is an SSH session.
+MCP server "issues" in pay isn't connected: run `sekisho connections connect pay issues`.
+```
+
+Where each tool's entry goes, in a project and with `--global`, and what
+it holds. With their own sign-in, a tool gets the
+[client Sekisho registered for it](mcp.md#pre-registered) and the header
+`x-sekisho-tool` with its name, which tells the gateway
+[which tool made a call](gateway.md#which-coding-tool-made-a-call):
+
+| Tool | File and key | `tool` | `cli` |
+|---|---|---|---|
+| Claude Code | `.mcp.json` `mcpServers`; `~/.claude.json` `mcpServers` | a project: `{"type": "http", "url"}` (see below); global: also `headers` and `oauth.clientId` | `sekisho mcp <env> --tool claude-code`; a project: see below |
+| Codex | `.codex/config.toml`; `~/.codex/config.toml`: `[mcp_servers.sekisho-<env>]` | `url`, `http_headers`; no client ID: Codex registers itself | `env_vars` names the bridge's variables |
+| Gemini CLI | `.gemini/settings.json`; `~/.gemini/settings.json`: `mcpServers` | `url`, `type: "http"`, `headers`, `oauth.enabled` and `oauth.clientId` | the bridge's variables in `security.environmentVariableRedaction.allowed` |
+| Qwen Code | `.qwen/settings.json`; `~/.qwen/settings.json`: `mcpServers` | `httpUrl`, `headers`, `oauth.enabled` and `oauth.clientId` | the command |
+| OpenCode | `.opencode/opencode.json`; `~/.config/opencode/opencode.json`: `mcp` | `type: "remote"`, `url`, `enabled`, `headers`, `oauth.clientId` | `type: "local"` and the command |
+| Kilo CLI | `.kilo/kilo.json`; `~/.config/kilo/kilo.json`: `mcp` | as OpenCode | as OpenCode |
+| Copilot CLI | `.mcp.json` `mcpServers`; `~/.copilot/mcp-config.json` `mcpServers` | a project: as Claude Code's; global: `type: "http"`, `url`, `headers`, `oauthClientId`, `oauthPublicClient` | `env` with `${NAME}` for each of the bridge's variables set as `use` ran; a project: see below |
+| Pi | `.pi/mcp.json`; `~/.pi/agent/mcp.json`: `mcpServers` | `url`, `type: "http"`, `headers`, `oauth.clientId` | the command |
+
+The bridge's variables are `SEKISHO_URL`, `SEKISHO_KEY`,
+`SEKISHO_RUN_URL`, `SEKISHO_RUN_KEY`, `SEKISHO_CONFIG_DIR`,
+`SEKISHO_MCP_LOG` and, on Linux, `DBUS_SESSION_BUS_ADDRESS` and
+`XDG_RUNTIME_DIR`, which the credential store needs. Each is passed by
+name, never by value: no file, lock or output holds a key, a token or a
+run's secret. Claude Code, Qwen Code, OpenCode, Kilo CLI and Pi hand their
+servers their whole environment, so nothing is written for them. Codex
+and Gemini CLI hand on only the names they are given, and skip one that
+isn't set. Gemini CLI hides any variable whose name holds `KEY` from its
+MCP servers, and in GitHub Actions every variable not allowed.
+
+Limits:
+
+- A project's `.mcp.json` is read by both Claude Code and Copilot CLI, so
+  its entry is the same from either and names neither tool: with their
+  own sign-in, no client ID or header, so each tool registers itself
+  ([a client ID metadata document](mcp.md#a-client-id-metadata-document)),
+  and the gateway can't tell which of the two made an MCP call; through
+  the bridge, `sekisho mcp <env>` without `--tool`, and `env` with
+  `${NAME}` for each of the bridge's variables set as `use` ran.
+- Copilot CLI hands its servers only a few variables of its own, so the
+  bridge gets only those set when `use` ran. Run `use` again after
+  setting another, such as `SEKISHO_KEY`. `sekisho run`'s variables are
+  set only once a run starts, so under Copilot CLI the bridge uses your
+  stored sign-in rather than the run's.
+- Claude Code keeps a `${NAME}` whose variable isn't set as it is, and
+  warns: in a project, a variable set when `use` ran and unset later
+  reaches the bridge as that text. Run `use` again.
+- Claude Code with `CLAUDE_CODE_MCP_ALLOWLIST_ENV` set hands its servers
+  only the variables on its own list.
+- Gemini CLI's allowed list is also what its shell tool may see when
+  `security.environmentVariableRedaction.enabled` is on, or in GitHub
+  Actions.
 
 ### What Claude Code gets
 
@@ -846,7 +930,52 @@ speaks, its limits and its errors are in
 
 It runs until stdin closes, or SIGTERM or Ctrl+C, and then exits within 2
 seconds. Nothing but MCP messages goes to stdout; its log goes to stderr,
-as much as `SEKISHO_MCP_LOG` asks for.
+as much as `SEKISHO_MCP_LOG` asks for. `sekisho use` writes it into each
+tool over SSH and with `SEKISHO_KEY`
+([The MCP endpoint](#the-mcp-endpoint)).
+
+## Your accounts at MCP servers: `sekisho connections`
+
+Some of an environment's MCP servers act as you: they sign you in with
+OAuth, or take a personal value such as a token. You connect each once,
+and Sekisho keeps what it gets; no token reaches this machine
+([Connecting your accounts](mcp.md#connecting-your-accounts)).
+
+```bash
+sekisho connections
+```
+
+lists each such server in every environment you may use (or one:
+`sekisho connections list pay`) and whether you are connected:
+
+```text
+ENVIRONMENT  SERVER  STATE          SCOPES
+pay          issues  not connected
+pay          wiki    connected      read:pages
+Connect issues in pay: `sekisho connections connect pay issues`
+```
+
+`sign in again` means the server stopped taking what Sekisho holds.
+`--json` prints `{environment, server, source, url, state, scopes}` for
+each, `state` being `connected`, `not_connected` or `sign_in_again`.
+
+```bash
+sekisho connections connect pay issues
+```
+
+asks Sekisho for a one-time link and opens it in your browser: it works
+once, for 10 minutes, and only for you. With `--no-browser` it only
+prints the link, for a browser on another machine. A server the
+environment doesn't have, or one that signs nobody in, is an error naming
+`sekisho connections list`.
+
+```bash
+sekisho connections disconnect pay issues
+```
+
+removes the connection, and Sekisho asks the server to revoke it. When
+the server doesn't confirm that, `disconnect` says so: remove access
+there if that matters.
 
 ## Checking an install with `sekisho status`
 
@@ -884,6 +1013,12 @@ Claude Code also loads the global environment "tools": skill "review".
   gives you, says so; the rest still shows.
 - **Quarantined entries** still on this machine, which the next `use`
   removes.
+- **The MCP endpoint**: how the tools sign in to it, and why
+  ([The MCP endpoint](#the-mcp-endpoint)), and each server that signs
+  you in and that you haven't
+  [connected](#your-accounts-at-mcp-servers-sekisho-connections), with
+  the command that connects it. With `SEKISHO_KEY`, nothing about
+  connections.
 - **Your spend**: the budgets that count you, as
   [`/api/v1/me/spend`](budgets-and-spend.md#your-spend) gives them.
 - **Drift**: each file and setting Sekisho wrote that was edited since,

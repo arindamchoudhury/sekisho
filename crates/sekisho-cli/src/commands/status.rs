@@ -15,11 +15,13 @@ use serde::{Deserialize, Serialize};
 use sekisho_catalog::delivery::Delivery;
 
 use super::Context;
+use super::connections::{ConnectionRow, unconnected, unconnected_lines};
 use super::use_::layered_notices;
 use crate::adapters::{self, Adapter, ContentKind, ScopeKind, Tool};
 use crate::install::lock::{EnvLock, Lock};
 use crate::install::merge::SECTION;
 use crate::install::status::{drift, installed_adapters, layered_here};
+use crate::mcp_sign_in::McpChoice;
 use crate::output::CliError;
 use crate::server::CallError;
 
@@ -69,6 +71,12 @@ pub struct EnvStatus {
     pub changes: Vec<Change>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// How its tools sign in to its MCP endpoint, as `use` chose (D280).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_sign_in: Option<McpChoice>,
+    /// Its MCP servers that still need connecting; never with a key.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unconnected: Vec<ConnectionRow>,
 }
 
 /// A catalog entry the server delivers differently: `+` new, `~` another
@@ -223,6 +231,7 @@ pub async fn status_report(ctx: &Context<'_>, args: &StatusArgs) -> Result<Statu
                 .map(|(t, _)| t.clone())
                 .collect(),
             state: "unchecked".into(),
+            mcp_sign_in: held.mcp,
             ..EnvStatus::default()
         };
         match &caller {
@@ -255,6 +264,11 @@ pub async fn status_report(ctx: &Context<'_>, args: &StatusArgs) -> Result<Statu
                         }
                         .into();
                         env.changes = changes(held, &d);
+                        if d.mcp.is_some() {
+                            env.unconnected = unconnected(ctx, name).await;
+                        } else {
+                            env.mcp_sign_in = None;
+                        }
                         for q in &d.quarantined {
                             if held.entries.iter().any(|h| {
                                 h.kind == q.kind && h.source == q.source && h.name == q.name
@@ -369,6 +383,12 @@ pub async fn status(ctx: &Context<'_>, args: &StatusArgs) -> Result<String, CliE
         let _ = writeln!(out, "{line}: {state}");
         for c in &e.changes {
             let _ = writeln!(out, "    {} {} {}@{}", c.sign, c.kind, c.name, c.source);
+        }
+        if let Some(choice) = e.mcp_sign_in {
+            let _ = writeln!(out, "    Tools sign in to its MCP endpoint {choice}.");
+        }
+        for line in unconnected_lines(&e.unconnected) {
+            let _ = writeln!(out, "    {line}");
         }
     }
     if !r.quarantined.is_empty() {

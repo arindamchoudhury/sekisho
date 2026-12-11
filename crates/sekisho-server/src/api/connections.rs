@@ -53,6 +53,45 @@ pub async fn list(
     Ok(Json(found.into_iter().map(Into::into).collect()))
 }
 
+/// A server on an environment's endpoint that signs people in, and the
+/// caller's connection to it.
+#[derive(Serialize)]
+pub struct ServerSignInBody {
+    /// Its name on the endpoint.
+    server: String,
+    source: String,
+    url: String,
+    /// None when they haven't connected it, or connected another URL or
+    /// scope cap.
+    connection: Option<ConnectionBody>,
+}
+
+/// The servers of an environment the caller may use that sign people in.
+pub async fn in_environment(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(name): Path<String>,
+) -> Result<Json<Vec<ServerSignInBody>>, ApiError> {
+    let env = EnvName::parse(&name).map_err(|_| ApiError::NotFound)?;
+    let found = sekisho_mcp::sign_ins(&state.auth().connections, caller.user.id, &env)
+        .await
+        .map_err(|e| match e {
+            ConnectError::Store(e) => e.into(),
+            _ => ApiError::NotFound,
+        })?;
+    Ok(Json(
+        found
+            .into_iter()
+            .map(|(server, connection)| ServerSignInBody {
+                server: server.target,
+                source: server.entry.source.as_str().to_owned(),
+                url: server.url,
+                connection: connection.map(Into::into),
+            })
+            .collect(),
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectRequest {

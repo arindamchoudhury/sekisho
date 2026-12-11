@@ -15,7 +15,7 @@ use sekisho_core::names::EnvName;
 use sekisho_store::{EnvironmentSpec, FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord};
 use sekisho_testkit::upstream_oauth::OAuth;
 use sekisho_testkit::{mcp_server, upstream_oauth};
-use serde_json::json;
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use url::Url;
 
@@ -245,10 +245,31 @@ async fn connections(t: &TestApp) -> serde_json::Value {
     r.body
 }
 
+/// An environment's servers that sign people in, with the caller's
+/// connection to each.
+async fn in_env(t: &TestApp, token: Option<&str>) -> common::Reply {
+    let path = "/api/v1/me/environments/dev/connections";
+    match token {
+        Some(token) => t.by(token, "GET", path, None).await,
+        None => t.admin("GET", path, None).await,
+    }
+}
+
 #[tokio::test]
 async fn a_person_connects_through_dex_and_the_server_then_disconnects() {
     let (t, mock) = world().await;
     admins_client(&t, &mock).await;
+    let before = in_env(&t, None).await;
+    assert_eq!(before.status, 200, "{}", before.text);
+    assert_eq!(
+        before.body,
+        json!([
+            {"server": "keyed", "source": "tools", "url": format!("{mock}/mcp/b"), "connection": null},
+            {"server": "oauth", "source": "tools", "url": format!("{mock}/mcp/a/auth-oauth"), "connection": null},
+        ])
+    );
+    let (_, outsider) = t.sign_in("outsider@example.com", &["sales"]).await;
+    assert_eq!(in_env(&t, Some(&outsider)).await.status, 404);
     let url = link(&t, "oauth").await;
     let to_server = open(&t, &url, OWNER).await;
     assert_eq!(to_server.status, 302, "{}", to_server.text);
@@ -278,6 +299,11 @@ async fn a_person_connects_through_dex_and_the_server_then_disconnects() {
     assert_eq!(list[0]["source"], "tools");
     assert_eq!(list[0]["needs_sign_in"], false);
     assert!(!list.to_string().contains("token"), "{list}");
+    let after = in_env(&t, None).await.body;
+    assert_eq!(after[0]["connection"], Value::Null, "{after}");
+    assert_eq!(after[1]["server"], "oauth");
+    assert_eq!(after[1]["connection"]["id"], list[0]["id"]);
+    assert_eq!(after[1]["connection"]["needs_sign_in"], false);
 
     // Only one's own.
     let id = list[0]["id"].as_str().unwrap().to_owned();

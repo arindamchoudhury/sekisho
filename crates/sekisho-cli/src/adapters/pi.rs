@@ -22,7 +22,7 @@ use std::fmt::Write as _;
 use sekisho_catalog::delivery::Delivery;
 use sekisho_core::formats::ClientApi;
 
-use super::translate::{self, Commands, Layout, RemoteKey, Servers, UserVars};
+use super::translate::{self, BridgeVars, Client, Commands, Layout, RemoteKey, Servers, UserVars};
 use super::{
     Adapter, AdapterError, FileWrite, Format, KeyWrite, Layer, Layering, Origin, RelPath,
     RenderContext, Rendered, Root, RunSpec, ScopeKind, Skipped, Tool, UnmanagedItem, on_path,
@@ -160,6 +160,8 @@ impl Pi {
             base: if project { ".pi/" } else { "" },
             remote: RemoteKey::UrlAndType,
             user_vars: UserVars::Reference(|_, name, _| Some(format!("${{{name}}}"))),
+            client: Client::OAuth { enabled: false },
+            bridge: BridgeVars::Inherit,
             skills: if project {
                 (Root::Project, ".agents/skills/")
             } else {

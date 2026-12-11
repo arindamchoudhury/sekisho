@@ -104,6 +104,12 @@ enum Command {
         #[command(subcommand)]
         command: KeysCommand,
     },
+    /// Your accounts at environments' remote MCP servers: list them,
+    /// connect one in your browser, or disconnect one.
+    Connections {
+        #[command(subcommand)]
+        command: Option<ConnectionsCommand>,
+    },
     /// Install an environment into this folder's coding tools (or, with
     /// --global, your own), beside any already there.
     Use {
@@ -114,6 +120,11 @@ enum Command {
         /// Make it the one these tools take their models from.
         #[arg(long)]
         models: bool,
+        /// How the tools sign in to the environment's MCP endpoint: auto
+        /// (the bridge over SSH or with SEKISHO_KEY, else each tool's own
+        /// sign-in), tool or cli. The choice is kept for later installs.
+        #[arg(long, value_name = "auto|tool|cli", value_parser = parse_mcp_sign_in)]
+        mcp_sign_in: Option<sekisho_cli::mcp_sign_in::McpSignInFlag>,
     },
     /// Remove environments from this folder (or, with --global, your own);
     /// every one when none is named.
@@ -194,6 +205,11 @@ struct Place {
     force: bool,
 }
 
+fn parse_mcp_sign_in(s: &str) -> Result<sekisho_cli::mcp_sign_in::McpSignInFlag, String> {
+    sekisho_cli::mcp_sign_in::McpSignInFlag::parse(s)
+        .ok_or_else(|| "use auto, tool or cli".to_owned())
+}
+
 fn parse_kind(s: &str) -> Result<sekisho_catalog::names::SourceKind, String> {
     sekisho_catalog::names::SourceKind::ALL
         .into_iter()
@@ -245,6 +261,37 @@ enum EnvCommand {
         /// Print JSON.
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConnectionsCommand {
+    /// Each server that signs you in, in every environment you may use or
+    /// in one, and whether you are connected (the default).
+    List {
+        /// Only this environment's.
+        env: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Get a one-time link that connects your account at a server, and open
+    /// it in your browser.
+    Connect {
+        /// The environment.
+        env: String,
+        /// The server's name on the environment's MCP endpoint.
+        server: String,
+        /// Print the link without opening a browser.
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Remove your connection to a server and ask it to revoke access.
+    Disconnect {
+        /// The environment.
+        env: String,
+        /// The server's name on the environment's MCP endpoint.
+        server: String,
     },
 }
 
@@ -316,11 +363,43 @@ async fn main() -> ExitCode {
             command: EnvCommand::List { json },
         } => run_here(async |ctx| commands::env_list(ctx, json).await).await,
         Command::Keys { command } => keys(command).await,
-        Command::Use { env, place, models } => {
+        Command::Connections { command } => {
+            let action = match command.unwrap_or(ConnectionsCommand::List {
+                env: None,
+                json: false,
+            }) {
+                ConnectionsCommand::List { env, json } => {
+                    commands::ConnectionsAction::List { env, json }
+                }
+                ConnectionsCommand::Connect {
+                    env,
+                    server,
+                    no_browser,
+                } => commands::ConnectionsAction::Connect {
+                    env,
+                    server,
+                    no_browser,
+                },
+                ConnectionsCommand::Disconnect { env, server } => {
+                    commands::ConnectionsAction::Disconnect { env, server }
+                }
+            };
+            run_here(async |ctx| {
+                commands::connections(ctx, &action, &commands::open_in_browser).await
+            })
+            .await
+        }
+        Command::Use {
+            env,
+            place,
+            models,
+            mcp_sign_in,
+        } => {
             let args = commands::UseArgs {
                 env,
                 targets: place.targets,
                 models,
+                mcp_sign_in,
                 global: place.global,
                 dir: place.dir,
                 dry_run: place.dry_run,
@@ -442,6 +521,7 @@ async fn run_service(command: Command) -> ExitCode {
         | Command::Mcp { .. }
         | Command::Env { .. }
         | Command::Keys { .. }
+        | Command::Connections { .. }
         | Command::Use { .. }
         | Command::Uninstall { .. }
         | Command::Status { .. }

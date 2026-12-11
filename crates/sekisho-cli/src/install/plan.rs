@@ -1072,6 +1072,13 @@ pub(super) fn install(
                 digest: e.digest.clone(),
             })
             .collect(),
+        mcp: match options.mcp {
+            Some(now) => Some(crate::mcp_sign_in::to_keep(
+                now,
+                previous.as_ref().and_then(|e| e.mcp),
+            )),
+            None => previous.as_ref().and_then(|e| e.mcp),
+        },
         tools: previous.map(|e| e.tools).unwrap_or_default(),
     };
     for a in adapters {
@@ -1104,6 +1111,8 @@ pub(super) fn install(
                 models,
                 sekisho,
                 read: &read,
+                mcp_sign_in: options.mcp.map(|c| c.sign_in).unwrap_or_default(),
+                set_vars: &options.set_vars,
             };
             a.render(&delivery, &ctx)
                 .map_err(|e| refused(format!("{tool}: {e}")))

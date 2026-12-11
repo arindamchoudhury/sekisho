@@ -3,6 +3,8 @@
 //! it. The server builds it; the CLI reads it. Files are fetched apart, by
 //! their SHA-256, from the same environment's blob route.
 
+use std::collections::BTreeMap;
+
 use sekisho_core::formats::ClientApi;
 use sekisho_core::names::{EnvName, ModelName};
 use serde::{Deserialize, Serialize};
@@ -26,7 +28,8 @@ pub struct Delivery {
     /// The models the environment lists, in its order.
     pub models: Vec<DeliveredModel>,
     pub defaults: Defaults,
-    /// The environment's MCP endpoint; always `None` until plan 5.
+    /// The environment's MCP endpoint, when it has a remote MCP server or
+    /// an A2A agent to serve.
     pub mcp: Option<McpEndpoint>,
     /// What the environment delivers, each entry once: its own entries,
     /// then what only its toolkits bring. Toolkits themselves never appear.
@@ -76,9 +79,26 @@ pub struct Defaults {
 /// The environment's MCP endpoint (plan 5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpEndpoint {
+    /// `<gateway_url>/mcp`.
     pub url: String,
-    /// A client ID pre-registered for MCP sign-in, when there is one.
+    /// Each tool's client ID pre-registered for MCP sign-in, by adapter
+    /// name (`claude-code`). A tool without one registers itself.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub client_ids: BTreeMap<String, String>,
+    /// The one client ID of documents from before `client_ids`: read,
+    /// never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+}
+
+impl McpEndpoint {
+    /// The client ID `tool` (an adapter name) signs in with, if any.
+    pub fn client_for(&self, tool: &str) -> Option<&str> {
+        self.client_ids
+            .get(tool)
+            .or(self.client_id.as_ref())
+            .map(String::as_str)
+    }
 }
 
 /// One delivered catalog entry, at its applied revision.
@@ -160,6 +180,43 @@ mod tests {
         let mut relabelled = sealed.clone();
         relabelled.revision = "x".into();
         assert_eq!(relabelled.compute_revision(), sealed.revision);
+    }
+
+    /// Each tool's client ID, keyed by adapter name; a document from
+    /// before them, with one `client_id`, is still read, and its ID
+    /// serves every tool.
+    #[test]
+    fn the_endpoint_names_each_tools_client() {
+        let mut doc = document();
+        doc.mcp = Some(McpEndpoint {
+            url: "https://gw.example.com/env/payments/mcp".into(),
+            client_ids: [("claude-code".to_owned(), "sekisho-claude-code".to_owned())].into(),
+            client_id: None,
+        });
+        let sealed = doc.seal();
+        let value = serde_json::to_value(&sealed).unwrap();
+        assert_eq!(
+            value["mcp"],
+            serde_json::json!({
+                "url": "https://gw.example.com/env/payments/mcp",
+                "client_ids": {"claude-code": "sekisho-claude-code"},
+            })
+        );
+        let back: Delivery = serde_json::from_value(value).unwrap();
+        assert_eq!(back.compute_revision(), sealed.revision);
+        let endpoint = back.mcp.unwrap();
+        assert_eq!(
+            endpoint.client_for("claude-code"),
+            Some("sekisho-claude-code")
+        );
+        assert_eq!(endpoint.client_for("codex"), None);
+
+        let mut old = serde_json::to_value(document()).unwrap();
+        old["mcp"] = serde_json::json!({"url": "https://gw.example.com/env/payments/mcp", "client_id": "one"});
+        let old: Delivery = serde_json::from_value(old).unwrap();
+        let endpoint = old.mcp.unwrap();
+        assert_eq!(endpoint.client_for("gemini-cli"), Some("one"));
+        assert!(endpoint.client_ids.is_empty());
     }
 
     #[test]

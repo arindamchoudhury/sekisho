@@ -320,3 +320,7 @@ D318	The public MCP route's extAuthz is given the first 32 KiB of the request bo
 D319	A call becomes an MCP task only for a client declaring the tasks extension on that request, 10 s after the agent named its task, with the conversation ID as the task ID (our call 2026-12-10)	D319	design plan5
 D320	An agent's states show as working, completed with the plain call's result, cancelled or failed in an MCP task (our call 2026-12-10)	D320	design plan5
 D321	The inner MCP route sets backendRequestTimeout to 300 s so a call can wait 270 s (our call 2026-12-10)	D321	design plan5
+D322	A project's .mcp.json gets one MCP endpoint entry for Claude Code and Copilot CLI, with no client ID or x-sekisho-tool, so neither install undoes the other (our call 2026-12-11)	D322	design plan5
+D323	The bridge's variables reach it by name: nothing for tools that pass their whole environment, Codex env_vars, Gemini CLI's redaction allowed list, Copilot CLI ${NAME} for those set at use (our call 2026-12-11)	D323	design plan5
+D324	The delivery document's mcp exists only with a remote MCP server or an A2A agent and carries client_ids by tool name; the CLI still reads the old client_id (our call 2026-12-11)	D324	design plan5
+D325	GET /api/v1/me/environments/{name}/connections lists the servers to connect; a key's choice of the bridge is never kept and --mcp-sign-in auto keeps its result (our call 2026-12-11)	D325	design plan5

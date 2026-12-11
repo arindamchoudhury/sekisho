@@ -44,6 +44,12 @@ pub struct Options {
     pub models: bool,
     /// `sekisho` as the user would type it; `sekisho` when unset.
     pub sekisho: Option<String>,
+    /// How the tools sign in to the environment's MCP endpoint (D280);
+    /// with their own sign-in when unset.
+    pub mcp: Option<crate::mcp_sign_in::McpChoice>,
+    /// The variables the bridge needs that are set as `use` runs, for a
+    /// tool that passes a server only those it names (Gemini CLI).
+    pub set_vars: std::collections::BTreeSet<String>,
 }
 
 /// What changed, or would.

@@ -20,7 +20,7 @@ use sekisho_core::access::can_use;
 use sekisho_core::names::EnvName;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_outbound::{Outbound, OwnAddresses};
-use sekisho_store::{EnvServer, ServerSignIn, Store, StoreError};
+use sekisho_store::{ConnectionInfo, EnvServer, ServerSignIn, Store, StoreError};
 use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
@@ -117,15 +117,13 @@ pub enum ConnectError {
     Store(#[from] StoreError),
 }
 
-/// A one-time link that connects `target` in `env` for `user`, and when it
-/// expires. `wanted` asks for those scopes, such as a challenge's.
-pub async fn connect_link(
+/// `env` and its endpoint's servers, when `user` may use it;
+/// `NoSuchServer` otherwise, as for an environment that doesn't exist.
+async fn usable_servers(
     s: &McpState,
     user: Uuid,
     env: &EnvName,
-    target: &str,
-    wanted: Option<Vec<String>>,
-) -> Result<(Url, OffsetDateTime), ConnectError> {
+) -> Result<(sekisho_store::Environment, Vec<EnvServer>), ConnectError> {
     let person = match s.store.user(&user).await {
         Ok(person) => person,
         Err(StoreError::NotFound) => return Err(ConnectError::NoSuchServer),
@@ -136,14 +134,59 @@ pub async fn connect_link(
         Ok(_) | Err(StoreError::NotFound) => return Err(ConnectError::NoSuchServer),
         Err(e) => return Err(e.into()),
     };
-    let server = s
+    let servers = s
         .store
         .env_servers(&[environment.id])
         .await?
         .remove(&environment.id)
         .and_then(Result::ok)
+        .unwrap_or_default();
+    Ok((environment, servers))
+}
+
+/// The servers on `env`'s endpoint that sign people in, by name on the
+/// endpoint, each with `user`'s connection to it as it stands: none when
+/// they haven't connected, or connected another URL or scope cap.
+/// `NoSuchServer` for an environment they can't use.
+pub async fn sign_ins(
+    s: &McpState,
+    user: Uuid,
+    env: &EnvName,
+) -> Result<Vec<(EnvServer, Option<ConnectionInfo>)>, ConnectError> {
+    let (_, servers) = usable_servers(s, user, env).await?;
+    let connections = s.store.connections(user).await?;
+    let mut out: Vec<(EnvServer, Option<ConnectionInfo>)> = servers
         .into_iter()
-        .flatten()
+        .filter(|server| {
+            matches!(
+                server.sign_in,
+                ServerSignIn::OAuth | ServerSignIn::PersonalHeader { .. }
+            )
+        })
+        .map(|server| {
+            let connection = connections
+                .iter()
+                .find(|c| c.entry == server.entry && c.url == server.url && c.cap == server.cap)
+                .cloned();
+            (server, connection)
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.target.cmp(&b.0.target));
+    Ok(out)
+}
+
+/// A one-time link that connects `target` in `env` for `user`, and when it
+/// expires. `wanted` asks for those scopes, such as a challenge's.
+pub async fn connect_link(
+    s: &McpState,
+    user: Uuid,
+    env: &EnvName,
+    target: &str,
+    wanted: Option<Vec<String>>,
+) -> Result<(Url, OffsetDateTime), ConnectError> {
+    let (environment, servers) = usable_servers(s, user, env).await?;
+    let server = servers
+        .into_iter()
         .find(|server| server.target == target)
         .ok_or(ConnectError::NoSuchServer)?;
     if !matches!(

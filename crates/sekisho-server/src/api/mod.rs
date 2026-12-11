@@ -56,6 +56,10 @@ pub(crate) fn router(state: AppState) -> Router {
             get(connections::list).post(connections::create),
         )
         .route("/api/v1/me/connections/{id}", delete(connections::delete))
+        .route(
+            "/api/v1/me/environments/{name}/connections",
+            get(connections::in_environment),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
     // What machines read: for people and for environment keys (D198, D212).
     let machines = Router::new()

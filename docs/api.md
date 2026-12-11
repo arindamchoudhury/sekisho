@@ -81,6 +81,7 @@ Every error is JSON with an `error` code and a `message` for people:
 | `GET /api/v1/me/environments` | The environments you may use | [Environments](environments-and-keys.md#the-environments-you-may-use) |
 | `GET`, `POST /api/v1/me/keys` | Your environment keys; make one | [Keys](environments-and-keys.md#environment-keys) |
 | `POST /api/v1/me/keys/{id}/{suspend,resume,revoke}` | Change one of your keys | [Keys](environments-and-keys.md#environment-keys) |
+| `GET /api/v1/me/environments/{name}/connections` | Each server of an environment you may use that signs people in, with your connection or `null` | [Connecting](mcp.md#connecting-your-accounts) |
 | `GET /api/v1/me/environments/{name}/delivery` | Everything `sekisho use` installs for an environment you may use, or your key's environment | [What `sekisho use` reads](environments-and-keys.md#what-sekisho-use-reads) |
 | `GET /api/v1/me/environments/{name}/blobs/{sha256}` | One file the environment delivers, by its SHA-256 | [Files](environments-and-keys.md#files) |
 | `GET /api/v1/me/spend` | The budgets that count you, or your key, with this window's spend | [Your spend](budgets-and-spend.md#your-spend) |

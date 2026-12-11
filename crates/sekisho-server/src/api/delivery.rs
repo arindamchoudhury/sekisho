@@ -9,8 +9,10 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use sekisho_catalog::delivery::{
-    Defaults, DeliveredEntry, DeliveredFile, DeliveredModel, Delivery, EntryAddress, Registries,
+    Defaults, DeliveredEntry, DeliveredFile, DeliveredModel, Delivery, EntryAddress, McpEndpoint,
+    Registries,
 };
+use sekisho_catalog::model::{EntrySpec, McpRuntime};
 use sekisho_core::access::can_use;
 use sekisho_core::formats::{ClientApi, reaches};
 use sekisho_core::names::EnvName;
@@ -49,6 +51,25 @@ fn installable(catalog: &[Delivered]) -> impl Iterator<Item = (&Delivered, Uuid)
         .iter()
         .filter(|d| !d.quarantined)
         .filter_map(|d| d.revision.map(|r| (d, r)))
+}
+
+/// The environment's MCP endpoint, when it has a remote server or an
+/// agent to serve, with each tool's pre-registered client by adapter name
+/// (`sekisho-claude-code` for `claude-code`).
+fn endpoint(gateway_url: &str, entries: &[DeliveredEntry]) -> Option<McpEndpoint> {
+    let serves = entries.iter().any(|e| match &e.spec {
+        EntrySpec::McpServer(s) => matches!(s.runtime, McpRuntime::Remote { .. }),
+        EntrySpec::A2aAgent(_) => true,
+        _ => false,
+    });
+    serves.then(|| McpEndpoint {
+        url: format!("{gateway_url}/mcp"),
+        client_ids: sekisho_auth::clients::TOOL_CLIENTS
+            .iter()
+            .filter_map(|c| Some((c.id.strip_prefix("sekisho-")?.to_owned(), c.id.to_owned())))
+            .collect(),
+        client_id: None,
+    })
 }
 
 pub async fn delivery(
@@ -116,12 +137,14 @@ pub async fn delivery(
     let registries = store.package_registries().await?;
     let defaults = environment.effective_defaults;
     let name = environment.spec.name;
+    let gateway_url = format!(
+        "{}/env/{name}",
+        state.gateway_url().as_str().trim_end_matches('/')
+    );
     Ok(Json(
         Delivery {
-            gateway_url: format!(
-                "{}/env/{name}",
-                state.gateway_url().as_str().trim_end_matches('/')
-            ),
+            mcp: endpoint(&gateway_url, &entries),
+            gateway_url,
             environment: name,
             notice: environment.spec.notice,
             revision: String::new(),
@@ -132,7 +155,6 @@ pub async fn delivery(
                 gemini: defaults.gemini,
                 small: defaults.small,
             },
-            mcp: None,
             entries,
             quarantined,
             registries: Registries {

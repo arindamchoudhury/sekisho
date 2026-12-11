@@ -175,6 +175,10 @@ pub struct EnvLock {
     /// while it is the tool's model environment and kept here so another
     /// environment's uninstall can hand the models to it offline.
     pub tools: BTreeMap<Tool, ToolLock>,
+    /// How the tools sign in to its MCP endpoint, as chosen (D280). A lock
+    /// from before this has none, so `auto` decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<crate::mcp_sign_in::McpChoice>,
 }
 
 /// A delivered catalog entry at its revision.

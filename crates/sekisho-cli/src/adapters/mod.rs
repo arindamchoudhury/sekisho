@@ -471,6 +471,10 @@ pub struct RenderContext<'a> {
     /// A file of the scope as it is now, if it is UTF-8 text: for a
     /// setting of the person's the adapter must respect (D223).
     pub read: &'a dyn Fn(Root, &RelPath) -> Option<String>,
+    /// How the tools sign in to the environment's MCP endpoint (D280).
+    pub mcp_sign_in: crate::mcp_sign_in::McpSignIn,
+    /// The bridge's variables that are set as `use` runs.
+    pub set_vars: &'a std::collections::BTreeSet<String>,
 }
 
 /// Why an adapter couldn't render.

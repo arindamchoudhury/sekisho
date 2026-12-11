@@ -2,7 +2,7 @@
 
 These pages describe what Sekisho does **today**, while release 1 is being
 built. The [README](../README.md) describes the whole of release 1, much of
-which doesn't exist yet: the web UI, and A2A agents as tools on the MCP endpoint.
+which doesn't exist yet, such as the web UI.
 Remote MCP servers are called through each environment's
 [MCP endpoint](mcp.md), and A2A agents at their own [routes](a2a-agents.md). What these pages
 describe is built and tested, most of it end to end against agentgateway

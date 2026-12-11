@@ -667,9 +667,10 @@ async fn read_line<R: AsyncBufRead + Unpin>(
     }
 }
 
-/// The environment's MCP endpoint, `<gateway URL>/mcp`, from its delivery
-/// document, checked as `sekisho run` checks gateways: `https`, or plain
-/// HTTP to this computer.
+/// The environment's MCP endpoint from its delivery document: only
+/// `<gateway URL>/mcp`, checked as `sekisho run` checks gateways (`https`,
+/// or plain HTTP to this computer). An environment with no remote server
+/// or agent has none.
 pub fn endpoint_of(
     d: &sekisho_catalog::delivery::Delivery,
     env: &str,
@@ -680,11 +681,25 @@ pub fn endpoint_of(
             "the server's delivery document doesn't match its revision",
         ));
     }
+    let Some(delivered) = &d.mcp else {
+        return Err(CliError::new(
+            Exit::Refused,
+            format!("{env} has no MCP endpoint now: it has no remote MCP server or agent"),
+        )
+        .with_hint(format!("run `sekisho use {env}` to remove its entry")));
+    };
     let gateway = crate::run::gateways(d, &[env.to_owned()])?
         .remove(env)
         .expect("one gateway per environment asked for");
-    ServerUrl::parse(&format!("{}/mcp", gateway.key()))
-        .map_err(|e| CliError::new(Exit::Refused, format!("the server's gateway URL: {e}")))
+    let url = ServerUrl::parse(&format!("{}/mcp", gateway.key()))
+        .map_err(|e| CliError::new(Exit::Refused, format!("the server's gateway URL: {e}")))?;
+    if delivered.url.trim_end_matches('/') != url.key() {
+        return Err(CliError::new(
+            Exit::Refused,
+            "the delivered MCP endpoint isn't the environment's gateway's",
+        ));
+    }
+    Ok(url)
 }
 
 /// Completes on Ctrl+C, or on SIGTERM on Unix.

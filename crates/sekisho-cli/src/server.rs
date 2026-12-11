@@ -186,6 +186,15 @@ impl Server {
         decode(&answer)
     }
 
+    pub async fn delete_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        credential: Option<&Credential>,
+    ) -> Result<T, CallError> {
+        let body = self.send(Method::DELETE, path, credential, None).await?;
+        decode(&body)
+    }
+
     /// A form `POST`, as OAuth's endpoints take; the answer as JSON (an
     /// empty answer reads as `null`).
     pub async fn post_form<T: DeserializeOwned>(
