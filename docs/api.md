@@ -20,6 +20,11 @@ checks), never elsewhere on the API.
 - Everything else is for admins: people marked as an admin, and members of
   the groups in `SEKISHO_ADMIN_GROUPS`. Anyone else gets 403.
 
+A token made for one MCP endpoint, by a coding tool's
+[sign-in](mcp.md#signing-in) or by
+[exchanging](people-and-sign-in.md#a-token-for-one-mcp-endpoint) the CLI's,
+works only on that endpoint: the API answers it with 401.
+
 The person, or the key, is read from the database on every call, so
 disabling someone, removing their admin mark or revoking a key applies to
 their next call.

@@ -828,6 +828,26 @@ environment the tools took their models from goes, the earliest
 installed one left takes them over; with none left, the model settings
 go too. An environment that isn't installed is an error.
 
+## The MCP endpoint over SSH and in CI: `sekisho mcp`
+
+```bash
+sekisho mcp team --tool claude-code
+```
+
+is an MCP server on stdin and stdout that a coding tool starts as a local
+server. It forwards every message to the environment's
+[MCP endpoint](mcp.md), whose address it reads from Sekisho, with a token
+for that endpoint alone, exchanged from your session's; with
+`SEKISHO_KEY`, it sends the key. So a tool reaches the endpoint without
+signing in itself: over SSH, after `sekisho login --device`, and in CI.
+`--tool` names the coding tool to the gateway. How to set it up, what it
+speaks, its limits and its errors are in
+[MCP: over SSH and in CI](mcp.md#over-ssh-and-in-ci-sekisho-mcp).
+
+It runs until stdin closes, or SIGTERM or Ctrl+C, and then exits within 2
+seconds. Nothing but MCP messages goes to stdout; its log goes to stderr,
+as much as `SEKISHO_MCP_LOG` asks for.
+
 ## Checking an install with `sekisho status`
 
 ```bash
@@ -990,6 +1010,7 @@ stops (exit 2) until `--env` picks one.
 | `SEKISHO_KEY` | An environment key. `sekisho token` prints it, and nothing is read from the credential store. With `SEKISHO_URL`, no config file is needed: for CI |
 | `SEKISHO_CONFIG_DIR` | One folder for `config.json` and `refresh.lock`, instead of the defaults below |
 | `SEKISHO_RUN_URL`, `SEKISHO_RUN_KEY` | Set by [`sekisho run`](#starting-a-tool-with-sekisho-run) for the tool it starts; `sekisho token` then asks the run's proxy |
+| `SEKISHO_MCP_LOG` | How much [`sekisho mcp`](#the-mcp-endpoint-over-ssh-and-in-ci-sekisho-mcp) logs on stderr: `off`, `error` (the default), `info` or `debug`. The log never holds a token or what a message says |
 
 `config.json` holds the server URL and your email only, and on Linux and
 macOS only you can read it. It is in `~/.config/sekisho`, or

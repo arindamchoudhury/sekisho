@@ -1632,3 +1632,256 @@ async fn a_kept_servers_instructions_reach_the_next_session_and_a_dropped_ones_n
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
+
+// --- `sekisho mcp` (Task 15b) ---
+
+/// `sekisho mcp <env>` in the tools container with `key`, once the
+/// endpoint has exactly `servers` for it.
+async fn bridge_with(
+    env: &str,
+    key: &str,
+    servers: &[&str],
+    lifecycle: bridge::Lifecycle,
+) -> bridge::Bridge {
+    session_with(env, key, servers).await;
+    bridge::spawn(
+        &[("SEKISHO_KEY", key), ("SEKISHO_MCP_LOG", "debug")],
+        &format!("exec sekisho mcp {env} --tool codex"),
+    )
+    .connect(lifecycle)
+    .await
+}
+
+impl Person {
+    /// A key for `env` that doesn't use their connections.
+    async fn key_of_its_own(&self, env: &str) -> String {
+        let body = json!({
+            "environment": env, "name": unique("key"), "personal_connections": false
+        });
+        let (s, body) = by(&self.api, "POST", "/api/v1/me/keys", Some(body)).await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        body["token"].as_str().unwrap().to_owned()
+    }
+}
+
+/// D280: in CI, `SEKISHO_KEY` reaches the endpoint through `sekisho mcp`: a
+/// key with `personal_connections` uses the person's accounts, one without
+/// only what needs none.
+#[tokio::test]
+#[ignore]
+async fn sekisho_mcp_with_a_key_reaches_what_the_key_may() {
+    let (pat, open) = (unique("pat"), unique("open"));
+    let source = source(&[
+        item(
+            "pat",
+            &pat,
+            "  config:\n    - name: Token\n      key: X-Token\n      usage: header\n      \
+             sensitive: true\n      required: true\n",
+        ),
+        item("open", &open, "  sign_in: none\n"),
+    ])
+    .await;
+    let env = environment(json!([format!("pat@{source}"), format!("open@{source}")])).await;
+    let anna = person().await;
+    anna.connect_header(&env, "pat", "anna-secret").await;
+
+    let with = bridge_with(&env, &anna.key(&env).await, &["open", "pat"], bridge::old()).await;
+    assert_eq!(servers_in(&with.tools().await), ["open", "pat"]);
+    let headers = with
+        .call("pat_whoami", json!({}))
+        .await
+        .expect("pat_whoami");
+    let headers: Value = serde_json::from_str(&headers).unwrap();
+    assert_eq!(headers["x-token"], "anna-secret");
+    assert_eq!(headers["x-sekisho-tool"], Value::Null, "{headers}");
+    let (took, _) = with.close().await;
+    println!("the bridge exited {took:?} after stdin closed");
+
+    let without = bridge_with(
+        &env,
+        &anna.key_of_its_own(&env).await,
+        &["open"],
+        bridge::old(),
+    )
+    .await;
+    assert_eq!(servers_in(&without.tools().await), ["open"]);
+    let said = without.call("open_echo", json!({ "text": "hello" })).await;
+    assert_eq!(said.as_deref(), Ok("hello"));
+    let refused = without.call("pat_whoami", json!({})).await;
+    assert!(refused.is_err(), "{refused:?}");
+    without.close().await;
+}
+
+/// Review Focus 1: a server connected during a session shows its tools in
+/// that session: the gateway starts a new session, the bridge starts it
+/// again and tells the tool its list changed, with no restart.
+#[tokio::test]
+#[ignore]
+async fn a_server_connected_mid_session_shows_its_tools_without_a_restart() {
+    let (pat, open) = (unique("pat"), unique("open"));
+    let source = source(&[
+        item(
+            "pat",
+            &pat,
+            "  config:\n    - name: Token\n      key: X-Token\n      usage: header\n      \
+             sensitive: true\n      required: true\n",
+        ),
+        item("open", &open, "  sign_in: none\n"),
+    ])
+    .await;
+    let env = environment(json!([format!("pat@{source}"), format!("open@{source}")])).await;
+    let ben = person().await;
+    let key = ben.key(&env).await;
+    let bridge = bridge_with(&env, &key, &["open"], bridge::old()).await;
+    assert_eq!(servers_in(&bridge.tools().await), ["open"]);
+
+    ben.connect_header(&env, "pat", "ben-secret").await;
+    let start = Instant::now();
+    loop {
+        let changed = bridge.told.changed.notified();
+        if servers_in(&bridge.tools().await) == ["open", "pat"] {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "pat's tools never appeared:\n{}",
+            bridge.stderr()
+        );
+        let _ = tokio::time::timeout(Duration::from_secs(1), changed).await;
+    }
+    let told = bridge
+        .told
+        .tools_changed
+        .load(std::sync::atomic::Ordering::SeqCst);
+    println!("connected mid-session: told the list changed {told} time(s)");
+    assert!(told >= 1, "{}", bridge.stderr());
+    let headers = bridge
+        .call("pat_whoami", json!({}))
+        .await
+        .expect("pat_whoami");
+    assert!(headers.contains("ben-secret"), "{headers}");
+    bridge.close().await;
+}
+
+/// D280's limits: through the bridge, an old client reaches servers that
+/// speak 2025-11-25; one that speaks only 2026-07-28 isn't reachable. A new
+/// client falls back to `initialize`, since the bridge answers
+/// `server/discover` with -32601. What each sees is printed.
+#[tokio::test]
+#[ignore]
+async fn sekisho_mcp_with_old_new_and_mixed_servers() {
+    let (old_path, new_path) = (unique("old"), unique("new"));
+    let source = source(&[
+        item("old", &format!("{old_path}/era-old"), "  sign_in: none\n"),
+        item("new", &format!("{new_path}/era-new"), "  sign_in: none\n"),
+    ])
+    .await;
+    for (kind, servers, new_client) in [
+        ("old", vec!["old"], false),
+        ("mixed", vec!["old", "new"], true),
+        ("new", vec!["new"], true),
+    ] {
+        let env = environment(json!(
+            servers
+                .iter()
+                .map(|s| format!("{s}@{source}"))
+                .collect::<Vec<_>>()
+        ))
+        .await;
+        let (_, key) = new_key(&env).await;
+        let lifecycle = || {
+            if new_client {
+                bridge::new_then_old()
+            } else {
+                bridge::old()
+            }
+        };
+        // A session once the gateway has the environment, and the old
+        // server's tools once it lists them.
+        let start = Instant::now();
+        let outcome = loop {
+            let tried = bridge::spawn(
+                &[("SEKISHO_KEY", key.as_str())],
+                &format!("exec sekisho mcp {env}"),
+            )
+            .try_connect(lifecycle())
+            .await;
+            let waited = start.elapsed() > Duration::from_secs(30);
+            match tried {
+                Ok(bridge) => {
+                    let names = bridge.tools().await;
+                    if !servers.contains(&"old") || names.iter().any(|n| n == "old_echo") || waited
+                    {
+                        break Ok((bridge, names));
+                    }
+                    bridge.close().await;
+                }
+                Err(e) if waited => break Err(e),
+                Err(_) => {}
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        let (bridge, names) = match outcome {
+            Ok(found) => found,
+            Err(e) => {
+                println!("{kind}: no session through the bridge: {e}");
+                assert!(!servers.contains(&"old"), "{kind}: {e}");
+                continue;
+            }
+        };
+        let reached = servers_in(&names);
+        let missing: Vec<&str> = servers
+            .iter()
+            .copied()
+            .filter(|s| !reached.iter().any(|r| r == s))
+            .collect();
+        println!("{kind}: listed {names:?}, missing {missing:?}");
+        if servers.contains(&"old") {
+            assert!(!missing.contains(&"old"), "{kind}: {names:?}");
+            let said = bridge.call("old_echo", json!({ "text": kind })).await;
+            assert_eq!(said.as_deref(), Ok(kind), "{}", bridge.stderr());
+        }
+        bridge.close().await;
+    }
+}
+
+/// The bridge's cost: 200 `echo` calls straight to the endpoint and 200
+/// through `sekisho mcp` (in the tools container, over `docker compose
+/// exec`'s pipes), each median printed.
+#[tokio::test]
+#[ignore]
+async fn the_bridges_overhead_on_200_calls() {
+    let source = source(&[item("open", &unique("open"), "  sign_in: none\n")]).await;
+    let env = environment(json!([format!("open@{source}")])).await;
+    let (_, key) = new_key(&env).await;
+    let direct = session_with(&env, &key, &["open"]).await;
+    let mut straight = Vec::new();
+    for i in 0..200 {
+        let start = Instant::now();
+        let reply = direct
+            .request(
+                "tools/call",
+                json!({ "name": "open_echo", "arguments": { "text": i.to_string() } }),
+            )
+            .await;
+        straight.push(start.elapsed());
+        assert_eq!(reply.body["result"]["content"][0]["text"], i.to_string());
+    }
+    let bridge = bridge_with(&env, &key, &["open"], bridge::old()).await;
+    let mut bridged = Vec::new();
+    for i in 0..200 {
+        let start = Instant::now();
+        let said = bridge
+            .call("open_echo", json!({ "text": i.to_string() }))
+            .await;
+        bridged.push(start.elapsed());
+        assert_eq!(said, Ok(i.to_string()));
+    }
+    bridge.close().await;
+    let (straight, bridged) = (median(straight), median(bridged));
+    println!("200 echo calls: straight median {straight:?}, through sekisho mcp {bridged:?}");
+    assert!(
+        bridged < straight + Duration::from_millis(50),
+        "{bridged:?} against {straight:?}"
+    );
+}

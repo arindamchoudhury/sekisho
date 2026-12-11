@@ -4,7 +4,8 @@
 //! [`router`] serves RFC 8414 metadata, the signing keys, the authorisation
 //! code flow with PKCE and the RFC 8628 device flow (every sign-in goes
 //! through Dex), the approval an MCP client needs ([`consent`]), the token endpoint (codes, device codes and refresh tokens,
-//! each refresh re-checked at Dex) and RFC 7009 revocation. [`sweep`]
+//! each refresh re-checked at Dex, and the CLI's exchange for one MCP
+//! endpoint's token) and RFC 7009 revocation. [`sweep`]
 //! re-checks the owners of environment keys at Dex once a day. [`local`]
 //! runs local accounts: the first admin on `/setup`, setup links, resets
 //! and `sekisho admin-link`.
@@ -15,6 +16,7 @@ pub mod connect;
 pub mod consent;
 mod device;
 pub mod dex;
+mod exchange;
 pub mod local;
 mod oauth;
 pub mod pages;

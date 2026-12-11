@@ -1,5 +1,5 @@
-//! The token endpoint (authorisation codes, device codes and refresh tokens)
-//! and RFC 7009 revocation.
+//! The token endpoint (authorisation codes, device codes, refresh tokens and
+//! the CLI's exchange, [`crate::exchange`]) and RFC 7009 revocation.
 //!
 //! Every refresh re-checks the person at Dex while the session's row is
 //! locked, then rotates the refresh token. Errors are RFC 6749 JSON, never
@@ -22,9 +22,12 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::AuthState;
-use crate::clients::{self, AUTHORIZATION_CODE, Client, ClientError, DEVICE_CODE, REFRESH_TOKEN};
+use crate::clients::{
+    self, AUTHORIZATION_CODE, Client, ClientError, DEVICE_CODE, REFRESH_TOKEN, TOKEN_EXCHANGE,
+};
 use crate::consent::may_use;
 use crate::device;
+use crate::exchange;
 use crate::oauth::{Params, s256};
 use crate::revalidate::{Revalidation, record, revalidate_session};
 
@@ -248,7 +251,10 @@ pub(crate) async fn token(
     let Some(grant_type) = params.get("grant_type") else {
         return invalid_request("grant_type is missing");
     };
-    if !matches!(grant_type, AUTHORIZATION_CODE | REFRESH_TOKEN | DEVICE_CODE) {
+    if !matches!(
+        grant_type,
+        AUTHORIZATION_CODE | REFRESH_TOKEN | DEVICE_CODE | TOKEN_EXCHANGE
+    ) {
         return oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type", None);
     }
     if !client.allows(grant_type) {
@@ -257,6 +263,7 @@ pub(crate) async fn token(
     match grant_type {
         AUTHORIZATION_CODE => redeem_code(&state, client, &params).await,
         DEVICE_CODE => device::redeem(&state, client, &params).await,
+        TOKEN_EXCHANGE => exchange::redeem(&state, &params).await,
         _ => refresh(&state, client, &params).await,
     }
 }

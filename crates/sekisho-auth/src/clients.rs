@@ -16,6 +16,7 @@ pub const CLI: &str = "sekisho-cli";
 pub const AUTHORIZATION_CODE: &str = "authorization_code";
 pub const REFRESH_TOKEN: &str = "refresh_token";
 pub const DEVICE_CODE: &str = "urn:ietf:params:oauth:grant-type:device_code";
+pub use crate::exchange::TOKEN_EXCHANGE;
 
 /// How Sekisho knows a client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +121,7 @@ impl Client {
     pub fn allows(&self, grant: &str) -> bool {
         match grant {
             AUTHORIZATION_CODE | REFRESH_TOKEN => true,
-            DEVICE_CODE => self.kind == ClientKind::Cli,
+            DEVICE_CODE | TOKEN_EXCHANGE => self.kind == ClientKind::Cli,
             _ => false,
         }
     }
@@ -250,9 +251,14 @@ mod tests {
     }
 
     #[test]
-    fn the_cli_has_every_grant_and_other_clients_no_device_flow() {
+    fn the_cli_has_every_grant_and_other_clients_no_device_flow_or_exchange() {
         let cli = built_in(CLI).unwrap();
-        for grant in [AUTHORIZATION_CODE, REFRESH_TOKEN, DEVICE_CODE] {
+        for grant in [
+            AUTHORIZATION_CODE,
+            REFRESH_TOKEN,
+            DEVICE_CODE,
+            TOKEN_EXCHANGE,
+        ] {
             assert!(cli.allows(grant), "{grant}");
         }
         assert!(!cli.allows("client_credentials"));
@@ -260,6 +266,7 @@ mod tests {
         let tool = built_in("sekisho-claude-code").unwrap();
         assert!(tool.allows(AUTHORIZATION_CODE) && tool.allows(REFRESH_TOKEN));
         assert!(!tool.allows(DEVICE_CODE));
+        assert!(!tool.allows(TOKEN_EXCHANGE));
         assert!(tool.needs_resource());
         assert!(built_in("other").is_none());
         assert!(built_in("").is_none());

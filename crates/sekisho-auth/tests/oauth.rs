@@ -38,7 +38,8 @@ async fn metadata_names_every_endpoint_and_iss_support() {
         serde_json::json!([
             "authorization_code",
             "refresh_token",
-            "urn:ietf:params:oauth:grant-type:device_code"
+            "urn:ietf:params:oauth:grant-type:device_code",
+            "urn:ietf:params:oauth:grant-type:token-exchange"
         ])
     );
     assert_eq!(

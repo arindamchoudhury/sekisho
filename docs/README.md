@@ -35,11 +35,11 @@ documentation.
 | [Environments and keys](environments-and-keys.md) | Environments, who may use them, their catalog entries and toolkits, default models, labels, YAML, what machines read to install one, and environment keys |
 | [Budgets and spend](budgets-and-spend.md) | Dollar budgets, and how each request is charged |
 | [The gateway](gateway.md) | Calling models through an environment's routes, which client API reaches which model, and every refusal |
-| [MCP](mcp.md) | How MCP clients register and sign in, redirect addresses and the MCP settings |
+| [MCP](mcp.md) | How MCP clients register and sign in, `sekisho mcp` over SSH and in CI, redirect addresses and the MCP settings |
 | [A2A agents](a2a-agents.md) | Calling A2A agents through an environment: routes and served cards, what may be asked, whose tasks are whose, agent credentials and the caller token |
 | [Catalogs](catalogs.md) | Catalog sources (MCP servers, A2A agents, skills, plugins, prompts, instructions and toolkits), syncs, entries, owners, quarantine, registry credentials and importing Obot catalogs |
-| [The `sekisho` CLI](cli.md) | Installing it, the tool versions tested end to end, signing in with `sekisho login`, where tokens are kept on each system, `sekisho token` and `logout`, `env list` and `keys`, installing an environment with `sekisho use` and `uninstall` (what each of the eight coding tools gets), starting a tool with `sekisho run`, `sekisho status`, `sekisho check`, `SEKISHO_URL` and `SEKISHO_KEY`, exit codes |
-| [People and sign-in](people-and-sign-in.md) | Signing in, tokens, the first admin, local accounts, identity providers, groups, admins and offboarding |
+| [The `sekisho` CLI](cli.md) | Installing it, the tool versions tested end to end, signing in with `sekisho login`, where tokens are kept on each system, `sekisho token` and `logout`, `env list` and `keys`, installing an environment with `sekisho use` and `uninstall` (what each of the eight coding tools gets), starting a tool with `sekisho run`, `sekisho mcp`, `sekisho status`, `sekisho check`, `SEKISHO_URL` and `SEKISHO_KEY`, exit codes |
+| [People and sign-in](people-and-sign-in.md) | Signing in, tokens, a token for one MCP endpoint, the first admin, local accounts, identity providers, groups, admins and offboarding |
 | [Testing on Linux](testing-on-linux.md) | `make check`: building Sekisho and running every test, the images and the end-to-end suite on a Linux machine |
 | [Testing on Linux by hand](testing-on-linux-by-hand.md) | The same checks as commands to run one at a time, with a results checklist |
 | [Testing on WSL 2](testing-on-wsl.md) | Running the Linux checks on Windows, in a WSL 2 distribution with Docker Desktop |

@@ -84,6 +84,16 @@ enum Command {
     Logout,
     /// Print a fresh token on stdout, for coding tools' credential helpers.
     Token,
+    /// Run the local bridge to an environment's MCP endpoint, which coding
+    /// tools start as an MCP server over SSH and in CI (MCP on stdin and
+    /// stdout; logs on stderr, more with SEKISHO_MCP_LOG=debug).
+    Mcp {
+        /// The environment.
+        env: String,
+        /// The coding tool that starts it, named to the gateway.
+        #[arg(long, value_parser = parse_tool)]
+        tool: Option<sekisho_cli::adapters::Tool>,
+    },
     /// The environments you may use.
     Env {
         #[command(subcommand)]
@@ -295,6 +305,13 @@ async fn main() -> ExitCode {
         } => sekisho_cli::commands::login(server, device, no_browser).await,
         Command::Logout => sekisho_cli::commands::logout().await,
         Command::Token => sekisho_cli::commands::token().await,
+        // Exits at once: stdin may still be read on a thread of its own.
+        Command::Mcp { env, tool } => {
+            let result = commands::mcp(&env, tool).await;
+            let code = result.as_ref().err().map_or(0, |e| e.exit.code());
+            let _ = sekisho_cli::output::finish(result);
+            std::process::exit(i32::from(code));
+        }
         Command::Env {
             command: EnvCommand::List { json },
         } => run_here(async |ctx| commands::env_list(ctx, json).await).await,
@@ -422,6 +439,7 @@ async fn run_service(command: Command) -> ExitCode {
         Command::Login { .. }
         | Command::Logout
         | Command::Token
+        | Command::Mcp { .. }
         | Command::Env { .. }
         | Command::Keys { .. }
         | Command::Use { .. }

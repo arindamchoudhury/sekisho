@@ -131,8 +131,9 @@ let through.
 
 Each environment has one MCP endpoint, `/env/<environment>/mcp`
 (streamable HTTP). It takes an environment key, or a session token that an
-MCP client got for that endpoint ([MCP](mcp.md)). A `sekisho token` gets
-401. No model or budget is checked.
+MCP client got for that endpoint ([MCP](mcp.md)), or that
+[`sekisho mcp`](mcp.md#over-ssh-and-in-ci-sekisho-mcp) exchanged for it. A
+`sekisho token` gets 401. No model or budget is checked.
 
 A tool is named `<server>_<tool>`. Where the environment lists a server's
 `tools`, only those are listed or can be called, and none of that server's

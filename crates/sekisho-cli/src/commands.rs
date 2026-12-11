@@ -13,13 +13,19 @@ mod use_;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use sekisho_catalog::delivery::Delivery;
 
 use time::OffsetDateTime;
 
+use crate::adapters::Tool;
 use crate::config::{Config, Dirs, ServerUrl, Vars};
 use crate::credentials::{Credential, Store, open_store};
+use crate::endpoint_token;
 use crate::install::{Scope, ToolHomes};
 use crate::login::{self, Method, TerminalUi, WAIT, no_keyring_error};
+use crate::mcp_bridge::{self, Bridge, FetchToken, FindEndpoint, Level};
 use crate::output::{CliError, note};
 use crate::server::Server;
 use crate::token::{self, Sources};
@@ -207,6 +213,76 @@ pub async fn logout() -> Result<(), CliError> {
     let opened = open_store();
     login::logout(&server, opened.store.as_ref(), &dirs).await?;
     note(&format!("Signed out of {}.", server.url()));
+    Ok(())
+}
+
+/// `sekisho mcp <env> [--tool <name>]`: the bridge to the environment's MCP
+/// endpoint (D280) on this process's stdin and stdout, until stdin ends or
+/// the process is told to stop. Where it connects comes from the server's
+/// delivery document, never from the arguments, the folder or the lock.
+pub async fn mcp(env: &str, tool: Option<Tool>) -> Result<(), CliError> {
+    let name = sekisho_core::names::EnvName::parse(env)
+        .map_err(|e| CliError::usage(format!("{env:?} isn't an environment name: {e}")))?;
+    let env = name.as_str().to_owned();
+    let vars = Vars::from_process();
+    let dirs = Dirs::from_vars(&vars)?;
+    let server = Server::new(Config::server(&vars, &dirs)?)?;
+    let sources = Sources::from_vars(&vars);
+    let store: Arc<dyn Store> = Arc::from(open_store().store);
+    let lock = dirs.refresh_lock();
+
+    let endpoint: FindEndpoint = {
+        let (server, store, sources, lock) = (
+            server.clone(),
+            Arc::clone(&store),
+            sources.clone(),
+            lock.clone(),
+        );
+        Arc::new(move || {
+            let (server, store, sources, lock, env) = (
+                server.clone(),
+                Arc::clone(&store),
+                sources.clone(),
+                lock.clone(),
+                env.clone(),
+            );
+            Box::pin(async move {
+                let credential = token::current(&server, store.as_ref(), &sources, &lock).await?;
+                let d: Delivery = server
+                    .get_json(
+                        &format!("/api/v1/me/environments/{env}/delivery"),
+                        Some(&credential),
+                    )
+                    .await?;
+                mcp_bridge::endpoint_of(&d, &env)
+            })
+        })
+    };
+    let tokens: FetchToken = Arc::new(move |endpoint| {
+        let (server, store, sources, lock) = (
+            server.clone(),
+            Arc::clone(&store),
+            sources.clone(),
+            lock.clone(),
+        );
+        Box::pin(async move {
+            endpoint_token::for_endpoint(&server, store.as_ref(), &sources, &lock, &endpoint).await
+        })
+    });
+    let bridge = Bridge {
+        endpoint,
+        tokens,
+        tool,
+        log: Level::parse(vars.get("SEKISHO_MCP_LOG")),
+    };
+    let stdin = tokio::io::BufReader::new(tokio::io::stdin());
+    mcp_bridge::serve(
+        bridge,
+        stdin,
+        tokio::io::stdout(),
+        mcp_bridge::stop_signal(),
+    )
+    .await;
     Ok(())
 }
 

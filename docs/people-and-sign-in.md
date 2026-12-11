@@ -55,6 +55,38 @@ curl -s -d client_id=sekisho-cli -d grant_type=refresh_token \
 `/oauth/revoke` (RFC 7009) ends a session, given its refresh token or an
 access token.
 
+### A token for one MCP endpoint
+
+The CLI's access token can be exchanged for one that works on a single
+[MCP endpoint](mcp.md) and nowhere else (RFC 8693 token exchange, with the
+endpoint as an RFC 8707 `resource`). [`sekisho mcp`](mcp.md#over-ssh-and-in-ci-sekisho-mcp)
+does this for you:
+
+```bash
+curl -s -d client_id=sekisho-cli \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+  -d subject_token=$TOKEN \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+  -d resource=https://gateway.example.com/env/team/mcp \
+  https://sekisho.example.com/oauth/token
+```
+
+The answer has `access_token`, `issued_token_type`, `token_type` and
+`expires_in`, and no refresh token. The new token has the same person and
+session, the endpoint as its `aud`, and expires when the subject token
+does, never later. Nothing is stored and Dex isn't asked, so many
+exchanges can run at once; ending the session ends these tokens too.
+
+Only `sekisho-cli` may exchange, and only its own access token for
+Sekisho: an endpoint's token, a key or another client's token is refused.
+So is any `audience`, `scope`, actor token or other `requested_token_type`.
+
+| Answer | When |
+|---|---|
+| `invalid_request` | The subject token isn't valid, its session has ended or the person is disabled: sign in again. Also a parameter that is missing (`resource` included) or not allowed |
+| `invalid_target` | `resource` is repeated, isn't an environment's MCP endpoint, or names one the person may not use. An environment that doesn't exist gets the same answer |
+| `invalid_scope` | `scope` was sent |
+
 Each refresh asks the identity provider again, through Dex. Keys never
 refresh, so once a day Sekisho also asks again for each person who owns an
 active environment key. Dex v2.46.1 reports a provider's refusal as a
@@ -77,7 +109,7 @@ header and these claims:
 | Claim | Value |
 |---|---|
 | `iss` | `SEKISHO_PUBLIC_URL` |
-| `aud` | `sekisho`; for an [MCP client](mcp.md#signing-in), its one endpoint |
+| `aud` | `sekisho`; for an [MCP client](mcp.md#signing-in), or a token [exchanged](#a-token-for-one-mcp-endpoint) for one, that one endpoint |
 | `sub` | the person's user ID |
 | `sid` | the session's ID |
 | `client_id` | the client that signed in, such as `sekisho-cli` |

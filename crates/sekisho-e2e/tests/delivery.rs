@@ -390,6 +390,140 @@ async fn a_session_outlives_its_access_token() {
     assert!(charged(&e.budget).await > 0);
 }
 
+/// The coding tool `sekisho run` starts runs `sekisho mcp`, after saving
+/// the run's token for the test to log out with.
+const BRIDGE: &str = r#"#!/bin/bash
+# Where the run's proxy is, for the test to get a token that is still
+# current when it logs out (tokens last 20 s here).
+printf '%s\n%s\n' "$SEKISHO_RUN_URL" "$SEKISHO_RUN_KEY" > "$RUN_FILE"
+exec sekisho mcp "$E2E_ENV" --tool qwen-code
+"#;
+
+/// Task 15b, D279-D281: over SSH or in CI, with no keyring and no browser,
+/// a coding tool reaches the environment's MCP endpoint through
+/// `sekisho mcp`: signed in with the device flow, on `sekisho-short`, whose
+/// tokens last 20 s, for longer than a token lasts. A logout ends the GET
+/// stream within about 2 s, and later calls say to sign in.
+#[tokio::test]
+#[ignore]
+async fn sekisho_mcp_signs_in_with_the_device_flow_and_outlives_its_tokens() {
+    // A server that needs no account.
+    let repo = unique("bridge");
+    let path = unique("open");
+    let item = format!(
+        "- apiVersion: sekisho/v1alpha1\n  kind: MCPServer\n  name: open\n  \
+         remote:\n    url: http://mock-model:8000/mcp/{path}\n  sign_in: none\n"
+    );
+    git_commit(&repo, &[("servers.yaml", &item)]).await;
+    let report = add_source(&repo, "catalog", &repo).await;
+    assert_eq!(report["refused"], json!([]), "{report}");
+    let e = tool_env("bridge", json!({ "mcp_servers": [format!("open@{repo}")] })).await;
+    let dir = project(&e.env);
+    e.use_in(&dir, "qwen-code");
+    tools_write(&format!("{dir}/fake/qwen"), BRIDGE);
+    tools(&[], &format!("chmod +x {dir}/fake/qwen")).ok();
+    let run_file = format!("{dir}/run");
+
+    let mut started = bridge::spawn(
+        &[
+            ("SEKISHO_URL", "http://127.0.0.1:18081"),
+            ("SEKISHO_MCP_LOG", "debug"),
+            ("E2E_ENV", &e.env),
+            ("RUN_FILE", &run_file),
+        ],
+        &format!("cd {dir} && PATH={dir}/fake:$PATH exec sekisho run qwen-code"),
+    );
+    let code = started.device_code().await;
+    approve_device(&code, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let bridge = started.connect(bridge::old()).await;
+
+    let start = std::time::Instant::now();
+    loop {
+        let names = bridge.tools().await;
+        if names.iter().any(|n| n == "open_echo") {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "{names:?}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let said = bridge
+        .call("open_echo", json!({ "text": "e2e-first-text" }))
+        .await;
+    assert_eq!(said.as_deref(), Ok("e2e-first-text"), "{}", bridge.stderr());
+
+    // Longer than a token lasts.
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    let said = bridge
+        .call("open_echo", json!({ "text": "e2e-later-text" }))
+        .await;
+    assert_eq!(said.as_deref(), Ok("e2e-later-text"), "{}", bridge.stderr());
+
+    // A logout: the run's session ends. The run's current token, since an
+    // expired one is revoked with 200 and nothing ends (RFC 7009);
+    // `sekisho-short` is reached at 18081 only inside the tools container.
+    let token = tools(
+        &[("SEKISHO_URL", "http://127.0.0.1:18081")],
+        &format!(
+            "{{ read -r SEKISHO_RUN_URL; read -r SEKISHO_RUN_KEY; }} < {run_file} && \
+             export SEKISHO_RUN_URL SEKISHO_RUN_KEY && sekisho token"
+        ),
+    )
+    .ok()
+    .stdout
+    .trim()
+    .to_owned();
+    assert!(!token.is_empty(), "no current token from the run");
+    let cut = std::time::Instant::now();
+    let revoked = token.clone();
+    let ended = tokio::task::spawn_blocking(move || {
+        tools(
+            &[("TOKEN", revoked.as_str())],
+            &format!(
+                "curl -s -o /dev/null -w '%{{http_code}}' -d client_id={CLI} \
+                 --data-urlencode \"token=$TOKEN\" http://127.0.0.1:18081/oauth/revoke"
+            ),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(ended.stdout, "200", "{}", ended.stderr);
+    let closed = loop {
+        if let Some(at) = bridge.logged_after(cut, "the GET stream closed") {
+            break at - cut;
+        }
+        assert!(
+            cut.elapsed() < Duration::from_secs(8),
+            "{}",
+            bridge.stderr()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    println!("a logout ended the bridge's GET stream after {closed:?}");
+    assert!(closed <= Duration::from_millis(2500), "{closed:?}");
+    let said = bridge
+        .call("open_echo", json!({ "text": "e2e-after-text" }))
+        .await;
+    let refused = said.expect_err("a call after the logout");
+    assert!(refused.starts_with("-32060:"), "{refused}");
+    assert!(refused.contains("sekisho login"), "{refused}");
+
+    let (took, stderr) = bridge.close().await;
+    println!("the bridge exited {took:?} after stdin closed");
+    for secret in [
+        token.as_str(),
+        "e2e-first-text",
+        "e2e-later-text",
+        "e2e-after-text",
+        "open_echo",
+        "Bearer",
+    ] {
+        assert!(
+            !stderr.contains(secret),
+            "stderr holds {secret:?}:\n{stderr}"
+        );
+    }
+}
+
 /// Risk 5, D234: each tool, refused with 402 `budget_exhausted` and
 /// `x-should-retry: false`, stops within 30 s and shows Sekisho's message
 /// (on 429 most retried for minutes, and Codex hid it); what each printed

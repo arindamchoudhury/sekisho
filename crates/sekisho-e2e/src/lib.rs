@@ -13,9 +13,10 @@
 //!
 //! This library holds what they share: the stack's addresses, calls to
 //! Sekisho's API as the admin, a browser that signs people in through Dex
-//! (the code flow and the device flow), and commands in the tools
-//! container.
+//! (the code flow and the device flow), commands in the tools container,
+//! and `sekisho mcp` there behind `rmcp`'s client.
 
+pub mod bridge;
 mod sign_in;
 mod tools;
 

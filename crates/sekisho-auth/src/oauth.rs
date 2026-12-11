@@ -32,7 +32,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::AuthState;
-use crate::clients::{self, AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN};
+use crate::clients::{self, AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN, TOKEN_EXCHANGE};
 use crate::connect;
 use crate::dex::{DEX_TIMEOUT, DexError};
 use crate::revalidate::sign_in_of;
@@ -182,7 +182,7 @@ pub(crate) async fn metadata(State(state): State<AuthState>) -> Response {
         "revocation_endpoint": state.url("/oauth/revoke"),
         "jwks_uri": state.url("/oauth/jwks"),
         "response_types_supported": ["code"],
-        "grant_types_supported": [AUTHORIZATION_CODE, REFRESH_TOKEN, DEVICE_CODE],
+        "grant_types_supported": [AUTHORIZATION_CODE, REFRESH_TOKEN, DEVICE_CODE, TOKEN_EXCHANGE],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint_auth_methods_supported": ["none"],

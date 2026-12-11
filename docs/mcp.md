@@ -10,7 +10,8 @@ in [The gateway](gateway.md#mcp-requests).
 
 Give a tool the endpoint's URL, and let it sign in, or send an
 [environment key](environments-and-keys.md#environment-keys) as a bearer
-token. `sekisho use` doesn't set the endpoint up yet.
+token. Over SSH and in CI, give it [`sekisho mcp`](#over-ssh-and-in-ci-sekisho-mcp)
+as a local server instead. `sekisho use` doesn't set the endpoint up yet.
 
 Limits:
 
@@ -138,7 +139,9 @@ it is gone, the answer is `invalid_grant`.
 
 ### Ending it
 
-`sekisho logout` ends the CLI's session, not a tool's. A tool's session ends:
+`sekisho logout` ends the CLI's session, not a tool's, except for a tool
+that uses [`sekisho mcp`](#over-ssh-and-in-ci-sekisho-mcp), whose tokens
+belong to the CLI's session. A tool's own session ends:
 
 - when the tool signs out through `/oauth/revoke`, if it does that;
 - when an admin disables or [offboards](people-and-sign-in.md#offboarding)
@@ -148,6 +151,131 @@ it is gone, the answer is `invalid_grant`.
 The tool's open streams end with it, within about a second, and so do those
 of a key that is revoked or suspended
 ([While a request runs](gateway.md#while-a-request-runs)).
+
+## Over SSH and in CI: `sekisho mcp`
+
+A tool's own sign-in sends the browser back to `localhost`, which over SSH
+is the remote machine, not the one with your browser; and in CI nobody
+signs in. For both, the tool starts `sekisho mcp` as a local MCP server
+(stdio), and the bridge forwards everything to the environment's endpoint
+with a token of its own:
+
+```json
+{"mcpServers": {"sekisho-team": {"command": "sekisho", "args": ["mcp", "team", "--tool", "claude-code"]}}}
+```
+
+`--tool` names the coding tool to the gateway as
+[`x-sekisho-tool`](gateway.md#which-coding-tool-made-a-call): `claude-code`,
+`codex`, `gemini-cli`, `opencode`, `copilot-cli`, `pi`, `qwen-code` or
+`kilo-cli`. `sekisho use` doesn't write this entry yet: add it to the
+tool's MCP settings yourself.
+
+The endpoint's address comes from Sekisho's
+[delivery document](environments-and-keys.md#what-sekisho-use-reads) for
+the environment, never from the arguments, the folder or its lock file,
+which a repository could carry. It must be `https`, or plain HTTP to this
+computer, and a redirect is never followed.
+
+### Signing in over SSH, from start to finish
+
+1. On the remote machine, sign in with a device code:
+
+   ```bash
+   sekisho login --device https://sekisho.example.com
+   ```
+
+   It prints a code and a link. Open the link on your own computer, check
+   the code and sign in there. Nothing comes back to a port, so no port
+   is forwarded.
+2. Add the entry above to the tool's MCP settings on the remote machine,
+   and start the tool as usual.
+3. To use a server that acts as you, connect your account: ask the tool to
+   run `sekisho_connect`, or [ask for a link](#connecting-your-accounts)
+   with `curl` and `sekisho token`. Open the link on your own computer. The
+   server's sign-in returns to Sekisho's `/connect/callback`, not to
+   `localhost`, so it finishes in that browser, whichever machine it is on.
+   Connecting ends the tool's session at the gateway; the bridge starts a
+   new one by itself and tells the tool its list of tools changed, so the
+   new server's tools appear without a restart, in tools that act on that
+   notice.
+
+Without a credential store on the remote machine (see
+[Where tokens are kept](cli.md#where-tokens-are-kept)), `login` refuses;
+inside [`sekisho run`](cli.md#starting-a-tool-with-sekisho-run) the run
+signs you in with a device code and the bridge asks the run for tokens.
+
+### In CI
+
+Set `SEKISHO_URL` and `SEKISHO_KEY`. The bridge sends the
+[environment key](environments-and-keys.md#environment-keys) as it is,
+and no file holds it. A key reaches its own environment's servers, and a
+key's [personal connections](environments-and-keys.md#environment-keys)
+only when it was made with them.
+
+### Its token
+
+With a session, the bridge
+[exchanges](people-and-sign-in.md#a-token-for-one-mcp-endpoint) the CLI's
+access token for one that works on this endpoint alone and expires no
+later. It keeps the token in memory and gets a new one when under 2
+minutes are left. On a 401 it gets a new one and tries once more, since a
+refused request didn't run. When you log out, or the session ends
+otherwise, the bridge's open streams end within about a second and each
+request gets the sign-in error below; after `sekisho login` the same
+process works again, so **the tool needn't restart**.
+
+### What it speaks
+
+The bridge speaks MCP 2025-11-25 and earlier, as a local server older
+than a new tool. It answers `server/discover` itself with "method not
+found", so tools that ask fall back to `initialize`. Every other message
+goes to the endpoint unchanged, one POST each, and fields the bridge
+doesn't know survive both ways. Messages that arrive before `initialize`
+is answered wait for it; after that, requests run at the same time.
+`notifications/cancelled` is passed on. After `initialized`, the bridge
+opens the endpoint's GET stream for messages the server sends unasked,
+and opens it again after a drop.
+
+Each line on stdin is one JSON-RPC message, at most 2 MiB. A batch, a line
+that isn't a JSON object or a longer line gets an error and isn't sent.
+
+Two limits follow from the older version:
+
+- **No MCP tasks.** A tool gets plain calls; a long call to an agent
+  stops waiting and gives a `conversation_id`, whose result
+  `sekisho_agent_result` gives ([Asking an agent](#asking-an-agent)).
+- **Servers that speak only MCP 2026-07-28 aren't reachable** through it.
+  Use the tool's own sign-in for those.
+
+When the gateway has forgotten the session (after a restart, or after you
+connect an account), the bridge starts a new one once, sends the waiting
+requests again and says the lists changed. State a server kept for the old
+session, such as subscriptions, is gone.
+
+### Its errors
+
+A request the bridge can't send gets a JSON-RPC error with one of these
+codes, and the tool shows the message:
+
+| Code | Meaning |
+|---|---|
+| `-32060` | Sign in again: run `sekisho login` (`--device` over SSH). The next request tries again |
+| `-32061` | The connection dropped after the request was sent: it **may have run**. The bridge never sends it twice; check before trying again |
+| `-32062` | Sekisho or the gateway can't be reached, refused the environment, or forgot the session again right after a new one. The message says which |
+| `-32700` | A line that isn't UTF-8 or JSON |
+| `-32600` | A batch, a line that isn't an object, or one over 2 MiB |
+| `-32601` | `server/discover` |
+
+### Its log and stopping
+
+Only MCP messages go to stdout. The log goes to stderr, prefixed
+`sekisho mcp:`, and never holds a token or what a message says.
+`SEKISHO_MCP_LOG` sets how much: `off`, `error` (the default), `info` or
+`debug`.
+
+When stdin closes, or on SIGTERM or Ctrl+C, the bridge closes its streams,
+asks the gateway to end the session and exits within 2 seconds, whether
+or not the gateway answers.
 
 ## Connecting your accounts
 
