@@ -8,9 +8,14 @@ Remote MCP servers are called through each environment's
 describe is built and tested, most of it end to end against agentgateway
 v1.8.1 and Dex v2.46.1. The eight coding tools of release 1 are tested
 end to end too, each installed by `sekisho use` and calling the gateway,
-at the versions the [CLI page](cli.md#the-tools-tested-end-to-end) lists;
+at the versions the [CLI page](cli.md#the-tools-tested-end-to-end) lists,
+and each signing in to an environment's MCP endpoint with its own flow;
 other versions aren't proven, nor are Windows and macOS (the tools run
-on Linux in the tests). Catalogs are proven
+on Linux in the tests). The tools were driven by their sign-in commands
+and by runs with a prompt, with a script standing in for the browser;
+Copilot CLI and Qwen Code, which sign in only in a session, were driven
+that far and no further. A person's real browser, a tool's interactive
+use and a real model weren't tried. Catalogs are proven
 end to end against a Git server, a container registry and agent cards in
 the mock, not against GitHub, GitLab, Docker Hub, GHCR or real agents; Git
 mode's pull requests are proven against a mock of GitHub's API, not GitHub

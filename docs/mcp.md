@@ -20,6 +20,9 @@ Limits:
 - Connecting or disconnecting an account ends your running sessions, so
   that the tool lists the tools again. A tool that doesn't do that (Cursor
   was seen not to) shows a newly connected server only after a restart.
+  Of the eight coding tools, through [`sekisho mcp`](#over-ssh-and-in-ci-sekisho-mcp)
+  in a run with a prompt, only Kilo CLI listed the new server's tools
+  without one ([below](#what-the-eight-tools-do)).
 - A server's own instructions reach the model only when its catalog entry
   says `instructions: keep`, and then in a limited form
   ([below](#servers-instructions)): they would go into the model's prompt
@@ -51,10 +54,12 @@ use the device flow.
 | `sekisho-copilot-cli` | `http://127.0.0.1/` |
 
 The addresses were read from each tool at the version the
-[CLI page](cli.md#the-tools-tested-end-to-end) lists; Copilot CLI is closed
-source, so its address comes from a report on its issue tracker. No sign-in
-by a real tool has been tried. Codex has no pre-registered client, since the
-address it uses depends on the server's URL.
+[CLI page](cli.md#the-tools-tested-end-to-end) lists, and each tool has
+signed in with its own ([What the eight tools do](#what-the-eight-tools-do)).
+Copilot CLI is closed source: its address for `sekisho-copilot-cli` came
+from a report on its issue tracker, and a `--global` install of it sent that
+address. Codex has no pre-registered client, since the address it uses
+depends on the server's URL.
 
 ### A client ID metadata document
 
@@ -153,6 +158,60 @@ belong to the CLI's session. A tool's own session ends:
 The tool's open streams end with it, within about a second, and so do those
 of a key that is revoked or suspended
 ([While a request runs](gateway.md#while-a-request-runs)).
+
+## What the eight tools do
+
+Each of the eight coding tools signed in to an environment's endpoint with
+its own flow in the end-to-end tests, with a script standing in for the
+person's browser at Sekisho's sign-in pages. It then listed the endpoint's
+tools to its model and called one, and the server behind the endpoint was
+called with what the model sent. This is `sekisho use --mcp-sign-in tool`,
+at the versions the [CLI page](cli.md#the-tools-tested-end-to-end) lists:
+
+| Tool | How it signs in | Registers as | Redirect address | Checks `iss` |
+|---|---|---|---|---|
+| Claude Code | `claude mcp login <server>`, which wants a terminal | a [metadata document](#a-client-id-metadata-document), `https://claude.ai/oauth/claude-code-client-metadata` | `http://localhost:<port>/callback` | yes |
+| Codex | `codex mcp login <server>` | a metadata document, `https://chatgpt.com/oauth/codex/client.json` | `http://127.0.0.1:<port>/callback` | yes |
+| Gemini CLI | in a run with a prompt it asks `[Y/n]`, then signs in | [dynamic registration](#dynamic-registration): it ignores the client ID in its settings | `http://localhost:<port>/oauth/callback` | yes |
+| OpenCode | `opencode mcp auth <server>` | `sekisho-opencode` | `http://127.0.0.1:19876/mcp/oauth/callback` | no |
+| Kilo CLI | `kilo mcp auth <server>` | `sekisho-kilo-cli` | `http://127.0.0.1:19876/mcp/oauth/callback` | no |
+| Pi | `pi mcp login <server>` | `sekisho-pi` | `http://127.0.0.1:<port>/callback` | yes |
+| Copilot CLI | no command: an interactive session starts it | a project install: a metadata document, `https://github.com/copilot/cli/client-metadata.json`; `--global`: `sekisho-copilot-cli` | project: `http://127.0.0.1:<port>/callback`; `--global`: `http://127.0.0.1:<port>/` | yes |
+| Qwen Code | not in a run with a prompt: in a session, `/mcp`, the server, *Authenticate* | `sekisho-qwen-code` | `http://localhost:7777/oauth/callback` | no |
+
+*Checks `iss`* is what happened when the callback named another issuer
+than Sekisho (RFC 9207, the answer a mix-up attack would give): a tool that
+checks refused it and didn't sign in; OpenCode, Kilo CLI and Qwen Code
+signed in anyway. Sekisho names itself in every callback and says in its
+metadata that it does, which is all it can do.
+
+Other things a person meets:
+
+- **A folder is trusted first.** Claude Code, Codex, Gemini CLI, Pi and
+  Copilot CLI use a project's MCP server only once the person has said yes
+  to the folder, and Qwen Code once they have run `qwen mcp approve
+  <server>`. OpenCode and Kilo CLI ask nothing.
+- **How the model is shown the tools.** Claude Code keeps an MCP server's
+  tools behind its search tool (`ENABLE_TOOL_SEARCH=false` lists them),
+  Codex offers one tool per server that holds them, Pi offers one tool
+  that runs a script, which searches and calls them, and Qwen Code offers
+  `tool_search` and `tool_call` unless the server's entry says
+  `alwaysLoadTools: true`, which `sekisho use` doesn't write. Gemini CLI,
+  OpenCode, Kilo CLI and Copilot CLI list each tool by name.
+- **Over SSH, all eight work through the bridge.** After `sekisho login
+  --no-browser` and `sekisho use` in an SSH session, each tool started
+  `sekisho mcp`, listed the tools and called one, with no sign-in address
+  and no port forwarded. With no keyring, `sekisho run` signs the person in
+  with a device code for Codex, Gemini CLI, OpenCode, Kilo CLI, Pi and Qwen
+  Code. Claude Code isn't started by `sekisho run`, and Copilot CLI doesn't
+  hand a run's variables to its servers ([The CLI](cli.md#the-mcp-endpoint)),
+  so those two have the environment's key there.
+- **A server connected mid-session.** With the model's first call to a tool
+  that takes 20 seconds, the person connected an account at a second server
+  meanwhile, and the model's next call was to that server's tool. In a run
+  with a prompt, only Kilo CLI found it. The other seven needed a restart,
+  and each had the tool in a new run. An interactive session may list
+  again sooner; it wasn't tried.
 
 ## Over SSH and in CI: `sekisho mcp`
 

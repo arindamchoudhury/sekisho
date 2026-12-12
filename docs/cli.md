@@ -29,8 +29,11 @@ reaches every tool's model requests beside a repository's own
 the entry's applied time; that a plugin packed by APM reaches Claude Code;
 that a quarantined skill is removed by the next `use`; that a used-up
 budget reaches each tool as Sekisho's message within seconds; and that a
-`sekisho run` session outlives its access token. Codex's `--profile` was
-not run on Windows. Other versions may behave differently.
+`sekisho run` session outlives its access token. Each tool also signed in
+to an environment's [MCP endpoint](mcp.md#what-the-eight-tools-do) with its
+own flow, and reached it through `sekisho mcp` over SSH, with and without
+a keyring. Codex's `--profile` was not run on Windows. Other versions may
+behave differently.
 
 ## Signing in
 

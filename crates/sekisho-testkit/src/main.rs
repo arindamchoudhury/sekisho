@@ -66,6 +66,13 @@
 //! unless the headers say otherwise, since a real coding tool can't send
 //! them.
 //!
+//! A model whose name starts with `caller-` calls tools, in Messages,
+//! Responses and Gemini's `generateContent`: a prompt holding
+//! `E2ECALL:<tool>:<base64url JSON arguments>` makes it call the offered tool
+//! named `<tool>` (or ending with it), and it then says what the tool said
+//! ([`caller`]). Each request's `GET /_requests` entry lists the tools it
+//! offered, as `tools`.
+//!
 //! MCP (plan 5): the mock MCP servers and their authorization server
 //! ([`mcp_server`], [`upstream_oauth`]), which keep their own request log.
 //! With `MOCK_HOOKS_HTTP` and `MOCK_HOOKS_GRPC` set, the same binary serves
@@ -101,7 +108,7 @@ use axum::{Json, Router};
 use sekisho_testkit::git_http::{self, Repo};
 use sekisho_testkit::stand_in_hooks::{self, Hooks};
 use sekisho_testkit::{
-    a2a_agent, agents, eventstream, github, mcp_server, packages, registry, upstream_oauth,
+    a2a_agent, agents, caller, eventstream, github, mcp_server, packages, registry, upstream_oauth,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -258,15 +265,19 @@ async fn record(State(seen): State<Seen>, req: Request, next: Next) -> Response 
         let Ok(bytes) = axum::body::to_bytes(body, 64 << 20).await else {
             return axum::http::StatusCode::PAYLOAD_TOO_LARGE.into_response();
         };
-        let model = serde_json::from_slice::<Value>(&bytes)
-            .ok()
+        let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+        let model = parsed
+            .as_ref()
             .and_then(|v| v["model"].as_str().map(str::to_owned));
+        // The names of the tools the request offers, never their schemas.
+        let tools = parsed.as_ref().map(caller::offered).unwrap_or_default();
         seen.lock().unwrap().push(json!({
             "method": method,
             "path": path_and_query,
             "headers": headers,
             "model": model,
             "markers": markers(&bytes),
+            "tools": tools,
         }));
         let req = Request::from_parts(parts, Body::from(bytes));
         next.run(req).await
@@ -388,6 +399,10 @@ fn response_object(model: &str, status: &str, text: Option<&str>, usage: Value) 
 
 async fn responses(headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let model = body["model"].as_str().unwrap_or("mock-model").to_owned();
+    if model.starts_with(caller::PREFIX) {
+        let stream = body["stream"].as_bool() == Some(true);
+        return caller::responses(&model, stream, &caller::decide(&body));
+    }
     let chunks = chunks(&headers, &model);
     let cached = cached(&headers);
     if body["stream"].as_bool() != Some(true) {
@@ -471,11 +486,17 @@ fn gemini_chunk(model: &str, text: &str, last: bool, usage: Value) -> Value {
 async fn gemini(
     axum::extract::Path(call): axum::extract::Path<String>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     let Some((model, action)) = call.split_once(':') else {
         return unrouted().await.into_response();
     };
     let model = model.to_owned();
+    if model.starts_with(caller::PREFIX) && action.ends_with("enerateContent") {
+        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let stream = action == "streamGenerateContent";
+        return caller::gemini(&model, stream, &caller::decide(&body));
+    }
     let chunks = chunks(&headers, &model);
     let cached = cached(&headers);
     match action {
@@ -516,6 +537,10 @@ async fn gemini(
 
 async fn messages(headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let model = body["model"].as_str().unwrap_or("mock-model").to_owned();
+    if model.starts_with(caller::PREFIX) {
+        let stream = body["stream"].as_bool() == Some(true);
+        return caller::anthropic(&model, stream, &caller::decide(&body));
+    }
     let chunks = chunks(&headers, &model);
     let cached = cached(&headers);
     if body["stream"].as_bool() != Some(true) {

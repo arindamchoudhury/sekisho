@@ -44,14 +44,18 @@ fn compose() -> Command {
     c
 }
 
-fn exec(env: &[(&str, &str)], script: &str) -> Command {
+/// The service with a credential store, where a person's `sekisho login`
+/// lasts between commands (`tools` has none, as over SSH or in CI).
+pub const DESK: &str = "tools-desk";
+
+fn exec(service: &str, env: &[(&str, &str)], script: &str) -> Command {
     let mut c = compose();
     c.args(["exec", "-T"]);
     for (k, v) in env {
         c.arg("-e").arg(format!("{k}={v}"));
     }
     c.args([
-        "tools",
+        service,
         "timeout",
         &TOOL_TIMEOUT_SECS.to_string(),
         "bash",
@@ -63,7 +67,12 @@ fn exec(env: &[(&str, &str)], script: &str) -> Command {
 
 /// Runs `script` with bash in the tools container, with `env` set.
 pub fn tools(env: &[(&str, &str)], script: &str) -> Ran {
-    let out = exec(env, script)
+    tools_in("tools", env, script)
+}
+
+/// The same in `service`: `tools`, or [`DESK`].
+pub fn tools_in(service: &str, env: &[(&str, &str)], script: &str) -> Ran {
+    let out = exec(service, env, script)
         .stdin(Stdio::null())
         .output()
         .expect("docker compose exec (is the tools service up?)");
@@ -77,7 +86,12 @@ pub fn tools(env: &[(&str, &str)], script: &str) -> Ran {
 /// Starts `script` in the tools container with its output piped, for a
 /// command a test must answer while it runs (the device flow).
 pub fn tools_spawn(env: &[(&str, &str)], script: &str) -> Child {
-    exec(env, script)
+    tools_spawn_in("tools", env, script)
+}
+
+/// The same in `service`.
+pub fn tools_spawn_in(service: &str, env: &[(&str, &str)], script: &str) -> Child {
+    exec(service, env, script)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -87,11 +101,16 @@ pub fn tools_spawn(env: &[(&str, &str)], script: &str) -> Child {
 
 /// Writes `text` to `path` in the tools container, making its folder.
 pub fn tools_write(path: &str, text: &str) {
+    tools_write_in("tools", path, text);
+}
+
+/// The same in `service`.
+pub fn tools_write_in(service: &str, path: &str, text: &str) {
     let mut child = compose()
         .args([
             "exec",
             "-T",
-            "tools",
+            service,
             "bash",
             "-c",
             r#"mkdir -p "$(dirname "$1")" && cat > "$1""#,
@@ -112,15 +131,26 @@ pub fn tools_write(path: &str, text: &str) {
 
 /// The text of `path` in the tools container, if it exists.
 pub fn tools_read(path: &str) -> Option<String> {
-    let ran = tools(&[], &format!("cat '{path}'"));
+    tools_read_in("tools", path)
+}
+
+/// The same in `service`.
+pub fn tools_read_in(service: &str, path: &str) -> Option<String> {
+    let ran = tools_in(service, &[], &format!("cat '{path}'"));
     (ran.code == 0).then_some(ran.stdout)
 }
 
 /// A fresh project folder in the tools container, a Git repository with
 /// one commit (several tools look for the repository's root).
 pub fn project(name: &str) -> String {
+    project_in("tools", name)
+}
+
+/// The same in `service`.
+pub fn project_in(service: &str, name: &str) -> String {
     let dir = format!("/home/node/{name}");
-    tools(
+    tools_in(
+        service,
         &[],
         &format!(
             "mkdir -p {dir} && cd {dir} && git init -q && git -c user.email=e2e@example.com \

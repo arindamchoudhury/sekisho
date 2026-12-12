@@ -9,6 +9,7 @@
 
 pub mod a2a_agent;
 pub mod agents;
+pub mod caller;
 pub mod eventstream;
 pub mod fake_dex;
 pub mod git_http;

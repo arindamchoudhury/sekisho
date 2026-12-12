@@ -19,6 +19,7 @@
 pub mod bridge;
 mod sign_in;
 mod tools;
+mod walk;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -30,6 +31,22 @@ use tokio::time::{Instant, sleep};
 
 pub use sign_in::*;
 pub use tools::*;
+pub use walk::*;
+
+/// What a prompt holds to make a `caller-` model (the mock's, see
+/// `sekisho_testkit::caller`) call the offered tool named `tool`, or ending
+/// with it, with `args`.
+pub fn call_prompt(tool: &str, args: &Value) -> String {
+    use base64::Engine as _;
+    let args = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(args.to_string());
+    format!("E2ECALL:{tool}:{args}")
+}
+
+/// What follows a [`call_prompt`] (after a space) to make the model call
+/// `tool` with `args` once the call before it is answered.
+pub fn then_prompt(tool: &str, args: &Value) -> String {
+    call_prompt(tool, args).replacen("E2ECALL:", "E2ETHEN:", 1)
+}
 
 pub const ADMIN: &str = "http://127.0.0.1:18080";
 pub const GATEWAY: &str = "http://127.0.0.1:3000";

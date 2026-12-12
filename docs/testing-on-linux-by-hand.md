@@ -174,7 +174,10 @@ second run proves that tests don't depend on a fresh database. The stack
 runs agentgateway v1.8.1, Dex v2.46.1, PostgreSQL 19 and Sekisho, with a
 mock that serves the model APIs, Git, a registry, agent cards, GitHub, an
 npm registry and a Python index, and the `tools` container, where
-`tests/delivery.rs` runs each coding tool against the gateway.
+`tests/delivery.rs` runs each coding tool against the gateway. `tools-desk`
+is the same image with a credential store, as a person's computer has one;
+`tests/tool_mcp.rs` signs each tool in to an environment's MCP endpoint
+there and, through `sekisho mcp`, in both containers.
 
 ```bash
 docker compose -f e2e/docker-compose.yml up -d --wait

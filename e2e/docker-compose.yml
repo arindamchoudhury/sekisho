@@ -183,5 +183,17 @@ services:
       - agentgateway
       - mock-model
 
+  # The same tools at a person's desk: a computer with a credential store.
+  # Docker's default seccomp profile blocks the keyctl calls Linux's keyutils
+  # needs, so this one runs without it; `tools` has no store, as over SSH or
+  # in CI (task 17: `sekisho login` and the tools' own sign-ins).
+  tools-desk:
+    image: sekisho-e2e-tools:dev
+    security_opt:
+      - seccomp=unconfined
+    init: true
+    depends_on:
+      - tools
+
 volumes:
   agwcfg:

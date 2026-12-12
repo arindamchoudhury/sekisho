@@ -12,7 +12,7 @@ stops at the first that fails:
 | `make test` | Every workspace test passes (about 614); database tests start their own `postgres:19` through Docker |
 | `make unix` | What only Linux and other Unix systems exercise, [below](#what-make-unix-checks) |
 | `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version` |
-| `make e2e` | The end-to-end suite passes twice in a row on the same stack (with `tests/delivery.rs`, which runs each coding tool in the stack's `tools` container), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
+| `make e2e` | The end-to-end suite passes twice in a row on the same stack (with `tests/delivery.rs` and `tests/tool_mcp.rs`, which run each coding tool in the stack's `tools` and `tools-desk` containers), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
 
 Each target also runs on its own. Plan on about an hour on a 4-core
 machine for `make check`, most of it the first build and the images.

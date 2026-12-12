@@ -222,47 +222,10 @@ pub async fn tool_sign_in(email: &str, password: &str, resource: &str) -> Tokens
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("resource", resource);
-    let mut browser = Browser::new();
-    let first = browser.get_when_ready(&authorize).await;
-    let arrival = browser
-        .through_dex(first, authorize, email, password, |u| {
-            u.as_str().starts_with(TOOL_REDIRECT)
-        })
-        .await
-        .unwrap_or_else(|e| panic!("{email} couldn't sign in: {e}"));
-    let Arrival::Page(status, mut page) = arrival else {
-        panic!("the sign-in reached the tool before it was approved");
-    };
-    assert_eq!(status, StatusCode::OK, "{page}");
-    let sekisho = Url::parse(ADMIN).unwrap();
-    let mut back = None;
-    for _ in 0..3 {
-        let action = form_action(&page).expect("the approval page's form");
-        let csrf = hidden(&page, "csrf").expect("the form's token");
-        let decision = if page.contains("value=\"continue\"") {
-            "continue"
-        } else {
-            "approve"
-        };
-        let sent = browser
-            .post(
-                sekisho.join(&action).unwrap().as_str(),
-                &[("decision", decision), ("csrf", &csrf)],
-            )
-            .await;
-        assert_eq!(sent.status(), StatusCode::FOUND, "{decision}");
-        let next = sekisho
-            .join(sent.headers()[LOCATION].to_str().unwrap())
-            .unwrap();
-        if next.as_str().starts_with(TOOL_REDIRECT) {
-            back = Some(next);
-            break;
-        }
-        let shown = browser.get(next.as_str()).await;
-        assert_eq!(shown.status(), StatusCode::OK, "{next}");
-        page = shown.text().await.unwrap();
-    }
-    let back = back.expect("the tool is sent back with a code");
+    let back = in_browser(&authorize, email, password, |u| {
+        u.as_str().starts_with(TOOL_REDIRECT)
+    })
+    .await;
     let q: BTreeMap<String, String> = back.query_pairs().into_owned().collect();
     assert_eq!(
         q.get("state").map(String::as_str),
@@ -286,6 +249,66 @@ pub async fn tool_sign_in(email: &str, password: &str, resource: &str) -> Tokens
     let body: Value = resp.json().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
     Tokens::from(&body)
+}
+
+/// What a person does in a browser a coding tool opened at `authorize`: signs
+/// in at Dex, then answers Sekisho's approval page (and its *Continue* when
+/// the environment has servers to connect, which is optional). The last
+/// redirect, the one `back` accepts, is where the browser would send the code
+/// to the tool: the URL is returned. Panics if any step fails.
+pub async fn in_browser(
+    authorize: &Url,
+    email: &str,
+    password: &str,
+    back: impl Fn(&Url) -> bool,
+) -> Url {
+    let mut browser = Browser::new();
+    let first = browser.get_when_ready(authorize).await;
+    let arrival = browser
+        .through_dex(first, authorize.clone(), email, password, &back)
+        .await
+        .unwrap_or_else(|e| panic!("{email} couldn't sign in: {e}"));
+    let mut page = match arrival {
+        Arrival::Page(status, page) => {
+            assert_eq!(status, StatusCode::OK, "{page}");
+            page
+        }
+        Arrival::Redirect(url) => return url,
+    };
+    let sekisho = Url::parse(ADMIN).unwrap();
+    for _ in 0..3 {
+        let action = form_action(&page).expect("the approval page's form");
+        let csrf = hidden(&page, "csrf").expect("the form's token");
+        let decision = if page.contains("value=\"continue\"") {
+            "continue"
+        } else {
+            "approve"
+        };
+        let sent = browser
+            .post(
+                sekisho.join(&action).unwrap().as_str(),
+                &[("decision", decision), ("csrf", &csrf)],
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::FOUND, "{decision}");
+        let next = sekisho
+            .join(sent.headers()[LOCATION].to_str().unwrap())
+            .unwrap();
+        if back(&next) {
+            return next;
+        }
+        let shown = browser.get(next.as_str()).await;
+        assert_eq!(shown.status(), StatusCode::OK, "{next}");
+        page = shown.text().await.unwrap();
+    }
+    panic!("the tool is never sent back with a code");
+}
+
+/// Whether `u` is a coding tool's own loopback address (not Sekisho's, the
+/// gateway's or Dex's, which are on `127.0.0.1` too).
+pub fn is_tool_callback(u: &Url) -> bool {
+    matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        && !matches!(u.port(), Some(18080 | 18081 | 18000 | 3000 | 5556))
 }
 
 /// Ends a tool's session at its refresh token (RFC 7009).
