@@ -100,6 +100,11 @@ impl Mcp {
         if let Some(session) = &self.session {
             request = request.header("mcp-session-id", session);
         }
+        if version == NEW
+            && let Some(name) = message["params"]["name"].as_str()
+        {
+            request = request.header("mcp-name", name);
+        }
         for (name, value) in &self.extra {
             request = request.header(*name, *value);
         }
@@ -148,6 +153,17 @@ impl Mcp {
 
     async fn request(&self, method: &str, params: Value) -> Reply {
         self.post(OLD, method, params, 2).await
+    }
+
+    /// One request as a 2026-07-28 client sends it: no session, and who the
+    /// client is on every request.
+    async fn modern(&self, method: &str, mut params: Value) -> Reply {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": NEW,
+            "io.modelcontextprotocol/clientInfo": { "name": "e2e", "version": "1" },
+            "io.modelcontextprotocol/clientCapabilities": {}
+        });
+        self.post(NEW, method, params, 3).await
     }
 
     /// The names `tools/list` gives, sorted.
@@ -2421,5 +2437,302 @@ async fn the_bridges_overhead_on_200_calls() {
     assert!(
         bridged < straight + Duration::from_millis(50),
         "{bridged:?} against {straight:?}"
+    );
+}
+
+// --- Acceptance: both protocol generations, and latency (task 17) ---
+
+/// A client of either generation. A new one asks `server/discover` first and
+/// falls back to `initialize` when told there is no such method; an old one
+/// only knows `initialize`.
+struct Client {
+    mcp: Mcp,
+    stateless: bool,
+}
+
+impl Client {
+    /// Once the endpoint lists exactly `tools`: the client, and for a new one
+    /// what `server/discover` answered.
+    async fn connect(env: &str, token: &str, new: bool, tools: &[String]) -> (Self, Value) {
+        let start = Instant::now();
+        loop {
+            let mut mcp = Mcp::new(env, token);
+            let discovered = if new {
+                mcp.modern("server/discover", json!({})).await.body
+            } else {
+                Value::Null
+            };
+            let stateless = discovered["result"].is_object();
+            let started = stateless || mcp.initialize().await.is_ok();
+            let client = Self { mcp, stateless };
+            let mut seen = Vec::new();
+            if started {
+                let reply = client.request("tools/list", json!({})).await;
+                seen = names(&reply.body["result"]["tools"]);
+                if reply.status == StatusCode::OK && seen == tools {
+                    return (client, discovered);
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "{env} never listed {tools:?}: {seen:?} {discovered}"
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Reply {
+        if self.stateless {
+            self.mcp.modern(method, params).await
+        } else {
+            self.mcp.request(method, params).await
+        }
+    }
+
+    /// Calls `tool`: whether it was answered with a result, and what a person
+    /// reads.
+    async fn call(&self, tool: &str) -> (bool, String) {
+        let params = json!({ "name": tool, "arguments": { "text": "hello" } });
+        let reply = self.request("tools/call", params).await;
+        let answered = reply.status == StatusCode::OK
+            && reply.body["result"].is_object()
+            && reply.body["result"]["isError"] != true;
+        (answered, said(&reply))
+    }
+
+    /// The token `server` was sent with this person's call.
+    async fn token_at(&self, server: &str) -> String {
+        let (answered, said) = self.call(&format!("{server}_whoami")).await;
+        assert!(answered, "{server}: {said}");
+        let headers: Value = serde_json::from_str(&said).unwrap();
+        let token = headers["authorization"].as_str().unwrap();
+        token.strip_prefix("Bearer ").unwrap().to_owned()
+    }
+}
+
+/// Risk 12: an old and a new client, each against old, new and mixed servers.
+/// Where a server is reached: the person's own sign-in, their own token at
+/// the server, the environment's allow-list, and revocation at the server and
+/// at Sekisho all hold. From a session, a server that speaks only 2026-07-28
+/// is left out of the list and a call to it fails: the gateway passes the call
+/// on, and the server refuses it.
+#[tokio::test]
+#[ignore]
+async fn old_and_new_clients_against_old_new_and_mixed_servers() {
+    let (old, new) = (unique("era-old"), unique("era-new"));
+    let source = source(&[
+        item(
+            "old",
+            &format!("{old}/era-old/auth-oauth"),
+            "  sign_in: oauth\n",
+        ),
+        item(
+            "new",
+            &format!("{new}/era-new/auth-oauth"),
+            "  sign_in: oauth\n",
+        ),
+    ])
+    .await;
+    let only_whoami =
+        |server: &str| json!({ "server": format!("{server}@{source}"), "tools": ["whoami"] });
+    let old_env = environment(json!([only_whoami("old")])).await;
+    let new_env = environment(json!([only_whoami("new")])).await;
+    let mixed_env = environment(json!([only_whoami("new"), only_whoami("old")])).await;
+    let anna = person().await;
+    for (env, server) in [(&old_env, "old"), (&new_env, "new")] {
+        let (status, page) = anna.connect(env, server).await;
+        assert_eq!(status, StatusCode::OK, "{server}: {page}");
+    }
+
+    // The new client of the new server comes first: it shows the gateway has
+    // that environment before the old client is asked about it.
+    let mut clients = Vec::new();
+    for (what, env, new_client, reached) in [
+        ("a new client, new server", &new_env, true, "new"),
+        ("a new client, old server", &old_env, true, "old"),
+        ("a new client, mixed servers", &mixed_env, true, "old"),
+        ("an old client, old server", &old_env, false, "old"),
+        ("an old client, mixed servers", &mixed_env, false, "old"),
+    ] {
+        let tokens = anna.tool(env).await;
+        let tools = [format!("{reached}_whoami")];
+        let (client, discovered) = Client::connect(env, &tokens.access, new_client, &tools).await;
+        if new_client {
+            // It stays stateless only where every server speaks 2026-07-28;
+            // otherwise it is told to fall back.
+            assert_eq!(client.stateless, env == &new_env, "{what}: {discovered}");
+            if !client.stateless {
+                assert_eq!(discovered["error"]["code"], -32601, "{what}: {discovered}");
+            }
+        }
+        assert!(client.token_at(reached).await.starts_with("at-"), "{what}");
+        let (answered, said) = client.call(&format!("{reached}_echo")).await;
+        assert!(
+            !answered,
+            "{what}: a tool outside the list answered: {said}"
+        );
+        println!("{what}: reached {reached}");
+        clients.push((what, env.clone(), client, tokens, reached));
+    }
+
+    // An old client of the new server reaches nothing.
+    let tokens = anna.tool(&new_env).await;
+    let mut mcp = Mcp::new(&new_env, &tokens.access);
+    let listed = match mcp.initialize().await {
+        Ok(_) => names(&mcp.request("tools/list", json!({})).await.body["result"]["tools"]),
+        Err((status, body)) => {
+            println!("an old client, new server: no session: {status} {body}");
+            Vec::new()
+        }
+    };
+    assert!(!listed.iter().any(|n| n.starts_with("new_")), "{listed:?}");
+    let answered = mcp.call("new_whoami").await;
+    println!("an old client, new server: listed {listed:?}, call {answered:?}");
+    assert!(answered.is_err(), "{answered:?}");
+
+    // Refused calls never left the gateway.
+    for name in [&old, &new] {
+        let seen = Value::Array(upstream_requests(name).await).to_string();
+        assert!(
+            seen.contains("\\\"name\\\":\\\"whoami\\\""),
+            "{name}: {seen}"
+        );
+        assert!(
+            !seen.contains("\\\"name\\\":\\\"echo\\\""),
+            "{name}: {seen}"
+        );
+    }
+
+    // The server ends her token: the next call says so, for each generation.
+    for server in ["new", "old"] {
+        let reaching: Vec<&Client> = clients
+            .iter()
+            .filter(|c| c.4 == server)
+            .map(|c| &c.2)
+            .collect();
+        revoke_upstream(&reaching[0].token_at(server).await).await;
+        let (answered, said) = reaching[0].call(&format!("{server}_whoami")).await;
+        assert!(!answered, "{server}: {said}");
+        assert!(
+            said.contains(&format!("{server} no longer accepts your sign-in")),
+            "{server}: {said}"
+        );
+        for client in &reaching {
+            let (answered, said) = client.call(&format!("{server}_whoami")).await;
+            assert!(!answered, "{server}: {said}");
+        }
+    }
+
+    // Her tool's sign-in ends: every client of either generation is refused.
+    for (what, _, client, tokens, _) in &clients {
+        let cut = Instant::now();
+        tool_sign_out(tokens).await;
+        loop {
+            let status = client.request("tools/list", json!({})).await.status;
+            if status == StatusCode::UNAUTHORIZED {
+                break;
+            }
+            assert!(
+                cut.elapsed() < Duration::from_secs(5),
+                "{what}: still {status} after sign-out"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// One request straight to a mock server, as the gateway would make it.
+async fn straight(url: &str, session: Option<&str>, message: Value) -> (Option<String>, Value) {
+    let id = message["id"].as_i64();
+    let mut request = http()
+        .post(url)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", OLD)
+        .json(&message);
+    if let Some(session) = session {
+        request = request.header("mcp-session-id", session);
+    }
+    let response = request.send().await.unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    let session = response
+        .headers()
+        .get("mcp-session-id")
+        .map(|v| v.to_str().unwrap().to_owned());
+    let body = match id {
+        Some(id) => answer(response, id).await,
+        None => Value::Null,
+    };
+    (session, body)
+}
+
+/// Design section 2: an `echo` through the endpoint takes under 5 ms more
+/// (median) than one straight to the server. That bounds what the hooks add,
+/// since it also counts the gateway's two passes. A server signed in to
+/// costs a token exchange too, printed apart.
+#[tokio::test]
+#[ignore]
+async fn a_call_through_the_endpoint_adds_under_5ms() {
+    let (open, signed) = (unique("open"), unique("signed"));
+    let source = source(&[
+        item("open", &open, "  sign_in: none\n"),
+        item(
+            "signed",
+            &format!("{signed}/auth-oauth"),
+            "  sign_in: oauth\n",
+        ),
+    ])
+    .await;
+    let open_env = environment(json!([format!("open@{source}")])).await;
+    let signed_env = environment(json!([format!("signed@{source}")])).await;
+    let anna = person().await;
+    let (status, page) = anna.connect(&signed_env, "signed").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let plain = session_with(&open_env, &anna.key(&open_env).await, &["open"]).await;
+    let exchanged = session_with(&signed_env, &anna.key(&signed_env).await, &["signed"]).await;
+
+    let url = format!("{MOCK}/mcp/{open}");
+    let params = json!({
+        "protocolVersion": OLD, "capabilities": {},
+        "clientInfo": { "name": "e2e", "version": "1" }
+    });
+    let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params });
+    let (session, _) = straight(&url, None, initialize).await;
+    let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    straight(&url, session.as_deref(), ready).await;
+
+    let echo = |name: &str| json!({ "name": name, "arguments": { "text": "hello" } });
+    let (mut direct, mut through, mut signed_in) = (Vec::new(), Vec::new(), Vec::new());
+    for round in 0..205 {
+        let message = json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": echo("echo")
+        });
+        let start = Instant::now();
+        let (_, body) = straight(&url, session.as_deref(), message).await;
+        let a = start.elapsed();
+        assert_eq!(body["result"]["content"][0]["text"], "hello", "{body}");
+        let start = Instant::now();
+        let reply = plain.request("tools/call", echo("open_echo")).await;
+        let b = start.elapsed();
+        assert_eq!(said(&reply), "hello");
+        let start = Instant::now();
+        let reply = exchanged.request("tools/call", echo("signed_echo")).await;
+        let c = start.elapsed();
+        assert_eq!(said(&reply), "hello");
+        // The first five warm up connections and caches.
+        if round >= 5 {
+            direct.push(a);
+            through.push(b);
+            signed_in.push(c);
+        }
+    }
+    let (direct, through, signed_in) = (median(direct), median(through), median(signed_in));
+    println!(
+        "echo, median of 200: straight {direct:?}, through the endpoint {through:?}, \
+         with a token exchanged {signed_in:?}"
+    );
+    assert!(
+        through.saturating_sub(direct) < Duration::from_millis(5),
+        "the endpoint adds {:?}",
+        through.saturating_sub(direct)
     );
 }

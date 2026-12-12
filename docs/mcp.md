@@ -35,6 +35,13 @@ Limits:
 - A session belongs to the person who started it
   ([The gateway](gateway.md#whose-a-session-is)). A tool that is given
   someone else's session ID gets 404.
+- The endpoint serves MCP 2025-11-25, and speaks 2026-07-28 with a client
+  only when every server you reach in the environment speaks it too.
+  Otherwise it answers `server/discover` with "method not found", and the
+  client falls back to `initialize`. A server that speaks **only**
+  2026-07-28 is then left out of the list, and a call to it fails with 404
+  "Session not found". To use such a server, give it an environment whose
+  servers all speak 2026-07-28.
 
 ## How a client registers
 
@@ -316,7 +323,9 @@ Two limits follow from the older version:
   stops waiting and gives a `conversation_id`, whose result
   `sekisho_agent_result` gives ([Asking an agent](#asking-an-agent)).
 - **Servers that speak only MCP 2026-07-28 aren't reachable** through it.
-  Use the tool's own sign-in for those.
+  A tool that speaks 2026-07-28 and signs in itself reaches them, in an
+  environment whose servers all speak it
+  ([Using the endpoint](#using-the-endpoint)).
 
 When the gateway has forgotten the session (after a restart, or after you
 connect an account), the bridge starts a new one once, sends the waiting

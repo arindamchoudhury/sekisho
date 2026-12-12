@@ -200,6 +200,52 @@ impl World {
             .unwrap()
     }
 
+    /// A stream from `agent` that never ends by itself, its first event read.
+    async fn endless(&self, agent: &Agent, token: &str) -> reqwest::Response {
+        let body = rpc(agent.stream(), text("forever")).to_string();
+        let mut stream = self.raw(agent, token, body).await;
+        assert_eq!(stream.status(), StatusCode::OK);
+        assert!(stream.chunk().await.unwrap().is_some(), "no first event");
+        stream
+    }
+
+    /// `stream` ends within 2.5 s of `cut`, and the agent is told to stop:
+    /// `hung_up` streams of its own, this one among them.
+    async fn ends(
+        &self,
+        agent: &Agent,
+        mut stream: reqwest::Response,
+        cut: Instant,
+        hung_up: usize,
+        what: &str,
+    ) {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(8), stream.chunk()).await {
+                Ok(Ok(Some(_))) => continue,
+                Ok(_) => break,
+                Err(_) => panic!("{what}: the stream was still open after 8 s"),
+            }
+        }
+        let ended = cut.elapsed();
+        println!("{what} ended an A2A stream after {ended:?}");
+        assert!(ended <= Duration::from_millis(2500), "{what}: {ended:?}");
+        let start = Instant::now();
+        while self
+            .received(agent)
+            .await
+            .iter()
+            .filter(|e| e["stream_closed"].is_u64())
+            .count()
+            < hung_up
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{what}: the agent never saw the hang-up"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
     /// Calls only: the log also holds streams that were hung up.
     async fn calls(&self, agent: &Agent) -> Vec<Value> {
         let mut all = self.received(agent).await;
@@ -592,15 +638,7 @@ async fn a_stream_is_cut_within_two_seconds_of_a_revocation() {
     let ana = person().await;
     let (key_id, key) = ana.key(&w.env).await;
     w.ready(agent, &key).await;
-    let mut stream = http()
-        .post(w.target(agent))
-        .bearer_auth(&key)
-        .json(&rpc("SendStreamingMessage", text("forever")))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(stream.status(), StatusCode::OK);
-    assert!(stream.chunk().await.unwrap().is_some(), "no first event");
+    let stream = w.endless(agent, &key).await;
     let cut = Instant::now();
     let (s, body) = by(
         &ana.api,
@@ -610,30 +648,102 @@ async fn a_stream_is_cut_within_two_seconds_of_a_revocation() {
     )
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+    w.ends(agent, stream, cut, 1, "a revoked key").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_agents_stream_ends_when_the_persons_sign_in_ends_or_they_are_disabled() {
+    let w = world(&[("endless", Version::V10, false)]).await;
+    let agent = &w.agents[0];
+    let admin_id = {
+        let (_, me) = admin("GET", "/api/v1/me", None).await;
+        me["id"].as_str().unwrap().to_owned()
+    };
+
+    // The person signs out.
+    let email = format!("{}@example.com", unique("a2a-person"));
+    let (_, password) = invite(&admin_token().await, &email, &[GROUP]).await;
+    let tokens = sign_in(&email, &password).await;
+    w.ready(agent, &tokens.access).await;
+    let stream = w.endless(agent, &tokens.access).await;
+    let cut = Instant::now();
+    revoke(&tokens).await;
+    w.ends(agent, stream, cut, 1, "a sign-out").await;
+
+    // The person is offboarded, which disables them.
+    let ben = person().await;
+    let (_, key) = ben.key(&w.env).await;
+    w.ready(agent, &key).await;
+    let stream = w.endless(agent, &key).await;
+    let cut = Instant::now();
+    let (s, body) = admin(
+        "POST",
+        &format!("/api/v1/users/{}/offboard", ben.id),
+        Some(json!({ "new_owner": admin_id })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    w.ends(agent, stream, cut, 2, "a disabled person").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_quarantined_agent_is_gone_from_an_open_mcp_session_within_five_seconds() {
+    let w = world(&[
+        ("risky", Version::V10, false),
+        ("steady", Version::V10, false),
+    ])
+    .await;
+    let agent = &w.agents[0];
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    let tools = Tools::start(&w.env, &key).await;
+    tools
+        .listed(&[
+            "sekisho_agent_result",
+            "sekisho_ask_risky",
+            "sekisho_ask_steady",
+        ])
+        .await;
+    let ask = || tools.call("sekisho_ask_risky", json!({ "message": "say:hello" }));
+    let (error, said) = ask().await;
+    assert!(!error && said.contains("hello"), "{said}");
+
+    let path = format!("/api/v1/catalog/a2a-agents/{}/risky/quarantine", w.source);
+    let (s, body) = admin("POST", &path, Some(json!({ "reason": "Leaks data." }))).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let since = Instant::now();
     loop {
-        match tokio::time::timeout(Duration::from_secs(8), stream.chunk()).await {
-            Ok(Ok(Some(_))) => continue,
-            Ok(_) => break,
-            Err(_) => panic!("the stream was still open 8 s after the revocation"),
+        if ask().await.0 {
+            break;
         }
-    }
-    let ended = cut.elapsed();
-    println!("a revoked key ended an A2A stream after {ended:?}");
-    assert!(ended <= Duration::from_millis(2500), "{ended:?}");
-    // The agent is told to stop.
-    let start = Instant::now();
-    while !w
-        .received(agent)
-        .await
-        .iter()
-        .any(|e| e["stream_closed"].is_u64())
-    {
         assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "the agent never saw the hang-up"
+            since.elapsed() < Duration::from_secs(5),
+            "the open session still asks the agent after 5 s"
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    println!(
+        "quarantine reached the open session after {:?}",
+        since.elapsed()
+    );
+    let before = w.calls(agent).await.len();
+    let (error, said) = ask().await;
+    assert!(error, "{said}");
+    assert_eq!(w.calls(agent).await.len(), before, "the agent heard it");
+
+    // A new session lists the other agent only.
+    let now = Tools::start(&w.env, &key).await;
+    now.listed(&["sekisho_agent_result", "sekisho_ask_steady"])
+        .await;
+    assert!(
+        since.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        since.elapsed()
+    );
+    let (s, body) = admin("DELETE", &path, None).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
