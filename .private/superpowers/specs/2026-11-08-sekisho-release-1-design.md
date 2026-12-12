@@ -404,7 +404,9 @@ migrations **(our call** on the libraries).
   no check, and by default it removes the token the stream hook reads. MCP
   routes are checked the same way (below, D251).
 - **Sessions (our calls, 2026-11-12, plan 2).**
-  - Access tokens are Ed25519 (EdDSA) JWTs naming the user and the session.
+  - Access tokens are Ed25519 (EdDSA) JWTs naming the user and the session;
+    from plan 5b they are ES384 JWTs **(decided, 2026-12-12, D327)**, each
+    key recording its algorithm, the switch made by a rotation.
     Signing keys are kept sealed in PostgreSQL and rotate every 30 days, and
     on demand by an admin. A new key is published a minute before it signs,
     so every replica knows it first; a retired key stays published for an
@@ -1710,7 +1712,7 @@ migrations **(our call** on the libraries).
   company, so people aren't named to every agent. An agent without it sees
   one caller, so Sekisho refuses its list-tasks method. An end-to-end test
   shows the token reaching the agent. **How (our call, D266):** a 120 s
-  EdDSA token in `x-sekisho-caller`, so `Authorization` stays free for the
+  EdDSA token in `x-sekisho-caller` (ES384 from plan 5b, D327), so `Authorization` stays free for the
   agent's own credential. It uses the session-token keys and JWKS, has
   `typ: sekisho-caller+jwt` and the entry's URL as `aud`, and holds the
   user ID, the environment and a key's ID, but no email, name or groups.
@@ -3624,6 +3626,19 @@ Each joins the later item it extends, so it shares that item's design work:
   by default, and an admin may give a model tiers of its own (2026-12-03,
   the same research; reverses plan 1c's review ruling that flat admin
   prices win; plan 6; section 9.3; D285).
+- Session tokens, tokens for one MCP endpoint and caller tokens are signed
+  with ES384 (ECDSA on P-384 with SHA-384, RFC 7518 section 3.4) instead of
+  Ed25519, from plan 5b's first task (2026-12-12, after the Hacker News
+  sweep of that date: the NSA's advisory on elliptic-curve cryptography,
+  Anthropic's and OpenAI's joint statement, Chrome dropping P-256 CA keys
+  and OpenSSH moving to P-384; whether Curve25519 is affected isn't known;
+  chosen over keeping Ed25519 and waiting; ACH `a9d0384` and Obot
+  `d8f648939` still sign with Ed25519; section 9.1; D327). How (our
+  calls): one algorithm, not an admin setting; each signing key records
+  its algorithm, so a later move, for example to ML-DSA once JOSE
+  registers it, is a rotation; the switch is a rotation too, the last
+  Ed25519 key staying published until its tokens expire; the key comes
+  from the `p384` crate already in `Cargo.lock` through `jsonwebtoken`.
 
 **Our calls, open to change:**
 
@@ -3753,8 +3768,9 @@ Each joins the later item it extends, so it shares that item's design work:
   - session tokens are checked by Sekisho's `extAuthz` on model routes, not
     by agentgateway's `jwtAuth`, and `extAuthz` names the person each charge
     goes to;
-  - session tokens are Ed25519 JWTs; signing keys rotate every 30 days and
-    on demand, and a new key is published a minute before it signs;
+  - session tokens are Ed25519 JWTs (ES384 from plan 5b, D327); signing
+    keys rotate every 30 days and on demand, and a new key is published a
+    minute before it signs;
   - refresh tokens rotate on every use; a session ends after 30 days
     without a refresh; a rotated refresh token presented again ends the
     session, except within 10 s;

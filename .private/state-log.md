@@ -1028,3 +1028,19 @@ The RFC 8693 exchange at `/oauth/token` (CLI token → one MCP endpoint's, same 
 ## 2026-12-11: plan 5 Task 16 (delivery and `sekisho connections`)
 
 Every adapter writes the MCP endpoint `sekisho-<env>` in both modes of D280 (`tool`: URL, its client ID, `x-sekisho-tool`; `cli`: `sekisho mcp <env> --tool <tool>`), `--mcp-sign-in auto|tool|cli` with the choice kept in the lock, and `sekisho connections list|connect|disconnect`, with a new route `GET /api/v1/me/environments/{name}/connections`. Our calls D322 (one shared `.mcp.json` entry for Claude Code and Copilot CLI), D323 (the bridge's variables by name per tool; Gemini CLI's redaction allowed list, since 0.68.0 always hides `*KEY*` variables from MCP servers), D324 (`mcp` only with a remote server or agent; `client_ids` by tool name; the old `client_id` still read), D325 (the route; a key's choice never kept). Research `.private/research/mcp-delivery-per-tool.md` (ACH `a9d0384`, Obot `93411b823`). Docs: cli, mcp, api, environments-and-keys, docs index. Rulings in the plan ledger.
+
+## 2026-12-12: Hacker News sweep, and ES384 tokens (D327)
+
+At the user's request, a second Hacker News sweep (stories 2026-12-04 to
+2026-12-12, an Opus research agent): `.private/research/hacker-news-2026-12-12.md`.
+ACH `a9d0384` (current), Obot fast-forwarded to `d8f648939`, agentgateway
+`v1.8.1` read at its tag. Findings: doubt over 256-bit elliptic curves
+(Sekisho signs with Ed25519), GitLab's hidden text for agents, Gemini 4's
+cache prices from 2027-01-12, late cloud budget alerts, hosts swapping
+models. The user decided question 1 ("Yes, plan it"): D327, session,
+MCP-endpoint and caller tokens move to ES384 as plan 5b's first task, by a
+key rotation; our calls: one algorithm, not a setting, each key recording
+its algorithm, `p384` (already in `Cargo.lock`). In design 9.1, 9.8 and 14,
+the plans index and `decisions.tsv`. Public docs change with plan 5b.
+Open: the TLS hybrid key exchange and D178's `ring`, and the note's
+questions 2-4.
