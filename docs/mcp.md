@@ -30,8 +30,9 @@ Limits:
 - A server can't send you to a web page (URL-mode elicitation): that could
   be a sign-in Sekisho never sees, and the account it signs in to would be
   the server's to use. The tool is told the endpoint doesn't support it, and
-  a server that asks anyway gets a refusal instead. Questions in a form work
-  as they do anywhere.
+  a server that asks anyway gets a refusal instead. Questions in a form are
+  passed on to the tool, and none of the eight answered one in a run with a
+  prompt ([below](#questions-and-web-pages)).
 - A session belongs to the person who started it
   ([The gateway](gateway.md#whose-a-session-is)). A tool that is given
   someone else's session ID gets 404.
@@ -228,6 +229,66 @@ Other things a person meets:
   403 from the tool and gives it a link instead ([When a server says
   no](#when-a-server-says-no)). It was tried in the runs the tests drive,
   with no one at the keyboard; a tool might ask again in a session.
+
+### With an environment's servers and agents
+
+The rest was tried with each tool through [`sekisho mcp`](#over-ssh-and-in-ci-sekisho-mcp),
+in runs with a prompt, with a scripted model in place of a real one. No
+interactive session was driven.
+
+- **Keys.** Set up by `sekisho use` with `SEKISHO_KEY`, each tool reached
+  only the servers that need no sign-in with a key made without
+  `personal_connections`, and acted as the key's owner with one made with
+  it, until the account was disconnected or the key revoked.
+- **Agents.** Each listed an environment's agent, asked it and got the
+  answer. Codex also waited out an agent that took 5 minutes 30 seconds:
+  the call said "still working" after 270 seconds, `sekisho_agent_result`
+  gave the answer about 340 seconds after the first call, and the message
+  was sent once. It did so both through the bridge and with its own
+  sign-in.
+- **A token revoked at the server.** After a connected server stopped
+  accepting the token, each tool's first new run had `sekisho_connect` for
+  that server, between 2 and 14 seconds after the run began.
+
+#### Questions and web pages
+
+A server that asked for a web page to be opened got none of the eight tools
+to show it: each got Sekisho's error, without the address.
+
+A question in a form reached no one in these runs: Claude Code answered
+"cancel", Codex and Copilot CLI "decline", and Gemini CLI, OpenCode, Kilo
+CLI, Pi and Qwen Code "method not found". Whether they ask you in an
+interactive session wasn't tried.
+
+#### Instructions and protocol versions
+
+A server kept with [`instructions: keep`](#servers-instructions) had its
+text in the model's requests in Claude Code, Codex, Gemini CLI, OpenCode,
+Kilo CLI and Qwen Code. Copilot CLI and Pi didn't pass it to the model. A
+server without it never had its text reach a model, in any of the eight.
+
+Codex and Gemini CLI spoke MCP 2025-06-18 and the other six 2025-11-25, so
+none of them needs 2026-07-28.
+
+#### Long names
+
+Each tool builds its own name for a tool from the server's name in its
+settings (`sekisho-<environment>`), the server's name on the endpoint and
+the tool's. With an environment, a server and an agent each named with 63
+characters:
+
+| Tool | What it does with a long name | Result |
+|---|---|---|
+| Claude Code | leaves out a tool whose full name, `mcp__sekisho-<environment>__<server>_<tool>`, is over 128 characters | those tools are missing |
+| Codex | cuts it to 50 characters, ending in a hash | works |
+| Copilot CLI | cuts it to 64 | works |
+| Gemini CLI | cuts it to 63 | works |
+| Qwen Code | cuts it to 63 | works |
+| Kilo CLI, OpenCode | send it uncut (147 characters) | the scripted model took it; a real model's API may refuse it |
+| Pi | keeps names inside its script tool | works |
+
+So for Claude Code, keep the environment's, server's and tool's names to 112
+characters together, and an environment's and an agent's to 101.
 
 ## Over SSH and in CI: `sekisho mcp`
 
@@ -498,9 +559,9 @@ agents and nothing to connect.
 
 A tool's description is `Agent: ` and the agent's own card description and
 skills, cut at 2,000 characters. The full name of an ask tool is
-`sekisho_ask_` and the agent's name, which may have 63 characters: a name
-that long gives 75, and a client that refuses tool names over 64 characters
-won't list it. Keep agent names short.
+`sekisho_ask_` and the agent's name, which may have 63 characters, and a
+coding tool puts its own prefix in front: keep agent names short
+([Long names](#long-names)).
 
 ### Asking an agent
 

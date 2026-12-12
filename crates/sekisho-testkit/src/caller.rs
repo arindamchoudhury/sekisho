@@ -7,13 +7,17 @@
 //!   `GET /_requests`), so a test sees which tools the coding tool listed
 //!   for its model, whatever the request's format;
 //! - a prompt holding `E2ECALL:<tool>:<arguments>` makes the model call the
-//!   offered tool whose name is, or ends with, `<tool>` (so `echo` finds
+//!   offered tool whose name is, or ends with, `<tool>` (`~<text>`: whose
+//!   description ends with `<text>`, for a tool that cuts long names) (so `echo` finds
 //!   `mcp__sekisho-pay__open_echo`), with the arguments, which are JSON
 //!   written as base64url so that no format's quoting touches them
 //!   ([`directive_text`] writes one);
 //! - after it, `E2ETHEN:<tool>:<arguments>` names a call to make once the
 //!   one before it has been answered ([`then_text`]), so a test can change
 //!   what is offered between the calls;
+//! - an argument that says `$conversation_id` is given the one the last
+//!   answer named (`conversation_id: …`), so a test can fetch an agent's
+//!   result;
 //! - once the conversation holds as many tool answers as there are calls
 //!   named, the model says what the last tool said, so the tool's own output
 //!   shows that the calls came back.
@@ -69,9 +73,21 @@ pub fn then_text(tool: &str, args: &Value) -> String {
     )
 }
 
-/// A tool a request offers: its name, and its namespace if it is one of a
-/// namespace's tools.
-type Offered = (Option<String>, String);
+/// A tool a request offers.
+struct Offered {
+    /// Its namespace, if it is one of a namespace's tools.
+    namespace: Option<String>,
+    name: String,
+    description: String,
+}
+
+fn offer(namespace: Option<String>, tool: &Value) -> Option<Offered> {
+    Some(Offered {
+        namespace,
+        name: tool["name"].as_str()?.to_owned(),
+        description: tool["description"].as_str().unwrap_or_default().to_owned(),
+    })
+}
 
 /// The tools `body` offers, in Anthropic's, OpenAI's (Chat and Responses) or
 /// Gemini's format. A Responses namespace is not itself a tool: its tools are.
@@ -80,28 +96,14 @@ fn offered_tools(body: &Value) -> Vec<Offered> {
     for tool in body["tools"].as_array().into_iter().flatten() {
         if tool["type"] == "namespace" {
             let space = tool["name"].as_str().map(str::to_owned);
-            for inner in tool["tools"].as_array().into_iter().flatten() {
-                if let Some(n) = inner["name"].as_str() {
-                    found.push((space.clone(), n.to_owned()));
-                }
-            }
+            let inner = tool["tools"].as_array().into_iter().flatten();
+            found.extend(inner.filter_map(|t| offer(space.clone(), t)));
             continue;
         }
-        if let Some(n) = tool["name"].as_str() {
-            found.push((None, n.to_owned()));
-        }
-        if let Some(n) = tool["function"]["name"].as_str() {
-            found.push((None, n.to_owned()));
-        }
-        for declaration in tool["functionDeclarations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            if let Some(n) = declaration["name"].as_str() {
-                found.push((None, n.to_owned()));
-            }
-        }
+        found.extend(offer(None, tool));
+        found.extend(offer(None, &tool["function"]));
+        let declared = tool["functionDeclarations"].as_array().into_iter();
+        found.extend(declared.flatten().filter_map(|t| offer(None, t)));
     }
     found
 }
@@ -109,7 +111,7 @@ fn offered_tools(body: &Value) -> Vec<Offered> {
 /// The names of the tools `body` offers (a namespace's tools by their own
 /// names).
 pub fn offered(body: &Value) -> Vec<String> {
-    offered_tools(body).into_iter().map(|(_, n)| n).collect()
+    offered_tools(body).into_iter().map(|t| t.name).collect()
 }
 
 /// The calls a prompt in `body` asks for, in order: the first
@@ -182,6 +184,26 @@ fn answers(body: &Value) -> Vec<String> {
     found
 }
 
+/// An argument that says `$conversation_id` is given the `conversation_id:`
+/// of the last answer that had one, as a model reads it there.
+fn hand_on(args: &mut Value, answered: &[String]) {
+    let Some(id) = answered.iter().rev().find_map(|said| {
+        let after = said.split("conversation_id: ").nth(1)?;
+        let id: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
+            .collect();
+        (!id.is_empty()).then_some(id)
+    }) else {
+        return;
+    };
+    for value in args.as_object_mut().into_iter().flatten().map(|(_, v)| v) {
+        if value == "$conversation_id" {
+            *value = json!(id);
+        }
+    }
+}
+
 /// What the model does with `body`.
 pub fn decide(body: &Value) -> Move {
     let (answered, asked) = (answers(body), directives(body));
@@ -193,35 +215,47 @@ pub fn decide(body: &Value) -> Move {
     let tools = offered_tools(body);
     let step = answered.len();
     match asked.into_iter().nth(step) {
-        Some((tool, args)) => {
-            let found = tools
-                .iter()
-                .find(|(_, n)| *n == tool)
-                .or_else(|| tools.iter().find(|(_, n)| n.ends_with(&tool)));
+        Some((tool, mut args)) => {
+            hand_on(&mut args, &answered);
+            // `~echo` is a tool whose description ends with "echo": what a
+            // model chooses by where a tool has cut the name.
+            let about = tool.strip_prefix('~');
+            let found = match about {
+                Some(end) => tools
+                    .iter()
+                    .find(|t| t.description.trim_end_matches('.').ends_with(end)),
+                None => tools
+                    .iter()
+                    .find(|t| t.name == tool)
+                    .or_else(|| tools.iter().find(|t| t.name.ends_with(&tool))),
+            };
             match found {
-                Some((namespace, name)) => Move::Call {
-                    namespace: namespace.clone(),
-                    name: name.clone(),
+                Some(found) => Move::Call {
+                    namespace: found.namespace.clone(),
+                    name: found.name.clone(),
                     args,
                     step,
                 },
                 // Pi keeps MCP tools out of the model's tools: a model there
                 // writes a script that finds the tool and calls it.
-                None if tools.iter().any(|(_, n)| n == "codemode") => Move::Call {
-                    namespace: None,
-                    step,
-                    name: "codemode".into(),
-                    args: json!({ "code": format!(
-                        "const hits = await searchTools(\"{tool}\", {{ limit: 1 }});\n\
-                         if (!hits.length) return \"no tool {tool}\";\n\
-                         const r = await tools[hits[0].name]({args});\n\
-                         return (r.content || []).map((c) => c.text).join(\" \");",
-                        args = args
-                    ) }),
-                },
+                None if tools.iter().any(|t| t.name == "codemode") => {
+                    let query = about.unwrap_or(&tool);
+                    Move::Call {
+                        namespace: None,
+                        step,
+                        name: "codemode".into(),
+                        args: json!({ "code": format!(
+                            "const hits = await searchTools(\"{query}\", {{ limit: 1 }});\n\
+                             if (!hits.length) return \"no tool {query}\";\n\
+                             const r = await tools[hits[0].name]({args});\n\
+                             return (r.content || []).map((c) => c.text).join(\" \");",
+                            args = args
+                        ) }),
+                    }
+                }
                 None => Move::Say(format!(
                     "No tool {tool} among {:?}",
-                    tools.iter().map(|(_, n)| n).collect::<Vec<_>>()
+                    tools.iter().map(|t| &t.name).collect::<Vec<_>>()
                 )),
             }
         }
@@ -481,6 +515,57 @@ mod tests {
             ],
             "messages": [{ "role": "user", "content": [{ "type": "text", "text": prompt }] }],
         })
+    }
+
+    #[test]
+    fn a_call_can_hand_on_the_conversation_id_of_the_answer_before() {
+        let prompt = format!(
+            "{} {}",
+            directive_text("ask_helper", &json!({ "message": "hi" })),
+            then_text(
+                "agent_result",
+                &json!({ "conversation_id": "$conversation_id" })
+            )
+        );
+        let body = json!({
+            "model": "caller-claude",
+            "tools": [{ "name": "mcp__s__sekisho_agent_result", "input_schema": {} }],
+            "messages": [
+                { "role": "user", "content": prompt },
+                { "role": "user", "content": [{ "type": "tool_result", "content":
+                    "The agent is still working on it.\nconversation_id: 1b4e28ba-2fa1-11d2-883f-0016d3cca427" }] },
+            ],
+        });
+        let Move::Call { args, .. } = decide(&body) else {
+            panic!("no call");
+        };
+        assert_eq!(
+            args["conversation_id"],
+            "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+        );
+    }
+
+    #[test]
+    fn a_tool_can_be_named_by_the_end_of_its_description() {
+        // A tool that cuts a long name and adds a hash leaves only the
+        // description to choose by.
+        let prompt = directive_text("~echo", &json!({ "text": "x" }));
+        for tools in [
+            json!([{ "name": "s_1a2b", "description": "The mock's count" },
+                   { "name": "s_3c4d", "description": "The mock's echo." }]),
+            json!([{ "type": "namespace", "name": "n", "tools": [
+                { "type": "function", "name": "s_3c4d", "description": "The mock's echo" }] }]),
+            json!([{ "type": "function", "function":
+                { "name": "s_3c4d", "description": "The mock's echo" } }]),
+            json!([{ "functionDeclarations":
+                [{ "name": "s_3c4d", "description": "The mock's echo" }] }]),
+        ] {
+            let body = json!({ "tools": tools, "input": prompt });
+            let Move::Call { name, .. } = decide(&body) else {
+                panic!("no call for {body}");
+            };
+            assert_eq!(name, "s_3c4d", "{body}");
+        }
     }
 
     #[test]

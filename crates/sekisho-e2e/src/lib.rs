@@ -824,3 +824,14 @@ pub async fn sync_now(source: &str) -> Value {
     }
     wait_sync(source, before.as_deref()).await
 }
+
+/// A v1.0 card for a mock A2A agent at `url`.
+pub fn agent_card(url: &str) -> Value {
+    serde_json::json!({
+        "name": "Agent", "description": "An agent.", "version": "1.0.0",
+        "supportedInterfaces": [
+            {"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+        ],
+        "capabilities": {"streaming": true}, "skills": []
+    })
+}

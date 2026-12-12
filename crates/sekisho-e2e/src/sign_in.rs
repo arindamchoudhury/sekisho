@@ -668,3 +668,34 @@ pub fn hidden(html: &str, name: &str) -> Option<String> {
     let end = start + html[start..].find('"')?;
     Some(unescape(&html[start..end]))
 }
+
+/// From Sekisho's connect `link`, `email` signs in at Dex and at the server's
+/// authorization server (the mock, which names itself `mock`): the page
+/// Sekisho ends on.
+pub async fn connect_upstream(
+    email: &str,
+    password: &str,
+    link: Url,
+    mock: &str,
+) -> (StatusCode, String) {
+    let server = link.path().to_owned();
+    let mut browser = Browser::new();
+    let first = browser.get_when_ready(&link).await;
+    let arrival = browser
+        .through_dex(first, link, email, password, |u| {
+            u.host_str() == Some("mock-model")
+        })
+        .await
+        .unwrap();
+    let Arrival::Redirect(mut authorize) = arrival else {
+        panic!("{server}: no redirect to its authorization server");
+    };
+    // The mock names itself by the host it is called by.
+    authorize.set_host(Some("127.0.0.1")).unwrap();
+    authorize.set_port(Some(18000)).unwrap();
+    let back = browser.get_as(authorize.as_str(), mock).await;
+    assert_eq!(back.status(), StatusCode::FOUND);
+    let callback = back.headers()["location"].to_str().unwrap().to_owned();
+    let done = browser.get(&callback).await;
+    (done.status(), done.text().await.unwrap())
+}

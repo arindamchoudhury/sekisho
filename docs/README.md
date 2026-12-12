@@ -9,7 +9,9 @@ describe is built and tested, most of it end to end against agentgateway
 v1.8.1 and Dex v2.46.1. The eight coding tools of release 1 are tested
 end to end too, each installed by `sekisho use` and calling the gateway,
 at the versions the [CLI page](cli.md#the-tools-tested-end-to-end) lists,
-and each signing in to an environment's MCP endpoint with its own flow;
+and each signing in to an environment's MCP endpoint with its own flow
+(what each does with an environment's servers and agents is under
+[MCP](mcp.md#with-an-environments-servers-and-agents));
 other versions aren't proven, nor are Windows and macOS (the tools run
 on Linux in the tests). The tools were driven by their sign-in commands
 and by runs with a prompt, with a script standing in for the browser;

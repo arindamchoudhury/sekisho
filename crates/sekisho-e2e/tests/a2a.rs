@@ -14,16 +14,6 @@ const VALUE: &str = "agent-secret-for-e2e-1234";
 
 // --- Cards, agents and environments ---
 
-fn v10_card(url: &str) -> Value {
-    json!({
-        "name": "Agent", "description": "An agent.", "version": "1.0.0",
-        "supportedInterfaces": [
-            {"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
-        ],
-        "capabilities": {"streaming": true}, "skills": []
-    })
-}
-
 fn v03_card(url: &str) -> Value {
     json!({
         "name": "Agent", "description": "An agent.", "version": "1.0.0",
@@ -86,7 +76,7 @@ async fn world(specs: &[(&str, Version, bool)]) -> World {
         set_card(
             &mock,
             match version {
-                Version::V10 => v10_card(&url),
+                Version::V10 => agent_card(&url),
                 Version::V03 => v03_card(&url),
             },
         )
@@ -787,7 +777,7 @@ async fn a_served_card_still_works_when_the_agent_is_down() {
     let mock = unique("down");
     // Nothing listens at the agent's address; its card is at the mock's.
     let url = "http://mock-model:9/a2a/down";
-    set_card(&mock, v10_card(url)).await;
+    set_card(&mock, agent_card(url)).await;
     let catalog = format!(
         "apiVersion: sekisho/v1alpha1\nkind: A2AAgent\nname: down\ndescription: Down.\n\
          url: {url}\ncard_url: {MOCK_INTERNAL}/a2a/{mock}/.well-known/agent-card.json\n"
