@@ -1082,3 +1082,18 @@ claude.ai connectors off and pins the sign-in organization, but carries
 subscription traffic through its gateway. In design 13 and 14, the
 README's release 2 row and `decisions.tsv`. Left from the sweep: the
 TLS hybrid key exchange and D178's `ring`.
+
+## 2026-12-12: the hybrid key exchange first for providers (D331)
+
+The user answered the sweep's TLS question ("Put the TLS hybrid key
+exchange first for providers"): D331, in design 10. agentgateway v1.8.1
+offers X25519MLKEM768 last (`DEFAULT_KEY_EXCHANGE_GROUPS`) and sends a
+key share for its first group only; it keeps a backend's
+`keyExchangeGroups` order (`provider_with_options`). Our calls: every
+provider backend rendered with `X25519_MLKEM768`, `X25519`, `P-256`,
+`P-384`, built-in providers included; remote MCP servers and A2A agents
+too; an e2e test on a TLS mock provider; not a setting. Plan 5b's first
+task, with D327. Obot (`d8f648939`, Go 1.27.5) gets the hybrid first
+from Go's default; ACH (`a9d0384`) leaves it to LiteLLM. Sekisho's own
+fetches keep `ring` (D178 not revisited). All the sweep's questions are
+now answered.

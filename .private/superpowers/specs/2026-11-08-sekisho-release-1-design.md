@@ -2828,6 +2828,35 @@ principals.
   its `ring` provider, already in the build, and the operating system's
   trusted roots, never aws-lc-rs, which needs CMake to build **(our call,
   2026-11-17)**.
+- **TLS to model providers offers the hybrid post-quantum key exchange
+  first (decided, 2026-12-12, D331).** agentgateway v1.8.1 offers
+  X25519, P-256, P-384 and only then X25519MLKEM768
+  (`DEFAULT_KEY_EXCHANGE_GROUPS`, `transport/tls.rs`), and its client
+  sends a key share for its first group only, so a provider that has the
+  hybrid still ends up on X25519. A recording of today's traffic could
+  then be read once the classical exchange falls. Found in the Hacker
+  News sweep of 2026-12-12 (the elliptic curve news, D327). How **(our
+  calls)**:
+  - every provider backend is rendered with `backendTLS` whose
+    `keyExchangeGroups` is `X25519_MLKEM768`, `X25519`, `P-256`,
+    `P-384`, in that order; agentgateway keeps the order it is given
+    (`provider_with_options`, `crypto/tls.rs`). A provider without the
+    hybrid answers with a HelloRetryRequest for X25519, one more round
+    trip on a new connection only. Not an admin setting;
+  - built-in providers with no base URL get the same policy, and plan 5b
+    checks that an explicit `backendTLS` keeps their default roots and
+    server name;
+  - remote MCP servers and A2A agents reached over TLS get the same list,
+    since they see the same people's data;
+  - an e2e test with a TLS mock provider proves the hybrid is what's
+    negotiated, at every agentgateway bump;
+  - Sekisho itself never calls a model provider, so its own fetches
+    (rustls with `ring`, above) are unchanged; whether to move them to
+    aws-lc-rs for the hybrid is still open.
+  Built in plan 5b's first task, with D327. Obot (`d8f648939`, Go 1.27.5)
+  sets no curve list, so Go's default offers the hybrid first; ACH
+  (`a9d0384`) sets none and leaves it to LiteLLM's OpenSSL. agentgateway
+  is the one that puts it last.
 - Alert webhooks are signed (section 9.6), carry no prompt or response
   content, and go only to URLs an admin entered. Like CIMD fetches, they
   refuse private, link-local and loopback addresses unless an admin allows
@@ -3734,6 +3763,14 @@ Each joins the later item it extends, so it shares that item's design work:
   registers it, is a rotation; the switch is a rotation too, the last
   Ed25519 key staying published until its tokens expire; the key comes
   from the `p384` crate already in `Cargo.lock` through `jsonwebtoken`.
+- TLS to model providers offers the hybrid X25519MLKEM768 key exchange
+  first, instead of agentgateway's default of last, from plan 5b's first
+  task (2026-12-12, after the same sweep; Obot `d8f648939` gets it first
+  from Go's default; section 10; D331). How (our calls): every provider
+  backend's `backendTLS.keyExchangeGroups` is `X25519_MLKEM768`,
+  `X25519`, `P-256`, `P-384`, not an admin setting; remote MCP servers
+  and A2A agents too; an e2e test proves the negotiated group; Sekisho's
+  own fetches keep `ring` for now.
 - Gemini 4 models' default cache ratios become reads 0.05 and writes 1.25
   times input, fixed in plan 6 rather than now (2026-12-12, after the same
   sweep: Google's new Gemini 4 cache rates from 2027-01-12; section 9.3;

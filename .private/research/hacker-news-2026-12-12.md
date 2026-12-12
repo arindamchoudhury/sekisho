@@ -443,6 +443,10 @@ question 3.
    5b's first task (D327).** We made it one algorithm, not a setting,
    with each key recording its algorithm (our call). The TLS key
    exchange and D178's `ring` are still open.
+   **TLS answered too (the user, 2026-12-12): hybrid first for providers
+   (D331),** in plan 5b's first task; we extended it to remote MCP
+   servers and A2A agents. Sekisho's own fetches keep `ring` for now
+   (D178 not revisited).
 2. **Text aimed at agents in tool results (section 3).** Add to release
    3's guardrails a check of MCP tool results for hidden or
    agent-addressed text (block, redact or log), beside D305's redaction,
