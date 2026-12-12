@@ -185,8 +185,10 @@ So past about 1,500 environments, a change can take longer than the target.
 Servers and agents make each environment's share of the config larger. With
 five servers that sign people in and an agent in every environment it was
 about 14 KB, and at 300 environments (4.4 MB) one change was live after
-2.0–2.9 s and the last of a burst of 300 after 2.8 s. So the target is passed
-at far fewer environments than in the table; how many wasn't measured.
+2.0–2.9 s and the last of a burst of 300 after 2.8 s. On a stack the other
+end-to-end suites had already used (5.6 MB of config) the same changes took
+2.2–3.6 s. So the target is passed at far fewer environments than in the
+table; how many wasn't measured.
 
 On the same stack, 1,000 idle MCP streams spread over those environments
 took about a third of one CPU core in agentgateway and a quarter in Sekisho,

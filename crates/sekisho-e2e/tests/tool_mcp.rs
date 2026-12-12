@@ -562,8 +562,10 @@ const COPILOT_CLI: Case = Case {
     says: &[],
     // It has no sign-in command and none in a run with a prompt: an
     // interactive session starts one by itself, and a later run with a prompt
-    // uses what it kept.
-    script: r"(sleep 25; printf '\003'; sleep 1; printf '\003'; sleep 3) | timeout 60 script -qec 'stty cols 10000 rows 50; sekisho run copilot-cli --' /dev/null >/dev/null 2>&1; echo SESSION-EXIT=$?; sekisho run copilot-cli -- -p '{call}' --allow-all; echo EXEC-EXIT=$?",
+    // uses what it kept. That run connects without it first, and refuses a
+    // call made before it has connected again, so the model waits, as a real
+    // one does.
+    script: r"(sleep 25; printf '\003'; sleep 1; printf '\003'; sleep 3) | timeout 60 script -qec 'stty cols 10000 rows 50; sekisho run copilot-cli --' /dev/null >/dev/null 2>&1; echo SESSION-EXIT=$?; sekisho run copilot-cli -- -p '{call} E2EWAIT:3000' --allow-all; echo EXEC-EXIT=$?",
     bridge: "sekisho run copilot-cli -- -p '{call}' --allow-all; echo EXEC-EXIT=$?",
     offers: "echo",
     patience: 150,
@@ -1695,68 +1697,3 @@ tool_tests!(kilo_cli, KILO_CLI);
 tool_tests!(pi, PI);
 tool_tests!(copilot_cli, COPILOT_CLI);
 tool_tests!(qwen_code, QWEN_CODE);
-
-/// Not a test: a way to look at one tool's walk by hand. `SPIKE_TOOL` is the
-/// `use` target, `SPIKE_SCRIPT` what to run in the project.
-#[tokio::test]
-#[ignore]
-async fn spike() {
-    // `$HOME/spike.json`: {"tool": "codex", "script": "codex mcp login x"}.
-    let Ok(text) =
-        std::fs::read_to_string(format!("{}/spike.json", std::env::var("HOME").unwrap()))
-    else {
-        return;
-    };
-    let spike: Value = serde_json::from_str(&text).unwrap();
-    let target = spike["tool"].as_str().unwrap().to_owned();
-    let script = spike["script"].as_str().unwrap_or("true").to_owned();
-    let d = desk("spike").await;
-    let script = script
-        .replace("{env}", &d.env)
-        .replace("{endpoint}", &d.endpoint())
-        .replace(
-            "{call}",
-            &call_prompt("echo", &json!({ "text": "e2e-first-text" })),
-        );
-    let login = d.login().await;
-    println!("login: {}", login.output());
-    let dir = d.use_tool(&target);
-    println!("dir {dir}  env {}  server {}", d.env, d.server);
-    println!(
-        "{}",
-        tools_in(DESK, &[], &format!("cd {dir} && find . -maxdepth 3 -type f -not -path './.git/*' | head -20; for f in .mcp.json .codex/config.toml .gemini/settings.json .qwen/settings.json .opencode/opencode.json .kilo/kilo.json .pi/mcp.json; do [ -f $f ] && echo \"== $f\" && cat $f; done")).output()
-    );
-    let says: Vec<(String, String)> = spike["says"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|p| {
-            (
-                p[0].as_str().unwrap().to_owned(),
-                p[1].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect();
-    let says: Vec<(&str, &str)> = says.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let walked = d.walk(&dir, &script, &says, Duration::from_secs(120)).await;
-    println!("{}", walked.output());
-    let seen = mock_requests().await;
-    for r in seen.iter().rev().take(8) {
-        println!(
-            "mock saw {} {} tools={}",
-            r["method"], r["path"], r["tools"]
-        );
-    }
-    for r in upstream_requests(&d.server).await {
-        println!(
-            "upstream {} {} {} {} auth={} ua={}",
-            r["method"],
-            r["path"],
-            r["headers"]["mcp-method"],
-            r["headers"]["mcp-name"],
-            r["headers"].get("authorization").is_some(),
-            r["headers"]["user-agent"]
-        );
-    }
-    let _ = marker();
-}

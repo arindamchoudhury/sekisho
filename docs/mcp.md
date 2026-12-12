@@ -195,6 +195,14 @@ metadata that it does, which is all it can do.
 
 Other things a person meets:
 
+- **Copilot CLI connects late.** Signed in with its own flow, a run with a
+  prompt connects to the endpoint without the token first, then with it. A
+  tool call that comes before it has connected again fails inside Copilot
+  CLI, with `MCP server "…" requires authentication`, and never reaches
+  Sekisho. With a scripted model, which answers at once, the test failed
+  four times in five; with the model waiting 3 seconds it passed five times
+  in five. A real model takes a while to answer, but this wasn't tried with
+  one. Through `sekisho mcp` it didn't happen.
 - **A folder is trusted first.** Claude Code, Codex, Gemini CLI, Pi and
   Copilot CLI use a project's MCP server only once the person has said yes
   to the folder, and Qwen Code once they have run `qwen mcp approve

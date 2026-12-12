@@ -401,7 +401,7 @@ async fn responses(headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let model = body["model"].as_str().unwrap_or("mock-model").to_owned();
     if model.starts_with(caller::PREFIX) {
         let stream = body["stream"].as_bool() == Some(true);
-        return caller::responses(&model, stream, &caller::decide(&body));
+        return caller::responses(&model, stream, &caller::answer(&body).await);
     }
     let chunks = chunks(&headers, &model);
     let cached = cached(&headers);
@@ -495,7 +495,7 @@ async fn gemini(
     if model.starts_with(caller::PREFIX) && action.ends_with("enerateContent") {
         let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let stream = action == "streamGenerateContent";
-        return caller::gemini(&model, stream, &caller::decide(&body));
+        return caller::gemini(&model, stream, &caller::answer(&body).await);
     }
     let chunks = chunks(&headers, &model);
     let cached = cached(&headers);
@@ -539,7 +539,7 @@ async fn messages(headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let model = body["model"].as_str().unwrap_or("mock-model").to_owned();
     if model.starts_with(caller::PREFIX) {
         let stream = body["stream"].as_bool() == Some(true);
-        return caller::anthropic(&model, stream, &caller::decide(&body));
+        return caller::anthropic(&model, stream, &caller::answer(&body).await);
     }
     let chunks = chunks(&headers, &model);
     let cached = cached(&headers);

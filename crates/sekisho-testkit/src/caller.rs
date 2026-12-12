@@ -15,6 +15,8 @@
 //! - after it, `E2ETHEN:<tool>:<arguments>` names a call to make once the
 //!   one before it has been answered ([`then_text`]), so a test can change
 //!   what is offered between the calls;
+//! - `E2EWAIT:<milliseconds>` has it wait that long before its first call
+//!   ([`pause`]), as a real model takes a while;
 //! - an argument that says `$conversation_id` is given the one the last
 //!   answer named (`conversation_id: …`), so a test can fetch an agent's
 //!   result;
@@ -32,6 +34,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
+use std::time::Duration;
 
 /// A model name that starts with this calls tools.
 pub const PREFIX: &str = "caller-";
@@ -202,6 +205,28 @@ fn hand_on(args: &mut Value, answered: &[String]) {
             *value = json!(id);
         }
     }
+}
+
+/// How long `body`'s prompt has the model wait before its first call
+/// (`E2EWAIT:<milliseconds>`). A real model takes a while to answer; a coding
+/// tool can still be connecting to a server when one that answers at once
+/// calls its tool.
+pub fn pause(body: &Value) -> Option<Duration> {
+    if !answers(body).is_empty() {
+        return None;
+    }
+    let text = body.to_string();
+    let after = &text[text.find("E2EWAIT:")? + "E2EWAIT:".len()..];
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok().map(Duration::from_millis)
+}
+
+/// [`decide`], after the wait the prompt asks for.
+pub async fn answer(body: &Value) -> Move {
+    if let Some(wait) = pause(body) {
+        tokio::time::sleep(wait).await;
+    }
+    decide(body)
 }
 
 /// What the model does with `body`.
@@ -582,6 +607,23 @@ mod tests {
             json!({ "tools": [{ "functionDeclarations": [{ "name": "c" }, { "name": "d" }] }] });
         assert_eq!(offered(&gemini), ["c", "d"]);
         assert!(offered(&json!({ "model": "x" })).is_empty());
+    }
+
+    #[test]
+    fn a_prompt_can_have_the_model_wait_before_its_first_call() {
+        let call = directive_text("echo", &json!({}));
+        let asked = format!("{call} E2EWAIT:3000");
+        assert_eq!(
+            pause(&anthropic_request(&asked)),
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(pause(&anthropic_request(&call)), None);
+        // Once the call is answered there is nothing left to wait for.
+        let mut answered = anthropic_request(&asked);
+        answered["messages"].as_array_mut().unwrap().push(json!({
+            "role": "user", "content": [{ "type": "tool_result", "content": "done" }]
+        }));
+        assert_eq!(pause(&answered), None);
     }
 
     #[test]
