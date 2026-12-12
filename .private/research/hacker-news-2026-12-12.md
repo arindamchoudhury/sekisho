@@ -447,6 +447,10 @@ question 3.
    (D331),** in plan 5b's first task; we extended it to remote MCP
    servers and A2A agents. Sekisho's own fetches keep `ring` for now
    (D178 not revisited).
+   **Revised the same day (the user): use the fork.** Upstream `main`
+   already puts the hybrid first (#4670, `bb98295b`, 2026-12-02, not
+   released); the fork cherry-picks it instead of rendering
+   `keyExchangeGroups` on every backend.
 2. **Text aimed at agents in tool results (section 3).** Add to release
    3's guardrails a check of MCP tool results for hidden or
    agent-addressed text (block, redact or log), beside D305's redaction,

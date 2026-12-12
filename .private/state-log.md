@@ -1097,3 +1097,16 @@ task, with D327. Obot (`d8f648939`, Go 1.27.5) gets the hybrid first
 from Go's default; ACH (`a9d0384`) leaves it to LiteLLM. Sekisho's own
 fetches keep `ring` (D178 not revisited). All the sweep's questions are
 now answered.
+
+## 2026-12-12: D331 through the fork
+
+Asked whether D331 was necessary: not urgent (no break is known; it only
+guards against someone recording gateway-to-provider traffic), and
+rendering `keyExchangeGroups` on every backend grew the config. The user
+chose the fork. Upstream agentgateway `main` merged #4670 (`bb98295b`,
+2026-12-02, "prefer X25519MLKEM768 key exchange by default", not in a
+release; rustls also sends an X25519 share, so no extra round trip); it
+merges cleanly onto `sekisho/v1.8.1`. Plan 5b's first task cherry-picks
+it, tags `sekisho-v1.8.1-2` and pins it by digest; the e2e test stays.
+Clone fetched: agentgateway `origin/main` `4689b2f9`. No upstream issue
+needed.

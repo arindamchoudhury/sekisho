@@ -2835,28 +2835,33 @@ principals.
   sends a key share for its first group only, so a provider that has the
   hybrid still ends up on X25519. A recording of today's traffic could
   then be read once the classical exchange falls. Found in the Hacker
-  News sweep of 2026-12-12 (the elliptic curve news, D327). How **(our
-  calls)**:
-  - every provider backend is rendered with `backendTLS` whose
-    `keyExchangeGroups` is `X25519_MLKEM768`, `X25519`, `P-256`,
-    `P-384`, in that order; agentgateway keeps the order it is given
-    (`provider_with_options`, `crypto/tls.rs`). A provider without the
-    hybrid answers with a HelloRetryRequest for X25519, one more round
-    trip on a new connection only. Not an admin setting;
-  - built-in providers with no base URL get the same policy, and plan 5b
-    checks that an explicit `backendTLS` keeps their default roots and
-    server name;
-  - remote MCP servers and A2A agents reached over TLS get the same list,
-    since they see the same people's data;
+  News sweep of 2026-12-12 (the elliptic curve news, D327). Not urgent:
+  no break is known, and it guards only against someone recording the
+  traffic between the gateway and a provider; but it costs one patch.
+  How **(our calls)**:
+  - the fork (D310) takes upstream's fix: agentgateway `main` merged
+    "tls: prefer X25519MLKEM768 key exchange by default" (#4670,
+    `bb98295b`, 2026-12-02), not yet in a release. It puts the hybrid
+    first in the default lists, and rustls sends a free X25519 share
+    from the hybrid's classical half, so a provider without the hybrid
+    connects with no extra round trip; the ClientHello grows by about
+    1.2 KB. It applies cleanly to `sekisho/v1.8.1`, which becomes
+    `sekisho-v1.8.1-2`, pinned by digest;
+  - so every TLS backend gets it, providers, remote MCP servers and A2A
+    agents alike, with nothing rendered per backend: no larger config
+    (changes already take about 5 s at 3,000 environments), and no
+    explicit `backendTLS` on built-in providers. Not an admin setting;
   - an e2e test with a TLS mock provider proves the hybrid is what's
-    negotiated, at every agentgateway bump;
+    negotiated, at every agentgateway bump; the fork's patch is dropped
+    at the first release that carries #4670;
   - Sekisho itself never calls a model provider, so its own fetches
     (rustls with `ring`, above) are unchanged; whether to move them to
     aws-lc-rs for the hybrid is still open.
   Built in plan 5b's first task, with D327. Obot (`d8f648939`, Go 1.27.5)
   sets no curve list, so Go's default offers the hybrid first; ACH
-  (`a9d0384`) sets none and leaves it to LiteLLM's OpenSSL. agentgateway
-  is the one that puts it last.
+  (`a9d0384`) sets none and leaves it to LiteLLM's OpenSSL. Of the three,
+  only agentgateway's release puts it last, and its `main` no longer
+  does.
 - Alert webhooks are signed (section 9.6), carry no prompt or response
   content, and go only to URLs an admin entered. Like CIMD fetches, they
   refuse private, link-local and loopback addresses unless an admin allows
@@ -3764,13 +3769,13 @@ Each joins the later item it extends, so it shares that item's design work:
   Ed25519 key staying published until its tokens expire; the key comes
   from the `p384` crate already in `Cargo.lock` through `jsonwebtoken`.
 - TLS to model providers offers the hybrid X25519MLKEM768 key exchange
-  first, instead of agentgateway's default of last, from plan 5b's first
-  task (2026-12-12, after the same sweep; Obot `d8f648939` gets it first
-  from Go's default; section 10; D331). How (our calls): every provider
-  backend's `backendTLS.keyExchangeGroups` is `X25519_MLKEM768`,
-  `X25519`, `P-256`, `P-384`, not an admin setting; remote MCP servers
-  and A2A agents too; an e2e test proves the negotiated group; Sekisho's
-  own fetches keep `ring` for now.
+  first, instead of agentgateway v1.8.1's default of last, from plan 5b's
+  first task (2026-12-12, after the same sweep; Obot `d8f648939` gets it
+  first from Go's default; section 10; D331). How (our calls): the fork
+  cherry-picks upstream's #4670 (`bb98295b`), which makes it the default
+  for every TLS backend, so nothing is rendered per backend and the
+  config doesn't grow; not an admin setting; an e2e test proves the
+  negotiated group; Sekisho's own fetches keep `ring` for now.
 - Gemini 4 models' default cache ratios become reads 0.05 and writes 1.25
   times input, fixed in plan 6 rather than now (2026-12-12, after the same
   sweep: Google's new Gemini 4 cache rates from 2027-01-12; section 9.3;
