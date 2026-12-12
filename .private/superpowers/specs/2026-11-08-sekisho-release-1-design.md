@@ -695,7 +695,18 @@ migrations **(our call** on the libraries).
   (Anthropic, and Claude on Bedrock and Azure) read cache at 0.1 times the
   input price and write it at 1.25 times; OpenAI-format models read at 0.5
   times and write at the input price; Gemini-format models read at 0.25
-  times and write at the input price **(our call)**. From plan 1d, when
+  times and write at the input price **(our call)**. Gemini 4 models read
+  at 0.05 times and write at 1.25 times, from plan 6 **(decided,
+  2026-12-12, D328)**: Google's AI Studio changelog of 2026-12-11 gives
+  those rates from 2027-01-12 (0.05 already today), so 0.25 overcharges
+  their reads five times. Gemini 4 means a model ID starting with
+  `gemini-4`; older Gemini models keep 0.25 and 1 **(our call)**. A
+  project that opts out of the new write rate sets the model's cache write
+  price by hand; the docs say so **(our call)**. Plan 6 also checks how
+  Gemini's usage reports cache writes once they're billed: agentgateway
+  v1.8.1 reads only `cachedContentTokenCount`, so written tokens are
+  charged as plain input until the fork or upstream reads a write count
+  **(our call)**. From plan 1d, when
   providers no longer have a route format, these follow the model: Claude
   on Bedrock (an ID containing `anthropic.claude`) and on Azure (a
   deployment name starting with `claude`) takes the Anthropic ratios, and
@@ -3639,6 +3650,13 @@ Each joins the later item it extends, so it shares that item's design work:
   registers it, is a rotation; the switch is a rotation too, the last
   Ed25519 key staying published until its tokens expire; the key comes
   from the `p384` crate already in `Cargo.lock` through `jsonwebtoken`.
+- Gemini 4 models' default cache ratios become reads 0.05 and writes 1.25
+  times input, fixed in plan 6 rather than now (2026-12-12, after the same
+  sweep: Google's new Gemini 4 cache rates from 2027-01-12; section 9.3;
+  D328). How (our calls): a model ID starting with `gemini-4`, older
+  Gemini models unchanged; opted-out projects set the write price by
+  hand; plan 6 checks how Gemini reports cache writes, which agentgateway
+  v1.8.1 doesn't read.
 
 **Our calls, open to change:**
 
@@ -3733,7 +3751,7 @@ Each joins the later item it extends, so it shares that item's design work:
     the agentgateway pin moves, to price estimates for such models;
   - the default cache ratios per API format (Anthropic: reads 0.1, writes
     1.25 times input; OpenAI: reads 0.5, writes 1; Gemini: reads 0.25,
-    writes 1), and cache prices are accepted only with input and output
+    writes 1, and Gemini 4 from plan 6 reads 0.05, writes 1.25, D328), and cache prices are accepted only with input and output
     prices;
   - each request is charged exactly once; each estimated charge is logged,
     with no separate "estimated" figure in release 1; a request with no

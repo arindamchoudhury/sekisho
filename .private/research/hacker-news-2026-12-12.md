@@ -451,6 +451,9 @@ question 3.
    ratios for Gemini 4 (read 0.05, write 1.25 from 2027-01-12) and check
    how writes are reported before that date, now as a small fix, or in
    plan 6 with D285's price rules?
+   **Answered (the user, 2026-12-12): in plan 6 (D328).** Our calls:
+   model IDs starting with `gemini-4`; older Gemini models unchanged;
+   opted-out projects set the write price by hand.
 4. **What tools send around the gateway (section 5, spend).** Should
    release 2's enforced settings also cover a tool's own outbound
    traffic (telemetry, error reports, feedback, account connectors and

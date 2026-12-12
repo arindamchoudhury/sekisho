@@ -1044,3 +1044,14 @@ its algorithm, `p384` (already in `Cargo.lock`). In design 9.1, 9.8 and 14,
 the plans index and `decisions.tsv`. Public docs change with plan 5b.
 Open: the TLS hybrid key exchange and D178's `ring`, and the note's
 questions 2-4.
+
+## 2026-12-12: Gemini 4 cache ratios in plan 6 (D328)
+
+The user answered the sweep's question 3 ("Fix the Gemini cache ratios in
+plan 6"): D328, an admin price for a Gemini 4 model fills in cache reads
+at 0.05 and writes at 1.25 times input (Google's rates from 2027-01-12;
+0.25 overcharged reads five times). Our calls: IDs starting with
+`gemini-4`, older Gemini models keep 0.25 and 1, opted-out projects set
+the write price by hand, plan 6 checks how Gemini reports cache writes
+(agentgateway v1.8.1 reads none) and the catalog's Carbon price. In
+design 9.3 and 14, plan 6's index row and `decisions.tsv`.

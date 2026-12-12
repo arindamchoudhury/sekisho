@@ -74,7 +74,7 @@ D72	Plan 8's Helm chart blocks cloud metadata addresses from agentgateway	metada
 D73	Recorded spend stays close to the provider's bill (plan 1c) (decided)	close to the provider.s bill	design plans plan1c
 D74	A stream that ends early is charged an estimate: the provider's counts where reported, the prompt from agentgateway's tokenizer, the answer from the text that reached the client (decided)	charged an estimate	design plans plan1c
 D75	An admin's prices win over agentgateway's catalog whatever model name the provider reports (decided)	win over agentgateway.s catalog	design plans plan1c
-D76	Model prices have four parts (input, output, cache read, cache write), with the provider's usual ratios as defaults; from D285 they follow the catalog's long-context and service-tier ratios too (decided)	cache.write	design plans plan1c
+D76	Model prices have four parts (input, output, cache read, cache write), with the provider's usual ratios as defaults (Gemini 4: reads 0.05, writes 1.25 from plan 6, D328); from D285 they follow the catalog's long-context and service-tier ratios too (decided)	cache.write	design plans plan1c
 D77	A model without an admin price keeps agentgateway's catalog cost; Sekisho keeps a copy of the catalog to price estimates; the copy keeps the catalog's tiers from D286 (our call)	copy of agentgateway.s catalog	design plans plan1c
 D78	The rate-limit service answers at once and records spend on a task of its own (our call)	task of its own	design plan1c
 D79	Each estimated charge is logged; a request with no price anywhere is logged as a warning (our call)	logged as a warning	design plan1c
@@ -326,3 +326,4 @@ D324	The delivery document's mcp exists only with a remote MCP server or an A2A 
 D325	GET /api/v1/me/environments/{name}/connections lists the servers to connect; a key's choice of the bridge is never kept and --mcp-sign-in auto keeps its result (our call 2026-12-11)	D325	design plan5
 D326	Private notes (.private/, CLAUDE.local.md, .superpowers/) are tracked in Git since the repo went private, never linked from the public docs, and leave Git and its history before it is public again (decided 2026-12-11)	leave Git and its history|must leave Git	claude memdocs
 D327	Session, MCP-endpoint and caller tokens are signed with ES384 instead of Ed25519 from plan 5b, by a key rotation; each key records its algorithm (the owner 2026-12-12)	ES384	design plans
+D328	Gemini 4 models (IDs starting gemini-4) default to cache reads 0.05 and writes 1.25 times input, fixed in plan 6; older Gemini models keep 0.25 and 1; plan 6 checks how Gemini reports cache writes (the owner 2026-12-12)	Gemini 4 models read|Gemini 4 models. default cache ratios|Gemini 4 cache ratios	design plans
