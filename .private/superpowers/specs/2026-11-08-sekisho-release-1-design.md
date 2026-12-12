@@ -1460,8 +1460,10 @@ migrations **(our call** on the libraries).
       Sekisho. The stream hook answers with a tool error instead, with a
       connect link where one can help. Keys never get a link. Obot
       answers 403 so the client opens its own sign-in, which depends on
-      the client's support. Plan 5 records which tools have it, so this
-      can be revisited.
+      the client's support. Plan 5 recorded which tools have it
+      (2026-12-12, Task 17): none of the eight asks for more access after
+      a server's 403 `insufficient_scope`, in the headless runs the tests
+      drive. The condition for revisiting it, that most do, is not met.
     - **An internal MCP route (decided, 2026-12-07, D309).** On
       agentgateway v1.8.1 the stream hook never sees a server's 401 or
       403, or a failed exchange: they are the gateway's own errors (proved

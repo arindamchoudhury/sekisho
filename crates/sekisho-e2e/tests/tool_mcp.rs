@@ -25,6 +25,11 @@ const CALLER_GEMINI: &str = "caller-gemini";
 const SMALL: &str = "quick-claude-small";
 /// The mock servers as agentgateway and Sekisho reach them.
 const UPSTREAM: &str = "mock-model:8000";
+/// The mock server as a tool in the tools containers reaches it: on the
+/// machine's own address, as Sekisho is, since some tools refuse to sign in
+/// over plain HTTP anywhere else (Gemini CLI's "OAuth endpoints must use
+/// HTTPS unless connecting to localhost").
+const ON_THIS_MACHINE: &str = "127.0.0.1:18000";
 
 /// The mock's Anthropic, OpenAI and Gemini providers, with the caller models
 /// and the small one under them.
@@ -530,13 +535,15 @@ const QWEN_CODE: Case = Case {
 async fn listed_and_called(d: &Desk, case: &Case, text: &str, out: &str) {
     // The model was offered the endpoint's tools, as the tool shows them...
     let sent = mock_requests().await;
-    let mine = sent
-        .iter()
-        .filter(|r| r["markers"].as_array().is_some_and(|m| m.iter().any(|x| x == &json!(text))));
-    assert!(
-        mine.clone().any(|r| r["tools"]
+    let mine = sent.iter().filter(|r| {
+        r["markers"]
             .as_array()
-            .is_some_and(|t| t.iter().any(|n| n.as_str().is_some_and(|n| n.ends_with(case.offers))))),
+            .is_some_and(|m| m.iter().any(|x| x == &json!(text)))
+    });
+    assert!(
+        mine.clone().any(|r| r["tools"].as_array().is_some_and(|t| t
+            .iter()
+            .any(|n| n.as_str().is_some_and(|n| n.ends_with(case.offers))))),
         "the model's requests offered {:?}\n{out}",
         mine.map(|r| r["tools"].clone()).collect::<Vec<_>>()
     );
@@ -544,9 +551,14 @@ async fn listed_and_called(d: &Desk, case: &Case, text: &str, out: &str) {
     // listed its tools and was called with the model's arguments...
     let upstream = upstream_requests(&d.server).await;
     let bodies: Vec<&str> = upstream.iter().filter_map(|r| r["body"].as_str()).collect();
-    assert!(bodies.iter().any(|b| b.contains("tools/list")), "{bodies:?}\n{out}");
     assert!(
-        bodies.iter().any(|b| b.contains("tools/call") && b.contains(text)),
+        bodies.iter().any(|b| b.contains("tools/list")),
+        "{bodies:?}\n{out}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .any(|b| b.contains("tools/call") && b.contains(text)),
         "{bodies:?}\n{out}"
     );
     // ...and the model was given what it answered.
@@ -569,7 +581,10 @@ async fn issuer_check(case: &Case) {
     let dir = d.use_tool(case.tool);
     let text = marker();
     let prompt = format!("{} {text}", call_prompt("echo", &json!({ "text": text })));
-    let script = case.script.replace("{env}", &d.env).replace("{call}", &prompt);
+    let script = case
+        .script
+        .replace("{env}", &d.env)
+        .replace("{call}", &prompt);
     let walked = walk_as(
         Some(OTHER_ISSUER),
         DESK,
@@ -582,7 +597,10 @@ async fn issuer_check(case: &Case) {
     )
     .await;
     let out = walked.output();
-    assert!(!walked.callbacks.is_empty(), "the tool never sent the person to sign in\n{out}");
+    assert!(
+        !walked.callbacks.is_empty(),
+        "the tool never sent the person to sign in\n{out}"
+    );
     let upstream = upstream_requests(&d.server).await;
     let signed_in = upstream
         .iter()
@@ -610,14 +628,20 @@ async fn proves(case: &Case) {
     let dir = d.use_tool(case.tool);
     let text = marker();
     let prompt = format!("{} {text}", call_prompt("echo", &json!({ "text": text })));
-    let script = case.script.replace("{env}", &d.env).replace("{call}", &prompt);
+    let script = case
+        .script
+        .replace("{env}", &d.env)
+        .replace("{call}", &prompt);
     let walked = d
         .walk(&dir, &script, case.says, Duration::from_secs(case.patience))
         .await;
     let out = walked.output();
 
     // The tool sent the person to Sekisho, for this endpoint and no other.
-    let first = walked.sent_to.first().unwrap_or_else(|| panic!("no sign-in\n{out}"));
+    let first = walked
+        .sent_to
+        .first()
+        .unwrap_or_else(|| panic!("no sign-in\n{out}"));
     let asked: HashMap<String, String> = first.query_pairs().into_owned().collect();
     let client = asked["client_id"].as_str();
     match &case.registers {
@@ -640,7 +664,10 @@ async fn proves(case: &Case) {
     for (callback, answered) in &walked.callbacks {
         assert_eq!(answered.trim(), "200", "{callback}\n{out}");
         let query: HashMap<String, String> = callback.query_pairs().into_owned().collect();
-        assert!(query.contains_key("code") && query.contains_key("iss"), "{callback}");
+        assert!(
+            query.contains_key("code") && query.contains_key("iss"),
+            "{callback}"
+        );
     }
 
     listed_and_called(&d, case, &text, &out).await;
@@ -657,7 +684,12 @@ async fn proves(case: &Case) {
 /// keeps a session (the `tools` container), `use` run with the environment's
 /// key and the person signed in by `sekisho run`'s device code.
 async fn proves_over_ssh(case: &Case, keyring: bool) {
-    let d = desk(&format!("{}-{}", case.tool, if keyring { "s" } else { "k" })).await;
+    let d = desk(&format!(
+        "{}-{}",
+        case.tool,
+        if keyring { "s" } else { "k" }
+    ))
+    .await;
     let (dir, used) = if keyring {
         d.login().await;
         d.use_over_ssh(case.tool)
@@ -667,21 +699,41 @@ async fn proves_over_ssh(case: &Case, keyring: bool) {
     assert!(used.output().contains("sekisho mcp"), "{}", used.output());
     let text = marker();
     let prompt = format!("{} {text}", call_prompt("echo", &json!({ "text": text })));
-    let script = case.bridge.replace("{env}", &d.env).replace("{call}", &prompt);
+    let script = case
+        .bridge
+        .replace("{env}", &d.env)
+        .replace("{call}", &prompt);
     // Without a keyring the person's sign-in is `sekisho run`'s device code,
     // and for a tool that can't have it, the environment's key.
     let device = !keyring && case.by_device();
     let (service, env) = match (keyring, device) {
         (true, _) => (DESK, vec![]),
         (false, true) => ("tools", vec![("SEKISHO_URL", ADMIN)]),
-        (false, false) => ("tools", vec![("SEKISHO_URL", ADMIN), ("SEKISHO_KEY", d.key.as_str())]),
+        (false, false) => (
+            "tools",
+            vec![("SEKISHO_URL", ADMIN), ("SEKISHO_KEY", d.key.as_str())],
+        ),
     };
     let walked = d
-        .walk_in(service, &env, &dir, &script, case.says, Duration::from_secs(case.patience))
+        .walk_in(
+            service,
+            &env,
+            &dir,
+            &script,
+            case.says,
+            Duration::from_secs(case.patience),
+        )
         .await;
     let out = walked.output();
-    assert!(walked.sent_to.is_empty(), "the tool sent the person nowhere\n{out}");
-    assert_eq!(walked.codes.len(), usize::from(device), "device codes\n{out}");
+    assert!(
+        walked.sent_to.is_empty(),
+        "the tool sent the person nowhere\n{out}"
+    );
+    assert_eq!(
+        walked.codes.len(),
+        usize::from(device),
+        "device codes\n{out}"
+    );
     listed_and_called(&d, case, &text, &out).await;
     println!("RECORD {}: bridge, keyring {keyring}", case.tool);
 }
@@ -702,16 +754,20 @@ async fn proves_mid_session(case: &Case) {
         call_prompt("slow", &json!({ "steps": 4 })),
         then_prompt("pat_whoami", &json!({}))
     );
-    let script = case.bridge.replace("{env}", &d.env).replace("{call}", &prompt);
+    let script = case
+        .bridge
+        .replace("{env}", &d.env)
+        .replace("{call}", &prompt);
     let walking = d.walk(&dir, &script, case.says, Duration::from_secs(case.patience));
     // The person connects once the slow call is running.
     let connecting = async {
         let start = std::time::Instant::now();
         loop {
             let seen = upstream_requests(&d.server).await;
-            let slow = seen.iter().filter_map(|r| r["body"].as_str()).any(|b| {
-                b.contains("tools/call") && b.contains("\"slow\"")
-            });
+            let slow = seen
+                .iter()
+                .filter_map(|r| r["body"].as_str())
+                .any(|b| b.contains("tools/call") && b.contains("\"slow\""));
             if slow {
                 break;
             }
@@ -727,20 +783,147 @@ async fn proves_mid_session(case: &Case) {
     let out = walked.output();
     let said = out.split("The tool said:").nth(1).unwrap_or_default();
     if said.contains(&secret) {
-        println!("RECORD {}: a server connected mid-session shows its tools with no restart", case.tool);
+        println!(
+            "RECORD {}: a server connected mid-session shows its tools with no restart",
+            case.tool
+        );
         return;
     }
     // Not shown in this session: a new run of the tool has them, so the
     // connection stands and the tool's list was the limit.
-    println!("RECORD {}: a server connected mid-session needs a restart of the tool\n{out}", case.tool);
+    println!(
+        "RECORD {}: a server connected mid-session needs a restart of the tool\n{out}",
+        case.tool
+    );
     let again = format!("{} {secret}", call_prompt("pat_whoami", &json!({})));
-    let script = case.bridge.replace("{env}", &d.env).replace("{call}", &again);
+    let script = case
+        .bridge
+        .replace("{env}", &d.env)
+        .replace("{call}", &again);
     let walked = d
         .walk(&dir, &script, case.says, Duration::from_secs(case.patience))
         .await;
     let out = walked.output();
     let said = out.split("The tool said:").nth(1).unwrap_or_default();
-    assert!(said.contains(&secret), "a new run has no tools of `pat` either\n{out}");
+    assert!(
+        said.contains(&secret),
+        "a new run has no tools of `pat` either\n{out}"
+    );
+}
+
+/// What the mock's authorization server was asked for, in order: each
+/// authorization's client, redirect address, scope and resource.
+async fn authorizations() -> Vec<Value> {
+    http()
+        .get(format!("{MOCK}/upstream-oauth/log"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// Lets the mock's authorization server take a client it has not registered
+/// (a tool's own ID, or its maker's, which the mock can't read) at the
+/// machine's own address.
+async fn loose_clients(on: bool) {
+    http()
+        .post(format!("{MOCK}/upstream-oauth/control"))
+        .json(&json!({ "looseClients": on }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+/// How a tool answers a server's 403 `insufficient_scope`: with no help of
+/// Sekisho's, since D262 keeps a server's refusal from the tool. The tool is
+/// pointed straight at a mock server that wants scopes `a` and `b`, and
+/// whose 401 names none, so a tool's first sign-in can't have them. The
+/// server's refusal then names them. A tool that handles it asks the
+/// authorization server again, for `a` and `b`, and its call works.
+/// Recorded, not asserted: it is the tool's behavior (the evidence for
+/// revisiting D262). What is asserted is that the tool reached the mock's
+/// sign-in at all, or there is nothing to record.
+async fn step_up(case: &Case) {
+    let d = desk(&format!("{}-u", case.tool)).await;
+    d.login().await;
+    let dir = d.use_tool(case.tool);
+    let upstream = unique("scope");
+    let server = format!("http://{ON_THIS_MACHINE}/mcp/{upstream}/auth-oauth/scope-a.b");
+    let patched = tools_in(
+        DESK,
+        &[],
+        &format!(
+            "cd {dir} && grep -rl --exclude-dir=.git '/env/{env}/mcp' . | \
+             xargs sed -i 's#http://[^\"[:space:]]*/env/{env}/mcp#{server}#g'; \
+             grep -rl --exclude-dir=.git '{upstream}' .",
+            env = d.env
+        ),
+    );
+    assert!(
+        patched.stdout.contains('/'),
+        "no file of the tool's holds the endpoint's address\n{}",
+        patched.output()
+    );
+    loose_clients(true).await;
+    let before = authorizations().await.len();
+    let text = marker();
+    let prompt = format!("{} {text}", call_prompt("echo", &json!({ "text": text })));
+    let script = case
+        .script
+        .replace("{env}", &d.env)
+        .replace("{call}", &prompt);
+    let walked = walk_upstream(
+        DESK,
+        &[],
+        &format!("cd {dir} && {script}"),
+        case.says,
+        Duration::from_secs(case.patience),
+    )
+    .await;
+    let asked = authorizations().await.split_off(before);
+    loose_clients(false).await;
+    let out = walked.output();
+    assert!(
+        !asked.is_empty(),
+        "the tool never reached the sign-in\n{out}"
+    );
+
+    let scopes: Vec<&str> = asked
+        .iter()
+        .map(|a| a["scope"].as_str().unwrap_or_default())
+        .collect();
+    let wants = |scope: &str| {
+        scope.split_whitespace().any(|s| s == "a") && scope.split_whitespace().any(|s| s == "b")
+    };
+    let stepped_up = scopes.iter().any(|s| wants(s));
+    let worked = out
+        .split("The tool said:")
+        .nth(1)
+        .is_some_and(|said| said.contains(&text));
+    let requests = upstream_requests(&upstream).await;
+    let with_token = requests
+        .iter()
+        .filter(|r| r["headers"].get("authorization").is_some())
+        .count();
+    // The server's own log of what it turned away: the tool was told.
+    let told = requests.iter().filter(|r| r["refused"] == 403).count();
+    println!("{out}");
+    println!(
+        "RECORD {}: asked for access {} time(s), scopes {scopes:?}; {}; its call {}; \
+         {with_token} requests came with a token, {told} refused with 403 insufficient_scope",
+        case.tool,
+        asked.len(),
+        if stepped_up {
+            "STEPPED UP to a and b"
+        } else {
+            "did NOT ask for a and b"
+        },
+        if worked { "worked" } else { "did not work" },
+    );
 }
 
 /// The runs of one tool.
@@ -778,6 +961,12 @@ macro_rules! tool_tests {
             async fn connects_a_server_mid_session() {
                 proves_mid_session(&$case).await;
             }
+
+            #[tokio::test]
+            #[ignore]
+            async fn records_the_scope_step_up() {
+                step_up(&$case).await;
+            }
         }
     };
 }
@@ -797,7 +986,8 @@ tool_tests!(qwen_code, QWEN_CODE);
 #[ignore]
 async fn spike() {
     // `$HOME/spike.json`: {"tool": "codex", "script": "codex mcp login x"}.
-    let Ok(text) = std::fs::read_to_string(format!("{}/spike.json", std::env::var("HOME").unwrap()))
+    let Ok(text) =
+        std::fs::read_to_string(format!("{}/spike.json", std::env::var("HOME").unwrap()))
     else {
         return;
     };
@@ -808,7 +998,10 @@ async fn spike() {
     let script = script
         .replace("{env}", &d.env)
         .replace("{endpoint}", &d.endpoint())
-        .replace("{call}", &call_prompt("echo", &json!({ "text": "e2e-first-text" })));
+        .replace(
+            "{call}",
+            &call_prompt("echo", &json!({ "text": "e2e-first-text" })),
+        );
     let login = d.login().await;
     println!("login: {}", login.output());
     let dir = d.use_tool(&target);
@@ -821,16 +1014,22 @@ async fn spike() {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|p| (p[0].as_str().unwrap().to_owned(), p[1].as_str().unwrap().to_owned()))
+        .map(|p| {
+            (
+                p[0].as_str().unwrap().to_owned(),
+                p[1].as_str().unwrap().to_owned(),
+            )
+        })
         .collect();
     let says: Vec<(&str, &str)> = says.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let walked = d
-        .walk(&dir, &script, &says, Duration::from_secs(120))
-        .await;
+    let walked = d.walk(&dir, &script, &says, Duration::from_secs(120)).await;
     println!("{}", walked.output());
     let seen = mock_requests().await;
     for r in seen.iter().rev().take(8) {
-        println!("mock saw {} {} tools={}", r["method"], r["path"], r["tools"]);
+        println!(
+            "mock saw {} {} tools={}",
+            r["method"], r["path"], r["tools"]
+        );
     }
     for r in upstream_requests(&d.server).await {
         println!(

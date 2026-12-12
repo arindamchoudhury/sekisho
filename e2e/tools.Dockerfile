@@ -37,5 +37,7 @@ USER node
 WORKDIR /home/node
 # sekisho sends tokens over plain HTTP only to this computer, so the stack
 # is reached on loopback ports, as from the host: Sekisho on 18080 (its
-# public URL), the short-token replica on 18081, the gateway on 3000.
-CMD ["sh", "-c", "  socat TCP-LISTEN:18080,bind=127.0.0.1,fork,reuseaddr TCP:sekisho:8080 &   socat TCP-LISTEN:18081,bind=127.0.0.1,fork,reuseaddr TCP:sekisho-short:8080 &   socat TCP-LISTEN:3000,bind=127.0.0.1,fork,reuseaddr TCP:agentgateway:3000 &   exec sleep infinity"]
+# public URL), the short-token replica on 18081, the gateway on 3000, and the
+# mock server on 18000, where a tool that signs in to a server of its own
+# (plan 5, task 17) finds it: some refuse a plain HTTP sign-in elsewhere.
+CMD ["sh", "-c", "  socat TCP-LISTEN:18080,bind=127.0.0.1,fork,reuseaddr TCP:sekisho:8080 &   socat TCP-LISTEN:18081,bind=127.0.0.1,fork,reuseaddr TCP:sekisho-short:8080 &   socat TCP-LISTEN:3000,bind=127.0.0.1,fork,reuseaddr TCP:agentgateway:3000 &   socat TCP-LISTEN:18000,bind=127.0.0.1,fork,reuseaddr TCP:mock-model:8000 &   exec sleep infinity"]

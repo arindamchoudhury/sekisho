@@ -509,3 +509,167 @@ async fn control_sets_lifetimes_scopes_refused_refreshes_and_extra_tokens() {
         200
     );
 }
+
+/// An authorization request as a coding tool sends it: a client ID the server
+/// has never registered, as a tool sends its own or its maker's.
+fn authorize_url(base: &str, client_id: &str, redirect_uri: &str, scope: &str) -> url::Url {
+    let mut authorize = url::Url::parse(&format!("{base}/upstream-oauth/authorize")).unwrap();
+    authorize.query_pairs_mut().extend_pairs([
+        ("response_type", "code"),
+        ("client_id", client_id),
+        ("redirect_uri", redirect_uri),
+        ("state", "s1"),
+        ("scope", scope),
+        ("resource", "http://mock/mcp/x"),
+        (
+            "code_challenge",
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        ),
+        ("code_challenge_method", "S256"),
+    ]);
+    authorize
+}
+
+async fn status_of(url: &url::Url) -> u16 {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(url.as_str())
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[tokio::test]
+async fn a_loose_server_takes_any_client_at_a_loopback_address_and_lists_what_was_asked() {
+    let base = mocks().await;
+    let client = "https://tool.example/client.json";
+    let back = "http://127.0.0.1:4000/callback";
+    let post = |body: Value| {
+        let url = format!("{base}/upstream-oauth/control");
+        async move {
+            reqwest::Client::new()
+                .post(url)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+    };
+    // As it is by default: a client it has not registered is refused.
+    assert_eq!(
+        status_of(&authorize_url(&base, client, back, "a")).await,
+        400
+    );
+
+    post(json!({ "looseClients": true })).await;
+    assert_eq!(
+        status_of(&authorize_url(&base, client, back, "a b")).await,
+        302
+    );
+    assert_eq!(
+        status_of(&authorize_url(
+            &base,
+            "sekisho-pi",
+            "http://localhost:7777/oauth/callback",
+            ""
+        ))
+        .await,
+        302,
+        "any name, and localhost"
+    );
+    // Never a redirect off the machine, or to a page that isn't the tool's.
+    for elsewhere in [
+        "https://evil.example/cb",
+        "http://10.0.0.5:4000/cb",
+        "myapp://cb",
+    ] {
+        assert_eq!(
+            status_of(&authorize_url(&base, client, elsewhere, "a")).await,
+            400,
+            "{elsewhere}"
+        );
+    }
+
+    // What was asked, in order: the accepted ones only.
+    let log: Vec<Value> = reqwest::get(format!("{base}/upstream-oauth/log"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        log,
+        [
+            json!({ "client_id": client, "redirect_uri": back, "scope": "a b",
+                    "resource": "http://mock/mcp/x" }),
+            json!({ "client_id": "sekisho-pi", "redirect_uri": "http://localhost:7777/oauth/callback",
+                    "scope": "", "resource": "http://mock/mcp/x" }),
+        ]
+    );
+
+    post(json!({ "looseClients": false })).await;
+    assert_eq!(
+        status_of(&authorize_url(&base, client, back, "a")).await,
+        400,
+        "strict again"
+    );
+}
+
+#[tokio::test]
+async fn the_authorization_server_describes_itself_wherever_a_tool_looks() {
+    let base = mocks().await;
+    // RFC 8414 puts the name of a path issuer after the well-known part; the
+    // other paths are where a tool that doesn't do that looks: OpenID's, on
+    // the issuer's path, and both of them on the host's.
+    let paths = [
+        "/.well-known/oauth-authorization-server/upstream-oauth",
+        "/upstream-oauth/.well-known/oauth-authorization-server",
+        "/upstream-oauth/.well-known/openid-configuration",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ];
+    for path in paths {
+        let found: Value = reqwest::get(format!("{base}{path}"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(found["issuer"], format!("{base}/upstream-oauth"), "{path}");
+        assert_eq!(
+            found["registration_endpoint"],
+            format!("{base}/upstream-oauth/register"),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_log_says_which_requests_the_server_refused_and_how() {
+    let base = mocks().await;
+    let server = format!("{base}/mcp/logged/auth-oauth/scope-a.b");
+    post_initialize(&server, None).await;
+    let (_, narrow) = sign_in(&base, &server, "a").await;
+    post_initialize(&server, narrow["access_token"].as_str()).await;
+    let (_, full) = sign_in(&base, &server, "a b").await;
+    post_initialize(&server, full["access_token"].as_str()).await;
+
+    let log: Vec<Value> = reqwest::get(format!("{base}/mcp-requests/logged"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let refused: Vec<&Value> = log.iter().map(|r| &r["refused"]).collect();
+    assert_eq!(
+        refused,
+        [&json!(401), &json!(403), &Value::Null],
+        "no token, too narrow a token, a token that does"
+    );
+}

@@ -4,12 +4,17 @@
 //! client ID metadata documents, rotating refresh tokens and revocation
 //! (RFC 7009). Every authorization is approved at once.
 //!
+//! `GET /upstream-oauth/log` lists the authorizations it gave, in order: the
+//! client, the redirect address, the scope and the resource each asked for.
+//!
 //! `POST /upstream-oauth/control` takes any of `lifetimeSeconds`,
 //! `grantScope` (granted whatever was asked), `refuseRefresh`, `delayMs`
 //! (before every token answer), `tokenDown` (the token endpoint answers 503),
 //! `noRefreshToken` (answers carry none), `revokeAll` (every access and
 //! refresh token given so far ends, as when a person ends all their sessions
-//! at the server) and `tokens` (access tokens to
+//! at the server), `looseClients` (a client it has not registered is taken
+//! if its redirect address is the machine's own, as a coding tool's is: its
+//! maker's client ID metadata document can't be read here) and `tokens` (access tokens to
 //! accept for any resource, each with its scope, for a stand-in token
 //! exchange).
 
@@ -49,6 +54,9 @@ struct Data {
     no_refresh_token: bool,
     delay: Duration,
     down: bool,
+    loose: bool,
+    /// What each authorization asked for.
+    asked: Vec<Value>,
 }
 
 #[derive(Clone)]
@@ -112,15 +120,29 @@ pub fn base_url(headers: &HeaderMap) -> String {
 /// The routes under `/upstream-oauth/`, and the RFC 8414 metadata.
 pub fn router(oauth: OAuth) -> Router {
     Router::new()
+        // RFC 8414 puts the name of a path issuer after the well-known part.
+        // The rest are where a tool looks that doesn't: OpenID's name, on the
+        // issuer's path, and both names on the host's.
         .route(
             "/.well-known/oauth-authorization-server/upstream-oauth",
             get(metadata),
         )
+        .route(
+            "/upstream-oauth/.well-known/oauth-authorization-server",
+            get(metadata),
+        )
+        .route(
+            "/upstream-oauth/.well-known/openid-configuration",
+            get(metadata),
+        )
+        .route("/.well-known/oauth-authorization-server", get(metadata))
+        .route("/.well-known/openid-configuration", get(metadata))
         .route("/upstream-oauth/register", post(register))
         .route("/upstream-oauth/authorize", get(authorize))
         .route("/upstream-oauth/token", post(token))
         .route("/upstream-oauth/revoke", post(revoke))
         .route("/upstream-oauth/control", post(control))
+        .route("/upstream-oauth/log", get(log))
         .with_state(oauth)
 }
 
@@ -169,6 +191,18 @@ async fn redirect_uris(oauth: &OAuth, client_id: &str) -> Option<Vec<String>> {
     (document["client_id"] == client_id).then(|| strings(&document["redirect_uris"]))
 }
 
+/// Whether `uri` is a web address on this machine: where a tool's own
+/// listener is.
+fn on_this_machine(uri: &str) -> bool {
+    url::Url::parse(uri).is_ok_and(|u| {
+        u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+    })
+}
+
+async fn log(State(oauth): State<OAuth>) -> Json<Vec<Value>> {
+    Json(oauth.0.lock().unwrap().asked.clone())
+}
+
 fn strings(value: &Value) -> Vec<String> {
     value
         .as_array()
@@ -186,8 +220,14 @@ async fn authorize(
     let get = |name: &str| query.get(name).cloned().unwrap_or_default();
     let (client_id, redirect_uri) = (get("client_id"), get("redirect_uri"));
     let known = redirect_uris(&oauth, &client_id).await;
-    // Never redirect to a URI the client didn't register.
-    if !known.is_some_and(|uris| uris.contains(&redirect_uri)) {
+    let loose = oauth.0.lock().unwrap().loose;
+    // Never redirect to a URI the client didn't register: a client it has
+    // not heard of, with `looseClients`, has only the machine's own.
+    let allowed = match known {
+        Some(uris) => uris.contains(&redirect_uri),
+        None => loose && on_this_machine(&redirect_uri),
+    };
+    if !allowed {
         return error("invalid_request");
     }
     if get("response_type") != "code" || get("code_challenge_method") != "S256" {
@@ -200,6 +240,12 @@ async fn authorize(
         let mut data = oauth.0.lock().unwrap();
         data.next += 1;
         let code = format!("code-{}", data.next);
+        data.asked.push(json!({
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": get("scope"),
+            "resource": query.get("resource"),
+        }));
         data.codes.insert(
             code.clone(),
             Grant {
@@ -340,6 +386,9 @@ async fn control(State(oauth): State<OAuth>, Json(body): Json<Value>) -> StatusC
     }
     if let Some(down) = body["tokenDown"].as_bool() {
         data.down = down;
+    }
+    if let Some(loose) = body["looseClients"].as_bool() {
+        data.loose = loose;
     }
     if let Some(none) = body["noRefreshToken"].as_bool() {
         data.no_refresh_token = none;

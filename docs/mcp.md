@@ -212,6 +212,15 @@ Other things a person meets:
   with a prompt, only Kilo CLI found it. The other seven needed a restart,
   and each had the tool in a new run. An interactive session may list
   again sooner; it wasn't tried.
+- **A server that asks for more access.** None of the eight does anything
+  with a server's 403 `insufficient_scope`. Pointed straight at a server
+  that wants two scopes and whose 401 names none, each tool signed in once
+  with no scope, was refused with a 403 naming both, and never asked the
+  authorization server again; its call failed. (Codex's own log shows it
+  reading the error and giving up.) That is why Sekisho keeps a server's
+  403 from the tool and gives it a link instead ([When a server says
+  no](#when-a-server-says-no)). It was tried in the runs the tests drive,
+  with no one at the keyboard; a tool might ask again in a session.
 
 ## Over SSH and in CI: `sekisho mcp`
 

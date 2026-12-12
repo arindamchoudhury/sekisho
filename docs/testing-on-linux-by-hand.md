@@ -177,7 +177,11 @@ npm registry and a Python index, and the `tools` container, where
 `tests/delivery.rs` runs each coding tool against the gateway. `tools-desk`
 is the same image with a credential store, as a person's computer has one;
 `tests/tool_mcp.rs` signs each tool in to an environment's MCP endpoint
-there and, through `sekisho mcp`, in both containers.
+there and, through `sekisho mcp`, in both containers. Both reach the mock
+at `127.0.0.1:18000` through a forward, as Gemini CLI refuses to sign in at
+a plain-HTTP address that isn't the computer's own; the tests that point a
+tool at the mock's own authorization server (`records_the_scope_step_up`)
+use it.
 
 ```bash
 docker compose -f e2e/docker-compose.yml up -d --wait

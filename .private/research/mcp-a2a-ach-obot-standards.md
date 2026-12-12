@@ -121,6 +121,8 @@ against the evidence. Section 4 lists what changed.
   doesn't understand, and not every release 1 tool is known to. A tool
   error with a link works in all of them. Task 17 records which tools
   handle step-up. If most do, revisit this after release 1.
+  **Measured 2026-12-12 (Task 17): none of the eight does** (see §5), so
+  D262 stands.
 - **D263:** standard 6, and Obot's fix #8409. The MAC needs no database
   write.
 - **D268: 270 s, then a later call fetches the answer.** ACH waits up to
@@ -138,8 +140,29 @@ goes further than both here.
 
 ## 5. Still open
 
-- Which release 1 tools handle `insufficient_scope`, recover from a 404
-  on their session, and use CIMD or a pre-registered ID (Tasks 16, 17).
+- ~~Which release 1 tools handle `insufficient_scope`, recover from a 404
+  on their session, and use CIMD or a pre-registered ID (Tasks 16, 17).~~
+  Answered by Task 17 for two of the three:
+  - **CIMD or a pre-registered ID:** Claude Code, Codex and (for a project
+    install) Copilot CLI send a metadata-document URL as the client ID;
+    Gemini CLI registers dynamically; OpenCode, Kilo CLI, Pi, Qwen Code and
+    Copilot CLI's `--global` install use a `sekisho-<tool>` ID
+    (`docs/mcp.md`, "What the eight tools do").
+  - **`insufficient_scope`: none of the eight steps up.** Each tool was
+    pointed straight at a mock server (no Sekisho between) wanting scopes
+    `a` and `b` whose 401 names none, with a mock authorization server
+    that takes any client at a loopback address and logs what it is asked
+    for. Every tool signed in once, with no scope, presented that token,
+    was refused with 403 `Bearer error="insufficient_scope", scope="a b"`,
+    and **never made a second authorization request**; no call worked.
+    Codex's own log shows its client reading the error
+    (`InsufficientScope`, `required_scope: "a b"`) and quitting. This is
+    the headless run each test drives (plus the session that signs in for
+    Copilot CLI and Qwen Code); a tool might step up in an interactive
+    session, which was not tried. The "revisit if most do" condition is
+    not met, so a link in the tool error (D262) stays the only way a person
+    is told to grant more.
+  - **A 404 on a session:** not measured (still open).
 
 ## 6. Signing in over SSH
 

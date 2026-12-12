@@ -19,7 +19,8 @@
 //! resource, and instructions holding `marker-<name>`.
 //!
 //! `GET /mcp-requests/{name}` lists the requests that reached a server:
-//! method, path, query, headers and body.
+//! method, path, query, headers and body, and `refused`, the status (401 or
+//! 403) of one a check above turned away.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -103,19 +104,25 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
     let name = segments.next().unwrap_or_default().to_owned();
     let modes: Vec<&str> = segments.collect();
     let headers: BTreeMap<String, String> = header_map(&parts.headers);
-    servers
-        .log
-        .lock()
-        .unwrap()
-        .entry(name.clone())
-        .or_default()
-        .push(json!({
+    let logged = {
+        let mut log = servers.log.lock().unwrap();
+        let entries = log.entry(name.clone()).or_default();
+        entries.push(json!({
             "method": parts.method.as_str(),
             "path": parts.uri.path(),
             "query": parts.uri.query(),
             "headers": headers,
             "body": String::from_utf8_lossy(&bytes),
         }));
+        entries.len() - 1
+    };
+    // The request is on the log before it is answered, so that one that never
+    // is can still be seen; a refusal is added to it.
+    let refuse = |status: StatusCode, value: String| {
+        servers.log.lock().unwrap().get_mut(&name).unwrap()[logged]["refused"] =
+            json!(status.as_u16());
+        challenge(status, value)
+    };
 
     let calls = modes.contains(&"auth-calls") && is_tool_call(&bytes);
     if modes.contains(&"auth-oauth") || calls {
@@ -136,13 +143,13 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
         match servers.oauth.check(token, &resource, &scopes) {
             Ok(()) => {}
             Err(Refusal::Invalid) => {
-                return challenge(
+                return refuse(
                     StatusCode::UNAUTHORIZED,
                     format!("Bearer resource_metadata=\"{metadata}\""),
                 );
             }
             Err(Refusal::Scope) => {
-                return challenge(
+                return refuse(
                     StatusCode::FORBIDDEN,
                     format!(
                         "Bearer error=\"insufficient_scope\", scope=\"{}\", \

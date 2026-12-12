@@ -93,7 +93,11 @@ fn offered_tools(body: &Value) -> Vec<Offered> {
         if let Some(n) = tool["function"]["name"].as_str() {
             found.push((None, n.to_owned()));
         }
-        for declaration in tool["functionDeclarations"].as_array().into_iter().flatten() {
+        for declaration in tool["functionDeclarations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
             if let Some(n) = declaration["name"].as_str() {
                 found.push((None, n.to_owned()));
             }
@@ -489,7 +493,8 @@ mod tests {
         assert_eq!(offered(&chat), ["a"]);
         let responses = json!({ "tools": [{ "type": "function", "name": "b", "parameters": {} }] });
         assert_eq!(offered(&responses), ["b"]);
-        let gemini = json!({ "tools": [{ "functionDeclarations": [{ "name": "c" }, { "name": "d" }] }] });
+        let gemini =
+            json!({ "tools": [{ "functionDeclarations": [{ "name": "c" }, { "name": "d" }] }] });
         assert_eq!(offered(&gemini), ["c", "d"]);
         assert!(offered(&json!({ "model": "x" })).is_empty());
     }
@@ -551,7 +556,10 @@ mod tests {
             "tools": [{ "name": "bash" }, { "name": "codemode" }],
             "messages": [{ "role": "user", "content": directive_text("echo", &args) }],
         });
-        let Move::Call { name, args: input, .. } = decide(&body) else {
+        let Move::Call {
+            name, args: input, ..
+        } = decide(&body)
+        else {
             panic!("no call");
         };
         assert_eq!(name, "codemode");
@@ -570,7 +578,11 @@ mod tests {
         // connected in between is in the second request's tools.
         let first = json!({ "ms": 1 });
         let second = json!({ "text": "x" });
-        let prompt = format!("{} {}", directive_text("slow", &first), then_text("whoami", &second));
+        let prompt = format!(
+            "{} {}",
+            directive_text("slow", &first),
+            then_text("whoami", &second)
+        );
         let tools = json!([{ "name": "open_slow" }, { "name": "pat_whoami" }]);
         let asked = json!({ "role": "user", "content": prompt });
         let answered = |n: usize| {
@@ -583,13 +595,26 @@ mod tests {
         };
         assert_eq!(
             decide(&answered(0)),
-            Move::Call { namespace: None, name: "open_slow".into(), args: first, step: 0 }
+            Move::Call {
+                namespace: None,
+                name: "open_slow".into(),
+                args: first,
+                step: 0
+            }
         );
         assert_eq!(
             decide(&answered(1)),
-            Move::Call { namespace: None, name: "pat_whoami".into(), args: second, step: 1 }
+            Move::Call {
+                namespace: None,
+                name: "pat_whoami".into(),
+                args: second,
+                step: 1
+            }
         );
-        assert_eq!(decide(&answered(2)), Move::Say("The tool said: answer 1".into()));
+        assert_eq!(
+            decide(&answered(2)),
+            Move::Say("The tool said: answer 1".into())
+        );
         // Each call has an ID of its own, as a conversation of several needs.
         let one = responses_item(&decide(&answered(0)), "completed");
         let two = responses_item(&decide(&answered(1)), "completed");

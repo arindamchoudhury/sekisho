@@ -48,8 +48,16 @@ impl Walk {
     }
 }
 
-/// The sign-in addresses in `text`: what a tool prints or opens.
-fn sign_in_urls(text: &str) -> Vec<Url> {
+/// The path of Sekisho's own authorization page.
+const SEKISHO: &str = "/oauth/authorize";
+/// The path of the mock's authorization server's page
+/// (`sekisho_testkit::upstream_oauth`), where a tool signs in to a server
+/// that has an account system of its own.
+const UPSTREAM: &str = "/upstream-oauth/authorize";
+
+/// The sign-in addresses in `text` whose path ends with `path`: what a tool
+/// prints or opens.
+fn sign_in_urls(text: &str, path: &str) -> Vec<Url> {
     let mut found: Vec<Url> = Vec::new();
     // A terminal's links end in a bell and begin after an escape: control
     // characters end a word as spaces do.
@@ -68,7 +76,7 @@ fn sign_in_urls(text: &str) -> Vec<Url> {
         let Ok(url) = Url::parse(word.trim_end_matches(['.', ',', ')', ']'])) else {
             continue;
         };
-        if url.path().ends_with("/oauth/authorize") && !found.contains(&url) {
+        if url.path().ends_with(path) && !found.contains(&url) {
             found.push(url);
         }
     }
@@ -100,15 +108,27 @@ fn device_codes(text: &str) -> Vec<String> {
 fn without_pieces(found: &[Url], known: &[Url]) -> Vec<Url> {
     let mut whole: Vec<Url> = Vec::new();
     for url in found {
-        let piece = found
-            .iter()
-            .chain(known)
-            .any(|other| other.as_str().len() > url.as_str().len() && other.as_str().starts_with(url.as_str()));
+        let piece = found.iter().chain(known).any(|other| {
+            other.as_str().len() > url.as_str().len() && other.as_str().starts_with(url.as_str())
+        });
         if !piece && !whole.contains(url) {
             whole.push(url.clone());
         }
     }
     whole
+}
+
+/// Where an answer's headers (as `curl -D -` writes them) send the browser:
+/// its `Location`.
+fn sent_to(headers: &str) -> Option<Url> {
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.eq_ignore_ascii_case("location") {
+            Url::parse(value.trim()).ok()
+        } else {
+            None
+        }
+    })
 }
 
 /// Reads a pipe into `into` until it closes.
@@ -170,6 +190,54 @@ pub async fn walk_as(
     password: &str,
     patience: Duration,
 ) -> Walk {
+    let browse = Browse::Sekisho {
+        email,
+        password,
+        issuer,
+    };
+    drive(&browse, service, env, script, says, patience).await
+}
+
+/// A walk of a tool that signs in at the mock's authorization server, which
+/// has no account or approval page of its own: it sends the browser straight
+/// back to the tool. The sign-in addresses are those of the mock, and the
+/// walk follows them from the tool's own container, where the mock has the
+/// name the tool gave it.
+pub async fn walk_upstream(
+    service: &str,
+    env: &[(&str, &str)],
+    script: &str,
+    says: &[(&str, &str)],
+    patience: Duration,
+) -> Walk {
+    drive(&Browse::Upstream, service, env, script, says, patience).await
+}
+
+/// Whose sign-in a walk takes the person through.
+enum Browse<'a> {
+    /// Sekisho's, through Dex and its approval pages as the person; each
+    /// callback names `issuer` if one is given.
+    Sekisho {
+        email: &'a str,
+        password: &'a str,
+        issuer: Option<&'a str>,
+    },
+    /// The mock server's.
+    Upstream,
+}
+
+async fn drive(
+    browse: &Browse<'_>,
+    service: &str,
+    env: &[(&str, &str)],
+    script: &str,
+    says: &[(&str, &str)],
+    patience: Duration,
+) -> Walk {
+    let path = match browse {
+        Browse::Sekisho { .. } => SEKISHO,
+        Browse::Upstream => UPSTREAM,
+    };
     tools_write_in(service, "/home/node/bin/xdg-open", OPENER);
     tools_in(
         service,
@@ -177,19 +245,33 @@ pub async fn walk_as(
         &format!("chmod +x /home/node/bin/xdg-open && rm -f {OPENED}"),
     )
     .ok();
-    let script = format!(
-        "export PATH=/home/node/bin:$PATH BROWSER=/home/node/bin/xdg-open; {script}"
-    );
+    let script =
+        format!("export PATH=/home/node/bin:$PATH BROWSER=/home/node/bin/xdg-open; {script}");
     let mut command = std::process::Command::new("docker");
     let file =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/docker-compose.yml");
-    command.arg("compose").arg("-f").arg(file).args(["exec", "-T"]);
+    command
+        .arg("compose")
+        .arg("-f")
+        .arg(file)
+        .args(["exec", "-T"]);
     for (k, v) in env {
         command.arg("-e").arg(format!("{k}={v}"));
     }
     command
-        .args([service, "timeout", &patience.as_secs().to_string(), "bash", "-c", &script])
-        .stdin(if says.is_empty() { Stdio::null() } else { Stdio::piped() })
+        .args([
+            service,
+            "timeout",
+            &patience.as_secs().to_string(),
+            "bash",
+            "-c",
+            &script,
+        ])
+        .stdin(if says.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let start = Instant::now();
@@ -224,21 +306,25 @@ pub async fn walk_as(
         let heard = format!("{said}\n{wrote}\n{opened}");
         let end = if exited.is_some() { "\n" } else { "" };
         if let Some(stdin) = typing.as_mut() {
-            let (answered, waiting): (Vec<_>, Vec<_>) =
-                unanswered.iter().partition(|(asked, _)| heard.contains(asked));
+            let (answered, waiting): (Vec<_>, Vec<_>) = unanswered
+                .iter()
+                .partition(|(asked, _)| heard.contains(asked));
             for (_, typed) in answered {
                 let _ = writeln!(stdin, "{typed}");
                 let _ = stdin.flush();
             }
             unanswered = waiting;
         }
-        let asked: Vec<String> = [&said, &wrote]
-            .iter()
-            .flat_map(|text| device_codes(&format!("{text}{end}")))
-            .collect();
+        let asked: Vec<String> = match browse {
+            Browse::Sekisho { .. } => [&said, &wrote]
+                .iter()
+                .flat_map(|text| device_codes(&format!("{text}{end}")))
+                .collect(),
+            Browse::Upstream => Vec::new(),
+        };
         let found: Vec<Url> = [said, wrote, opened]
             .iter()
-            .flat_map(|text| sign_in_urls(&format!("{text}{end}")))
+            .flat_map(|text| sign_in_urls(&format!("{text}{end}"), path))
             .collect();
         let whole = without_pieces(&found, &walked.sent_to);
         // An address is acted on once a second look finds it too, so that
@@ -255,7 +341,12 @@ pub async fn walk_as(
             }
             walked.codes.push(code.clone());
             println!("walk: the tool asked for the code {code}");
-            approve_device(&code, email, password).await;
+            if let Browse::Sekisho {
+                email, password, ..
+            } = browse
+            {
+                approve_device(&code, email, password).await;
+            }
         }
         for url in steady {
             if walked.sent_to.contains(&url) {
@@ -264,17 +355,36 @@ pub async fn walk_as(
             walked.sent_to.push(url.clone());
             walked.at.push(start.elapsed());
             println!("walk: the tool sent the person to {url}");
-            let back = in_browser(&url, email, password, is_tool_callback).await;
-            let back = match issuer {
-                Some(issuer) => with_issuer(&back, issuer),
-                None => back,
+            let back = match browse {
+                Browse::Sekisho {
+                    email,
+                    password,
+                    issuer,
+                } => {
+                    let back = in_browser(&url, email, password, is_tool_callback).await;
+                    match issuer {
+                        Some(issuer) => with_issuer(&back, issuer),
+                        None => back,
+                    }
+                }
+                Browse::Upstream => {
+                    let answer = tools_in(
+                        service,
+                        &[],
+                        &format!("curl -s -o /dev/null -D - --max-time 20 '{url}'"),
+                    );
+                    sent_to(&answer.stdout).unwrap_or_else(|| {
+                        panic!(
+                            "the mock's server sent the browser nowhere:\n{}",
+                            answer.stdout
+                        )
+                    })
+                }
             };
             let delivered = tools_in(
                 service,
                 &[],
-                &format!(
-                    "curl -s -o /dev/null -w '%{{http_code}}' --max-time 20 '{back}' || true"
-                ),
+                &format!("curl -s -o /dev/null -w '%{{http_code}}' --max-time 20 '{back}' || true"),
             );
             walked.callbacks.push((back, delivered.stdout));
         }
@@ -307,12 +417,35 @@ mod tests {
         let url = "http://127.0.0.1:18080/oauth/authorize?client_id=c&state=s";
         let text = format!("Open: \u{1b}]8;;{url}\u{7}{url}\u{1b}]8;;\u{7}\nWaiting");
         assert_eq!(
-            sign_in_urls(&text),
+            sign_in_urls(&text, SEKISHO),
             [Url::parse(url).unwrap()],
             "once, whole"
         );
         // Other addresses are not sign-in addresses.
-        assert!(sign_in_urls("see http://127.0.0.1:3000/mcp").is_empty());
+        assert!(sign_in_urls("see http://127.0.0.1:3000/mcp", SEKISHO).is_empty());
+    }
+
+    #[test]
+    fn it_tells_sekishos_sign_in_from_another_servers() {
+        let theirs = "http://mock-model:8000/upstream-oauth/authorize?client_id=c&state=s";
+        let ours = "http://127.0.0.1:18080/oauth/authorize?client_id=c&state=s";
+        let text = format!("Open {theirs}\nand {ours}\n");
+        assert_eq!(sign_in_urls(&text, UPSTREAM), [Url::parse(theirs).unwrap()]);
+        assert_eq!(sign_in_urls(&text, SEKISHO), [Url::parse(ours).unwrap()]);
+    }
+
+    #[test]
+    fn it_reads_where_a_server_sent_the_browser() {
+        let answer = "HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:4000/callback?code=c&state=s\r\n\
+                      content-length: 0\r\n\r\n";
+        assert_eq!(
+            sent_to(answer).unwrap().as_str(),
+            "http://127.0.0.1:4000/callback?code=c&state=s"
+        );
+        // A name in capitals, as HTTP/2 does not allow and HTTP/1 may.
+        assert!(sent_to("HTTP/1.1 302 Found\r\nLocation: http://h:1/cb\r\n\r\n").is_some());
+        // An answer that sends the browser nowhere.
+        assert!(sent_to("HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n").is_none());
     }
 
     #[test]
@@ -336,14 +469,17 @@ mod tests {
         assert_eq!(other.path(), "/callback");
         // A callback that carries none gets one.
         let bare = Url::parse("http://127.0.0.1:4000/callback?code=c").unwrap();
-        assert!(with_issuer(&bare, "https://other.example")
-            .query_pairs()
-            .any(|(k, v)| k == "iss" && v == "https://other.example"));
+        assert!(
+            with_issuer(&bare, "https://other.example")
+                .query_pairs()
+                .any(|(k, v)| k == "iss" && v == "https://other.example")
+        );
     }
 
     #[test]
     fn it_finds_the_code_a_device_asks_a_person_to_enter() {
-        let text = "Go to http://127.0.0.1:18080/oauth/device and enter the code BCDF-GHJK\nWaiting";
+        let text =
+            "Go to http://127.0.0.1:18080/oauth/device and enter the code BCDF-GHJK\nWaiting";
         assert_eq!(device_codes(text), ["BCDF-GHJK"]);
         // Still being written: not yet.
         assert!(device_codes("and enter the code BCDF-G").is_empty());
@@ -356,16 +492,23 @@ mod tests {
     fn it_drops_an_address_a_tool_cut_short_in_a_box() {
         // A terminal screen draws an address inside a box, cut to the box's
         // width: it is a piece of the address the tool opened, not another.
-        let whole = Url::parse("http://h:1/oauth/authorize?client_id=c&redirect_uri=r&state=s").unwrap();
+        let whole =
+            Url::parse("http://h:1/oauth/authorize?client_id=c&redirect_uri=r&state=s").unwrap();
         let cut = Url::parse("http://h:1/oauth/authorize?client_id=c&redirect_u").unwrap();
         let other = Url::parse("http://h:1/oauth/authorize?client_id=d").unwrap();
         assert_eq!(
-            without_pieces(&[cut.clone(), whole.clone(), other.clone(), whole.clone()], &[]),
+            without_pieces(
+                &[cut.clone(), whole.clone(), other.clone(), whole.clone()],
+                &[]
+            ),
             [whole.clone(), other],
             "pieces and repeats go"
         );
         // One that was already sent makes a later piece of it a piece.
-        assert!(without_pieces(&[cut], &[whole]).is_empty(), "after it was sent");
+        assert!(
+            without_pieces(&[cut], &[whole]).is_empty(),
+            "after it was sent"
+        );
     }
 
     #[test]
@@ -375,9 +518,12 @@ mod tests {
         // on until something follows it.
         let whole = "http://127.0.0.1:18080/oauth/authorize?client_id=c&redirect_uri=r&state=s";
         let piece = &whole[..whole.find("redirect_uri").unwrap()];
-        assert!(sign_in_urls(&format!("Open: {piece}")).is_empty(), "a piece");
+        assert!(
+            sign_in_urls(&format!("Open: {piece}"), SEKISHO).is_empty(),
+            "a piece"
+        );
         assert_eq!(
-            sign_in_urls(&format!("Open: {whole}\n")),
+            sign_in_urls(&format!("Open: {whole}\n"), SEKISHO),
             [Url::parse(whole).unwrap()],
             "the whole, ended"
         );
