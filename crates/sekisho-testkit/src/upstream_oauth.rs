@@ -7,6 +7,9 @@
 //! `GET /upstream-oauth/log` lists the authorizations it gave, in order: the
 //! client, the redirect address, the scope and the resource each asked for.
 //!
+//! `GET /upstream-oauth/revoked` lists the tokens it was asked to end, in
+//! order, each with whether it was still live.
+//!
 //! `POST /upstream-oauth/control` takes any of `lifetimeSeconds`,
 //! `grantScope` (granted whatever was asked), `refuseRefresh`, `delayMs`
 //! (before every token answer), `tokenDown` (the token endpoint answers 503),
@@ -57,6 +60,8 @@ struct Data {
     loose: bool,
     /// What each authorization asked for.
     asked: Vec<Value>,
+    /// Each token it was asked to revoke, and whether it was live.
+    revoked: Vec<Value>,
 }
 
 #[derive(Clone)]
@@ -143,6 +148,7 @@ pub fn router(oauth: OAuth) -> Router {
         .route("/upstream-oauth/revoke", post(revoke))
         .route("/upstream-oauth/control", post(control))
         .route("/upstream-oauth/log", get(log))
+        .route("/upstream-oauth/revoked", get(revoked))
         .with_state(oauth)
 }
 
@@ -201,6 +207,10 @@ fn on_this_machine(uri: &str) -> bool {
 
 async fn log(State(oauth): State<OAuth>) -> Json<Vec<Value>> {
     Json(oauth.0.lock().unwrap().asked.clone())
+}
+
+async fn revoked(State(oauth): State<OAuth>) -> Json<Vec<Value>> {
+    Json(oauth.0.lock().unwrap().revoked.clone())
 }
 
 fn strings(value: &Value) -> Vec<String> {
@@ -363,6 +373,8 @@ async fn revoke(
 ) -> StatusCode {
     let token = form.get("token").map_or("", String::as_str);
     let mut data = oauth.0.lock().unwrap();
+    let live = data.access.contains_key(token) || data.refresh.contains_key(token);
+    data.revoked.push(json!({ "token": token, "live": live }));
     data.access.remove(token);
     if let Some(old) = data.refresh.remove(token) {
         data.access.remove(&old.access);

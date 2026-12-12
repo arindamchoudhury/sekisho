@@ -27,6 +27,8 @@ struct Reply {
 /// One session on `env`'s endpoint.
 #[derive(Clone)]
 struct Mcp {
+    /// The gateway it is sent through.
+    base: String,
     env: String,
     token: String,
     session: Option<String>,
@@ -38,6 +40,10 @@ struct Mcp {
 
 fn endpoint(env: &str) -> String {
     format!("{GATEWAY}/env/{env}/mcp")
+}
+
+fn endpoint_at(base: &str, env: &str) -> String {
+    format!("{base}/env/{env}/mcp")
 }
 
 /// The first answer to request `id` in `response`.
@@ -70,6 +76,7 @@ async fn answer(mut response: reqwest::Response, id: i64) -> Value {
 impl Mcp {
     fn new(env: &str, token: &str) -> Self {
         Self {
+            base: GATEWAY.into(),
             env: env.into(),
             token: token.into(),
             session: None,
@@ -84,7 +91,7 @@ impl Mcp {
             message["id"] = id.into();
         }
         let mut request = http()
-            .post(endpoint(&self.env))
+            .post(endpoint_at(&self.base, &self.env))
             .bearer_auth(&self.token)
             .header("accept", "application/json, text/event-stream")
             .header("mcp-protocol-version", version)
@@ -115,6 +122,14 @@ impl Mcp {
     }
 
     /// `initialize` on the old protocol: the result, with the session kept.
+    /// The same session, sent through the gateway at `base`.
+    fn through(&self, base: &str) -> Self {
+        Self {
+            base: base.into(),
+            ..self.clone()
+        }
+    }
+
     async fn initialize(&mut self) -> Result<Value, (StatusCode, Value)> {
         self.session = None;
         let params = json!({
@@ -1192,6 +1207,226 @@ async fn a_server_that_wants_more_access_is_asked_within_the_cap_and_refused_bey
     assert!(link_in(&said).is_none(), "{said}");
 }
 
+/// What the mock's authorization server was asked for, in order.
+async fn authorizations() -> Vec<Value> {
+    http()
+        .get(format!("{MOCK}/upstream-oauth/log"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// The tokens the mock's authorization server was asked to revoke, in order,
+/// each with whether it was live.
+async fn revoked() -> Vec<Value> {
+    http()
+        .get(format!("{MOCK}/upstream-oauth/revoked"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// What the mock server at `path` answers an `initialize` that carries
+/// `token`, called by the host Sekisho knows it by.
+async fn upstream_answers(path: &str, token: &str) -> StatusCode {
+    http()
+        .post(format!("{MOCK}/mcp/{path}"))
+        .header("host", UPSTREAM)
+        .bearer_auth(token)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", OLD)
+        .json(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": OLD, "capabilities": {},
+                "clientInfo": { "name": "e2e", "version": "1" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+/// 9.7: a server that grants more than Sekisho asked for is refused, its
+/// tokens are ended at the server, and nothing of what it granted is kept.
+#[tokio::test]
+#[ignore]
+async fn a_server_that_grants_more_than_was_asked_is_refused_and_nothing_is_kept() {
+    let greedy = unique("greedy");
+    let source = source(&[item(
+        "greedy",
+        &format!("{greedy}/auth-oauth"),
+        "  sign_in: oauth\n  oauth_scopes: [read]\n",
+    )])
+    .await;
+    let env = environment(json!([format!("greedy@{source}")])).await;
+    let anna = person().await;
+
+    let ended = revoked().await.len();
+    oauth_control(json!({ "grantScope": "read write admin" })).await;
+    let (status, page) = anna.connect(&env, "greedy").await;
+    oauth_control(json!({ "grantScope": null })).await;
+    // What it granted was ended at the server at once.
+    let after = revoked().await;
+    assert!(
+        after[ended..].iter().any(|t| t["live"] == true),
+        "no live token was revoked: {after:?}"
+    );
+    println!("the page after a server granted too much: {status} {page}");
+    assert!(
+        !page.to_lowercase().contains("connected") || page.to_lowercase().contains("not connected"),
+        "{status} {page}"
+    );
+
+    // No connection, so no call carries a token, and the person is offered a link.
+    let (s, list) = by(&anna.api, "GET", "/api/v1/me/connections", None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["server"] != "greedy"),
+        "{list}"
+    );
+    let tokens = anna.tool(&env).await;
+    // Only Sekisho's own server (the connect tool) is listed: greedy is not.
+    let mcp = session_within(&env, &tokens.access, &["sekisho"], Duration::from_secs(60)).await;
+    let before = upstream_requests(&greedy).await.len();
+    let (_, said) = mcp
+        .call_with("sekisho_connect", json!({ "server": "greedy" }))
+        .await;
+    println!("what connect said: {said}");
+    assert!(
+        link_in(&said).is_some(),
+        "connect gave no link to connect with: {said}"
+    );
+    assert_eq!(upstream_requests(&greedy).await.len(), before);
+    assert!(
+        upstream_requests(&greedy)
+            .await
+            .iter()
+            .all(|r| r["headers"]["authorization"].is_null()),
+        "a request carried a token"
+    );
+}
+
+/// 9.7: narrowing a cap ends the wider connection. The next call neither
+/// uses the wider token nor reaches the server, and connecting again asks
+/// for no more than the new cap.
+#[tokio::test]
+#[ignore]
+async fn narrowing_a_cap_stops_the_wider_token_at_the_next_call() {
+    let capped = unique("capped");
+    let source = source(&[item(
+        "capped",
+        &format!("{capped}/auth-oauth"),
+        "  sign_in: oauth\n  oauth_scopes: [read, write]\n",
+    )])
+    .await;
+    let env = environment(json!([format!("capped@{source}")])).await;
+    let anna = person().await;
+    let (status, page) = anna.connect(&env, "capped").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let tokens = anna.tool(&env).await;
+    let wider = whoami_when_ready(&env, &tokens.access, "capped").await;
+    let given = wider["authorization"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(given.starts_with("Bearer "), "{wider}");
+    let wide_token = given.trim_start_matches("Bearer ").to_owned();
+    let path = format!("{capped}/auth-oauth");
+    assert_eq!(upstream_answers(&path, &wide_token).await, StatusCode::OK);
+    let asked = authorizations().await;
+    let first = asked.last().unwrap()["scope"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        first.split_whitespace().any(|s| s == "write"),
+        "the first sign-in asked for {first:?}"
+    );
+
+    // The environment narrows to `read`.
+    save_environment(
+        &env,
+        json!([{ "server": format!("capped@{source}"), "scopes": ["read"] }]),
+    )
+    .await;
+    let start = Instant::now();
+    let refused = loop {
+        let mut mcp = Mcp::new(&env, &tokens.access);
+        if mcp.initialize().await.is_ok() {
+            // A change that arrives between the requests ends this session.
+            let reply = mcp.request("tools/list", json!({})).await;
+            if reply.status == StatusCode::OK {
+                let listed = names(&reply.body["result"]["tools"]);
+                if !listed.iter().any(|t| t == "capped_whoami") {
+                    break format!("not listed: {listed:?}");
+                }
+                let (_, said) = mcp.call_said("capped_whoami").await;
+                if link_in(&said).is_some() {
+                    break said;
+                }
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the wider token still works after the cap was narrowed"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    println!("after narrowing: {refused}");
+
+    // The wider token is ended at the server too: Sekisho revokes what it
+    // retired on its next round, within 30 s.
+    let start = Instant::now();
+    while upstream_answers(&path, &wide_token).await != StatusCode::UNAUTHORIZED {
+        assert!(
+            start.elapsed() < Duration::from_secs(75),
+            "the wider token still works at the server"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    // The wider token reached the server no more. (Its calls before are on
+    // the log; the last one before the change is the latest with it.)
+    let after_narrowing = upstream_requests(&capped).await.len();
+    let mut mcp = Mcp::new(&env, &tokens.access);
+    if mcp.initialize().await.is_ok() {
+        let _ = mcp.call_said("capped_whoami").await;
+    }
+    assert_eq!(
+        upstream_requests(&capped).await.len(),
+        after_narrowing,
+        "a call reached the server on the wider connection"
+    );
+
+    // Connecting again asks for the new cap only.
+    let (status, page) = anna.connect(&env, "capped").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let again = authorizations().await;
+    let last = again.last().unwrap()["scope"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        last.split_whitespace().any(|s| s == "read")
+            && !last.split_whitespace().any(|s| s == "write"),
+        "the second sign-in asked for {last:?}"
+    );
+    let narrow = whoami_when_ready(&env, &tokens.access, "capped").await;
+    assert_ne!(
+        narrow["authorization"], wider["authorization"],
+        "the wider token came back"
+    );
+}
+
 #[tokio::test]
 #[ignore]
 async fn an_expired_token_with_no_refresh_token_gives_a_link_not_a_400() {
@@ -1287,84 +1522,8 @@ async fn a_server_cannot_send_a_client_to_a_web_page() {
 
 // --- When Sekisho's hooks can't be reached ---
 
-/// Recreates only the `sekisho` service, with `fail_open` as the hooks the
-/// operator lets fail open (empty for none), and waits until it is up.
-fn recreate_sekisho(fail_open: &str) -> bool {
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
-    Command::new("docker")
-        .args(["compose", "-f", file, "up", "-d", "--no-build", "--no-deps"])
-        .args(["--force-recreate", "--wait", "sekisho"])
-        .env("SEKISHO_E2E_FAIL_OPEN", fail_open)
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-fn stop_sekisho() -> bool {
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
-    Command::new("docker")
-        .args(["compose", "-f", file, "stop", "sekisho"])
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-/// Puts `sekisho` back as the stack has it if the test fails part way.
-struct RestoreSekisho;
-
-impl Drop for RestoreSekisho {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            recreate_sekisho("");
-        }
-    }
-}
-
-/// How the rendered config sets `hook`'s ("extAuthz" or "extProc") failure
-/// mode in each route: (route name, mode).
-fn failure_modes(config: &str, hook: &str) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    // What comes before the first route is the config's `llm` section, which
-    // holds the model routes' policies.
-    for (at, route) in config.split("\n- name: ").enumerate() {
-        let name = match at {
-            0 => "llm",
-            _ => route.lines().next().unwrap_or_default(),
-        }
-        .to_owned();
-        let Some(at) = route.find(&format!("\n    {hook}:\n")) else {
-            continue;
-        };
-        let mode = route[at..]
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("failureMode: "))
-            .unwrap_or_default();
-        found.push((name, mode.to_owned()));
-    }
-    found
-}
-
 fn is_public_mcp_route(name: &str) -> bool {
     name.starts_with("mcp-") && !name.ends_with("-inner")
-}
-
-/// The gateway's config, once the model routes' policies (the config's `llm`
-/// section) have `hook` in `mode`.
-async fn config_where_models(hook: &str, mode: &str) -> String {
-    let start = Instant::now();
-    loop {
-        let config = gateway_config();
-        let seen = failure_modes(&config, hook);
-        if seen
-            .iter()
-            .any(|(name, m)| !name.starts_with("mcp-") && m == mode)
-        {
-            return config;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "no model route got {hook} {mode}: {seen:?}"
-        );
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
 }
 
 #[tokio::test]
@@ -1446,6 +1605,385 @@ async fn an_mcp_endpoint_stays_closed_when_the_hooks_may_fail_open() {
     config_where_models("extProc", "failClosed").await;
     config_where_models("extAuthz", "deny").await;
     session_with(&env, &key, &["open"]).await;
+}
+
+// --- MCP's authorization rules: consent first, and a secret only where it belongs ---
+
+/// What the mock servers and authorization server have heard: a server's
+/// requests, and the authorizations given. Nothing else of the mock's moves
+/// by itself, so a count that stays is nothing asked.
+async fn heard(servers: &[&str]) -> Vec<usize> {
+    let mut counts = vec![authorizations().await.len()];
+    for server in servers {
+        counts.push(upstream_requests(server).await.len());
+    }
+    counts
+}
+
+/// MCP's consent order: a tool's sign-in reaches no server and no server's
+/// authorization server before the person approves, whether they approve,
+/// deny, or go on without connecting anything. Only connecting asks.
+#[tokio::test]
+#[ignore]
+async fn nothing_is_asked_of_a_server_before_the_person_approves() {
+    let (gated, open) = (unique("gated"), unique("open"));
+    let source = source(&[
+        item(
+            "gated",
+            &format!("{gated}/auth-oauth"),
+            "  sign_in: oauth\n",
+        ),
+        item("open", &open, "  sign_in: none\n"),
+    ])
+    .await;
+    let env = environment(json!([format!("gated@{source}"), format!("open@{source}")])).await;
+    let anna = person().await;
+    let servers = [gated.as_str(), open.as_str()];
+    let start = heard(&servers).await;
+
+    // The tool's browser, signed in, at the page that asks to approve it.
+    let mut authorize = Url::parse(&format!("{ADMIN}/oauth/authorize")).unwrap();
+    authorize
+        .query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("client_id", TOOL)
+        .append_pair("redirect_uri", TOOL_REDIRECT)
+        .append_pair("state", "e2e-consent")
+        // The challenge of RFC 7636's appendix B: the code is never redeemed.
+        .append_pair(
+            "code_challenge",
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        )
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("resource", &endpoint(&env));
+    let mut browser = Browser::new();
+    let first = browser.get_when_ready(&authorize).await;
+    let arrival = browser
+        .through_dex(
+            first,
+            authorize.clone(),
+            &anna.email,
+            &anna.password,
+            is_tool_callback,
+        )
+        .await
+        .unwrap();
+    let Arrival::Page(status, page) = arrival else {
+        panic!("the tool was sent back before it was approved");
+    };
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains(&anna.email) && page.contains(&env), "{page}");
+    assert_eq!(heard(&servers).await, start, "asked before any decision");
+
+    // Denied: the tool is told so, and still nothing has been asked.
+    let sekisho = Url::parse(ADMIN).unwrap();
+    let action = sekisho.join(&form_action(&page).unwrap()).unwrap();
+    let csrf = hidden(&page, "csrf").unwrap();
+    let denied = browser
+        .post(action.as_str(), &[("decision", "deny"), ("csrf", &csrf)])
+        .await;
+    assert_eq!(denied.status(), StatusCode::FOUND);
+    let back = denied.headers()["location"].to_str().unwrap().to_owned();
+    assert!(
+        back.starts_with(TOOL_REDIRECT) && back.contains("error=access_denied"),
+        "{back}"
+    );
+    assert!(!back.contains("code="), "{back}");
+    assert_eq!(heard(&servers).await, start, "asked after a denial");
+
+    // Approved, and on past the page of accounts to connect, with none
+    // connected: the tool has its tokens, and still nothing has been asked.
+    let tokens = anna.tool(&env).await;
+    assert!(!tokens.access.is_empty());
+    assert_eq!(heard(&servers).await, start, "asked by a sign-in");
+
+    // Connecting is what asks, as the control that the counts can move.
+    let (status, page) = anna.connect(&env, "gated").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(heard(&servers).await[0] > start[0], "the log never moves");
+}
+
+/// A client an admin registered goes only to the authorization server it was
+/// registered at. Where the server's metadata now names another, the sign-in
+/// is refused before anything is sent there.
+#[tokio::test]
+#[ignore]
+async fn a_server_that_names_another_issuer_never_gets_an_admins_secret() {
+    let moved = unique("moved");
+    let source = source(&[item(
+        "moved",
+        &format!("{moved}/auth-oauth"),
+        "  sign_in: oauth\n",
+    )])
+    .await;
+    let env = environment(json!([format!("moved@{source}")])).await;
+    let anna = person().await;
+    let secret = unique("admin-secret");
+    let path = format!("/api/v1/catalog/mcp-servers/{source}/moved/oauth-client");
+    let (status, body) = admin(
+        "PUT",
+        &path,
+        Some(json!({
+            "issuer": "https://auth.old.example.com",
+            "client_id": "admin-client",
+            "client_secret": secret,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains(&secret), "{body}");
+
+    // The mock's metadata names its own issuer, not the one the client is for.
+    let before = heard(&[moved.as_str()]).await;
+    let link = anna.link(&env, "moved").await;
+    let mut browser = Browser::new();
+    let first = browser.get_when_ready(&link).await;
+    let arrival = browser
+        .through_dex(first, link, &anna.email, &anna.password, |u| {
+            u.host_str() == Some("mock-model")
+        })
+        .await
+        .unwrap();
+    let Arrival::Page(status, page) = arrival else {
+        panic!("the person was sent to an authorization server the client isn't for");
+    };
+    assert!(!status.is_success(), "{status} {page}");
+    assert!(page.contains("auth.old.example.com"), "{page}");
+    assert!(!page.contains(&secret), "{page}");
+    // No authorization was asked for, and the server was not called with one.
+    assert_eq!(authorizations().await.len(), before[0]);
+    let seen = upstream_requests(&moved).await;
+    assert!(
+        seen.iter().all(|r| r["headers"]["authorization"].is_null()),
+        "{seen:?}"
+    );
+
+    // Taking the client away lets the person connect, as a control.
+    let (status, body) = admin("DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, page) = anna.connect(&env, "moved").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+}
+
+// --- Two gateways, and one on an old config ---
+
+/// Calls `tool` until it answers: a gateway that was just restarted, or has
+/// just read a change, takes a moment.
+async fn answers_within(mcp: &Mcp, tool: &str, patience: Duration) -> String {
+    let start = Instant::now();
+    loop {
+        let tried = tokio::time::timeout(Duration::from_secs(5), mcp.call(tool)).await;
+        match tried {
+            Ok(Ok(text)) => return text,
+            Ok(Err(e)) => assert!(
+                start.elapsed() < patience,
+                "{tool} never answered through {}: {e}",
+                mcp.base
+            ),
+            Err(_) => assert!(
+                start.elapsed() < patience,
+                "{tool} never answered through {}: it hung",
+                mcp.base
+            ),
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// Risk 10: a session opened through one gateway works through another with
+/// the same config and session key, and through the first once it restarted.
+/// The server's own session follows: its count goes on from where it was.
+#[tokio::test]
+#[ignore]
+async fn a_session_opened_through_one_gateway_works_through_the_other_also_after_a_restart() {
+    let open = unique("open");
+    let source = source(&[item("open", &open, "  sign_in: none\n")]).await;
+    let env = environment(json!([format!("open@{source}")])).await;
+    let key = person().await.key(&env).await;
+
+    let first = session_with(&env, &key, &["open"]).await;
+    assert_eq!(first.call("open_count").await.as_deref(), Ok("1"));
+    // The second gateway reads the same file, a moment after the first.
+    let second = first.through(GATEWAY_2);
+    assert_eq!(
+        answers_within(&second, "open_count", Duration::from_secs(30)).await,
+        "2",
+        "the server's session did not follow it to the other gateway"
+    );
+    assert_eq!(first.call("open_count").await.as_deref(), Ok("3"));
+
+    // A session begun through the second works through the first.
+    let mut other = Mcp::new(&env, &key).through(GATEWAY_2);
+    other
+        .initialize()
+        .await
+        .expect("a session on the second gateway");
+    assert_eq!(other.call("open_count").await.as_deref(), Ok("1"));
+    assert_eq!(
+        other.through(GATEWAY).call("open_count").await.as_deref(),
+        Ok("2")
+    );
+
+    // The first gateway restarts: both sessions go on, through either.
+    compose(&["restart", "agentgateway"]);
+    let start = Instant::now();
+    while http().get(GATEWAY).send().await.is_err() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the first gateway never came back"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(
+        answers_within(&first, "open_count", Duration::from_secs(60)).await,
+        "4"
+    );
+    assert_eq!(second.call("open_count").await.as_deref(), Ok("5"));
+    assert_eq!(
+        answers_within(
+            &other.through(GATEWAY),
+            "open_count",
+            Duration::from_secs(30)
+        )
+        .await,
+        "3"
+    );
+    assert_eq!(other.call("open_count").await.as_deref(), Ok("4"));
+}
+
+/// Starts the gateway agent again if the test fails with it stopped.
+struct RestoreGatewayAgent;
+
+impl Drop for RestoreGatewayAgent {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
+            let _ = Command::new("docker")
+                .args(["compose", "-f", file, "start", "gateway-agent"])
+                .status();
+        }
+    }
+}
+
+/// D292, Review Focus 6: a gateway on an old config (agentgateway keeps its
+/// last one while the gateway agent is away) never gets a token for a server
+/// that has moved, and the new address is served within 5 s of the agent's
+/// return.
+#[tokio::test]
+#[ignore]
+async fn a_gateway_on_an_old_config_gets_no_token_for_a_server_that_moved() {
+    let (old, new) = (unique("old"), unique("new"));
+    let source = source(&[item(
+        "github",
+        &format!("{old}/auth-oauth"),
+        "  sign_in: oauth\n",
+    )])
+    .await;
+    let env = environment(json!([format!("github@{source}")])).await;
+    let anna = person().await;
+    let (status, page) = anna.connect(&env, "github").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let tokens = anna.tool(&env).await;
+    let before = whoami_when_ready(&env, &tokens.access, "github").await;
+    let old_token = before["authorization"].as_str().unwrap().to_owned();
+    assert!(old_token.starts_with("Bearer at-"), "{old_token}");
+
+    // The gateway agent stops, so agentgateway keeps the config it has.
+    let _restore = RestoreGatewayAgent;
+    compose(&["stop", "gateway-agent"]);
+    let (heard_old, heard_new) = (
+        upstream_requests(&old).await.len(),
+        upstream_requests(&new).await.len(),
+    );
+
+    // The entry moves to another URL, and the person connects there.
+    git_commit(
+        &source,
+        &[(
+            "servers.yaml",
+            &item("github", &format!("{new}/auth-oauth"), "  sign_in: oauth\n"),
+        )],
+    )
+    .await;
+    let report = sync_now(&source).await;
+    assert_eq!(report["refused"], json!([]), "{report}");
+    // Only a source's first sync applies itself: the move waits for this.
+    let (status, applied) = admin(
+        "POST",
+        &format!("/api/v1/catalog-sources/{source}/apply"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(
+        applied["updated"].as_array().map(Vec::len),
+        Some(1),
+        "{applied}"
+    );
+    let (status, page) = anna.connect(&env, "github").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+
+    // Through the old config the call is refused, and the old address gets
+    // no token: the gateway's session no longer matches what the person may
+    // use (agentgateway: "session not found"), and if it asked for the old
+    // URL's token the exchange would refuse it (D292, proven in
+    // `sekisho-mcp`'s exchange tests). The new address hears only Sekisho's
+    // own check of the connection just made, never a call.
+    let mut mcp = Mcp::new(&env, &tokens.access);
+    let outcome = match mcp.initialize().await {
+        Ok(_) => mcp.call("github_whoami").await,
+        Err(e) => Err(format!("no session: {e:?}")),
+    };
+    println!("through the old config: {outcome:?}");
+    assert!(outcome.is_err(), "the call was answered: {outcome:?}");
+    let seen = upstream_requests(&old).await;
+    assert!(
+        seen[heard_old..]
+            .iter()
+            .all(|r| r["headers"]["authorization"].is_null()),
+        "the old address was sent a token: {seen:?}"
+    );
+    let seen = upstream_requests(&new).await;
+    assert!(
+        seen[heard_new..]
+            .iter()
+            .filter(|r| !r["headers"]["authorization"].is_null())
+            .all(|r| r["body"]
+                .as_str()
+                .is_some_and(|b| !b.contains("tools/call"))),
+        "the new address was sent a token for a call: {seen:?}"
+    );
+
+    // The agent comes back: within 5 s the calls reach the new URL, with the
+    // new token.
+    compose(&["start", "gateway-agent"]);
+    let back = Instant::now();
+    let after = loop {
+        let mut mcp = Mcp::new(&env, &tokens.access);
+        if mcp.initialize().await.is_ok()
+            && let Ok(text) = mcp.call("github_whoami").await
+        {
+            break serde_json::from_str::<Value>(&text).unwrap();
+        }
+        assert!(
+            back.elapsed() < Duration::from_secs(20),
+            "the new address was never served"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    let took = back.elapsed();
+    println!("the new address was served {took:?} after the agent started");
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+    let new_token = after["authorization"].as_str().unwrap();
+    assert!(new_token.starts_with("Bearer at-"), "{new_token}");
+    assert_ne!(new_token, old_token, "the old token was used");
+    let seen = upstream_requests(&old).await;
+    assert!(
+        seen[heard_old..]
+            .iter()
+            .all(|r| r["headers"]["authorization"].is_null()),
+        "the old address was sent a token after the move: {seen:?}"
+    );
 }
 
 // --- Sekisho's own tools: connecting accounts, and what instructions reach the model ---

@@ -132,7 +132,7 @@ services:
     depends_on:
       - sekisho
 
-  agentgateway:
+  agentgateway: &agentgateway
     # v1.8.1 with two fixes, from the branch sekisho/v1.8.1 of the fork.
     image: ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-1@sha256:379c1c98f6410b886b508e70cbd7a57079db8ae95869b8663f45608f853bad44
     command: ["-f", "/config/config.yaml"]
@@ -155,6 +155,14 @@ services:
     depends_on:
       gateway-agent:
         condition: service_healthy
+
+  # A second gateway on the same config and session key (plan 5, risk 10): a
+  # session opened through either works through the other, as it would behind
+  # a load balancer.
+  agentgateway-2:
+    <<: *agentgateway
+    ports:
+      - "127.0.0.1:3001:3000"
 
   mock-model:
     <<: *sekisho

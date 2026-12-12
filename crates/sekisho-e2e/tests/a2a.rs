@@ -1338,3 +1338,567 @@ async fn a_task_is_cancelled_with_the_agent_and_belongs_to_one_person() {
         "{calls:?}"
     );
 }
+
+// --- No oracle ---
+
+/// Gives `w`'s environment an MCP server that needs no sign-in, so that its
+/// endpoint exists, and a model: the name the mock knows the server by.
+async fn add_mcp_and_model(w: &World) -> String {
+    let (servers, open) = (unique("servers"), unique("open"));
+    git_commit(
+        &servers,
+        &[(
+            "servers.yaml",
+            &format!(
+                "- apiVersion: sekisho/v1alpha1\n  kind: MCPServer\n  name: open\n  remote:\n    \
+                 url: {MOCK_INTERNAL}/mcp/{open}\n  sign_in: none\n"
+            ),
+        )],
+    )
+    .await;
+    let report = add_source(&servers, "catalog", &servers).await;
+    assert_eq!(report["refused"], json!([]), "{report}");
+    let (s, body) = admin(
+        "PUT",
+        &format!("/api/v1/environments/{}", w.env),
+        Some(json!({
+            "access_groups": [GROUP],
+            "models": [MODEL],
+            "mcp_servers": [format!("open@{servers}")],
+            "a2a_agents": w.agents.iter().map(|a| format!("{}@{}", a.name, w.source)).collect::<Vec<_>>()
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    open
+}
+
+/// What the gateway answered: the status, the headers and the body, with the
+/// environment's name made a placeholder, as an answer may name the address
+/// that was asked about.
+#[derive(Debug, PartialEq)]
+struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+/// One request to `url` and what came back, with how long it took.
+async fn ask(
+    method: &str,
+    url: &str,
+    env: &str,
+    credential: Option<&str>,
+    origin: Option<&str>,
+) -> (Answer, Duration) {
+    let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+    let post = method == reqwest::Method::POST;
+    let mut request = http().request(method, url);
+    if post {
+        request = request
+            .header("content-type", "application/json")
+            .body(rpc("ping", json!({})).to_string());
+    }
+    if let Some(token) = credential {
+        request = request.bearer_auth(token);
+    }
+    if let Some(origin) = origin {
+        request = request.header("origin", origin);
+    }
+    let start = Instant::now();
+    let response = request.send().await.expect("the gateway answers");
+    let status = response.status().as_u16();
+    let mut headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .filter(|(name, _)| !["date", "content-length", "x-request-id"].contains(&name.as_str()))
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                String::from_utf8_lossy(value.as_bytes()).replace(env, "<env>"),
+            )
+        })
+        .collect();
+    headers.sort();
+    let body = response
+        .text()
+        .await
+        .unwrap_or_default()
+        .replace(env, "<env>");
+    let took = start.elapsed();
+    (
+        Answer {
+            status,
+            headers,
+            body,
+        },
+        took,
+    )
+}
+
+fn median(mut times: Vec<Duration>) -> Duration {
+    times.sort();
+    times[times.len() / 2]
+}
+
+/// Risks 10 and 11, D282: asking about an environment that doesn't exist gets
+/// the answer an environment you may not use gets, over each method on the
+/// endpoint, its metadata, an agent and its card, with each kind of
+/// credential that isn't allowed there, and with a foreign `Origin`. The
+/// time it takes shows no difference either.
+#[tokio::test]
+#[ignore]
+async fn an_environment_that_does_not_exist_answers_as_one_you_may_not_use() {
+    let known = world(&[("agent", Version::V10, false)]).await;
+    let other = world(&[("other", Version::V10, false)]).await;
+
+    // The known environment has an MCP server, so its endpoint exists.
+    add_mcp_and_model(&known).await;
+
+    // Credentials that are valid, but not for the known environment.
+    let ana = person().await;
+    let (_, known_key) = ana.key(&known.env).await;
+    let (_, other_key) = ana.key(&other.env).await;
+    let email = format!("{}@example.com", unique("oracle-tool"));
+    let (_, password) = invite(&admin_token().await, &email, &[GROUP]).await;
+    let other_tool = tool_sign_in(
+        &email,
+        &password,
+        &format!("{GATEWAY}/env/{}/mcp", other.env),
+    )
+    .await
+    .access;
+    let outsider = format!("{}@example.com", unique("oracle-outsider"));
+    let (_, outsider_password) = invite(&admin_token().await, &outsider, &[]).await;
+    let outsider_token = sign_in(&outsider, &outsider_password).await.access;
+    known.ready(&known.agents[0], &known_key).await;
+    let start = Instant::now();
+    while ask(
+        "POST",
+        &format!("{GATEWAY}/env/{}/mcp", known.env),
+        &known.env,
+        Some(&known_key),
+        None,
+    )
+    .await
+    .0
+    .status
+        == 404
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the endpoint never came"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    let nowhere = unique("nowhere");
+    let credentials: [(&str, Option<&str>); 5] = [
+        ("no credential", None),
+        ("a made-up token", Some("sek_nope_nope")),
+        ("another environment's key", Some(&other_key)),
+        ("another environment's tool token", Some(&other_tool)),
+        (
+            "a Sekisho token of someone with no access",
+            Some(&outsider_token),
+        ),
+    ];
+    let targets = [
+        ("the endpoint", "/env/{env}/mcp"),
+        (
+            "its metadata",
+            "/.well-known/oauth-protected-resource/env/{env}/mcp",
+        ),
+        ("an agent", "/env/{env}/a2a/agent"),
+        (
+            "its card",
+            "/env/{env}/a2a/agent/.well-known/agent-card.json",
+        ),
+    ];
+    let mut different = Vec::new();
+    let mut answers = 0;
+    for (target, path) in targets {
+        for method in ["GET", "POST", "DELETE", "OPTIONS"] {
+            for (who, credential) in credentials {
+                for origin in [None, Some("https://elsewhere.example")] {
+                    let (here, _) = ask(
+                        method,
+                        &format!("{GATEWAY}{}", path.replace("{env}", &known.env)),
+                        &known.env,
+                        credential,
+                        origin,
+                    )
+                    .await;
+                    let (there, _) = ask(
+                        method,
+                        &format!("{GATEWAY}{}", path.replace("{env}", &nowhere)),
+                        &nowhere,
+                        credential,
+                        origin,
+                    )
+                    .await;
+                    answers += 1;
+                    if here != there {
+                        different.push(format!(
+                            "{method} {target} with {who}{}:\n  known:   {here:?}\n  unknown: {there:?}",
+                            if origin.is_some() { " and a foreign Origin" } else { "" }
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{answers} pairs of answers compared, {} differ",
+        different.len()
+    );
+    assert!(
+        different.is_empty(),
+        "the answer tells an environment that exists from one that doesn't:\n{}",
+        different.join("\n")
+    );
+
+    // How long it takes: 50 requests each, taking turns, with a credential
+    // that gets as far as Sekisho's check.
+    for (target, path) in targets {
+        let (mut here, mut there) = (Vec::new(), Vec::new());
+        for _ in 0..50 {
+            let (_, t) = ask(
+                "GET",
+                &format!("{GATEWAY}{}", path.replace("{env}", &known.env)),
+                &known.env,
+                Some(&other_key),
+                None,
+            )
+            .await;
+            here.push(t);
+            let (_, t) = ask(
+                "GET",
+                &format!("{GATEWAY}{}", path.replace("{env}", &nowhere)),
+                &nowhere,
+                Some(&other_key),
+                None,
+            )
+            .await;
+            there.push(t);
+        }
+        let (a, b) = (median(here), median(there));
+        println!(
+            "{target}: median {a:?} for the environment that exists, {b:?} for the one that doesn't"
+        );
+        let (low, high) = (a.min(b), a.max(b));
+        assert!(
+            high - low <= Duration::from_millis(3).max(low.mul_f64(0.3)),
+            "{target}: a clear difference in time, {a:?} against {b:?}"
+        );
+    }
+}
+
+// --- A token for one MCP endpoint ---
+
+/// A request on an MCP endpoint: the status, the session it names, the body.
+async fn mcp_request(
+    env: &str,
+    token: &str,
+    session: Option<&str>,
+    method: &str,
+    params: Value,
+    id: i64,
+) -> (StatusCode, Option<String>, String) {
+    let mut message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+    if id > 0 {
+        message["id"] = id.into();
+    }
+    let mut request = http()
+        .post(format!("{GATEWAY}/env/{env}/mcp"))
+        .bearer_auth(token)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .header("mcp-method", method)
+        .json(&message);
+    if let Some(session) = session {
+        request = request.header("mcp-session-id", session);
+    }
+    let response = request.send().await.expect("the gateway answers");
+    let status = response.status();
+    let session = response
+        .headers()
+        .get("mcp-session-id")
+        .map(|v| v.to_str().unwrap().to_owned());
+    (status, session, response.text().await.unwrap_or_default())
+}
+
+/// What a client does first on `env`'s endpoint with `token`: `initialize`,
+/// then `tools/list`. The status of the first answer that wasn't a success.
+async fn use_endpoint(env: &str, token: &str) -> Result<String, StatusCode> {
+    let init = json!({
+        "protocolVersion": "2025-11-25", "capabilities": {},
+        "clientInfo": { "name": "e2e", "version": "1" }
+    });
+    let (status, session, _) = mcp_request(env, token, None, "initialize", init, 1).await;
+    let (StatusCode::OK, Some(session)) = (status, session) else {
+        return Err(status);
+    };
+    mcp_request(
+        env,
+        token,
+        Some(&session),
+        "notifications/initialized",
+        json!({}),
+        0,
+    )
+    .await;
+    let (status, _, body) =
+        mcp_request(env, token, Some(&session), "tools/list", json!({}), 2).await;
+    if status == StatusCode::OK {
+        Ok(body)
+    } else {
+        Err(status)
+    }
+}
+
+/// The CLI's token shown to the token exchange for `resource`'s endpoint.
+async fn exchange(subject: &str, resource: &str) -> reqwest::Response {
+    http()
+        .post(format!("{ADMIN}/oauth/token"))
+        .form(&[
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            ),
+            ("client_id", "sekisho-cli"),
+            ("subject_token", subject),
+            (
+                "subject_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+            (
+                "requested_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+            ("resource", resource),
+        ])
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn mock_server_requests(name: &str) -> Vec<Value> {
+    http()
+        .get(format!("{MOCK}/mcp-requests/{name}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// Risk 1, and the MCP authorization rules: the token a coding tool gets for
+/// an endpoint, and the one the CLI's token is exchanged for, work at that
+/// endpoint and nowhere else, so a leaked one can't use Sekisho's API, a
+/// model, an agent or another environment. The CLI's own token is refused on
+/// the endpoint.
+#[tokio::test]
+#[ignore]
+async fn a_leaked_mcp_token_opens_only_its_own_endpoint() {
+    let (here, there) = (
+        world(&[("agent", Version::V10, false)]).await,
+        world(&[("other", Version::V10, false)]).await,
+    );
+    let (open_here, open_there) = (
+        add_mcp_and_model(&here).await,
+        add_mcp_and_model(&there).await,
+    );
+    let email = format!("{}@example.com", unique("leak"));
+    let (_, password) = invite(&admin_token().await, &email, &[GROUP]).await;
+    let cli = sign_in(&email, &password).await.access;
+    let resource = |env: &str| format!("{GATEWAY}/env/{env}/mcp");
+    let tool = tool_sign_in(&email, &password, &resource(&here.env))
+        .await
+        .access;
+    let swapped = exchange(&cli, &resource(&here.env)).await;
+    assert_eq!(swapped.status(), StatusCode::OK);
+    let swapped: Value = swapped.json().await.unwrap();
+    let exchanged = swapped["access_token"].as_str().unwrap().to_owned();
+
+    // A key that works everywhere its environment does, to see each route is up.
+    let (s, key) = by(
+        &cli,
+        "POST",
+        "/api/v1/me/keys",
+        Some(json!({ "environment": here.env, "name": unique("key") })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{key}");
+    let key = key["token"].as_str().unwrap().to_owned();
+    let agent = &here.agents[0];
+    here.ready(agent, &key).await;
+    let start = Instant::now();
+    let tools = loop {
+        match use_endpoint(&here.env, &tool).await {
+            Ok(tools) => break tools,
+            Err(status) => assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the endpoint never came: {status}"
+            ),
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    assert!(tools.contains("open_"), "{tools}");
+    assert_eq!(chat(&here.env, &key, 1).await.0, StatusCode::OK);
+
+    for (what, token) in [
+        ("a coding tool's token", &tool),
+        ("the CLI's token, exchanged", &exchanged),
+    ] {
+        let tools = use_endpoint(&here.env, token)
+            .await
+            .unwrap_or_else(|s| panic!("{what} doesn't work on its own endpoint: {s}"));
+        assert!(tools.contains("open_"), "{what}: {tools}");
+
+        // Another environment, one this person may use.
+        assert_eq!(
+            use_endpoint(&there.env, token).await.unwrap_err(),
+            StatusCode::UNAUTHORIZED,
+            "{what} on another environment's endpoint"
+        );
+        // Sekisho's API.
+        let (s, body) = by(token, "GET", "/api/v1/me", None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{what} on the API: {body}");
+        // A model, in its own environment and another.
+        for env in [&here.env, &there.env] {
+            let (s, body) = chat(env, token, 1).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED, "{what} on a model: {body}");
+        }
+        // An agent and its card.
+        for (env, w) in [(&here.env, &here), (&there.env, &there)] {
+            let agent = &w.agents[0];
+            assert_eq!(w.card(agent, token).await.0, StatusCode::UNAUTHORIZED);
+            let (s, body) = w
+                .post(agent, token, &rpc("GetTask", json!({"id": "t"})))
+                .await;
+            assert_eq!(
+                s,
+                StatusCode::UNAUTHORIZED,
+                "{what} on {env}'s agent: {body}"
+            );
+        }
+        // As the token to be exchanged.
+        let again = exchange(token, &resource(&there.env)).await;
+        assert_eq!(again.status(), StatusCode::BAD_REQUEST, "{what} exchanged");
+    }
+
+    // The CLI's own token is not one for an endpoint.
+    assert_eq!(
+        use_endpoint(&here.env, &cli).await.unwrap_err(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A person who may not use an environment is refused an exchange for it as
+    // for one that doesn't exist.
+    let outsider = format!("{}@example.com", unique("leak-outsider"));
+    let (_, outsider_password) = invite(&admin_token().await, &outsider, &[]).await;
+    let outsider_cli = sign_in(&outsider, &outsider_password).await.access;
+    let (a, b) = (
+        exchange(&outsider_cli, &resource(&here.env)).await,
+        exchange(&outsider_cli, &resource(&unique("nowhere"))).await,
+    );
+    let (sa, sb) = (a.status(), b.status());
+    assert_eq!((sa, sb), (StatusCode::BAD_REQUEST, StatusCode::BAD_REQUEST));
+    assert_eq!(a.text().await.unwrap(), b.text().await.unwrap());
+
+    // Nothing of it reached an agent, and no server saw a Sekisho token.
+    assert!(here.calls(agent).await.is_empty());
+    assert!(there.calls(&there.agents[0]).await.is_empty());
+    for server in [&open_here, &open_there] {
+        for request in mock_server_requests(server).await {
+            assert!(
+                request["headers"]["authorization"].is_null(),
+                "{server} was sent a token: {request}"
+            );
+        }
+    }
+    assert!(
+        mock_server_requests(&open_there).await.is_empty(),
+        "another environment's server was reached"
+    );
+}
+
+// --- When Sekisho's hooks can't be reached ---
+
+/// D293: an agent and its card stay closed when the operator lets the model
+/// routes' hooks fail open and Sekisho can't be reached, and the agent hears
+/// nothing.
+#[tokio::test]
+#[ignore]
+async fn an_agent_stays_closed_when_the_hooks_may_fail_open() {
+    let w = world(&[("closed", Version::V10, false)]).await;
+    let agent = &w.agents[0];
+    let (_, key) = person().await.key(&w.env).await;
+    w.ready(agent, &key).await;
+
+    let _restore = RestoreSekisho;
+    assert!(recreate_sekisho("authz,extproc"), "recreating sekisho");
+
+    // The setting took effect on the model routes and not on A2A.
+    let config = config_where_models("extProc", "failOpen").await;
+    config_where_models("extAuthz", "allow").await;
+    for (hook, closed) in [("extAuthz", "deny"), ("extProc", "failClosed")] {
+        let modes = failure_modes(&config, hook);
+        let a2a: Vec<_> = modes
+            .iter()
+            .filter(|(name, _)| name.starts_with("a2a."))
+            .collect();
+        assert!(!a2a.is_empty(), "no A2A route has {hook}");
+        for (name, mode) in a2a {
+            assert_eq!(mode, closed, "{name}'s {hook}");
+        }
+    }
+
+    // With Sekisho there, the agent answers, and the card is served.
+    w.ready(agent, &key).await;
+    let (status, answer) = w
+        .post(agent, &key, &rpc(agent.send(), text("while it is up")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // With Sekisho gone, nothing is let through, and the agent is not called.
+    let before = w.received(agent).await.len();
+    assert!(stop_sekisho(), "stopping sekisho");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (card, _) = w.card(agent, &key).await;
+    assert!(
+        card.is_client_error() || card.is_server_error(),
+        "the card was served: {card}"
+    );
+    let (call, answer) = w
+        .post(agent, &key, &rpc(agent.send(), text("while it is down")))
+        .await;
+    assert!(
+        call.is_client_error() || call.is_server_error(),
+        "the call was let through: {call} {answer}"
+    );
+    let (stream, _) = w
+        .post(
+            agent,
+            &key,
+            &rpc(agent.stream(), text("a stream while it is down")),
+        )
+        .await;
+    assert!(
+        stream.is_client_error() || stream.is_server_error(),
+        "the stream was let through: {stream}"
+    );
+    assert_eq!(
+        w.received(agent).await.len(),
+        before,
+        "a request reached the agent"
+    );
+
+    // Back as the stack had it: closed everywhere, and working.
+    assert!(recreate_sekisho(""), "restoring sekisho");
+    config_where_models("extProc", "failClosed").await;
+    config_where_models("extAuthz", "deny").await;
+    w.ready(agent, &key).await;
+}

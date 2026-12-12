@@ -50,6 +50,8 @@ pub fn then_prompt(tool: &str, args: &Value) -> String {
 
 pub const ADMIN: &str = "http://127.0.0.1:18080";
 pub const GATEWAY: &str = "http://127.0.0.1:3000";
+/// The second agentgateway, on the same config and session key.
+pub const GATEWAY_2: &str = "http://127.0.0.1:3001";
 pub const MOCK: &str = "http://127.0.0.1:18000";
 pub const BOOTSTRAP: &str = "e2e-bootstrap-token-0123456789";
 pub const MOCK_PROVIDER_KEY: &str = "mock-provider-key-e2e";
@@ -407,6 +409,84 @@ pub fn compose(args: &[&str]) {
         .status()
         .expect("docker");
     assert!(status.success(), "docker compose {args:?}");
+}
+
+// --- When Sekisho's hooks can't be reached ---
+
+/// Recreates only the `sekisho` service, with `fail_open` as the hooks the
+/// operator lets fail open (empty for none), and waits until it is up.
+pub fn recreate_sekisho(fail_open: &str) -> bool {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
+    Command::new("docker")
+        .args(["compose", "-f", file, "up", "-d", "--no-build", "--no-deps"])
+        .args(["--force-recreate", "--wait", "sekisho"])
+        .env("SEKISHO_E2E_FAIL_OPEN", fail_open)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+pub fn stop_sekisho() -> bool {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
+    Command::new("docker")
+        .args(["compose", "-f", file, "stop", "sekisho"])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Puts `sekisho` back as the stack has it if the test fails part way.
+pub struct RestoreSekisho;
+
+impl Drop for RestoreSekisho {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            recreate_sekisho("");
+        }
+    }
+}
+
+/// How the rendered config sets `hook`'s ("extAuthz" or "extProc") failure
+/// mode in each route: (route name, mode).
+pub fn failure_modes(config: &str, hook: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    // What comes before the first route is the config's `llm` section, which
+    // holds the model routes' policies.
+    for (at, route) in config.split("\n- name: ").enumerate() {
+        let name = match at {
+            0 => "llm",
+            _ => route.lines().next().unwrap_or_default(),
+        }
+        .to_owned();
+        let Some(at) = route.find(&format!("\n    {hook}:\n")) else {
+            continue;
+        };
+        let mode = route[at..]
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("failureMode: "))
+            .unwrap_or_default();
+        found.push((name, mode.to_owned()));
+    }
+    found
+}
+
+/// The gateway's config, once the model routes' policies (the config's `llm`
+/// section) have `hook` in `mode`.
+pub async fn config_where_models(hook: &str, mode: &str) -> String {
+    let start = Instant::now();
+    loop {
+        let config = gateway_config();
+        let seen = failure_modes(&config, hook);
+        if seen
+            .iter()
+            .any(|(name, m)| !name.starts_with("mcp-") && !name.starts_with("a2a.") && m == mode)
+        {
+            return config;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "no model route got {hook} {mode}: {seen:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 pub fn median(mut values: Vec<Duration>) -> Duration {

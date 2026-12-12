@@ -461,6 +461,57 @@ async fn a_refresh_rotates_and_the_old_tokens_then_fail() {
 }
 
 #[tokio::test]
+async fn the_revoked_list_says_which_tokens_it_was_asked_to_end_and_whether_they_were_live() {
+    let base = mocks().await;
+    let server = format!("{base}/mcp/gh/auth-oauth");
+    let (_, tokens) = sign_in(&base, &server, "a").await;
+    let access = tokens["access_token"].as_str().unwrap();
+    let refresh = tokens["refresh_token"].as_str().unwrap();
+    let revoke = |token: &str| {
+        reqwest::Client::new()
+            .post(format!("{base}/upstream-oauth/revoke"))
+            .form(&[("token", token.to_owned())])
+            .send()
+    };
+    let listed = || async {
+        reqwest::get(format!("{base}/upstream-oauth/revoked"))
+            .await
+            .unwrap()
+            .json::<Vec<Value>>()
+            .await
+            .unwrap()
+    };
+    let before = listed().await.len();
+
+    assert!(revoke(access).await.unwrap().status().is_success());
+    // Again, and one it never gave: asked, and not live.
+    assert!(revoke(access).await.unwrap().status().is_success());
+    assert!(
+        revoke("at-never-given")
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert!(revoke(refresh).await.unwrap().status().is_success());
+
+    let all = listed().await;
+    let new: Vec<(&str, bool)> = all[before..]
+        .iter()
+        .map(|e| (e["token"].as_str().unwrap(), e["live"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(
+        new,
+        [
+            (access, true),
+            (access, false),
+            ("at-never-given", false),
+            (refresh, true)
+        ]
+    );
+}
+
+#[tokio::test]
 async fn control_sets_lifetimes_scopes_refused_refreshes_and_extra_tokens() {
     let base = mocks().await;
     let server = format!("{base}/mcp/gh/auth-oauth/scope-a.b");

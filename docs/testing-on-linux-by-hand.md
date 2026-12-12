@@ -30,7 +30,7 @@ the easiest. On Windows, use WSL 2 with Docker Desktop:
 | Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:19` themselves; the end-to-end stack runs on Compose |
 | Memory | 8 GB or more | The end-to-end stack runs seven containers |
 | Disk | about 15 GB free | `target/`, the images, PostgreSQL |
-| Free ports on 127.0.0.1 | 18080, 3000, 5556, 18000 | The stack publishes Sekisho, agentgateway, Dex and the mock there |
+| Free ports on 127.0.0.1 | 18080, 3000, 3001, 5556, 18000 | The stack publishes Sekisho, two agentgateways, Dex and the mock there |
 | Network | crates.io, Docker Hub, `ghcr.io` | Crates and images download on first use |
 
 On Ubuntu or Debian:
@@ -256,7 +256,7 @@ Linux is proven when every check passes.
 | Catalog sync tests fail with `git 2.37 or later is needed` | The host's git is older (Ubuntu 22.04 has 2.34) | Install a newer git (on Ubuntu, the `git-core` PPA), then run again |
 | Catalog sync tests can't run `git http-backend` | git installed without its helpers | Install the distribution's full `git` package |
 | A gateway agent timing test fails once (`… not seen within 2s`) | A loaded machine; its windows are 2 to 3 seconds | Run `cargo test -p sekisho-gateway --test agent` alone; it is a bug only if it fails there too |
-| `docker compose up --wait` fails on a port | Something else holds 18080, 3000, 5556 or 18000 | Stop it, or run on another machine |
+| `docker compose up --wait` fails on a port | Something else holds 18080, 3000, 3001, 5556 or 18000 | Stop it, or run on another machine |
 | End-to-end tests refuse every environment save with 409 "kept in Git" | A stopped Git mode test left Git mode on | `docker compose -f e2e/docker-compose.yml down -v`, then `up` again |
 | Every end-to-end test fails at once with `Connection refused` on 127.0.0.1:18080 | The stack isn't up | Run the `up -d --wait` line first and check `ps` |
 | End-to-end tests get 404 where they expect 200, soon after creating an environment | The scale test ran earlier on this stack, and its 300 environments slow every config load | `down -v`, `up` again, and run the scale test only last |

@@ -34,7 +34,7 @@ the easiest.
 | Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:19` themselves; the end-to-end stack runs on Compose |
 | Memory | 8 GB or more | The end-to-end stack runs seven containers |
 | Disk | about 15 GB free | `target/`, the images, PostgreSQL |
-| Free ports on 127.0.0.1 | 18080, 3000, 5556, 18000 | The stack publishes Sekisho, agentgateway, Dex and the mock there |
+| Free ports on 127.0.0.1 | 18080, 3000, 3001, 5556, 18000 | The stack publishes Sekisho, two agentgateways, Dex and the mock there |
 | Network | crates.io, Docker Hub, `ghcr.io`, the npm registry | Crates, images and the coding tools download on first use |
 
 On Ubuntu or Debian:
@@ -102,7 +102,7 @@ stop timeout and log `shutting down`.
 | Many `postgres:19` (and `dex`) containers, running or stopped, in `docker ps --all` | A test run was stopped before its tests could remove their containers | The next test run removes those over two hours old. To remove them now, when no other test run is going: `docker rm --force --volumes $(docker ps --all --quiet --filter label=sekisho.test.started)` |
 | Catalog sync tests can't run `git http-backend` | git installed without its helpers | Install the distribution's full `git` package |
 | A gateway agent timing test fails once (`… not seen within 2s`) | A loaded machine; its windows are 2 to 3 seconds | Run `cargo test -p sekisho-gateway --test agent` alone; it is a bug only if it fails there too |
-| `docker compose up --wait` fails on a port | Something else holds 18080, 3000, 5556 or 18000 | Stop it, or run on another machine |
+| `docker compose up --wait` fails on a port | Something else holds 18080, 3000, 3001, 5556 or 18000 | Stop it, or run on another machine |
 | End-to-end tests refuse every environment save with 409 "kept in Git" | A stopped Git mode test left Git mode on | `make e2e-down`, then `make e2e` again |
 | End-to-end tests get 404 where they expect 200, soon after creating an environment | The scale test ran earlier on this stack, and its 300 environments slow every config load | `make e2e-down`, then `make e2e` again; run the scale test only last |
 | Docker problems on WSL 2 (no `/var/run/docker.sock`, `exec format error`) | Docker Desktop's setup for WSL | See [Testing on WSL 2](testing-on-wsl.md#troubleshooting) |

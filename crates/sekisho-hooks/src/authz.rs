@@ -14,7 +14,7 @@
 //! by someone who may use the environment (else 403 with a reason). For a
 //! session token: valid and unexpired, its session not ended and its user
 //! enabled (else 401 with a reason), and its user may use the environment
-//! (else 403 `no_access`). Then the model: a POST to a model endpoint (else
+//! (else 403 `no_access`, which an environment that doesn't exist gets too). Then the model: a POST to a model endpoint (else
 //! 404 `not_found`), naming a model the environment lists (else 404
 //! `model_not_found`, the same answer whether or not Sekisho has the model
 //! elsewhere), which the client's API reaches (else 400 `api_not_served`,
@@ -324,8 +324,10 @@ async fn decide_mcp(
             (payer, credential, env.name, key.personal_connections)
         }
         Authenticated::Session { user, session } => {
+            // An environment that doesn't exist gets the answer one the person
+            // may not use gets: the two must not be told apart (risk 11).
             let Some(env) = state.cache.environment(&env) else {
-                return Decision::Forbidden("wrong_environment");
+                return Decision::Forbidden("no_access");
             };
             if !can_use(&user.access, &env.access_groups) {
                 return Decision::Forbidden("no_access");
@@ -450,8 +452,10 @@ async fn decide_a2a(
             )
         }
         Authenticated::Session { user, .. } => {
+            // As on an MCP route: an environment that doesn't exist is one the
+            // person may not use.
             let Some(env) = state.cache.environment(&env) else {
-                return Decision::Forbidden("wrong_environment");
+                return Decision::Forbidden("no_access");
             };
             if !can_use(&user.access, &env.access_groups) {
                 return Decision::Forbidden("no_access");
@@ -545,8 +549,10 @@ async fn decide(
             (payer, env)
         }
         Authenticated::Session { user, .. } => {
+            // As on an MCP route: an environment that doesn't exist, or none
+            // named, is one the person may not use.
             let Some(env) = route.and_then(|env| state.cache.environment(&env)) else {
-                return Decision::Forbidden("wrong_environment");
+                return Decision::Forbidden("no_access");
             };
             if !can_use(&user.access, &env.access_groups) {
                 return Decision::Forbidden("no_access");

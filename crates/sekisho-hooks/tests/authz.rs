@@ -1831,3 +1831,90 @@ async fn a_request_body_cut_short_is_not_an_initialize() {
     assert_eq!(r.status, 200);
     assert_eq!(instructions_of(&r), None);
 }
+
+/// Risk 11: a signed-in person who may not use an environment is told the
+/// same of one that exists and one that doesn't, on every kind of route, so
+/// that the answer tells nobody which environments exist.
+#[tokio::test]
+async fn a_session_is_told_the_same_of_an_environment_that_does_not_exist() {
+    let app = hook().await;
+    let carol = person(&app.store, "carol@example.com", &["ops"]).await;
+    let (token, _) = session(&app, carol).await;
+    let authorization = bearer(&token);
+
+    // A model route: the gateway names the environment in a header.
+    let ask = |env: &'static str| {
+        let (app, authorization) = (&app, &authorization);
+        async move {
+            call_route(
+                app,
+                "POST",
+                PATH,
+                &[HeaderValue::from_static(env)],
+                &[HeaderValue::from_str(authorization).unwrap()],
+            )
+            .await
+        }
+    };
+    let (known, ghost) = (ask("data-team").await, ask("ghost-team").await);
+    assert_eq!(
+        (known.status, reason(&known)),
+        (403, "no_access"),
+        "{}",
+        known.text
+    );
+    assert_eq!(
+        (ghost.status, reason(&ghost)),
+        (403, "no_access"),
+        "{}",
+        ghost.text
+    );
+    assert_eq!(known.text, ghost.text, "a model route");
+
+    // An agent's route and its card.
+    for (known, ghost) in [
+        ("/env/data-team/a2a/triage", "/env/ghost-team/a2a/triage"),
+        (
+            "/env/data-team/a2a/triage/.well-known/agent-card.json",
+            "/env/ghost-team/a2a/triage/.well-known/agent-card.json",
+        ),
+    ] {
+        let a = mcp(&app, "POST", known, Some(&authorization), &[]).await;
+        let b = mcp(&app, "POST", ghost, Some(&authorization), &[]).await;
+        assert_eq!(
+            (a.status, reason(&a)),
+            (403, "no_access"),
+            "{known}: {}",
+            a.text
+        );
+        assert_eq!(
+            (b.status, reason(&b)),
+            (403, "no_access"),
+            "{ghost}: {}",
+            b.text
+        );
+        assert_eq!(a.text, b.text, "{known}");
+    }
+
+    // An MCP endpoint, with a token made for it.
+    let mut answers = Vec::new();
+    for env in ["data-team", "ghost-team"] {
+        let aud = format!("{ISSUER}/env/{env}/mcp");
+        let bound =
+            sekisho_testkit::people::rebound(&app.store, &app.secret_box, &token, &aud).await;
+        answers.push(
+            mcp(
+                &app,
+                "POST",
+                &format!("/env/{env}/mcp"),
+                Some(&bearer(&bound)),
+                &[],
+            )
+            .await,
+        );
+    }
+    for r in &answers {
+        assert_eq!((r.status, reason(r)), (403, "no_access"), "{}", r.text);
+    }
+    assert_eq!(answers[0].text, answers[1].text, "an MCP endpoint");
+}

@@ -104,7 +104,7 @@ JSON.
 | Status | `error` | When |
 |---|---|---|
 | 401 | `unauthorized` | No `Authorization: Bearer` credential, or a session token that isn't valid (`reason`: `invalid_token`, `token_expired`, `session_ended`) |
-| 403 | `forbidden` | The key or person may not use this environment (`reason`: `unknown_key`, `wrong_environment`, `revoked`, `expired`, `suspended`, `invalid` when the key's owner lost access, `no_access` for a session) |
+| 403 | `forbidden` | The key or person may not use this environment (`reason`: `unknown_key`, `wrong_environment` for a key, `revoked`, `expired`, `suspended`, `invalid` when the key's owner lost access, `no_access` for a session) |
 | 404 | `not_found` | Not a POST to a model endpoint |
 | 404 | `model_not_found` | The environment lists no model by that name, or the request names none. The answer is the same whether or not Sekisho has the model in another environment |
 | 400 | `api_not_served` | The client's API can't reach the model; the message names the APIs that can |
@@ -117,6 +117,11 @@ For example:
 {"error": "api_not_served",
  "message": "claude-sonnet-4-5 can't be reached through the Responses API; use the Anthropic Messages API or the Chat Completions API"}
 ```
+
+An environment that doesn't exist answers like one you may not use, so
+nobody can list environments by name. A person's session gets `no_access`
+for both, and a key gets `wrong_environment` for both, on the model, MCP
+and agent routes alike.
 
 Once a request passes Sekisho's checks, any error comes from agentgateway
 or the provider, as agentgateway relays it.
