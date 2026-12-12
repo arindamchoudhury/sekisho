@@ -158,6 +158,8 @@ e2e:
 	    --ignored --test-threads=1 --skip many_environments_add_no_latency
 	done
 	step "End-to-end scale (log: $(LOGS)/e2e-scale.log)"
+	# It holds 1,000 streams open, each a connection of the test's.
+	ulimit -S -n 4096
 	tests e2e-scale 1 cargo test -p sekisho-e2e --locked --test scale -- \
 	  --ignored --nocapture
 	step 'SIGTERM'

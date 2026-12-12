@@ -181,6 +181,19 @@ design target is a change live within 5 s:
 | 3,000 | 11.7 MB | **4.9–7.2 s**, median 5.2 s | **8.1 s** | 3.2 ms |
 
 So past about 1,500 environments, a change can take longer than the target.
+
+Servers and agents make each environment's share of the config larger. With
+five servers that sign people in and an agent in every environment it was
+about 14 KB, and at 300 environments (4.4 MB) one change was live after
+2.0–2.9 s and the last of a burst of 300 after 2.8 s. So the target is passed
+at far fewer environments than in the table; how many wasn't measured.
+
+On the same stack, 1,000 idle MCP streams spread over those environments
+took about a third of one CPU core in agentgateway and a quarter in Sekisho,
+and about 450 MiB more memory in agentgateway. agentgateway sends a
+keep-alive on each every second, which goes through Sekisho's stream hook.
+The hooks still added about 2.5 ms to a model call, a new environment was
+still live within 3 s, and no stream ended when the config reloaded.
 Quarantining a server, and connecting or disconnecting an account, don't wait
 for the config: Sekisho's check applies them. On Windows
 with Docker Desktop, share the file through a Docker volume, not a folder

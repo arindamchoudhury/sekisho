@@ -46,33 +46,6 @@ fn endpoint_at(base: &str, env: &str) -> String {
     format!("{base}/env/{env}/mcp")
 }
 
-/// The first answer to request `id` in `response`.
-async fn answer(mut response: reqwest::Response, id: i64) -> Value {
-    let stream = response
-        .headers()
-        .get("content-type")
-        .is_some_and(|v| v.to_str().unwrap().starts_with("text/event-stream"));
-    if !stream {
-        let text = response.text().await.unwrap();
-        return serde_json::from_str(&text).unwrap_or(Value::String(text));
-    }
-    let mut seen = String::new();
-    while let Some(chunk) = response.chunk().await.unwrap() {
-        seen.push_str(&String::from_utf8_lossy(&chunk));
-        for line in seen.lines() {
-            let Some(data) = line.strip_prefix("data:") else {
-                continue;
-            };
-            if let Ok(message) = serde_json::from_str::<Value>(data.trim())
-                && message["id"] == id
-            {
-                return message;
-            }
-        }
-    }
-    Value::String(seen)
-}
-
 impl Mcp {
     fn new(env: &str, token: &str) -> Self {
         Self {
@@ -115,7 +88,7 @@ impl Mcp {
             .get("mcp-session-id")
             .map(|v| v.to_str().unwrap().to_owned());
         let body = if id > 0 {
-            answer(response, id).await
+            mcp_answer(response, id).await
         } else {
             Value::Null
         };
@@ -2640,7 +2613,7 @@ async fn straight(url: &str, session: Option<&str>, message: Value) -> (Option<S
         .get("mcp-session-id")
         .map(|v| v.to_str().unwrap().to_owned());
     let body = match id {
-        Some(id) => answer(response, id).await,
+        Some(id) => mcp_answer(response, id).await,
         None => Value::Null,
     };
     (session, body)

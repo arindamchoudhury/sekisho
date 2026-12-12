@@ -191,6 +191,7 @@ for run in 1 2; do
     --skip many_environments_add_no_latency 2>&1 | tee e2e-$run.log
   grep 'test result' e2e-$run.log | awk '{p+=$4; f+=$6} END {print "run", '$run', "passed", p, "failed", f}'
 done
+ulimit -S -n 4096   # the scale test holds 1,000 connections open
 cargo test -p sekisho-e2e --locked --test scale -- --ignored --nocapture 2>&1 | tee e2e-scale.log
 ```
 

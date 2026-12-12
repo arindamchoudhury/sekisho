@@ -835,3 +835,30 @@ pub fn agent_card(url: &str) -> Value {
         "capabilities": {"streaming": true}, "skills": []
     })
 }
+
+/// The first answer to request `id` in `response`.
+pub async fn mcp_answer(mut response: reqwest::Response, id: i64) -> Value {
+    let stream = response
+        .headers()
+        .get("content-type")
+        .is_some_and(|v| v.to_str().unwrap().starts_with("text/event-stream"));
+    if !stream {
+        let text = response.text().await.unwrap();
+        return serde_json::from_str(&text).unwrap_or(Value::String(text));
+    }
+    let mut seen = String::new();
+    while let Some(chunk) = response.chunk().await.unwrap() {
+        seen.push_str(&String::from_utf8_lossy(&chunk));
+        for line in seen.lines() {
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            if let Ok(message) = serde_json::from_str::<Value>(data.trim())
+                && message["id"] == id
+            {
+                return message;
+            }
+        }
+    }
+    Value::String(seen)
+}
