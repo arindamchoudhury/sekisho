@@ -1067,3 +1067,18 @@ third-party detector optional) logged by default; either settable per
 environment to log, remove or block; findings recorded without the text;
 the rewrite mechanism settled in release 3's spike. In design 13 and 14,
 the README's release 3 row and `decisions.tsv`.
+
+## 2026-12-12: release 2 enforced settings cover traffic around the gateway (D330)
+
+The user answered the sweep's question 4 ("cover what tools send around
+the gateway"): D330, in design 13's enforced settings beside D304. Our
+calls: subscription and other-organization sign-ins, account connectors
+and synced skills and plugins off by default; the tool's telemetry, error
+and feedback reports to its vendor off by default, its OpenTelemetry
+export pointable at Sekisho's OTLP receiver (as ACH `a9d0384` relays
+metrics); each allowable per environment; auto-update left to the tool;
+the network as the documented backstop. Obot (`d8f648939`) turns
+claude.ai connectors off and pins the sign-in organization, but carries
+subscription traffic through its gateway. In design 13 and 14, the
+README's release 2 row and `decisions.tsv`. Left from the sweep: the
+TLS hybrid key exchange and D178's `ring`.

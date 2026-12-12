@@ -463,3 +463,8 @@ question 3.
    traffic (telemetry, error reports, feedback, account connectors and
    skill sync, personal subscription sign-ins such as Google's Ultra
    pilot in OpenCode and Pi), or only what section 13 lists today?
+   **Answered (the user, 2026-12-12): cover it in release 2 (D330).**
+   Our calls: sign-ins, account connectors and synced skills around the
+   gateway off by default; vendor telemetry, error and feedback reports
+   off by default, OpenTelemetry pointable at Sekisho; each allowable per
+   environment; auto-update left to the tool.

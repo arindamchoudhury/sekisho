@@ -3156,6 +3156,42 @@ Notes for releases 2 and 3, from the
     (github/copilot-cli#2893), and which Copilot CLI never runs from a
     plugin (#2540); controls that must hold stay at the gateway. ACH
     (`d74fb3c`) delivers no hooks.
+  - **They cover what a tool sends around the gateway (decided,
+    2026-12-12, D330).** A tool configured for Sekisho can still reach a
+    model, load tools or report to its vendor without passing Sekisho:
+    a personal subscription sign-in (Claude, ChatGPT in Codex, and from
+    2026-12-09 Google's AI Ultra pilot in OpenCode and Pi), signing in to
+    another organization, account connectors (claude.ai connectors) and
+    skills or plugins synced from a vendor account, and the tool's own
+    telemetry, error reports and feedback reports (Claude Code's
+    `SendFeedback`, HN 50788769). Found in the Hacker News sweep of
+    2026-12-12. How **(our calls)**:
+    - model access and content around the gateway (subscription and
+      other-organization sign-ins, account connectors, synced skills and
+      plugins) are off by default, since they skip budgets, audit and the
+      catalog; an admin can allow each per environment;
+    - a tool's reports to its vendor (telemetry, error reports, feedback)
+      are off by default where the tool lets an admin turn them off, since
+      they can carry paths and code; an admin can allow them. A tool's own
+      OpenTelemetry export can be pointed at Sekisho's OTLP receiver
+      (plan 6) instead, as ACH (`a9d0384`, `collect-tool-metrics.md`)
+      relays Claude Code's and Codex's metrics;
+    - auto-update stays the tool's default, since pinning it holds back
+      security fixes; an admin may pin it;
+    - where a tool can't enforce one of these, the docs say so and name
+      the network as the backstop (egress allowed only to Sekisho and the
+      tool's update host);
+    - the design work also checks whether claude.ai connectors load in a
+      Claude Code session using Sekisho's token, and whether Copilot CLI
+      offers Copilot Fusion with a custom provider.
+    Obot (`d8f648939`, `docs/device-management/claude-code.md`) turns
+    claude.ai connectors off with its managed MCP file unless an admin
+    sets `allowAllClaudeAiMcps`, and limits sign-in to one organization
+    with `forceLoginOrgUUID`; it also carries Claude and ChatGPT
+    subscription traffic through its own gateway, outside budgets.
+    Sekisho stops subscriptions around the gateway instead; carrying them
+    through it is a separate, later question. ACH (`a9d0384`) has no
+    enforced settings.
 - **ID-JAG has two halves.**
   - Accepting ID-JAGs at Sekisho's OAuth server (an RFC 7523 JWT bearer
     grant) means trusting the company's identity provider as an issuer
@@ -3596,6 +3632,15 @@ Each joins the later item it extends, so it shares that item's design work:
   `disableAllHooks` and Codex's hook approvals, wherever the tool lets an
   admin enforce them (2026-12-07, after Stroq's per-tool hook notes and
   Obot's device enforcement; section 11; D304).
+- Release 2's enforced settings also cover what a tool sends around the
+  gateway (2026-12-12, after the Hacker News sweep of that date; section
+  13; D330). How (our calls): subscription and other-organization
+  sign-ins, account connectors and synced skills and plugins off by
+  default; the tool's telemetry, error and feedback reports to its vendor
+  off by default, its OpenTelemetry export pointable at Sekisho; each
+  allowable per environment by an admin; auto-update left to the tool;
+  where a tool can't enforce, the docs say so and name the network as the
+  backstop.
 - Release 3's guardrails start with one-way redaction on the model
   route, then reversible placeholders restored in the answer as an
   opt-in per environment after a spike (2026-12-07, after Stroq's MCP
