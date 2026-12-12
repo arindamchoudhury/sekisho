@@ -1055,3 +1055,15 @@ at 0.05 and writes at 1.25 times input (Google's rates from 2027-01-12;
 the write price by hand, plan 6 checks how Gemini reports cache writes
 (agentgateway v1.8.1 reads none) and the catalog's Carbon price. In
 design 9.3 and 14, plan 6's index row and `decisions.tsv`.
+
+## 2026-12-12: release 3 checks MCP tool results (D329)
+
+The user answered the sweep's question 2 ("add a check on MCP tool results
+for hidden or agent-addressed text"): D329, release 3's guardrails check
+remote MCP servers' tool results, resources and prompts. Our calls: hidden
+content (hidden HTML, D168's hidden characters) removed and logged by
+default; text addressed to agents (an extendable pattern list, a
+third-party detector optional) logged by default; either settable per
+environment to log, remove or block; findings recorded without the text;
+the rewrite mechanism settled in release 3's spike. In design 13 and 14,
+the README's release 3 row and `decisions.tsv`.

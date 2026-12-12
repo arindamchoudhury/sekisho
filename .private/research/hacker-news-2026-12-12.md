@@ -447,6 +447,10 @@ question 3.
    3's guardrails a check of MCP tool results for hidden or
    agent-addressed text (block, redact or log), beside D305's redaction,
    or leave release 3's scope as it is?
+   **Answered (the user, 2026-12-12): add it to release 3 (D329).** Our
+   calls: hidden content removed and logged by default, text addressed to
+   agents logged by default, each settable per environment; findings
+   recorded without the text.
 3. **Gemini 4 cache prices (section 4).** Change Sekisho's fill-in cache
    ratios for Gemini 4 (read 0.05, write 1.25 from 2027-01-12) and check
    how writes are reported before that date, now as a small fix, or in

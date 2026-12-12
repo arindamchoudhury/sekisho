@@ -3204,6 +3204,37 @@ Notes for releases 2 and 3, from the
   none; none restores values. Masking doesn't touch source code, a
   coding agent's main exposure; it helps agents that read customer
   records.
+- **Release 3's guardrails also check MCP tool results for hidden or
+  agent-addressed text (decided, 2026-12-12, D329).** Remote MCP servers'
+  tool results, and the resources and prompts they return, pass through
+  Sekisho's MCP route, so Sekisho can read them before the agent does.
+  D296 and D297 drop servers' `instructions`, but text aimed at agents
+  also arrives as data: since GitLab 19.2 every work item page carries a
+  `display: none` block telling agents which tools are "required" (HN
+  50843712, 2026-12-10), with no opt-out. How **(our calls)**:
+  - two kinds of finding. Hidden content: HTML elements hidden from the
+    reader (`display: none`, `hidden`, `aria-hidden`, HTML comments) and
+    D168's critical hidden characters. Text addressed to agents: phrases
+    such as instructions to "AI agents", "assistants" or "LLMs", or to
+    ignore earlier instructions, from a pattern list admins can extend,
+    with a third-party detector as an option, as in Obot;
+  - hidden content is removed and the finding logged by default, since
+    no person reading the result would see it; text addressed to agents
+    is logged by default, since its patterns will match ordinary text.
+    Each environment can set either to log, remove or block, where block
+    turns the result into a tool error naming the check;
+  - each finding is recorded with the MCP tool call (who, environment,
+    server, tool, the check, the action), never with the text itself;
+  - how the MCP route rewrites a result (agentgateway's `mcpGuardrails`,
+    as D297 does for `initialize`, or Sekisho's hooks) is settled in
+    release 3's spike, with a streamed result checked as a whole before
+    it is passed on.
+  Pages a coding tool fetches itself reach Sekisho only inside the next
+  model request, so this check doesn't cover them; D305's model-route
+  guardrails could add them later. ACH (`a9d0384`) has no such check;
+  Obot (`d8f648939`) filters MCP tool results, resources and prompts
+  through third-party prompt-injection detectors and blocks, redacts or
+  logs; Sekisho's own checks for hidden content need no third party.
 - **The MCP Registry API** is still in preview upstream. Pin the version the
   endpoint implements.
 
@@ -3569,6 +3600,14 @@ Each joins the later item it extends, so it shares that item's design work:
   route, then reversible placeholders restored in the answer as an
   opt-in per environment after a spike (2026-12-07, after Stroq's MCP
   cloak; section 11; D305).
+- Release 3's guardrails also check MCP tool results, resources and
+  prompts for hidden or agent-addressed text (2026-12-12, after the
+  Hacker News sweep of that date: GitLab's hidden text for agents;
+  section 13; D329). How (our calls): hidden content (hidden HTML, D168's
+  hidden characters) removed and logged by default, text addressed to
+  agents (an extendable pattern list, a third-party detector optional)
+  logged by default, either settable per environment to log, remove or
+  block; findings recorded without the text.
 - A new agent's keys reach only read-only tools by their annotations,
   other tools are granted one at a time, and a tool not marked read-only
   needs its catalog entry owner's approval too (2026-12-07, after Snap's
