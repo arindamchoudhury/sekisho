@@ -2576,7 +2576,7 @@ real server and tools.
 - [x] **Step 5:** Record each risk's answer in the design. Run the
   workspace tests, clippy and the audit. Ask, then commit:
   `test(e2e): MCP and A2A with every coding tool; docs and status`
-- [ ] **Step 6:** Start the independent review (Global Constraints) over
+- [x] **Step 6:** Start the independent review (Global Constraints) over
   `<start>..HEAD`. Besides the Review Focus, it looks hard at these:
   - any path by which a Sekisho token, an upstream token or a challenge
     crosses a boundary in Global Constraints;
@@ -2624,3 +2624,24 @@ real server and tools.
 | 10: no oracle, stripped credentials, sealed secrets, checked addresses | 4, 7–13, 17 |
 | Risks 1, 10, 11, 14, and the gateway half of 12 | 2, then 17 |
 | Risk 3 | 16, 17 |
+
+## Independent review (2026-12-14)
+
+Fresh-context Opus (high effort), read-only, over `03737cf..3be0e50`, code
+and docs against the code. No Critical. Review Focus 1–9: seven hold; 5 and 8
+held only for exact-case keys. Important, fixed test first (D332):
+- I1: the A2A check read its keys by exact spelling only, so an agent whose
+  parser folds case or reads `task_id` could be told an ID, method or push
+  setting Sekisho never saw (`Params`, `ID`, `message.task_id`); a key spelled
+  another way is refused as `respelled_key`;
+- I2: a compressed answer, or one labelled JSON that isn't, was released with
+  its IDs unrecorded, so the caller couldn't use their own task; the route
+  asks for `accept-encoding: identity` and such an answer ends with 502
+  (`encoded_answer`, `unreadable_answer`);
+- docs: `docs/mcp.md` claimed a refresh before a 401 marks a connection (no
+  code does); `docs/a2a-agents.md`, `docs/gateway.md` and `docs/mcp.md` now
+  state the limits.
+Deferred minors (ledger `Review minor (deferred)` lines): an over-4-MiB
+message passes unread (D291), three connection lookups ignore the entry, a
+kept server can write a line that looks like another's heading, and the
+gateway's inner-route address check is by literal host (plan 8).

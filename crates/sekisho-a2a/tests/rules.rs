@@ -178,6 +178,47 @@ fn a_key_written_with_escapes_is_still_found() {
     assert_eq!(check(body.as_bytes(), true), Err(A2aRefusal::DuplicateKey));
 }
 
+/// A parser that matches keys whatever their case, or reads the proto
+/// spelling, would read these as the keys Sekisho reads (D290): the request
+/// is refused, so the agent never sees an ID or a method Sekisho didn't.
+#[test]
+fn a_key_spelled_another_way_is_refused() {
+    let exact = |s: &str| rules::inspect(s.as_bytes(), true);
+    for body in [
+        // The method and params, in another case.
+        r#"{"Method":"GetTask","method":"tasks/get","params":{"id":"mine"}}"#,
+        r#"{"method":"GetTask","Params":{"id":"anas"}}"#,
+        r#"{"method":"GetTask","params":{"id":"mine"},"PARAMS":{"id":"anas"}}"#,
+        // The task, in another case.
+        r#"{"method":"GetTask","params":{"id":"mine","ID":"anas"}}"#,
+        r#"{"method":"GetTask","params":{"Name":"tasks/anas"}}"#,
+        // The message's IDs, in another case or the proto spelling.
+        r#"{"method":"SendMessage","params":{"message":{"task_id":"anas"}}}"#,
+        r#"{"method":"SendMessage","params":{"message":{"TaskID":"anas"}}}"#,
+        r#"{"method":"SendMessage","params":{"message":{"context_id":"anas"}}}"#,
+        r#"{"method":"SendMessage","params":{"message":{"reference_task_ids":["anas"]}}}"#,
+        // The push configuration's holder, in another case.
+        r#"{"method":"SendMessage","params":{"message":{},"Configuration":{"pushNotificationConfig":{}}}}"#,
+        // `ſ` is `s` to some readers.
+        r#"{"method":"SendMessage","params":{"mesſage":{"taskId":"anas"}}}"#,
+    ] {
+        assert_eq!(exact(body).err(), Some(A2aRefusal::RespelledKey), "{body}");
+    }
+}
+
+#[test]
+fn the_exact_spellings_and_other_keys_pass() {
+    for body in [
+        r#"{"method":"GetTask","params":{"id":"t"}}"#,
+        r#"{"method":"SendMessage","params":{"message":{"taskId":"t","contextId":"c","referenceTaskIds":["r"],"messageId":"m"},"configuration":{"blocking":true}}}"#,
+        // Not a spelling of a key Sekisho reads.
+        r#"{"method":"GetTask","params":{"id":"t","historyLength":2,"tenant":"x"}}"#,
+        r#"{"method":"SendMessage","params":{"message":{"metadata":{"Task_Id":"just data"}}}}"#,
+    ] {
+        assert!(rules::inspect(body.as_bytes(), true).is_ok(), "{body}");
+    }
+}
+
 #[test]
 fn configuration_given_twice_is_refused_as_a_repeat() {
     let body = br#"{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{},"configuration":{"blocking":true},"configuration":{"pushNotificationConfig":{}}}}"#;
@@ -322,6 +363,7 @@ fn each_refusal_has_its_own_reason() {
         A2aRefusal::NotJson,
         A2aRefusal::Batch,
         A2aRefusal::DuplicateKey,
+        A2aRefusal::RespelledKey,
         A2aRefusal::MethodNotAllowed,
         A2aRefusal::PushNotifications,
         A2aRefusal::ListTasks,

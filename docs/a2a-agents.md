@@ -100,7 +100,11 @@ allowed.
 The body must be one JSON object, read the way the agent will read it: a
 batch, a repeated key at any depth (parsers differ on which one wins), more
 than 64 levels, invalid UTF-8, an empty body and anything after the object
-are refused too.
+are refused too. So is a key Sekisho reads (`method`, `params`, `id`, `name`,
+`message`, `configuration`, `taskId`, `contextId`, `referenceTaskIds`) spelled
+another way: in another case (`Params`, `ID`) or with underscores
+(`task_id`). Some agents' parsers read those as the same key, and Sekisho
+reads only the exact spelling.
 
 A refusal is 403 with:
 
@@ -109,7 +113,7 @@ A refusal is 403 with:
  "message": "this agent's version 1.0 doesn't take message/send"}
 ```
 
-`reason` is one of `not_json`, `batch`, `duplicate_key`,
+`reason` is one of `not_json`, `batch`, `duplicate_key`, `respelled_key`,
 `method_not_allowed`, `push_notifications` and `list_tasks`. The agent
 receives nothing.
 
@@ -143,7 +147,13 @@ signed-in session, reaches the same tasks. Each use renews an ID for 30 days.
 
 Sekisho reads each answer before the caller does. A JSON answer is held whole
 and a stream is read one event at a time, and the IDs are recorded before the
-event is released, so an ID reaches a caller only after it is theirs.
+event is released, so an ID reaches a caller only after it is theirs. Sekisho
+asks the agent for an uncompressed answer. If one comes compressed anyway
+(`Content-Encoding` other than `identity`), or says it is JSON and isn't, it
+couldn't be read, so the caller gets 502 (`encoded_answer` or
+`unreadable_answer`) and the agent should be looked at. An event of a stream
+whose data isn't JSON, and an answer of another type such as `text/plain`,
+name no IDs and pass.
 
 ## What the agent receives
 

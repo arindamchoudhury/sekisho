@@ -627,10 +627,10 @@ Sekisho asks each server the caller has an account at, in the background
 (the answer to the client isn't delayed). A connection is checked at most
 once every 10 minutes, however many replicas there are.
 
-- 401: Sekisho tries to refresh the token first; if the server won't, the
-  connection needs a sign-in, and the next session doesn't list that server
-  but offers `connect`, which names it. As for any 401, one within 30
-  seconds of connecting is ignored.
+- 401: the connection needs a sign-in at once (Sekisho doesn't try the
+  refresh token first), and the next session doesn't list that server but
+  offers `connect`, which names it. As for any 401, one within 30 seconds of
+  connecting is ignored.
 - 403 `insufficient_scope`, for scopes within the [cap](#scope-caps): the
   connection remembers them, as for a call.
 - Anything else, a slow server included, changes nothing.
@@ -650,8 +650,10 @@ like the one above, so they arrive in the session after the first:
 - Text over 4,096 UTF-16 units, or holding hidden characters (zero-width,
   bidirectional or tag characters), is kept as nothing.
 - The answer to `initialize` puts each kept server's text under a
-  `[<server>]` heading, in the order of the names, so a server can't pass
-  its text off as another's. The whole is at most 4,096 UTF-16 units. A text
+  `[<server>]` heading, in the order of the names, so a client can tell whose
+  text is whose. (A kept server can still write a line that looks like
+  another's heading inside its own text, so keep only servers you trust.)
+  The whole is at most 4,096 UTF-16 units. A text
   that doesn't fit whole is left out, not cut, and a last line names it.
 
 ## When a server says no

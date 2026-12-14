@@ -52,6 +52,8 @@ pub enum A2aRefusal {
     NotJson,
     Batch,
     DuplicateKey,
+    /// A key Sekisho reads, spelled another way (`Params`, `task_id`).
+    RespelledKey,
     MethodNotAllowed,
     PushNotifications,
     ListTasks,
@@ -64,6 +66,7 @@ impl A2aRefusal {
             A2aRefusal::NotJson => "not_json",
             A2aRefusal::Batch => "batch",
             A2aRefusal::DuplicateKey => "duplicate_key",
+            A2aRefusal::RespelledKey => "respelled_key",
             A2aRefusal::MethodNotAllowed => "method_not_allowed",
             A2aRefusal::PushNotifications => "push_notifications",
             A2aRefusal::ListTasks => "list_tasks",
@@ -78,6 +81,10 @@ impl A2aRefusal {
             }
             A2aRefusal::Batch => "Sekisho doesn't pass batches of requests to agents",
             A2aRefusal::DuplicateKey => "the request repeats a key, so it could be read two ways",
+            A2aRefusal::RespelledKey => {
+                "the request spells a key another way than the protocol does (another case, or \
+                 with underscores), which some agents read as the same key"
+            }
             A2aRefusal::MethodNotAllowed => "Sekisho doesn't pass this method to agents",
             A2aRefusal::PushNotifications => {
                 "Sekisho doesn't allow push notifications: an agent would send task updates \
@@ -324,14 +331,47 @@ fn method_of(call: &A2aCall) -> Option<&'static Method> {
     METHODS.iter().find(|m| m.name == call.method)
 }
 
-/// Whether `key`, in lower case and without `_`, holds
-/// `pushnotification`.
-fn is_push_key(key: &str) -> bool {
+/// A key as a lenient parser may read it: in lower case and without `_`
+/// (ProtoJSON also reads the proto spelling `task_id`; Go's and .NET's JSON
+/// readers match a key whatever its case). `ſ` is `s` to Go's reader.
+fn fold(key: &str) -> String {
     key.chars()
         .filter(|c| *c != '_')
         .flat_map(char::to_lowercase)
-        .collect::<String>()
-        .contains("pushnotification")
+        .map(|c| if c == 'ſ' { 's' } else { c })
+        .collect()
+}
+
+/// Whether `key`, in lower case and without `_`, holds
+/// `pushnotification`.
+fn is_push_key(key: &str) -> bool {
+    fold(key).contains("pushnotification")
+}
+
+/// The keys Sekisho reads in a request, by the object that holds them.
+const TOP_KEYS: [&str; 2] = ["method", "params"];
+const PARAMS_KEYS: [&str; 4] = ["id", "name", "message", "configuration"];
+const MESSAGE_KEYS: [&str; 3] = ["taskId", "contextId", "referenceTaskIds"];
+
+/// Whether `object` has a key that a lenient parser would read as one of
+/// `known` although it is spelled another way. Sekisho reads only the exact
+/// spelling, so the agent could be told something Sekisho never saw (D290).
+fn respelled(object: Option<&Value>, known: &[&str]) -> bool {
+    let Some(Value::Object(map)) = object else {
+        return false;
+    };
+    map.keys().any(|key| {
+        let folded = fold(key);
+        known.iter().any(|name| folded == fold(name) && key != name)
+    })
+}
+
+/// Whether the request spells any key Sekisho reads another way.
+fn has_respelled_key(value: &Value) -> bool {
+    let params = value.get("params");
+    respelled(Some(value), &TOP_KEYS)
+        || respelled(params, &PARAMS_KEYS)
+        || respelled(params.and_then(|p| p.get("message")), &MESSAGE_KEYS)
 }
 
 /// Whether any key at any depth of `value` is a push notification key.
@@ -346,6 +386,9 @@ fn has_push_key(value: &Value) -> bool {
 /// [`check`], keeping what it parsed.
 pub fn inspect(body: &[u8], caller_identity: bool) -> Result<(A2aCall, Value), A2aRefusal> {
     let value = parse(body)?;
+    if has_respelled_key(&value) {
+        return Err(A2aRefusal::RespelledKey);
+    }
     let name = value
         .get("method")
         .and_then(Value::as_str)

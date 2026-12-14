@@ -442,6 +442,10 @@ async fn each_refusal_says_why() {
             br#"{"method":"GetTask","method":"CancelTask"}"#.to_vec(),
             "duplicate_key",
         ),
+        (
+            br#"{"method":"GetTask","Params":{"id":"anas"}}"#.to_vec(),
+            "respelled_key",
+        ),
         (unknown.to_string().into_bytes(), "method_not_allowed"),
         (push.to_string().into_bytes(), "push_notifications"),
         (list.to_string().into_bytes(), "list_tasks"),
@@ -946,6 +950,53 @@ async fn an_answer_that_is_neither_json_nor_events_passes_as_it_is() {
         released(&next(&mut out).await.unwrap()),
         (b"some text".to_vec(), false)
     );
+}
+
+/// Nothing in a compressed answer, or in one that says it is JSON and isn't,
+/// can be read, so no ID in it would be recorded as the caller's: such an
+/// answer ends with a 502 instead of leaving the caller unable to use it.
+#[tokio::test]
+async fn an_answer_that_cannot_be_read_ends_instead_of_going_unrecorded() {
+    let rig = rig().await;
+    // Compressed: refused at its headers.
+    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+    tx.send(message(Request::ResponseHeaders(HttpHeaders {
+        headers: Some(HeaderMap {
+            headers: vec![
+                header(":status", "200"),
+                header("content-type", "application/json"),
+                header("content-encoding", "gzip"),
+            ],
+        }),
+        end_of_stream: false,
+    })))
+    .await
+    .unwrap();
+    assert_eq!(
+        immediate(&next(&mut out).await.unwrap()),
+        (
+            502,
+            json!({"error": "bad_gateway", "reason": "encoded_answer"})
+        )
+    );
+    // Said to be JSON, isn't.
+    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+    answer_headers(&tx, "application/json").await;
+    next(&mut out).await.unwrap();
+    chunk(&tx, b"\x1f\x8b not json", true).await;
+    assert_eq!(
+        immediate(&next(&mut out).await.unwrap()),
+        (
+            502,
+            json!({"error": "bad_gateway", "reason": "unreadable_answer"})
+        )
+    );
+    // An empty one names nothing and passes.
+    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+    answer_headers(&tx, "application/json").await;
+    next(&mut out).await.unwrap();
+    chunk(&tx, b"", true).await;
+    assert_eq!(released(&next(&mut out).await.unwrap()), (Vec::new(), true));
 }
 
 #[tokio::test]

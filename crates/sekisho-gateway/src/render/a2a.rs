@@ -137,6 +137,9 @@ fn call_route(
         ])
         .collect();
     let mut set = Map::new();
+    // The guard reads each answer to record its task IDs, which it can't in
+    // a compressed one: ask the agent for none, whatever the client asked.
+    set.insert("accept-encoding".into(), json!("'identity'"));
     if agent.caller_identity {
         // Overwrites whatever the client sent.
         set.insert(CALLER.into(), json!("extauthz.caller"));

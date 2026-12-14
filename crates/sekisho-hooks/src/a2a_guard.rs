@@ -92,6 +92,12 @@ impl A2aStream {
     pub async fn handle(&mut self, store: &Store, now: OffsetDateTime, message: Message) -> Step {
         match message {
             Message::ResponseHeaders(headers) => {
+                // The route asks for no encoding, but an agent (or a proxy
+                // in front of it) may compress anyway. Nothing could be read
+                // in such an answer, so no ID in it would be recorded.
+                if is_encoded(&headers) {
+                    return Step::Last(failed("encoded_answer"));
+                }
                 self.mode = mode_of(&headers);
                 Step::Send(answer(Message::ResponseHeaders(headers)))
             }
@@ -163,9 +169,14 @@ impl A2aStream {
         now: OffsetDateTime,
         answer: &[u8],
     ) -> Result<(), &'static str> {
-        // An answer that isn't JSON names nothing: the agent's own word.
-        let Ok(value) = serde_json::from_slice::<Value>(answer) else {
+        // An empty answer names nothing. One that says it is JSON and isn't
+        // can't be read, so an ID in it could not be recorded as the
+        // caller's: the answer ends rather than leaving them unable to use it.
+        if answer.iter().all(u8::is_ascii_whitespace) {
             return Ok(());
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(answer) else {
+            return Err("unreadable_answer");
         };
         self.remember(store, now, &value).await
     }
@@ -207,6 +218,12 @@ impl A2aStream {
             "unrecorded_ids"
         })
     }
+}
+
+/// Whether the answer says it is compressed or otherwise encoded.
+fn is_encoded(headers: &HttpHeaders) -> bool {
+    header(headers, "content-encoding")
+        .is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("identity"))
 }
 
 fn mode_of(headers: &HttpHeaders) -> Mode {

@@ -194,7 +194,9 @@ A server can also ask the *client* to open a web page (URL-mode
 elicitation), which would be a sign-in Sekisho never sees. Sekisho removes
 that mode from what the client declares when it connects, so a server has
 nothing to ask in, and replaces any such request that still comes with
-a refusal. Questions in a form pass unchanged.
+a refusal. A message or event larger than 4 MiB isn't read and passes as it
+is, so a server could still send such a request that big; the client had no
+way to say yes to it. Questions in a form pass unchanged.
 
 All of this is Sekisho's `extProc` hook on the MCP route, which reads the
 request body and each event of a streamed answer as it passes. For MCP it

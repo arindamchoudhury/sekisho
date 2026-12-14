@@ -375,6 +375,9 @@ async fn an_agent_told_who_calls_gets_a_token_that_verifies_and_one_that_isnt_ge
             .post(w.target(agent))
             .bearer_auth(&key)
             .header("x-sekisho-caller", "forged")
+            // The guard can't read a compressed answer: the agent is asked
+            // for none, whatever the caller asked.
+            .header("accept-encoding", "gzip, br")
             .json(&rpc("SendMessage", text("hi")))
             .send()
             .await
@@ -382,6 +385,9 @@ async fn an_agent_told_who_calls_gets_a_token_that_verifies_and_one_that_isnt_ge
         assert_eq!(forged.status(), StatusCode::OK);
     }
     let (told_calls, blind_calls) = (w.calls(told).await, w.calls(blind).await);
+    for call in told_calls.iter().chain(&blind_calls) {
+        assert_eq!(header(call, "accept-encoding"), Some("identity"), "{call}");
+    }
     assert_eq!(header(&blind_calls[0], "x-sekisho-caller"), None);
     let token = header(&told_calls[0], "x-sekisho-caller").expect("a caller token");
     assert_ne!(token, "forged");

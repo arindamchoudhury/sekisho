@@ -1756,6 +1756,19 @@ migrations **(our call** on the libraries).
     audiences for that reason. The body is parsed strictly. A repeated key is refused, because the agent
     could read the other copy, and so is a push key in any spelling
     protobuf's JSON accepts. The served card copies only named fields.
+    **Spelling and encoding (our calls, D332, 2026-12-14, plan 5's
+    independent review).** Sekisho reads only the exact spelling of the
+    keys it needs (`method`, `params`, `id`, `name`, `message`,
+    `configuration`, `taskId`, `contextId`, `referenceTaskIds`), but an
+    agent's parser may fold case (Go's `encoding/json`, .NET) or accept
+    protobuf's `task_id`, so it could be told an ID or method Sekisho never
+    saw, past D290 and the push refusal. A request that spells one of them
+    another way (any case, with underscores) is refused as `respelled_key`.
+    The route also asks the agent for an uncompressed answer
+    (`accept-encoding: identity`), and an answer with another
+    `Content-Encoding`, or one that says it is JSON and isn't, ends with
+    502, because its IDs could not be recorded and the caller would be
+    unable to use their own task.
   - **An admin can give an agent a credential (D267),** one header, stored
     sealed, such as ach-agent's shared secret. Catalogs never hold one.
   - **Tools (D268):** `ask_<agent>` takes a message and an optional
@@ -3837,6 +3850,12 @@ Each joins the later item it extends, so it shares that item's design work:
   v1.8.1 doesn't read.
 
 **Our calls, open to change:**
+
+- A2A requests that spell a key Sekisho reads another way (`Params`,
+  `task_id`) are refused as `respelled_key`, and answers that are
+  compressed or say they are JSON and aren't end with 502 (D332; section
+  9.8, plan 5's independent review, 2026-12-14). How: the agent route sets
+  `accept-encoding: identity`; the check folds case and `_` (and `ſ`).
 
 - Apache-2.0 licence.
 - Rust libraries: tokio, axum, tonic and prost, sqlx.

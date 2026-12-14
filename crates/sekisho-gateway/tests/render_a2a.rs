@@ -264,10 +264,10 @@ fn the_clients_credentials_and_sekisho_headers_never_reach_the_agent() {
     }
     // An agent that isn't told who calls never gets a caller header either.
     assert!(removed.contains(&"x-sekisho-caller"));
-    assert!(
-        call["policies"]["transformations"]["request"]
-            .get("set")
-            .is_none()
+    // Only the encoding is set: the guard can't read a compressed answer.
+    assert_eq!(
+        call["policies"]["transformations"]["request"]["set"],
+        json!({ "accept-encoding": "'identity'" })
     );
     assert!(
         call["policies"]["extAuthz"]["protocol"]["http"]["metadata"]
@@ -288,7 +288,7 @@ fn only_an_agent_told_who_calls_gets_the_caller_header() {
     let transformation = &call["policies"]["transformations"]["request"];
     assert_eq!(
         transformation["set"],
-        json!({ "x-sekisho-caller": "extauthz.caller" })
+        json!({ "accept-encoding": "'identity'", "x-sekisho-caller": "extauthz.caller" })
     );
     // Set, so a client's copy is overwritten; not removed after being set.
     assert!(
@@ -302,10 +302,9 @@ fn only_an_agent_told_who_calls_gets_the_caller_header() {
         "default(response.headers[\"x-sekisho-caller\"], \"\")"
     );
     let other = route(&doc, "a2a.data-team.weather");
-    assert!(
-        other["policies"]["transformations"]["request"]
-            .get("set")
-            .is_none()
+    assert_eq!(
+        other["policies"]["transformations"]["request"]["set"],
+        json!({ "accept-encoding": "'identity'" })
     );
 }
 
