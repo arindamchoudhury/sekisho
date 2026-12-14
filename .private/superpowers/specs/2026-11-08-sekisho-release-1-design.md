@@ -406,7 +406,14 @@ migrations **(our call** on the libraries).
 - **Sessions (our calls, 2026-11-12, plan 2).**
   - Access tokens are Ed25519 (EdDSA) JWTs naming the user and the session;
     from plan 5b they are ES384 JWTs **(decided, 2026-12-12, D327)**, each
-    key recording its algorithm, the switch made by a rotation.
+    key recording its algorithm, the switch made by a rotation. **How (our
+    calls, 2026-12-14, D343):** `jsonwebtoken` 11.1.0 with `p384` 0.13.1;
+    the algorithm comes from the stored key, never from a token's header;
+    ES384 costs about 1.7 ms to sign and 1.1 ms to verify against 40 µs for
+    EdDSA, so the hooks keep a bounded cache of verified tokens (10,000
+    entries); every replica must be upgraded before the first ES384 key
+    exists, since an older binary can't read it; and an agent that pinned
+    `EdDSA` for caller tokens must change at the switch (the docs say so).
     Signing keys are kept sealed in PostgreSQL and rotate every 30 days, and
     on demand by an admin. A new key is published a minute before it signs,
     so every replica knows it first; a retired key stays published for an
@@ -1112,6 +1119,19 @@ migrations **(our call** on the libraries).
   - a person's key with no limits reaches its whole environment, as
     today; an agent's key starts with its environment's read-only tools
     only (D306, section 9.14);
+  - **how plan 5b builds the limits (our calls, 2026-12-14, D337, D338):**
+    models, MCP and A2A entries and tools are stored as IDs and the server's
+    own tool names, fixed when the key is made (to change them, rotate). No
+    list means no limit and an empty list means nothing, never "all" (LiteLLM
+    treats an empty list as everything, which ACH measured). A removed
+    entry matches nothing. Errors: a model outside the list is
+    404 `model_not_found`, an A2A agent 404 "no such agent", a tool -32602
+    from the gateway. For MCP, `extAuthz` sends `x-sekisho-mcp-tools`
+    (`,*,` for no limit, `<target>/*` and `<target>/<tool>` tokens, or `,,`
+    for only `sekisho`), and one `require` rule on every inner route reads
+    it, so the config doesn't grow with keys; an edit that would make the
+    header past 64 KiB is refused. Tasks, prompts and resources of a server
+    whose tools are limited stay blocked (D258);
   - a limit is a list of names, and the key reaches what is in both the
     list and the environment, so dropping something from the environment
     drops it from every key; a name the environment doesn't have is
@@ -2740,16 +2760,26 @@ principals.
     `sek_` tokens with the same lifecycle and the same limits as any key
     (section 9.5), but always expiring within 90 days. Each key records the
     person who created it, and stops working (`invalid`) while that person
-    lacks Run on the agent, can't use the key's environment, or is disabled
-    or offboarded, so a leaver's copy of a secret dies with their access;
-    another Run holder issues a new one. In release 2, workload
+    lacks Run on the agent, can't use the key's environment, or is disabled,
+    and is **revoked** when they are offboarded (D336, 2026-12-14: revoked,
+    not only invalid, so a leaver who returns doesn't revive the copy of a
+    secret they made); another Run holder issues a new one. Agent keys never
+    use personal connections. Rotating makes a new key with the old one's
+    limits and ends the old one within 24 hours. In release 2, workload
     identity swaps a pod's or CI job's token for the agent's short-lived
     key, so no secret is stored. No OAuth client-credentials grant in
     release 1.
-  - **Starting a coding tool as the agent:** plan 5b settles how, preferring
-    a short-lived token that names both the agent and the person and ends
-    with the person's session (`sekisho use --as <agent>`), so no agent key
-    lands on a laptop.
+  - **Starting a coding tool as the agent (our call, 2026-12-14, D342):**
+    `sekisho token --as <agent>` and `sekisho run --as <agent>` exchange the
+    person's session (RFC 8693) for a token with `sub` = the agent, `act.sub`
+    = the person, `sid`, one environment and a `typ` of its own, at most an
+    hour and never past the session, so no agent key lands on a laptop. Every
+    request re-checks the session, Run, both parties' use of the environment
+    and the agent's rules; only the model and MCP paths accept it, and a
+    linked agent refuses it because an agent holds no Call (D341). This
+    reverses RFC 8693's order for Obot's `act` (Obot: `sub` = user,
+    `act` = agent): here the agent is the subject, because its access and
+    spend are what apply.
   - **Spend:** the agent's model calls are charged to the agent. Budgets can
     be set on an agent across all its environments or within one, as on a
     person (section 9.6). Work an agent does when called is charged to the
@@ -2763,10 +2793,40 @@ principals.
   - **Audit** names the agent on everything it does, with the key and the
     key's creator, and the caller of every call to it. Giving or taking Run,
     Call and Manage and putting agents in groups are admin changes.
-  - **Offboarding** a person lists the agent keys they created, which become
-    invalid; an agent whose only Manager leaves stays with the admins.
+  - **Offboarding** a person lists the agent keys they created, which are
+    revoked (D336), and, for each agent they held access to, who else holds
+    Run and Manage; an agent whose only Manager leaves stays with the admins.
   - **Plan 5b,** after plan 5, builds agents and narrower keys: Call needs
     plan 5's MCP endpoint and A2A client.
+  - **How plan 5b builds it (our calls, 2026-12-14, D334–D346;** research
+    `.private/research/plan-5b-*.md`**):**
+    - **D334:** an agent is a `users` row with `kind = 'agent'` plus an
+      `agents` row, so keys, groups, budgets, spend and the hooks' payer work
+      unchanged; the store enforces that it has no Dex identity, isn't an
+      admin, owns nothing and holds no access to agents.
+    - **D335:** Run, Call and Manage are rows for a user or a group name;
+      admins hold all three; only admins write Call rows or put agents in
+      groups.
+    - **D337, D338:** a key may list the models, MCP servers, A2A agents and
+      tools it reaches, as IDs and original tool names; no list is "no
+      limit", an empty list is "nothing"; `extAuthz` writes
+      `x-sekisho-mcp-tools`, which one `require` rule on every inner route
+      reads, so the gateway config doesn't grow with keys.
+    - **D339, D340:** an agent key reaches the tools that Sekisho's own
+      probes saw as read-only (`readOnlyHint` true, `destructiveHint` not
+      true; unknown is not read-only), plus tools granted to the agent. A
+      ratchet keeps a tool once seen not read-only out of the default. Every
+      grant needs the entry owner's (or an admin's) approval and is tied to
+      the definition's digest: a changed definition stops the grant until
+      it is approved again. An A2A entry counts as one non-read-only tool.
+    - **D341:** the caller token gains `kind` and `act`; a linked agent
+      always gets it; an agent principal holds no Call.
+    - **D343, D344:** see section 9.1 and D331.
+    - **D345:** audit is plan 6's; plan 5b emits `tracing` events named
+      `audit` where this section says audit records.
+    - **D346:** the limits and the read-only default are enforced in the
+      header and in `sekisho`'s own tools and A2A routes, not only in
+      `mcpAuthorization`.
 - **How the others do it:**
   - The Agentic Identity Broker registers an agent as an OAuth client that
     acts only for people who consented to it; its tokens name both. Sekisho's
@@ -2775,8 +2835,14 @@ principals.
   - ACH's agent identity is a made-up person in a `KeyGrant`, who must sign
     in by hand once; who may act as it is decided by Kubernetes RBAC on
     `KeyGrant`s. It has nothing like Call or Manage.
-  - Obot's API keys belong to people. Its Claude Tag runs as a service user,
-    one per Claude Environment; there is no general service account.
+  - Obot's API keys belonged to people when this section was written. Since
+    2026-11-17 (`983270cfb`, ADR `adr/2026-11-17-agent-identities.md`, read
+    2026-12-14 at `d8f648939`) it has general service accounts: a principal
+    of its own, created and keyed by admins only, matching no wildcard or
+    group, with scopes and server IDs per key, no maximum key life, and
+    keys that outlive an admin who copied them. Sekisho's differ in who may
+    Run, Call and Manage an agent, the 90-day cap, creator-bound keys and
+    the read-only default.
   - Databricks has service-principal User and Manager roles; Sekisho adds
     Call, because its agents can also be called.
 
@@ -2876,7 +2942,11 @@ principals.
     (changes already take about 5 s at 3,000 environments), and no
     explicit `backendTLS` on built-in providers. Not an admin setting;
   - an e2e test with a TLS mock provider proves the hybrid is what's
-    negotiated, at every agentgateway bump; the fork's patch is dropped
+    **offered** first, with a key share, at every agentgateway bump (our
+    call, 2026-12-14, D344: the server picks the negotiated group, and a
+    ClientHello recorder in the mock provider is the cheapest check of what
+    the client controls; a literal negotiated-group check with
+    `openssl s_server` is left unless the owner asks); the fork's patch is dropped
     at the first release that carries #4670;
   - Sekisho itself never calls a model provider, so its own fetches
     (rustls with `ring`, above) are unchanged; whether to move them to
@@ -3858,6 +3928,30 @@ Each joins the later item it extends, so it shares that item's design work:
   v1.8.1 doesn't read.
 
 **Our calls, open to change:**
+
+- Plan 5b's calls (2026-12-14; sections 9.14, 9.5, 9.1, 10): an agent is a
+  `users` row of kind `agent` plus an `agents` row (D334); Run, Call and
+  Manage are `agent_access` rows, admins hold all three, only admins write
+  Call or put agents in groups (D335); an agent key records its creator,
+  expires within 90 days, never uses personal connections, is invalid
+  while its creator lacks Run or can't use the environment, and is revoked
+  at the creator's offboarding, which changes 9.14's "become invalid"
+  (D336); a key's limits are IDs and tool names with no list meaning no
+  limit and an empty list meaning nothing (D337); `extAuthz` writes
+  `x-sekisho-mcp-tools` and one `require` rule reads it (D338); an agent
+  key reaches the read-only tools Sekisho's probes saw, plus granted ones,
+  with a ratchet and an A2A entry counting as one non-read-only tool
+  (D339); every grant needs the entry owner's or an admin's approval and
+  is tied to the definition's digest (D340, how we read D306); the caller
+  token gains `kind` and `act`, and an agent holds no Call (D341); `sekisho
+  token --as` and `run --as` use a delegated token that ends with the
+  person's session and Run (D342); ES384 details: a bounded cache of verified
+  tokens, all replicas upgraded together (D343); the hybrid is
+  proven as offered by a ClientHello recorder, not negotiated (D344, which
+  narrows D331's test);
+  audit is `tracing` events named `audit` until plan 6 (D345); the limits are enforced
+  in the header and in Sekisho's own tools and A2A routes, not only in
+  `mcpAuthorization` (D346).
 
 - An MCP server's answer, or one event of its stream, that grows past
   4 MiB before it ends is cut off with a 502 instead of passed unread; a
