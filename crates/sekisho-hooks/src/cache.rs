@@ -4,7 +4,7 @@
 //! change notifications from any replica.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use sekisho_core::access::Access;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
-use sekisho_core::session_token::PublicKey;
+use sekisho_core::session_token::{PublicKey, SessionClaims};
 use sekisho_store::{
     AuthSnapshot, ChangeKind, ConnectionKey, EnvAgent, EnvServer, ServerSignIn, Store, StoreError,
 };
@@ -24,6 +24,9 @@ use uuid::Uuid;
 /// How often the cache reloads even without notifications, in case one was
 /// lost.
 pub const SAFETY_NET: Duration = Duration::from_secs(30);
+
+/// How many verified session tokens the cache remembers (D343).
+pub const VERIFIED_TOKENS: usize = 10_000;
 
 /// What the hooks need to know about a key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +83,14 @@ struct Data {
     start: u64,
 }
 
+/// A session token whose signature was checked.
+struct VerifiedToken {
+    /// The key that signed it: the entry is dropped when that key is no
+    /// longer published.
+    kid: String,
+    claims: SessionClaims,
+}
+
 /// When a reload began, from [`AuthCache::begin_reload`].
 #[derive(Debug)]
 pub struct ReloadStart(u64);
@@ -93,6 +104,17 @@ pub struct AuthCache {
     loaded: Mutex<HashMap<Uuid, (u64, CachedUser)>>,
     /// How many reloads have begun.
     reloads: AtomicU64,
+    /// Session tokens whose signature was checked, by the SHA-256 of the
+    /// token (D343): ES384 costs about a millisecond a check, and a model
+    /// call is checked in `extAuthz` and again in `ext_proc`. Holds nothing
+    /// about the session or the person, which stay live on every request.
+    verified: Mutex<HashMap<[u8; 32], VerifiedToken>>,
+    /// How many tokens were verified in full, not found in `verified`.
+    verifications: AtomicU64,
+    /// When (Unix seconds) the verified tokens were last swept for expired
+    /// ones, and how many sweeps there were.
+    last_sweep: AtomicI64,
+    sweeps: AtomicU64,
     /// `SEKISHO_PUBLIC_URL`, every session token's `iss`.
     issuer: String,
     gateway_url: String,
@@ -124,6 +146,10 @@ impl AuthCache {
             data: RwLock::new(Arc::default()),
             loaded: Mutex::new(HashMap::new()),
             reloads: AtomicU64::new(0),
+            verified: Mutex::new(HashMap::new()),
+            verifications: AtomicU64::new(0),
+            last_sweep: AtomicI64::new(i64::MIN),
+            sweeps: AtomicU64::new(0),
             issuer,
             gateway_url,
         });
@@ -218,6 +244,15 @@ impl AuthCache {
             }
             *current = data;
         }
+        // A token of a key that is no longer published is verified (and
+        // refused) again.
+        {
+            let published = self.data();
+            self.verified
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|_, token| published.public_keys.contains_key(&token.kid));
+        }
         // The snapshot has everyone whose read began before it; those whose
         // read began later may be newer than it.
         self.loaded
@@ -286,6 +321,88 @@ impl AuthCache {
     /// Whether the session ended within the last 65 minutes.
     pub fn session_ended(&self, id: &Uuid) -> bool {
         self.data().ended_sessions.contains(id)
+    }
+
+    /// The claims of a session token whose signature was checked, by the
+    /// SHA-256 of the token: `None` if it wasn't, or it has expired at `now`,
+    /// or the key that signed it is no longer published. Only the signature
+    /// and the claims' time are remembered: who the person is, whether the
+    /// session ended and every other check still run on each request.
+    pub fn verified_token(&self, sha256: [u8; 32], now: OffsetDateTime) -> Option<SessionClaims> {
+        let published = self.data();
+        let mut verified = self.verified.lock().unwrap_or_else(PoisonError::into_inner);
+        let token = verified.get(&sha256)?;
+        if token.claims.exp <= now.unix_timestamp()
+            || !published.public_keys.contains_key(&token.kid)
+        {
+            verified.remove(&sha256);
+            return None;
+        }
+        Some(token.claims.clone())
+    }
+
+    /// Remembers that the signature of the session token with this SHA-256
+    /// was checked, for [`AuthCache::verified_token`]. Not a token that has
+    /// expired at `now` or whose key `kid` isn't published. At
+    /// [`VERIFIED_TOKENS`] entries, the expired ones go first (swept at most
+    /// once a second, so a cache full of live tokens isn't scanned on every
+    /// insert), then an arbitrary one: what is forgotten is only verified
+    /// again.
+    pub fn remember_token(
+        &self,
+        sha256: [u8; 32],
+        kid: &str,
+        claims: SessionClaims,
+        now: OffsetDateTime,
+    ) {
+        let now = now.unix_timestamp();
+        if claims.exp <= now || !self.data().public_keys.contains_key(kid) {
+            return;
+        }
+        let mut verified = self.verified.lock().unwrap_or_else(PoisonError::into_inner);
+        if verified.len() >= VERIFIED_TOKENS && !verified.contains_key(&sha256) {
+            if now.saturating_sub(self.last_sweep.load(Ordering::Relaxed)) >= 1 {
+                verified.retain(|_, token| token.claims.exp > now);
+                self.last_sweep.store(now, Ordering::Relaxed);
+                self.sweeps.fetch_add(1, Ordering::Relaxed);
+            }
+            if verified.len() >= VERIFIED_TOKENS
+                && let Some(evicted) = verified.keys().next().copied()
+            {
+                verified.remove(&evicted);
+            }
+        }
+        verified.insert(
+            sha256,
+            VerifiedToken {
+                kid: kid.to_owned(),
+                claims,
+            },
+        );
+    }
+
+    /// How many session tokens are remembered.
+    pub fn remembered_tokens(&self) -> usize {
+        self.verified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// How many times the remembered tokens were swept for expired ones, for
+    /// tests.
+    pub fn token_sweeps(&self) -> u64 {
+        self.sweeps.load(Ordering::Relaxed)
+    }
+
+    /// How many session tokens were verified in full (found in no cache), for
+    /// tests and diagnostics.
+    pub fn token_verifications(&self) -> u64 {
+        self.verifications.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn count_token_verification(&self) {
+        self.verifications.fetch_add(1, Ordering::Relaxed);
     }
 
     /// A published signing key by its `kid`.

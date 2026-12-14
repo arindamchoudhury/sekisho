@@ -117,10 +117,24 @@ async fn jwks_publishes_the_signing_keys() {
     );
     let keys = reply.json()["keys"].as_array().unwrap().clone();
     assert_eq!(keys.len(), 1);
+    // ES384 (D327): an EC key on P-384 with exactly these members.
     assert_eq!(
-        (keys[0]["kty"].as_str(), keys[0]["crv"].as_str()),
-        (Some("OKP"), Some("Ed25519"))
+        (
+            keys[0]["kty"].as_str(),
+            keys[0]["crv"].as_str(),
+            keys[0]["alg"].as_str(),
+            keys[0]["use"].as_str()
+        ),
+        (Some("EC"), Some("P-384"), Some("ES384"), Some("sig"))
     );
+    let mut members: Vec<&str> = keys[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    members.sort();
+    assert_eq!(members, ["alg", "crv", "kid", "kty", "use", "x", "y"]);
 
     // An issued token verifies with the published key.
     let s = t.session(ada()).await;
@@ -882,4 +896,78 @@ async fn dex_errors_reach_the_client_for_what_they_are() {
         assert_eq!(q["iss"], ISSUER);
         assert!(!q.contains_key("code"));
     }
+}
+
+/// A token's header `alg`.
+fn alg_of(token: &str) -> String {
+    use base64::Engine;
+    let header = token.split('.').next().unwrap();
+    let header: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header)
+            .unwrap(),
+    )
+    .unwrap();
+    header["alg"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_session_started_before_the_switch_keeps_working() {
+    use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
+    let t = setup().await;
+    // An install from before ES384 (D327): its one signing key is Ed25519.
+    sqlx::query("delete from signing_keys")
+        .execute(t.store.pool())
+        .await
+        .unwrap();
+    let old = SigningKey::generate_with(SigningAlgorithm::EdDsa);
+    sqlx::query(
+        "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
+         values ($1, 'EdDSA', $2, $3, $4)",
+    )
+    .bind(old.kid())
+    .bind(t.sb.seal(&old.private_bytes()))
+    .bind(old.public().key)
+    .bind(t.now() - Duration::days(3))
+    .execute(t.store.pool())
+    .await
+    .unwrap();
+    t.state.cache.reload(&t.store).await.unwrap();
+    let s = t.session(ada()).await;
+    assert_eq!(alg_of(&s.access), "EdDSA");
+    let sid = t.claims(&s.access).await.sid;
+
+    // The first start after the upgrade publishes an ES384 key at once...
+    assert!(
+        t.store
+            .rotate_signing_key(&t.sb, t.now(), false)
+            .await
+            .unwrap()
+    );
+    let jwks = t.get("/oauth/jwks").await.json();
+    let mut kinds: Vec<&str> = jwks["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["kty"].as_str().unwrap())
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, ["EC", "OKP"]);
+    // ...and until it signs, a minute later, the EdDSA key does: the
+    // session's refresh gets an EdDSA access token still, and the one issued
+    // before the switch verifies.
+    assert_eq!(t.claims(&s.access).await.sid, sid);
+    let mid = t.refreshed(&s.refresh).await;
+    assert_eq!(alg_of(&mid.access), "EdDSA");
+
+    // From then on a refresh gets an ES384 token, in the same session, and
+    // the tokens made before the switch verify until they expire.
+    t.advance(Duration::seconds(61));
+    let next = t.refreshed(&mid.refresh).await;
+    assert_eq!(alg_of(&next.access), "ES384");
+    assert_eq!(t.claims(&next.access).await.sid, sid);
+    t.advance(Duration::minutes(30));
+    assert_eq!(t.claims(&s.access).await.sid, sid);
+    assert_eq!(t.claims(&mid.access).await.sid, sid);
+    assert_eq!(t.claims(&next.access).await.sid, sid);
 }

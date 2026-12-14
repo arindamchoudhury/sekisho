@@ -427,3 +427,146 @@ async fn an_older_snapshot_never_replaces_a_newer_one() {
         "the older snapshot undid the newer one"
     );
 }
+
+// The verified-token cache (plan 5b, D343).
+
+fn claims(exp: i64) -> sekisho_core::session_token::SessionClaims {
+    sekisho_core::session_token::SessionClaims {
+        iss: ISSUER.into(),
+        sub: "0194c4f0-7b7e-7000-8000-000000000001".into(),
+        aud: sekisho_core::session_token::AUDIENCE.into(),
+        sid: "0194c4f0-7b7e-7000-8000-000000000002".into(),
+        client_id: "sekisho-cli".into(),
+        iat: exp - 3600,
+        exp,
+    }
+}
+
+#[tokio::test]
+async fn a_remembered_token_is_dropped_at_its_expiry() {
+    let (store, sb) = sekisho_testkit::store().await;
+    let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
+    sekisho_testkit::people::session_token(&store, &sb, ISSUER, alice).await;
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
+    let kid = store
+        .published_keys(OffsetDateTime::now_utc())
+        .await
+        .unwrap()[0]
+        .kid
+        .clone();
+    let now = OffsetDateTime::now_utc();
+    let exp = (now + time::Duration::minutes(10)).unix_timestamp();
+    let digest = [7u8; 32];
+    assert_eq!(cache.verified_token(digest, now), None);
+    cache.remember_token(digest, &kid, claims(exp), now);
+    assert_eq!(cache.verified_token(digest, now), Some(claims(exp)));
+    assert_eq!(cache.verified_token([8u8; 32], now), None);
+    // Valid for every second before `exp`, gone from `exp` on.
+    let last = OffsetDateTime::from_unix_timestamp(exp - 1).unwrap();
+    assert_eq!(cache.verified_token(digest, last), Some(claims(exp)));
+    let at_exp = OffsetDateTime::from_unix_timestamp(exp).unwrap();
+    assert_eq!(cache.verified_token(digest, at_exp), None);
+    assert_eq!(cache.remembered_tokens(), 0);
+    // A token of a key that isn't published isn't remembered at all.
+    cache.remember_token(digest, "0000000000000000", claims(exp), now);
+    assert_eq!(cache.verified_token(digest, now), None);
+    // Nor one that has expired already.
+    cache.remember_token(digest, &kid, claims(exp - 3600), now);
+    assert_eq!(cache.remembered_tokens(), 0);
+}
+
+#[tokio::test]
+async fn the_cache_is_bounded() {
+    let (store, sb) = sekisho_testkit::store().await;
+    let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
+    sekisho_testkit::people::session_token(&store, &sb, ISSUER, alice).await;
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
+    let kid = store
+        .published_keys(OffsetDateTime::now_utc())
+        .await
+        .unwrap()[0]
+        .kid
+        .clone();
+    let now = OffsetDateTime::now_utc();
+    let exp = (now + time::Duration::hours(1)).unix_timestamp();
+    let digest = |n: u32| {
+        let mut d = [0u8; 32];
+        d[..4].copy_from_slice(&n.to_be_bytes());
+        d
+    };
+    let limit = sekisho_hooks::cache::VERIFIED_TOKENS;
+    assert_eq!(limit, 10_000);
+    // A hundred short-lived entries and the rest long-lived fill it.
+    let short = (now + time::Duration::minutes(1)).unix_timestamp();
+    for n in 0..100 {
+        cache.remember_token(digest(n), &kid, claims(short), now);
+    }
+    for n in 100..limit as u32 {
+        cache.remember_token(digest(n), &kid, claims(exp), now);
+    }
+    assert_eq!(cache.remembered_tokens(), limit);
+    // Two minutes on, the expired ones make room first: nothing else goes.
+    let later = now + time::Duration::minutes(2);
+    cache.remember_token(digest(limit as u32), &kid, claims(exp), later);
+    assert_eq!(cache.remembered_tokens(), limit - 99);
+    assert_eq!(cache.verified_token(digest(0), later), None);
+    assert!(cache.verified_token(digest(100), later).is_some());
+    // Past the limit, entries are evicted rather than added.
+    for n in limit as u32 + 1..limit as u32 + 500 {
+        cache.remember_token(digest(n), &kid, claims(exp), later);
+    }
+    assert_eq!(cache.remembered_tokens(), limit);
+    // The newest is kept; what was evicted is simply verified again.
+    assert_eq!(
+        cache.verified_token(digest(limit as u32 + 499), later),
+        Some(claims(exp))
+    );
+}
+
+#[tokio::test]
+async fn a_full_cache_of_live_tokens_is_not_swept_on_every_insert() {
+    let (store, sb) = sekisho_testkit::store().await;
+    let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
+    sekisho_testkit::people::session_token(&store, &sb, ISSUER, alice).await;
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
+    let kid = store
+        .published_keys(OffsetDateTime::now_utc())
+        .await
+        .unwrap()[0]
+        .kid
+        .clone();
+    let now = OffsetDateTime::now_utc();
+    let exp = (now + time::Duration::hours(1)).unix_timestamp();
+    let digest = |n: u32| {
+        let mut d = [0u8; 32];
+        d[..4].copy_from_slice(&n.to_be_bytes());
+        d
+    };
+    let limit = sekisho_hooks::cache::VERIFIED_TOKENS as u32;
+    for n in 0..limit {
+        cache.remember_token(digest(n), &kid, claims(exp), now);
+    }
+    assert_eq!(cache.token_sweeps(), 0, "nothing is swept until it is full");
+    // Twice the limit again, all live and all in one second: one sweep, not
+    // one per insert, and the size holds.
+    for n in limit..limit * 2 {
+        cache.remember_token(digest(n), &kid, claims(exp), now);
+    }
+    assert_eq!(cache.token_sweeps(), 1);
+    assert_eq!(cache.remembered_tokens(), limit as usize);
+    // A second later the next insert may sweep again.
+    let later = now + time::Duration::seconds(2);
+    cache.remember_token(digest(limit * 2), &kid, claims(exp), later);
+    assert_eq!(cache.token_sweeps(), 2);
+    assert_eq!(cache.remembered_tokens(), limit as usize);
+    assert_eq!(
+        cache.verified_token(digest(limit * 2), later),
+        Some(claims(exp))
+    );
+}

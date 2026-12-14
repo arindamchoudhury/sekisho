@@ -219,6 +219,70 @@ async fn the_device_flow_signs_in() {
 
 #[tokio::test]
 #[ignore]
+async fn jwks_publishes_an_ec_p384_key() {
+    use base64::Engine;
+    // D327: tokens are ES384, and the JWKS publishes the key that signed
+    // this one as an EC key on P-384, with exactly the members RFC 7517 and
+    // RFC 7518 call for.
+    let (_, _, _, tokens) = member("jwks").await;
+    let header = tokens.access.split('.').next().unwrap();
+    let header: Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(header["alg"], "ES384", "{header}");
+    assert_eq!(header["typ"], "JWT", "{header}");
+    let reply = http()
+        .get(format!("{ADMIN}/oauth/jwks"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert_eq!(reply.headers()["content-type"], "application/jwk-set+json");
+    let jwks: Value = reply.json().await.unwrap();
+    let key = jwks["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["kid"] == header["kid"])
+        .unwrap_or_else(|| panic!("no key {} in {jwks}", header["kid"]));
+    let mut members: Vec<&str> = key
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    members.sort();
+    assert_eq!(members, ["alg", "crv", "kid", "kty", "use", "x", "y"]);
+    assert_eq!(key["kty"], "EC");
+    assert_eq!(key["crv"], "P-384");
+    assert_eq!(key["alg"], "ES384");
+    assert_eq!(key["use"], "sig");
+    // 48 bytes each, as 64 base64url characters.
+    for coordinate in ["x", "y"] {
+        assert_eq!(key[coordinate].as_str().unwrap().len(), 64, "{key}");
+    }
+    // A client holding only the published keys can check the token.
+    let published: Vec<_> = jwks["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| sekisho_core::session_token::PublicKey::from_jwk(k).expect("a usable JWK"))
+        .collect();
+    let claims = sekisho_core::session_token::verify(
+        &tokens.access,
+        |kid| published.iter().find(|k| k.kid == kid).cloned(),
+        ADMIN,
+        time::OffsetDateTime::now_utc(),
+    )
+    .unwrap_or_else(|e| panic!("the token doesn't verify: {e:?}"));
+    assert_eq!(claims.aud, "sekisho");
+}
+
+#[tokio::test]
+#[ignore]
 async fn a_session_without_access_is_refused_with_no_access() {
     let (env, _, _) = fresh_env("closed").await;
     let address = email("outsider");

@@ -5,6 +5,8 @@ use std::time::Duration as StdDuration;
 
 use sekisho_core::keys::hash_secret;
 use sekisho_core::names::{EnvName, ModelName};
+use sekisho_core::secret_box::SecretBox;
+use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
 use sekisho_store::{
     AuthFlow, ChangeKind, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode, NewConsent,
     RefreshCheck, Store,
@@ -659,11 +661,15 @@ async fn signing_keys_rotate_and_publish_ahead() {
         .unwrap()
         .expect("a key");
     assert_eq!(store.published_keys(t).await.unwrap(), [first.public()]);
-    let seed: Vec<u8> = sqlx::query_scalar("select seed_ciphertext from signing_keys")
-        .fetch_one(store.pool())
-        .await
-        .unwrap();
-    assert!(seed.windows(32).all(|w| w != first.seed()));
+    let (alg, sealed): (String, Vec<u8>) =
+        sqlx::query_as("select alg, seed_ciphertext from signing_keys")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(alg, "ES384");
+    assert_eq!(first.alg(), SigningAlgorithm::Es384);
+    // The private scalar is stored sealed, never as it is.
+    assert!(sealed.windows(48).all(|w| w != &first.private_bytes()[..]));
     assert!(
         !store
             .rotate_signing_key(&sb, t + Duration::days(1), false)
@@ -729,6 +735,230 @@ async fn signing_keys_rotate_and_publish_ahead() {
             .await
             .unwrap()
     );
+}
+
+/// A key made before the switch to ES384, as an upgraded install has it:
+/// stored `alg = 'EdDSA'`, signing since `not_before`.
+async fn stored_eddsa_key(store: &Store, sb: &SecretBox, not_before: OffsetDateTime) -> SigningKey {
+    let key = SigningKey::generate_with(SigningAlgorithm::EdDsa);
+    sqlx::query(
+        "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
+         values ($1, 'EdDSA', $2, $3, $4)",
+    )
+    .bind(key.kid())
+    .bind(sb.seal(&key.private_bytes()))
+    .bind(key.public().key)
+    .bind(not_before)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    key
+}
+
+async fn kids(store: &Store, at: OffsetDateTime) -> Vec<String> {
+    store
+        .published_keys(at)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|k| k.kid)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_eddsa_key_is_replaced_by_an_es384_key() {
+    let (store, sb) = common::store().await;
+    let t = t0();
+    let old = stored_eddsa_key(&store, &sb, t - Duration::days(3)).await;
+    // The key an upgraded install had is read back as it was made.
+    let loaded = store.active_signing_key(&sb, t).await.unwrap().unwrap();
+    assert_eq!(loaded.alg(), SigningAlgorithm::EdDsa);
+    assert_eq!(loaded.public(), old.public());
+    assert_eq!(store.published_keys(t).await.unwrap(), [old.public()]);
+
+    // Startup after the upgrade (not forced, three days into the old key's
+    // thirty) publishes an ES384 key at once, to sign a minute later.
+    let mut rx = store.listen().await.unwrap();
+    assert!(store.rotate_signing_key(&sb, t, false).await.unwrap());
+    assert_eq!(next_change(&mut rx).await, ChangeKind::SigningKeys);
+    let published = store.published_keys(t).await.unwrap();
+    assert_eq!(published.len(), 2);
+    let new = published
+        .iter()
+        .find(|k| k.kid != old.kid())
+        .expect("the new key")
+        .clone();
+    assert_eq!(new.alg, SigningAlgorithm::Es384);
+    assert_eq!(new.key.len(), 97);
+    assert!(published.contains(&old.public()));
+
+    // The EdDSA key signs until then, the ES384 key from then on.
+    let still = store
+        .active_signing_key(&sb, t + Duration::seconds(59))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(still.kid(), old.kid());
+    assert_eq!(still.alg(), SigningAlgorithm::EdDsa);
+    let switched = t + Duration::seconds(60);
+    let signing = store
+        .active_signing_key(&sb, switched)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(signing.kid(), new.kid);
+    assert_eq!(signing.alg(), SigningAlgorithm::Es384);
+    assert_eq!(signing.public(), new);
+
+    // The new key is stored sealed, in the table's own algorithm column.
+    let (alg, key_len): (String, i32) =
+        sqlx::query_as("select alg, length(public_x) from signing_keys where kid = $1")
+            .bind(&new.kid)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!((alg.as_str(), key_len), ("ES384", 97));
+
+    // The EdDSA key stays published 65 minutes after it stopped signing, so
+    // the access tokens it signed work for their hour.
+    assert!(
+        kids(&store, switched + Duration::minutes(64))
+            .await
+            .contains(&old.kid().to_owned())
+    );
+    let gone = switched + Duration::minutes(66);
+    assert_eq!(kids(&store, gone).await, std::slice::from_ref(&new.kid));
+    // The next rotation deletes it, and makes no key: the ES384 one is
+    // current.
+    assert!(!store.rotate_signing_key(&sb, gone, false).await.unwrap());
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("select kid, alg from signing_keys order by not_before")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows, [(new.kid.clone(), "ES384".to_owned())]);
+    // And a second startup straight after changes nothing.
+    assert!(!store.rotate_signing_key(&sb, gone, false).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_current_es384_key_is_not_replaced_again() {
+    let (store, sb) = common::store().await;
+    let t = t0();
+    assert!(store.rotate_signing_key(&sb, t, false).await.unwrap());
+    for hours in [1, 24, 24 * 29] {
+        assert!(
+            !store
+                .rotate_signing_key(&sb, t + Duration::hours(hours), false)
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(store.published_keys(t).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn replicas_rotating_at_once_make_one_key() {
+    let (store, sb) = common::store().await;
+    let t = t0();
+    let old = stored_eddsa_key(&store, &sb, t - Duration::days(1)).await;
+    let rotate = || store.rotate_signing_key(&sb, t, false);
+    let (a, b, c) = tokio::join!(rotate(), rotate(), rotate());
+    assert_eq!(
+        [a.unwrap(), b.unwrap(), c.unwrap()]
+            .iter()
+            .filter(|made| **made)
+            .count(),
+        1
+    );
+    let published = store.published_keys(t).await.unwrap();
+    assert_eq!(published.len(), 2, "the old key and one ES384 key");
+    let es384 = published
+        .iter()
+        .filter(|k| k.alg == SigningAlgorithm::Es384)
+        .count();
+    assert_eq!(es384, 1);
+    assert!(published.contains(&old.public()));
+}
+
+#[tokio::test]
+async fn a_stored_key_of_the_wrong_length_is_an_error_not_a_panic() {
+    let (store, sb) = common::store().await;
+    let t = t0();
+    // The table refuses a public key of the wrong length for its algorithm.
+    for (alg, public) in [
+        ("EdDSA", vec![1u8; 31]),
+        ("EdDSA", vec![1u8; 97]),
+        ("ES384", vec![4u8; 96]),
+        ("ES384", vec![4u8; 98]),
+        ("ES384", [vec![2u8], vec![1u8; 96]].concat()),
+        ("ES384", vec![1u8; 32]),
+        ("RS256", vec![1u8; 32]),
+    ] {
+        let refused = sqlx::query(
+            "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
+             values ('0123456789abcdef', $1, $2, $3, now())",
+        )
+        .bind(alg)
+        .bind(sb.seal(&[1; 48]))
+        .bind(&public)
+        .execute(store.pool())
+        .await;
+        assert!(refused.is_err(), "{alg} with {} bytes", public.len());
+    }
+
+    // A private part of the wrong length, sealed under the right key, is an
+    // error when the key is loaded, never a panic.
+    let key = SigningKey::generate();
+    for (alg, sealed_len) in [("ES384", 32), ("ES384", 47), ("ES384", 49), ("EdDSA", 48)] {
+        sqlx::query("delete from signing_keys")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let public = match alg {
+            "ES384" => key.public().key,
+            _ => {
+                SigningKey::generate_with(SigningAlgorithm::EdDsa)
+                    .public()
+                    .key
+            }
+        };
+        sqlx::query(
+            "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
+             values ('0123456789abcdef', $1, $2, $3, $4)",
+        )
+        .bind(alg)
+        .bind(sb.seal(&vec![9u8; sealed_len]))
+        .bind(public)
+        .bind(t - Duration::hours(1))
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let err = store.active_signing_key(&sb, t).await.unwrap_err();
+        // Nothing of the key in the message.
+        assert!(!err.to_string().contains("0909"), "{err}");
+    }
+
+    // A public key row whose point is not on the curve is an error too, in
+    // the published keys and in the snapshot the hooks load.
+    sqlx::query("delete from signing_keys")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let mut off_curve = vec![4u8];
+    off_curve.extend([1u8; 96]);
+    sqlx::query(
+        "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
+         values ('0123456789abcdef', 'ES384', $1, $2, $3)",
+    )
+    .bind(sb.seal(&[9; 48]))
+    .bind(off_curve)
+    .bind(t - Duration::hours(1))
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(store.published_keys(t).await.is_err());
+    assert!(store.auth_snapshot(t).await.is_err());
 }
 
 #[tokio::test]

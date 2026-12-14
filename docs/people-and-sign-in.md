@@ -103,8 +103,8 @@ access token that merely expires during a stream doesn't cut it.
 
 ### Checking a session token
 
-An access token is a JWT signed with EdDSA (Ed25519), with a `kid` in its
-header and these claims:
+An access token is a JWT signed with ES384 (ECDSA on P-384 with SHA-384,
+RFC 7518), with a `kid` in its header and these claims:
 
 | Claim | Value |
 |---|---|
@@ -115,14 +115,31 @@ header and these claims:
 | `client_id` | the client that signed in, such as `sekisho-cli` |
 | `iat`, `exp` | issued at, and an hour later; Sekisho allows no leeway |
 
-The public keys are at `/oauth/jwks`. A valid signature isn't the whole
-check: Sekisho also refuses a token whose session has ended or whose person
-is disabled, which only Sekisho knows.
+The public keys are at `/oauth/jwks`, each as an EC key on P-384 with exactly
+these members: `kty` `EC`, `crv` `P-384`, `use` `sig`, `alg` `ES384`, `kid`,
+and `x` and `y` of 48 bytes each (64 base64url characters, leading zeros
+kept). The signature is the fixed 96 bytes RFC 7518 describes, not DER. A
+client takes the algorithm from the key it finds by `kid`, never from the
+token's header: a token whose `alg` isn't its key's is refused, as are
+`none` and every other algorithm. A valid signature isn't the whole check:
+Sekisho also refuses a token whose session has ended or whose person is
+disabled, which only Sekisho knows. A token whose signature was checked is
+remembered by the hooks until it expires or its key stops being published
+(up to 10,000 tokens), so one model call is not checked twice; the session
+and the person are still checked on every request.
 
 Sekisho rotates the signing key every 30 days by itself: the new key is
 published a minute before it signs, and a retired key stays published for
 65 minutes, past the last token it signed. `POST
 /api/v1/signing-keys/rotate` rotates it now, the same way.
+
+Each signing key records its algorithm, so the next change of algorithm is a
+rotation too. Installs from before ES384 signed with Ed25519 (`EdDSA`): the
+first `sekisho serve` after the upgrade makes an ES384 key at once, it signs
+a minute later, and the Ed25519 key stays published for 65 minutes after
+that, so a session that started before the upgrade keeps working: its access
+token verifies until it expires, and its next refresh gets an ES384 one.
+Nobody signs in again.
 
 ## The first admin
 

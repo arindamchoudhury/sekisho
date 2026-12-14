@@ -3591,6 +3591,7 @@ dependencies = [
  "ed25519-dalek",
  "ipnet",
  "jsonwebtoken",
+ "p384",
  "rand 0.10.3",
  "serde",
  "serde_json",

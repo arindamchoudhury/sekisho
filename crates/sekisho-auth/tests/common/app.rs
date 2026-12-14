@@ -389,13 +389,7 @@ impl T {
             .as_array()
             .unwrap()
             .iter()
-            .map(|k| {
-                let x = URL_SAFE_NO_PAD.decode(k["x"].as_str().unwrap()).unwrap();
-                PublicKey {
-                    kid: k["kid"].as_str().unwrap().to_owned(),
-                    x: x.try_into().unwrap(),
-                }
-            })
+            .map(|k| PublicKey::from_jwk(k).expect("a JWK Sekisho signs with"))
             .collect();
         verify(
             access,

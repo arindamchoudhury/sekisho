@@ -200,9 +200,9 @@ a signed token that says who is calling, so it can serve each person their
 own data. Without it the agent sees only Sekisho. Sekisho overwrites the
 header on every call, so a caller can't forge it.
 
-The token is a JWT: algorithm `EdDSA`, header `typ` `sekisho-caller+jwt`, and
-a `kid` naming one of the keys in Sekisho's JWKS at
-`SEKISHO_PUBLIC_URL/oauth/jwks`. It lasts 120 seconds and holds:
+The token is a JWT: algorithm `ES384` (ECDSA on P-384 with SHA-384), header
+`typ` `sekisho-caller+jwt`, and a `kid` naming one of the keys in Sekisho's
+JWKS at `SEKISHO_PUBLIC_URL/oauth/jwks`. It lasts 120 seconds and holds:
 
 | Claim | Is |
 |---|---|
@@ -230,7 +230,7 @@ def caller(token: str) -> dict:
         raise PermissionError("not a caller token")
     key = keys.get_signing_key_from_jwt(token).key
     return jwt.decode(
-        token, key, algorithms=["EdDSA"],
+        token, key, algorithms=["ES384"],
         audience=MY_URL, issuer=ISSUER,
         options={"require": ["exp", "iss", "aud", "sub"]},
     )
@@ -238,6 +238,16 @@ def caller(token: str) -> dict:
 
 Without the `typ` check, a session token Sekisho signed for someone could
 pass as a caller token; without `aud`, a token made for another agent could.
+Name the algorithm in `algorithms`, as above, and never read it from the
+token.
+
+**An agent that pinned `EdDSA` must change to `ES384`.** Sekisho's keys were
+Ed25519 before this release. Upgrading makes an ES384 key that signs a minute
+after the first `sekisho serve` starts, and a server keeps the key it signs
+with for up to 30 seconds more, so for about a minute and a half after an
+upgrade a caller token may still be `EdDSA`. An agent that
+allows both for that long (`algorithms=["ES384", "EdDSA"]` in the sample
+above) sees no failed call, and can drop `EdDSA` afterwards.
 The signing key is read at most every 30 seconds, so a key that was just
 retired may still sign for up to 30 seconds; Sekisho keeps retired keys in
 the JWKS for longer than a token lives. A `ListTasks` call arrives only for an

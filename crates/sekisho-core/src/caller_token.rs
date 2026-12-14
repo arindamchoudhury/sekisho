@@ -1,9 +1,10 @@
 //! Caller tokens (D266): what Sekisho tells an A2A agent about who is
-//! calling, only when the agent's entry has `caller_identity` on. An EdDSA
-//! JWT signed with the session keys, so an agent checks it against Sekisho's
-//! JWKS. It lives 120 seconds, is for one agent (`aud` is the entry's URL)
-//! and holds the user ID and environment, plus the key's ID for a key: no
-//! email, name or groups.
+//! calling, only when the agent's entry has `caller_identity` on. An ES384
+//! JWT (D327) signed with the session keys, so an agent checks it against
+//! Sekisho's JWKS; for a minute or so after an upgrade the key that signs may
+//! still be an Ed25519 one, and the header's `alg` says which. It lives 120
+//! seconds, is for one agent (`aud` is the entry's URL) and holds the user ID
+//! and environment, plus the key's ID for a key: no email, name or groups.
 //!
 //! Its header `typ` is `sekisho-caller+jwt`, not `JWT`, so Sekisho's own
 //! [`session_token::verify`] and [`session_token::verify_for_resource`]
@@ -12,12 +13,12 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
+use jsonwebtoken::{Header, Validation};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
 use crate::keys::os_random;
-use crate::session_token::{PublicKey, SigningKey, TokenError};
+use crate::session_token::{PublicKey, SigningKey, TokenError, pinned_key};
 
 /// How long a caller token works.
 pub const CALLER_LIFETIME: Duration = Duration::seconds(120);
@@ -70,20 +71,21 @@ impl CallerClaims {
     }
 }
 
-/// Signs `claims` with `key`: header `alg: EdDSA`, `typ:` [`TYP`] and the
-/// key's `kid`.
+/// Signs `claims` with `key`: header `alg` of the key's algorithm, `typ:`
+/// [`TYP`] and the key's `kid`.
 pub fn issue(key: &SigningKey, claims: &CallerClaims) -> String {
-    let mut header = Header::new(Algorithm::EdDSA);
+    let mut header = Header::new(key.alg().jwt());
     header.typ = Some(TYP.to_owned());
     header.kid = Some(key.kid().to_owned());
     jsonwebtoken::encode(&header, claims, &key.encoding_key())
-        .expect("an Ed25519 seed always signs, and the claims always serialize")
+        .expect("a signing key always signs, and the claims always serialize")
 }
 
 /// How an agent checks a caller token at `now`, which Sekisho's tests do the
-/// same way: EdDSA and `typ` [`TYP`], signed by the key the `kid` names,
-/// `iss` as expected, `aud` exactly `audience` (the agent's own URL) and
-/// `exp` after `now` with no leeway.
+/// same way: `typ` [`TYP`], signed with the algorithm of the key the `kid`
+/// names (never the token's say-so, RFC 8725), `iss` as expected, `aud`
+/// exactly `audience` (the agent's own URL) and `exp` after `now` with no
+/// leeway.
 pub fn verify(
     token: &str,
     key: impl Fn(&str) -> Option<PublicKey>,
@@ -91,26 +93,17 @@ pub fn verify(
     audience: &str,
     now: OffsetDateTime,
 ) -> Result<CallerClaims, TokenError> {
-    let header = jsonwebtoken::decode_header(token).map_err(|_| TokenError::Malformed)?;
-    if header.alg != Algorithm::EdDSA || header.typ.as_deref() != Some(TYP) {
-        return Err(TokenError::Invalid);
-    }
-    let kid = header.kid.ok_or(TokenError::Invalid)?;
-    let public = key(&kid).ok_or(TokenError::UnknownKey)?;
-    let mut validation = Validation::new(Algorithm::EdDSA);
+    let public = pinned_key(token, TYP, key)?;
+    let mut validation = Validation::new(public.alg.jwt());
     validation.leeway = 0;
     // Checked below against `now`, not the system clock.
     validation.validate_exp = false;
     validation.set_issuer(&[issuer]);
     validation.set_audience(&[audience]);
     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-    let claims = jsonwebtoken::decode::<CallerClaims>(
-        token,
-        &DecodingKey::from_ed_der(&public.x),
-        &validation,
-    )
-    .map_err(|_| TokenError::Invalid)?
-    .claims;
+    let claims = jsonwebtoken::decode::<CallerClaims>(token, &public.decoding_key(), &validation)
+        .map_err(|_| TokenError::Invalid)?
+        .claims;
     if claims.exp <= now.unix_timestamp() {
         return Err(TokenError::Expired);
     }
@@ -125,11 +118,12 @@ pub fn unverified_claims(token: &str) -> Option<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
+    use jsonwebtoken::Algorithm;
     use serde_json::json;
     use time::macros::datetime;
 
     use super::*;
-    use crate::session_token::{self, SessionClaims};
+    use crate::session_token::{self, SessionClaims, SigningAlgorithm};
 
     const ISSUER: &str = "https://sekisho.test";
     const USER: &str = "0194c4f0-7b7e-7000-8000-000000000001";
@@ -159,7 +153,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             header,
-            json!({"alg": "EdDSA", "typ": "sekisho-caller+jwt", "kid": key.kid()})
+            json!({"alg": "ES384", "typ": "sekisho-caller+jwt", "kid": key.kid()})
         );
         let body = unverified_claims(&token).unwrap();
         let mut names: Vec<&str> = body
@@ -222,6 +216,139 @@ mod tests {
             verify(&token, only(&key), ISSUER, AGENT, now() + CALLER_LIFETIME),
             Err(TokenError::Expired)
         );
+    }
+
+    #[test]
+    fn the_signature_is_a_fixed_96_byte_es384_one() {
+        let key = SigningKey::generate();
+        let token = issue(&key, &claims(None));
+        let signature = token.rsplit('.').next().unwrap();
+        assert_eq!(URL_SAFE_NO_PAD.decode(signature).unwrap().len(), 96);
+    }
+
+    #[test]
+    fn an_eddsa_key_still_signs_caller_tokens_during_the_switch() {
+        let key = SigningKey::generate_with(SigningAlgorithm::EdDsa);
+        let token = issue(&key, &claims(None));
+        let header: serde_json::Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(token.split('.').next().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(header["alg"], "EdDSA");
+        assert_eq!(header["typ"], TYP);
+        assert!(verify(&token, only(&key), ISSUER, AGENT, now()).is_ok());
+    }
+
+    #[test]
+    fn the_algorithm_comes_from_the_key_not_the_token() {
+        let es = SigningKey::generate();
+        let ed = SigningKey::generate_with(SigningAlgorithm::EdDsa);
+        let body = serde_json::to_value(claims(None)).unwrap();
+        let part = |v: &serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
+        let sign = |key: &SigningKey, header: serde_json::Value| {
+            let message = format!("{}.{}", part(&header), part(&body));
+            let signature = jsonwebtoken::crypto::sign(
+                message.as_bytes(),
+                &key.encoding_key(),
+                key.alg().jwt(),
+            )
+            .unwrap();
+            format!("{message}.{signature}")
+        };
+        let header = |alg: &str, kid: &str| json!({"alg": alg, "typ": TYP, "kid": kid});
+        // An EdDSA token under an ES384 key's kid, and the other way round.
+        assert_eq!(
+            verify(
+                &sign(&ed, header("EdDSA", es.kid())),
+                only(&es),
+                ISSUER,
+                AGENT,
+                now()
+            ),
+            Err(TokenError::Invalid)
+        );
+        assert_eq!(
+            verify(
+                &sign(&es, header("ES384", ed.kid())),
+                only(&ed),
+                ISSUER,
+                AGENT,
+                now()
+            ),
+            Err(TokenError::Invalid)
+        );
+        // Other algorithms, and HMAC keyed with the public point.
+        for alg in ["ES256", "RS256"] {
+            let t = format!(
+                "{}.{}.{}",
+                part(&header(alg, es.kid())),
+                part(&body),
+                "AAAA"
+            );
+            assert_eq!(
+                verify(&t, only(&es), ISSUER, AGENT, now()),
+                Err(TokenError::Invalid),
+                "{alg}"
+            );
+        }
+        for alg in [Algorithm::HS256, Algorithm::HS384] {
+            let mut h = Header::new(alg);
+            h.typ = Some(TYP.to_owned());
+            h.kid = Some(es.kid().to_owned());
+            let t = jsonwebtoken::encode(
+                &h,
+                &claims(None),
+                &jsonwebtoken::EncodingKey::from_secret(&es.public().key),
+            )
+            .unwrap();
+            assert_eq!(
+                verify(&t, only(&es), ISSUER, AGENT, now()),
+                Err(TokenError::Invalid),
+                "{alg:?}"
+            );
+        }
+        // `alg: none`, and algorithms jsonwebtoken doesn't know (ES512 is
+        // one), never reach a key.
+        for alg in ["none", "ES512"] {
+            let t = format!(
+                "{}.{}.{}",
+                part(&header(alg, es.kid())),
+                part(&body),
+                "AAAA"
+            );
+            assert_eq!(
+                verify(&t, only(&es), ISSUER, AGENT, now()),
+                Err(TokenError::Malformed),
+                "{alg}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_forged_or_malformed_signature_is_refused_and_never_quoted() {
+        let key = SigningKey::generate();
+        let other = SigningKey::from_private(
+            key.kid().to_owned(),
+            SigningAlgorithm::Es384,
+            &SigningKey::generate().private_bytes(),
+        )
+        .unwrap();
+        let forged = issue(&other, &claims(None));
+        let (message, _) = forged.rsplit_once('.').unwrap();
+        let mut tokens = vec![forged.clone()];
+        for signature in [vec![0u8; 96], vec![0u8; 95], vec![7u8; 97], vec![1u8; 64]] {
+            tokens.push(format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature)));
+        }
+        for token in tokens {
+            let err = verify(&token, only(&key), ISSUER, AGENT, now()).unwrap_err();
+            assert_eq!(err, TokenError::Invalid);
+            let shown = format!("{err} {err:?}");
+            for piece in token.split('.').filter(|p| p.len() >= 8) {
+                assert!(!shown.contains(piece), "{shown}");
+            }
+        }
     }
 
     #[test]

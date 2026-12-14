@@ -405,16 +405,7 @@ async fn an_agent_told_who_calls_gets_a_token_that_verifies_and_one_that_isnt_ge
         .as_array()
         .unwrap()
         .iter()
-        .map(|k| {
-            use base64::Engine;
-            let x = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(k["x"].as_str().unwrap())
-                .unwrap();
-            PublicKey {
-                kid: k["kid"].as_str().unwrap().to_owned(),
-                x: x.try_into().unwrap(),
-            }
-        })
+        .map(|k| PublicKey::from_jwk(k).expect("a JWK Sekisho signs with"))
         .collect();
     let now = time::OffsetDateTime::now_utc();
     let claims = caller_token::verify(

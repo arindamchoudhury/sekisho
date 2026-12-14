@@ -81,7 +81,7 @@ D79	Each estimated charge is logged; a request with no price anywhere is logged 
 D80	A stream agentgateway never reports is charged its estimate by the rate-limit service once the stream hook's tally ends; a later report is refused (our call)	records? each request's start	design plan1c
 D81	A stream that ended before any answer reached the client (agentgateway's own error) is charged nothing (our call)	before any answer reached the client	design plan1c
 D82	Session tokens are checked by Sekisho's extAuthz on model routes, not by agentgateway's jwtAuth, and extAuthz names the person each charge goes to (our call, plan 2)	checks session tokens itself, not|session tokens are checked by Sekisho's|.extAuthz. and the stream guard verify JWTs	design plan2
-D83	Session tokens are Ed25519 JWTs (ES384 from plan 5b, D327); signing keys rotate every 30 days and on demand; a new key is published a minute before it signs (our call)	published a minute before|published 60 s before it signs	design plan2
+D83	Session tokens are ES384 JWTs (D327; Ed25519 until plan 5b); signing keys rotate every 30 days and on demand; a new key is published a minute before it signs (our call)	published a minute before|published 60 s before it signs	design plan2
 D84	Refresh tokens rotate on every use; a session ends after 30 days without a refresh; a rotated token presented again ends the session, except within 10 s (our call)	30 days without a refresh	design plan2
 D85	One Dex refresh token per user, shared by their sessions, replayed under a lock on a task the client can't cancel (our call, from ACH)	one Dex refresh token per user|user's one Dex refresh token	design plan2
 D86	A daily check at Dex of every owner of an active environment key (our call, from ACH)	daily check at Dex|owner of an active environment key, once a day	design plan2
@@ -264,7 +264,7 @@ D262	An MCP server's 401 or 403 never reaches the client; the call fails with a 
 D263	MCP session IDs are bound to the person by a MAC (our call 2026-12-01)	D263	design plan5
 D264	Keep-alives let idle MCP streams end within 2 s of a revocation; quarantine ends the streams using a server (our call 2026-12-01)	keep-alive|sseKeepAlive	design plan5
 D265	A2A is JSON-RPC only (v1.0 and v0.3), with an allow-list of methods and strict parsing; the served card copies only named fields (our call 2026-12-01)	D265	design plan5
-D266	The caller token: 120 s, in x-sekisho-caller, with its own typ, the entry's URL as aud, and no email, name or groups (our call 2026-12-01)	EdDSA token in .x-sekisho-caller|what the caller token holds|The caller token \(D266\)\*\* lasts 120 s	design plan5
+D266	The caller token: 120 s, in x-sekisho-caller, with its own typ, the entry's URL as aud, and no email, name or groups (our call 2026-12-01)	ES384 token in .x-sekisho-caller|what the caller token holds|The caller token \(D266\)\*\* lasts 120 s	design plan5
 D267	An admin can give an A2A agent a credential, one header, stored sealed (our call 2026-12-01)	D267	design plan5
 D268	Agent tools ask_<agent> and agent_result; conversations bound to the person; progress at least every 20 s; plain calls stop after 270 s; MCP tasks after 10 s (our call 2026-12-01)	270 s	design plan5
 D269	Sekisho's A2A client is its own, for v1.0 and v0.3 (our call 2026-12-01)	D269	design plan5

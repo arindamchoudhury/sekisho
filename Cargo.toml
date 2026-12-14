@@ -71,6 +71,9 @@ keyring = { version = "4.2.0", default-features = false, features = ["v1"] }
 keyring-core = "1.0.1"
 linux-keyutils-keyring-store = "1.0.0"
 open = "5.4.5"
+# ES384 signing keys (plan 5b, D327, D343): the version jsonwebtoken 11.1.0
+# already uses, so the lockfile gains no second p384 or elliptic-curve.
+p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 prost = "0.14.4"
 prost-types = "0.14.4"
 protox = "0.10.0"

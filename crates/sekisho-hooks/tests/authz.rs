@@ -698,14 +698,20 @@ async fn forged_and_foreign_tokens_are_refused() {
         exp,
     };
     let later = NOW.unix_timestamp() + 3600;
-    let same_kid = SigningKey::from_seed(key.kid().to_owned(), [7; 32]);
+    // Another ES384 key under the same kid.
+    let same_kid = SigningKey::from_private(
+        key.kid().to_owned(),
+        key.alg(),
+        &SigningKey::generate().private_bytes(),
+    )
+    .unwrap();
     let hs256 = {
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
         header.kid = Some(key.kid().to_owned());
         jsonwebtoken::encode(
             &header,
             &claims(ISSUER, later),
-            &jsonwebtoken::EncodingKey::from_secret(&key.public().x),
+            &jsonwebtoken::EncodingKey::from_secret(&key.public().key),
         )
         .unwrap()
     };
@@ -1917,4 +1923,102 @@ async fn a_session_is_told_the_same_of_an_environment_that_does_not_exist() {
         assert_eq!((r.status, reason(r)), (403, "no_access"), "{}", r.text);
     }
     assert_eq!(answers[0].text, answers[1].text, "an MCP endpoint");
+}
+
+// The verified-token cache (plan 5b, D343): a token whose signature was
+// checked is not checked again, ES384 costing about a millisecond a check.
+// Everything about the session and the person stays live on every request.
+
+#[tokio::test]
+async fn a_verified_token_is_not_verified_twice() {
+    let app = hook_without_refresh().await;
+    let (token, _) = session(&app, app.alice).await;
+    let before = app.cache.token_verifications();
+    for _ in 0..3 {
+        assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
+    }
+    assert_eq!(app.cache.token_verifications() - before, 1);
+    // Another token is verified once too.
+    let bob = person(&app.store, "bob@example.com", &["eng"]).await;
+    let (other, _) = session(&app, bob).await;
+    for _ in 0..2 {
+        assert_eq!(call(&app, PATH, Some(&bearer(&other))).await.status, 200);
+    }
+    assert_eq!(app.cache.token_verifications() - before, 2);
+    // A forged token is never remembered: it is checked every time.
+    let forged = format!("{}x", &token[..token.len() - 1]);
+    for _ in 0..2 {
+        let r = call(&app, PATH, Some(&bearer(&forged))).await;
+        assert_eq!((r.status, reason(&r)), (401, "invalid_token"));
+    }
+    assert_eq!(app.cache.token_verifications() - before, 4);
+}
+
+#[tokio::test]
+async fn a_cached_token_is_refused_after_its_session_ends() {
+    let app = hook_without_refresh().await;
+    let (token, session_id) = session(&app, app.alice).await;
+    assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
+    let verified = app.cache.token_verifications();
+    app.store
+        .end_session(&session_id, "logout", OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    app.cache.reload(&app.store).await.unwrap();
+    let r = call(&app, PATH, Some(&bearer(&token))).await;
+    assert_eq!((r.status, reason(&r)), (401, "session_ended"), "{}", r.json);
+    // The refusal came from the live session check, not a new verification.
+    assert_eq!(app.cache.token_verifications(), verified);
+
+    // The same for a person who is disabled afterwards.
+    let bob = person(&app.store, "bob@example.com", &["eng"]).await;
+    let (token, _) = session(&app, bob).await;
+    assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
+    app.store
+        .set_disabled(&bob, true, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    app.cache.reload(&app.store).await.unwrap();
+    let r = call(&app, PATH, Some(&bearer(&token))).await;
+    assert_eq!((r.status, reason(&r)), (401, "session_ended"), "{}", r.json);
+}
+
+#[tokio::test]
+async fn a_cached_token_is_dropped_when_its_key_retires() {
+    let app = hook_without_refresh().await;
+    let (token, _) = session(&app, app.alice).await;
+    assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
+    assert_eq!(app.cache.remembered_tokens(), 1);
+    // The key retired more than 65 minutes ago: no longer published.
+    sqlx::query("update signing_keys set retired_at = now() - interval '70 minutes'")
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    app.cache.reload(&app.store).await.unwrap();
+    assert_eq!(app.cache.remembered_tokens(), 0);
+    let verified = app.cache.token_verifications();
+    let r = call(&app, PATH, Some(&bearer(&token))).await;
+    assert_eq!((r.status, reason(&r)), (401, "invalid_token"), "{}", r.json);
+    // It was verified again, and found to be signed by an unknown key.
+    assert_eq!(app.cache.token_verifications(), verified + 1);
+    assert_eq!(app.cache.remembered_tokens(), 0);
+}
+
+#[tokio::test]
+async fn a_cached_token_serves_only_the_audience_it_was_verified_for() {
+    let app = hook_without_refresh().await;
+    // A token for Sekisho, cached by a model call, is no resource token.
+    let (token, _) = session(&app, app.alice).await;
+    assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
+    let r = mcp(&app, "POST", MCP, Some(&bearer(&token)), &[]).await;
+    assert_eq!((r.status, reason(&r)), (401, "invalid_token"), "{}", r.text);
+    // And a token for an MCP endpoint, cached by it, is no Sekisho token.
+    let (bound, _) = mcp_token(&app, "data-team").await;
+    let first = mcp(&app, "POST", MCP, Some(&bearer(&bound)), &[]).await;
+    assert_ne!(first.status, 401, "{}", first.text);
+    let r = call(&app, PATH, Some(&bearer(&bound))).await;
+    assert_eq!((r.status, reason(&r)), (401, "invalid_token"), "{}", r.json);
+    // Nor another environment's endpoint's.
+    let r = mcp(&app, "POST", "/env/ml-team/mcp", Some(&bearer(&bound)), &[]).await;
+    assert_eq!((r.status, reason(&r)), (401, "invalid_token"), "{}", r.text);
 }

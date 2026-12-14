@@ -709,7 +709,7 @@ impl Dex for DexClient {
 mod tests {
     use super::*;
     use jsonwebtoken::{Algorithm, EncodingKey, Header};
-    use sekisho_core::session_token::SigningKey;
+    use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use time::macros::datetime;
@@ -722,6 +722,12 @@ mod tests {
         0x20,
     ];
 
+    /// These tests sign with Ed25519 whatever Sekisho's own tokens use: Dex's
+    /// ID tokens are checked with the algorithm of the JWK that names them.
+    fn eddsa_key() -> SigningKey {
+        SigningKey::generate_with(SigningAlgorithm::EdDsa)
+    }
+
     fn now() -> OffsetDateTime {
         datetime!(2026-11-12 12:00 UTC)
     }
@@ -733,7 +739,7 @@ mod tests {
 
     fn sign(key: &SigningKey, claims: &Value) -> String {
         let mut der = PKCS8_PREFIX.to_vec();
-        der.extend_from_slice(key.seed());
+        der.extend_from_slice(&key.private_bytes());
         let mut header = Header::new(Algorithm::EdDSA);
         header.kid = Some(key.kid().to_owned());
         jsonwebtoken::encode(&header, claims, &EncodingKey::from_ed_der(&der)).unwrap()
@@ -773,7 +779,7 @@ mod tests {
 
     #[test]
     fn id_token_checks() {
-        let key = SigningKey::generate();
+        let key = eddsa_key();
         let keys = jwks(&[&key]);
         let c = verify_id_token(&sign(&key, &good()), &keys, &check(Some("n")), now()).unwrap();
         assert_eq!(c.sub, "CgV1LWFkYRIFbG9jYWw");
@@ -797,14 +803,20 @@ mod tests {
         assert!(verify_id_token(&sign(&key, &listed), &keys, &check(Some("n")), now()).is_ok());
         assert!(verify_id_token(&sign(&key, &good()), &keys, &check(None), now()).is_ok());
 
-        let same_kid = SigningKey::from_seed(key.kid().to_owned(), [9; 32]);
+        let same_kid =
+            SigningKey::from_private(key.kid().to_owned(), SigningAlgorithm::EdDsa, &[9; 32])
+                .unwrap();
         let mut no_nonce = good();
         no_nonce.as_object_mut().unwrap().remove("nonce");
         let hs256 = {
             let mut header = Header::new(Algorithm::HS256);
             header.kid = Some(key.kid().to_owned());
-            jsonwebtoken::encode(&header, &good(), &EncodingKey::from_secret(&key.public().x))
-                .unwrap()
+            jsonwebtoken::encode(
+                &header,
+                &good(),
+                &EncodingKey::from_secret(&key.public().key),
+            )
+            .unwrap()
         };
         let cases = [
             (
@@ -824,7 +836,7 @@ mod tests {
                 "exp == now",
                 sign(&key, &with(good(), "exp", json!(now().unix_timestamp()))),
             ),
-            ("unknown kid", sign(&SigningKey::generate(), &good())),
+            ("unknown kid", sign(&eddsa_key(), &good())),
             ("bad signature", sign(&same_kid, &good())),
             ("HS256 keyed with the public key", hs256),
             ("garbage", "garbage".to_owned()),
