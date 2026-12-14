@@ -12,7 +12,7 @@ stops at the first that fails:
 | `make test` | Every workspace test passes (about 614); database tests start their own `postgres:19` through Docker |
 | `make unix` | What only Linux and other Unix systems exercise, [below](#what-make-unix-checks) |
 | `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version` |
-| `make e2e` | The end-to-end suite passes twice in a row on the same stack (with `tests/delivery.rs` and `tests/tool_mcp.rs`, which run each coding tool in the stack's `tools` and `tools-desk` containers), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
+| `make e2e` | The end-to-end suite passes once (with `tests/delivery.rs` and `tests/tool_mcp.rs`, which run each coding tool in the stack's `tools` and `tools-desk` containers), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
 
 Each target also runs on its own. Plan on about an hour on a 4-core
 machine for `make check`, most of it the first build and the images.
@@ -61,12 +61,12 @@ Each check prints a line starting `ok`, and the run ends with
 failed and which log to read, and `make` exits non-zero.
 
 Test output goes to logs in `target/check/`: `workspace.log`,
-`unix-*.log`, `e2e-1.log`, `e2e-2.log` and `e2e-scale.log`. `make help`
+`unix-*.log`, `e2e.log` and `e2e-scale.log`. `make help`
 lists the targets.
 
 The scale test leaves 300 environments in the stack, which makes every
 later config load take about half a second, so `make e2e` leaves it out of
-both runs and runs it once at the end.
+the suite's run and runs it once at the end.
 
 To look around the end-to-end stack after the suite, keep it running with
 `make e2e KEEP=1`, then remove it with `make e2e-down`.

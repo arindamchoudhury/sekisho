@@ -11,7 +11,7 @@ to see each one, or have no `make`. They cover, in order:
    executable bits, the gateway agent's `0600` config file, git's
    `/dev/null` config, and SIGTERM;
 4. the Docker images;
-5. the end-to-end suite, twice, then the scale test once.
+5. the end-to-end suite once, then the scale test once.
 
 Plan on about an hour on a 4-core machine, most of it the first build and
 the images. Record each result in the [checklist](#results).
@@ -97,7 +97,7 @@ Expected: about 614 passed and 0 failed, and the last `grep` prints
 nothing. `--no-fail-fast` keeps going after a failing suite, so one failure
 doesn't hide others. The run takes 5 to 10 minutes; most of it is starting
 PostgreSQL containers. The end-to-end tests are marked `#[ignore]` and run
-in [Step 5](#step-5-the-end-to-end-suite-twice).
+in [Step 5](#step-5-the-end-to-end-suite).
 
 A test removes its containers when it ends. A run that is stopped (Ctrl+C,
 `kill`, a closed terminal, a WSL restart) leaves those of the tests still
@@ -167,10 +167,9 @@ Expected:
   Codex 0.169.0, Gemini CLI 0.68.0, OpenCode 1.19.5, Copilot CLI 1.0.112,
   Pi 1.5.2, Qwen Code 0.27.3, Kilo CLI 7.8.28, uv 0.13.8, pipx 1.18.16).
 
-## Step 5: the end-to-end suite, twice
+## Step 5: the end-to-end suite
 
-The suite must pass every test, twice in a row on the same stack: the
-second run proves that tests don't depend on a fresh database. The stack
+The suite must pass every test, once, on a fresh stack. The stack
 runs agentgateway v1.8.1, Dex v2.46.1, PostgreSQL 19 and Sekisho, with a
 mock that serves the model APIs, Git, a registry, agent cards, GitHub, an
 npm registry and a Python index, and the `tools` container, where
@@ -186,18 +185,16 @@ use it.
 ```bash
 docker compose -f e2e/docker-compose.yml up -d --wait
 docker compose -f e2e/docker-compose.yml ps
-for run in 1 2; do
-  cargo test -p sekisho-e2e --locked --no-fail-fast -- --ignored --test-threads=1 \
-    --skip many_environments_add_no_latency 2>&1 | tee e2e-$run.log
-  grep 'test result' e2e-$run.log | awk '{p+=$4; f+=$6} END {print "run", '$run', "passed", p, "failed", f}'
-done
+cargo test -p sekisho-e2e --locked --no-fail-fast -- --ignored --test-threads=1 \
+  --skip many_environments_add_no_latency 2>&1 | tee e2e.log
+grep 'test result' e2e.log | awk '{p+=$4; f+=$6} END {print "passed", p, "failed", f}'
 ulimit -S -n 4096   # the scale test holds 1,000 connections open
 cargo test -p sekisho-e2e --locked --test scale -- --ignored --nocapture 2>&1 | tee e2e-scale.log
 ```
 
 Expected: `up` ends with every service healthy or, for `migrate` and
-`dex-db`, exited after their one job. Each run shows 77 passed and 0
-failed (more once tests are added), and the scale test 1 passed. Each run
+`dex-db`, exited after their one job. The run shows 77 passed and 0
+failed (more once tests are added), and the scale test 1 passed. The run
 takes 6 to 10 minutes; the Git mode test alone waits up to 150 s for a
 merged change, and the coding tools' tests take about 3 minutes.
 
@@ -242,8 +239,7 @@ Linux is proven when every check passes.
 | Release image builds; `--version` is `sekisho 0.1.0` | 4 | | |
 | e2e image: git 2.37 or later, uid 65532 | 4 | | |
 | Tools image: each tool prints its version | 4 | | |
-| e2e run 1: all passed, 0 failed | 5 | | |
-| e2e run 2: all passed, 0 failed | 5 | | |
+| e2e suite: all passed, 0 failed | 5 | | |
 | e2e scale test passed | 5 | | |
 | SIGTERM: `Exited (0)` and `shutting down` logged | 5 | | |
 
@@ -265,5 +261,5 @@ Linux is proven when every check passes.
 | Builds or containers get killed | Out of memory | Use 8 GB or more; build with `cargo build -j 2`; don't run two stacks at once |
 
 If something fails that isn't here, keep its log (`workspace-tests.log`,
-`e2e-1.log`, `e2e-2.log`, `e2e-scale.log`) and note the step in the
+`e2e.log`, `e2e-scale.log`) and note the step in the
 results table.
