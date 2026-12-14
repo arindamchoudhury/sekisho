@@ -206,3 +206,74 @@ fn sekishos_own_documents_list_the_refresh_grant() {
         "https://sekisho.example.com/oauth/mcp-client.json"
     );
 }
+
+const NOTES: &str = "/mcp/notes/auth-oauth";
+
+/// Two catalog entries can name one URL. A connection belongs to one of them,
+/// so nothing it holds — the connected flag, the scopes it wants or the ones
+/// it was given — counts for the other.
+#[tokio::test]
+async fn two_entries_at_one_url_keep_their_connections_apart() {
+    let w = world(
+        vec![("a", NOTES.into(), &plain), ("b", NOTES.into(), &plain)],
+        true,
+    )
+    .await;
+    w.control(serde_json::json!({ "grantScope": "write" }))
+        .await;
+    w.connect("a").await;
+    let a = w.key("a").await;
+    assert!(
+        w.store
+            .want_scopes(&a, &["admin".to_owned()])
+            .await
+            .unwrap()
+    );
+    let held = w.store.connections(w.user).await.unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].scopes, ["write"]);
+    assert_eq!(held[0].wanted_scopes, ["admin"]);
+
+    // Connected is a's alone.
+    let env_id = w.store.get_environment(&env()).await.unwrap().id;
+    let servers = w
+        .store
+        .env_servers(&[env_id])
+        .await
+        .unwrap()
+        .remove(&env_id)
+        .unwrap()
+        .unwrap();
+    let server = |name: &str| servers.iter().find(|s| s.target == name).unwrap();
+    assert!(sekisho_mcp::is_connected(&held, server("a")));
+    assert!(!sekisho_mcp::is_connected(&held, server("b")));
+
+    // b's link doesn't ask for what a wants...
+    let (url, _) = sekisho_mcp::connect_link(&w.state, w.user, &env(), "b", None)
+        .await
+        .unwrap();
+    let token = url.path().rsplit('/').next().unwrap();
+    let link = w
+        .store
+        .connect_link(token, time::OffsetDateTime::now_utc())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(link.wanted_scopes.is_empty(), "{:?}", link.wanted_scopes);
+
+    // ...and its sign-in doesn't ask for what a was given.
+    let started = flow::start(
+        &w.state,
+        &link,
+        sekisho_core::keys::hash_secret(token),
+        None,
+    )
+    .await
+    .unwrap();
+    let query: std::collections::HashMap<_, _> =
+        started.location.query_pairs().into_owned().collect();
+    assert!(
+        !query.get("scope").is_some_and(|s| s.contains("write")),
+        "{query:?}"
+    );
+}

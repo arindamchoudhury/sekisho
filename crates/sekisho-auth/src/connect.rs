@@ -579,9 +579,7 @@ impl ConsentServers for EnvironmentServers {
             ) {
                 continue;
             }
-            let connected = held
-                .iter()
-                .any(|c| c.url == server.url && c.cap == server.cap && !c.needs_sign_in);
+            let connected = sekisho_mcp::is_connected(&held, &server);
             let connect_url = if connected {
                 None
             } else {

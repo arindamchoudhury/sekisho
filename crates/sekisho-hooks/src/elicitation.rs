@@ -22,8 +22,9 @@ use serde_json::value::RawValue;
 const CAPABILITIES_META: &str = "io.modelcontextprotocol/clientCapabilities";
 /// A server's error asking for a URL elicitation.
 const URL_ELICITATION_REQUIRED: i64 = -32042;
-/// An event or body held for reading is never more than this; what is
-/// bigger passes unread (a control message is small).
+/// An event or body held for reading is never more than this. What is
+/// bigger can't be read, and so isn't passed on: a request to open a URL
+/// could hide behind padding (a control message is small).
 pub const MOST_READ: usize = 4 << 20;
 
 type Fields = BTreeMap<String, Box<RawValue>>;
@@ -129,6 +130,8 @@ pub struct Event {
 #[derive(Default)]
 pub struct Events {
     held: Vec<u8>,
+    /// An event grew past [`MOST_READ`] before it ended.
+    too_large: bool,
 }
 
 impl Events {
@@ -144,12 +147,16 @@ impl Events {
             });
         }
         if self.held.len() > MOST_READ {
-            out.push(Event {
-                raw: std::mem::take(&mut self.held),
-                data: None,
-            });
+            self.held = Vec::new();
+            self.too_large = true;
         }
         out
+    }
+
+    /// Whether an event grew too big to be read, so the stream can't be
+    /// trusted from here on.
+    pub fn too_large(&self) -> bool {
+        self.too_large
     }
 
     /// What was held when the stream ended, which no blank line closed.

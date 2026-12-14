@@ -99,7 +99,7 @@ pub async fn start(
         .connections(link.user)
         .await?
         .into_iter()
-        .find(|c| c.url == key.url && c.cap == key.cap)
+        .find(|c| c.entry == server.key && c.url == key.url && c.cap == key.cap)
         .map(|c| c.scopes)
         .unwrap_or_default();
     let wanted = (!link.wanted_scopes.is_empty()).then_some(link.wanted_scopes.as_slice());

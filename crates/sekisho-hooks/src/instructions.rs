@@ -2,7 +2,8 @@
 //! (D296, D297, D302).
 //!
 //! Each kept server's text comes under a `[<target>]` heading, in target
-//! order, so a server can't pass its text off as another's. The whole
+//! order, so a server can't pass its text off as another's: a line of its
+//! own that starts with `[` gets a space before it. The whole
 //! answer is at most [`LIMIT`] UTF-16 units, counted the way a client such
 //! as a browser or a Java host counts them. A text that doesn't fit whole is
 //! left out, never cut, and named in a last line.
@@ -58,6 +59,25 @@ fn reserve(targets: &[&str]) -> usize {
     }
 }
 
+/// `text` with a space before each line that starts with `[`, so that
+/// nothing a server writes reads as one of Sekisho's headings or as the last
+/// line. Lines end at any of the characters a client may break them at.
+fn no_headings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut line_start = true;
+    for c in text.chars() {
+        if line_start && c == '[' {
+            out.push(' ');
+        }
+        line_start = matches!(
+            c,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        );
+        out.push(c);
+    }
+    out
+}
+
 /// Composes the instructions of `servers` (target, text), in the order
 /// given. `None` when there is nothing to pass on.
 pub fn compose(servers: &[(String, String)]) -> Option<String> {
@@ -65,7 +85,7 @@ pub fn compose(servers: &[(String, String)]) -> Option<String> {
     let mut body_units = 0usize;
     let mut left_out: Vec<&str> = Vec::new();
     for (i, (target, text)) in servers.iter().enumerate() {
-        let section = format!("[{target}]\n{text}");
+        let section = format!("[{target}]\n{}", no_headings(text));
         let joined = if kept.is_empty() {
             units(&section)
         } else {

@@ -144,6 +144,15 @@ async fn usable_servers(
     Ok((environment, servers))
 }
 
+/// Whether `held` has a working connection to `server` itself: the entry,
+/// its URL and its scope cap together, not the URL alone, since two catalog
+/// entries can name one URL.
+pub fn is_connected(held: &[ConnectionInfo], server: &EnvServer) -> bool {
+    held.iter().any(|c| {
+        c.entry == server.entry && c.url == server.url && c.cap == server.cap && !c.needs_sign_in
+    })
+}
+
 /// The servers on `env`'s endpoint that sign people in, by name on the
 /// endpoint, each with `user`'s connection to it as it stands: none when
 /// they haven't connected, or connected another URL or scope cap.
@@ -202,7 +211,7 @@ pub async fn connect_link(
             .connections(user)
             .await?
             .into_iter()
-            .find(|c| c.url == server.url && c.cap == server.cap)
+            .find(|c| c.entry == server.entry && c.url == server.url && c.cap == server.cap)
             .map(|c| c.wanted_scopes)
             .unwrap_or_default(),
     };

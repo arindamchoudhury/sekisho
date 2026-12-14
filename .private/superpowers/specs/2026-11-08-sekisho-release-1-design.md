@@ -1528,6 +1528,14 @@ migrations **(our call** on the libraries).
       that capability from what clients declare, and replaces any URL-mode
       request that still arrives with a tool error that names no URL. Form
       questions pass unchanged.
+    - **Too big to read, so not passed on; headings can't be forged (our calls, 2026-12-14, D333, plan 5's review).** Sekisho reads each
+      answer from a server before the client gets it, so an answer, or one
+      event of a stream, that grows past 4 MiB before it ends is cut off
+      with a 502: a URL-mode request could hide behind padding, which
+      D291 would then miss. A server's kept text puts a space before
+      each line of its own that starts with `[`, so it can't write a
+      heading that reads as another server's. A connection counts for its
+      own catalog entry only, not for another entry at the same URL.
     - **Server URLs without a query (our call, 2026-12-06, D294).**
       agentgateway v1.8 keeps only the path of a target's URL, so a remote
       MCP server whose URL has a query, user info or a fragment is refused
@@ -3850,6 +3858,12 @@ Each joins the later item it extends, so it shares that item's design work:
   v1.8.1 doesn't read.
 
 **Our calls, open to change:**
+
+- An MCP server's answer, or one event of its stream, that grows past
+  4 MiB before it ends is cut off with a 502 instead of passed unread; a
+  line of a kept server's text that starts with `[` gets a space before
+  it; connection lookups match the catalog entry as well as the URL and cap
+  (D333; section 9.7, plan 5's independent review, 2026-12-14).
 
 - A2A requests that spell a key Sekisho reads another way (`Params`,
   `task_id`) are refused as `respelled_key`, and answers that are

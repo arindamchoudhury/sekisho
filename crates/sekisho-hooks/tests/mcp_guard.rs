@@ -1254,3 +1254,69 @@ async fn an_ordinary_json_answer_is_relayed_whole() {
     tx.send(response_chunk(second, true)).await.unwrap();
     assert_eq!(chunk(&next(&mut out).await.unwrap()), (body, true));
 }
+
+const MIB: usize = 1 << 20;
+
+/// What a server sends is read before the client gets it, so one too big to
+/// read can't be passed on unread: a request to open a URL could hide behind
+/// padding.
+#[tokio::test]
+async fn a_json_answer_too_big_to_read_is_not_passed_on() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let (tx, mut out) = post(&w, &session, OLD, &call(json!(4), "open_ask")).await;
+    tx.send(response_headers(
+        200,
+        &[("content-type", "application/json")],
+    ))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    // Padding past what the guard will hold ends it with an error.
+    let big = vec![b'a'; MIB];
+    let mut sent = 0;
+    let refused = loop {
+        tx.send(response_chunk(&big, false)).await.unwrap();
+        sent += 1;
+        let answer = next(&mut out).await.unwrap();
+        if matches!(answer.response, Some(Response::ImmediateResponse(_))) {
+            break answer;
+        }
+        assert!(sent < 64, "never refused");
+    };
+    assert_eq!(immediate(&refused).status, 502);
+    assert!((4..=6).contains(&sent), "{sent} MiB");
+    assert!(next(&mut out).await.is_none());
+}
+
+#[tokio::test]
+async fn a_server_sent_event_too_big_to_read_is_not_passed_on() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let (tx, mut out) = post(&w, &session, OLD, &call(json!(4), "open_ask")).await;
+    tx.send(response_headers(
+        200,
+        &[("content-type", "text/event-stream")],
+    ))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    // One event that never ends, padded with a comment-like field.
+    tx.send(response_chunk(b"data: {\"pad\":\"", false))
+        .await
+        .unwrap();
+    next(&mut out).await.unwrap();
+    let big = vec![b'a'; MIB];
+    let mut sent = 0;
+    let refused = loop {
+        tx.send(response_chunk(&big, false)).await.unwrap();
+        sent += 1;
+        let answer = next(&mut out).await.unwrap();
+        if matches!(answer.response, Some(Response::ImmediateResponse(_))) {
+            break answer;
+        }
+        assert!(sent < 64, "never refused");
+    };
+    assert_eq!(immediate(&refused).status, 502);
+    assert!(next(&mut out).await.is_none());
+}

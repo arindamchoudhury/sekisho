@@ -650,10 +650,9 @@ like the one above, so they arrive in the session after the first:
 - Text over 4,096 UTF-16 units, or holding hidden characters (zero-width,
   bidirectional or tag characters), is kept as nothing.
 - The answer to `initialize` puts each kept server's text under a
-  `[<server>]` heading, in the order of the names, so a client can tell whose
-  text is whose. (A kept server can still write a line that looks like
-  another's heading inside its own text, so keep only servers you trust.)
-  The whole is at most 4,096 UTF-16 units. A text
+  `[<server>]` heading, in the order of the names, so a server can't pass
+  its text off as another's: a line of its own that starts with `[` gets a
+  space put before it. The whole is at most 4,096 UTF-16 units. A text
   that doesn't fit whole is left out, not cut, and a last line names it.
 
 ## When a server says no

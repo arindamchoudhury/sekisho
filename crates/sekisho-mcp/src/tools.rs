@@ -256,9 +256,7 @@ impl Tools {
                 )
             })
             .map(|s| {
-                let connected = connections.iter().any(|c| {
-                    c.entry == s.entry && c.url == s.url && c.cap == s.cap && !c.needs_sign_in
-                });
+                let connected = crate::is_connected(&connections, &s);
                 (s.target, connected)
             })
             .collect())

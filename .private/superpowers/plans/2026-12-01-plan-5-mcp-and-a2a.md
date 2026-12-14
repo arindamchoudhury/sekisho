@@ -2641,7 +2641,8 @@ held only for exact-case keys. Important, fixed test first (D332):
 - docs: `docs/mcp.md` claimed a refresh before a 401 marks a connection (no
   code does); `docs/a2a-agents.md`, `docs/gateway.md` and `docs/mcp.md` now
   state the limits.
-Deferred minors (ledger `Review minor (deferred)` lines): an over-4-MiB
-message passes unread (D291), three connection lookups ignore the entry, a
-kept server can write a line that looks like another's heading, and the
-gateway's inner-route address check is by literal host (plan 8).
+Minors, fixed afterwards on the user's yes (D333): an over-4-MiB answer or
+event passed unread (now cut off with a 502), three connection lookups
+ignored the entry, and a kept server could write a line that looks like
+another's heading. Left for plan 8: the gateway's inner-route address
+check is by literal host (M6).

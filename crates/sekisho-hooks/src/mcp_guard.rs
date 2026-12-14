@@ -607,8 +607,13 @@ impl McpStream {
             Body::Json(mut held) => {
                 held.extend_from_slice(&body.body);
                 if held.len() > MOST_READ {
-                    // Too much to look at: it goes on as it is, from here on.
-                    return Step::Send(streamed(held, end));
+                    // Too much to look at, so nothing of it goes on: a request
+                    // for a URL could be hidden behind the padding.
+                    tracing::warn!(
+                        env = %self.env,
+                        "ended an MCP server's answer too big to read"
+                    );
+                    return Step::Last(bad_gateway());
                 }
                 if !end {
                     self.body = Body::Json(held);
@@ -626,7 +631,15 @@ impl McpStream {
             }
             Body::Sse(mut events) => {
                 let mut out = Vec::new();
-                for event in events.push(&body.body) {
+                let cut = events.push(&body.body);
+                if events.too_large() {
+                    tracing::warn!(
+                        env = %self.env,
+                        "ended an MCP server's stream: an event too big to read"
+                    );
+                    return Step::Last(bad_gateway());
+                }
+                for event in cut {
                     let asks = event
                         .data
                         .as_deref()
