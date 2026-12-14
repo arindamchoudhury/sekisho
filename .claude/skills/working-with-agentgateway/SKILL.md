@@ -124,6 +124,29 @@ Run against mock servers and stand-in hooks, on both MCP protocols
 | `mcpAuthorization` | Rules hide and refuse tools, prompts, resources and tasks; refused calls never reach the server |
 | Fail closed | With `failureMode: deny` and `failClosed`, stopped hooks give 403 or 500 on MCP routes while a fail-open `llm:` block keeps serving |
 
+## Answers to the design's MCP risks (plan 5, task 17)
+
+Proved end to end against mock servers and agents, in WSL2, with the eight
+coding tools at the pins of `e2e/tools.Dockerfile`. None used a real
+third-party server (`docs/mcp.md` has the by-hand GitHub check).
+
+| Risk | Answer |
+|---|---|
+| 1. Per-user MCP tokens | `extAuthz` hands each target the person's subject token; the exchange gives each person's own token, with no cache (D255). Two people through two tools each reach a server as themselves; an MCP token opens only its own endpoint (not the API, a model, an agent, a card, another endpoint or another exchange); no server got a Sekisho token. A gateway on an old config refuses a moved server's call before any token is asked for (agentgateway answers 404 `session not found` first) and sends neither address a token |
+| 3. Tools signing in | `extAuthz` signs clients in, not `mcpAuthentication` (D251). Pre-registered: Qwen Code, OpenCode, Kilo CLI, Pi, Copilot CLI `--global`. A metadata document: Claude Code, Codex, Copilot CLI in a project. Dynamic registration: Gemini CLI, whatever its settings say. `iss` is checked by Claude Code, Codex, Copilot CLI, Gemini CLI and Pi, not by OpenCode, Kilo CLI or Qwen Code. None of the eight asks for more access after a 403 `insufficient_scope`, so Sekisho keeps a server's 403 from the tool (D262 stands) |
+| 10. Sessions across gateways | A second agentgateway with the same `SESSION_KEY` and config serves a session opened through the first, also after the first restarts |
+| 11. The `/env/` catch-all | A known and an unknown environment answer alike over GET, POST, DELETE and OPTIONS on the endpoint, its metadata, an agent and its card, with five kinds of credential and a foreign `Origin`: 160 pairs, no difference in status, headers or body, and medians of about 1.1 ms each. The test found one real difference, a session's `no_access` against `wrong_environment`, fixed in `sekisho-hooks` |
+| 12. Both protocol generations | A client stays on 2026-07-28 only when every server it reaches speaks it; with any old server it gets `-32601` and falls back, and sign-in, allow-lists, a person's own token and revocation work on both. From a 2025-11-25 session a server that speaks only 2026-07-28 is left out of the list, and a call to it gets 404 "Session not found" (the gateway sends the call on with the person's token, and the server refuses it). None of the eight speaks only the new protocol: Codex and Gemini CLI use 2025-06-18, the other six 2025-11-25 |
+| 14. MCP tasks | The task ID is the conversation ID, shown by the gateway as `sekisho+<id>`, and each poll reaches Sekisho; cancelling reaches the agent; a client without the extension gets the plain call. Checked by hand by the user with Claude Code 2.1.341's terminal app (2026-12-10): a six-minute call went to the background after about 10 s and its answer arrived |
+
+Measured on one machine in Docker Desktop (release image, medians of 200 `echo`
+calls): straight to a server 1.7 ms, through the endpoint 5.0 ms (two gateway
+passes and the hooks), to a signed-in server 10.7 ms (exchange, the person's
+token added, the mock's token check; not split further). 1,000 idle MCP streams,
+each with a keep-alive through `ext_proc` every second, took about 31% of a core
+in agentgateway and 24% in Sekisho, and about 450 MiB more memory in
+agentgateway, with no stream cut by a reload.
+
 ## Where to look upstream (at the pinned tag)
 
 - Schemas: `schema/config.json`, `schema/cel.json` (CEL fields such as

@@ -680,6 +680,79 @@ has to connect the server in Sekisho.
 Scopes a message names are at most five, cut at 64 characters each, since
 the server chose them. After using a link, ask for the call again.
 
+## Trying it with a real server: GitHub
+
+Every test used a mock server. This is the check to run by hand with a real
+one, GitHub's remote MCP server, with a read-only cap. Use a GitHub account
+you can spare, and note what you see: **none of it has been run**. What
+follows about GitHub was read from what GitHub publishes (its MCP server's
+and authorization server's metadata, and its documentation, on 2026-12-14),
+and may have changed.
+
+What GitHub publishes, and what it means here:
+
+- The server is `https://api.githubcopilot.com/mcp/`. Its path
+  `/mcp/readonly` offers only the read tools. A refused call is a 401 with
+  `resource_metadata`, as Sekisho expects.
+- Its authorization server, `https://github.com/login/oauth`, names no
+  registration endpoint and says nothing of client ID metadata documents, so
+  neither of Sekisho's first two ways of getting a client
+  ([above](#the-oauth-client-sekisho-uses)) is likely to work: the check uses
+  a client you register at GitHub, as an admin's client.
+- It names no revocation endpoint, so Sekisho can't revoke a token there.
+- The scopes the server lists include `read:user`, `read:org`, `read:project`
+  and `read:packages`, and also `repo`, which also lets a token write. GitHub's
+  scopes can't make a repository read-only, so the read-only guarantee for
+  repositories is the `/readonly` path, and the cap's job is to keep `repo`
+  and the other write scopes out of what a token is granted.
+
+The steps:
+
+1. At GitHub, register an OAuth App (or a GitHub App) with the redirect
+   address `<public URL>/connect/callback`. Keep its client ID and secret.
+2. In a catalog source, add the entry, and apply it:
+
+   ```yaml
+   apiVersion: sekisho/v1alpha1
+   kind: MCPServer
+   name: github
+   remote:
+     url: https://api.githubcopilot.com/mcp/readonly
+   sign_in: oauth
+   oauth_scopes: [read:user, read:org]
+   ```
+
+3. Give Sekisho the client, with GitHub's issuer, as
+   [above](#the-oauth-client-sekisho-uses):
+
+   ```bash
+   curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     https://sekisho.example.com/api/v1/catalog/mcp-servers/SOURCE/github/oauth-client \
+     -d '{"issuer": "https://github.com/login/oauth", "client_id": "…", "client_secret": "…"}'
+   ```
+
+4. List `github` in an environment, and connect your account:
+
+   ```bash
+   sekisho connections connect <environment> github
+   ```
+
+Then look at each of these, and write down what you saw:
+
+| Look at | What the mock showed, so what to expect |
+|---|---|
+| GitHub's sign-in page | Asks for `read:user` and `read:org` and nothing else, and not `repo` |
+| `sekisho connections`, or `GET /api/v1/me/connections` | `connected`, with the `scopes` GitHub granted. A grant of more than the cap would be refused and nothing stored (here Sekisho can't revoke it, so remove it at GitHub, under Settings, Applications) |
+| A coding tool signed in to the environment's endpoint | Lists `github_` tools, and only read ones; a call returns your own data (`github_get_me`) |
+| Tokens | Whether GitHub sent a refresh token and when the access token ends: with neither, `needs_sign_in` shows after it ends |
+| A second person | Their calls reach GitHub as them, and never with your token |
+| `sekisho connections disconnect <environment> github` | `revoked: false`, since GitHub has no revocation endpoint to ask; the grant is still at GitHub until you remove it there |
+| Narrowing the cap in the environment to `[read:user]`, then a call | The wider token stops at the next call; connecting again asks for less |
+
+If GitHub refuses Sekisho's registration or token request, note the exact
+answer: it is the first real case of a server that differs from the mock.
+Linear, Slack and Atlassian's servers haven't been tried either.
+
 ## Redirect addresses
 
 - `http` on `localhost`, `127.0.0.1` or `[::1]`. One registered without a

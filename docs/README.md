@@ -22,6 +22,22 @@ end to end against a Git server, a container registry and agent cards in
 the mock, not against GitHub, GitLab, Docker Hub, GHCR or real agents; Git
 mode's pull requests are proven against a mock of GitHub's API, not GitHub
 itself.
+MCP and A2A are proven against mocks, not real services. The remote MCP
+servers in the tests are a mock that speaks MCP and plays an OAuth
+authorization server, and the agents are a mock that speaks A2A v1.0 and
+v0.3. **No test connected a real third-party MCP server (GitHub, Linear,
+Slack, Atlassian) or called a real A2A agent**, so how such a server signs
+people in, which scopes it names and grants, whether it can revoke a token
+and when its tokens end are known only from what they publish. Sekisho's
+side of those is proven against the mock: the scope caps, a server that
+grants too much, a token that stops working, and the person's own token
+reaching the server and nothing else. [MCP](mcp.md#trying-it-with-a-real-server-github)
+has a check to run by hand with GitHub's. Also not tried: a person's real
+browser at the consent and connect pages; MCP 2026-07-28 and MCP tasks with
+any of the eight tools (none of them speaks 2026-07-28; the tasks were
+tried with a test client, and by hand with Claude Code's terminal app); and
+3,000 environments with servers and agents in each (300 were, and 3,000
+with models only).
 The end-to-end tests send every request through agentgateway to a mock
 provider that speaks each API (Anthropic Messages, Chat Completions,
 Responses, Gemini, Bedrock Converse and Azure's paths), and check what

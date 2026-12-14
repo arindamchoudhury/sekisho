@@ -34,9 +34,10 @@ current window, `resets_at`, and `exhausted`.
 When a budget is used up, the gateway refuses new requests that count
 against it with 402 `budget_exhausted`, naming the budget and when it
 resets ([refusals](gateway.md#when-the-gateway-says-no)), and the header
-`x-should-retry: false`: a retry can't help until then, and every coding
-tool of release 1 stops at once and shows the message, where on a 429
-most retried for minutes. If several are
+`x-should-retry: false`: a retry can't help until then. In the end-to-end
+tests every coding tool of release 1 showed the message within 30 seconds,
+where on a 429 most retried for minutes; Codex retries five times first,
+and none of those retries reaches the provider. If several are
 used up, it names the one that resets last. Requests already running are
 not cut off, so spend can go a little over a limit.
 

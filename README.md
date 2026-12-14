@@ -47,11 +47,19 @@ and what they carried.
 > `sekisho check` for catalog repositories in CI. Each of the eight tools
 > is tested end to end, installed by `sekisho use` and calling its default
 > model through the gateway, at the versions [the CLI's page](docs/cli.md#the-tools-tested-end-to-end)
-> lists. **MCP:** each environment has one endpoint through the gateway
-> for its remote MCP servers, where people use their own accounts, and each
-> A2A agent has a route of its own ([A2A agents](docs/a2a-agents.md)): the
-> gateway serves the reviewed card, passes calls with the agent's own
-> credential and keeps each person's tasks theirs. The web UI comes next.
+> lists. **MCP and A2A:** each environment has one endpoint through the
+> gateway for its remote MCP servers, where people use their own accounts
+> (connected once, kept sealed, capped to the scopes an admin allows, and
+> never shown to the tool); each of the eight tools signs in to it with its
+> own flow, or through `sekisho mcp` over SSH and in CI; `sekisho
+> connections` connects and lists accounts. Each A2A agent has a route of
+> its own ([A2A agents](docs/a2a-agents.md)): the gateway serves the reviewed
+> card, passes calls with the agent's own credential and keeps each person's
+> tasks theirs; tools that speak only MCP ask agents through the endpoint,
+> and long calls survive. All of it is tested end to end against mock MCP
+> servers and agents, **not yet against a real third-party server** such as
+> GitHub ([the check to run by hand](docs/mcp.md#trying-it-with-a-real-server-github)).
+> The web UI comes next.
 > Everything below describes what release 1 will do; the
 > [documentation](docs/README.md) describes what works today.
 

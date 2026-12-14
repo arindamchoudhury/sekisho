@@ -108,7 +108,7 @@ JSON.
 | 404 | `not_found` | Not a POST to a model endpoint |
 | 404 | `model_not_found` | The environment lists no model by that name, or the request names none. The answer is the same whether or not Sekisho has the model in another environment |
 | 400 | `api_not_served` | The client's API can't reach the model; the message names the APIs that can |
-| 402 | `budget_exhausted` | A budget the request counts against is used up; `budget` and `resets_at` say which and until when. The answer carries `x-should-retry: false`, so coding tools show it rather than retry |
+| 402 | `budget_exhausted` | A budget the request counts against is used up; `budget` and `resets_at` say which and until when. The answer carries `x-should-retry: false`, so coding tools show it rather than retry for minutes (Codex retries five times first) |
 | 503 | `unavailable` | Sekisho couldn't check the request; try again |
 
 For example:
@@ -143,7 +143,9 @@ MCP client got for that endpoint ([MCP](mcp.md)), or that
 A tool is named `<server>_<tool>`. Where the environment lists a server's
 `tools`, only those are listed or can be called, and none of that server's
 prompts, resources or tasks. A server that is down is left out; the others
-keep working. Servers' own instructions never reach the client.
+keep working. A server's own instructions reach the client only when its
+catalog entry says `instructions: keep`, and then in a limited form
+([MCP](mcp.md#servers-instructions)).
 
 | Status | `error` | When |
 |---|---|---|
@@ -233,3 +235,11 @@ stops gets a grace to finish, and is cut the same way after it
 Sekisho's hooks add about 1.3 ms to each request, and about 2.5–3 ms
 together with agentgateway's prompt counting, which spend needs (medians
 measured in Docker Desktop).
+
+An MCP call costs more, since it passes agentgateway twice (the endpoint,
+then the inner route to the server) and the hooks. A call to a trivial tool (`echo`) took a median of
+1.7 ms straight to a server that needs no sign-in and 5.0 ms through the
+endpoint, so the endpoint adds about 3.3 ms. To a server that signs the
+person in it took 10.7 ms, 5.7 ms more: that holds the token exchange, the
+person's token being added and the server's token check, and wasn't split
+further. Medians of 200 calls, release image, one machine.

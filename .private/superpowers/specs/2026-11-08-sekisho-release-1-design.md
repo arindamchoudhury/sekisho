@@ -1287,7 +1287,10 @@ migrations **(our call** on the libraries).
   first design; plan 4's Task 12 found that on 429 most coding tools retry
   for minutes (Qwen Code past 4 min, Gemini CLI 3.5, Claude Code 3,
   OpenCode and Kilo CLI about 70 s) and Codex drops the message. With 402
-  and the header, all eight stop within 10 s and show it; 422 (ACH's,
+  and the header, all eight stop within 10 s and show it (the harness-evals
+  spike later found that Codex retries five times first, with none of the
+  retries reaching the provider, and the e2e test allows 30 s; the
+  documentation says so, 2026-12-14); 422 (ACH's,
   LiteLLM's default) loses the message in OpenCode and Kilo CLI. Obot
   answers an over-plan workspace with 402 too.
 - Users see their own spend, limits and reset dates in the UI and in
@@ -2991,6 +2994,14 @@ dependent part is built:
    (section 11).
    *Plan 5 (2026-12-01):* the exchange uses `extAuthz`'s subject token and
    no cache (D255). Its Task 2 proves it before anything depends on it.
+   *Proved in plan 5's Task 17 (2026-12-12), against mock servers:* two
+   people through two tools each reach a server as themselves; an MCP
+   token opens only its own endpoint (not the API, a model, an agent, a
+   card, another endpoint or another exchange) and no server received a
+   Sekisho token; a gateway kept on an old config sends neither the old
+   nor the new address a token for a moved server (agentgateway ends the
+   call first, with 404 "session not found"). Not proved against a real
+   third-party server: `docs/mcp.md` has the check to run by hand.
 2. **Budgets and sessions keyed on JWT claims** (`jwt.sub`) rather than raw
    bearer keys. It's expected to work the same way. *Answered while writing
    plan 2 (2026-11-12):* `extAuthz` checks session tokens itself and names
@@ -3003,6 +3014,16 @@ dependent part is built:
    accept a pre-registered client ID in their MCP config (section 9.1).
    *Plan 5 (2026-12-01):* `extAuthz` signs clients in, not
    `mcpAuthentication` (D251). Tasks 16 and 17 answer this for each tool.
+   *Proved in plan 5's Task 17 (2026-12-12), the eight tools at the pins of
+   `e2e/tools.Dockerfile`, each through its own real flow with a script for
+   the browser:* all eight sign in and call a tool. Pre-registered: Qwen
+   Code, OpenCode, Kilo CLI, Pi and Copilot CLI (`--global`); a metadata
+   document: Claude Code, Codex and Copilot CLI in a project; dynamic
+   registration: Gemini CLI, whatever client ID its settings name. `iss` is checked by Claude Code, Codex,
+   Copilot CLI, Gemini CLI and Pi, not by OpenCode, Kilo CLI or Qwen Code.
+   None of the eight asks for more access after a 403 `insufficient_scope`
+   (D262 stands). Copilot CLI's first call in a `-p` run can come before
+   it has connected with its token (a limit, in the docs).
 4. **`ext_proc` cost on long streams** (one round trip per chunk) and whether
    only streaming routes need it.
 5. **The budget-exhausted message** reaching the client (section 9.6). The
@@ -3011,7 +3032,10 @@ dependent part is built:
    *Proved in plan 4's Task 12 (2026-11-28):* the body reaches every tool,
    but on 429 most retried for minutes and Codex dropped it, so the answer
    is 402 with `x-should-retry: false` (D234), which all eight tools stop
-   on and show within 10 s.
+   on and show within 10 s. *Corrected 2026-12-14 (plan 5's Task 17):* the
+   harness-evals spike found Codex retries a 402 five times before it shows
+   the message; none of the retries reaches the provider, and the e2e test
+   allows 30 s.
 6. **Obot catalog fidelity:** which fields of Obot's MCP catalog YAML and virtual
    server definitions map cleanly.
 7. **Dex's feature-flagged APIs.** Managing connectors through the gRPC API
@@ -3084,9 +3108,21 @@ dependent part is built:
     session IDs with `SESSION_KEY`. Check that replicas sharing one key can
     serve each other's sessions. If they can't, use `sessionAffinity` or
     stateless mode. Needed before the Helm chart runs more than one gateway.
+    *Proved in plan 5's Task 17 (2026-12-12):* a second agentgateway with
+    the same `SESSION_KEY` and config serves a session opened through the
+    first, also after the first restarts.
 11. **The catch-all `/env/` route** (section 10). Confirm it answers an
     unknown environment exactly as a protected route answers a known one
     (status, headers and metadata), and that it can't shadow a real route.
+    *Proved in plan 5's Task 17 (2026-12-12), and it found a bug:* 160
+    request pairs (GET, POST, DELETE and OPTIONS, with and without a
+    foreign `Origin`, on the endpoint, its metadata, an agent and its card,
+    for five kinds of credential) first showed 16 that differed: a person's
+    session got `no_access` for an environment that exists and
+    `wrong_environment` for one that doesn't, so a signed-in person could
+    list environment names. The hook now answers `no_access` for both (not
+    a new decision: the design already said so). Afterwards none of the 160
+    differs, and the medians are about 1.1 ms each.
 12. **Both MCP protocol generations** (section 9.7). Run a client on the
     2026-07-28 specification and an older one against an environment that
     combines a new server with an old one. Check that:
@@ -3099,6 +3135,15 @@ dependent part is built:
     agentgateway's notes say it has no mode that translates for a client
     that supports *only* the new protocol. Note whether any release 1 tool
     is one.
+
+    *Proved in plan 5's Task 17 (2026-12-12):* a new client stays on
+    2026-07-28 only where every server it reaches speaks it; with any old
+    server it gets `-32601` and falls back, and sign-in, allow-lists, a
+    person's own token and revocation work on both paths. From a
+    2025-11-25 session a server that speaks only 2026-07-28 is left out of
+    the list, and a call to it gets 404 "Session not found". None of the
+    eight tools speaks only the new protocol (Codex and Gemini CLI speak
+    2025-06-18, the other six 2025-11-25).
 
 This one has no single proof. It is checked again on every agentgateway
 version bump:
@@ -3143,6 +3188,13 @@ Added with the A2A research (2026-11-12):
       each poll;
     - cancelling the task reaches Sekisho;
     - a client that doesn't declare the extension gets a plain answer.
+
+    *Proved in plan 5's Tasks 15 and 17:* the task's ID is the conversation
+    ID, which the gateway shows as `sekisho+<id>`, and each poll reaches
+    Sekisho; cancelling reaches the agent; a client without the extension
+    gets the plain call. The user checked it by hand with Claude Code
+    2.1.341's terminal app (2026-12-10, twice): a six-minute agent call
+    went to the background after about 10 s and its answer arrived.
 
 ## 13. Later releases
 

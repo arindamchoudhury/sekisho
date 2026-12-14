@@ -2562,18 +2562,18 @@ real server and tools.
 | Section 2 | Add `echo` through the endpoint to the latency test: the hooks still add under 5 ms (median). Report the exchange's cost separately |
 | Scale | `scale` gives each of its 300 environments five servers and an agent. A change is live within 5 s, and the last of a burst too, with each version written once (D311). **With 1,000 idle GET streams open** (each sending a keep-alive through `ext_proc` every second, risk 4), the hooks' median and the reload still hold; record their CPU. If not, stop and raise it with the user |
 
-- [ ] **Step 1:** Write each row as an e2e test. Tests check what the mock
+- [x] **Step 1:** Write each row as an e2e test. Tests check what the mock
   servers and agents received, never only a status.
-- [ ] **Step 2:** On a fresh stack, run every suite once with
+- [x] **Step 2:** On a fresh stack, run every suite once with
   `--no-fail-fast`, then `scale` once. Expected: all pass. Fix a
   failure in the task that owns the code, test first.
-- [ ] **Step 3:** Run `make check` on Linux (WSL 2).
-- [ ] **Step 4: Docs.** Read every page from start to finish against the
+- [x] **Step 3:** Run `make check` on Linux (WSL 2).
+- [x] **Step 4: Docs.** Read every page from start to finish against the
   code. Say honestly in `docs/README.md` what isn't proven end to end,
   such as real third-party servers (GitHub, Linear, Slack). Give the
   manual check: connect a real GitHub server, with a read-only scope cap.
   Update the README status, and move the risks' answers into the skill.
-- [ ] **Step 5:** Record each risk's answer in the design. Run the
+- [x] **Step 5:** Record each risk's answer in the design. Run the
   workspace tests, clippy and the audit. Ask, then commit:
   `test(e2e): MCP and A2A with every coding tool; docs and status`
 - [ ] **Step 6:** Start the independent review (Global Constraints) over
