@@ -124,6 +124,10 @@ pub struct UserAccess {
     pub access: Access,
     /// The admin's mark only; admin groups are applied by the server.
     pub admin_mark: bool,
+    /// The agent's name, when the user is an agent (D334) and not a person:
+    /// an agent holds no access to agents and is never an admin, whatever
+    /// groups it is in.
+    pub agent: Option<String>,
 }
 
 /// Expands to the user query up to its filter; finish it with
@@ -183,6 +187,7 @@ pub(crate) async fn user_accesses(
     let rows = sqlx::query(
         "select u.id, u.disabled_at is not null as disabled, \
          u.idp_refused_at is not null as refused, u.admin, u.idp_groups, \
+         case when u.kind = 'agent' then u.name end as agent_name, \
          coalesce(array_agg(g.name) filter (where g.id is not null), '{}') as groups \
          from users u \
          left join group_members gm on gm.user_id = u.id \
@@ -206,6 +211,7 @@ pub(crate) async fn user_accesses(
                     groups.iter().map(String::as_str),
                 ),
                 admin_mark: row.try_get("admin")?,
+                agent: row.try_get("agent_name")?,
             })
         })
         .collect()

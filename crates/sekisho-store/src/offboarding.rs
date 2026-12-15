@@ -4,16 +4,23 @@
 //! on) to a new owner.
 
 use sekisho_catalog::names::SourceName;
+use sekisho_core::agents::Subject;
 use sekisho_core::keys::EnvKeyId;
-use sekisho_core::names::EnvName;
+use sekisho_core::names::{AgentName, EnvName};
+use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use std::collections::BTreeSet;
+
+use sekisho_core::agents::AgentLevel;
+
+use crate::agents::grants_by_agent;
 use crate::catalog::{EntryKey, entry_kind, entry_name, source_name};
 use crate::error::{FieldError, bad_column};
 use crate::notify::{ChangeKind, notify};
 use crate::sessions::end_user_sessions;
-use crate::users::agent_cannot;
+use crate::users::{accesses, agent_cannot};
 use crate::{Result, Store, StoreError};
 use crate::{dex_tokens, setup_links};
 
@@ -24,6 +31,12 @@ pub struct Offboarded {
     pub dex_subject: Option<String>,
     pub ended_sessions: u64,
     pub revoked_keys: Vec<EnvKeyId>,
+    /// The agents' keys they made, revoked (D336), with their agents. Not
+    /// the keys they own: those are `revoked_keys`.
+    pub agent_keys: Vec<(EnvKeyId, AgentName)>,
+    /// Each agent they held Run, Call or Manage on, and who else holds Run
+    /// and Manage, by agent name.
+    pub agents: Vec<AgentCover>,
     /// The environments handed to the new owner, by name.
     pub handed_over: Vec<EnvName>,
     /// The catalog entries handed to the new owner, by source, kind and
@@ -35,6 +48,18 @@ pub struct Offboarded {
     /// They turned Git mode on: environments it creates from now on are
     /// the new owner's.
     pub handed_over_git_mode: bool,
+}
+
+/// Who is left to Run and Manage an agent once the person who left is gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentCover {
+    pub agent: AgentName,
+    /// Who else holds Run: people and groups, sorted.
+    pub run: Vec<Subject>,
+    /// Who else holds Manage: people and groups, sorted.
+    pub manage: Vec<Subject>,
+    /// Nobody else holds Run or Manage: only admins do.
+    pub admins_only: bool,
 }
 
 fn refuse(message: impl Into<String>) -> StoreError {
@@ -165,6 +190,7 @@ impl Store {
             },
         }
 
+        let covers = agent_covers(&mut tx, user).await?;
         sqlx::query("update users set disabled_at = coalesce(disabled_at, $2) where id = $1")
             .bind(user)
             .bind(now)
@@ -178,6 +204,17 @@ impl Store {
         let revoked: Vec<String> = sqlx::query_scalar(
             "update env_keys set revoked_at = $2 where owner_id = $1 and revoked_at is null \
              returning id",
+        )
+        .bind(user)
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await?;
+        // The agents' keys they made: revoked for good (D336), so a person
+        // who returns doesn't revive the copy of a secret they made.
+        let agent_keys: Vec<(String, String, String)> = sqlx::query_as(
+            "update env_keys k set revoked_at = $2 from agents a, environments e \
+             where k.created_by = $1 and k.revoked_at is null and a.id = k.owner_id \
+             and e.id = k.environment_id returning k.id, a.name, e.name",
         )
         .bind(user)
         .bind(now)
@@ -223,16 +260,29 @@ impl Store {
             notify(&mut tx, ChangeKind::Catalog).await?;
         }
         notify(&mut tx, ChangeKind::Users).await?;
-        if !revoked.is_empty() {
+        if !revoked.is_empty() || !agent_keys.is_empty() {
             notify(&mut tx, ChangeKind::Keys).await?;
         }
         if !handed.is_empty() {
             notify(&mut tx, ChangeKind::Environments).await?;
         }
         tx.commit().await?;
+        let mut agent_keys = agent_keys
+            .into_iter()
+            .map(|(key, agent, environment)| {
+                let id = EnvKeyId::parse(&key).ok_or_else(|| bad_column("key id", &key))?;
+                let name =
+                    AgentName::parse(&agent).map_err(|_| bad_column("agent name", &agent))?;
+                crate::agent_keys::audit_revoked(&agent, &id, *user, &environment, "offboarded");
+                Ok((id, name))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        agent_keys.sort_by(|a, b| (a.1.as_str(), a.0.as_str()).cmp(&(b.1.as_str(), b.0.as_str())));
         Ok(Offboarded {
             dex_subject,
             ended_sessions,
+            agent_keys,
+            agents: covers,
             revoked_keys: revoked
                 .iter()
                 .map(|id| EnvKeyId::parse(id).ok_or_else(|| bad_column("key id", id)))
@@ -254,4 +304,43 @@ impl Store {
             handed_over_git_mode: new_owner.is_some() && git_mode,
         })
     }
+}
+
+/// The agents `user` holds a level on, directly or through a group they are
+/// in, and who else holds Run and Manage on each once their own grants are
+/// gone. Read before they are disabled: it is their groups that count, not
+/// whether they still hold anything.
+async fn agent_covers(conn: &mut PgConnection, user: &Uuid) -> Result<Vec<AgentCover>> {
+    let groups = accesses(conn, &[*user])
+        .await?
+        .remove(user)
+        .map(|a| a.groups)
+        .unwrap_or_default();
+    let is_theirs = |subject: &Subject| match subject {
+        Subject::User(id) => id == user,
+        Subject::Group(group) => groups.contains(group),
+    };
+    let mut covers = Vec::new();
+    for (_, agent, grants) in grants_by_agent(conn).await? {
+        if !grants.iter().any(|g| is_theirs(&g.subject)) {
+            continue;
+        }
+        let others = |level: AgentLevel| -> Vec<Subject> {
+            let held: BTreeSet<Subject> = grants
+                .iter()
+                .filter(|g| g.level == level && g.subject != Subject::User(*user))
+                .map(|g| g.subject.clone())
+                .collect();
+            held.into_iter().collect()
+        };
+        let (run, manage) = (others(AgentLevel::Run), others(AgentLevel::Manage));
+        covers.push(AgentCover {
+            agent,
+            admins_only: run.is_empty() && manage.is_empty(),
+            run,
+            manage,
+        });
+    }
+    covers.sort_by(|a, b| a.agent.as_str().cmp(b.agent.as_str()));
+    Ok(covers)
 }

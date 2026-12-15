@@ -746,6 +746,98 @@ async fn a_key_revoked_during_a_call_ends_it_within_two_seconds() {
     );
 }
 
+/// An agent `bot` the environment admits (through the group `bots`), whom
+/// the group `runners` may Run, and a key for it that `maker` made: the
+/// key as a caller, and the group.
+async fn agent_key_made_by(r: &Rig, maker: Uuid) -> (Subject, sekisho_core::names::GroupName) {
+    use sekisho_core::agents::{AgentLevel, Subject as Who};
+    use sekisho_core::names::{AgentName, GroupName};
+
+    let name = AgentName::parse("bot").unwrap();
+    let agent = r.w.store.create_agent(&name, "", maker).await.unwrap();
+    let bots = GroupName::parse("bots").unwrap();
+    let runners = GroupName::parse("runners").unwrap();
+    for group in [&bots, &runners] {
+        r.w.store.create_group(group).await.unwrap();
+    }
+    r.w.store.add_member(&bots, &agent.id).await.unwrap();
+    r.w.store.add_member(&runners, &maker).await.unwrap();
+    r.w.store
+        .grant_access(
+            &name,
+            AgentLevel::Run,
+            &Who::Group(runners.as_str().to_owned()),
+            maker,
+        )
+        .await
+        .unwrap();
+    let mut spec = r.w.store.get_environment(&env()).await.unwrap().spec;
+    spec.access_groups.push("bots".into());
+    r.w.store.upsert_environment(spec, maker).await.unwrap();
+    let (key, _) =
+        r.w.store
+            .create_agent_key(
+                &name,
+                &env(),
+                maker,
+                "nightly",
+                OffsetDateTime::now_utc() + time::Duration::days(30),
+            )
+            .await
+            .unwrap();
+    r.hooks.cache.reload(&r.w.store).await.unwrap();
+    let caller = Subject {
+        user: agent.id,
+        credential: SubjectCredential::Key {
+            id: key.id,
+            personal_connections: false,
+        },
+        env: env(),
+    };
+    (caller, runners)
+}
+
+#[tokio::test]
+async fn an_agents_key_call_ends_when_its_creator_loses_run() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    let (key, runners) = agent_key_made_by(&r, r.w.user).await;
+    // It works while the creator may run the agent.
+    assert!(r.names(&key).await.contains(&"ask_weather".to_owned()));
+    let (took, answer) = call_ended_by(&r, &key, async {
+        r.w.store.remove_member(&runners, &r.w.user).await.unwrap();
+    })
+    .await;
+    assert!(took < Duration::from_millis(500 + 2000), "{took:?}");
+    assert!(is_error(&answer), "{}", text(&answer));
+    assert!(
+        text(&answer).contains("key can no longer"),
+        "{}",
+        text(&answer)
+    );
+}
+
+#[tokio::test]
+async fn an_agents_key_call_ends_when_its_creator_is_disabled() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    // Someone else made the key, so the person the call belongs to stays.
+    let maker = sekisho_testkit::people::person(&r.w.store, "maker@example.com", &["eng"]).await;
+    let (key, _) = agent_key_made_by(&r, maker).await;
+    let (took, answer) = call_ended_by(&r, &key, async {
+        r.w.store
+            .set_disabled(&maker, true, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+    })
+    .await;
+    assert!(took < Duration::from_millis(500 + 2000), "{took:?}");
+    assert!(is_error(&answer), "{}", text(&answer));
+    assert!(
+        text(&answer).contains("key can no longer"),
+        "{}",
+        text(&answer)
+    );
+}
+
 #[tokio::test]
 async fn a_shutdown_ends_a_call_as_the_time_limit_does() {
     let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;

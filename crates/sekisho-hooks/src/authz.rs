@@ -60,7 +60,7 @@ use uuid::Uuid;
 
 use crate::a2a::{A2aDenied, CallerSigner, MAX_BODY, admit};
 use crate::cache::{AuthCache, CachedEnvironment};
-use crate::credential::{Accept, Authenticated, Refusal, authenticate, refusal};
+use crate::credential::{Accept, Authenticated, Refusal, authenticate};
 use crate::mcp_guard::Caller;
 use crate::ratelimit::Payer;
 
@@ -178,10 +178,40 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
         &body,
     )
     .await;
-    if !decision.status().is_success() {
+    if decision.status().is_success() {
+        audit_use(&state, &decision);
+    } else {
         tracing::debug!(path = parts.uri.path(), status = ?decision.status(), "request refused");
     }
     decision.into_response()
+}
+
+/// Records each use of an agent's key (D336, D345): which agent, which key,
+/// who made it and in which environment. Never the secret, and nothing for
+/// anyone else's key. `target: "audit"` is how plan 6 finds these.
+fn audit_use(state: &HooksState, decision: &Decision) {
+    let (Decision::Allow { payer, env }
+    | Decision::AllowMcp { payer, env, .. }
+    | Decision::AllowA2a { payer, env, .. }) = decision
+    else {
+        return;
+    };
+    let Some(key) = payer.key.as_ref().and_then(|id| state.cache.key(id)) else {
+        return;
+    };
+    let Some(creator) = key.creator else {
+        return;
+    };
+    let agent = state.cache.user(&payer.person).and_then(|user| user.agent);
+    tracing::info!(
+        target: "audit",
+        action = "agent_key.used",
+        agent = agent.as_deref().unwrap_or("unknown"),
+        key = %key.id,
+        creator = %creator,
+        environment = %env,
+        "an agent key was used"
+    );
 }
 
 /// The value of exactly one `Authorization` header.
@@ -307,11 +337,8 @@ async fn decide_mcp(
             else {
                 return Decision::Forbidden("wrong_environment");
             };
-            if let Some(reason) = refusal(&key, now) {
+            if let Some(reason) = state.cache.key_refusal(&key, &owner, &env, now) {
                 return Decision::Forbidden(reason);
-            }
-            if !can_use(&owner.access, &env.access_groups) {
-                return Decision::Forbidden("invalid");
             }
             let payer = Payer {
                 person: owner.id,
@@ -437,11 +464,8 @@ async fn decide_a2a(
             else {
                 return Decision::Forbidden("wrong_environment");
             };
-            if let Some(reason) = refusal(&key, now) {
+            if let Some(reason) = state.cache.key_refusal(&key, &owner, &env, now) {
                 return Decision::Forbidden(reason);
-            }
-            if !can_use(&owner.access, &env.access_groups) {
-                return Decision::Forbidden("invalid");
             }
             (
                 Payer {
@@ -536,11 +560,8 @@ async fn decide(
             else {
                 return Decision::Forbidden("wrong_environment");
             };
-            if let Some(reason) = refusal(&key, now) {
+            if let Some(reason) = state.cache.key_refusal(&key, &owner, &env, now) {
                 return Decision::Forbidden(reason);
-            }
-            if !can_use(&owner.access, &env.access_groups) {
-                return Decision::Forbidden("invalid");
             }
             let payer = Payer {
                 person: owner.id,
@@ -613,7 +634,9 @@ fn forbidden_message(reason: &str) -> &'static str {
         "expired" => "this key has expired",
         "suspended" => "this key is suspended",
         "wrong_environment" => "this key is not for this environment",
-        "invalid" => "this key's owner may not use this environment",
+        "invalid" => {
+            "this key may not be used: its owner, or the person who made it, may not use this environment"
+        }
         "no_access" => "you may not use this environment",
         _ => "unknown key",
     }

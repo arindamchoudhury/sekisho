@@ -3,6 +3,7 @@
 use axum::extract::{Path, State};
 use axum::{Extension, Json};
 use sekisho_core::access::is_admin;
+use sekisho_core::agents::Subject;
 use sekisho_store::User;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -157,6 +158,43 @@ pub struct OffboardedBody {
     /// couldn't be reached: Sekisho's part is done, and their refresh token
     /// at Dex dies at their next sign-in or by Dex's expiry.
     dex_refresh_revoked: bool,
+    /// The agent keys they made, revoked (D336): the key and its agent.
+    revoked_agent_keys: Vec<RevokedAgentKeyBody>,
+    /// Each agent they held a level on, with who still Runs and Manages it:
+    /// someone must, or the agent has only the admins (D335).
+    agents: Vec<AgentCoverBody>,
+}
+
+#[derive(Serialize)]
+pub struct RevokedAgentKeyBody {
+    key: String,
+    agent: String,
+}
+
+#[derive(Serialize)]
+pub struct AgentCoverBody {
+    agent: String,
+    run: Vec<SubjectBody>,
+    manage: Vec<SubjectBody>,
+    /// Nobody but the admins can Run or Manage it now.
+    admins_only: bool,
+}
+
+/// A person (`{"user": id}`) or a group (`{"group": name}`).
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubjectBody {
+    User(Uuid),
+    Group(String),
+}
+
+impl From<&Subject> for SubjectBody {
+    fn from(subject: &Subject) -> Self {
+        match subject {
+            Subject::User(id) => Self::User(*id),
+            Subject::Group(name) => Self::Group(name.clone()),
+        }
+    }
 }
 
 /// Offboards a person in one step: disables them, ends their sessions,
@@ -227,5 +265,23 @@ pub async fn offboard(
             .collect(),
         handed_over_git_mode: done.handed_over_git_mode,
         dex_refresh_revoked,
+        revoked_agent_keys: done
+            .agent_keys
+            .iter()
+            .map(|(key, agent)| RevokedAgentKeyBody {
+                key: key.to_string(),
+                agent: agent.to_string(),
+            })
+            .collect(),
+        agents: done
+            .agents
+            .iter()
+            .map(|cover| AgentCoverBody {
+                agent: cover.agent.to_string(),
+                run: cover.run.iter().map(SubjectBody::from).collect(),
+                manage: cover.manage.iter().map(SubjectBody::from).collect(),
+                admins_only: cover.admins_only,
+            })
+            .collect(),
     }))
 }

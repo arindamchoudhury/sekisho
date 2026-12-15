@@ -568,9 +568,14 @@ async fn serve() -> anyhow::Result<()> {
         .context("reading the gateway's secrets")?;
     config.settings.hooks.exchange_secret = gateway_secrets.exchange_secret.clone();
     let gateway_url = config.settings.gateway_url.as_str().trim_end_matches('/');
-    let cache = AuthCache::load(&store, issuer.clone(), gateway_url.to_owned())
-        .await
-        .context("loading keys for the hooks")?;
+    let cache = AuthCache::load_with_admin_groups(
+        &store,
+        issuer.clone(),
+        gateway_url.to_owned(),
+        config.settings.admin_groups.clone(),
+    )
+    .await
+    .context("loading keys for the hooks")?;
     cache.spawn_refresh(store.clone());
     let clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync> = Arc::new(OffsetDateTime::now_utc);
     let hooks = HooksState {

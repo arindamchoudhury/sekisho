@@ -269,3 +269,13 @@ theirs), and
 `dex_refresh_revoked`: whether Dex
 dropped their sign-in too. It is `false` when Dex couldn't be reached;
 Sekisho's part is done anyway. Nobody can offboard themselves.
+
+The agent keys the person made are revoked too, and stay revoked if they
+come back ([Keys an agent owns](environments-and-keys.md#keys-an-agent-owns)).
+`revoked_agent_keys` lists each as `{"key", "agent"}`. `agents` names every
+agent the person held a level on, directly or through a group, and who is
+left to run it: each entry has `agent`, `run` and `manage` (the people, as
+`{"user": id}`, and groups, as `{"group": name}`, who still hold that level),
+and `admins_only`, which is `true` when nobody but the admins can Run or
+Manage the agent now. It is the list to read before the person's agents are
+left without an owner.

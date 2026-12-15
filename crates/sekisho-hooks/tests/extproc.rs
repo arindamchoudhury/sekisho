@@ -731,6 +731,59 @@ async fn an_invalid_key_cuts_its_stream() {
     assert_cut(&tx, &mut out, "invalid").await;
 }
 
+/// D336: an agent's key stream is cut once the person who made the key may
+/// no longer run the agent, by the same judgment as a new request.
+#[tokio::test]
+async fn an_agent_keys_stream_is_cut_when_its_creator_loses_run() {
+    use sekisho_core::agents::{AgentLevel, Subject};
+    use sekisho_core::names::{AgentName, GroupName};
+
+    let rig = rig().await;
+    let name = AgentName::parse("report-bot").unwrap();
+    let agent = rig.store.create_agent(&name, "", rig.alice).await.unwrap();
+    let bots = GroupName::parse("bots").unwrap();
+    let runners = GroupName::parse("runners").unwrap();
+    for group in [&bots, &runners] {
+        rig.store.create_group(group).await.unwrap();
+    }
+    rig.store.add_member(&bots, &agent.id).await.unwrap();
+    rig.store.add_member(&runners, &rig.alice).await.unwrap();
+    rig.store
+        .grant_access(
+            &name,
+            AgentLevel::Run,
+            &Subject::Group(runners.as_str().to_owned()),
+            rig.alice,
+        )
+        .await
+        .unwrap();
+    let env = EnvName::parse("data-team").unwrap();
+    let mut spec = rig.store.get_environment(&env).await.unwrap().spec;
+    spec.access_groups.push("bots".into());
+    rig.store.upsert_environment(spec, rig.alice).await.unwrap();
+    let (_, token) = rig
+        .store
+        .create_agent_key(
+            &name,
+            &env,
+            rig.alice,
+            "nightly",
+            OffsetDateTime::now_utc() + time::Duration::days(30),
+        )
+        .await
+        .unwrap();
+    rig.cache.reload(&rig.store).await.unwrap();
+
+    let (tx, mut out) = streaming(&rig, &format!("Bearer {token}")).await;
+    rig.store.remove_member(&runners, &rig.alice).await.unwrap();
+    wait_cache(&rig, "the lost group", |c| {
+        c.user(&rig.alice)
+            .is_some_and(|u| !u.access.groups.iter().any(|g| g == "runners"))
+    })
+    .await;
+    assert_cut(&tx, &mut out, "invalid").await;
+}
+
 /// Opens a stream on `path` and returns the answer to its headers.
 async fn headers_answer(rig: &Rig, path: &str, authorization: &str) -> ProcessingResponse {
     let mut headers = request_headers(Some(authorization), true);

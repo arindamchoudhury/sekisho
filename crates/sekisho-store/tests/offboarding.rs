@@ -1,0 +1,238 @@
+//! Offboarding and agents (D336): the keys a person made for agents are
+//! revoked, and who else holds Run and Manage on each of their agents is
+//! said.
+
+mod common;
+
+use common::audit::Audit;
+use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::names::{AgentName, EnvName, GroupName};
+use sekisho_store::{AgentCover, EnvKey, EnvironmentSpec, Store};
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+
+fn now() -> OffsetDateTime {
+    OffsetDateTime::now_utc()
+}
+
+fn agent_name(s: &str) -> AgentName {
+    AgentName::parse(s).unwrap()
+}
+
+async fn team(store: &Store, by: Uuid) -> EnvName {
+    store
+        .upsert_environment(
+            EnvironmentSpec {
+                access_groups: vec!["github/eng".into(), "bots".into()],
+                ..EnvironmentSpec::new(EnvName::parse("team").unwrap())
+            },
+            by,
+        )
+        .await
+        .unwrap()
+        .spec
+        .name
+}
+
+/// The agents `names` made by `by`, in the group `bots`.
+async fn agents(store: &Store, names: &[&str], by: Uuid) -> Vec<sekisho_store::Agent> {
+    let bots = GroupName::parse("bots").unwrap();
+    store.create_group(&bots).await.unwrap();
+    let mut made = Vec::new();
+    for name in names {
+        let agent = store.create_agent(&agent_name(name), "", by).await.unwrap();
+        store.add_member(&bots, &agent.id).await.unwrap();
+        made.push(agent);
+    }
+    made
+}
+
+async fn make_key(store: &Store, agent: &AgentName, env: &EnvName, by: Uuid, name: &str) -> EnvKey {
+    store
+        .create_agent_key(agent, env, by, name, now() + Duration::days(30))
+        .await
+        .unwrap()
+        .0
+}
+
+#[tokio::test]
+async fn offboarding_revokes_the_agent_keys_the_person_made() {
+    let (store, _sb) = common::store().await;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let bob = common::person(&store, "bob@example.com", &["eng"]).await;
+    // Someone else owns the environment, so offboarding Ada needs no new owner.
+    let team = team(&store, common::admin(&store).await).await;
+    let made = agents(&store, &["alpha", "beta"], ada).await;
+    let (alpha, beta) = (&made[0].name, &made[1].name);
+
+    let theirs_1 = make_key(&store, alpha, &team, ada, "a-1").await;
+    let theirs_2 = make_key(&store, beta, &team, ada, "b-1").await;
+    let bobs = make_key(&store, alpha, &team, bob, "a-bob").await;
+    let (own, _) = store.create_key(&team, ada, "mine", None).await.unwrap();
+
+    let (audit, _guard) = Audit::capture();
+    let out = store.offboard(&ada, None, now()).await.unwrap();
+
+    // Her own key, and the agents' keys she made, each said apart.
+    assert_eq!(out.revoked_keys, std::slice::from_ref(&own.id));
+    let mut keys = out.agent_keys.clone();
+    keys.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
+    assert_eq!(
+        keys,
+        [
+            (theirs_1.id.clone(), alpha.clone()),
+            (theirs_2.id.clone(), beta.clone())
+        ]
+    );
+    for id in [&own.id, &theirs_1.id, &theirs_2.id] {
+        let (key, _) = store.find_key(id).await.unwrap().unwrap();
+        assert!(key.revoked_at.is_some(), "{id} is revoked");
+    }
+    // Bob's key for the same agent is untouched.
+    let (kept, _) = store.find_key(&bobs.id).await.unwrap().unwrap();
+    assert_eq!(kept.revoked_at, None);
+    assert_eq!(kept.creator, Some(bob));
+
+    // Each revocation of an agent's key is audited, with its creator.
+    let revoked = audit.of("agent_key.revoked");
+    assert_eq!(revoked.len(), 2, "{revoked:?}");
+    for event in &revoked {
+        assert_eq!(event["creator"], ada.to_string());
+        assert_eq!(event["reason"], "offboarded");
+    }
+    let mut named: Vec<(&str, &str)> = revoked
+        .iter()
+        .map(|e| (e["agent"].as_str(), e["key"].as_str()))
+        .collect();
+    named.sort();
+    assert_eq!(
+        named,
+        [
+            ("alpha", theirs_1.id.as_str()),
+            ("beta", theirs_2.id.as_str())
+        ]
+    );
+
+    // Coming back doesn't bring the keys back: they were revoked, not only
+    // invalid.
+    store.set_disabled(&ada, false, now()).await.unwrap();
+    for id in [&theirs_1.id, &theirs_2.id] {
+        let (key, _) = store.find_key(id).await.unwrap().unwrap();
+        assert!(key.revoked_at.is_some());
+    }
+}
+
+#[tokio::test]
+async fn offboarding_without_agent_keys_says_so() {
+    let (store, _sb) = common::store().await;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let out = store.offboard(&ada, None, now()).await.unwrap();
+    assert!(out.agent_keys.is_empty());
+    assert!(out.agents.is_empty());
+}
+
+#[tokio::test]
+async fn offboarding_names_who_else_runs_and_manages_each_agent() {
+    let (store, _sb) = common::store().await;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let bob = common::person(&store, "bob@example.com", &["eng"]).await;
+    let carol = common::person(&store, "carol@example.com", &["ops"]).await;
+    let made = agents(&store, &["alpha", "beta", "gamma", "delta"], bob).await;
+    let ops = GroupName::parse("ops").unwrap();
+    store.create_group(&ops).await.unwrap();
+    store.add_member(&ops, &carol).await.unwrap();
+
+    let give = |agent: usize, level: AgentLevel, subject: Subject| {
+        let store = store.clone();
+        let name = made[agent].name.clone();
+        async move {
+            store
+                .grant_access(&name, level, &subject, bob)
+                .await
+                .unwrap();
+        }
+    };
+    // alpha: ada has Run and Manage directly; bob Runs it; the group ops
+    // Manages it; and github/eng, which ada is in, Runs it.
+    give(0, AgentLevel::Run, Subject::User(ada)).await;
+    give(0, AgentLevel::Manage, Subject::User(ada)).await;
+    give(0, AgentLevel::Run, Subject::User(bob)).await;
+    give(0, AgentLevel::Manage, Subject::Group("ops".into())).await;
+    give(0, AgentLevel::Run, Subject::Group("github/eng".into())).await;
+    // beta: ada only Calls it, and bob Runs it.
+    give(1, AgentLevel::Call, Subject::User(ada)).await;
+    give(1, AgentLevel::Run, Subject::User(bob)).await;
+    // gamma: ada reaches Manage only through a group she is in.
+    give(2, AgentLevel::Manage, Subject::Group("github/eng".into())).await;
+    // delta: ada has nothing; bob does.
+    give(3, AgentLevel::Manage, Subject::User(bob)).await;
+
+    let out = store.offboard(&ada, None, now()).await.unwrap();
+    assert_eq!(
+        out.agents,
+        vec![
+            AgentCover {
+                agent: agent_name("alpha"),
+                run: vec![Subject::User(bob), Subject::Group("github/eng".into())],
+                manage: vec![Subject::Group("ops".into())],
+                admins_only: false,
+            },
+            AgentCover {
+                agent: agent_name("beta"),
+                run: vec![Subject::User(bob)],
+                manage: vec![],
+                // Bob still Runs it: only its Manager is gone.
+                admins_only: false,
+            },
+            AgentCover {
+                agent: agent_name("gamma"),
+                run: vec![],
+                manage: vec![Subject::Group("github/eng".into())],
+                admins_only: false,
+            },
+        ]
+    );
+    // Offboarding takes nothing from anyone else.
+    let grants = store.agent_grants(&made[0].name).await.unwrap();
+    assert!(
+        grants
+            .iter()
+            .any(|g| g.level == AgentLevel::Run && g.subject == Subject::User(bob))
+    );
+}
+
+#[tokio::test]
+async fn an_agent_with_no_one_else_is_left_with_admins() {
+    let (store, _sb) = common::store().await;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let made = agents(&store, &["alpha", "beta"], ada).await;
+    // alpha: ada alone Runs and Manages it. beta: ada only Calls it.
+    for level in [AgentLevel::Run, AgentLevel::Manage] {
+        store
+            .grant_access(&made[0].name, level, &Subject::User(ada), ada)
+            .await
+            .unwrap();
+    }
+    store
+        .grant_access(&made[1].name, AgentLevel::Call, &Subject::User(ada), ada)
+        .await
+        .unwrap();
+    let out = store.offboard(&ada, None, now()).await.unwrap();
+    assert_eq!(
+        out.agents,
+        vec![
+            AgentCover {
+                agent: agent_name("alpha"),
+                run: vec![],
+                manage: vec![],
+                admins_only: true,
+            },
+            AgentCover {
+                agent: agent_name("beta"),
+                run: vec![],
+                manage: vec![],
+                admins_only: true,
+            },
+        ]
+    );
+}

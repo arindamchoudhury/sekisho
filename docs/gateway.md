@@ -104,7 +104,7 @@ JSON.
 | Status | `error` | When |
 |---|---|---|
 | 401 | `unauthorized` | No `Authorization: Bearer` credential, or a session token that isn't valid (`reason`: `invalid_token`, `token_expired`, `session_ended`) |
-| 403 | `forbidden` | The key or person may not use this environment (`reason`: `unknown_key`, `wrong_environment` for a key, `revoked`, `expired`, `suspended`, `invalid` when the key's owner lost access, `no_access` for a session) |
+| 403 | `forbidden` | The key or person may not use this environment (`reason`: `unknown_key`, `wrong_environment` for a key, `revoked`, `expired`, `suspended`, `invalid` when the key's owner lost access (for an agent's key, also its creator), `no_access` for a session) |
 | 404 | `not_found` | Not a POST to a model endpoint |
 | 404 | `model_not_found` | The environment lists no model by that name, or the request names none. The answer is the same whether or not Sekisho has the model in another environment |
 | 400 | `api_not_served` | The client's API can't reach the model; the message names the APIs that can |

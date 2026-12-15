@@ -13,10 +13,11 @@ use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use sekisho_core::access::is_admin;
+use sekisho_core::agents::creator_keeps_key;
 use sekisho_core::keys::{EnvKeyId, KeyState, parse_token, verify_secret};
-use sekisho_core::names::EnvName;
+use sekisho_core::names::{AgentName, EnvName};
 use sekisho_core::session_token::{TokenError, verify};
-use sekisho_store::{StoreError, User};
+use sekisho_store::{EnvKey, StoreError, User};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -150,11 +151,67 @@ async fn key_caller(state: &AppState, token: &str) -> Result<Option<Principal>, 
     if let Some(message) = message {
         return Err(unauthorized(message));
     }
+    // An agent's key works only while the person who made it may still run
+    // the agent there (D336), as on the gateway.
+    if !creator_standing(state, &key).await? {
+        return Err(unauthorized(
+            "this key's owner, or the person who made it, may not use its environment",
+        ));
+    }
     Ok(Some(Principal::Key {
         id: key.id,
         environment: key.environment,
         owner: key.owner,
     }))
+}
+
+/// Whether the key's creator still stands behind it (D336): `true` for a
+/// person's own key; for an agent's, the person who made it must exist, be a
+/// person, may use the environment and hold Run on the agent, an admin
+/// included ([`creator_keeps_key`], the judgment the hooks make). Anything
+/// missing or unreadable as such is `false`.
+pub(crate) async fn creator_standing(state: &AppState, key: &EnvKey) -> Result<bool, ApiError> {
+    let store = state.store();
+    let Some(owner) = found(store.user(&key.owner).await)? else {
+        return Ok(false);
+    };
+    if !owner.agent {
+        // Only agents' keys have a creator.
+        return Ok(key.creator.is_none());
+    }
+    let Some(creator) = key.creator else {
+        return Ok(false);
+    };
+    let Some(creator) = found(store.user(&creator).await)? else {
+        return Ok(false);
+    };
+    let Ok(name) = AgentName::parse(&owner.name) else {
+        return Ok(false);
+    };
+    let Some(grants) = found(store.agent_grants(&name).await)? else {
+        return Ok(false);
+    };
+    let Some(environment) = found(store.get_environment(&key.environment).await)? else {
+        return Ok(false);
+    };
+    Ok(creator_keeps_key(
+        &grants,
+        creator.id,
+        creator.agent,
+        &creator.access(),
+        creator.admin,
+        state.admin_groups(),
+        &environment.spec.access_groups,
+    ))
+}
+
+/// A read's value, or `None` when there was nothing to read.
+fn found<T>(read: Result<T, StoreError>) -> Result<Option<T>, ApiError> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(StoreError::NotFound) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// A signed-in person or an active environment key.

@@ -118,7 +118,10 @@ fn check_description(errors: &mut Vec<FieldError>, description: &str) {
 
 /// Locks the listed users, in ID order, and answers whether each is an
 /// agent. A user that doesn't exist is missing from the answer.
-async fn lock_users(conn: &mut PgConnection, ids: &[Uuid]) -> Result<HashMap<Uuid, bool>> {
+pub(crate) async fn lock_users(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, bool>> {
     let rows: Vec<(Uuid, String)> =
         sqlx::query_as("select id, kind from users where id = any($1) order by id for share")
             .bind(ids)
@@ -448,19 +451,53 @@ impl Store {
         .await?;
         let mut grants = rows
             .into_iter()
-            .map(|(l, user, group)| {
-                let subject = match (user, group) {
-                    (Some(user), None) => Subject::User(user),
-                    (None, Some(group)) => Subject::Group(group),
-                    _ => return Err(bad_column("agent access subject", &l)),
-                };
-                Ok(AccessGrant {
-                    level: level(&l)?,
-                    subject,
-                })
-            })
+            .map(|(l, user, group)| grant(&l, user, group))
             .collect::<Result<Vec<_>>>()?;
         grants.sort();
         Ok(grants)
     }
+}
+
+/// One `agent_access` row as a grant.
+fn grant(level_text: &str, user: Option<Uuid>, group: Option<String>) -> Result<AccessGrant> {
+    let subject = match (user, group) {
+        (Some(user), None) => Subject::User(user),
+        (None, Some(group)) => Subject::Group(group),
+        _ => return Err(bad_column("agent access subject", level_text)),
+    };
+    Ok(AccessGrant {
+        level: level(level_text)?,
+        subject,
+    })
+}
+
+/// One `agent_access` row with its agent: ID, name, level, user, group.
+type AccessRow = (Uuid, String, String, Option<Uuid>, Option<String>);
+
+/// Every agent that has any access row, with its ID and its grants sorted,
+/// in ID order: what the hooks' cache and offboarding read.
+pub(crate) async fn grants_by_agent(
+    conn: &mut PgConnection,
+) -> Result<Vec<(Uuid, AgentName, Vec<AccessGrant>)>> {
+    let rows: Vec<AccessRow> = sqlx::query_as(
+        "select a.id, a.name, aa.level, aa.user_id, aa.group_name \
+         from agent_access aa join agents a on a.id = aa.agent_id order by a.id",
+    )
+    .fetch_all(conn)
+    .await?;
+    let mut by_agent: Vec<(Uuid, AgentName, Vec<AccessGrant>)> = Vec::new();
+    for (id, name, level, user, group) in rows {
+        let grant = grant(&level, user, group)?;
+        match by_agent.last_mut() {
+            Some((last, _, grants)) if *last == id => grants.push(grant),
+            _ => {
+                let name = AgentName::parse(&name).map_err(|_| bad_column("agent name", &name))?;
+                by_agent.push((id, name, vec![grant]));
+            }
+        }
+    }
+    for (_, _, grants) in &mut by_agent {
+        grants.sort();
+    }
+    Ok(by_agent)
 }

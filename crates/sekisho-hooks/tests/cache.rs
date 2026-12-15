@@ -117,6 +117,7 @@ async fn load_reflects_the_store() {
             suspended: true,
             revoked: false,
             personal_connections: false,
+            creator: None,
         })
     );
     assert!(cache.key(&old.id).unwrap().revoked); // revoked keys stay, so the hooks can say so

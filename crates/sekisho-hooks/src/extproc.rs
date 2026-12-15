@@ -26,7 +26,6 @@ use std::time::Duration;
 
 use prost_types::value::Kind;
 use sekisho_a2a::rules::A2aVersion;
-use sekisho_core::access::can_use;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::routes::{RouteKind, mcp_resource};
@@ -118,12 +117,10 @@ fn stopped(
             if let Some(reason) = refusal(&key, now) {
                 return Some(reason);
             }
-            let owner_can_use = match (cache.user(&key.owner), cache.environment(&key.environment))
-            {
-                (Some(owner), Some(env)) => can_use(&owner.access, &env.access_groups),
-                _ => false,
-            };
-            (!owner_can_use).then_some("invalid")
+            match (cache.user(&key.owner), cache.environment(&key.environment)) {
+                (Some(owner), Some(env)) => cache.key_refusal(&key, &owner, &env, now),
+                _ => Some("invalid"),
+            }
         }
         // The token's own expiry isn't checked again: a stream outlives it.
         Credential::Session { user, session } => {

@@ -1075,3 +1075,215 @@ async fn users_api_leaves_agents_out() {
     let user = app.store.user(&agent.id).await.unwrap();
     assert!(user.agent && !user.admin && user.disabled_at.is_none());
 }
+
+/// D336: a key an agent owns shows the agent's name where a person's shows an
+/// email, and who made it; offboarding the person revokes it and names who
+/// else Runs and Manages the agent.
+#[tokio::test]
+async fn an_agents_keys_show_its_name_and_creator_and_offboarding_revokes_them() {
+    use sekisho_core::agents::{AgentLevel, Subject};
+    use sekisho_core::names::{AgentName, EnvName, GroupName};
+
+    let app = app().await;
+    app.provider_and_model().await;
+    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
+    let (bob, _) = app.sign_in("bob@example.com", &["eng"]).await;
+    let name = AgentName::parse("report-bot").unwrap();
+    let agent = app.store.create_agent(&name, "", app.owner).await.unwrap();
+    let bots = GroupName::parse("bots").unwrap();
+    app.store.create_group(&bots).await.unwrap();
+    app.store.add_member(&bots, &agent.id).await.unwrap();
+    let put = app
+        .admin(
+            "PUT",
+            "/api/v1/environments/team-a",
+            Some(json!({ "access_groups": ["github/eng", "bots"] })),
+        )
+        .await;
+    assert_eq!(put.status, 200, "{}", put.text);
+    let (key, token) = app
+        .store
+        .create_agent_key(
+            &name,
+            &EnvName::parse("team-a").unwrap(),
+            ada,
+            "nightly",
+            time::OffsetDateTime::now_utc() + time::Duration::days(30),
+        )
+        .await
+        .unwrap();
+    for (level, who) in [
+        (AgentLevel::Run, ada),
+        (AgentLevel::Run, bob),
+        (AgentLevel::Manage, ada),
+    ] {
+        app.store
+            .grant_access(&name, level, &Subject::User(who), app.owner)
+            .await
+            .unwrap();
+    }
+
+    let listed = app
+        .admin("GET", "/api/v1/environments/team-a/keys", None)
+        .await;
+    assert_eq!(listed.status, 200, "{}", listed.text);
+    let entry = &listed.body[0];
+    assert_eq!(
+        (
+            &entry["owner"],
+            &entry["owner_email"],
+            &entry["agent"],
+            &entry["creator"],
+            &entry["creator_email"],
+            &entry["personal_connections"],
+        ),
+        (
+            &json!(agent.id),
+            &json!(null),
+            &json!("report-bot"),
+            &json!(ada),
+            &json!("ada@example.com"),
+            &json!(false),
+        ),
+        "{}",
+        listed.text
+    );
+    // Nothing of the secret, and no email of the agent's (it has none).
+    assert!(!listed.text.contains(token.rsplit('_').next().unwrap()));
+
+    let done = app
+        .admin(
+            "POST",
+            &format!("/api/v1/users/{ada}/offboard"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(done.status, 200, "{}", done.text);
+    assert_eq!(
+        done.body["revoked_agent_keys"],
+        json!([{ "key": key.id.to_string(), "agent": "report-bot" }]),
+        "{}",
+        done.text
+    );
+    assert_eq!(
+        done.body["agents"],
+        json!([{
+            "agent": "report-bot",
+            "run": [{ "user": bob }],
+            "manage": [],
+            "admins_only": false,
+        }]),
+        "{}",
+        done.text
+    );
+    let after = app
+        .admin("GET", "/api/v1/environments/team-a/keys", None)
+        .await;
+    assert_eq!(after.body[0]["state"], "revoked", "{}", after.text);
+}
+
+/// D336: the server judges an agent's key by its creator too: the machines'
+/// routes refuse it and the key list calls it `invalid`, as the gateway does.
+#[tokio::test]
+async fn an_agent_key_follows_its_creators_standing_in_the_server_too() {
+    use sekisho_core::agents::{AgentLevel, Subject};
+    use sekisho_core::names::{AgentName, EnvName};
+
+    let app = app().await;
+    app.provider_and_model().await;
+    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
+    let name = AgentName::parse("report-bot").unwrap();
+    let agent = app.store.create_agent(&name, "", app.owner).await.unwrap();
+    let bots = sekisho_core::names::GroupName::parse("bots").unwrap();
+    app.store.create_group(&bots).await.unwrap();
+    app.store.add_member(&bots, &agent.id).await.unwrap();
+    let put = app
+        .admin(
+            "PUT",
+            "/api/v1/environments/team-a",
+            Some(json!({ "access_groups": ["github/eng", "bots"] })),
+        )
+        .await;
+    assert_eq!(put.status, 200, "{}", put.text);
+    app.store
+        .grant_access(&name, AgentLevel::Run, &Subject::User(ada), app.owner)
+        .await
+        .unwrap();
+    let (key, token) = app
+        .store
+        .create_agent_key(
+            &name,
+            &EnvName::parse("team-a").unwrap(),
+            ada,
+            "nightly",
+            time::OffsetDateTime::now_utc() + time::Duration::days(30),
+        )
+        .await
+        .unwrap();
+    let state = || async {
+        let listed = app
+            .admin("GET", "/api/v1/environments/team-a/keys", None)
+            .await;
+        assert_eq!(listed.body[0]["id"], key.id.to_string());
+        listed.body[0]["state"].clone()
+    };
+    let spend = || async { app.by(&token, "GET", "/api/v1/me/spend", None).await.status };
+
+    assert_eq!((spend().await, state().await), (200, json!("active")));
+    // The creator loses Run: refused, and the list says so.
+    app.store
+        .revoke_access(&name, AgentLevel::Run, &Subject::User(ada))
+        .await
+        .unwrap();
+    assert_eq!((spend().await, state().await), (401, json!("invalid")));
+    app.store
+        .grant_access(&name, AgentLevel::Run, &Subject::User(ada), app.owner)
+        .await
+        .unwrap();
+    assert_eq!((spend().await, state().await), (200, json!("active")));
+    // The creator is disabled.
+    app.store
+        .set_disabled(&ada, true, time::OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert_eq!((spend().await, state().await), (401, json!("invalid")));
+    app.store
+        .set_disabled(&ada, false, time::OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert_eq!((spend().await, state().await), (200, json!("active")));
+    // The creator may no longer use the environment (the agent still can).
+    let put = app
+        .admin(
+            "PUT",
+            "/api/v1/environments/team-a",
+            Some(json!({ "access_groups": ["bots"] })),
+        )
+        .await;
+    assert_eq!(put.status, 200, "{}", put.text);
+    assert_eq!((spend().await, state().await), (401, json!("invalid")));
+    // An admin creator needs no grant.
+    let put = app
+        .admin(
+            "PUT",
+            "/api/v1/environments/team-a",
+            Some(json!({ "access_groups": ["github/eng", "bots"] })),
+        )
+        .await;
+    assert_eq!(put.status, 200, "{}", put.text);
+    let (root, _) = app.sign_in("root@example.com", &["eng"]).await;
+    app.store.set_admin(&root, true).await.unwrap();
+    let (_, root_token) = app
+        .store
+        .create_agent_key(
+            &name,
+            &EnvName::parse("team-a").unwrap(),
+            root,
+            "by-admin",
+            time::OffsetDateTime::now_utc() + time::Duration::days(30),
+        )
+        .await
+        .unwrap();
+    let by_admin = app.by(&root_token, "GET", "/api/v1/me/spend", None).await;
+    assert_eq!(by_admin.status, 200, "{}", by_admin.text);
+}

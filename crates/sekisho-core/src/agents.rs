@@ -2,9 +2,16 @@
 
 use std::collections::BTreeSet;
 
+use time::Duration;
 use uuid::Uuid;
 
-use crate::access::Access;
+use crate::access::{Access, can_use, is_admin};
+
+/// The longest an agent's key lives, from the day it is made (D336).
+pub const AGENT_KEY_MAX_LIFE: Duration = Duration::days(90);
+
+/// How long a key rotated away from still works, at most (D336).
+pub const ROTATION_OVERLAP: Duration = Duration::hours(24);
 
 /// What a person may do with an agent: Run it (use it, with keys of their
 /// own making), Call it (reach it through its A2A address) or Manage it.
@@ -80,4 +87,31 @@ pub fn held(
         })
         .map(|g| g.level)
         .collect()
+}
+
+/// Whether the person who made an agent's key may still have it work
+/// (D336): they are a person (an agent never makes keys, whatever it holds),
+/// may use the key's environment, and hold Run on the agent, an admin
+/// (marked, or in one of `admin_groups`) included. The hooks, the server's
+/// machine routes and the key list all judge this one way.
+///
+/// `grants` are the agent's; `access` and `admin_marked` the creator's.
+pub fn creator_keeps_key(
+    grants: &[AccessGrant],
+    creator: Uuid,
+    creator_is_agent: bool,
+    access: &Access,
+    admin_marked: bool,
+    admin_groups: &[String],
+    environment_groups: &[String],
+) -> bool {
+    !creator_is_agent
+        && can_use(access, environment_groups)
+        && held(
+            grants,
+            creator,
+            access,
+            is_admin(admin_marked, access, admin_groups),
+        )
+        .contains(&AgentLevel::Run)
 }

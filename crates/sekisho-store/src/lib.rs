@@ -4,6 +4,7 @@
 //! [`ChangeKind`] in the same transaction (see [`notify`]).
 
 pub mod address;
+mod agent_keys;
 mod agents;
 mod budgets;
 mod catalog;
@@ -61,7 +62,7 @@ pub use oauth_state::{
     AUTH_REQUEST_LIFETIME, AuthFlow, AuthRequest, CODE_LIFETIME, CodeGrant, DEVICE_CODE_LIFETIME,
     DEVICE_INTERVAL, Device, DevicePoll, DeviceStart, NewAuthRequest, NewCode, SLOW_DOWN_STEP,
 };
-pub use offboarding::Offboarded;
+pub use offboarding::{AgentCover, Offboarded};
 pub use providers::{
     CredentialKind, NewProvider, Provider, ProviderCredential, ProviderOptions, ProviderUpdate,
 };

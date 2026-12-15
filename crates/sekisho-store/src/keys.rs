@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use sekisho_core::access::{Access, can_use};
+use sekisho_core::agents::AccessGrant;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::{EnvKeyId, KeyState, effective_state, generate_key, with_access};
 use sekisho_core::names::{EnvName, ModelName};
@@ -10,6 +11,8 @@ use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::agent_keys;
+use crate::agents::grants_by_agent;
 use crate::error::{FieldError, bad_column, check, check_label, violates};
 use crate::mcp::{
     ConnectionKey, EnvAgent, EnvServer, agents_in, connected_keys_in, env_servers_in,
@@ -37,6 +40,11 @@ pub struct EnvKey {
     /// Whether the key may use its owner's connected accounts. Set when the
     /// key is made, and never changed.
     pub personal_connections: bool,
+    /// For an agent's key, the person who made it (D336); `None` for a
+    /// person's own. The hooks judge the key by this person too
+    /// (`AuthCache::key_refusal`): [`EnvKey::state`] can't, since who holds
+    /// Run depends on `SEKISHO_ADMIN_GROUPS`, which the store doesn't know.
+    pub creator: Option<Uuid>,
     /// Whether the owner may use the key's environment, as read: not
     /// disabled, not refused at the identity provider, and in one of its
     /// access groups.
@@ -94,6 +102,9 @@ pub struct AuthSnapshot {
     pub a2a_agents: HashMap<EnvName, Vec<EnvAgent>>,
     /// [`Store::connected_keys`].
     pub connected: Vec<ConnectionKey>,
+    /// Who holds which level on each agent, by the agent's user ID (D335):
+    /// the agents that have any grant, sorted by ID.
+    pub agent_grants: Vec<(Uuid, Vec<AccessGrant>)>,
 }
 
 /// Expands to the key query up to its filter.
@@ -101,7 +112,7 @@ macro_rules! select_keys {
     () => {
         "select k.id, e.name as environment, e.access_groups, k.owner_id, k.name, k.expires_at, \
          k.suspended, k.suspended_by_admin, k.revoked_at, k.created_at, k.secret_sha256, \
-         k.personal_connections \
+         k.personal_connections, k.created_by \
          from env_keys k join environments e on e.id = k.environment_id"
     };
 }
@@ -138,6 +149,7 @@ fn from_row(row: &PgRow) -> Result<KeyRow> {
         revoked_at: row.try_get("revoked_at")?,
         created_at: row.try_get("created_at")?,
         personal_connections: row.try_get("personal_connections")?,
+        creator: row.try_get("created_by")?,
         owner_can_use: false,
     };
     let secret_sha256 = sha
@@ -175,6 +187,23 @@ async fn keys_with_owners(
     Ok(with_owners(rows, &access))
 }
 
+/// The key as read on `conn`, with its owner's access.
+pub(crate) async fn read_key(conn: &mut PgConnection, id: &EnvKeyId) -> Result<EnvKey> {
+    let rows = sqlx::query(concat!(select_keys!(), " where k.id = $1"))
+        .bind(id.as_str())
+        .fetch_all(&mut *conn)
+        .await?;
+    keys_with_owners(conn, &rows)
+        .await?
+        .pop()
+        .map(|(key, _)| key)
+        .ok_or(StoreError::NotFound)
+}
+
+/// A key's `revoked_at`, `created_by`, its agent's name if an agent owns it,
+/// and its environment's name: what revoking it audits.
+type RevokeRow = (Option<OffsetDateTime>, Option<Uuid>, Option<String>, String);
+
 impl Store {
     /// Makes a key for `environment`, owned by `owner`, who must be able to
     /// use it. The token is returned once, here; only the hash of its secret
@@ -204,8 +233,8 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         // Users before environments: offboarding the owner waits for this
         // key, then revokes it.
-        let known: Option<Uuid> =
-            sqlx::query_scalar("select id from users where id = $1 for share")
+        let known: Option<String> =
+            sqlx::query_scalar("select kind from users where id = $1 for share")
                 .bind(owner)
                 .fetch_optional(&mut *tx)
                 .await?;
@@ -216,11 +245,22 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         let (environment_id, access_groups) = env.ok_or(StoreError::NotFound)?;
-        if known.is_none() {
-            return Err(StoreError::Validation(vec![FieldError::new(
-                "owner",
-                format!("no user {owner}"),
-            )]));
+        match known.as_deref() {
+            None => {
+                return Err(StoreError::Validation(vec![FieldError::new(
+                    "owner",
+                    format!("no user {owner}"),
+                )]));
+            }
+            // An agent's keys name the person who made them and last at
+            // most 90 days (D336): `create_agent_key` makes them.
+            Some("agent") => {
+                return Err(StoreError::Validation(vec![FieldError::new(
+                    "owner",
+                    "an agent's keys are made for the agent, naming who made them",
+                )]));
+            }
+            Some(_) => {}
         }
         let access = accesses(&mut tx, &[owner])
             .await?
@@ -344,6 +384,11 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         let users = user_accesses(&mut tx, None).await?;
+        let agent_grants = grants_by_agent(&mut tx)
+            .await?
+            .into_iter()
+            .map(|(id, _, grants)| (id, grants))
+            .collect();
         let ended_sessions: Vec<Uuid> =
             sqlx::query_scalar("select id from sessions where ended_at >= $1 order by id")
                 .bind(now - ENDED_SESSIONS_KEPT)
@@ -395,6 +440,7 @@ impl Store {
             mcp_servers,
             a2a_agents,
             connected,
+            agent_grants,
         })
     }
 
@@ -453,21 +499,28 @@ impl Store {
         Ok(())
     }
 
-    /// Revokes a key for good. Revoking again keeps the first time.
+    /// Revokes a key for good. Revoking again keeps the first time. The
+    /// revocation of an agent's key is audited (D345).
     pub async fn revoke_key(&self, id: &EnvKeyId) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let updated = sqlx::query(
-            "update env_keys set revoked_at = coalesce(revoked_at, now()) where id = $1",
+        let found: Option<RevokeRow> = sqlx::query_as(
+            "select k.revoked_at, k.created_by, a.name, e.name \
+                 from env_keys k join environments e on e.id = k.environment_id \
+                 left join agents a on a.id = k.owner_id where k.id = $1 for update of k",
         )
         .bind(id.as_str())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if updated == 0 {
-            return Err(StoreError::NotFound);
-        }
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (revoked_at, creator, agent, environment) = found.ok_or(StoreError::NotFound)?;
+        sqlx::query("update env_keys set revoked_at = coalesce(revoked_at, now()) where id = $1")
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await?;
         notify(&mut tx, ChangeKind::Keys).await?;
         tx.commit().await?;
+        if let (None, Some(creator), Some(agent)) = (revoked_at, creator, agent) {
+            agent_keys::audit_revoked(&agent, id, creator, &environment, "revoked");
+        }
         Ok(())
     }
 }

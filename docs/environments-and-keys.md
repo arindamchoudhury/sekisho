@@ -408,7 +408,7 @@ Every key answer has a `state`:
 | `state` | Meaning |
 |---|---|
 | `active` | It works |
-| `invalid` | Its owner may no longer use the environment; it works again if they regain access |
+| `invalid` | Its owner may no longer use the environment, or for an agent's key its creator may not run the agent there any more; it works again if they regain access |
 | `suspended` | Paused; `suspended_by_admin` says whether an admin paused it |
 | `expired` | Past `expires_at` |
 | `revoked` | Ended for good |
@@ -422,9 +422,46 @@ A key that is revoked, suspended or expires, or whose owner loses access,
 is refused within about a second, and a stream already running with it is
 cut about a second later: the tool keeps what it got and gets no more.
 
+### Keys an agent owns
+
+An agent (a service account, not a person) can own keys too, so a machine
+works without anyone's login. Each one records the person who made it, its
+`creator`, and the rules differ from a person's key:
+
+- It expires within 90 days of being made: `expires_at` is required, in
+  the future and at most 90 days away. Rotating a key makes a new one under
+  the same limit and ends the old one within 24 hours, so a running job can
+  switch over.
+- It never uses anyone's connected accounts: `personal_connections` is
+  always `false`.
+- The agent must be enabled and able to use the environment, and so must
+  the person who makes it.
+- It works only while its creator still holds Run on the agent (directly,
+  through a group, or as an admin), may use the environment and isn't
+  disabled. When one of those stops being true its `state` is `invalid`:
+  the model, MCP and A2A routes, the routes machines read (delivery,
+  spend, reference checks) and the [admin key list](#keys-for-admins)
+  all say so, and so do streams and calls already running, including an
+  agent call through Sekisho's own MCP server. It works again when it is
+  true again.
+- It is revoked, and stays revoked, when its creator is
+  [offboarded](people-and-sign-in.md#offboarding): the person coming back
+  doesn't bring it back.
+- Its spend is the agent's, not the creator's: a person budget on the agent
+  counts it ([Budgets and spend](budgets-and-spend.md)).
+
+No API route or CLI command makes agent keys yet. When an admin lists an
+environment's keys, an agent's key shows `agent` (the agent's name) where a
+person's shows `owner_email`, with `creator` (the creator's user ID) and
+`creator_email`. Each creation, rotation, revocation and use of an agent key
+is written to the server's log as an event with target `audit`, naming the
+agent, the key and its creator, and never the secret.
+
 ### Keys for admins
 
 `GET /api/v1/environments/{name}/keys` lists every key for an environment,
-with each owner's ID and email. `POST /api/v1/keys/{id}/suspend`,
+with each owner's ID and email (for an agent's key, the agent's name and the
+creator instead) and the key's `state`, which for an agent's key takes its
+creator's standing into account. `POST /api/v1/keys/{id}/suspend`,
 `…/resume` or `…/revoke` changes anyone's key. Admins don't make keys for
 other people: each person makes their own.

@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
-use sekisho_core::access::Access;
+use sekisho_core::access::{Access, can_use};
+use sekisho_core::agents::{AccessGrant, creator_keeps_key};
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
@@ -41,6 +42,10 @@ pub struct CachedKey {
     pub revoked: bool,
     /// May use its owner's connected accounts.
     pub personal_connections: bool,
+    /// The person who made an agent's key (D336), who must still hold Run on
+    /// the agent and use the environment for the key to work: see
+    /// [`AuthCache::key_refusal`]. `None` for everyone else's keys.
+    pub creator: Option<Uuid>,
 }
 
 /// What the hooks need to know about a person.
@@ -50,6 +55,9 @@ pub struct CachedUser {
     pub access: Access,
     /// The admin's mark only; admin groups are applied by the server.
     pub admin_mark: bool,
+    /// The agent's name when this user is an agent (D334) and not a person:
+    /// an agent never holds a level on an agent and is never an admin.
+    pub agent: Option<String>,
 }
 
 /// What the hooks need to know about an environment.
@@ -79,6 +87,8 @@ struct Data {
     a2a_agents: HashMap<EnvName, Vec<EnvAgent>>,
     /// The connections that can be used now.
     connected: HashSet<ConnectionKey>,
+    /// Who holds which level on each agent, by the agent's user ID (D335).
+    agent_grants: HashMap<Uuid, Vec<AccessGrant>>,
     /// The reload this was read by ([`ReloadStart`]); 0 before the first.
     start: u64,
 }
@@ -118,6 +128,9 @@ pub struct AuthCache {
     /// `SEKISHO_PUBLIC_URL`, every session token's `iss`.
     issuer: String,
     gateway_url: String,
+    /// `SEKISHO_ADMIN_GROUPS`: members hold every level on every agent, so an
+    /// agent key's creator may be one (D336).
+    admin_groups: Vec<String>,
 }
 
 fn changes_auth(kind: ChangeKind) -> bool {
@@ -131,6 +144,7 @@ fn changes_auth(kind: ChangeKind) -> bool {
             | ChangeKind::Catalog
             | ChangeKind::McpServers
             | ChangeKind::McpConnections
+            | ChangeKind::Agents
     )
 }
 
@@ -142,6 +156,18 @@ impl AuthCache {
         issuer: String,
         gateway_url: String,
     ) -> Result<Arc<Self>, StoreError> {
+        Self::load_with_admin_groups(store, issuer, gateway_url, Vec::new()).await
+    }
+
+    /// [`AuthCache::load`] knowing the admin groups (`SEKISHO_ADMIN_GROUPS`),
+    /// which the store doesn't: an admin holds Run on every agent, so an
+    /// agent key's creator in an admin group needs no grant (D336).
+    pub async fn load_with_admin_groups(
+        store: &Store,
+        issuer: String,
+        gateway_url: String,
+        admin_groups: Vec<String>,
+    ) -> Result<Arc<Self>, StoreError> {
         let cache = Arc::new(Self {
             data: RwLock::new(Arc::default()),
             loaded: Mutex::new(HashMap::new()),
@@ -152,6 +178,7 @@ impl AuthCache {
             sweeps: AtomicU64::new(0),
             issuer,
             gateway_url,
+            admin_groups,
         });
         cache.reload(store).await?;
         Ok(cache)
@@ -188,6 +215,7 @@ impl AuthCache {
                     suspended: key.suspended,
                     revoked: key.revoked_at.is_some(),
                     personal_connections: key.personal_connections,
+                    creator: key.creator,
                 };
                 (key.id, cached)
             })
@@ -219,6 +247,7 @@ impl AuthCache {
                         id: u.id,
                         access: u.access,
                         admin_mark: u.admin_mark,
+                        agent: u.agent,
                     };
                     (u.id, cached)
                 })
@@ -232,6 +261,7 @@ impl AuthCache {
             mcp_servers: snapshot.mcp_servers,
             a2a_agents: snapshot.a2a_agents,
             connected: snapshot.connected.into_iter().collect(),
+            agent_grants: snapshot.agent_grants.into_iter().collect(),
             start,
         });
         {
@@ -310,12 +340,63 @@ impl AuthCache {
             id: user.id,
             access: user.access(),
             admin_mark: user.admin,
+            agent: user.agent.then(|| user.name.clone()),
         };
         self.loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(cached.id, (seen, cached.clone()));
         Ok(Some(cached))
+    }
+
+    /// Why `key` may not be used at `now`, if it may not: its own state, then
+    /// whether its owner may use the environment, and for an agent's key
+    /// (D336) whether its creator still may make it work. The one judgment
+    /// every path uses (models, MCP, A2A and a running stream), so none
+    /// can forget a part of it.
+    ///
+    /// An agent's key is `invalid` unless its creator exists, is a person,
+    /// isn't disabled or refused by the identity provider, holds Run on the
+    /// agent (an admin or a member of an admin group holds every level), and
+    /// may use the environment. Every other reading fails closed: a key owned
+    /// by an agent with no creator, or a creator on a person's key, is
+    /// `invalid`.
+    pub fn key_refusal(
+        &self,
+        key: &CachedKey,
+        owner: &CachedUser,
+        env: &CachedEnvironment,
+        now: OffsetDateTime,
+    ) -> Option<&'static str> {
+        if let Some(reason) = crate::credential::refusal(key, now) {
+            return Some(reason);
+        }
+        if !can_use(&owner.access, &env.access_groups) {
+            return Some("invalid");
+        }
+        match (&owner.agent, key.creator) {
+            (None, None) => None,
+            (Some(_), Some(creator)) => {
+                let usable = self.user(&creator).is_some_and(|creator| {
+                    let data = self.data();
+                    let grants = data
+                        .agent_grants
+                        .get(&owner.id)
+                        .map_or(&[][..], Vec::as_slice);
+                    creator_keeps_key(
+                        grants,
+                        creator.id,
+                        creator.agent.is_some(),
+                        &creator.access,
+                        creator.admin_mark,
+                        &self.admin_groups,
+                        &env.access_groups,
+                    )
+                });
+                (!usable).then_some("invalid")
+            }
+            _ => Some("invalid"),
+        }
     }
 
     /// Whether the session ended within the last 65 minutes.

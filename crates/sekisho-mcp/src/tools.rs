@@ -546,16 +546,18 @@ impl Tools {
             SubjectCredential::Session(id) if cache.session_ended(id) => {
                 Some("Your sign-in has ended.".to_owned())
             }
-            SubjectCredential::Key { id, .. } => match cache.key(id) {
-                Some(key)
-                    if !key.revoked
-                        && !key.suspended
-                        && key.expires_at.is_none_or(|at| at > self.now()) =>
-                {
-                    None
-                }
-                _ => Some("The key can no longer be used.".to_owned()),
-            },
+            // The same judgment as a new call's, creator included (D336).
+            SubjectCredential::Key { id, .. } => {
+                let usable = cache.key(id).is_some_and(|key| {
+                    match (cache.user(&key.owner), cache.environment(who.env())) {
+                        (Some(owner), Some(env)) => {
+                            cache.key_refusal(&key, &owner, &env, self.now()).is_none()
+                        }
+                        _ => false,
+                    }
+                });
+                (!usable).then(|| "The key can no longer be used.".to_owned())
+            }
             SubjectCredential::Session(_) => None,
         }
     }
