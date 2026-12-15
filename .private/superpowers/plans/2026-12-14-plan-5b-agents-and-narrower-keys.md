@@ -424,7 +424,7 @@ An agent exists, and everything it must never be is refused.
   CHECK ((user_id IS NULL) <> (group_name IS NULL)))` with two partial unique
   indexes. Notifies `ChangeKind::Agents` (new) on every write.
 
-- [ ] **Step 1: Write the failing tests.** Core: `admins_hold_every_level`,
+- [x] **Step 1: Write the failing tests.** Core: `admins_hold_every_level`,
   `a_group_grant_counts_for_a_member_of_that_group_only`, `an_idp_group_
   grant_matches_the_connector_name`, `a_disabled_person_holds_nothing`.
   Store: `an_agent_is_made_with_a_user_row_of_its_own_kind`;
@@ -439,13 +439,13 @@ An agent exists, and everything it must never be is refused.
   `disabling_an_agent_is_not_offboarding_it` (`offboard` of an agent is
   refused: disable it instead); `an_agent_may_join_a_group` (the store
   allows it: only the API restricts who adds it, Task 5).
-- [ ] **Step 2: Run** `cargo test -p sekisho-core -p sekisho-store` in
+- [x] **Step 2: Run** `cargo test -p sekisho-core -p sekisho-store` in
   WSL2. Expected: FAIL.
-- [ ] **Step 3: Implement** the migration, `AgentName`, the core module and
+- [x] **Step 3: Implement** the migration, `AgentName`, the core module and
   the store functions. One transaction creates the `users` and `agents`
   rows. Lock order: users, then agents, then entries (as the catalog
   locks them).
-- [ ] **Step 4: Run** the tests: PASS. `cargo fmt --check` and clippy.
+- [x] **Step 4: Run** the tests: PASS. `cargo fmt --check` and clippy.
 - [ ] **Step 5:** Ask, then commit `feat(store): agents as service
   accounts, with their access levels (D334, D335)`.
 

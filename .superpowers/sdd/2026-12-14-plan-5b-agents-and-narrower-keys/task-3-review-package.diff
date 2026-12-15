@@ -1,0 +1,2261 @@
+diff --git a/crates/sekisho-core/src/lib.rs b/crates/sekisho-core/src/lib.rs
+index 54c8b69..07daf5d 100644
+--- a/crates/sekisho-core/src/lib.rs
++++ b/crates/sekisho-core/src/lib.rs
+@@ -1,6 +1,7 @@
+ //! Sekisho's domain types. Pure values and rules, no IO.
+ 
+ pub mod access;
++pub mod agents;
+ pub mod caller_token;
+ pub mod catalog;
+ pub mod client_address;
+diff --git a/crates/sekisho-core/src/names.rs b/crates/sekisho-core/src/names.rs
+index c610162..588cb13 100644
+--- a/crates/sekisho-core/src/names.rs
++++ b/crates/sekisho-core/src/names.rs
+@@ -140,6 +140,14 @@ name_type!(
+     is_slug,
+     SLUG_RULE
+ );
++name_type!(
++    /// An agent's name (a service account, D334), unique across the install.
++    /// The same rule as a group's.
++    AgentName,
++    "agent",
++    is_slug,
++    SLUG_RULE
++);
+ name_type!(
+     /// The ID of an identity provider's connector at Dex, such as `github`.
+     ConnectorId,
+@@ -221,6 +229,29 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn agent_names_follow_the_group_rule() {
++        for good in ["a", "0", "report-writer", "bot2", &"a".repeat(63)] {
++            assert_eq!(AgentName::parse(good).unwrap().as_str(), good);
++        }
++        for bad in [
++            "",
++            "Bot",
++            "-x",
++            "x-",
++            "a_b",
++            "a/b",
++            "a b",
++            "é",
++            "bot\n",
++            &"a".repeat(64),
++        ] {
++            assert!(AgentName::parse(bad).is_err(), "{bad:?}");
++        }
++        let refused = AgentName::parse("Bot").unwrap_err().to_string();
++        assert!(refused.contains("invalid agent name"), "{refused}");
++    }
++
+     #[test]
+     fn group_and_connector_names() {
+         for good in ["data-team", "a", &"a".repeat(63)] {
+diff --git a/crates/sekisho-server/src/api/users.rs b/crates/sekisho-server/src/api/users.rs
+index 5217257..c17e9f2 100644
+--- a/crates/sekisho-server/src/api/users.rs
++++ b/crates/sekisho-server/src/api/users.rs
+@@ -83,6 +83,10 @@ pub async fn get(
+     Path(id): Path<String>,
+ ) -> Result<Json<UserBody>, ApiError> {
+     let user = state.store().user(&user_id(&id)?).await?;
++    // Agents are not people: they are read under /agents.
++    if user.agent {
++        return Err(ApiError::NotFound);
++    }
+     Ok(Json(UserBody::new(user, state.admin_groups())))
+ }
+ 
+@@ -111,7 +115,9 @@ pub async fn patch(
+         ));
+     }
+     let store = state.store();
+-    store.user(&id).await?;
++    if store.user(&id).await?.agent {
++        return Err(ApiError::NotFound);
++    }
+     if let Some(admin) = body.admin {
+         store.set_admin(&id, admin).await?;
+     }
+@@ -169,6 +175,9 @@ pub async fn offboard(
+             "you can't offboard yourself; another admin can".into(),
+         ));
+     }
++    if state.store().user(&id).await?.agent {
++        return Err(ApiError::NotFound);
++    }
+     let done = state
+         .store()
+         .offboard(&id, body.new_owner, OffsetDateTime::now_utc())
+diff --git a/crates/sekisho-server/tests/people.rs b/crates/sekisho-server/tests/people.rs
+index e8d65cb..d8903cf 100644
+--- a/crates/sekisho-server/tests/people.rs
++++ b/crates/sekisho-server/tests/people.rs
+@@ -1034,3 +1034,44 @@ async fn sign_in_waits_for_dex_registration() {
+     .await;
+     assert_eq!(app.call("GET", authorize, None, None).await.status, 302);
+ }
++
++#[tokio::test]
++async fn users_api_leaves_agents_out() {
++    let app = app().await;
++    let before = app.admin("GET", "/api/v1/users", None).await;
++    let people = before.body.as_array().unwrap().len();
++    let agent = app
++        .store
++        .create_agent(
++            &sekisho_core::names::AgentName::parse("bot").unwrap(),
++            "",
++            app.owner,
++        )
++        .await
++        .unwrap();
++    // Agents aren't people: not listed, and not found as one to read, change
++    // or offboard.
++    let after = app.admin("GET", "/api/v1/users", None).await;
++    assert_eq!(
++        after.body.as_array().unwrap().len(),
++        people,
++        "{}",
++        after.text
++    );
++    let one = format!("/api/v1/users/{}", agent.id);
++    for (method, path, body) in [
++        ("GET", one.clone(), None),
++        ("PATCH", one.clone(), Some(json!({ "admin": true }))),
++        ("PATCH", one.clone(), Some(json!({ "disabled": true }))),
++        (
++            "POST",
++            format!("{one}/offboard"),
++            Some(json!({ "new_owner": null })),
++        ),
++    ] {
++        let r = app.admin(method, &path, body).await;
++        assert_eq!(r.status, 404, "{method} {path}: {}", r.text);
++    }
++    let user = app.store.user(&agent.id).await.unwrap();
++    assert!(user.agent && !user.admin && user.disabled_at.is_none());
++}
+diff --git a/crates/sekisho-store/src/catalog/entries.rs b/crates/sekisho-store/src/catalog/entries.rs
+index 2db738d..53ebf99 100644
+--- a/crates/sekisho-store/src/catalog/entries.rs
++++ b/crates/sekisho-store/src/catalog/entries.rs
+@@ -16,6 +16,7 @@ use super::{
+ };
+ use crate::error::{FieldError, bad_column, check};
+ use crate::notify::{ChangeKind, notify};
++use crate::users::agent_cannot;
+ use crate::{Result, Store, StoreError};
+ 
+ const MAX_REASON: usize = 500;
+@@ -322,18 +323,20 @@ impl Store {
+         let id = self.entry_id(key).await?;
+         let mut tx = self.pool.begin().await?;
+         // Users before entries, as offboarding locks them.
+-        let disabled: Option<bool> =
+-            sqlx::query_scalar("select disabled_at is not null from users where id = $1 for share")
+-                .bind(owner)
+-                .fetch_optional(&mut *tx)
+-                .await?;
++        let disabled: Option<(bool, bool)> = sqlx::query_as(
++            "select disabled_at is not null, kind = 'agent' from users where id = $1 for share",
++        )
++        .bind(owner)
++        .fetch_optional(&mut *tx)
++        .await?;
+         match disabled {
+             None => check(vec![FieldError::new("owner", format!("no user {owner}"))])?,
+-            Some(true) => check(vec![FieldError::new(
++            Some((_, true)) => check(vec![agent_cannot("owner", "own a catalog entry")])?,
++            Some((true, false)) => check(vec![FieldError::new(
+                 "owner",
+                 format!("{owner} is disabled"),
+             )])?,
+-            Some(false) => {}
++            Some((false, false)) => {}
+         }
+         let updated = sqlx::query("update catalog_entries set owner_id = $2 where id = $1")
+             .bind(id)
+diff --git a/crates/sekisho-store/src/catalog/git_mode.rs b/crates/sekisho-store/src/catalog/git_mode.rs
+index d6dbb97..e286276 100644
+--- a/crates/sekisho-store/src/catalog/git_mode.rs
++++ b/crates/sekisho-store/src/catalog/git_mode.rs
+@@ -13,6 +13,7 @@ use super::sources::open_token;
+ use super::{NewSource, Source, SourcePatch};
+ use crate::error::{FieldError, check};
+ use crate::notify::{ChangeKind, notify};
++use crate::users::agent_cannot;
+ use crate::{Result, Store, StoreError};
+ 
+ const MAX_TOKEN: usize = 4096;
+@@ -53,6 +54,15 @@ impl Store {
+         settings: GitModeSettings,
+         actor: Uuid,
+     ) -> Result<GitMode> {
++        // The environments it creates are the actor's: never an agent's.
++        let agent: Option<bool> =
++            sqlx::query_scalar("select kind = 'agent' from users where id = $1")
++                .bind(actor)
++                .fetch_optional(&self.pool)
++                .await?;
++        if agent == Some(true) {
++            check(vec![agent_cannot("enabled_by", "turn on Git mode")])?;
++        }
+         let token = settings.github_token.as_str();
+         if token.is_empty()
+             || token.len() > MAX_TOKEN
+diff --git a/crates/sekisho-store/src/catalog/sources.rs b/crates/sekisho-store/src/catalog/sources.rs
+index da863e2..d1f7331 100644
+--- a/crates/sekisho-store/src/catalog/sources.rs
++++ b/crates/sekisho-store/src/catalog/sources.rs
+@@ -13,6 +13,7 @@ use super::{
+ };
+ use crate::error::{FieldError, bad_column, check, is_unique_violation};
+ use crate::notify::{ChangeKind, notify};
++use crate::users::agent_cannot;
+ use crate::{Result, Store, StoreError};
+ 
+ /// Every source's columns, its latest sync, whether its latest successful
+@@ -129,6 +130,15 @@ impl Store {
+         check(errors)?;
+         let sealed = new.token.as_ref().map(|t| secret_box.seal(t.as_bytes()));
+         let mut tx = self.pool.begin().await?;
++        // Users before sources. Its entries are the adder's: never an agent's.
++        let agent: Option<bool> =
++            sqlx::query_scalar("select kind = 'agent' from users where id = $1 for share")
++                .bind(actor)
++                .fetch_optional(&mut *tx)
++                .await?;
++        if agent == Some(true) {
++            check(vec![agent_cannot("added_by", "add a catalog source")])?;
++        }
+         sqlx::query(
+             "insert into catalog_sources (name, kind, url, git_ref, folder, username, \
+              sealed_token, allow_private_network, added_by) \
+@@ -259,6 +269,16 @@ impl Store {
+             .map(|e| format!("environment {e}"))
+             .collect();
+         users.extend(super::toolkits::toolkits_using_source(&mut tx, id).await?);
++        // An agent's address stays: removing it would open its entry to anyone
++        // in the environments that list it, should the source come back.
++        let agents: Vec<String> = sqlx::query_scalar(
++            "select a.name from agents a join catalog_entries c on c.id = a.entry_id \
++             where c.source_id = $1 order by a.name",
++        )
++        .bind(id)
++        .fetch_all(&mut *tx)
++        .await?;
++        users.extend(agents.into_iter().map(|a| format!("agent {a}")));
+         if !users.is_empty() {
+             return Err(StoreError::InUse(users.join(", ")));
+         }
+diff --git a/crates/sekisho-store/src/environments.rs b/crates/sekisho-store/src/environments.rs
+index dd92257..ca74c7d 100644
+--- a/crates/sekisho-store/src/environments.rs
++++ b/crates/sekisho-store/src/environments.rs
+@@ -19,6 +19,7 @@ use uuid::Uuid;
+ use crate::catalog::{EntryKey, entry_kind, entry_name, source_name, toolkits};
+ use crate::error::{FieldError, bad_column, check};
+ use crate::notify::{ChangeKind, notify};
++use crate::users::agent_cannot;
+ use crate::{Result, Store, StoreError};
+ 
+ /// What an admin sets on an environment. Lists keep their order.
+@@ -725,11 +726,12 @@ impl Store {
+         let owner = spec.owner.or(stored.and_then(|(_, o)| o)).unwrap_or(actor);
+         // Locked before the environment (users before environments, as in
+         // offboarding), so offboarding the owner waits for this save.
+-        let owner_disabled: Option<bool> =
+-            sqlx::query_scalar("select disabled_at is not null from users where id = $1 for share")
+-                .bind(owner)
+-                .fetch_optional(&mut *tx)
+-                .await?;
++        let owner_state: Option<(bool, bool)> = sqlx::query_as(
++            "select disabled_at is not null, kind = 'agent' from users where id = $1 for share",
++        )
++        .bind(owner)
++        .fetch_optional(&mut *tx)
++        .await?;
+         // The share lock makes a concurrent delete_model of a listed model
+         // wait, then find this environment and refuse.
+         let rows = sqlx::query(
+@@ -751,10 +753,13 @@ impl Store {
+             );
+         }
+         let mut errors = validate(&spec, &known);
+-        match owner_disabled {
++        match owner_state {
+             None => errors.push(FieldError::new("owner", format!("no user {owner}"))),
+-            Some(true) => errors.push(FieldError::new("owner", format!("{owner} is disabled"))),
+-            Some(false) => {}
++            Some((_, true)) => errors.push(agent_cannot("owner", "own an environment")),
++            Some((true, false)) => {
++                errors.push(FieldError::new("owner", format!("{owner} is disabled")))
++            }
++            Some((false, false)) => {}
+         }
+         let bound = bind_references(&mut tx, stored.map(|(id, _)| id), &spec, &mut errors).await?;
+         if errors.is_empty() {
+@@ -906,11 +911,12 @@ impl Store {
+     pub async fn set_environment_owner(&self, name: &EnvName, owner: Uuid) -> Result<Environment> {
+         let mut tx = self.pool.begin().await?;
+         // Users before environments, as everywhere.
+-        let disabled: Option<bool> =
+-            sqlx::query_scalar("select disabled_at is not null from users where id = $1 for share")
+-                .bind(owner)
+-                .fetch_optional(&mut *tx)
+-                .await?;
++        let disabled: Option<(bool, bool)> = sqlx::query_as(
++            "select disabled_at is not null, kind = 'agent' from users where id = $1 for share",
++        )
++        .bind(owner)
++        .fetch_optional(&mut *tx)
++        .await?;
+         let exists: bool =
+             sqlx::query_scalar("select exists (select 1 from environments where name = $1)")
+                 .bind(name.as_str())
+@@ -921,11 +927,12 @@ impl Store {
+         }
+         match disabled {
+             None => check(vec![FieldError::new("owner", format!("no user {owner}"))])?,
+-            Some(true) => check(vec![FieldError::new(
++            Some((_, true)) => check(vec![agent_cannot("owner", "own an environment")])?,
++            Some((true, false)) => check(vec![FieldError::new(
+                 "owner",
+                 format!("{owner} is disabled"),
+             )])?,
+-            Some(false) => {}
++            Some((false, false)) => {}
+         }
+         sqlx::query("update environments set owner_id = $2, updated_at = now() where name = $1")
+             .bind(name.as_str())
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index 0e9d98b..e31bbad 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -4,6 +4,7 @@
+ //! [`ChangeKind`] in the same transaction (see [`notify`]).
+ 
+ pub mod address;
++mod agents;
+ mod budgets;
+ mod catalog;
+ mod consents;
+@@ -33,6 +34,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+ 
+ use crate::address::OwnAddresses;
+ 
++pub use agents::Agent;
+ pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
+ pub use catalog::{
+     Applied, Entry, EntryKey, FileMeta, FoundEntry, GitMode, GitModeSettings, NewSource,
+diff --git a/crates/sekisho-store/src/notify.rs b/crates/sekisho-store/src/notify.rs
+index ce5a05c..e125943 100644
+--- a/crates/sekisho-store/src/notify.rs
++++ b/crates/sekisho-store/src/notify.rs
+@@ -35,10 +35,13 @@ pub enum ChangeKind {
+     McpServers,
+     /// People's MCP connections, which don't.
+     McpConnections,
++    /// Agents, who may Run, Call and Manage them, and their A2A links
++    /// (D334, D335).
++    Agents,
+ }
+ 
+ impl ChangeKind {
+-    pub const ALL: [ChangeKind; 11] = [
++    pub const ALL: [ChangeKind; 12] = [
+         ChangeKind::Providers,
+         ChangeKind::Models,
+         ChangeKind::Environments,
+@@ -50,6 +53,7 @@ impl ChangeKind {
+         ChangeKind::Catalog,
+         ChangeKind::McpServers,
+         ChangeKind::McpConnections,
++        ChangeKind::Agents,
+     ];
+ 
+     pub fn as_str(self) -> &'static str {
+@@ -65,6 +69,7 @@ impl ChangeKind {
+             ChangeKind::Catalog => "catalog",
+             ChangeKind::McpServers => "mcp_servers",
+             ChangeKind::McpConnections => "mcp_connections",
++            ChangeKind::Agents => "agents",
+         }
+     }
+ 
+diff --git a/crates/sekisho-store/src/offboarding.rs b/crates/sekisho-store/src/offboarding.rs
+index 7ac9372..cb98603 100644
+--- a/crates/sekisho-store/src/offboarding.rs
++++ b/crates/sekisho-store/src/offboarding.rs
+@@ -13,6 +13,7 @@ use crate::catalog::{EntryKey, entry_kind, entry_name, source_name};
+ use crate::error::{FieldError, bad_column};
+ use crate::notify::{ChangeKind, notify};
+ use crate::sessions::end_user_sessions;
++use crate::users::agent_cannot;
+ use crate::{Result, Store, StoreError};
+ use crate::{dex_tokens, setup_links};
+ 
+@@ -59,19 +60,26 @@ impl Store {
+         // order, so concurrent saves and offboardings can't deadlock.
+         let mut ids = vec![*user];
+         ids.extend(new_owner.filter(|n| n != user));
+-        let people: Vec<(Uuid, Option<String>, bool)> = sqlx::query_as(
+-            "select id, dex_subject, disabled_at is not null from users \
++        let people: Vec<(Uuid, Option<String>, bool, bool)> = sqlx::query_as(
++            "select id, dex_subject, disabled_at is not null, kind = 'agent' from users \
+              where id = any($1) order by id for update",
+         )
+         .bind(&ids)
+         .fetch_all(&mut *tx)
+         .await?;
+-        let dex_subject = people
++        let this = people
+             .iter()
+             .find(|p| p.0 == *user)
+-            .ok_or(StoreError::NotFound)?
+-            .1
+-            .clone();
++            .ok_or(StoreError::NotFound)?;
++        if this.3 {
++            // Disabling is how an agent is stopped; offboarding names new
++            // owners and ends sessions, which are for people.
++            return Err(StoreError::Validation(vec![FieldError::new(
++                "user",
++                "an agent can't be offboarded; disable it instead",
++            )]));
++        }
++        let dex_subject = this.1.clone();
+         let owned: Vec<String> =
+             sqlx::query_scalar("select name from environments where owner_id = $1 order by name")
+                 .bind(user)
+@@ -146,7 +154,13 @@ impl Store {
+             }
+             Some(n) => match people.iter().find(|p| p.0 == n) {
+                 None => return Err(refuse(format!("no user {n}"))),
+-                Some((_, _, true)) => return Err(refuse(format!("{n} is disabled"))),
++                Some((_, _, _, true)) => {
++                    return Err(StoreError::Validation(vec![agent_cannot(
++                        "new_owner",
++                        "be the new owner of what a person owned",
++                    )]));
++                }
++                Some((_, _, true, false)) => return Err(refuse(format!("{n} is disabled"))),
+                 Some(_) => {}
+             },
+         }
+diff --git a/crates/sekisho-store/src/setup_links.rs b/crates/sekisho-store/src/setup_links.rs
+index d9c78f6..d186203 100644
+--- a/crates/sekisho-store/src/setup_links.rs
++++ b/crates/sekisho-store/src/setup_links.rs
+@@ -69,13 +69,20 @@ impl Store {
+         let token = random_secret();
+         let expires_at = now + SETUP_LINK_LIFETIME;
+         let mut tx = self.pool.begin().await?;
+-        let known: Option<Uuid> =
+-            sqlx::query_scalar("select id from users where id = $1 for share")
++        let kind: Option<String> =
++            sqlx::query_scalar("select kind from users where id = $1 for share")
+                 .bind(user)
+                 .fetch_optional(&mut *tx)
+                 .await?;
+-        if known.is_none() {
+-            return Err(StoreError::NotFound);
++        match kind.as_deref() {
++            None => return Err(StoreError::NotFound),
++            // A link makes a local account, and an agent has no sign-in.
++            Some("agent") => {
++                return Err(StoreError::Validation(vec![crate::users::agent_cannot(
++                    "user", "sign in",
++                )]));
++            }
++            Some(_) => {}
+         }
+         sqlx::query("delete from setup_links where user_id = $1 and used_at is null")
+             .bind(user)
+diff --git a/crates/sekisho-store/src/users.rs b/crates/sekisho-store/src/users.rs
+index 129c1ae..240d13a 100644
+--- a/crates/sekisho-store/src/users.rs
++++ b/crates/sekisho-store/src/users.rs
+@@ -31,6 +31,9 @@ pub struct User {
+     pub email: String,
+     pub name: String,
+     pub local: bool,
++    /// An agent (D334), not a person: it has no identity at Dex, is never an
++    /// admin and is left out of [`Store::list_users`].
++    pub agent: bool,
+     /// A local account's user ID in Dex's password database.
+     pub local_dex_user_id: Option<String>,
+     /// Marked as an admin. Admin groups are applied by the server.
+@@ -127,9 +130,10 @@ pub struct UserAccess {
+ /// `group by u.id`.
+ macro_rules! select_users {
+     () => {
+-        "select u.id, u.email, u.name, u.local, u.local_dex_user_id, u.admin, u.idp_groups, \
+-         u.dex_subject, u.dex_connector, u.disabled_at, u.idp_refused_at, u.last_sign_in_at, \
+-         u.created_at, coalesce(array_agg(g.name order by g.name) \
++        "select u.id, u.email, u.name, u.local, u.kind = 'agent' as agent, \
++         u.local_dex_user_id, u.admin, u.idp_groups, u.dex_subject, u.dex_connector, \
++         u.disabled_at, u.idp_refused_at, u.last_sign_in_at, u.created_at, \
++         coalesce(array_agg(g.name order by g.name) \
+          filter (where g.id is not null), '{}') as groups \
+          from users u \
+          left join group_members gm on gm.user_id = u.id \
+@@ -148,6 +152,7 @@ fn from_row(row: &PgRow) -> Result<User> {
+         email: row.try_get("email")?,
+         name: row.try_get("name")?,
+         local: row.try_get("local")?,
++        agent: row.try_get("agent")?,
+         local_dex_user_id: row.try_get("local_dex_user_id")?,
+         admin: row.try_get("admin")?,
+         idp_groups: row.try_get("idp_groups")?,
+@@ -253,6 +258,12 @@ fn local_email(email: &str) -> std::result::Result<String, FieldError> {
+     }
+ }
+ 
++/// The refusal for an agent asked to be what only a person can be (D334):
++/// `field` names the input that held the agent's ID.
++pub(crate) fn agent_cannot(field: &str, what: &str) -> FieldError {
++    FieldError::new(field, format!("an agent can't {what}"))
++}
++
+ fn check_name(errors: &mut Vec<FieldError>, name: &str) {
+     if name.chars().count() > NAME_MAX_CHARS {
+         errors.push(FieldError::new("name", "use at most 100 characters"));
+@@ -404,11 +415,12 @@ impl Store {
+         read_user(&mut conn, id).await
+     }
+ 
+-    /// Every user, by email.
++    /// Every person, by email. Agents are not people: see
++    /// [`Store::list_agents`].
+     pub async fn list_users(&self) -> Result<Vec<User>> {
+         sqlx::query(concat!(
+             select_users!(),
+-            " group by u.id order by u.email, u.created_at"
++            " where u.kind = 'person' group by u.id order by u.email, u.created_at"
+         ))
+         .fetch_all(&self.pool)
+         .await?
+@@ -417,18 +429,26 @@ impl Store {
+         .collect()
+     }
+ 
+-    /// Marks or unmarks the user as an admin.
++    /// Marks or unmarks the user as an admin. Validation on `admin` for an
++    /// agent, which is never one (D334).
+     pub async fn set_admin(&self, id: &Uuid, admin: bool) -> Result<()> {
+         let mut tx = self.pool.begin().await?;
+-        let updated = sqlx::query("update users set admin = $2 where id = $1")
++        let kind: String = sqlx::query_scalar("select kind from users where id = $1 for update")
+             .bind(id)
+-            .bind(admin)
+-            .execute(&mut *tx)
++            .fetch_optional(&mut *tx)
+             .await?
+-            .rows_affected();
+-        if updated == 0 {
+-            return Err(StoreError::NotFound);
++            .ok_or(StoreError::NotFound)?;
++        if admin && kind == "agent" {
++            return Err(StoreError::Validation(vec![agent_cannot(
++                "admin",
++                "be an admin",
++            )]));
+         }
++        sqlx::query("update users set admin = $2 where id = $1")
++            .bind(id)
++            .bind(admin)
++            .execute(&mut *tx)
++            .await?;
+         notify(&mut tx, ChangeKind::Users).await?;
+         tx.commit().await?;
+         Ok(())
+diff --git a/crates/sekisho-core/src/agents.rs b/crates/sekisho-core/src/agents.rs
+new file mode 100644
+index 0000000..0128352
+--- /dev/null
++++ b/crates/sekisho-core/src/agents.rs
+@@ -0,0 +1,83 @@
++//! Who may Run, Call and Manage an agent (D335).
++
++use std::collections::BTreeSet;
++
++use uuid::Uuid;
++
++use crate::access::Access;
++
++/// What a person may do with an agent: Run it (use it, with keys of their
++/// own making), Call it (reach it through its A2A address) or Manage it.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub enum AgentLevel {
++    Run,
++    Call,
++    Manage,
++}
++
++impl AgentLevel {
++    pub const ALL: [AgentLevel; 3] = [AgentLevel::Run, AgentLevel::Call, AgentLevel::Manage];
++
++    /// As stored and as the API spells it.
++    pub fn as_str(self) -> &'static str {
++        match self {
++            AgentLevel::Run => "run",
++            AgentLevel::Call => "call",
++            AgentLevel::Manage => "manage",
++        }
++    }
++
++    /// Exactly `run`, `call` or `manage`.
++    pub fn parse(s: &str) -> Option<Self> {
++        Self::ALL.into_iter().find(|l| l.as_str() == s)
++    }
++}
++
++/// Who a grant is to.
++#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub enum Subject {
++    /// One person.
++    User(Uuid),
++    /// Everyone in a Sekisho group, or in an identity provider's group named
++    /// `<connector>/<group>` ([`crate::access::idp_group`]).
++    Group(String),
++}
++
++/// One row of an agent's access: `subject` holds `level`.
++#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub struct AccessGrant {
++    pub level: AgentLevel,
++    pub subject: Subject,
++}
++
++/// The levels `person` holds on an agent with these grants.
++///
++/// Nobody who is disabled, or whom the identity provider refused, holds
++/// anything, an admin included. An admin otherwise holds all three. Anyone
++/// else holds the levels granted to them, or to a group they are in.
++///
++/// For people only: an agent principal holds no access to agents (D334), and
++/// the caller must not ask for one.
++pub fn held(
++    grants: &[AccessGrant],
++    person: Uuid,
++    access: &Access,
++    admin: bool,
++) -> BTreeSet<AgentLevel> {
++    // Disabled and refused people hold nothing, whatever else is true of
++    // them: `can_use` refuses them the same way.
++    if access.disabled || access.idp_refused {
++        return BTreeSet::new();
++    }
++    if admin {
++        return AgentLevel::ALL.into_iter().collect();
++    }
++    grants
++        .iter()
++        .filter(|g| match &g.subject {
++            Subject::User(user) => *user == person,
++            Subject::Group(group) => access.groups.contains(group),
++        })
++        .map(|g| g.level)
++        .collect()
++}
+diff --git a/crates/sekisho-store/migrations/0022_agents.sql b/crates/sekisho-store/migrations/0022_agents.sql
+new file mode 100644
+index 0000000..2d704b5
+--- /dev/null
++++ b/crates/sekisho-store/migrations/0022_agents.sql
+@@ -0,0 +1,57 @@
++-- Sekisho plan 5b: agents (D334, D335).
++--
++-- An agent is a service account: a users row of kind 'agent' plus an agents
++-- row. Keys, groups, budgets, spend and the hooks' payer work on the users
++-- row unchanged. What an agent must never be is checked here as far as one
++-- table can: it has no Dex identity, is not a local account, is not an admin
++-- and has no email. The rest (owning an environment, a catalog entry or a
++-- source; holding access to an agent; being a new owner) spans tables and is
++-- refused by the store.
++
++ALTER TABLE users
++    ADD COLUMN kind text NOT NULL DEFAULT 'person'
++    CONSTRAINT users_kind_check CHECK (kind IN ('person', 'agent'));
++
++ALTER TABLE users
++    ADD CONSTRAINT users_agent_is_no_person CHECK (
++        kind = 'person'
++        OR (dex_subject IS NULL
++            AND dex_connector IS NULL
++            AND NOT local
++            AND local_dex_user_id IS NULL
++            AND NOT admin
++            AND email = ''
++            AND cardinality(idp_groups) = 0)
++    );
++
++-- An agent's name, description and A2A address. id is the users row's.
++CREATE TABLE agents (
++    id          uuid PRIMARY KEY REFERENCES users (id),
++    name        text NOT NULL UNIQUE
++                CHECK (name ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
++    description text NOT NULL DEFAULT '',
++    -- The A2A catalog entry that is the agent's address, when it has one.
++    -- One entry belongs to one agent.
++    entry_id    uuid UNIQUE REFERENCES catalog_entries (id),
++    -- Users are disabled, never deleted.
++    created_by  uuid NOT NULL REFERENCES users (id),
++    created_at  timestamptz NOT NULL DEFAULT now()
++);
++
++-- Who may Run, Call and Manage an agent: a person, or a group by name (a
++-- Sekisho group, or <connector>/<group> for an identity provider's).
++CREATE TABLE agent_access (
++    id         uuid PRIMARY KEY DEFAULT uuidv7(),
++    agent_id   uuid NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
++    level      text NOT NULL CHECK (level IN ('run', 'call', 'manage')),
++    user_id    uuid REFERENCES users (id),
++    group_name text CHECK (group_name <> ''),
++    granted_by uuid NOT NULL REFERENCES users (id),
++    granted_at timestamptz NOT NULL DEFAULT now(),
++    CHECK ((user_id IS NULL) <> (group_name IS NULL))
++);
++CREATE UNIQUE INDEX agent_access_user
++    ON agent_access (agent_id, level, user_id) WHERE user_id IS NOT NULL;
++CREATE UNIQUE INDEX agent_access_group
++    ON agent_access (agent_id, level, group_name) WHERE group_name IS NOT NULL;
++CREATE INDEX agent_access_user_id ON agent_access (user_id) WHERE user_id IS NOT NULL;
+diff --git a/crates/sekisho-store/src/agents.rs b/crates/sekisho-store/src/agents.rs
+new file mode 100644
+index 0000000..ea3fd31
+--- /dev/null
++++ b/crates/sekisho-store/src/agents.rs
+@@ -0,0 +1,466 @@
++//! Agents: service accounts that people may Run, Call and Manage (D334,
++//! D335).
++//!
++//! An agent is a `users` row of kind `agent` plus an `agents` row, so keys,
++//! groups, budgets, spend and the hooks' payer work on it as on a person. What
++//! an agent must never be is refused here and, as far as one table can say
++//! it, by migration 0022: it has no Dex identity, is never an admin, owns no
++//! environment, catalog entry or source, can't be a new owner at offboarding
++//! and holds no access to agents.
++//!
++//! Locks are taken as everywhere: users, then agents, then entries.
++
++use std::collections::HashMap;
++
++use sekisho_catalog::names::EntryKind;
++use sekisho_core::access::{GROUP_RULE, is_group_reference};
++use sekisho_core::agents::{AccessGrant, AgentLevel, Subject};
++use sekisho_core::names::AgentName;
++use sqlx::postgres::PgRow;
++use sqlx::{PgConnection, Row};
++use time::OffsetDateTime;
++use uuid::Uuid;
++
++use crate::catalog::{EntryKey, entry_kind, entry_name, source_name};
++use crate::error::{FieldError, bad_column, check, is_unique_violation};
++use crate::notify::{ChangeKind, notify};
++use crate::{Result, Store, StoreError};
++
++const DESCRIPTION_MAX_CHARS: usize = 500;
++
++/// An agent as stored.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Agent {
++    /// The agent's user ID: its keys, budgets and spend are the user's.
++    pub id: Uuid,
++    pub name: AgentName,
++    pub description: String,
++    /// The A2A catalog entry that is its address, when it has one.
++    pub entry: Option<EntryKey>,
++    /// The person who made it.
++    pub created_by: Uuid,
++    /// Stopped: its keys admit no one.
++    pub disabled: bool,
++    pub created_at: OffsetDateTime,
++}
++
++macro_rules! select_agents {
++    () => {
++        "select a.id, a.name, a.description, a.created_by, a.created_at, \
++         u.disabled_at is not null as disabled, \
++         e.kind as entry_kind, e.name as entry_name, s.name as entry_source \
++         from agents a join users u on u.id = a.id \
++         left join catalog_entries e on e.id = a.entry_id \
++         left join catalog_sources s on s.id = e.source_id"
++    };
++}
++
++fn from_row(row: &PgRow) -> Result<Agent> {
++    let name: String = row.try_get("name")?;
++    let entry = match (
++        row.try_get::<Option<String>, _>("entry_kind")?,
++        row.try_get::<Option<String>, _>("entry_source")?,
++        row.try_get::<Option<String>, _>("entry_name")?,
++    ) {
++        (Some(kind), Some(source), Some(entry)) => Some(EntryKey {
++            kind: entry_kind(&kind)?,
++            source: source_name(&source)?,
++            name: entry_name(&entry)?,
++        }),
++        (None, None, None) => None,
++        _ => return Err(bad_column("agent entry", &name)),
++    };
++    Ok(Agent {
++        id: row.try_get("id")?,
++        name: AgentName::parse(&name).map_err(|_| bad_column("agent name", &name))?,
++        description: row.try_get("description")?,
++        entry,
++        created_by: row.try_get("created_by")?,
++        disabled: row.try_get("disabled")?,
++        created_at: row.try_get("created_at")?,
++    })
++}
++
++async fn read_agent(conn: &mut PgConnection, name: &AgentName) -> Result<Agent> {
++    let row = sqlx::query(concat!(select_agents!(), " where a.name = $1"))
++        .bind(name.as_str())
++        .fetch_optional(conn)
++        .await?
++        .ok_or(StoreError::NotFound)?;
++    from_row(&row)
++}
++
++/// The agent's user row, locked: users first, as everywhere.
++async fn lock_agent_user(conn: &mut PgConnection, name: &AgentName) -> Result<Uuid> {
++    sqlx::query_scalar(
++        "select u.id from users u join agents a on a.id = u.id where a.name = $1 \
++         for no key update of u",
++    )
++    .bind(name.as_str())
++    .fetch_optional(conn)
++    .await?
++    .ok_or(StoreError::NotFound)
++}
++
++fn check_description(errors: &mut Vec<FieldError>, description: &str) {
++    if description.chars().count() > DESCRIPTION_MAX_CHARS {
++        errors.push(FieldError::new(
++            "description",
++            format!("use at most {DESCRIPTION_MAX_CHARS} characters"),
++        ));
++    } else if description.chars().any(|c| c.is_control() && c != '\n') {
++        errors.push(FieldError::new(
++            "description",
++            "must not contain control characters",
++        ));
++    }
++}
++
++/// Locks the listed users, in ID order, and answers whether each is an
++/// agent. A user that doesn't exist is missing from the answer.
++async fn lock_users(conn: &mut PgConnection, ids: &[Uuid]) -> Result<HashMap<Uuid, bool>> {
++    let rows: Vec<(Uuid, String)> =
++        sqlx::query_as("select id, kind from users where id = any($1) order by id for share")
++            .bind(ids)
++            .fetch_all(conn)
++            .await?;
++    Ok(rows
++        .into_iter()
++        .map(|(id, kind)| (id, kind == "agent"))
++        .collect())
++}
++
++/// The A2A entry `key` names, locked, or why it can't be an address.
++async fn lock_a2a_entry(conn: &mut PgConnection, key: &EntryKey) -> Result<Uuid> {
++    let found: Option<(Uuid, String)> = sqlx::query_as(
++        "select e.id, e.kind from catalog_entries e join catalog_sources s on s.id = e.source_id \
++         where e.kind = $1 and s.name = $2 and e.name = $3 for share of e",
++    )
++    .bind(key.kind.as_str())
++    .bind(key.source.as_str())
++    .bind(key.name.as_str())
++    .fetch_optional(conn)
++    .await?;
++    let name = format!("{}/{}/{}", key.kind.path_segment(), key.source, key.name);
++    match found {
++        None => Err(StoreError::Validation(vec![FieldError::new(
++            "entry",
++            format!("no catalog entry {name}"),
++        )])),
++        Some((id, kind)) if entry_kind(&kind)? == EntryKind::A2aAgent => Ok(id),
++        Some(_) => Err(StoreError::Validation(vec![FieldError::new(
++            "entry",
++            format!("{name} is not an A2A agent: an agent's address is an A2A entry"),
++        )])),
++    }
++}
++
++fn level(text: &str) -> Result<AgentLevel> {
++    AgentLevel::parse(text).ok_or_else(|| bad_column("agent access level", text))
++}
++
++impl Store {
++    /// Makes an agent: a user of kind `agent` and its `agents` row, in one
++    /// transaction. `created_by` is the person who makes it, never an agent.
++    /// Conflict when the name is taken.
++    pub async fn create_agent(
++        &self,
++        name: &AgentName,
++        description: &str,
++        created_by: Uuid,
++    ) -> Result<Agent> {
++        let mut errors = Vec::new();
++        check_description(&mut errors, description);
++        let mut tx = self.pool.begin().await?;
++        match lock_users(&mut tx, &[created_by]).await?.get(&created_by) {
++            None => errors.push(FieldError::new(
++                "created_by",
++                format!("no user {created_by}"),
++            )),
++            Some(true) => errors.push(FieldError::new(
++                "created_by",
++                "an agent can't make agents; a person does",
++            )),
++            Some(false) => {}
++        }
++        check(errors)?;
++        // The user row's name is for people reading the table.
++        let id: Uuid = sqlx::query_scalar(
++            "insert into users (kind, email, name) values ('agent', '', $1) returning id",
++        )
++        .bind(name.as_str())
++        .fetch_one(&mut *tx)
++        .await?;
++        sqlx::query(
++            "insert into agents (id, name, description, created_by) values ($1, $2, $3, $4)",
++        )
++        .bind(id)
++        .bind(name.as_str())
++        .bind(description)
++        .bind(created_by)
++        .execute(&mut *tx)
++        .await
++        .map_err(|e| {
++            if is_unique_violation(&e) {
++                StoreError::Conflict(format!("an agent named {name} already exists"))
++            } else {
++                e.into()
++            }
++        })?;
++        notify(&mut tx, ChangeKind::Users).await?;
++        notify(&mut tx, ChangeKind::Agents).await?;
++        let agent = read_agent(&mut tx, name).await?;
++        tx.commit().await?;
++        Ok(agent)
++    }
++
++    pub async fn agent(&self, name: &AgentName) -> Result<Agent> {
++        let mut conn = self.pool.acquire().await?;
++        read_agent(&mut conn, name).await
++    }
++
++    /// Every agent, by name.
++    pub async fn list_agents(&self) -> Result<Vec<Agent>> {
++        sqlx::query(concat!(select_agents!(), " order by a.name"))
++            .fetch_all(&self.pool)
++            .await?
++            .iter()
++            .map(from_row)
++            .collect()
++    }
++
++    /// Changes the description; `None` keeps it.
++    pub async fn update_agent(&self, name: &AgentName, description: Option<&str>) -> Result<Agent> {
++        let mut errors = Vec::new();
++        if let Some(d) = description {
++            check_description(&mut errors, d);
++        }
++        check(errors)?;
++        let mut tx = self.pool.begin().await?;
++        let updated = sqlx::query(
++            "update agents set description = coalesce($2, description) where name = $1",
++        )
++        .bind(name.as_str())
++        .bind(description)
++        .execute(&mut *tx)
++        .await?
++        .rows_affected();
++        if updated == 0 {
++            return Err(StoreError::NotFound);
++        }
++        notify(&mut tx, ChangeKind::Agents).await?;
++        let agent = read_agent(&mut tx, name).await?;
++        tx.commit().await?;
++        Ok(agent)
++    }
++
++    /// Sets or clears the A2A catalog entry that is the agent's address.
++    /// Validation on `entry` when it is not an A2A agent entry; Conflict when
++    /// another agent has it.
++    pub async fn set_agent_link(
++        &self,
++        name: &AgentName,
++        entry: Option<&EntryKey>,
++    ) -> Result<Agent> {
++        let mut tx = self.pool.begin().await?;
++        // Users, then agents, then entries.
++        let id = lock_agent_user(&mut tx, name).await?;
++        sqlx::query("select id from agents where id = $1 for update")
++            .bind(id)
++            .execute(&mut *tx)
++            .await?;
++        let entry_id = match entry {
++            Some(key) => Some(lock_a2a_entry(&mut tx, key).await?),
++            None => None,
++        };
++        if let Some(entry_id) = entry_id {
++            let holder: Option<String> =
++                sqlx::query_scalar("select name from agents where entry_id = $1 and id <> $2")
++                    .bind(entry_id)
++                    .bind(id)
++                    .fetch_optional(&mut *tx)
++                    .await?;
++            if let Some(holder) = holder {
++                return Err(StoreError::Conflict(format!(
++                    "that entry is already the address of the agent {holder}"
++                )));
++            }
++        }
++        sqlx::query("update agents set entry_id = $2 where id = $1")
++            .bind(id)
++            .bind(entry_id)
++            .execute(&mut *tx)
++            .await
++            .map_err(|e| {
++                if is_unique_violation(&e) {
++                    StoreError::Conflict("that entry is already an agent's address".into())
++                } else {
++                    e.into()
++                }
++            })?;
++        notify(&mut tx, ChangeKind::Agents).await?;
++        let agent = read_agent(&mut tx, name).await?;
++        tx.commit().await?;
++        Ok(agent)
++    }
++
++    /// Stops the agent, or lets it work again. Not offboarding, which is for
++    /// people ([`Store::offboard`] refuses an agent).
++    pub async fn set_agent_disabled(&self, name: &AgentName, disabled: bool) -> Result<Agent> {
++        let mut tx = self.pool.begin().await?;
++        let id = lock_agent_user(&mut tx, name).await?;
++        sqlx::query(
++            "update users set disabled_at = case when $2 then coalesce(disabled_at, now()) end \
++             where id = $1",
++        )
++        .bind(id)
++        .bind(disabled)
++        .execute(&mut *tx)
++        .await?;
++        notify(&mut tx, ChangeKind::Users).await?;
++        notify(&mut tx, ChangeKind::Agents).await?;
++        let agent = read_agent(&mut tx, name).await?;
++        tx.commit().await?;
++        Ok(agent)
++    }
++
++    /// Gives `subject` the level on the agent; having it already is fine.
++    /// Validation on `user` for an agent or an unknown user, on `group` for a
++    /// name that is no group's, and on `granted_by` unless it is a person.
++    pub async fn grant_access(
++        &self,
++        name: &AgentName,
++        level: AgentLevel,
++        subject: &Subject,
++        granted_by: Uuid,
++    ) -> Result<()> {
++        let mut errors = Vec::new();
++        let mut people = vec![granted_by];
++        match subject {
++            Subject::User(user) => people.push(*user),
++            Subject::Group(group) if !is_group_reference(group) => {
++                errors.push(FieldError::new("group", GROUP_RULE));
++            }
++            Subject::Group(_) => {}
++        }
++        let mut tx = self.pool.begin().await?;
++        // Users in ID order, then the agent.
++        people.sort();
++        people.dedup();
++        let kinds = lock_users(&mut tx, &people).await?;
++        match kinds.get(&granted_by) {
++            None => errors.push(FieldError::new(
++                "granted_by",
++                format!("no user {granted_by}"),
++            )),
++            Some(true) => errors.push(FieldError::new(
++                "granted_by",
++                "an agent can't give access; a person does",
++            )),
++            Some(false) => {}
++        }
++        if let Subject::User(user) = subject {
++            match kinds.get(user) {
++                None => errors.push(FieldError::new("user", format!("no user {user}"))),
++                Some(true) => errors.push(FieldError::new(
++                    "user",
++                    "an agent can't hold access to an agent",
++                )),
++                Some(false) => {}
++            }
++        }
++        let agent: Uuid = sqlx::query_scalar("select id from agents where name = $1 for key share")
++            .bind(name.as_str())
++            .fetch_optional(&mut *tx)
++            .await?
++            .ok_or(StoreError::NotFound)?;
++        check(errors)?;
++        let (user, group) = match subject {
++            Subject::User(user) => (Some(*user), None),
++            Subject::Group(group) => (None, Some(group.as_str())),
++        };
++        let added = sqlx::query(
++            "insert into agent_access (agent_id, level, user_id, group_name, granted_by) \
++             values ($1, $2, $3, $4, $5) on conflict do nothing",
++        )
++        .bind(agent)
++        .bind(level.as_str())
++        .bind(user)
++        .bind(group)
++        .bind(granted_by)
++        .execute(&mut *tx)
++        .await?
++        .rows_affected();
++        if added > 0 {
++            notify(&mut tx, ChangeKind::Agents).await?;
++        }
++        tx.commit().await?;
++        Ok(())
++    }
++
++    /// Takes the level from `subject`; not holding it is fine.
++    pub async fn revoke_access(
++        &self,
++        name: &AgentName,
++        level: AgentLevel,
++        subject: &Subject,
++    ) -> Result<()> {
++        let (user, group) = match subject {
++            Subject::User(user) => (Some(*user), None),
++            Subject::Group(group) => (None, Some(group.as_str())),
++        };
++        let mut tx = self.pool.begin().await?;
++        let agent: Uuid = sqlx::query_scalar("select id from agents where name = $1 for key share")
++            .bind(name.as_str())
++            .fetch_optional(&mut *tx)
++            .await?
++            .ok_or(StoreError::NotFound)?;
++        let removed = sqlx::query(
++            "delete from agent_access where agent_id = $1 and level = $2 \
++             and user_id is not distinct from $3 and group_name is not distinct from $4",
++        )
++        .bind(agent)
++        .bind(level.as_str())
++        .bind(user)
++        .bind(group)
++        .execute(&mut *tx)
++        .await?
++        .rows_affected();
++        if removed > 0 {
++            notify(&mut tx, ChangeKind::Agents).await?;
++        }
++        tx.commit().await?;
++        Ok(())
++    }
++
++    /// Everything the agent's access rows say, by level and subject.
++    pub async fn agent_grants(&self, name: &AgentName) -> Result<Vec<AccessGrant>> {
++        let agent: Uuid = sqlx::query_scalar("select id from agents where name = $1")
++            .bind(name.as_str())
++            .fetch_optional(&self.pool)
++            .await?
++            .ok_or(StoreError::NotFound)?;
++        let rows: Vec<(String, Option<Uuid>, Option<String>)> = sqlx::query_as(
++            "select level, user_id, group_name from agent_access where agent_id = $1",
++        )
++        .bind(agent)
++        .fetch_all(&self.pool)
++        .await?;
++        let mut grants = rows
++            .into_iter()
++            .map(|(l, user, group)| {
++                let subject = match (user, group) {
++                    (Some(user), None) => Subject::User(user),
++                    (None, Some(group)) => Subject::Group(group),
++                    _ => return Err(bad_column("agent access subject", &l)),
++                };
++                Ok(AccessGrant {
++                    level: level(&l)?,
++                    subject,
++                })
++            })
++            .collect::<Result<Vec<_>>>()?;
++        grants.sort();
++        Ok(grants)
++    }
++}
+diff --git a/crates/sekisho-store/tests/agents.rs b/crates/sekisho-store/tests/agents.rs
+new file mode 100644
+index 0000000..67cdc4c
+--- /dev/null
++++ b/crates/sekisho-store/tests/agents.rs
+@@ -0,0 +1,907 @@
++//! Agents: service accounts that people may Run, Call and Manage (D334,
++//! D335), and everything an agent must never be.
++
++mod common;
++
++use std::time::Duration as StdDuration;
++
++use sekisho_catalog::model::{A2aAgentSpec, CheckedEntry, EntrySpec, SkillSpec};
++use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
++use sekisho_catalog::source::{Folder, GitRef, SourceUrl};
++use sekisho_catalog::tree::TreeFile;
++use sekisho_core::agents::{AccessGrant, AgentLevel, Subject};
++use sekisho_core::names::{AgentName, EnvName, GroupName};
++use sekisho_core::secret_box::SecretBox;
++use sekisho_store::{
++    Agent, ChangeKind, Confirmation, EntryKey, EnvironmentSpec, FieldError, FoundEntry, NewSource,
++    SignIn, SignInOutcome, Store, StoreError, SyncFound, SyncOutcome, SyncRecord,
++};
++use time::{Duration, OffsetDateTime};
++use tokio_stream::StreamExt;
++use uuid::Uuid;
++
++fn now() -> OffsetDateTime {
++    OffsetDateTime::now_utc()
++}
++
++fn name(s: &str) -> AgentName {
++    AgentName::parse(s).unwrap()
++}
++
++fn env(s: &str) -> EnvName {
++    EnvName::parse(s).unwrap()
++}
++
++fn fields(err: StoreError) -> Vec<String> {
++    match err {
++        StoreError::Validation(f) => f
++            .into_iter()
++            .map(|FieldError { field, .. }| field)
++            .collect(),
++        other => panic!("expected Validation, got {other:?}"),
++    }
++}
++
++fn message(err: StoreError) -> String {
++    match err {
++        StoreError::Validation(f) => f.into_iter().map(|e| e.message).collect(),
++        other => panic!("expected Validation, got {other:?}"),
++    }
++}
++
++fn github(subject: &str, groups: &[&str]) -> SignIn {
++    SignIn {
++        subject: subject.into(),
++        email: format!("{subject}@example.com"),
++        name: "A person".into(),
++        groups: groups.iter().map(|g| (*g).to_owned()).collect(),
++        connector_id: "github".into(),
++        connector_user_id: subject.into(),
++    }
++}
++
++fn a2a(name: &str) -> CheckedEntry {
++    CheckedEntry {
++        kind: EntryKind::A2aAgent,
++        name: EntryName::parse(name).unwrap(),
++        path: format!("{name}.yaml"),
++        spec: EntrySpec::A2aAgent(A2aAgentSpec {
++            description: format!("The {name} agent."),
++            url: "https://agent.example.com/a2a".into(),
++            card_url: None,
++            card: None,
++            caller_identity: false,
++        }),
++        files: Vec::new(),
++    }
++}
++
++fn skill(name: &str) -> CheckedEntry {
++    CheckedEntry {
++        kind: EntryKind::Skill,
++        name: EntryName::parse(name).unwrap(),
++        path: name.into(),
++        spec: EntrySpec::Skill(SkillSpec {
++            description: format!("The {name} skill."),
++            license: None,
++            compatibility: None,
++        }),
++        files: vec![TreeFile {
++            path: "SKILL.md".into(),
++            bytes: format!("---\nname: {name}\ndescription: The {name} skill.\n---\nDo it.\n")
++                .into_bytes(),
++            executable: false,
++        }],
++    }
++}
++
++fn new_source(source: &str, kind: SourceKind) -> NewSource {
++    NewSource {
++        name: SourceName::parse(source).unwrap(),
++        kind,
++        url: SourceUrl::parse(&format!("https://git.example.com/{source}.git"), false).unwrap(),
++        git_ref: Some(GitRef::parse("main").unwrap()),
++        folder: Folder::default(),
++        username: None,
++        token: None,
++        allow_private_network: false,
++    }
++}
++
++/// Adds a source and syncs `entries` into it, applied at once (a source's
++/// first sync is).
++async fn catalog(
++    store: &Store,
++    sb: &SecretBox,
++    source: &str,
++    kind: SourceKind,
++    entries: Vec<CheckedEntry>,
++) {
++    let admin = common::admin(store).await;
++    store
++        .add_source(sb, new_source(source, kind), admin)
++        .await
++        .unwrap();
++    let record = SyncRecord {
++        settings_at: None,
++        commit: Some("c1".into()),
++        started_at: now(),
++        finished_at: now(),
++        outcome: SyncOutcome::Ok(SyncFound {
++            entries: entries.into_iter().map(FoundEntry::from_checked).collect(),
++            refused: Vec::new(),
++            warnings: Vec::new(),
++            vmcps: Vec::new(),
++            environments: serde_json::Value::Null,
++        }),
++    };
++    let report = store
++        .record_sync(
++            sb,
++            &SourceName::parse(source).unwrap(),
++            record,
++            now() + Duration::hours(1),
++        )
++        .await
++        .unwrap();
++    assert!(report.refused.is_empty(), "{:?}", report.refused);
++}
++
++fn a2a_key(source: &str, entry: &str) -> EntryKey {
++    EntryKey {
++        kind: EntryKind::A2aAgent,
++        source: SourceName::parse(source).unwrap(),
++        name: EntryName::parse(entry).unwrap(),
++    }
++}
++
++fn skill_key(source: &str, entry: &str) -> EntryKey {
++    EntryKey {
++        kind: EntryKind::Skill,
++        source: SourceName::parse(source).unwrap(),
++        name: EntryName::parse(entry).unwrap(),
++    }
++}
++
++/// A catalog of two A2A agents, `weather` and `planner`, and one skill,
++/// `pdf`.
++async fn with_entries(store: &Store, sb: &SecretBox) {
++    catalog(
++        store,
++        sb,
++        "agents",
++        SourceKind::Catalog,
++        vec![a2a("weather"), a2a("planner")],
++    )
++    .await;
++    catalog(store, sb, "skills", SourceKind::Skills, vec![skill("pdf")]).await;
++}
++
++async fn make(store: &Store, agent: &str, by: Uuid) -> Agent {
++    store.create_agent(&name(agent), "", by).await.unwrap()
++}
++
++/// Reads notifications until `kind` arrives, then lets any others queued
++/// behind it arrive too, so the next wait starts clean.
++async fn saw(rx: &mut (impl tokio_stream::Stream<Item = ChangeKind> + Unpin), kind: ChangeKind) {
++    loop {
++        let got = tokio::time::timeout(StdDuration::from_secs(10), rx.next())
++            .await
++            .unwrap_or_else(|_| panic!("a {kind:?} notification"))
++            .expect("the stream is open");
++        if got == kind {
++            break;
++        }
++    }
++    while tokio::time::timeout(StdDuration::from_millis(300), rx.next())
++        .await
++        .is_ok()
++    {}
++}
++
++#[tokio::test]
++async fn an_agent_is_made_with_a_user_row_of_its_own_kind() {
++    let (store, _sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    let created = store
++        .create_agent(&name("report-writer"), "Writes the weekly report.", admin)
++        .await
++        .unwrap();
++    assert_eq!(created.name, name("report-writer"));
++    assert_eq!(created.description, "Writes the weekly report.");
++    assert_eq!(created.entry, None);
++    assert_eq!(created.created_by, admin);
++    assert!(!created.disabled);
++
++    // The agent's ID is its user row's, of kind "agent".
++    let kind: String = sqlx::query_scalar("select kind from users where id = $1")
++        .bind(created.id)
++        .fetch_one(store.pool())
++        .await
++        .unwrap();
++    assert_eq!(kind, "agent");
++    let user = store.user(&created.id).await.unwrap();
++    assert!(user.agent);
++    assert_eq!(user.email, "");
++    assert_eq!(user.name, "report-writer");
++    assert!(!user.admin && !user.local);
++    assert_eq!(user.dex_subject, None);
++    assert_eq!(user.dex_connector, None);
++    assert_eq!(user.local_dex_user_id, None);
++    assert!(user.idp_groups.is_empty() && user.groups.is_empty());
++    assert_eq!(user.disabled_at, None);
++    // The person who made it is a person.
++    assert!(!store.user(&admin).await.unwrap().agent);
++
++    assert_eq!(store.agent(&name("report-writer")).await.unwrap(), created);
++    assert_eq!(store.list_agents().await.unwrap(), vec![created.clone()]);
++    assert!(matches!(
++        store.agent(&name("nobody")).await,
++        Err(StoreError::NotFound)
++    ));
++}
++
++#[tokio::test]
++async fn an_agent_is_made_by_a_person_and_described_within_limits() {
++    let (store, _sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    let first = make(&store, "first", admin).await;
++
++    // An agent can't make agents; nor can a user that doesn't exist.
++    let err = store
++        .create_agent(&name("second"), "", first.id)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["created_by"]);
++    let err = store
++        .create_agent(&name("second"), "", Uuid::nil())
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["created_by"]);
++
++    for bad in ["x".repeat(501), "line\u{7}bell".to_owned()] {
++        let err = store
++            .create_agent(&name("second"), &bad, admin)
++            .await
++            .unwrap_err();
++        assert_eq!(fields(err), ["description"]);
++    }
++    // A few lines are fine.
++    store
++        .create_agent(&name("second"), "Does this.\nAnd that.", admin)
++        .await
++        .unwrap();
++    // Nothing was left behind by the refusals.
++    let agents: Vec<String> = store
++        .list_agents()
++        .await
++        .unwrap()
++        .iter()
++        .map(|a| a.name.to_string())
++        .collect();
++    assert_eq!(agents, ["first", "second"]);
++    let rows: i64 = sqlx::query_scalar("select count(*) from users where kind = 'agent'")
++        .fetch_one(store.pool())
++        .await
++        .unwrap();
++    assert_eq!(rows, 2);
++
++    // Updating the description keeps what isn't named.
++    let updated = store
++        .update_agent(&name("second"), Some("Does something else."))
++        .await
++        .unwrap();
++    assert_eq!(updated.description, "Does something else.");
++    let kept = store.update_agent(&name("second"), None).await.unwrap();
++    assert_eq!(kept.description, "Does something else.");
++    let err = store
++        .update_agent(&name("second"), Some(&"x".repeat(501)))
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["description"]);
++    assert!(matches!(
++        store.update_agent(&name("nobody"), Some("x")).await,
++        Err(StoreError::NotFound)
++    ));
++}
++
++#[tokio::test]
++async fn an_agent_is_not_listed_among_people() {
++    let (store, _sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    let agent = make(&store, "bot", admin).await;
++    let ids: Vec<Uuid> = store
++        .list_users()
++        .await
++        .unwrap()
++        .iter()
++        .map(|u| u.id)
++        .collect();
++    assert_eq!(ids, [admin], "only the person is listed");
++    assert!(!ids.contains(&agent.id));
++    // It can still be read by ID: its keys and spend are its own.
++    assert!(store.user(&agent.id).await.unwrap().agent);
++}
++
++#[tokio::test]
++async fn an_agent_cannot_be_made_an_admin() {
++    let (store, _sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    let agent = make(&store, "bot", admin).await;
++    let err = store.set_admin(&agent.id, true).await.unwrap_err();
++    assert_eq!(fields(err), ["admin"]);
++    assert!(!store.user(&agent.id).await.unwrap().admin);
++    // The database refuses it too, whatever writes it.
++    let raw = sqlx::query("update users set admin = true where id = $1")
++        .bind(agent.id)
++        .execute(store.pool())
++        .await;
++    assert!(raw.is_err(), "the CHECK refuses an admin agent");
++    assert!(!store.user(&agent.id).await.unwrap().admin);
++    // People are unaffected.
++    store.set_admin(&admin, true).await.unwrap();
++}
++
++#[tokio::test]
++async fn an_agent_cannot_sign_in() {
++    let (store, _sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    let agent = make(&store, "bot", admin).await;
++
++    // Dex never matches it: by subject a stranger is a new person, and a
++    // local account's Dex ID is never an agent's.
++    let SignInOutcome::User(stranger) = store
++        .sign_in(&github("someone-else", &["eng"]), now())
++        .await
++        .unwrap()
++    else {
++        panic!("a new person");
++    };
++    assert_ne!(stranger.id, agent.id);
++    assert!(!stranger.agent);
++    let local = SignIn {
++        connector_id: "local".into(),
++        connector_user_id: agent.id.to_string(),
++        ..github("someone-else", &[])
++    };
++    assert_eq!(
++        store.sign_in(&local, now()).await.unwrap(),
++        SignInOutcome::UnknownLocalAccount
++    );
++    assert_eq!(
++        store
++            .confirm_identity(&agent.id, &github("someone-else", &["eng"]), now())
++            .await
++            .unwrap(),
++        Confirmation::OtherSubject
++    );
++    // A setup link would make a local account of it.
++    let err = store
++        .create_setup_link(agent.id, false, now())
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["user"]);
++
++    // Nothing may give it an identity: the database refuses each.
++    for sql in [
++        "update users set dex_subject = 'github|bot' where id = $1",
++        "update users set dex_connector = 'github' where id = $1",
++        "update users set local = true, local_dex_user_id = 'x' where id = $1",
++        "update users set local_dex_user_id = 'x' where id = $1",
++        "update users set email = 'bot@example.com' where id = $1",
++        "update users set idp_groups = '{github/eng}' where id = $1",
++    ] {
++        let result = sqlx::query(sql).bind(agent.id).execute(store.pool()).await;
++        assert!(result.is_err(), "{sql}");
++    }
++    let user = store.user(&agent.id).await.unwrap();
++    assert!(user.agent);
++    assert_eq!(user.dex_subject, None);
++    assert_eq!(user.email, "");
++    // And no person is an agent without being made one: a sign-in is a
++    // person.
++    assert!(store.user(&stranger.id).await.is_ok_and(|u| !u.agent));
++}
++
++#[tokio::test]
++async fn an_agent_cannot_own_an_environment_entry_or_source() {
++    let (store, sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    with_entries(&store, &sb).await;
++    let agent = make(&store, "bot", admin).await;
++    let mentions_agent = |err: StoreError| message(err).contains("agent");
++
++    // Environments: named as the owner, or the actor who becomes it.
++    let spec = |n: &str, owner: Option<Uuid>| EnvironmentSpec {
++        access_groups: vec!["github/eng".into()],
++        owner,
++        ..EnvironmentSpec::new(env(n))
++    };
++    let err = store
++        .upsert_environment(spec("by-owner", Some(agent.id)), admin)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["owner"]);
++    let err = store
++        .create_environment(spec("by-actor", None), agent.id)
++        .await
++        .unwrap_err();
++    assert!(mentions_agent(err));
++    let err = store
++        .check_environment(spec("by-check", Some(agent.id)), admin)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["owner"]);
++    let err = store
++        .apply_git_environment(spec("by-git", None), "by-git.yaml", agent.id)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["owner"]);
++    assert!(store.list_environments().await.unwrap().is_empty());
++    store
++        .upsert_environment(spec("mine", None), admin)
++        .await
++        .unwrap();
++    let err = store
++        .set_environment_owner(&env("mine"), agent.id)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["owner"]);
++    assert_eq!(
++        store.get_environment(&env("mine")).await.unwrap().owner,
++        Some(admin)
++    );
++    // Saving it again with the agent as owner is refused the same.
++    let err = store
++        .upsert_environment(spec("mine", Some(agent.id)), admin)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["owner"]);
++
++    // Catalog entries.
++    let err = store
++        .set_entry_owner(&a2a_key("agents", "weather"), agent.id)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["owner"]);
++    let entry = store
++        .get_entry(&a2a_key("agents", "weather"))
++        .await
++        .unwrap();
++    assert_eq!(entry.owner, admin);
++
++    // Sources, and so the entries a later sync finds.
++    let err = store
++        .add_source(&sb, new_source("agent-added", SourceKind::Skills), agent.id)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["added_by"]);
++    assert!(
++        store
++            .list_sources()
++            .await
++            .unwrap()
++            .iter()
++            .all(|s| s.name.as_str() != "agent-added")
++    );
++
++    // Offboarding hands a person's things to a person.
++    let leaver = common::person(&store, "leaver@example.com", &["eng"]).await;
++    store
++        .upsert_environment(spec("theirs", Some(leaver)), admin)
++        .await
++        .unwrap();
++    let err = store
++        .offboard(&leaver, Some(agent.id), now())
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["new_owner"]);
++    let still = store.user(&leaver).await.unwrap();
++    assert_eq!(still.disabled_at, None, "nothing was offboarded");
++    assert_eq!(
++        store.get_environment(&env("theirs")).await.unwrap().owner,
++        Some(leaver)
++    );
++    // Even with nothing to hand over, an agent is no one's new owner.
++    let idle = common::person(&store, "idle@example.com", &[]).await;
++    let err = store
++        .offboard(&idle, Some(agent.id), now())
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["new_owner"]);
++}
++
++#[tokio::test]
++async fn an_agent_cannot_be_given_access_to_an_agent() {
++    let (store, _sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    let target = make(&store, "target", admin).await;
++    let other = make(&store, "other", admin).await;
++    let err = store
++        .grant_access(
++            &name("target"),
++            AgentLevel::Run,
++            &Subject::User(other.id),
++            admin,
++        )
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["user"]);
++    // An agent may not grant either.
++    let err = store
++        .grant_access(
++            &name("target"),
++            AgentLevel::Run,
++            &Subject::User(admin),
++            other.id,
++        )
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["granted_by"]);
++    // Nor itself.
++    let err = store
++        .grant_access(
++            &name("target"),
++            AgentLevel::Manage,
++            &Subject::User(target.id),
++            admin,
++        )
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["user"]);
++    assert!(
++        store
++            .agent_grants(&name("target"))
++            .await
++            .unwrap()
++            .is_empty()
++    );
++}
++
++#[tokio::test]
++async fn access_is_granted_to_people_and_groups_and_revoked() {
++    let (store, _sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    let ada = common::person(&store, "ada@example.com", &[]).await;
++    make(&store, "bot", admin).await;
++    let bot = name("bot");
++
++    store
++        .grant_access(&bot, AgentLevel::Run, &Subject::User(ada), admin)
++        .await
++        .unwrap();
++    store
++        .grant_access(
++            &bot,
++            AgentLevel::Run,
++            &Subject::Group("github/acme:eng".into()),
++            admin,
++        )
++        .await
++        .unwrap();
++    store
++        .grant_access(
++            &bot,
++            AgentLevel::Manage,
++            &Subject::Group("eng".into()),
++            admin,
++        )
++        .await
++        .unwrap();
++    store
++        .grant_access(&bot, AgentLevel::Call, &Subject::Group("eng".into()), admin)
++        .await
++        .unwrap();
++    // Granting again changes nothing.
++    store
++        .grant_access(&bot, AgentLevel::Run, &Subject::User(ada), admin)
++        .await
++        .unwrap();
++    let mut got = store.agent_grants(&bot).await.unwrap();
++    got.sort();
++    let mut want = vec![
++        AccessGrant {
++            level: AgentLevel::Run,
++            subject: Subject::User(ada),
++        },
++        AccessGrant {
++            level: AgentLevel::Run,
++            subject: Subject::Group("github/acme:eng".into()),
++        },
++        AccessGrant {
++            level: AgentLevel::Manage,
++            subject: Subject::Group("eng".into()),
++        },
++        AccessGrant {
++            level: AgentLevel::Call,
++            subject: Subject::Group("eng".into()),
++        },
++    ];
++    want.sort();
++    assert_eq!(got, want);
++
++    // What a grant may name.
++    for bad in ["", "Eng", "github/", "/eng", "local/eng", "a:b", "eng\n"] {
++        let err = store
++            .grant_access(&bot, AgentLevel::Run, &Subject::Group(bad.into()), admin)
++            .await
++            .unwrap_err();
++        assert_eq!(fields(err), ["group"], "{bad:?}");
++    }
++    let err = store
++        .grant_access(&bot, AgentLevel::Run, &Subject::User(Uuid::nil()), admin)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["user"]);
++    let err = store
++        .grant_access(&bot, AgentLevel::Run, &Subject::User(ada), Uuid::nil())
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["granted_by"]);
++    assert!(matches!(
++        store
++            .grant_access(&name("nobody"), AgentLevel::Run, &Subject::User(ada), admin)
++            .await,
++        Err(StoreError::NotFound)
++    ));
++    assert_eq!(store.agent_grants(&bot).await.unwrap().len(), 4);
++
++    // Revoking takes one row, and what isn't there is fine.
++    store
++        .revoke_access(&bot, AgentLevel::Run, &Subject::User(ada))
++        .await
++        .unwrap();
++    store
++        .revoke_access(&bot, AgentLevel::Run, &Subject::User(ada))
++        .await
++        .unwrap();
++    store
++        .revoke_access(&bot, AgentLevel::Call, &Subject::Group("eng".into()))
++        .await
++        .unwrap();
++    let mut left = store.agent_grants(&bot).await.unwrap();
++    left.sort();
++    assert_eq!(left.len(), 2);
++    assert!(left.iter().all(|g| g.level != AgentLevel::Call));
++    assert!(matches!(
++        store
++            .revoke_access(&name("nobody"), AgentLevel::Run, &Subject::User(ada))
++            .await,
++        Err(StoreError::NotFound)
++    ));
++}
++
++#[tokio::test]
++async fn two_agents_cannot_share_a_name_or_an_entry() {
++    let (store, sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    with_entries(&store, &sb).await;
++    make(&store, "first", admin).await;
++    make(&store, "second", admin).await;
++
++    // A name is taken once, and the refused one leaves no user row behind.
++    let err = store
++        .create_agent(&name("first"), "again", admin)
++        .await
++        .unwrap_err();
++    assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
++    let rows: i64 = sqlx::query_scalar("select count(*) from users where kind = 'agent'")
++        .fetch_one(store.pool())
++        .await
++        .unwrap();
++    assert_eq!(rows, 2);
++
++    // An entry is one agent's address.
++    let weather = a2a_key("agents", "weather");
++    let linked = store
++        .set_agent_link(&name("first"), Some(&weather))
++        .await
++        .unwrap();
++    assert_eq!(linked.entry, Some(weather.clone()));
++    let err = store
++        .set_agent_link(&name("second"), Some(&weather))
++        .await
++        .unwrap_err();
++    assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
++    assert_eq!(store.agent(&name("second")).await.unwrap().entry, None);
++    // Linking the same entry again to the same agent is fine.
++    store
++        .set_agent_link(&name("first"), Some(&weather))
++        .await
++        .unwrap();
++    // Unlinking frees it.
++    let unlinked = store.set_agent_link(&name("first"), None).await.unwrap();
++    assert_eq!(unlinked.entry, None);
++    let moved = store
++        .set_agent_link(&name("second"), Some(&weather))
++        .await
++        .unwrap();
++    assert_eq!(moved.entry, Some(weather));
++    let listed = store.list_agents().await.unwrap();
++    assert_eq!(listed.len(), 2);
++    assert!(listed[0].entry.is_none() && listed[1].entry.is_some());
++}
++
++#[tokio::test]
++async fn the_link_must_be_an_a2a_entry() {
++    let (store, sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    with_entries(&store, &sb).await;
++    make(&store, "bot", admin).await;
++    let bot = name("bot");
++
++    // A skill that exists is no address.
++    let err = store
++        .set_agent_link(&bot, Some(&skill_key("skills", "pdf")))
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["entry"]);
++    // An A2A entry that doesn't exist, or sits in another source, isn't one.
++    for key in [
++        a2a_key("agents", "nowhere"),
++        a2a_key("skills", "weather"),
++        a2a_key("skills", "pdf"),
++        a2a_key("nosuch", "weather"),
++    ] {
++        let err = store.set_agent_link(&bot, Some(&key)).await.unwrap_err();
++        assert_eq!(fields(err), ["entry"], "{key:?}");
++    }
++    assert_eq!(store.agent(&bot).await.unwrap().entry, None);
++    assert!(matches!(
++        store
++            .set_agent_link(&name("nobody"), Some(&a2a_key("agents", "weather")))
++            .await,
++        Err(StoreError::NotFound)
++    ));
++    // A real one links.
++    let linked = store
++        .set_agent_link(&bot, Some(&a2a_key("agents", "planner")))
++        .await
++        .unwrap();
++    assert_eq!(linked.entry, Some(a2a_key("agents", "planner")));
++    // And a refused change leaves the link as it was.
++    let err = store
++        .set_agent_link(&bot, Some(&skill_key("skills", "pdf")))
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["entry"]);
++    assert_eq!(
++        store.agent(&bot).await.unwrap().entry,
++        Some(a2a_key("agents", "planner"))
++    );
++}
++
++#[tokio::test]
++async fn disabling_an_agent_is_not_offboarding_it() {
++    let (store, _sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    let agent = make(&store, "bot", admin).await;
++
++    // Offboarding is for people: it names new owners and ends sessions.
++    let err = store.offboard(&agent.id, None, now()).await.unwrap_err();
++    assert_eq!(fields(err), ["user"]);
++    let still = store.agent(&name("bot")).await.unwrap();
++    assert!(!still.disabled);
++    assert_eq!(store.user(&agent.id).await.unwrap().disabled_at, None);
++
++    // Disabling the agent is how it is stopped, and it can be undone.
++    let off = store.set_agent_disabled(&name("bot"), true).await.unwrap();
++    assert!(off.disabled);
++    assert!(store.user(&agent.id).await.unwrap().disabled_at.is_some());
++    assert!(store.agent(&name("bot")).await.unwrap().disabled);
++    let on = store.set_agent_disabled(&name("bot"), false).await.unwrap();
++    assert!(!on.disabled);
++    assert_eq!(store.user(&agent.id).await.unwrap().disabled_at, None);
++    assert!(matches!(
++        store.set_agent_disabled(&name("nobody"), true).await,
++        Err(StoreError::NotFound)
++    ));
++}
++
++#[tokio::test]
++async fn an_agent_may_join_a_group() {
++    let (store, _sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    let agent = make(&store, "bot", admin).await;
++    let eng = GroupName::parse("eng").unwrap();
++    store.create_group(&eng).await.unwrap();
++    // The store allows it; only the API restricts who adds one (Task 5).
++    store.add_member(&eng, &agent.id).await.unwrap();
++    let members = store.list_groups().await.unwrap();
++    assert_eq!(members, vec![(eng.clone(), vec![agent.id])]);
++    assert_eq!(
++        store.user(&agent.id).await.unwrap().groups,
++        vec![eng.clone()]
++    );
++    store.remove_member(&eng, &agent.id).await.unwrap();
++    assert!(store.user(&agent.id).await.unwrap().groups.is_empty());
++}
++
++#[tokio::test]
++async fn every_write_announces_a_change_to_agents() {
++    let (store, sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    with_entries(&store, &sb).await;
++    let mut rx = store.listen().await.unwrap();
++    // Drain what setting up announced.
++    while tokio::time::timeout(StdDuration::from_millis(500), rx.next())
++        .await
++        .is_ok()
++    {}
++    assert_eq!(ChangeKind::parse("agents"), Some(ChangeKind::Agents));
++    assert!(ChangeKind::ALL.contains(&ChangeKind::Agents));
++
++    let bot = name("bot");
++    store.create_agent(&bot, "", admin).await.unwrap();
++    saw(&mut rx, ChangeKind::Agents).await;
++    store.update_agent(&bot, Some("changed")).await.unwrap();
++    saw(&mut rx, ChangeKind::Agents).await;
++    store
++        .set_agent_link(&bot, Some(&a2a_key("agents", "weather")))
++        .await
++        .unwrap();
++    saw(&mut rx, ChangeKind::Agents).await;
++    store.set_agent_link(&bot, None).await.unwrap();
++    saw(&mut rx, ChangeKind::Agents).await;
++    store
++        .grant_access(&bot, AgentLevel::Run, &Subject::Group("eng".into()), admin)
++        .await
++        .unwrap();
++    saw(&mut rx, ChangeKind::Agents).await;
++    store
++        .revoke_access(&bot, AgentLevel::Run, &Subject::Group("eng".into()))
++        .await
++        .unwrap();
++    saw(&mut rx, ChangeKind::Agents).await;
++    // Disabling changes who the hooks admit as well.
++    store.set_agent_disabled(&bot, true).await.unwrap();
++    saw(&mut rx, ChangeKind::Agents).await;
++    store.set_agent_disabled(&bot, false).await.unwrap();
++    saw(&mut rx, ChangeKind::Agents).await;
++}
++
++#[tokio::test]
++async fn the_users_and_agents_migration_checks_an_agent_row() {
++    // The kind column only holds the two kinds.
++    let (store, _sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    let err = sqlx::query("update users set kind = 'robot' where id = $1")
++        .bind(admin)
++        .execute(store.pool())
++        .await;
++    assert!(err.is_err());
++    // A person can't be turned into an agent while it has an identity.
++    let err = sqlx::query("update users set kind = 'agent' where id = $1")
++        .bind(admin)
++        .execute(store.pool())
++        .await;
++    assert!(err.is_err());
++    assert!(!store.user(&admin).await.unwrap().agent);
++}
++
++#[tokio::test]
++async fn a_source_holding_an_agents_address_cannot_be_deleted() {
++    let (store, sb) = common::store().await;
++    let admin = common::admin(&store).await;
++    with_entries(&store, &sb).await;
++    make(&store, "bot", admin).await;
++    store
++        .set_agent_link(&name("bot"), Some(&a2a_key("agents", "weather")))
++        .await
++        .unwrap();
++    // Deleting the source would open the entry to anyone its environments
++    // admit, should the source come back unlinked.
++    let err = store
++        .delete_source(&SourceName::parse("agents").unwrap())
++        .await
++        .unwrap_err();
++    assert!(
++        matches!(&err, StoreError::InUse(what) if what.contains("agent bot")),
++        "{err:?}"
++    );
++    store.set_agent_link(&name("bot"), None).await.unwrap();
++    store
++        .delete_source(&SourceName::parse("agents").unwrap())
++        .await
++        .unwrap();
++}
+diff --git a/crates/sekisho-core/tests/agents.rs b/crates/sekisho-core/tests/agents.rs
+new file mode 100644
+index 0000000..333760b
+--- /dev/null
++++ b/crates/sekisho-core/tests/agents.rs
+@@ -0,0 +1,137 @@
++//! Who holds Run, Call and Manage on an agent.
++
++use std::collections::BTreeSet;
++
++use sekisho_core::access::{Access, idp_group};
++use sekisho_core::agents::{AccessGrant, AgentLevel, Subject, held};
++use uuid::Uuid;
++
++fn person() -> Uuid {
++    Uuid::from_u128(1)
++}
++
++fn access(groups: &[&str]) -> Access {
++    Access {
++        disabled: false,
++        idp_refused: false,
++        groups: groups.iter().map(|g| (*g).to_owned()).collect(),
++    }
++}
++
++fn grant(level: AgentLevel, subject: Subject) -> AccessGrant {
++    AccessGrant { level, subject }
++}
++
++fn levels(l: &[AgentLevel]) -> BTreeSet<AgentLevel> {
++    l.iter().copied().collect()
++}
++
++#[test]
++fn levels_are_spelled_run_call_manage() {
++    for (level, text) in [
++        (AgentLevel::Run, "run"),
++        (AgentLevel::Call, "call"),
++        (AgentLevel::Manage, "manage"),
++    ] {
++        assert_eq!(level.as_str(), text);
++        assert_eq!(AgentLevel::parse(text), Some(level));
++    }
++    for bad in ["", "Run", "RUN", "admin", "run ", "manage,run"] {
++        assert_eq!(AgentLevel::parse(bad), None, "{bad:?}");
++    }
++}
++
++#[test]
++fn nobody_holds_anything_without_a_grant() {
++    assert!(held(&[], person(), &access(&["eng"]), false).is_empty());
++    let other = grant(AgentLevel::Run, Subject::User(Uuid::from_u128(2)));
++    assert!(held(&[other], person(), &access(&["eng"]), false).is_empty());
++}
++
++#[test]
++fn a_grant_to_the_person_counts() {
++    let grants = [
++        grant(AgentLevel::Run, Subject::User(person())),
++        grant(AgentLevel::Call, Subject::User(Uuid::from_u128(2))),
++    ];
++    assert_eq!(
++        held(&grants, person(), &access(&[]), false),
++        levels(&[AgentLevel::Run])
++    );
++}
++
++#[test]
++fn admins_hold_every_level() {
++    // With no grant at all, and whatever the grants say.
++    for grants in [
++        Vec::new(),
++        vec![grant(AgentLevel::Run, Subject::User(Uuid::from_u128(2)))],
++    ] {
++        assert_eq!(
++            held(&grants, person(), &access(&[]), true),
++            levels(&[AgentLevel::Run, AgentLevel::Call, AgentLevel::Manage])
++        );
++    }
++}
++
++#[test]
++fn a_group_grant_counts_for_a_member_of_that_group_only() {
++    let grants = [
++        grant(AgentLevel::Run, Subject::Group("eng".into())),
++        grant(AgentLevel::Manage, Subject::Group("leads".into())),
++    ];
++    assert_eq!(
++        held(&grants, person(), &access(&["eng"]), false),
++        levels(&[AgentLevel::Run])
++    );
++    assert_eq!(
++        held(&grants, person(), &access(&["eng", "leads"]), false),
++        levels(&[AgentLevel::Run, AgentLevel::Manage])
++    );
++    assert!(held(&grants, person(), &access(&["ops"]), false).is_empty());
++    assert!(held(&grants, person(), &access(&[]), false).is_empty());
++    // Names match exactly.
++    assert!(held(&grants, person(), &access(&["ENG", "eng "]), false).is_empty());
++}
++
++#[test]
++fn an_idp_group_grant_matches_the_connector_name() {
++    let grants = [grant(
++        AgentLevel::Call,
++        Subject::Group(idp_group("github", "acme:eng")),
++    )];
++    assert_eq!(
++        held(&grants, person(), &access(&["github/acme:eng"]), false),
++        levels(&[AgentLevel::Call])
++    );
++    // Another connector's group of the same name, and a bare Sekisho group
++    // spelled like it, don't match.
++    assert!(held(&grants, person(), &access(&["gitlab/acme:eng"]), false).is_empty());
++    assert!(held(&grants, person(), &access(&["acme:eng"]), false).is_empty());
++}
++
++#[test]
++fn a_disabled_person_holds_nothing() {
++    let grants = [
++        grant(AgentLevel::Run, Subject::User(person())),
++        grant(AgentLevel::Manage, Subject::Group("eng".into())),
++    ];
++    let disabled = Access {
++        disabled: true,
++        ..access(&["eng"])
++    };
++    assert!(held(&grants, person(), &disabled, false).is_empty());
++    // An admin mark or admin group changes nothing for a disabled person.
++    assert!(held(&grants, person(), &disabled, true).is_empty());
++}
++
++#[test]
++fn a_person_the_identity_provider_refused_holds_nothing() {
++    let grants = [grant(AgentLevel::Run, Subject::User(person()))];
++    let refused = Access {
++        idp_refused: true,
++        ..access(&["eng"])
++    };
++    assert!(held(&grants, person(), &refused, false).is_empty());
++    assert!(held(&grants, person(), &refused, true).is_empty());
++}
