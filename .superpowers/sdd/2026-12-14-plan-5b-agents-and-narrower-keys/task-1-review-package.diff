@@ -1,0 +1,3512 @@
+ .claude/skills/auditing-sekisho-docs/decisions.tsv |   4 +-
+ .claude/skills/working-with-agentgateway/SKILL.md  |   2 +-
+ Cargo.lock                                         |   1 +
+ Cargo.toml                                         |   3 +
+ crates/sekisho-auth/src/dex.rs                     |  26 +-
+ crates/sekisho-auth/tests/common/app.rs            |   8 +-
+ crates/sekisho-auth/tests/oauth.rs                 |  92 ++-
+ crates/sekisho-core/Cargo.toml                     |   1 +
+ crates/sekisho-core/src/caller_token.rs            | 183 ++++-
+ crates/sekisho-core/src/session_token.rs           | 861 ++++++++++++++++++---
+ crates/sekisho-e2e/tests/a2a.rs                    |  11 +-
+ crates/sekisho-e2e/tests/people.rs                 |  64 ++
+ crates/sekisho-hooks/src/cache.rs                  | 101 ++-
+ crates/sekisho-hooks/src/credential.rs             |  67 +-
+ crates/sekisho-hooks/tests/authz.rs                | 108 ++-
+ crates/sekisho-hooks/tests/cache.rs                |  99 +++
+ crates/sekisho-store/src/signing_keys.rs           |  72 +-
+ crates/sekisho-store/tests/sign_in_state.rs        | 240 +++++-
+ docs/a2a-agents.md                                 |  18 +-
+ docs/people-and-sign-in.md                         |  27 +-
+ docs/running.md                                    |   2 +-
+ 21 files changed, 1775 insertions(+), 215 deletions(-)
+diff --git a/.claude/skills/auditing-sekisho-docs/decisions.tsv b/.claude/skills/auditing-sekisho-docs/decisions.tsv
+index aae62e3..6c4b249 100644
+--- a/.claude/skills/auditing-sekisho-docs/decisions.tsv
++++ b/.claude/skills/auditing-sekisho-docs/decisions.tsv
+@@ -74,21 +74,21 @@ D72	Plan 8's Helm chart blocks cloud metadata addresses from agentgateway	metada
+ D73	Recorded spend stays close to the provider's bill (plan 1c) (decided)	close to the provider.s bill	design plans plan1c
+ D74	A stream that ends early is charged an estimate: the provider's counts where reported, the prompt from agentgateway's tokenizer, the answer from the text that reached the client (decided)	charged an estimate	design plans plan1c
+ D75	An admin's prices win over agentgateway's catalog whatever model name the provider reports (decided)	win over agentgateway.s catalog	design plans plan1c
+ D76	Model prices have four parts (input, output, cache read, cache write), with the provider's usual ratios as defaults (Gemini 4: reads 0.05, writes 1.25 from plan 6, D328); from D285 they follow the catalog's long-context and service-tier ratios too (decided)	cache.write	design plans plan1c
+ D77	A model without an admin price keeps agentgateway's catalog cost; Sekisho keeps a copy of the catalog to price estimates; the copy keeps the catalog's tiers from D286 (our call)	copy of agentgateway.s catalog	design plans plan1c
+ D78	The rate-limit service answers at once and records spend on a task of its own (our call)	task of its own	design plan1c
+ D79	Each estimated charge is logged; a request with no price anywhere is logged as a warning (our call)	logged as a warning	design plan1c
+ D80	A stream agentgateway never reports is charged its estimate by the rate-limit service once the stream hook's tally ends; a later report is refused (our call)	records? each request's start	design plan1c
+ D81	A stream that ended before any answer reached the client (agentgateway's own error) is charged nothing (our call)	before any answer reached the client	design plan1c
+ D82	Session tokens are checked by Sekisho's extAuthz on model routes, not by agentgateway's jwtAuth, and extAuthz names the person each charge goes to (our call, plan 2)	checks session tokens itself, not|session tokens are checked by Sekisho's|.extAuthz. and the stream guard verify JWTs	design plan2
+-D83	Session tokens are Ed25519 JWTs (ES384 from plan 5b, D327); signing keys rotate every 30 days and on demand; a new key is published a minute before it signs (our call)	published a minute before|published 60 s before it signs	design plan2
++D83	Session tokens are ES384 JWTs (D327; Ed25519 until plan 5b); signing keys rotate every 30 days and on demand; a new key is published a minute before it signs (our call)	published a minute before|published 60 s before it signs	design plan2
+ D84	Refresh tokens rotate on every use; a session ends after 30 days without a refresh; a rotated token presented again ends the session, except within 10 s (our call)	30 days without a refresh	design plan2
+ D85	One Dex refresh token per user, shared by their sessions, replayed under a lock on a task the client can't cancel (our call, from ACH)	one Dex refresh token per user|user's one Dex refresh token	design plan2
+ D86	A daily check at Dex of every owner of an active environment key (our call, from ACH)	daily check at Dex|owner of an active environment key, once a day	design plan2
+ D87	Dex's sessions_enabled stays off; only api_connectors_crud is on; Dex sign-ins end by RevokeRefresh (our call)	sessions_enabled.{0,50}stays? off	design plan2
+ D88	Sekisho registers itself as a client of Dex through Dex's gRPC API (our call)	registers itself as a client of Dex|its own client registration	design plan2
+ D89	Users are matched by Dex's subject or a local account's Dex user ID, never linked by email (our call, as Obot)	never links? accounts by email|never linked by email|never by email	design plan2
+ D90	Sekisho groups can hold any user; Dex's connectors set which upstream claim carries groups (our call)	Sekisho groups can hold any user	design
+ D91	Admins by mark or SEKISHO_ADMIN_GROUPS, read live; environment access only through access groups, no implicit access for admins (our call)	no implicit access	design
+ D92	The bootstrap token only creates the first admin on /setup; sekisho admin-link recovers a lost admin (our call, as Obot)	admin-link	design plans plan2
+ D93	Setup links work once for 7 days; bcrypt at cost 12 for Dex; a reset ends the person's sessions (our call)	bcrypt (hashes, |at )cost 12	design plan2
+@@ -257,21 +257,21 @@ D255	MCP and A2A routes remove client credentials; a 60-second subject token is
+ D256	Only servers the caller can use are contacted; one failing server doesn't break the others; without extAuthz's answer no remote server or agent is reached, even when an admin lets extAuthz fail open (our call 2026-12-01)	only servers the caller can use are contacted|each with the condition on .extauthz\.mcp	design plan5
+ D257	Gateway routes have fixed names; tool names always start with the server's (our call 2026-12-01)	every route has a fixed name|fixed route names|every route has an explicit, stable name	design plan5
+ D258	MCP tool rules only allow; a server with an allow-list serves no prompts, resources or tasks (our call 2026-12-01)	tool rules only allow|Tool rules \(D258\)\*\* are only .allow. rules	design plan5
+ D259	Connect links work once, for 10 minutes, and only for their own person (our call 2026-12-01)	forwarded link can't attach|connect links work only for their own person|Connecting \(D259\):\*\* the link works once	design plan5
+ D260	A connection belongs to a person, server, URL and scope cap; Sekisho's client is the admin's (tied to its issuer), then CIMD, then dynamic; a connection keeps the client that issued it (our call 2026-12-01)	server, (its )?URL and (its )?scope cap	design plan5
+ D261	Sekisho finds out which MCP servers need sign-in, listing tools too; a real challenge outweighs every check; one personal header is supported (our call 2026-12-01)	D261	design plan5
+ D262	An MCP server's 401 or 403 never reaches the client; the call fails with a connect link where one helps (our call 2026-12-01)	D262	design plan5
+ D263	MCP session IDs are bound to the person by a MAC (our call 2026-12-01)	D263	design plan5
+ D264	Keep-alives let idle MCP streams end within 2 s of a revocation; quarantine ends the streams using a server (our call 2026-12-01)	keep-alive|sseKeepAlive	design plan5
+ D265	A2A is JSON-RPC only (v1.0 and v0.3), with an allow-list of methods and strict parsing; the served card copies only named fields (our call 2026-12-01)	D265	design plan5
+-D266	The caller token: 120 s, in x-sekisho-caller, with its own typ, the entry's URL as aud, and no email, name or groups (our call 2026-12-01)	EdDSA token in .x-sekisho-caller|what the caller token holds|The caller token \(D266\)\*\* lasts 120 s	design plan5
++D266	The caller token: 120 s, in x-sekisho-caller, with its own typ, the entry's URL as aud, and no email, name or groups (our call 2026-12-01)	ES384 token in .x-sekisho-caller|what the caller token holds|The caller token \(D266\)\*\* lasts 120 s	design plan5
+ D267	An admin can give an A2A agent a credential, one header, stored sealed (our call 2026-12-01)	D267	design plan5
+ D268	Agent tools ask_<agent> and agent_result; conversations bound to the person; progress at least every 20 s; plain calls stop after 270 s; MCP tasks after 10 s (our call 2026-12-01)	270 s	design plan5
+ D269	Sekisho's A2A client is its own, for v1.0 and v0.3 (our call 2026-12-01)	D269	design plan5
+ D270	A private services listener serves the token exchange and Sekisho's MCP server (our call 2026-12-01)	SEKISHO_SERVICES_LISTEN|the private services listener \(D270\)	design plan5
+ D271	An environment can narrow a server's OAuth scopes; toolkits can't (our call 2026-12-01)	D271	design plan5
+ D272	sekisho connections lists, connects and disconnects MCP accounts (our call 2026-12-01)	sekisho connections|connections.{0,3} \*\*\(D272	design plan5 README
+ D273	The MCP endpoint's config carries x-sekisho-tool where the tool takes headers, instead of reading clientInfo (amends D230) (our call 2026-12-01)	D273	design plan5
+ D274	Audit records account events, never with a token: approving an MCP client, connecting and disconnecting an account, making a key that can use connected accounts; plan 6 (the owner 2026-12-01)	account events	design plans plan5 README
+ D275	What each account event holds, with its outcome, client address and User-Agent; a connection Sekisho ends itself is recorded as a disconnection with the reason (our call 2026-12-01)	D275	design plans plan5
+ D276	In CI, the sekisho mcp bridge uses SEKISHO_KEY, which no file holds (replaces a header naming it) (our call 2026-12-01)	In CI \(D276\)|in CI, the bridge uses .SEKISHO_KEY|CI uses with .SEKISHO_KEY. too|no file holds it \(D276|neither is written to a file	design plans plan5 README
+diff --git a/.claude/skills/working-with-agentgateway/SKILL.md b/.claude/skills/working-with-agentgateway/SKILL.md
+index ec68bc5..0e98908 100644
+--- a/.claude/skills/working-with-agentgateway/SKILL.md
++++ b/.claude/skills/working-with-agentgateway/SKILL.md
+@@ -93,21 +93,21 @@ field on purpose to prove the check bites.
+ | `ai.tokenize` | Counts each prompt before sending it, with `o200k_base`, scaled for Claude (×1.3, ×1.6 from Claude 4.7). `llm.inputTokens` is then the provider's count when it reports one, else this count |
+ | Anthropic stream usage | For an Anthropic stream passed through, the output count comes from `message_start` and is replaced by `message_delta`'s. A stream that ends without `message_delta` (the provider failed mid-answer) is still reported, with `message_start`'s count (usually 1), so Sekisho treats such a report as stale and charges the prompt plus the answer the client got |
+ | Native USD budgets | Only on API keys (`apiKey.keys[].budgets`), not for signed-in users |
+ | Route `ai` backend | One provider or a load-balanced group, so it can't choose a provider by model. The top-level `llm:` block exists only once per config |
+ | `ai.routes` | Without it, every request is handled as an OpenAI chat completion: an Anthropic `/v1/messages` call is translated and answered in OpenAI format. It maps path suffixes to route types (`/v1/messages: messages`, `:generateContent: generateContent`, …); unmatched paths are still chat completions |
+ | `hostOverride` | For built-in providers (OpenAI, Anthropic, Gemini) without `pathPrefix`, the client's own path goes upstream, so a client can reach any provider endpoint with the provider key. Set `pathPrefix` (`/v1`, or `/` for Gemini). Custom providers always choose their own path. With `hostOverride`, built-in providers skip their default TLS |
+ | Methods and paths | The client's method goes upstream unchanged (a GET reaches the provider), so match `method: POST`. Routes match the raw path: no percent-decoding or dot-segment resolution (read in the source; encoded probes were refused end to end) |
+ | `SESSION_KEY` | Must be set, or agentgateway tries to write a generated key into its config file |
+ | Docker DNS | v1.7.0 kept a restarted upstream's old IP (503) until agentgateway restarted (#2810); v1.8.1 re-resolves after `dns.maxTtl` (above) |
+ | `backendAuth.jwtSign` | Fixed claims only. Per-user tokens need token exchange to Sekisho |
+-| Session tokens and `jwtAuth` | Sekisho's session tokens (EdDSA JWTs) are checked by its `extAuthz` hook, against the keys it publishes, with the session and the person read live; `jwtAuth` stays off on model routes. In v1.7.0 `jwtAuth`'s `optional` mode refuses a `sek_` key sent in the same header, `permissive` adds no check, and by default it removes the token from the request, so the stream hook couldn't read it. Measured end to end in one run: hooks with a session token add about what they add with a key (medians 8.2 ms without hooks and 11.1 ms with a session token; 8.0 ms and 10.6 ms with a key) |
++| Session tokens and `jwtAuth` | Sekisho's session tokens (ES384 JWTs) are checked by its `extAuthz` hook, against the keys it publishes, with the session and the person read live; `jwtAuth` stays off on model routes. In v1.7.0 `jwtAuth`'s `optional` mode refuses a `sek_` key sent in the same header, `permissive` adds no check, and by default it removes the token from the request, so the stream hook couldn't read it. Measured end to end in one run: hooks with a session token add about what they add with a key (medians 8.2 ms without hooks and 11.1 ms with a session token; 8.0 ms and 10.6 ms with a key) |
+ | Overhead | Hooks add about 1.3 ms per request; with `ai.tokenize` on, hooks and prompt counting together add about 2.5–3 ms (medians 8.7–12.0 ms without, 11.4–15.0 ms with, over four runs in Docker Desktop) |
+ 
+ ## Proven MCP behaviour (v1.8.1)
+ 
+ Run against mock servers and stand-in hooks, on both MCP protocols
+ (2025-11-25 and 2026-07-28).
+ 
+ | Area | Behaviour |
+ |---|---|
+ | Upstream refusals | A server's 401 or 403, and a failed token exchange, are the gateway's own errors: `ext_proc` sees no response phase and can't replace them, and the server's `WWW-Authenticate` reaches the client. Route `transformations.response` and `responseHeaderModifier` do run on them, and can rewrite status, headers and body (`request.body` is readable there; `mcp.tool.target` is empty). A target-level response transformation adds nothing to the client's answer |
+diff --git a/Cargo.lock b/Cargo.lock
+index 5d78c89..a089c60 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3584,20 +3584,21 @@ dependencies = [
+ 
+ [[package]]
+ name = "sekisho-core"
+ version = "0.1.0"
+ dependencies = [
+  "aes-gcm",
+  "base64 0.23.1",
+  "ed25519-dalek",
+  "ipnet",
+  "jsonwebtoken",
++ "p384",
+  "rand 0.10.3",
+  "serde",
+  "serde_json",
+  "sha2 0.11.1",
+  "thiserror",
+  "time",
+  "uuid",
+ ]
+ 
+ [[package]]
+diff --git a/Cargo.toml b/Cargo.toml
+index f6e6623..43beaae 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -64,20 +64,23 @@ jsonschema = { version = "0.60.1", default-features = false }
+ # user's comments (plan 4, Task 4).
+ jsonc-parser = { version = "0.34.0", default-features = false, features = ["cst", "serde_json"] }
+ jsonwebtoken = { version = "11.1.0", default-features = false, features = ["rust_crypto"] }
+ # The CLI's credential store (plan 4, D195, D213): the platform's keyring
+ # through keyring's v1 stores, keyring-core for entries with modifiers, and
+ # the kernel's keyutils on Linux without Secret Service.
+ keyring = { version = "4.2.0", default-features = false, features = ["v1"] }
+ keyring-core = "1.0.1"
+ linux-keyutils-keyring-store = "1.0.0"
+ open = "5.4.5"
++# ES384 signing keys (plan 5b, D327, D343): the version jsonwebtoken 11.1.0
++# already uses, so the lockfile gains no second p384 or elliptic-curve.
++p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+ prost = "0.14.4"
+ prost-types = "0.14.4"
+ protox = "0.10.0"
+ rand = "0.10.3"
+ reqwest = { version = "0.13.5", default-features = false }
+ # The mock MCP servers (plan 5), and later Sekisho's own MCP server.
+ rmcp = { version = "3.10.0", default-features = false }
+ # TLS for what Sekisho fetches itself (catalog sources' registries and agent
+ # cards), through hyper-rustls with ring passed explicitly: no aws-lc-rs build,
+ # and reqwest stays plain HTTP everywhere (D178).
+diff --git a/crates/sekisho-auth/src/dex.rs b/crates/sekisho-auth/src/dex.rs
+index 6f2fb45..1747e2f 100644
+--- a/crates/sekisho-auth/src/dex.rs
++++ b/crates/sekisho-auth/src/dex.rs
+@@ -702,45 +702,51 @@ impl Dex for DexClient {
+             }
+         }
+         Ok(())
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+     use jsonwebtoken::{Algorithm, EncodingKey, Header};
+-    use sekisho_core::session_token::SigningKey;
++    use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
+     use serde_json::{Value, json};
+     use std::collections::HashMap;
+     use time::macros::datetime;
+ 
+     const ISSUER: &str = "http://dex.test:5556/dex";
+     const CLIENT: &str = "sekisho";
+     /// PKCS#8 v1 DER of an Ed25519 key up to its seed.
+     const PKCS8_PREFIX: [u8; 16] = [
+         0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+         0x20,
+     ];
+ 
++    /// These tests sign with Ed25519 whatever Sekisho's own tokens use: Dex's
++    /// ID tokens are checked with the algorithm of the JWK that names them.
++    fn eddsa_key() -> SigningKey {
++        SigningKey::generate_with(SigningAlgorithm::EdDsa)
++    }
++
+     fn now() -> OffsetDateTime {
+         datetime!(2026-11-12 12:00 UTC)
+     }
+ 
+     fn jwks(keys: &[&SigningKey]) -> JwkSet {
+         let keys: Vec<Value> = keys.iter().map(|k| k.public().to_jwk()).collect();
+         serde_json::from_value(json!({ "keys": keys })).unwrap()
+     }
+ 
+     fn sign(key: &SigningKey, claims: &Value) -> String {
+         let mut der = PKCS8_PREFIX.to_vec();
+-        der.extend_from_slice(key.seed());
++        der.extend_from_slice(&key.private_bytes());
+         let mut header = Header::new(Algorithm::EdDSA);
+         header.kid = Some(key.kid().to_owned());
+         jsonwebtoken::encode(&header, claims, &EncodingKey::from_ed_der(&der)).unwrap()
+     }
+ 
+     /// An ID token as Dex v2.46.1 writes it for a local account.
+     fn good() -> Value {
+         let now = now().unix_timestamp();
+         json!({
+             "iss": ISSUER,
+@@ -766,21 +772,21 @@ mod tests {
+         }
+     }
+ 
+     fn with(mut claims: Value, field: &str, value: Value) -> Value {
+         claims[field] = value;
+         claims
+     }
+ 
+     #[test]
+     fn id_token_checks() {
+-        let key = SigningKey::generate();
++        let key = eddsa_key();
+         let keys = jwks(&[&key]);
+         let c = verify_id_token(&sign(&key, &good()), &keys, &check(Some("n")), now()).unwrap();
+         assert_eq!(c.sub, "CgV1LWFkYRIFbG9jYWw");
+         assert_eq!(
+             (c.email.as_str(), c.email_verified),
+             ("ada@example.com", true)
+         );
+         assert_eq!(
+             (c.name.as_str(), c.groups.clone()),
+             ("ada", vec!["eng".to_owned()])
+@@ -790,48 +796,54 @@ mod tests {
+             (fed.connector_id.as_str(), fed.user_id.as_str()),
+             ("local", "u-ada")
+         );
+ 
+         // An audience list naming the client, and a refresh's token, whose
+         // nonce isn't checked, are fine too.
+         let listed = with(good(), "aud", json!(["other", CLIENT]));
+         assert!(verify_id_token(&sign(&key, &listed), &keys, &check(Some("n")), now()).is_ok());
+         assert!(verify_id_token(&sign(&key, &good()), &keys, &check(None), now()).is_ok());
+ 
+-        let same_kid = SigningKey::from_seed(key.kid().to_owned(), [9; 32]);
++        let same_kid =
++            SigningKey::from_private(key.kid().to_owned(), SigningAlgorithm::EdDsa, &[9; 32])
++                .unwrap();
+         let mut no_nonce = good();
+         no_nonce.as_object_mut().unwrap().remove("nonce");
+         let hs256 = {
+             let mut header = Header::new(Algorithm::HS256);
+             header.kid = Some(key.kid().to_owned());
+-            jsonwebtoken::encode(&header, &good(), &EncodingKey::from_secret(&key.public().x))
+-                .unwrap()
++            jsonwebtoken::encode(
++                &header,
++                &good(),
++                &EncodingKey::from_secret(&key.public().key),
++            )
++            .unwrap()
+         };
+         let cases = [
+             (
+                 "wrong iss",
+                 sign(&key, &with(good(), "iss", json!("http://evil.test/dex"))),
+             ),
+             (
+                 "wrong aud",
+                 sign(&key, &with(good(), "aud", json!("other"))),
+             ),
+             (
+                 "wrong nonce",
+                 sign(&key, &with(good(), "nonce", json!("m"))),
+             ),
+             ("no nonce", sign(&key, &no_nonce)),
+             (
+                 "exp == now",
+                 sign(&key, &with(good(), "exp", json!(now().unix_timestamp()))),
+             ),
+-            ("unknown kid", sign(&SigningKey::generate(), &good())),
++            ("unknown kid", sign(&eddsa_key(), &good())),
+             ("bad signature", sign(&same_kid, &good())),
+             ("HS256 keyed with the public key", hs256),
+             ("garbage", "garbage".to_owned()),
+         ];
+         for (what, token) in cases {
+             let r = verify_id_token(&token, &keys, &check(Some("n")), now());
+             assert!(matches!(r, Err(DexError::Invalid(_))), "{what}: {r:?}");
+         }
+     }
+ 
+diff --git a/crates/sekisho-auth/tests/common/app.rs b/crates/sekisho-auth/tests/common/app.rs
+index 26fd20d..143318a 100644
+--- a/crates/sekisho-auth/tests/common/app.rs
++++ b/crates/sekisho-auth/tests/common/app.rs
+@@ -382,27 +382,21 @@ impl T {
+             .unwrap()
+     }
+ 
+     /// The access token's claims, checked with the published keys.
+     pub async fn claims(&self, access: &str) -> SessionClaims {
+         let keys = self.get("/oauth/jwks").await.json();
+         let keys: Vec<PublicKey> = keys["keys"]
+             .as_array()
+             .unwrap()
+             .iter()
+-            .map(|k| {
+-                let x = URL_SAFE_NO_PAD.decode(k["x"].as_str().unwrap()).unwrap();
+-                PublicKey {
+-                    kid: k["kid"].as_str().unwrap().to_owned(),
+-                    x: x.try_into().unwrap(),
+-                }
+-            })
++            .map(|k| PublicKey::from_jwk(k).expect("a JWK Sekisho signs with"))
+             .collect();
+         verify(
+             access,
+             |kid| keys.iter().find(|k| k.kid == kid).cloned(),
+             ISSUER,
+             self.now(),
+         )
+         .unwrap()
+     }
+ 
+diff --git a/crates/sekisho-auth/tests/oauth.rs b/crates/sekisho-auth/tests/oauth.rs
+index 85cbc8a..8bc0246 100644
+--- a/crates/sekisho-auth/tests/oauth.rs
++++ b/crates/sekisho-auth/tests/oauth.rs
+@@ -110,24 +110,38 @@ async fn metadata_is_found_for_an_issuer_with_a_path() {
+ async fn jwks_publishes_the_signing_keys() {
+     let t = setup().await;
+     let reply = t.get("/oauth/jwks").await;
+     assert_eq!(reply.status, StatusCode::OK);
+     assert_eq!(
+         reply.header(header::CONTENT_TYPE),
+         Some("application/jwk-set+json")
+     );
+     let keys = reply.json()["keys"].as_array().unwrap().clone();
+     assert_eq!(keys.len(), 1);
++    // ES384 (D327): an EC key on P-384 with exactly these members.
+     assert_eq!(
+-        (keys[0]["kty"].as_str(), keys[0]["crv"].as_str()),
+-        (Some("OKP"), Some("Ed25519"))
++        (
++            keys[0]["kty"].as_str(),
++            keys[0]["crv"].as_str(),
++            keys[0]["alg"].as_str(),
++            keys[0]["use"].as_str()
++        ),
++        (Some("EC"), Some("P-384"), Some("ES384"), Some("sig"))
+     );
++    let mut members: Vec<&str> = keys[0]
++        .as_object()
++        .unwrap()
++        .keys()
++        .map(String::as_str)
++        .collect();
++    members.sort();
++    assert_eq!(members, ["alg", "crv", "kid", "kty", "use", "x", "y"]);
+ 
+     // An issued token verifies with the published key.
+     let s = t.session(ada()).await;
+     let claims = t.claims(&s.access).await;
+     assert_eq!(claims.client_id, CLI);
+     assert_eq!(claims.aud, "sekisho");
+ }
+ 
+ #[tokio::test]
+ async fn authorize_never_redirects_to_an_unregistered_uri() {
+@@ -876,10 +890,84 @@ async fn dex_errors_reach_the_client_for_what_they_are() {
+         assert_eq!(reply.status, StatusCode::FOUND, "{dex_says:?}");
+         let to = reply.location();
+         assert!(to.as_str().starts_with(&format!("{REDIRECT}?")), "{to}");
+         let q = query(&to);
+         assert_eq!(q["error"], client_gets, "{dex_says:?}");
+         assert_eq!(q["state"], "client-state");
+         assert_eq!(q["iss"], ISSUER);
+         assert!(!q.contains_key("code"));
+     }
+ }
++
++/// A token's header `alg`.
++fn alg_of(token: &str) -> String {
++    use base64::Engine;
++    let header = token.split('.').next().unwrap();
++    let header: serde_json::Value = serde_json::from_slice(
++        &base64::engine::general_purpose::URL_SAFE_NO_PAD
++            .decode(header)
++            .unwrap(),
++    )
++    .unwrap();
++    header["alg"].as_str().unwrap().to_owned()
++}
++
++#[tokio::test]
++async fn a_session_started_before_the_switch_keeps_working() {
++    use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
++    let t = setup().await;
++    // An install from before ES384 (D327): its one signing key is Ed25519.
++    sqlx::query("delete from signing_keys")
++        .execute(t.store.pool())
++        .await
++        .unwrap();
++    let old = SigningKey::generate_with(SigningAlgorithm::EdDsa);
++    sqlx::query(
++        "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
++         values ($1, 'EdDSA', $2, $3, $4)",
++    )
++    .bind(old.kid())
++    .bind(t.sb.seal(&old.private_bytes()))
++    .bind(old.public().key)
++    .bind(t.now() - Duration::days(3))
++    .execute(t.store.pool())
++    .await
++    .unwrap();
++    t.state.cache.reload(&t.store).await.unwrap();
++    let s = t.session(ada()).await;
++    assert_eq!(alg_of(&s.access), "EdDSA");
++    let sid = t.claims(&s.access).await.sid;
++
++    // The first start after the upgrade publishes an ES384 key at once...
++    assert!(
++        t.store
++            .rotate_signing_key(&t.sb, t.now(), false)
++            .await
++            .unwrap()
++    );
++    let jwks = t.get("/oauth/jwks").await.json();
++    let mut kinds: Vec<&str> = jwks["keys"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .map(|k| k["kty"].as_str().unwrap())
++        .collect();
++    kinds.sort();
++    assert_eq!(kinds, ["EC", "OKP"]);
++    // ...and until it signs, a minute later, the EdDSA key does: the
++    // session's refresh gets an EdDSA access token still, and the one issued
++    // before the switch verifies.
++    assert_eq!(t.claims(&s.access).await.sid, sid);
++    let mid = t.refreshed(&s.refresh).await;
++    assert_eq!(alg_of(&mid.access), "EdDSA");
++
++    // From then on a refresh gets an ES384 token, in the same session, and
++    // the tokens made before the switch verify until they expire.
++    t.advance(Duration::seconds(61));
++    let next = t.refreshed(&mid.refresh).await;
++    assert_eq!(alg_of(&next.access), "ES384");
++    assert_eq!(t.claims(&next.access).await.sid, sid);
++    t.advance(Duration::minutes(30));
++    assert_eq!(t.claims(&s.access).await.sid, sid);
++    assert_eq!(t.claims(&mid.access).await.sid, sid);
++    assert_eq!(t.claims(&next.access).await.sid, sid);
++}
+diff --git a/crates/sekisho-core/Cargo.toml b/crates/sekisho-core/Cargo.toml
+index a31c09d..3dfb611 100644
+--- a/crates/sekisho-core/Cargo.toml
++++ b/crates/sekisho-core/Cargo.toml
+@@ -6,20 +6,21 @@ edition.workspace = true
+ rust-version.workspace = true
+ license.workspace = true
+ repository.workspace = true
+ 
+ [dependencies]
+ aes-gcm = { workspace = true }
+ base64 = { workspace = true }
+ ed25519-dalek = { workspace = true }
+ ipnet = { workspace = true }
+ jsonwebtoken = { workspace = true }
++p384 = { workspace = true }
+ rand = { workspace = true }
+ serde = { workspace = true }
+ serde_json = { workspace = true }
+ sha2 = { workspace = true }
+ thiserror = { workspace = true }
+ time = { workspace = true }
+ uuid = { workspace = true, features = ["serde"] }
+ 
+ [dev-dependencies]
+ time = { workspace = true, features = ["macros"] }
+diff --git a/crates/sekisho-core/src/caller_token.rs b/crates/sekisho-core/src/caller_token.rs
+index 9acc5f1..aeecb40 100644
+--- a/crates/sekisho-core/src/caller_token.rs
++++ b/crates/sekisho-core/src/caller_token.rs
+@@ -1,30 +1,31 @@
+ //! Caller tokens (D266): what Sekisho tells an A2A agent about who is
+-//! calling, only when the agent's entry has `caller_identity` on. An EdDSA
+-//! JWT signed with the session keys, so an agent checks it against Sekisho's
+-//! JWKS. It lives 120 seconds, is for one agent (`aud` is the entry's URL)
++//! calling, only when the agent's entry has `caller_identity` on. An ES384
++//! JWT (D327) signed with the session keys, so an agent checks it against
++//! Sekisho's JWKS; for a minute or so after an upgrade the key that signs may
++//! still be an Ed25519 one, and the header's `alg` says which. It lives 120 seconds, is for one agent (`aud` is the entry's URL)
+ //! and holds the user ID and environment, plus the key's ID for a key: no
+ //! email, name or groups.
+ //!
+ //! Its header `typ` is `sekisho-caller+jwt`, not `JWT`, so Sekisho's own
+ //! [`session_token::verify`] and [`session_token::verify_for_resource`]
+ //! refuse it, whatever its `aud` says: an agent whose URL equals an MCP
+ //! resource's can't turn the token into a session.
+ 
+ use base64::Engine;
+ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+-use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
++use jsonwebtoken::{Header, Validation};
+ use serde::{Deserialize, Serialize};
+ use time::{Duration, OffsetDateTime};
+ 
+ use crate::keys::os_random;
+-use crate::session_token::{PublicKey, SigningKey, TokenError};
++use crate::session_token::{PublicKey, SigningKey, TokenError, pinned_key};
+ 
+ /// How long a caller token works.
+ pub const CALLER_LIFETIME: Duration = Duration::seconds(120);
+ /// What sets it apart from every other token Sekisho signs.
+ pub const TYP: &str = "sekisho-caller+jwt";
+ 
+ /// What a caller token says.
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct CallerClaims {
+     /// `SEKISHO_PUBLIC_URL`.
+@@ -63,80 +64,73 @@ impl CallerClaims {
+             iat: now.unix_timestamp(),
+             exp: (now + CALLER_LIFETIME).unix_timestamp(),
+             jti: os_random::<16>()
+                 .iter()
+                 .map(|b| format!("{b:02x}"))
+                 .collect(),
+         }
+     }
+ }
+ 
+-/// Signs `claims` with `key`: header `alg: EdDSA`, `typ:` [`TYP`] and the
+-/// key's `kid`.
++/// Signs `claims` with `key`: header `alg` of the key's algorithm, `typ:`
++/// [`TYP`] and the key's `kid`.
+ pub fn issue(key: &SigningKey, claims: &CallerClaims) -> String {
+-    let mut header = Header::new(Algorithm::EdDSA);
++    let mut header = Header::new(key.alg().jwt());
+     header.typ = Some(TYP.to_owned());
+     header.kid = Some(key.kid().to_owned());
+     jsonwebtoken::encode(&header, claims, &key.encoding_key())
+-        .expect("an Ed25519 seed always signs, and the claims always serialize")
++        .expect("a signing key always signs, and the claims always serialize")
+ }
+ 
+ /// How an agent checks a caller token at `now`, which Sekisho's tests do the
+-/// same way: EdDSA and `typ` [`TYP`], signed by the key the `kid` names,
+-/// `iss` as expected, `aud` exactly `audience` (the agent's own URL) and
+-/// `exp` after `now` with no leeway.
++/// same way: `typ` [`TYP`], signed with the algorithm of the key the `kid`
++/// names (never the token's say-so, RFC 8725), `iss` as expected, `aud`
++/// exactly `audience` (the agent's own URL) and `exp` after `now` with no
++/// leeway.
+ pub fn verify(
+     token: &str,
+     key: impl Fn(&str) -> Option<PublicKey>,
+     issuer: &str,
+     audience: &str,
+     now: OffsetDateTime,
+ ) -> Result<CallerClaims, TokenError> {
+-    let header = jsonwebtoken::decode_header(token).map_err(|_| TokenError::Malformed)?;
+-    if header.alg != Algorithm::EdDSA || header.typ.as_deref() != Some(TYP) {
+-        return Err(TokenError::Invalid);
+-    }
+-    let kid = header.kid.ok_or(TokenError::Invalid)?;
+-    let public = key(&kid).ok_or(TokenError::UnknownKey)?;
+-    let mut validation = Validation::new(Algorithm::EdDSA);
++    let public = pinned_key(token, TYP, key)?;
++    let mut validation = Validation::new(public.alg.jwt());
+     validation.leeway = 0;
+     // Checked below against `now`, not the system clock.
+     validation.validate_exp = false;
+     validation.set_issuer(&[issuer]);
+     validation.set_audience(&[audience]);
+     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+-    let claims = jsonwebtoken::decode::<CallerClaims>(
+-        token,
+-        &DecodingKey::from_ed_der(&public.x),
+-        &validation,
+-    )
+-    .map_err(|_| TokenError::Invalid)?
+-    .claims;
++    let claims = jsonwebtoken::decode::<CallerClaims>(token, &public.decoding_key(), &validation)
++        .map_err(|_| TokenError::Invalid)?
++        .claims;
+     if claims.exp <= now.unix_timestamp() {
+         return Err(TokenError::Expired);
+     }
+     Ok(claims)
+ }
+ 
+ /// The claims of a caller token as JSON, unverified: for tests and docs.
+ pub fn unverified_claims(token: &str) -> Option<serde_json::Value> {
+     let payload = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+     serde_json::from_slice(&payload).ok()
+ }
+ 
+ #[cfg(test)]
+ mod tests {
++    use jsonwebtoken::Algorithm;
+     use serde_json::json;
+     use time::macros::datetime;
+ 
+     use super::*;
+-    use crate::session_token::{self, SessionClaims};
++    use crate::session_token::{self, SessionClaims, SigningAlgorithm};
+ 
+     const ISSUER: &str = "https://sekisho.test";
+     const USER: &str = "0194c4f0-7b7e-7000-8000-000000000001";
+     const AGENT: &str = "https://agent.example.com/a2a";
+ 
+     fn now() -> OffsetDateTime {
+         datetime!(2026-12-10 12:00 UTC)
+     }
+ 
+     fn only(key: &SigningKey) -> impl Fn(&str) -> Option<PublicKey> + '_ {
+@@ -152,21 +146,21 @@ mod tests {
+         let key = SigningKey::generate();
+         let token = issue(&key, &claims(None));
+         let header: serde_json::Value = serde_json::from_slice(
+             &URL_SAFE_NO_PAD
+                 .decode(token.split('.').next().unwrap())
+                 .unwrap(),
+         )
+         .unwrap();
+         assert_eq!(
+             header,
+-            json!({"alg": "EdDSA", "typ": "sekisho-caller+jwt", "kid": key.kid()})
++            json!({"alg": "ES384", "typ": "sekisho-caller+jwt", "kid": key.kid()})
+         );
+         let body = unverified_claims(&token).unwrap();
+         let mut names: Vec<&str> = body
+             .as_object()
+             .unwrap()
+             .keys()
+             .map(String::as_str)
+             .collect();
+         names.sort();
+         assert_eq!(names, ["aud", "env", "exp", "iat", "iss", "jti", "sub"]);
+@@ -217,20 +211,153 @@ mod tests {
+             issued
+         );
+         let last = now() + Duration::seconds(119);
+         assert!(verify(&token, only(&key), ISSUER, AGENT, last).is_ok());
+         assert_eq!(
+             verify(&token, only(&key), ISSUER, AGENT, now() + CALLER_LIFETIME),
+             Err(TokenError::Expired)
+         );
+     }
+ 
++    #[test]
++    fn the_signature_is_a_fixed_96_byte_es384_one() {
++        let key = SigningKey::generate();
++        let token = issue(&key, &claims(None));
++        let signature = token.rsplit('.').next().unwrap();
++        assert_eq!(URL_SAFE_NO_PAD.decode(signature).unwrap().len(), 96);
++    }
++
++    #[test]
++    fn an_eddsa_key_still_signs_caller_tokens_during_the_switch() {
++        let key = SigningKey::generate_with(SigningAlgorithm::EdDsa);
++        let token = issue(&key, &claims(None));
++        let header: serde_json::Value = serde_json::from_slice(
++            &URL_SAFE_NO_PAD
++                .decode(token.split('.').next().unwrap())
++                .unwrap(),
++        )
++        .unwrap();
++        assert_eq!(header["alg"], "EdDSA");
++        assert_eq!(header["typ"], TYP);
++        assert!(verify(&token, only(&key), ISSUER, AGENT, now()).is_ok());
++    }
++
++    #[test]
++    fn the_algorithm_comes_from_the_key_not_the_token() {
++        let es = SigningKey::generate();
++        let ed = SigningKey::generate_with(SigningAlgorithm::EdDsa);
++        let body = serde_json::to_value(claims(None)).unwrap();
++        let part = |v: &serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
++        let sign = |key: &SigningKey, header: serde_json::Value| {
++            let message = format!("{}.{}", part(&header), part(&body));
++            let signature = jsonwebtoken::crypto::sign(
++                message.as_bytes(),
++                &key.encoding_key(),
++                key.alg().jwt(),
++            )
++            .unwrap();
++            format!("{message}.{signature}")
++        };
++        let header = |alg: &str, kid: &str| json!({"alg": alg, "typ": TYP, "kid": kid});
++        // An EdDSA token under an ES384 key's kid, and the other way round.
++        assert_eq!(
++            verify(
++                &sign(&ed, header("EdDSA", es.kid())),
++                only(&es),
++                ISSUER,
++                AGENT,
++                now()
++            ),
++            Err(TokenError::Invalid)
++        );
++        assert_eq!(
++            verify(
++                &sign(&es, header("ES384", ed.kid())),
++                only(&ed),
++                ISSUER,
++                AGENT,
++                now()
++            ),
++            Err(TokenError::Invalid)
++        );
++        // Other algorithms, and HMAC keyed with the public point.
++        for alg in ["ES256", "RS256"] {
++            let t = format!(
++                "{}.{}.{}",
++                part(&header(alg, es.kid())),
++                part(&body),
++                "AAAA"
++            );
++            assert_eq!(
++                verify(&t, only(&es), ISSUER, AGENT, now()),
++                Err(TokenError::Invalid),
++                "{alg}"
++            );
++        }
++        for alg in [Algorithm::HS256, Algorithm::HS384] {
++            let mut h = Header::new(alg);
++            h.typ = Some(TYP.to_owned());
++            h.kid = Some(es.kid().to_owned());
++            let t = jsonwebtoken::encode(
++                &h,
++                &claims(None),
++                &jsonwebtoken::EncodingKey::from_secret(&es.public().key),
++            )
++            .unwrap();
++            assert_eq!(
++                verify(&t, only(&es), ISSUER, AGENT, now()),
++                Err(TokenError::Invalid),
++                "{alg:?}"
++            );
++        }
++        // `alg: none`, and algorithms jsonwebtoken doesn't know (ES512 is
++        // one), never reach a key.
++        for alg in ["none", "ES512"] {
++            let t = format!(
++                "{}.{}.{}",
++                part(&header(alg, es.kid())),
++                part(&body),
++                "AAAA"
++            );
++            assert_eq!(
++                verify(&t, only(&es), ISSUER, AGENT, now()),
++                Err(TokenError::Malformed),
++                "{alg}"
++            );
++        }
++    }
++
++    #[test]
++    fn a_forged_or_malformed_signature_is_refused_and_never_quoted() {
++        let key = SigningKey::generate();
++        let other = SigningKey::from_private(
++            key.kid().to_owned(),
++            SigningAlgorithm::Es384,
++            &SigningKey::generate().private_bytes(),
++        )
++        .unwrap();
++        let forged = issue(&other, &claims(None));
++        let (message, _) = forged.rsplit_once('.').unwrap();
++        let mut tokens = vec![forged.clone()];
++        for signature in [vec![0u8; 96], vec![0u8; 95], vec![7u8; 97], vec![1u8; 64]] {
++            tokens.push(format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature)));
++        }
++        for token in tokens {
++            let err = verify(&token, only(&key), ISSUER, AGENT, now()).unwrap_err();
++            assert_eq!(err, TokenError::Invalid);
++            let shown = format!("{err} {err:?}");
++            for piece in token.split('.').filter(|p| p.len() >= 8) {
++                assert!(!shown.contains(piece), "{shown}");
++            }
++        }
++    }
++
+     #[test]
+     fn another_agents_issuer_key_or_a_session_token_is_refused() {
+         let key = SigningKey::generate();
+         let token = issue(&key, &claims(None));
+         assert_eq!(
+             verify(
+                 &token,
+                 only(&key),
+                 ISSUER,
+                 "https://other.example.com/a2a",
+diff --git a/crates/sekisho-core/src/session_token.rs b/crates/sekisho-core/src/session_token.rs
+index 38e73d4..907a705 100644
+--- a/crates/sekisho-core/src/session_token.rs
++++ b/crates/sekisho-core/src/session_token.rs
+@@ -1,164 +1,401 @@
+-//! Session tokens: EdDSA JWTs that Sekisho signs for a signed-in person.
++//! Session tokens: ES384 JWTs that Sekisho signs for a signed-in person
++//! (D327).
+ //!
+ //! An access token lives an hour. Its `sub` is the person's user ID and its
+ //! `sid` their session, which can end before the token expires. [`verify`]
+ //! checks the signature, against the published key its `kid` names, before
+ //! anything else in the token.
++//!
++//! Every signing key records its algorithm, [`SigningAlgorithm`]: new keys
++//! are ES384 ([`SIGNING_ALGORITHM`]), and an Ed25519 key made before the
++//! switch still signs until the next rotation and verifies until its last
++//! token expires. The algorithm always comes from the stored key, never from
++//! a token's header (RFC 8725 sections 2.1 and 3.1): a token whose `alg`
++//! isn't its key's is refused.
+ 
+ use std::fmt;
+ 
+ use base64::Engine;
+ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+ use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
++use p384::elliptic_curve::sec1::ToEncodedPoint;
++use p384::elliptic_curve::zeroize::Zeroizing;
++use p384::pkcs8::EncodePrivateKey;
+ use serde::{Deserialize, Serialize};
+ use time::{Duration, OffsetDateTime};
+ 
+ use crate::keys::os_random;
+ 
+ /// How long an access token works.
+ pub const ACCESS_TOKEN_LIFETIME: Duration = Duration::HOUR;
+ /// The `aud` of a token for Sekisho itself. A token bound to a resource has
+ /// that resource's URL instead.
+ pub const AUDIENCE: &str = "sekisho";
++/// The algorithm every new signing key uses (D327).
++pub const SIGNING_ALGORITHM: SigningAlgorithm = SigningAlgorithm::Es384;
+ 
+ /// PKCS#8 v1 DER of an Ed25519 private key up to its 32-byte seed (RFC 8410).
+ const PKCS8_ED25519_PREFIX: [u8; 16] = [
+     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+ ];
++/// An Ed25519 seed, and the public key it makes.
++const ED25519_LEN: usize = 32;
++/// A P-384 private scalar, big-endian.
++const P384_SCALAR_LEN: usize = 48;
++/// A P-384 public key as an uncompressed SEC1 point: `0x04 || x || y`.
++const P384_POINT_LEN: usize = 97;
++/// One P-384 coordinate.
++const P384_COORDINATE_LEN: usize = 48;
++
++/// What a signing key signs with.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum SigningAlgorithm {
++    /// Ed25519, the keys made before D327.
++    EdDsa,
++    /// ECDSA over P-384 with SHA-384 (RFC 7518 section 3.4).
++    Es384,
++}
++
++impl SigningAlgorithm {
++    /// The JOSE name, as in a header's `alg` and the `signing_keys` table.
++    pub fn as_str(self) -> &'static str {
++        match self {
++            Self::EdDsa => "EdDSA",
++            Self::Es384 => "ES384",
++        }
++    }
++
++    /// The algorithm a JOSE name stands for. Only the two Sekisho signs with.
++    pub fn parse(name: &str) -> Option<Self> {
++        match name {
++            "EdDSA" => Some(Self::EdDsa),
++            "ES384" => Some(Self::Es384),
++            _ => None,
++        }
++    }
++
++    pub fn jwt(self) -> Algorithm {
++        match self {
++            Self::EdDsa => Algorithm::EdDSA,
++            Self::Es384 => Algorithm::ES384,
++        }
++    }
++}
++
++/// Why a stored key can't be used. The messages never show key bytes.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
++pub enum KeyError {
++    #[error("signing key of the wrong length for its algorithm")]
++    Length,
++    #[error("signing key not valid for its algorithm")]
++    Invalid,
++}
+ 
+ /// What a session token says.
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct SessionClaims {
+     /// `SEKISHO_PUBLIC_URL`.
+     pub iss: String,
+     /// The person's user ID.
+     pub sub: String,
+     /// [`AUDIENCE`], or the one resource the token is for.
+     pub aud: String,
+     /// The session ID.
+     pub sid: String,
+     /// The OAuth client the person signed in with.
+     pub client_id: String,
+     pub iat: i64,
+     pub exp: i64,
+ }
+ 
+-/// A key Sekisho signs session tokens with. Store its seed only sealed.
++/// A key Sekisho signs session tokens with. Store its private part only
++/// sealed.
+ pub struct SigningKey {
+     kid: String,
+-    seed: [u8; 32],
++    alg: SigningAlgorithm,
++    /// The Ed25519 seed (32 bytes) or the P-384 scalar (48 bytes). Checked
++    /// when the key is made, so every method below can rely on it.
++    private: Zeroizing<Vec<u8>>,
+ }
+ 
+-/// Shows the kid only, so a stray log line never carries the seed.
++/// Shows the kid and algorithm only, so a stray log line never carries the
++/// private part.
+ impl fmt::Debug for SigningKey {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("SigningKey")
+             .field("kid", &self.kid)
++            .field("alg", &self.alg)
+             .finish_non_exhaustive()
+     }
+ }
+ 
++fn p384_secret(bytes: &[u8]) -> Result<p384::SecretKey, KeyError> {
++    // `from_slice` also takes shorter slices and pads them; a stored key is
++    // exactly one scalar.
++    if bytes.len() != P384_SCALAR_LEN {
++        return Err(KeyError::Length);
++    }
++    p384::SecretKey::from_slice(bytes).map_err(|_| KeyError::Invalid)
++}
++
+ impl SigningKey {
+-    /// A new key: a random seed and a random kid, both from the OS.
++    /// A new key of [`SIGNING_ALGORITHM`]: a random private part and a random
++    /// kid, both from the OS.
+     pub fn generate() -> Self {
++        Self::generate_with(SIGNING_ALGORITHM)
++    }
++
++    /// A new key of any algorithm: for the transition from Ed25519, in tests.
++    pub fn generate_with(alg: SigningAlgorithm) -> Self {
+         let kid = os_random::<8>()
+             .iter()
+             .map(|b| format!("{b:02x}"))
+             .collect();
+-        Self {
+-            kid,
+-            seed: os_random(),
+-        }
++        let private = match alg {
++            SigningAlgorithm::EdDsa => Zeroizing::new(os_random::<ED25519_LEN>().to_vec()),
++            // A random 48 bytes is a valid scalar except with probability
++            // about 2^-190: draw again in that case.
++            SigningAlgorithm::Es384 => loop {
++                let candidate = Zeroizing::new(os_random::<P384_SCALAR_LEN>());
++                if p384_secret(&candidate[..]).is_ok() {
++                    break Zeroizing::new(candidate.to_vec());
++                }
++            },
++        };
++        Self { kid, alg, private }
+     }
+ 
+-    /// A key read back from the database.
+-    pub fn from_seed(kid: String, seed: [u8; 32]) -> Self {
+-        Self { kid, seed }
++    /// A key read back from the database: its private part, unsealed.
++    pub fn from_private(
++        kid: String,
++        alg: SigningAlgorithm,
++        bytes: &[u8],
++    ) -> Result<Self, KeyError> {
++        match alg {
++            SigningAlgorithm::EdDsa if bytes.len() != ED25519_LEN => return Err(KeyError::Length),
++            SigningAlgorithm::EdDsa => {}
++            SigningAlgorithm::Es384 => {
++                p384_secret(bytes)?;
++            }
++        }
++        Ok(Self {
++            kid,
++            alg,
++            private: Zeroizing::new(bytes.to_vec()),
++        })
+     }
+ 
+     /// 16 lowercase hex characters for a generated key.
+     pub fn kid(&self) -> &str {
+         &self.kid
+     }
+ 
+-    pub fn seed(&self) -> &[u8; 32] {
+-        &self.seed
++    pub fn alg(&self) -> SigningAlgorithm {
++        self.alg
++    }
++
++    /// The Ed25519 seed or the P-384 scalar: for sealing it in the database.
++    pub fn private_bytes(&self) -> Zeroizing<Vec<u8>> {
++        self.private.clone()
+     }
+ 
+     pub fn public(&self) -> PublicKey {
++        let key = match self.alg {
++            SigningAlgorithm::EdDsa => {
++                let seed: [u8; ED25519_LEN] = self.private[..]
++                    .try_into()
++                    .expect("an Ed25519 key's seed is 32 bytes");
++                ed25519_dalek::SigningKey::from_bytes(&seed)
++                    .verifying_key()
++                    .to_bytes()
++                    .to_vec()
++            }
++            SigningAlgorithm::Es384 => p384_secret(&self.private)
++                .expect("a P-384 key's scalar was checked")
++                .public_key()
++                .to_encoded_point(false)
++                .as_bytes()
++                .to_vec(),
++        };
+         PublicKey {
+             kid: self.kid.clone(),
+-            x: ed25519_dalek::SigningKey::from_bytes(&self.seed)
+-                .verifying_key()
+-                .to_bytes(),
++            alg: self.alg,
++            key,
+         }
+     }
+ 
+     pub(crate) fn encoding_key(&self) -> EncodingKey {
+-        let mut der = Vec::with_capacity(PKCS8_ED25519_PREFIX.len() + self.seed.len());
+-        der.extend_from_slice(&PKCS8_ED25519_PREFIX);
+-        der.extend_from_slice(&self.seed);
+-        EncodingKey::from_ed_der(&der)
++        match self.alg {
++            SigningAlgorithm::EdDsa => {
++                let mut der = Zeroizing::new(Vec::with_capacity(
++                    PKCS8_ED25519_PREFIX.len() + self.private.len(),
++                ));
++                der.extend_from_slice(&PKCS8_ED25519_PREFIX);
++                der.extend_from_slice(&self.private);
++                EncodingKey::from_ed_der(&der)
++            }
++            SigningAlgorithm::Es384 => {
++                let der = p384_secret(&self.private)
++                    .expect("a P-384 key's scalar was checked")
++                    .to_pkcs8_der()
++                    .expect("a P-384 key always encodes");
++                EncodingKey::from_ec_der(der.as_bytes())
++            }
++        }
+     }
+ }
+ 
+ /// A signing key's public half, as published.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct PublicKey {
+     pub kid: String,
+-    pub x: [u8; 32],
++    pub alg: SigningAlgorithm,
++    /// 32 bytes for EdDSA; for ES384 the 97-byte uncompressed SEC1 point
++    /// `0x04 || x || y`.
++    pub key: Vec<u8>,
+ }
+ 
+ impl PublicKey {
+-    /// The key as an RFC 8037 JWK, for Sekisho's JWKS.
++    /// A key read back from the database or the cache: the length, and for
++    /// ES384 that the point is on the curve, are checked.
++    pub fn from_bytes(kid: String, alg: SigningAlgorithm, key: Vec<u8>) -> Result<Self, KeyError> {
++        match alg {
++            SigningAlgorithm::EdDsa if key.len() != ED25519_LEN => return Err(KeyError::Length),
++            SigningAlgorithm::EdDsa => {}
++            SigningAlgorithm::Es384 => {
++                if key.len() != P384_POINT_LEN {
++                    return Err(KeyError::Length);
++                }
++                if key[0] != 0x04 || p384::PublicKey::from_sec1_bytes(&key).is_err() {
++                    return Err(KeyError::Invalid);
++                }
++            }
++        }
++        Ok(Self { kid, alg, key })
++    }
++
++    /// The key as a JWK for Sekisho's JWKS: RFC 8037 for EdDSA, RFC 7518
++    /// section 6.2.1 for ES384 (`x` and `y` at their full 48 bytes).
+     pub fn to_jwk(&self) -> serde_json::Value {
+-        serde_json::json!({
+-            "kty": "OKP",
+-            "crv": "Ed25519",
+-            "use": "sig",
+-            "alg": "EdDSA",
+-            "kid": self.kid,
+-            "x": URL_SAFE_NO_PAD.encode(self.x),
+-        })
++        match self.alg {
++            SigningAlgorithm::EdDsa => serde_json::json!({
++                "kty": "OKP",
++                "crv": "Ed25519",
++                "use": "sig",
++                "alg": "EdDSA",
++                "kid": self.kid,
++                "x": URL_SAFE_NO_PAD.encode(&self.key),
++            }),
++            SigningAlgorithm::Es384 => serde_json::json!({
++                "kty": "EC",
++                "crv": "P-384",
++                "use": "sig",
++                "alg": "ES384",
++                "kid": self.kid,
++                "x": URL_SAFE_NO_PAD.encode(&self.key[1..1 + P384_COORDINATE_LEN]),
++                "y": URL_SAFE_NO_PAD.encode(&self.key[1 + P384_COORDINATE_LEN..]),
++            }),
++        }
++    }
++
++    /// The key a JWK of Sekisho's JWKS describes, or `None` for anything
++    /// else: another curve, a missing or oddly sized coordinate, a point off
++    /// the curve, an `alg` or `use` that says otherwise.
++    pub fn from_jwk(jwk: &serde_json::Value) -> Option<Self> {
++        let member = |name: &str| jwk.get(name).and_then(serde_json::Value::as_str);
++        let decoded = |name: &str| URL_SAFE_NO_PAD.decode(member(name)?).ok();
++        if jwk.get("use").is_some_and(|u| u.as_str() != Some("sig")) {
++            return None;
++        }
++        let alg_is = |expected: &str| jwk.get("alg").is_none_or(|a| a.as_str() == Some(expected));
++        let kid = member("kid")?.to_owned();
++        match (member("kty")?, member("crv")?) {
++            ("OKP", "Ed25519") if alg_is("EdDSA") => {
++                Self::from_bytes(kid, SigningAlgorithm::EdDsa, decoded("x")?).ok()
++            }
++            ("EC", "P-384") if alg_is("ES384") => {
++                let (x, y) = (decoded("x")?, decoded("y")?);
++                if x.len() != P384_COORDINATE_LEN || y.len() != P384_COORDINATE_LEN {
++                    return None;
++                }
++                Self::from_bytes(
++                    kid,
++                    SigningAlgorithm::Es384,
++                    [&[0x04], &x[..], &y[..]].concat(),
++                )
++                .ok()
++            }
++            _ => None,
++        }
++    }
++
++    pub(crate) fn decoding_key(&self) -> DecodingKey {
++        match self.alg {
++            SigningAlgorithm::EdDsa => DecodingKey::from_ed_der(&self.key),
++            // jsonwebtoken takes the SEC1 point here, not SPKI DER.
++            SigningAlgorithm::Es384 => DecodingKey::from_ec_der(&self.key),
++        }
+     }
+ }
+ 
+ /// Why a token was refused. The messages never quote the token.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+ pub enum TokenError {
+     #[error("not a session token")]
+     Malformed,
+     #[error("session token signed by an unknown key")]
+     UnknownKey,
+     #[error("session token refused")]
+     Invalid,
+     #[error("session token expired")]
+     Expired,
+ }
+ 
+-/// Signs `claims` with `key`: header `alg: EdDSA`, `typ: JWT` and the key's
+-/// `kid`.
++/// Signs `claims` with `key`: header `alg` of the key's algorithm, `typ: JWT`
++/// and the key's `kid`.
+ pub fn issue(key: &SigningKey, claims: &SessionClaims) -> String {
+-    let mut header = Header::new(Algorithm::EdDSA);
++    let mut header = Header::new(key.alg.jwt());
+     header.typ = Some("JWT".to_owned());
+     header.kid = Some(key.kid.clone());
+     jsonwebtoken::encode(&header, claims, &key.encoding_key())
+-        .expect("an Ed25519 seed always signs, and the claims always serialize")
++        .expect("a signing key always signs, and the claims always serialize")
++}
++
++/// The published key a token's header names, after the checks that come before
++/// any signature: `typ` exactly `typ`, a `kid`, a key published under it, and
++/// **a header `alg` that is that key's algorithm**. The algorithm to verify
++/// with is the key's, never the token's (RFC 8725). A header whose `alg` is
++/// unknown to jsonwebtoken, as `none` is, is `Malformed`.
++pub(crate) fn pinned_key(
++    token: &str,
++    typ: &str,
++    key: impl Fn(&str) -> Option<PublicKey>,
++) -> Result<PublicKey, TokenError> {
++    let header = jsonwebtoken::decode_header(token).map_err(|_| TokenError::Malformed)?;
++    if header.typ.as_deref() != Some(typ) {
++        return Err(TokenError::Invalid);
++    }
++    let kid = header.kid.ok_or(TokenError::Invalid)?;
++    let public = key(&kid).ok_or(TokenError::UnknownKey)?;
++    if header.alg != public.alg.jwt() {
++        return Err(TokenError::Invalid);
++    }
++    Ok(public)
+ }
+ 
+ /// Checks a session token at `now`. `key` finds a published key by kid.
+ ///
+-/// Only EdDSA and `typ: JWT`, signed by the key the `kid` names; then `iss`
+-/// exactly as expected, `aud` exactly [`AUDIENCE`], and `exp` after `now` with
+-/// no leeway. A token signed by someone else is `Invalid` even when it has
+-/// also expired.
++/// Only `typ: JWT`, signed with the algorithm of the key the `kid` names;
++/// then `iss` exactly as expected, `aud` exactly [`AUDIENCE`], and `exp` after
++/// `now` with no leeway. A token signed by someone else is `Invalid` even
++/// when it has also expired.
+ pub fn verify(
+     token: &str,
+     key: impl Fn(&str) -> Option<PublicKey>,
+     issuer: &str,
+     now: OffsetDateTime,
+ ) -> Result<SessionClaims, TokenError> {
+     verify_for_resource(token, key, issuer, AUDIENCE, now)
+ }
+ 
+ /// [`verify`] for a token bound to one resource: its `aud` is exactly
+@@ -166,40 +403,31 @@ pub fn verify(
+ pub fn verify_for_resource(
+     token: &str,
+     key: impl Fn(&str) -> Option<PublicKey>,
+     issuer: &str,
+     resource: &str,
+     now: OffsetDateTime,
+ ) -> Result<SessionClaims, TokenError> {
+     if !looks_like_jwt(token) {
+         return Err(TokenError::Malformed);
+     }
+-    let header = jsonwebtoken::decode_header(token).map_err(|_| TokenError::Malformed)?;
+-    if header.alg != Algorithm::EdDSA || header.typ.as_deref() != Some("JWT") {
+-        return Err(TokenError::Invalid);
+-    }
+-    let kid = header.kid.ok_or(TokenError::Invalid)?;
+-    let public = key(&kid).ok_or(TokenError::UnknownKey)?;
+-    let mut validation = Validation::new(Algorithm::EdDSA);
++    let public = pinned_key(token, "JWT", key)?;
++    let mut validation = Validation::new(public.alg.jwt());
+     validation.leeway = 0;
+     // Checked below against `now`, not the system clock.
+     validation.validate_exp = false;
+     validation.set_issuer(&[issuer]);
+     validation.set_audience(&[resource]);
+     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+-    let claims = jsonwebtoken::decode::<SessionClaims>(
+-        token,
+-        &DecodingKey::from_ed_der(&public.x),
+-        &validation,
+-    )
+-    .map_err(|_| TokenError::Invalid)?
+-    .claims;
++    let claims = jsonwebtoken::decode::<SessionClaims>(token, &public.decoding_key(), &validation)
++        .map_err(|_| TokenError::Invalid)?
++        .claims;
+     if claims.exp <= now.unix_timestamp() {
+         return Err(TokenError::Expired);
+     }
+     Ok(claims)
+ }
+ 
+ /// The `aud` a token claims, **unchecked**: only for choosing what to verify
+ /// it against.
+ pub fn unverified_audience(token: &str) -> Option<String> {
+     let payload = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+@@ -223,188 +451,626 @@ pub fn looks_like_jwt(s: &str) -> bool {
+         }
+         _ => false,
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+     use base64::Engine;
+     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+-    use ed25519_dalek::Signer;
++    use p384::ecdsa::signature::Signer;
+     use serde_json::{Value, json};
+     use time::macros::datetime;
+ 
+     const ISSUER: &str = "https://sekisho.test";
+     const USER: &str = "0194c4f0-7b7e-7000-8000-000000000001";
+     const SID: &str = "0194c4f0-7b7e-7000-8000-000000000002";
+ 
++    // RFC 6979 appendix A.2.6 (ECDSA, P-384): the private key, its public
++    // point, and the signature over "sample" with SHA-384.
++    const A26_D: &str = "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5";
++    const A26_UX: &str = "EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E06AAE5286B300C64DEF8F0EA9055866064A254515480BC13";
++    const A26_UY: &str = "8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720";
++    const A26_R: &str = "94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46";
++    const A26_S: &str = "99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8";
++    /// The order of the P-384 group.
++    const ORDER: &str = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973";
++
++    fn hex(s: &str) -> Vec<u8> {
++        assert_eq!(s.len() % 2, 0, "{s}");
++        (0..s.len())
++            .step_by(2)
++            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
++            .collect()
++    }
++
+     fn now() -> OffsetDateTime {
+         datetime!(2026-11-12 12:00 UTC)
+     }
+ 
+     fn at(seconds_from_now: i64) -> i64 {
+         now().unix_timestamp() + seconds_from_now
+     }
+ 
+     fn claims(iss: &str, exp: i64) -> SessionClaims {
+         SessionClaims {
+             iss: iss.into(),
+             sub: USER.into(),
+             aud: AUDIENCE.into(),
+             sid: SID.into(),
+             client_id: "sekisho-cli".into(),
+             iat: exp - 3600,
+             exp,
+         }
+     }
+ 
++    /// An EdDSA key, as the installs before plan 5b made.
++    fn eddsa() -> SigningKey {
++        SigningKey::generate_with(SigningAlgorithm::EdDsa)
++    }
++
++    /// Another key under `key`'s kid, of the same algorithm.
++    fn same_kid(key: &SigningKey) -> SigningKey {
++        let other = SigningKey::generate_with(key.alg());
++        SigningKey::from_private(key.kid().to_owned(), key.alg(), &other.private_bytes()).unwrap()
++    }
++
+     /// The key cache of an install that has published only `key`.
+     fn only(key: &SigningKey) -> impl Fn(&str) -> Option<PublicKey> + '_ {
+         move |kid| (kid == key.kid()).then(|| key.public())
+     }
+ 
+     fn b64(bytes: &[u8]) -> String {
+         URL_SAFE_NO_PAD.encode(bytes)
+     }
+ 
+     fn part(v: &Value) -> String {
+         b64(v.to_string().as_bytes())
+     }
+ 
+     /// A token with any header and payload, and any signature bytes.
+     fn hand_made(header: Value, payload: Value, signature: &[u8]) -> String {
+         format!("{}.{}.{}", part(&header), part(&payload), b64(signature))
+     }
+ 
+-    /// A token with any header and payload, properly signed by `key`.
++    /// A token with any header and payload, properly signed by `key` with its
++    /// own algorithm.
+     fn signed_by(key: &SigningKey, header: Value, payload: Value) -> String {
+         let message = format!("{}.{}", part(&header), part(&payload));
+-        let signature = ed25519_dalek::SigningKey::from_bytes(key.seed()).sign(message.as_bytes());
+-        format!("{message}.{}", b64(&signature.to_bytes()))
++        let signature =
++            jsonwebtoken::crypto::sign(message.as_bytes(), &key.encoding_key(), key.alg().jwt())
++                .unwrap();
++        format!("{message}.{signature}")
+     }
+ 
+-    fn hs256(kid: &str, payload: &SessionClaims, secret: &[u8]) -> String {
+-        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
++    fn hmac(alg: Algorithm, kid: &str, payload: &SessionClaims, secret: &[u8]) -> String {
++        let mut header = jsonwebtoken::Header::new(alg);
+         header.kid = Some(kid.to_owned());
+         jsonwebtoken::encode(
+             &header,
+             payload,
+             &jsonwebtoken::EncodingKey::from_secret(secret),
+         )
+         .unwrap()
+     }
+ 
+     fn header_of(token: &str) -> Value {
+         let first = token.split('.').next().unwrap();
+         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(first).unwrap()).unwrap()
+     }
+ 
++    fn names(v: &Value) -> Vec<&str> {
++        let mut names: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
++        names.sort();
++        names
++    }
++
++    #[test]
++    fn the_signing_algorithm_is_es384() {
++        assert_eq!(SIGNING_ALGORITHM, SigningAlgorithm::Es384);
++        assert_eq!(SigningKey::generate().alg(), SigningAlgorithm::Es384);
++        assert_eq!(SigningAlgorithm::Es384.as_str(), "ES384");
++        assert_eq!(SigningAlgorithm::EdDsa.as_str(), "EdDSA");
++        assert_eq!(SigningAlgorithm::Es384.jwt(), Algorithm::ES384);
++        assert_eq!(SigningAlgorithm::EdDsa.jwt(), Algorithm::EdDSA);
++        for alg in [SigningAlgorithm::EdDsa, SigningAlgorithm::Es384] {
++            assert_eq!(SigningAlgorithm::parse(alg.as_str()), Some(alg));
++        }
++        for bad in ["", "es384", "ES256", "EdDsa", "none", "RS256"] {
++            assert_eq!(SigningAlgorithm::parse(bad), None, "{bad}");
++        }
++    }
++
+     #[test]
+     fn issued_tokens_verify() {
+         let key = SigningKey::generate();
+         let issued = claims(ISSUER, at(3600));
+         let t = issue(&key, &issued);
+         assert!(looks_like_jwt(&t), "{t}");
+         assert_eq!(
+             header_of(&t),
+-            json!({"alg": "EdDSA", "typ": "JWT", "kid": key.kid()})
++            json!({"alg": "ES384", "typ": "JWT", "kid": key.kid()})
+         );
++        // ES384's fixed-size R||S: 96 bytes.
++        let signature = t.rsplit('.').next().unwrap();
++        assert_eq!(URL_SAFE_NO_PAD.decode(signature).unwrap().len(), 96);
+         let c = verify(&t, only(&key), ISSUER, now()).unwrap();
+         assert_eq!((c.sub.as_str(), c.aud.as_str()), (USER, "sekisho"));
+         assert_eq!(c, issued);
+     }
+ 
++    #[test]
++    fn an_eddsa_key_still_signs_and_verifies() {
++        let key = eddsa();
++        assert_eq!(key.alg(), SigningAlgorithm::EdDsa);
++        assert_eq!(key.private_bytes().len(), 32);
++        let issued = claims(ISSUER, at(3600));
++        let t = issue(&key, &issued);
++        assert_eq!(
++            header_of(&t),
++            json!({"alg": "EdDSA", "typ": "JWT", "kid": key.kid()})
++        );
++        assert_eq!(verify(&t, only(&key), ISSUER, now()).unwrap(), issued);
++        // The same kid with another EdDSA key is refused.
++        assert_eq!(
++            verify(&issue(&same_kid(&key), &issued), only(&key), ISSUER, now()),
++            Err(TokenError::Invalid)
++        );
++    }
++
+     #[test]
+     fn a_token_works_until_the_second_it_expires() {
+         let key = SigningKey::generate();
+         let t = issue(&key, &claims(ISSUER, at(1)));
+         assert!(verify(&t, only(&key), ISSUER, now()).is_ok());
+         let later = now() + time::Duration::SECOND;
+         assert_eq!(
+             verify(&t, only(&key), ISSUER, later),
+             Err(TokenError::Expired)
+         );
+     }
+ 
+     #[test]
+-    fn a_key_rebuilt_from_its_seed_verifies_its_tokens() {
+-        let key = SigningKey::generate();
+-        let again = SigningKey::from_seed(key.kid().to_owned(), *key.seed());
+-        assert_eq!(again.public(), key.public());
+-        let t = issue(&again, &claims(ISSUER, at(3600)));
+-        assert!(verify(&t, only(&key), ISSUER, now()).is_ok());
++    fn a_key_rebuilt_from_its_private_bytes_verifies_its_tokens() {
++        for alg in [SigningAlgorithm::Es384, SigningAlgorithm::EdDsa] {
++            let key = SigningKey::generate_with(alg);
++            let again =
++                SigningKey::from_private(key.kid().to_owned(), alg, &key.private_bytes()).unwrap();
++            assert_eq!(again.alg(), alg);
++            assert_eq!(again.public(), key.public());
++            let t = issue(&again, &claims(ISSUER, at(3600)));
++            assert!(verify(&t, only(&key), ISSUER, now()).is_ok(), "{alg:?}");
++        }
++    }
++
++    #[test]
++    fn signing_keys_have_hex_kids_and_hide_their_private_part() {
++        for alg in [SigningAlgorithm::Es384, SigningAlgorithm::EdDsa] {
++            let key = SigningKey::generate_with(alg);
++            let kid = key.kid();
++            assert_eq!(kid.len(), 16, "{kid}");
++            assert!(
++                kid.bytes()
++                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
++                "{kid}"
++            );
++            let other = SigningKey::generate_with(alg);
++            assert_ne!(other.kid(), kid);
++            assert_ne!(other.private_bytes(), key.private_bytes());
++            let shown = format!("{key:?}");
++            assert!(shown.contains(kid), "{shown}");
++            let private = key.private_bytes();
++            assert!(!shown.contains(&b64(&private)), "{shown}");
++            assert!(!shown.contains(&format!("{:?}", &private[..])), "{shown}");
++            assert!(
++                !shown.contains(
++                    &private
++                        .iter()
++                        .map(|b| format!("{b:02x}"))
++                        .collect::<String>()
++                ),
++                "{shown}"
++            );
++        }
++    }
++
++    #[test]
++    fn es384_known_answer_matches_rfc6979() {
++        let key = SigningKey::from_private(
++            "0123456789abcdef".into(),
++            SigningAlgorithm::Es384,
++            &hex(A26_D),
++        )
++        .unwrap();
++        let public = key.public();
++        assert_eq!(public.alg, SigningAlgorithm::Es384);
++        assert_eq!(public.key.len(), 97);
++        assert_eq!(public.key[0], 0x04);
++        assert_eq!(public.key[1..49], hex(A26_UX)[..]);
++        assert_eq!(public.key[49..], hex(A26_UY)[..]);
++        let jwk = public.to_jwk();
++        assert_eq!(jwk["x"], b64(&hex(A26_UX)));
++        assert_eq!(jwk["y"], b64(&hex(A26_UY)));
++        // Signing "sample" with SHA-384 gives A.2.6's r and s as 96 bytes:
++        // the fixed-size R||S of RFC 7518, from the deterministic nonce.
++        let signature =
++            jsonwebtoken::crypto::sign(b"sample", &key.encoding_key(), Algorithm::ES384).unwrap();
++        let expected = [hex(A26_R), hex(A26_S)].concat();
++        assert_eq!(expected.len(), 96);
++        assert_eq!(signature, b64(&expected));
+     }
+ 
+     #[test]
+-    fn signing_keys_have_hex_kids_and_hide_their_seed() {
++    fn jwk_has_exactly_the_expected_members() {
+         let key = SigningKey::generate();
+-        let kid = key.kid();
+-        assert_eq!(kid.len(), 16, "{kid}");
+-        assert!(
+-            kid.bytes()
+-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+-            "{kid}"
++        let jwk = key.public().to_jwk();
++        assert_eq!(names(&jwk), ["alg", "crv", "kid", "kty", "use", "x", "y"]);
++        assert_eq!(jwk["kty"], "EC");
++        assert_eq!(jwk["crv"], "P-384");
++        assert_eq!(jwk["use"], "sig");
++        assert_eq!(jwk["alg"], "ES384");
++        assert_eq!(jwk["kid"], key.kid());
++        // 48 bytes each, base64url without padding.
++        assert_eq!(jwk["x"].as_str().unwrap().len(), 64);
++        assert_eq!(jwk["y"].as_str().unwrap().len(), 64);
++        assert_eq!(PublicKey::from_jwk(&jwk), Some(key.public()));
++        // Anyone holding only the published JWK can check Sekisho's tokens.
++        let t = issue(&key, &claims(ISSUER, at(3600)));
++        let parsed: jsonwebtoken::jwk::Jwk = serde_json::from_value(jwk).unwrap();
++        let mut v = jsonwebtoken::Validation::new(Algorithm::ES384);
++        v.validate_exp = false;
++        v.set_audience(&[AUDIENCE]);
++        let decoded = jsonwebtoken::decode::<SessionClaims>(
++            &t,
++            &jsonwebtoken::DecodingKey::from_jwk(&parsed).unwrap(),
++            &v,
+         );
+-        let other = SigningKey::generate();
+-        assert_ne!(other.kid(), kid);
+-        assert_ne!(other.seed(), key.seed());
+-        let shown = format!("{key:?}");
+-        assert!(shown.contains(kid), "{shown}");
+-        assert!(!shown.contains(&b64(key.seed())), "{shown}");
+-        assert!(!shown.contains(&format!("{:?}", key.seed())), "{shown}");
++        assert_eq!(decoded.unwrap().claims.sub, USER);
++    }
++
++    #[test]
++    fn jwk_coordinates_keep_their_leading_zeros() {
++        let key = (0..20_000)
++            .map(|_| SigningKey::generate())
++            .find(|k| k.public().key[1] == 0)
++            .expect("one key in 256 has a zero first byte in x");
++        let jwk = key.public().to_jwk();
++        assert_eq!(jwk["x"].as_str().unwrap().len(), 64);
++        assert_eq!(PublicKey::from_jwk(&jwk), Some(key.public()));
+     }
+ 
+     #[test]
+-    fn jwk_matches_rfc_8037() {
+-        let seed: [u8; 32] = URL_SAFE_NO_PAD
++    fn an_eddsa_jwk_matches_rfc_8037() {
++        let seed = URL_SAFE_NO_PAD
+             .decode("nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A")
+-            .unwrap()
+-            .try_into()
+             .unwrap();
+-        let key = SigningKey::from_seed("0123456789abcdef".into(), seed);
++        let key =
++            SigningKey::from_private("0123456789abcdef".into(), SigningAlgorithm::EdDsa, &seed)
++                .unwrap();
+         let jwk = key.public().to_jwk();
+         assert_eq!(
+             jwk,
+             json!({
+                 "kty": "OKP",
+                 "crv": "Ed25519",
+                 "use": "sig",
+                 "alg": "EdDSA",
+                 "kid": "0123456789abcdef",
+                 "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+             })
+         );
+-        // Anyone holding only the published JWK can check Sekisho's tokens.
++        assert_eq!(PublicKey::from_jwk(&jwk), Some(key.public()));
++        // Anyone holding only the published JWK can check the tokens of an
++        // EdDSA key that has not retired yet.
+         let t = issue(&key, &claims(ISSUER, at(3600)));
+         let jwk: jsonwebtoken::jwk::Jwk = serde_json::from_value(jwk).unwrap();
+-        let mut v = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
++        let mut v = jsonwebtoken::Validation::new(Algorithm::EdDSA);
+         v.validate_exp = false;
+         v.set_audience(&[AUDIENCE]);
+         let decoded = jsonwebtoken::decode::<SessionClaims>(
+             &t,
+             &jsonwebtoken::DecodingKey::from_jwk(&jwk).unwrap(),
+             &v,
+         );
+         assert_eq!(decoded.unwrap().claims.sub, USER);
+     }
+ 
++    #[test]
++    fn from_jwk_refuses_what_is_not_a_signing_key() {
++        let key = SigningKey::generate();
++        let good = key.public().to_jwk();
++        let edwards = eddsa().public().to_jwk();
++        let with = |name: &str, value: Value| {
++            let mut jwk = good.clone();
++            jwk[name] = value;
++            jwk
++        };
++        let without = |name: &str| {
++            let mut jwk = good.clone();
++            jwk.as_object_mut().unwrap().remove(name);
++            jwk
++        };
++        assert!(PublicKey::from_jwk(&good).is_some());
++        assert!(PublicKey::from_jwk(&edwards).is_some());
++        for (what, jwk) in [
++            ("another curve", with("crv", json!("P-256"))),
++            ("another kty", with("kty", json!("OKP"))),
++            ("another alg", with("alg", json!("ES256"))),
++            ("a short x", with("x", json!("AAAA"))),
++            ("an x that isn't base64url", with("x", json!("!!!"))),
++            ("a number for y", with("y", json!(1))),
++            ("no x", without("x")),
++            ("no y", without("y")),
++            ("no kid", without("kid")),
++            ("a point off the curve", with("y", good["x"].clone())),
++            ("not an object", json!("ES384")),
++        ] {
++            assert_eq!(PublicKey::from_jwk(&jwk), None, "{what}");
++        }
++    }
++
++    #[test]
++    fn a_stored_key_of_the_wrong_shape_is_an_error() {
++        let order = hex(ORDER);
++        let zero = vec![0u8; 48];
++        for (what, alg, bytes) in [
++            ("empty", SigningAlgorithm::Es384, vec![]),
++            ("47 bytes", SigningAlgorithm::Es384, vec![1; 47]),
++            ("49 bytes", SigningAlgorithm::Es384, vec![1; 49]),
++            ("32 bytes as ES384", SigningAlgorithm::Es384, vec![1; 32]),
++            ("a zero scalar", SigningAlgorithm::Es384, zero),
++            (
++                "a scalar equal to the order",
++                SigningAlgorithm::Es384,
++                order,
++            ),
++            ("empty seed", SigningAlgorithm::EdDsa, vec![]),
++            ("31 bytes", SigningAlgorithm::EdDsa, vec![1; 31]),
++            ("33 bytes", SigningAlgorithm::EdDsa, vec![1; 33]),
++            ("48 bytes as EdDSA", SigningAlgorithm::EdDsa, vec![1; 48]),
++        ] {
++            let err =
++                SigningKey::from_private("0123456789abcdef".into(), alg, &bytes).expect_err(what);
++            let shown = format!("{err} {err:?}");
++            assert!(!shown.contains("0101"), "{what}: {shown}");
++        }
++        // Public keys too.
++        let es = SigningKey::generate().public();
++        let ed = eddsa().public();
++        let mut not_uncompressed = es.key.clone();
++        not_uncompressed[0] = 2;
++        for (what, alg, bytes) in [
++            (
++                "an ES384 point of 96 bytes",
++                SigningAlgorithm::Es384,
++                es.key[1..].to_vec(),
++            ),
++            (
++                "an ES384 point of 98 bytes",
++                SigningAlgorithm::Es384,
++                [es.key.clone(), vec![0]].concat(),
++            ),
++            (
++                "a point not marked uncompressed",
++                SigningAlgorithm::Es384,
++                not_uncompressed,
++            ),
++            (
++                "an ES384 key of 32 bytes",
++                SigningAlgorithm::Es384,
++                ed.key.clone(),
++            ),
++            (
++                "an EdDSA key of 97 bytes",
++                SigningAlgorithm::EdDsa,
++                es.key.clone(),
++            ),
++            (
++                "an EdDSA key of 31 bytes",
++                SigningAlgorithm::EdDsa,
++                ed.key[1..].to_vec(),
++            ),
++        ] {
++            assert!(
++                PublicKey::from_bytes("0123456789abcdef".into(), alg, bytes).is_err(),
++                "{what}"
++            );
++        }
++        assert_eq!(
++            PublicKey::from_bytes(
++                "0123456789abcdef".into(),
++                SigningAlgorithm::Es384,
++                es.key.clone()
++            )
++            .unwrap()
++            .key,
++            es.key
++        );
++    }
++
++    #[test]
++    fn the_order_constant_is_the_p384_order() {
++        // The largest scalar is n - 1; n itself is refused.
++        let mut max = hex(ORDER);
++        *max.last_mut().unwrap() -= 1;
++        assert!(
++            SigningKey::from_private("0123456789abcdef".into(), SigningAlgorithm::Es384, &max)
++                .is_ok()
++        );
++    }
++
++    #[test]
++    fn the_algorithm_comes_from_the_key_not_the_token() {
++        use TokenError::{Invalid, Malformed};
++        let es = SigningKey::generate();
++        let ed = eddsa();
++        let good = claims(ISSUER, at(3600));
++        let payload = serde_json::to_value(&good).unwrap();
++        let header = |alg: &str, kid: &str| json!({"alg": alg, "typ": "JWT", "kid": kid});
++        let jwk = es.public().to_jwk();
++        let secrets: [(&str, Vec<u8>); 3] = [
++            ("the SEC1 point", es.public().key),
++            (
++                "the JWK's x",
++                jwk["x"].as_str().unwrap().as_bytes().to_vec(),
++            ),
++            ("the JWK's JSON", jwk.to_string().into_bytes()),
++        ];
++
++        let mut cases: Vec<(String, String)> = vec![
++            (
++                "an EdDSA token under an ES384 key's kid".into(),
++                signed_by(&ed, header("EdDSA", es.kid()), payload.clone()),
++            ),
++            (
++                "an ES256 header".into(),
++                hand_made(header("ES256", es.kid()), payload.clone(), &[1; 64]),
++            ),
++            (
++                "an ES256 header with a 96-byte signature".into(),
++                hand_made(header("ES256", es.kid()), payload.clone(), &[1; 96]),
++            ),
++            (
++                "an RS256 header".into(),
++                hand_made(header("RS256", es.kid()), payload.clone(), &[1; 256]),
++            ),
++            (
++                "a PS384 header".into(),
++                hand_made(header("PS384", es.kid()), payload.clone(), &[1; 256]),
++            ),
++        ];
++        for (what, secret) in &secrets {
++            for alg in [Algorithm::HS256, Algorithm::HS384, Algorithm::HS512] {
++                cases.push((
++                    format!("{alg:?} keyed with {what}"),
++                    hmac(alg, es.kid(), &good, secret),
++                ));
++            }
++        }
++        for (what, token) in &cases {
++            assert_eq!(
++                verify(token, only(&es), ISSUER, now()),
++                Err(Invalid),
++                "{what}"
++            );
++        }
++
++        // An ES384 token under an EdDSA key's kid, and EdDSA ones keyed with
++        // the EdDSA public key.
++        let under_ed = signed_by(&es, header("ES384", ed.kid()), payload.clone());
++        assert_eq!(verify(&under_ed, only(&ed), ISSUER, now()), Err(Invalid));
++        assert_eq!(
++            verify(
++                &hmac(Algorithm::HS256, ed.kid(), &good, &ed.public().key),
++                only(&ed),
++                ISSUER,
++                now()
++            ),
++            Err(Invalid)
++        );
++
++        // `alg: none` and algorithms jsonwebtoken doesn't know (ES512 is one)
++        // never get as far as a key.
++        for alg in ["none", "None", "NONE", "ES512", "ES384 ", "HS1", ""] {
++            let t = hand_made(header(alg, es.kid()), payload.clone(), b"");
++            assert_eq!(
++                verify(&t, only(&es), ISSUER, now()),
++                Err(Malformed),
++                "{alg}"
++            );
++        }
++        let none = format!("{}.{}.", part(&header("none", es.kid())), part(&payload));
++        assert_eq!(verify(&none, only(&es), ISSUER, now()), Err(Malformed));
++
++        // The one right answer still works.
++        assert!(verify(&issue(&es, &good), only(&es), ISSUER, now()).is_ok());
++    }
++
++    #[test]
++    fn malformed_signatures_are_invalid() {
++        let key = SigningKey::generate();
++        let header = json!({"alg": "ES384", "typ": "JWT", "kid": key.kid()});
++        let payload = serde_json::to_value(claims(ISSUER, at(3600))).unwrap();
++        let message = format!("{}.{}", part(&header), part(&payload));
++        let secret = p384::ecdsa::SigningKey::from_slice(&key.private_bytes()).unwrap();
++        let signature: p384::ecdsa::Signature = secret.sign(message.as_bytes());
++        let fixed = signature.to_bytes().to_vec();
++        assert_eq!(fixed.len(), 96);
++        let token = |s: &[u8]| format!("{message}.{}", b64(s));
++        assert!(verify(&token(&fixed), only(&key), ISSUER, now()).is_ok());
++
++        let order = hex(ORDER);
++        let zero = vec![0u8; 48];
++        let (r, s) = fixed.split_at(48);
++        let cases: Vec<(&str, Vec<u8>)> = vec![
++            ("DER encoded", signature.to_der().as_bytes().to_vec()),
++            ("95 bytes", fixed[..95].to_vec()),
++            ("97 bytes", [fixed.clone(), vec![0]].concat()),
++            ("64 bytes", fixed[..64].to_vec()),
++            ("132 bytes", [fixed.clone(), fixed[..36].to_vec()].concat()),
++            ("96 zero bytes", vec![0; 96]),
++            ("r equal to the order", [order.clone(), s.to_vec()].concat()),
++            ("s equal to the order", [r.to_vec(), order.clone()].concat()),
++            (
++                "r and s equal to the order",
++                [order.clone(), order.clone()].concat(),
++            ),
++            ("r zero", [zero.clone(), s.to_vec()].concat()),
++            ("s zero", [r.to_vec(), zero].concat()),
++            ("r and s swapped", [s.to_vec(), r.to_vec()].concat()),
++            ("all ones", vec![0xff; 96]),
++        ];
++        for (what, bytes) in cases {
++            assert_eq!(
++                verify(&token(&bytes), only(&key), ISSUER, now()),
++                Err(TokenError::Invalid),
++                "{what}"
++            );
++        }
++        // A signature that is missing or not even base64url is not a token.
++        for signature in ["", "not+base64/"] {
++            assert_eq!(
++                verify(&format!("{message}.{signature}"), only(&key), ISSUER, now()),
++                Err(TokenError::Malformed),
++                "{signature:?}"
++            );
++        }
++    }
++
++    #[test]
++    fn same_kid_forgery_is_invalid() {
++        for key in [SigningKey::generate(), eddsa()] {
++            let forger = same_kid(&key);
++            assert_eq!(forger.kid(), key.kid());
++            assert_ne!(forger.public(), key.public());
++            assert_eq!(
++                verify(
++                    &issue(&forger, &claims(ISSUER, at(3600))),
++                    only(&key),
++                    ISSUER,
++                    now()
++                ),
++                Err(TokenError::Invalid)
++            );
++        }
++    }
++
+     #[test]
+     fn forged_and_foreign_tokens_are_refused() {
+         use TokenError::{Expired, Invalid, Malformed, UnknownKey};
+         let key = SigningKey::generate();
+         let kid = key.kid();
+-        let x = key.public().x;
+-        let same_kid = SigningKey::from_seed(kid.to_owned(), [7; 32]);
++        let forger = same_kid(&key);
+         let good = claims(ISSUER, at(3600));
+         let payload = serde_json::to_value(&good).unwrap();
+-        let header = json!({"alg": "EdDSA", "typ": "JWT", "kid": kid});
++        let header = json!({"alg": "ES384", "typ": "JWT", "kid": kid});
+         let mut no_sid = payload.clone();
+         no_sid.as_object_mut().unwrap().remove("sid");
+         let mut aud_list = payload.clone();
+         aud_list["aud"] = json!([AUDIENCE]);
+         let swapped = {
+             let mine = issue(&key, &good);
+             let theirs = issue(
+                 &key,
+                 &SessionClaims {
+                     sub: "someone-else".into(),
+@@ -423,38 +1089,37 @@ mod tests {
+                     part(&json!({"alg": "none", "kid": kid})),
+                     part(&payload)
+                 ),
+                 Malformed,
+             ),
+             (
+                 "alg none, some signature",
+                 hand_made(json!({"alg": "none", "kid": kid}), payload.clone(), b"sig"),
+                 Malformed,
+             ),
+-            ("HS256 keyed with x", hs256(kid, &good, &x), Invalid),
+             (
+-                "HS256 keyed with the JWK's x",
+-                hs256(kid, &good, b64(&x).as_bytes()),
++                "HS256 keyed with the point",
++                hmac(Algorithm::HS256, kid, &good, &key.public().key),
+                 Invalid,
+             ),
+             (
+                 "RS256 header",
+                 hand_made(
+                     json!({"alg": "RS256", "typ": "JWT", "kid": kid}),
+                     payload.clone(),
+                     &[1; 256],
+                 ),
+                 Invalid,
+             ),
+             (
+                 "another key with the same kid",
+-                issue(&same_kid, &good),
++                issue(&forger, &good),
+                 Invalid,
+             ),
+             ("a signature over other claims", swapped, Invalid),
+             (
+                 "wrong iss",
+                 issue(&key, &claims("https://evil.test", at(3600))),
+                 Invalid,
+             ),
+             (
+                 "iss with a trailing slash",
+@@ -473,42 +1138,42 @@ mod tests {
+                 Invalid,
+             ),
+             (
+                 "aud as a list",
+                 signed_by(&key, header.clone(), aud_list),
+                 Invalid,
+             ),
+             ("no sid", signed_by(&key, header.clone(), no_sid), Invalid),
+             (
+                 "no kid",
+-                signed_by(&key, json!({"alg": "EdDSA", "typ": "JWT"}), payload.clone()),
++                signed_by(&key, json!({"alg": "ES384", "typ": "JWT"}), payload.clone()),
+                 Invalid,
+             ),
+             ("exp == now", issue(&key, &claims(ISSUER, at(0))), Expired),
+             (
+                 "exp long past",
+                 issue(&key, &claims(ISSUER, at(-86_400))),
+                 Expired,
+             ),
+             (
+                 "expired and signed by another key",
+-                issue(&same_kid, &claims(ISSUER, at(-86_400))),
++                issue(&forger, &claims(ISSUER, at(-86_400))),
+                 Invalid,
+             ),
+             (
+                 "unknown kid",
+                 issue(&SigningKey::generate(), &good),
+                 UnknownKey,
+             ),
+             (
+                 "two parts",
+-                "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0".into(),
++                "eyJhbGciOiJFUzM4NCJ9.eyJzdWIiOiJ4In0".into(),
+                 Malformed,
+             ),
+             ("a header that isn't JSON", "eyJ.eyJ.c2ln".into(), Malformed),
+             ("garbage", "garbage".into(), Malformed),
+             ("an environment key", "sek_abcdefghijkl_x".into(), Malformed),
+             ("empty", String::new(), Malformed),
+         ];
+         for (what, token, expected) in cases {
+             let err = verify(&token, only(&key), ISSUER, now()).expect_err(what);
+             assert_eq!(err, expected, "{what}");
+@@ -557,21 +1222,21 @@ mod tests {
+         assert_eq!(
+             verify_for_resource(&t, only(&key), ISSUER, RESOURCE, now()),
+             Err(TokenError::Invalid)
+         );
+     }
+ 
+     #[test]
+     fn a_token_of_another_type_is_refused() {
+         let key = SigningKey::generate();
+         for typ in [json!("sekisho-caller+jwt"), json!("at+jwt"), Value::Null] {
+-            let mut header = json!({"alg": "EdDSA", "kid": key.kid()});
++            let mut header = json!({"alg": "ES384", "kid": key.kid()});
+             if !typ.is_null() {
+                 header["typ"] = typ.clone();
+             }
+             let signed = |aud: &str| {
+                 let payload = serde_json::to_value(bound_to(aud)).unwrap();
+                 signed_by(&key, header.clone(), payload)
+             };
+             assert_eq!(
+                 verify(&signed(AUDIENCE), only(&key), ISSUER, now()),
+                 Err(TokenError::Invalid),
+diff --git a/crates/sekisho-e2e/tests/a2a.rs b/crates/sekisho-e2e/tests/a2a.rs
+index e137295..6044170 100644
+--- a/crates/sekisho-e2e/tests/a2a.rs
++++ b/crates/sekisho-e2e/tests/a2a.rs
+@@ -398,30 +398,21 @@ async fn an_agent_told_who_calls_gets_a_token_that_verifies_and_one_that_isnt_ge
+         .send()
+         .await
+         .unwrap()
+         .json()
+         .await
+         .unwrap();
+     let keys: Vec<PublicKey> = jwks["keys"]
+         .as_array()
+         .unwrap()
+         .iter()
+-        .map(|k| {
+-            use base64::Engine;
+-            let x = base64::engine::general_purpose::URL_SAFE_NO_PAD
+-                .decode(k["x"].as_str().unwrap())
+-                .unwrap();
+-            PublicKey {
+-                kid: k["kid"].as_str().unwrap().to_owned(),
+-                x: x.try_into().unwrap(),
+-            }
+-        })
++        .map(|k| PublicKey::from_jwk(k).expect("a JWK Sekisho signs with"))
+         .collect();
+     let now = time::OffsetDateTime::now_utc();
+     let claims = caller_token::verify(
+         token,
+         |kid| keys.iter().find(|k| k.kid == kid).cloned(),
+         ADMIN,
+         &told.url,
+         now,
+     )
+     .unwrap_or_else(|e| panic!("the token doesn't verify: {e:?}"));
+diff --git a/crates/sekisho-e2e/tests/people.rs b/crates/sekisho-e2e/tests/people.rs
+index b7f6e0c..43652d7 100644
+--- a/crates/sekisho-e2e/tests/people.rs
++++ b/crates/sekisho-e2e/tests/people.rs
+@@ -210,20 +210,84 @@ async fn the_device_flow_signs_in() {
+     let address = email("device");
+     let (id, password) = invite(&admin_token().await, &address, &[GROUP]).await;
+     let tokens = device_sign_in(&address, &password).await;
+     let (status, me) = by(&tokens.access, "GET", "/api/v1/me", None).await;
+     assert_eq!(status, StatusCode::OK, "{me}");
+     assert_eq!((&me["id"], &me["email"]), (&json!(id), &json!(address)));
+     // A device's session refreshes like any other.
+     refresh(&tokens).await.expect("a refresh");
+ }
+ 
++#[tokio::test]
++#[ignore]
++async fn jwks_publishes_an_ec_p384_key() {
++    use base64::Engine;
++    // D327: tokens are ES384, and the JWKS publishes the key that signed
++    // this one as an EC key on P-384, with exactly the members RFC 7517 and
++    // RFC 7518 call for.
++    let (_, _, _, tokens) = member("jwks").await;
++    let header = tokens.access.split('.').next().unwrap();
++    let header: Value = serde_json::from_slice(
++        &base64::engine::general_purpose::URL_SAFE_NO_PAD
++            .decode(header)
++            .unwrap(),
++    )
++    .unwrap();
++    assert_eq!(header["alg"], "ES384", "{header}");
++    assert_eq!(header["typ"], "JWT", "{header}");
++    let reply = http()
++        .get(format!("{ADMIN}/oauth/jwks"))
++        .send()
++        .await
++        .unwrap();
++    assert_eq!(reply.status(), StatusCode::OK);
++    assert_eq!(reply.headers()["content-type"], "application/jwk-set+json");
++    let jwks: Value = reply.json().await.unwrap();
++    let key = jwks["keys"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|k| k["kid"] == header["kid"])
++        .unwrap_or_else(|| panic!("no key {} in {jwks}", header["kid"]));
++    let mut members: Vec<&str> = key
++        .as_object()
++        .unwrap()
++        .keys()
++        .map(String::as_str)
++        .collect();
++    members.sort();
++    assert_eq!(members, ["alg", "crv", "kid", "kty", "use", "x", "y"]);
++    assert_eq!(key["kty"], "EC");
++    assert_eq!(key["crv"], "P-384");
++    assert_eq!(key["alg"], "ES384");
++    assert_eq!(key["use"], "sig");
++    // 48 bytes each, as 64 base64url characters.
++    for coordinate in ["x", "y"] {
++        assert_eq!(key[coordinate].as_str().unwrap().len(), 64, "{key}");
++    }
++    // A client holding only the published keys can check the token.
++    let published: Vec<_> = jwks["keys"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .map(|k| sekisho_core::session_token::PublicKey::from_jwk(k).expect("a usable JWK"))
++        .collect();
++    let claims = sekisho_core::session_token::verify(
++        &tokens.access,
++        |kid| published.iter().find(|k| k.kid == kid).cloned(),
++        ADMIN,
++        time::OffsetDateTime::now_utc(),
++    )
++    .unwrap_or_else(|e| panic!("the token doesn't verify: {e:?}"));
++    assert_eq!(claims.aud, "sekisho");
++}
++
+ #[tokio::test]
+ #[ignore]
+ async fn a_session_without_access_is_refused_with_no_access() {
+     let (env, _, _) = fresh_env("closed").await;
+     let address = email("outsider");
+     let (_, password) = invite(&admin_token().await, &address, &[]).await;
+     let tokens = sign_in(&address, &password).await;
+     let (status, body) = chat(&env, &tokens.access, 1).await;
+     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+     assert_eq!(body["reason"], "no_access", "{body}");
+diff --git a/crates/sekisho-hooks/src/cache.rs b/crates/sekisho-hooks/src/cache.rs
+index 17e0e5e..1221ba4 100644
+--- a/crates/sekisho-hooks/src/cache.rs
++++ b/crates/sekisho-hooks/src/cache.rs
+@@ -5,33 +5,36 @@
+ 
+ use std::collections::{HashMap, HashSet};
+ use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+ use std::time::Duration;
+ 
+ use sekisho_core::access::Access;
+ use sekisho_core::formats::ProviderKind;
+ use sekisho_core::keys::EnvKeyId;
+ use sekisho_core::names::EnvName;
+-use sekisho_core::session_token::PublicKey;
++use sekisho_core::session_token::{PublicKey, SessionClaims};
+ use sekisho_store::{
+     AuthSnapshot, ChangeKind, ConnectionKey, EnvAgent, EnvServer, ServerSignIn, Store, StoreError,
+ };
+ use time::OffsetDateTime;
+ use tokio::task::JoinHandle;
+ use tokio_stream::StreamExt;
+ use uuid::Uuid;
+ 
+ /// How often the cache reloads even without notifications, in case one was
+ /// lost.
+ pub const SAFETY_NET: Duration = Duration::from_secs(30);
+ 
++/// How many verified session tokens the cache remembers (D343).
++pub const VERIFIED_TOKENS: usize = 10_000;
++
+ /// What the hooks need to know about a key.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct CachedKey {
+     pub id: EnvKeyId,
+     pub environment: EnvName,
+     /// The user the key belongs to.
+     pub owner: Uuid,
+     pub secret_sha256: [u8; 32],
+     pub expires_at: Option<OffsetDateTime>,
+     pub suspended: bool,
+@@ -73,33 +76,48 @@ struct Data {
+     /// Each environment's remote MCP servers.
+     mcp_servers: HashMap<EnvName, Vec<EnvServer>>,
+     /// Each environment's A2A agents, without their cards.
+     a2a_agents: HashMap<EnvName, Vec<EnvAgent>>,
+     /// The connections that can be used now.
+     connected: HashSet<ConnectionKey>,
+     /// The reload this was read by ([`ReloadStart`]); 0 before the first.
+     start: u64,
+ }
+ 
++/// A session token whose signature was checked.
++struct VerifiedToken {
++    /// The key that signed it: the entry is dropped when that key is no
++    /// longer published.
++    kid: String,
++    claims: SessionClaims,
++}
++
+ /// When a reload began, from [`AuthCache::begin_reload`].
+ #[derive(Debug)]
+ pub struct ReloadStart(u64);
+ 
+ pub struct AuthCache {
+     /// Replaced as a whole on reload, so readers never see a partial update.
+     data: RwLock<Arc<Data>>,
+     /// Users read from the database since the last reload (they signed in on
+     /// another replica a moment ago), each with the count of reloads begun
+     /// when their read began.
+     loaded: Mutex<HashMap<Uuid, (u64, CachedUser)>>,
+     /// How many reloads have begun.
+     reloads: AtomicU64,
++    /// Session tokens whose signature was checked, by the SHA-256 of the
++    /// token (D343): ES384 costs about a millisecond a check, and a model
++    /// call is checked in `extAuthz` and again in `ext_proc`. Holds nothing
++    /// about the session or the person, which stay live on every request.
++    verified: Mutex<HashMap<[u8; 32], VerifiedToken>>,
++    /// How many tokens were verified in full, not found in `verified`.
++    verifications: AtomicU64,
+     /// `SEKISHO_PUBLIC_URL`, every session token's `iss`.
+     issuer: String,
+     gateway_url: String,
+ }
+ 
+ fn changes_auth(kind: ChangeKind) -> bool {
+     matches!(
+         kind,
+         ChangeKind::Keys
+             | ChangeKind::Environments
+@@ -117,20 +135,22 @@ impl AuthCache {
+     /// endpoint's are bound to its URL under `gateway_url`.
+     pub async fn load(
+         store: &Store,
+         issuer: String,
+         gateway_url: String,
+     ) -> Result<Arc<Self>, StoreError> {
+         let cache = Arc::new(Self {
+             data: RwLock::new(Arc::default()),
+             loaded: Mutex::new(HashMap::new()),
+             reloads: AtomicU64::new(0),
++            verified: Mutex::new(HashMap::new()),
++            verifications: AtomicU64::new(0),
+             issuer,
+             gateway_url,
+         });
+         cache.reload(store).await?;
+         Ok(cache)
+     }
+ 
+     /// Reads everything again and swaps it in. On error the old data stays.
+     pub async fn reload(&self, store: &Store) -> Result<(), StoreError> {
+         let start = self.begin_reload();
+@@ -211,20 +231,29 @@ impl AuthCache {
+         {
+             let mut current = self.data.write().unwrap_or_else(PoisonError::into_inner);
+             // Reloads overlap (a notification during another reload): one
+             // whose read began earlier but finishes later must not undo the
+             // newer one, such as a user's disabling.
+             if current.start > start {
+                 return;
+             }
+             *current = data;
+         }
++        // A token of a key that is no longer published is verified (and
++        // refused) again.
++        {
++            let published = self.data();
++            self.verified
++                .lock()
++                .unwrap_or_else(PoisonError::into_inner)
++                .retain(|_, token| published.public_keys.contains_key(&token.kid));
++        }
+         // The snapshot has everyone whose read began before it; those whose
+         // read began later may be newer than it.
+         self.loaded
+             .lock()
+             .unwrap_or_else(PoisonError::into_inner)
+             .retain(|_, (seen, _)| *seen >= start);
+     }
+ 
+     fn data(&self) -> Arc<Data> {
+         Arc::clone(&self.data.read().unwrap_or_else(PoisonError::into_inner))
+@@ -281,20 +310,90 @@ impl AuthCache {
+             .unwrap_or_else(PoisonError::into_inner)
+             .insert(cached.id, (seen, cached.clone()));
+         Ok(Some(cached))
+     }
+ 
+     /// Whether the session ended within the last 65 minutes.
+     pub fn session_ended(&self, id: &Uuid) -> bool {
+         self.data().ended_sessions.contains(id)
+     }
+ 
++    /// The claims of a session token whose signature was checked, by the
++    /// SHA-256 of the token: `None` if it wasn't, or it has expired at `now`,
++    /// or the key that signed it is no longer published. Only the signature
++    /// and the claims' time are remembered: who the person is, whether the
++    /// session ended and every other check still run on each request.
++    pub fn verified_token(&self, sha256: [u8; 32], now: OffsetDateTime) -> Option<SessionClaims> {
++        let published = self.data();
++        let mut verified = self.verified.lock().unwrap_or_else(PoisonError::into_inner);
++        let token = verified.get(&sha256)?;
++        if token.claims.exp <= now.unix_timestamp()
++            || !published.public_keys.contains_key(&token.kid)
++        {
++            verified.remove(&sha256);
++            return None;
++        }
++        Some(token.claims.clone())
++    }
++
++    /// Remembers that the signature of the session token with this SHA-256
++    /// was checked, for [`AuthCache::verified_token`]. Not a token that has
++    /// expired at `now` or whose key `kid` isn't published. At
++    /// [`VERIFIED_TOKENS`] entries, the expired ones go first, then an
++    /// arbitrary one: what is forgotten is only verified again.
++    pub fn remember_token(
++        &self,
++        sha256: [u8; 32],
++        kid: &str,
++        claims: SessionClaims,
++        now: OffsetDateTime,
++    ) {
++        let now = now.unix_timestamp();
++        if claims.exp <= now || !self.data().public_keys.contains_key(kid) {
++            return;
++        }
++        let mut verified = self.verified.lock().unwrap_or_else(PoisonError::into_inner);
++        if verified.len() >= VERIFIED_TOKENS && !verified.contains_key(&sha256) {
++            verified.retain(|_, token| token.claims.exp > now);
++            if verified.len() >= VERIFIED_TOKENS
++                && let Some(evicted) = verified.keys().next().copied()
++            {
++                verified.remove(&evicted);
++            }
++        }
++        verified.insert(
++            sha256,
++            VerifiedToken {
++                kid: kid.to_owned(),
++                claims,
++            },
++        );
++    }
++
++    /// How many session tokens are remembered.
++    pub fn remembered_tokens(&self) -> usize {
++        self.verified
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .len()
++    }
++
++    /// How many session tokens were verified in full (found in no cache), for
++    /// tests and diagnostics.
++    pub fn token_verifications(&self) -> u64 {
++        self.verifications.load(Ordering::Relaxed)
++    }
++
++    pub(crate) fn count_token_verification(&self) {
++        self.verifications.fetch_add(1, Ordering::Relaxed);
++    }
++
+     /// A published signing key by its `kid`.
+     pub fn public_key(&self, kid: &str) -> Option<PublicKey> {
+         self.data().public_keys.get(kid).cloned()
+     }
+ 
+     /// The environment's MCP servers `user` can use now, sorted by target:
+     /// those that need no sign-in and, where `personal` allows the person's
+     /// own accounts, those they are connected to. `pick` keeps what it wants
+     /// of each.
+     fn usable_servers<T>(
+diff --git a/crates/sekisho-hooks/src/credential.rs b/crates/sekisho-hooks/src/credential.rs
+index 4e0a1ac..acec6bd 100644
+--- a/crates/sekisho-hooks/src/credential.rs
++++ b/crates/sekisho-hooks/src/credential.rs
+@@ -1,21 +1,30 @@
+ //! Turning an `Authorization` value into a key or a session, the same way in
+ //! every hook.
+ //!
+ //! A `Bearer sek_…` token is an environment key, checked against the cache.
+ //! A `Bearer` JWT is a session token: its signature is checked against
+ //! Sekisho's published keys before anything else, so a forged token never
+ //! costs a database read; then its session must not have ended and its user
+ //! must be enabled. Which session tokens a route takes is its [`Accept`].
++//!
++//! A token whose signature was checked is remembered (D343), so the second
++//! check of a model call, and every later call with the same token, skips the
++//! signature. Only that is remembered: the session and the user are checked
++//! on every request.
++
++use std::cell::RefCell;
+ 
+-use sekisho_core::keys::{KeyState, effective_state, parse_token, verify_secret};
+-use sekisho_core::session_token::{TokenError, looks_like_jwt, verify, verify_for_resource};
++use sekisho_core::keys::{KeyState, effective_state, hash_secret, parse_token, verify_secret};
++use sekisho_core::session_token::{
++    AUDIENCE, SessionClaims, TokenError, looks_like_jwt, verify, verify_for_resource,
++};
+ use sekisho_store::Store;
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+ 
+ use crate::cache::{AuthCache, CachedKey, CachedUser};
+ 
+ /// The session tokens a route takes. Every route takes environment keys too.
+ #[derive(Clone, Copy, Debug)]
+ pub enum Accept<'a> {
+     /// Tokens for Sekisho itself.
+@@ -103,28 +112,21 @@ pub async fn authenticate(
+             Ok(None) => Authenticated::Refused(Refusal::UnknownKey),
+             Err(error) => {
+                 tracing::warn!(%error, "reading a key's owner failed");
+                 Authenticated::Refused(Refusal::Unavailable)
+             }
+         };
+     }
+     if !looks_like_jwt(token) {
+         return Authenticated::Refused(Refusal::Malformed);
+     }
+-    let key = |kid: &str| cache.public_key(kid);
+-    let verified = match accept {
+-        Accept::Sekisho => verify(token, key, cache.issuer(), now),
+-        Accept::Resource(resource) => {
+-            verify_for_resource(token, key, cache.issuer(), resource, now)
+-        }
+-    };
+-    let claims = match verified {
++    let claims = match session_claims(cache, token, now, accept) {
+         Ok(claims) => claims,
+         Err(TokenError::Expired) => return Authenticated::Refused(Refusal::TokenExpired),
+         Err(_) => return Authenticated::Refused(Refusal::InvalidToken),
+     };
+     let (Ok(user), Ok(session)) = (Uuid::parse_str(&claims.sub), Uuid::parse_str(&claims.sid))
+     else {
+         return Authenticated::Refused(Refusal::InvalidToken);
+     };
+     if cache.session_ended(&session) {
+         return Authenticated::Refused(Refusal::SessionEnded);
+@@ -132,20 +134,65 @@ pub async fn authenticate(
+     match cache.user_or_load(store, &user).await {
+         Ok(Some(user)) if !user.access.disabled => Authenticated::Session { user, session },
+         Ok(_) => Authenticated::Refused(Refusal::SessionEnded),
+         Err(error) => {
+             tracing::warn!(%error, "reading a session's user failed");
+             Authenticated::Refused(Refusal::Unavailable)
+         }
+     }
+ }
+ 
++/// The claims of a session token that `accept` takes: from the cache of
++/// tokens already checked, if the token's audience is the one `accept` wants,
++/// or by checking its signature and claims in full, and remembering a token
++/// that passes.
++fn session_claims(
++    cache: &AuthCache,
++    token: &str,
++    now: OffsetDateTime,
++    accept: Accept<'_>,
++) -> Result<SessionClaims, TokenError> {
++    let wanted = match accept {
++        Accept::Sekisho => AUDIENCE,
++        Accept::Resource(resource) => resource,
++    };
++    let digest = hash_secret(token);
++    // A token checked for one audience says so in its `aud`: it can't serve
++    // another.
++    if let Some(claims) = cache
++        .verified_token(digest, now)
++        .filter(|claims| claims.aud == wanted)
++    {
++        return Ok(claims);
++    }
++    cache.count_token_verification();
++    // The key the signature is checked with, to remember it.
++    let used = RefCell::new(None);
++    let key = |kid: &str| {
++        let key = cache.public_key(kid);
++        if key.is_some() {
++            *used.borrow_mut() = Some(kid.to_owned());
++        }
++        key
++    };
++    let claims = match accept {
++        Accept::Sekisho => verify(token, key, cache.issuer(), now),
++        Accept::Resource(resource) => {
++            verify_for_resource(token, key, cache.issuer(), resource, now)
++        }
++    }?;
++    if let Some(kid) = used.take() {
++        cache.remember_token(digest, &kid, claims.clone(), now);
++    }
++    Ok(claims)
++}
++
+ /// Why the key may not be used at `now` by its own state, if it may not.
+ /// Its owner's access is checked separately.
+ pub(crate) fn refusal(key: &CachedKey, now: OffsetDateTime) -> Option<&'static str> {
+     match effective_state(
+         key.revoked.then_some(now),
+         key.suspended,
+         key.expires_at,
+         now,
+     ) {
+         KeyState::Active => None,
+diff --git a/crates/sekisho-hooks/tests/authz.rs b/crates/sekisho-hooks/tests/authz.rs
+index 682f66f..23f4dc3 100644
+--- a/crates/sekisho-hooks/tests/authz.rs
++++ b/crates/sekisho-hooks/tests/authz.rs
+@@ -691,28 +691,34 @@ async fn forged_and_foreign_tokens_are_refused() {
+     let claims = |iss: &str, exp: i64| SessionClaims {
+         iss: iss.into(),
+         sub: app.alice.to_string(),
+         aud: AUDIENCE.into(),
+         sid: session.to_string(),
+         client_id: "sekisho-cli".into(),
+         iat: NOW.unix_timestamp(),
+         exp,
+     };
+     let later = NOW.unix_timestamp() + 3600;
+-    let same_kid = SigningKey::from_seed(key.kid().to_owned(), [7; 32]);
++    // Another ES384 key under the same kid.
++    let same_kid = SigningKey::from_private(
++        key.kid().to_owned(),
++        key.alg(),
++        &SigningKey::generate().private_bytes(),
++    )
++    .unwrap();
+     let hs256 = {
+         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
+         header.kid = Some(key.kid().to_owned());
+         jsonwebtoken::encode(
+             &header,
+             &claims(ISSUER, later),
+-            &jsonwebtoken::EncodingKey::from_secret(&key.public().x),
++            &jsonwebtoken::EncodingKey::from_secret(&key.public().key),
+         )
+         .unwrap()
+     };
+     let tampered = {
+         let good = issue(&key, &claims(ISSUER, later));
+         let other = issue(
+             &key,
+             &SessionClaims {
+                 sub: Uuid::nil().to_string(),
+                 ..claims(ISSUER, later)
+@@ -1911,10 +1917,108 @@ async fn a_session_is_told_the_same_of_an_environment_that_does_not_exist() {
+                 &[],
+             )
+             .await,
+         );
+     }
+     for r in &answers {
+         assert_eq!((r.status, reason(r)), (403, "no_access"), "{}", r.text);
+     }
+     assert_eq!(answers[0].text, answers[1].text, "an MCP endpoint");
+ }
++
++// The verified-token cache (plan 5b, D343): a token whose signature was
++// checked is not checked again, ES384 costing about a millisecond a check.
++// Everything about the session and the person stays live on every request.
++
++#[tokio::test]
++async fn a_verified_token_is_not_verified_twice() {
++    let app = hook_without_refresh().await;
++    let (token, _) = session(&app, app.alice).await;
++    let before = app.cache.token_verifications();
++    for _ in 0..3 {
++        assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
++    }
++    assert_eq!(app.cache.token_verifications() - before, 1);
++    // Another token is verified once too.
++    let bob = person(&app.store, "bob@example.com", &["eng"]).await;
++    let (other, _) = session(&app, bob).await;
++    for _ in 0..2 {
++        assert_eq!(call(&app, PATH, Some(&bearer(&other))).await.status, 200);
++    }
++    assert_eq!(app.cache.token_verifications() - before, 2);
++    // A forged token is never remembered: it is checked every time.
++    let forged = format!("{}x", &token[..token.len() - 1]);
++    for _ in 0..2 {
++        let r = call(&app, PATH, Some(&bearer(&forged))).await;
++        assert_eq!((r.status, reason(&r)), (401, "invalid_token"));
++    }
++    assert_eq!(app.cache.token_verifications() - before, 4);
++}
++
++#[tokio::test]
++async fn a_cached_token_is_refused_after_its_session_ends() {
++    let app = hook_without_refresh().await;
++    let (token, session_id) = session(&app, app.alice).await;
++    assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
++    let verified = app.cache.token_verifications();
++    app.store
++        .end_session(&session_id, "logout", OffsetDateTime::now_utc())
++        .await
++        .unwrap();
++    app.cache.reload(&app.store).await.unwrap();
++    let r = call(&app, PATH, Some(&bearer(&token))).await;
++    assert_eq!((r.status, reason(&r)), (401, "session_ended"), "{}", r.json);
++    // The refusal came from the live session check, not a new verification.
++    assert_eq!(app.cache.token_verifications(), verified);
++
++    // The same for a person who is disabled afterwards.
++    let bob = person(&app.store, "bob@example.com", &["eng"]).await;
++    let (token, _) = session(&app, bob).await;
++    assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
++    app.store
++        .set_disabled(&bob, true, OffsetDateTime::now_utc())
++        .await
++        .unwrap();
++    app.cache.reload(&app.store).await.unwrap();
++    let r = call(&app, PATH, Some(&bearer(&token))).await;
++    assert_eq!((r.status, reason(&r)), (401, "session_ended"), "{}", r.json);
++}
++
++#[tokio::test]
++async fn a_cached_token_is_dropped_when_its_key_retires() {
++    let app = hook_without_refresh().await;
++    let (token, _) = session(&app, app.alice).await;
++    assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
++    assert_eq!(app.cache.remembered_tokens(), 1);
++    // The key retired more than 65 minutes ago: no longer published.
++    sqlx::query("update signing_keys set retired_at = now() - interval '70 minutes'")
++        .execute(app.store.pool())
++        .await
++        .unwrap();
++    app.cache.reload(&app.store).await.unwrap();
++    assert_eq!(app.cache.remembered_tokens(), 0);
++    let verified = app.cache.token_verifications();
++    let r = call(&app, PATH, Some(&bearer(&token))).await;
++    assert_eq!((r.status, reason(&r)), (401, "invalid_token"), "{}", r.json);
++    // It was verified again, and found to be signed by an unknown key.
++    assert_eq!(app.cache.token_verifications(), verified + 1);
++    assert_eq!(app.cache.remembered_tokens(), 0);
++}
++
++#[tokio::test]
++async fn a_cached_token_serves_only_the_audience_it_was_verified_for() {
++    let app = hook_without_refresh().await;
++    // A token for Sekisho, cached by a model call, is no resource token.
++    let (token, _) = session(&app, app.alice).await;
++    assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
++    let r = mcp(&app, "POST", MCP, Some(&bearer(&token)), &[]).await;
++    assert_eq!((r.status, reason(&r)), (401, "invalid_token"), "{}", r.text);
++    // And a token for an MCP endpoint, cached by it, is no Sekisho token.
++    let (bound, _) = mcp_token(&app, "data-team").await;
++    let first = mcp(&app, "POST", MCP, Some(&bearer(&bound)), &[]).await;
++    assert_ne!(first.status, 401, "{}", first.text);
++    let r = call(&app, PATH, Some(&bearer(&bound))).await;
++    assert_eq!((r.status, reason(&r)), (401, "invalid_token"), "{}", r.json);
++    // Nor another environment's endpoint's.
++    let r = mcp(&app, "POST", "/env/ml-team/mcp", Some(&bearer(&bound)), &[]).await;
++    assert_eq!((r.status, reason(&r)), (401, "invalid_token"), "{}", r.text);
++}
+diff --git a/crates/sekisho-hooks/tests/cache.rs b/crates/sekisho-hooks/tests/cache.rs
+index 677b574..64f7005 100644
+--- a/crates/sekisho-hooks/tests/cache.rs
++++ b/crates/sekisho-hooks/tests/cache.rs
+@@ -420,10 +420,109 @@ async fn an_older_snapshot_never_replaces_a_newer_one() {
+         .auth_snapshot(OffsetDateTime::now_utc())
+         .await
+         .unwrap();
+     cache.finish_reload(second, after);
+     cache.finish_reload(first, before);
+     assert!(
+         cache.user(&ada).unwrap().access.disabled,
+         "the older snapshot undid the newer one"
+     );
+ }
++
++// The verified-token cache (plan 5b, D343).
++
++fn claims(exp: i64) -> sekisho_core::session_token::SessionClaims {
++    sekisho_core::session_token::SessionClaims {
++        iss: ISSUER.into(),
++        sub: "0194c4f0-7b7e-7000-8000-000000000001".into(),
++        aud: sekisho_core::session_token::AUDIENCE.into(),
++        sid: "0194c4f0-7b7e-7000-8000-000000000002".into(),
++        client_id: "sekisho-cli".into(),
++        iat: exp - 3600,
++        exp,
++    }
++}
++
++#[tokio::test]
++async fn a_remembered_token_is_dropped_at_its_expiry() {
++    let (store, sb) = sekisho_testkit::store().await;
++    let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
++    sekisho_testkit::people::session_token(&store, &sb, ISSUER, alice).await;
++    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
++        .await
++        .unwrap();
++    let kid = store
++        .published_keys(OffsetDateTime::now_utc())
++        .await
++        .unwrap()[0]
++        .kid
++        .clone();
++    let now = OffsetDateTime::now_utc();
++    let exp = (now + time::Duration::minutes(10)).unix_timestamp();
++    let digest = [7u8; 32];
++    assert_eq!(cache.verified_token(digest, now), None);
++    cache.remember_token(digest, &kid, claims(exp), now);
++    assert_eq!(cache.verified_token(digest, now), Some(claims(exp)));
++    assert_eq!(cache.verified_token([8u8; 32], now), None);
++    // Valid for every second before `exp`, gone from `exp` on.
++    let last = OffsetDateTime::from_unix_timestamp(exp - 1).unwrap();
++    assert_eq!(cache.verified_token(digest, last), Some(claims(exp)));
++    let at_exp = OffsetDateTime::from_unix_timestamp(exp).unwrap();
++    assert_eq!(cache.verified_token(digest, at_exp), None);
++    assert_eq!(cache.remembered_tokens(), 0);
++    // A token of a key that isn't published isn't remembered at all.
++    cache.remember_token(digest, "0000000000000000", claims(exp), now);
++    assert_eq!(cache.verified_token(digest, now), None);
++    // Nor one that has expired already.
++    cache.remember_token(digest, &kid, claims(exp - 3600), now);
++    assert_eq!(cache.remembered_tokens(), 0);
++}
++
++#[tokio::test]
++async fn the_cache_is_bounded() {
++    let (store, sb) = sekisho_testkit::store().await;
++    let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
++    sekisho_testkit::people::session_token(&store, &sb, ISSUER, alice).await;
++    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
++        .await
++        .unwrap();
++    let kid = store
++        .published_keys(OffsetDateTime::now_utc())
++        .await
++        .unwrap()[0]
++        .kid
++        .clone();
++    let now = OffsetDateTime::now_utc();
++    let exp = (now + time::Duration::hours(1)).unix_timestamp();
++    let digest = |n: u32| {
++        let mut d = [0u8; 32];
++        d[..4].copy_from_slice(&n.to_be_bytes());
++        d
++    };
++    let limit = sekisho_hooks::cache::VERIFIED_TOKENS;
++    assert_eq!(limit, 10_000);
++    // A hundred short-lived entries and the rest long-lived fill it.
++    let short = (now + time::Duration::minutes(1)).unix_timestamp();
++    for n in 0..100 {
++        cache.remember_token(digest(n), &kid, claims(short), now);
++    }
++    for n in 100..limit as u32 {
++        cache.remember_token(digest(n), &kid, claims(exp), now);
++    }
++    assert_eq!(cache.remembered_tokens(), limit);
++    // Two minutes on, the expired ones make room first: nothing else goes.
++    let later = now + time::Duration::minutes(2);
++    cache.remember_token(digest(limit as u32), &kid, claims(exp), later);
++    assert_eq!(cache.remembered_tokens(), limit - 99);
++    assert_eq!(cache.verified_token(digest(0), later), None);
++    assert!(cache.verified_token(digest(100), later).is_some());
++    // Past the limit, entries are evicted rather than added.
++    for n in limit as u32 + 1..limit as u32 + 500 {
++        cache.remember_token(digest(n), &kid, claims(exp), later);
++    }
++    assert_eq!(cache.remembered_tokens(), limit);
++    // The newest is kept; what was evicted is simply verified again.
++    assert_eq!(
++        cache.verified_token(digest(limit as u32 + 499), later),
++        Some(claims(exp))
++    );
++}
+diff --git a/crates/sekisho-store/src/signing_keys.rs b/crates/sekisho-store/src/signing_keys.rs
+index 0831425..bc16031 100644
+--- a/crates/sekisho-store/src/signing_keys.rs
++++ b/crates/sekisho-store/src/signing_keys.rs
+@@ -1,114 +1,122 @@
+-//! Ed25519 keys for session tokens, with their seeds sealed.
++//! Keys that sign session tokens, with their private parts sealed.
++//!
++//! Each key records its algorithm (D327): a new key is ES384, a key made
++//! before the switch is Ed25519 and is replaced by the first rotation after
++//! the upgrade (an unretired key whose algorithm isn't
++//! [`SIGNING_ALGORITHM`] is rotated out as if forced). Its private part, the
++//! Ed25519 seed or the P-384 scalar, is sealed in `seed_ciphertext`.
+ //!
+ //! A new key is published [`KEY_LEAD`] before it signs, so every replica
+ //! knows it first; a retired key stays published for [`KEY_TAIL`], until the
+ //! last token it signed has expired.
+ 
+ use sekisho_core::secret_box::SecretBox;
+-use sekisho_core::session_token::{PublicKey, SigningKey};
++use sekisho_core::session_token::{PublicKey, SIGNING_ALGORITHM, SigningAlgorithm, SigningKey};
+ use sqlx::PgConnection;
+ use time::{Duration, OffsetDateTime};
+ 
+ use crate::error::bad_column;
+ use crate::notify::{ChangeKind, notify};
+ use crate::{Result, Store};
+ 
+ /// How long a key signs before the next one is made.
+ pub const KEY_ROTATION: Duration = Duration::days(30);
+ /// How long a new key is published before it signs.
+ pub const KEY_LEAD: Duration = Duration::seconds(60);
+ /// How long a retired key stays published: an access token's hour and a
+ /// margin.
+ pub const KEY_TAIL: Duration = Duration::minutes(65);
+ /// `pg_advisory_xact_lock` key that serialises rotations across replicas.
+ const ROTATION_LOCK: i64 = 0x5e4b_1501;
+ 
+-fn x(bytes: Vec<u8>) -> Result<[u8; 32]> {
+-    bytes
+-        .try_into()
+-        .map_err(|_| bad_column("signing key", "not 32 bytes"))
++fn algorithm(name: &str) -> Result<SigningAlgorithm> {
++    SigningAlgorithm::parse(name).ok_or_else(|| bad_column("signing key alg", "not EdDSA or ES384"))
+ }
+ 
+ /// The keys published at `now`, oldest first.
+ pub(crate) async fn published(
+     conn: &mut PgConnection,
+     now: OffsetDateTime,
+ ) -> Result<Vec<PublicKey>> {
+-    let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
+-        "select kid, public_x from signing_keys \
++    let rows: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
++        "select kid, alg, public_x from signing_keys \
+          where retired_at is null or retired_at > $1 order by not_before, kid",
+     )
+     .bind(now - KEY_TAIL)
+     .fetch_all(conn)
+     .await?;
+     rows.into_iter()
+-        .map(|(kid, public_x)| {
+-            Ok(PublicKey {
+-                kid,
+-                x: x(public_x)?,
+-            })
++        .map(|(kid, alg, public_x)| {
++            PublicKey::from_bytes(kid, algorithm(&alg)?, public_x)
++                .map_err(|_| bad_column("signing key", "wrong length or not valid for its alg"))
+         })
+         .collect()
+ }
+ 
+ async fn insert(
+     conn: &mut PgConnection,
+     secret_box: &SecretBox,
+     not_before: OffsetDateTime,
+ ) -> Result<()> {
+     let key = SigningKey::generate();
+     sqlx::query(
+-        "insert into signing_keys (kid, seed_ciphertext, public_x, not_before) \
+-         values ($1, $2, $3, $4)",
++        "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
++         values ($1, $2, $3, $4, $5)",
+     )
+     .bind(key.kid())
+-    .bind(secret_box.seal(key.seed()))
+-    .bind(&key.public().x[..])
++    .bind(key.alg().as_str())
++    .bind(secret_box.seal(&key.private_bytes()))
++    .bind(key.public().key)
+     .bind(not_before)
+     .execute(conn)
+     .await?;
+     Ok(())
+ }
+ 
+ impl Store {
+-    /// Makes a signing key when there is none, or when `force` is set or the
+-    /// newest has signed for [`KEY_ROTATION`]; then the new key signs from
+-    /// `now` + [`KEY_LEAD`], when the older keys retire. Deletes keys retired
+-    /// more than [`KEY_TAIL`] ago. `true` if it made a key. Replicas rotating
+-    /// at once make one key.
++    /// Makes a signing key when there is none, or when `force` is set, the
++    /// newest has signed for [`KEY_ROTATION`] or its algorithm isn't
++    /// [`SIGNING_ALGORITHM`] (a key from before the switch to ES384); then the
++    /// new key signs from `now` + [`KEY_LEAD`], when the older keys retire.
++    /// Deletes keys retired more than [`KEY_TAIL`] ago. `true` if it made a
++    /// key. Replicas rotating at once make one key.
+     pub async fn rotate_signing_key(
+         &self,
+         secret_box: &SecretBox,
+         now: OffsetDateTime,
+         force: bool,
+     ) -> Result<bool> {
+         let mut tx = self.pool.begin().await?;
+         sqlx::query("select pg_advisory_xact_lock($1)")
+             .bind(ROTATION_LOCK)
+             .execute(&mut *tx)
+             .await?;
+         let deleted = sqlx::query("delete from signing_keys where retired_at <= $1")
+             .bind(now - KEY_TAIL)
+             .execute(&mut *tx)
+             .await?
+             .rows_affected();
+-        let newest: Option<OffsetDateTime> =
+-            sqlx::query_scalar("select max(not_before) from signing_keys where retired_at is null")
+-                .fetch_one(&mut *tx)
+-                .await?;
++        let newest: Option<(OffsetDateTime, String)> = sqlx::query_as(
++            "select not_before, alg from signing_keys where retired_at is null \
++             order by not_before desc limit 1",
++        )
++        .fetch_optional(&mut *tx)
++        .await?;
+         let made = match newest {
+             None => {
+                 insert(&mut tx, secret_box, now).await?;
+                 true
+             }
+-            Some(newest) if force || now - newest >= KEY_ROTATION => {
++            Some((newest, alg))
++                if force || now - newest >= KEY_ROTATION || alg != SIGNING_ALGORITHM.as_str() =>
++            {
+                 let switch = now + KEY_LEAD;
+                 sqlx::query("update signing_keys set retired_at = $1 where retired_at is null")
+                     .bind(switch)
+                     .execute(&mut *tx)
+                     .await?;
+                 insert(&mut tx, secret_box, switch).await?;
+                 true
+             }
+             Some(_) => false,
+         };
+@@ -118,30 +126,30 @@ impl Store {
+         tx.commit().await?;
+         Ok(made)
+     }
+ 
+     /// The key that signs at `now`: the newest whose time has come.
+     pub async fn active_signing_key(
+         &self,
+         secret_box: &SecretBox,
+         now: OffsetDateTime,
+     ) -> Result<Option<SigningKey>> {
+-        let row: Option<(String, Vec<u8>)> = sqlx::query_as(
+-            "select kid, seed_ciphertext from signing_keys \
++        let row: Option<(String, String, Vec<u8>)> = sqlx::query_as(
++            "select kid, alg, seed_ciphertext from signing_keys \
+              where not_before <= $1 order by not_before desc limit 1",
+         )
+         .bind(now)
+         .fetch_optional(&self.pool)
+         .await?;
+-        row.map(|(kid, sealed)| {
+-            let seed = x(secret_box.open(&sealed)?)?;
+-            Ok(SigningKey::from_seed(kid, seed))
++        row.map(|(kid, alg, sealed)| {
++            SigningKey::from_private(kid, algorithm(&alg)?, &secret_box.open(&sealed)?)
++                .map_err(|_| bad_column("signing key", "wrong length or not valid for its alg"))
+         })
+         .transpose()
+     }
+ 
+     /// The keys to publish at `now`: every key not retired for longer than
+     /// [`KEY_TAIL`], including one that doesn't sign yet.
+     pub async fn published_keys(&self, now: OffsetDateTime) -> Result<Vec<PublicKey>> {
+         let mut conn = self.pool.acquire().await?;
+         published(&mut conn, now).await
+     }
+diff --git a/crates/sekisho-store/tests/sign_in_state.rs b/crates/sekisho-store/tests/sign_in_state.rs
+index 206c39e..e54d58d 100644
+--- a/crates/sekisho-store/tests/sign_in_state.rs
++++ b/crates/sekisho-store/tests/sign_in_state.rs
+@@ -1,17 +1,19 @@
+ mod common;
+ 
+ use std::collections::{BTreeSet, HashSet};
+ use std::time::Duration as StdDuration;
+ 
+ use sekisho_core::keys::hash_secret;
+ use sekisho_core::names::{EnvName, ModelName};
++use sekisho_core::secret_box::SecretBox;
++use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
+ use sekisho_store::{
+     AuthFlow, ChangeKind, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode, NewConsent,
+     RefreshCheck, Store,
+ };
+ use time::{Duration, OffsetDateTime};
+ use tokio_stream::StreamExt;
+ use uuid::Uuid;
+ 
+ const CLI: &str = "sekisho-cli";
+ const CONSONANTS: &str = "BCDFGHJKLMNPQRSTVWXZ";
+@@ -652,25 +654,29 @@ async fn signing_keys_rotate_and_publish_ahead() {
+     let mut rx = store.listen().await.unwrap();
+     assert!(store.rotate_signing_key(&sb, t, false).await.unwrap());
+     assert_eq!(next_change(&mut rx).await, ChangeKind::SigningKeys);
+     // The first key signs at once.
+     let first = store
+         .active_signing_key(&sb, t)
+         .await
+         .unwrap()
+         .expect("a key");
+     assert_eq!(store.published_keys(t).await.unwrap(), [first.public()]);
+-    let seed: Vec<u8> = sqlx::query_scalar("select seed_ciphertext from signing_keys")
+-        .fetch_one(store.pool())
+-        .await
+-        .unwrap();
+-    assert!(seed.windows(32).all(|w| w != first.seed()));
++    let (alg, sealed): (String, Vec<u8>) =
++        sqlx::query_as("select alg, seed_ciphertext from signing_keys")
++            .fetch_one(store.pool())
++            .await
++            .unwrap();
++    assert_eq!(alg, "ES384");
++    assert_eq!(first.alg(), SigningAlgorithm::Es384);
++    // The private scalar is stored sealed, never as it is.
++    assert!(sealed.windows(48).all(|w| w != &first.private_bytes()[..]));
+     assert!(
+         !store
+             .rotate_signing_key(&sb, t + Duration::days(1), false)
+             .await
+             .unwrap()
+     );
+ 
+     // A forced rotation is published a minute before it signs.
+     let t1 = t + Duration::days(2);
+     assert!(store.rotate_signing_key(&sb, t1, true).await.unwrap());
+@@ -724,20 +730,244 @@ async fn signing_keys_rotate_and_publish_ahead() {
+             .unwrap()
+     );
+     assert!(
+         store
+             .rotate_signing_key(&sb, switched + Duration::days(30), false)
+             .await
+             .unwrap()
+     );
+ }
+ 
++/// A key made before the switch to ES384, as an upgraded install has it:
++/// stored `alg = 'EdDSA'`, signing since `not_before`.
++async fn stored_eddsa_key(store: &Store, sb: &SecretBox, not_before: OffsetDateTime) -> SigningKey {
++    let key = SigningKey::generate_with(SigningAlgorithm::EdDsa);
++    sqlx::query(
++        "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
++         values ($1, 'EdDSA', $2, $3, $4)",
++    )
++    .bind(key.kid())
++    .bind(sb.seal(&key.private_bytes()))
++    .bind(key.public().key)
++    .bind(not_before)
++    .execute(store.pool())
++    .await
++    .unwrap();
++    key
++}
++
++async fn kids(store: &Store, at: OffsetDateTime) -> Vec<String> {
++    store
++        .published_keys(at)
++        .await
++        .unwrap()
++        .into_iter()
++        .map(|k| k.kid)
++        .collect()
++}
++
++#[tokio::test]
++async fn an_eddsa_key_is_replaced_by_an_es384_key() {
++    let (store, sb) = common::store().await;
++    let t = t0();
++    let old = stored_eddsa_key(&store, &sb, t - Duration::days(3)).await;
++    // The key an upgraded install had is read back as it was made.
++    let loaded = store.active_signing_key(&sb, t).await.unwrap().unwrap();
++    assert_eq!(loaded.alg(), SigningAlgorithm::EdDsa);
++    assert_eq!(loaded.public(), old.public());
++    assert_eq!(store.published_keys(t).await.unwrap(), [old.public()]);
++
++    // Startup after the upgrade (not forced, three days into the old key's
++    // thirty) publishes an ES384 key at once, to sign a minute later.
++    let mut rx = store.listen().await.unwrap();
++    assert!(store.rotate_signing_key(&sb, t, false).await.unwrap());
++    assert_eq!(next_change(&mut rx).await, ChangeKind::SigningKeys);
++    let published = store.published_keys(t).await.unwrap();
++    assert_eq!(published.len(), 2);
++    let new = published
++        .iter()
++        .find(|k| k.kid != old.kid())
++        .expect("the new key")
++        .clone();
++    assert_eq!(new.alg, SigningAlgorithm::Es384);
++    assert_eq!(new.key.len(), 97);
++    assert!(published.contains(&old.public()));
++
++    // The EdDSA key signs until then, the ES384 key from then on.
++    let still = store
++        .active_signing_key(&sb, t + Duration::seconds(59))
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(still.kid(), old.kid());
++    assert_eq!(still.alg(), SigningAlgorithm::EdDsa);
++    let switched = t + Duration::seconds(60);
++    let signing = store
++        .active_signing_key(&sb, switched)
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(signing.kid(), new.kid);
++    assert_eq!(signing.alg(), SigningAlgorithm::Es384);
++    assert_eq!(signing.public(), new);
++
++    // The new key is stored sealed, in the table's own algorithm column.
++    let (alg, key_len): (String, i32) =
++        sqlx::query_as("select alg, length(public_x) from signing_keys where kid = $1")
++            .bind(&new.kid)
++            .fetch_one(store.pool())
++            .await
++            .unwrap();
++    assert_eq!((alg.as_str(), key_len), ("ES384", 97));
++
++    // The EdDSA key stays published 65 minutes after it stopped signing, so
++    // the access tokens it signed work for their hour.
++    assert!(
++        kids(&store, switched + Duration::minutes(64))
++            .await
++            .contains(&old.kid().to_owned())
++    );
++    let gone = switched + Duration::minutes(66);
++    assert_eq!(kids(&store, gone).await, std::slice::from_ref(&new.kid));
++    // The next rotation deletes it, and makes no key: the ES384 one is
++    // current.
++    assert!(!store.rotate_signing_key(&sb, gone, false).await.unwrap());
++    let rows: Vec<(String, String)> =
++        sqlx::query_as("select kid, alg from signing_keys order by not_before")
++            .fetch_all(store.pool())
++            .await
++            .unwrap();
++    assert_eq!(rows, [(new.kid.clone(), "ES384".to_owned())]);
++    // And a second startup straight after changes nothing.
++    assert!(!store.rotate_signing_key(&sb, gone, false).await.unwrap());
++}
++
++#[tokio::test]
++async fn a_current_es384_key_is_not_replaced_again() {
++    let (store, sb) = common::store().await;
++    let t = t0();
++    assert!(store.rotate_signing_key(&sb, t, false).await.unwrap());
++    for hours in [1, 24, 24 * 29] {
++        assert!(
++            !store
++                .rotate_signing_key(&sb, t + Duration::hours(hours), false)
++                .await
++                .unwrap()
++        );
++    }
++    assert_eq!(store.published_keys(t).await.unwrap().len(), 1);
++}
++
++#[tokio::test]
++async fn replicas_rotating_at_once_make_one_key() {
++    let (store, sb) = common::store().await;
++    let t = t0();
++    let old = stored_eddsa_key(&store, &sb, t - Duration::days(1)).await;
++    let rotate = || store.rotate_signing_key(&sb, t, false);
++    let (a, b, c) = tokio::join!(rotate(), rotate(), rotate());
++    assert_eq!(
++        [a.unwrap(), b.unwrap(), c.unwrap()]
++            .iter()
++            .filter(|made| **made)
++            .count(),
++        1
++    );
++    let published = store.published_keys(t).await.unwrap();
++    assert_eq!(published.len(), 2, "the old key and one ES384 key");
++    let es384 = published
++        .iter()
++        .filter(|k| k.alg == SigningAlgorithm::Es384)
++        .count();
++    assert_eq!(es384, 1);
++    assert!(published.contains(&old.public()));
++}
++
++#[tokio::test]
++async fn a_stored_key_of_the_wrong_length_is_an_error_not_a_panic() {
++    let (store, sb) = common::store().await;
++    let t = t0();
++    // The table refuses a public key of the wrong length for its algorithm.
++    for (alg, public) in [
++        ("EdDSA", vec![1u8; 31]),
++        ("EdDSA", vec![1u8; 97]),
++        ("ES384", vec![4u8; 96]),
++        ("ES384", vec![4u8; 98]),
++        ("ES384", [vec![2u8], vec![1u8; 96]].concat()),
++        ("ES384", vec![1u8; 32]),
++        ("RS256", vec![1u8; 32]),
++    ] {
++        let refused = sqlx::query(
++            "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
++             values ('0123456789abcdef', $1, $2, $3, now())",
++        )
++        .bind(alg)
++        .bind(sb.seal(&[1; 48]))
++        .bind(&public)
++        .execute(store.pool())
++        .await;
++        assert!(refused.is_err(), "{alg} with {} bytes", public.len());
++    }
++
++    // A private part of the wrong length, sealed under the right key, is an
++    // error when the key is loaded, never a panic.
++    let key = SigningKey::generate();
++    for (alg, sealed_len) in [("ES384", 32), ("ES384", 47), ("ES384", 49), ("EdDSA", 48)] {
++        sqlx::query("delete from signing_keys")
++            .execute(store.pool())
++            .await
++            .unwrap();
++        let public = match alg {
++            "ES384" => key.public().key,
++            _ => {
++                SigningKey::generate_with(SigningAlgorithm::EdDsa)
++                    .public()
++                    .key
++            }
++        };
++        sqlx::query(
++            "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
++             values ('0123456789abcdef', $1, $2, $3, $4)",
++        )
++        .bind(alg)
++        .bind(sb.seal(&vec![9u8; sealed_len]))
++        .bind(public)
++        .bind(t - Duration::hours(1))
++        .execute(store.pool())
++        .await
++        .unwrap();
++        let err = store.active_signing_key(&sb, t).await.unwrap_err();
++        // Nothing of the key in the message.
++        assert!(!err.to_string().contains("0909"), "{err}");
++    }
++
++    // A public key row whose point is not on the curve is an error too, in
++    // the published keys and in the snapshot the hooks load.
++    sqlx::query("delete from signing_keys")
++        .execute(store.pool())
++        .await
++        .unwrap();
++    let mut off_curve = vec![4u8];
++    off_curve.extend([1u8; 96]);
++    sqlx::query(
++        "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
++         values ('0123456789abcdef', 'ES384', $1, $2, $3)",
++    )
++    .bind(sb.seal(&[9; 48]))
++    .bind(off_curve)
++    .bind(t - Duration::hours(1))
++    .execute(store.pool())
++    .await
++    .unwrap();
++    assert!(store.published_keys(t).await.is_err());
++    assert!(store.auth_snapshot(t).await.is_err());
++}
++
+ #[tokio::test]
+ async fn concurrent_rotations_make_one_key() {
+     let (store, sb) = common::store().await;
+     let t = t0();
+     let (a, b) = tokio::join!(
+         store.rotate_signing_key(&sb, t, false),
+         store.rotate_signing_key(&sb, t, false)
+     );
+     assert_eq!(
+         [a.unwrap(), b.unwrap()]
+diff --git a/docs/a2a-agents.md b/docs/a2a-agents.md
+index bc7556f..b8f8980 100644
+--- a/docs/a2a-agents.md
++++ b/docs/a2a-agents.md
+@@ -193,23 +193,23 @@ printable ASCII of at most 8 KiB, so it is one header line. A credential
+ belongs to the catalog entry, so every environment that lists the agent
+ sends it.
+ 
+ ### Telling the agent who calls
+ 
+ With `caller_identity: true` in its entry, an agent gets `x-sekisho-caller`:
+ a signed token that says who is calling, so it can serve each person their
+ own data. Without it the agent sees only Sekisho. Sekisho overwrites the
+ header on every call, so a caller can't forge it.
+ 
+-The token is a JWT: algorithm `EdDSA`, header `typ` `sekisho-caller+jwt`, and
+-a `kid` naming one of the keys in Sekisho's JWKS at
+-`SEKISHO_PUBLIC_URL/oauth/jwks`. It lasts 120 seconds and holds:
++The token is a JWT: algorithm `ES384` (ECDSA on P-384 with SHA-384), header
++`typ` `sekisho-caller+jwt`, and a `kid` naming one of the keys in Sekisho's
++JWKS at `SEKISHO_PUBLIC_URL/oauth/jwks`. It lasts 120 seconds and holds:
+ 
+ | Claim | Is |
+ |---|---|
+ | `iss` | `SEKISHO_PUBLIC_URL` |
+ | `sub` | The person's user ID |
+ | `aud` | The agent's URL, exactly as its catalog entry has it |
+ | `env` | The environment the call was made in |
+ | `key` | The environment key's ID, when a key made the call |
+ | `iat`, `exp` | Issue and expiry, 120 seconds apart |
+ | `jti` | Unique to the token, for an agent that wants to refuse a replay |
+@@ -223,28 +223,38 @@ import jwt  # PyJWT, with the cryptography package
+ 
+ ISSUER = "https://sekisho.example.com"        # SEKISHO_PUBLIC_URL
+ MY_URL = "https://agents.example.com/billing"  # the entry's url, exactly
+ keys = jwt.PyJWKClient(f"{ISSUER}/oauth/jwks")
+ 
+ def caller(token: str) -> dict:
+     if jwt.get_unverified_header(token).get("typ") != "sekisho-caller+jwt":
+         raise PermissionError("not a caller token")
+     key = keys.get_signing_key_from_jwt(token).key
+     return jwt.decode(
+-        token, key, algorithms=["EdDSA"],
++        token, key, algorithms=["ES384"],
+         audience=MY_URL, issuer=ISSUER,
+         options={"require": ["exp", "iss", "aud", "sub"]},
+     )
+ ```
+ 
+ Without the `typ` check, a session token Sekisho signed for someone could
+ pass as a caller token; without `aud`, a token made for another agent could.
++Name the algorithm in `algorithms`, as above, and never read it from the
++token.
++
++**An agent that pinned `EdDSA` must change to `ES384`.** Sekisho's keys were
++Ed25519 before this release. Upgrading makes an ES384 key that signs a minute
++after the first `sekisho serve` starts, and a server keeps the key it signs
++with for up to 30 seconds more, so for about a minute and a half after an
++upgrade a caller token may still be `EdDSA`. An agent that
++allows both for that long (`algorithms=["ES384", "EdDSA"]` in the sample
++above) sees no failed call, and can drop `EdDSA` afterwards.
+ The signing key is read at most every 30 seconds, so a key that was just
+ retired may still sign for up to 30 seconds; Sekisho keeps retired keys in
+ the JWKS for longer than a token lives. A `ListTasks` call arrives only for an
+ agent that was given this.
+ 
+ ## While a call runs
+ 
+ A call is checked when it starts and again while it streams, as for the
+ [other routes](gateway.md#while-a-request-runs): a key that is revoked, suspended or expires, or a
+ person who loses access, cuts the stream about a second later, and so does
+diff --git a/docs/people-and-sign-in.md b/docs/people-and-sign-in.md
+index 26ed1c6..888372e 100644
+--- a/docs/people-and-sign-in.md
++++ b/docs/people-and-sign-in.md
+@@ -96,41 +96,58 @@ than ending sessions, so **remove someone who leaves by
+ 
+ While Dex can't be reached, signing in and refreshing answer 503 and
+ change nothing; they never succeed unchecked.
+ 
+ On the gateway, a session that ends (logout, revocation, disabling,
+ offboarding) cuts that person's running streams about a second later. An
+ access token that merely expires during a stream doesn't cut it.
+ 
+ ### Checking a session token
+ 
+-An access token is a JWT signed with EdDSA (Ed25519), with a `kid` in its
+-header and these claims:
++An access token is a JWT signed with ES384 (ECDSA on P-384 with SHA-384,
++RFC 7518), with a `kid` in its header and these claims:
+ 
+ | Claim | Value |
+ |---|---|
+ | `iss` | `SEKISHO_PUBLIC_URL` |
+ | `aud` | `sekisho`; for an [MCP client](mcp.md#signing-in), or a token [exchanged](#a-token-for-one-mcp-endpoint) for one, that one endpoint |
+ | `sub` | the person's user ID |
+ | `sid` | the session's ID |
+ | `client_id` | the client that signed in, such as `sekisho-cli` |
+ | `iat`, `exp` | issued at, and an hour later; Sekisho allows no leeway |
+ 
+-The public keys are at `/oauth/jwks`. A valid signature isn't the whole
+-check: Sekisho also refuses a token whose session has ended or whose person
+-is disabled, which only Sekisho knows.
++The public keys are at `/oauth/jwks`, each as an EC key on P-384 with exactly
++these members: `kty` `EC`, `crv` `P-384`, `use` `sig`, `alg` `ES384`, `kid`,
++and `x` and `y` of 48 bytes each (64 base64url characters, leading zeros
++kept). The signature is the fixed 96 bytes RFC 7518 describes, not DER. A
++client takes the algorithm from the key it finds by `kid`, never from the
++token's header: a token whose `alg` isn't its key's is refused, as are
++`none` and every other algorithm. A valid signature isn't the whole check:
++Sekisho also refuses a token whose session has ended or whose person is
++disabled, which only Sekisho knows. A token whose signature was checked is
++remembered by the hooks until it expires or its key stops being published
++(up to 10,000 tokens), so one model call is not checked twice; the session
++and the person are still checked on every request.
+ 
+ Sekisho rotates the signing key every 30 days by itself: the new key is
+ published a minute before it signs, and a retired key stays published for
+ 65 minutes, past the last token it signed. `POST
+ /api/v1/signing-keys/rotate` rotates it now, the same way.
+ 
++Each signing key records its algorithm, so the next change of algorithm is a
++rotation too. Installs from before ES384 signed with Ed25519 (`EdDSA`): the
++first `sekisho serve` after the upgrade makes an ES384 key at once, it signs
++a minute later, and the Ed25519 key stays published for 65 minutes after
++that, so a session that started before the upgrade keeps working: its access
++token verifies until it expires, and its next refresh gets an ES384 one.
++Nobody signs in again.
++
+ ## The first admin
+ 
+ A new install has no one. Open `/setup`, give the bootstrap token
+ (`SEKISHO_BOOTSTRAP_TOKEN`) with an email, a name and a password, and that
+ local account becomes the first admin. `/setup` works only until then.
+ 
+ An operator who has lost every admin can run `sekisho admin-link --email
+ <email>` on a machine with the database settings. It prints a one-time
+ link that makes that local account an admin, and needs nothing from Dex.
+ 
+diff --git a/docs/running.md b/docs/running.md
+index f3912dc..e184c70 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -3,21 +3,21 @@
+ There is no packaged install yet: the Docker Compose file for trying
+ Sekisho and the Helm chart come later in release 1. Today Sekisho runs from
+ its `Dockerfile`, and `e2e/docker-compose.yml`, which the end-to-end tests
+ use, is a complete working example. It is built for the tests (with a test
+ route and a mock model), so copy its shape, not its secrets.
+ 
+ ## What it needs
+ 
+ | Part | Version | Notes |
+ |---|---|---|
+-| PostgreSQL | 19 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade |
++| PostgreSQL | 19 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. **Upgrade every replica together:** the first `serve` after the upgrade makes an ES384 signing key, which an older replica can't read: it can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, until it is upgraded |
+ | [Dex](https://github.com/dexidp/dex) | v2.46.1 | Run it with `DEX_API_CONNECTORS_CRUD=true`, or Sekisho can't manage identity providers. Its gRPC API must be on, and `enablePasswordDB: true` for local accounts. Use PostgreSQL storage: with Dex's in-memory storage, a local account's refresh hangs. Sekisho registers its own client with Dex (`sekisho`), so Dex's config needs none |
+ | [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 with two fixes | Use `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-1`, built from [this branch](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1); it isn't an official agentgateway release. Its fixes: it doesn't miss a config written while it loads one, and an MCP server gets its own address in `Host`. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts. MCP sessions need `SESSION_KEY`, the same on every gateway. It also listens on port 3001 of its own loopback address, so nothing else beside it may use that port or be let onto that loopback |
+ | `git` | 2.37 or later | On the server, which runs it to read catalog sources; the image has it. 2.37 brought `http.curloptResolve`, which Sekisho uses to pin each Git host to the addresses it checked: an older `git` ignores it, so with one every sync fails, saying so |
+ 
+ `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` keeps agentgateway on Bedrock's
+ Converse API. Without it, agentgateway v1.8 calls Bedrock's native
+ endpoints, which need other IAM permissions, and Sekisho's checks of which
+ client API reaches which model no longer match what the gateway does.
+ 
+ Sekisho reaches some places itself, so the server needs outbound HTTPS to
+diff --git a/crates/sekisho-store/migrations/0021_signing_key_algorithms.sql b/crates/sekisho-store/migrations/0021_signing_key_algorithms.sql
+new file mode 100644
+index 0000000..3afd809
+--- /dev/null
++++ b/crates/sekisho-store/migrations/0021_signing_key_algorithms.sql
+@@ -0,0 +1,27 @@
++-- Sekisho plan 5b: each signing key records its algorithm (D327, D343).
++--
++-- Keys made before this migration are Ed25519 ('EdDSA'). New keys are ES384
++-- (ECDSA over P-384 with SHA-384, RFC 7518 section 3.4): the switch is a
++-- rotation, made when the server starts, and the last Ed25519 key stays
++-- published until the tokens it signed have expired.
++--
++-- public_x holds the public key: 32 bytes for EdDSA; for ES384 the 97-byte
++-- uncompressed SEC1 point (0x04, then x and y at 48 bytes each).
++-- seed_ciphertext is the sealed private part: the 32-byte Ed25519 seed or
++-- the 48-byte P-384 scalar. Its length is checked when it is opened.
++--
++-- A replica running the version before this one can't read an ES384 key:
++-- upgrade every replica before the first new server starts (docs/running.md).
++
++ALTER TABLE signing_keys
++    ADD COLUMN alg text NOT NULL DEFAULT 'EdDSA'
++    CONSTRAINT signing_keys_alg_check CHECK (alg IN ('EdDSA', 'ES384'));
++-- Inserts must name the algorithm.
++ALTER TABLE signing_keys ALTER COLUMN alg DROP DEFAULT;
++
++ALTER TABLE signing_keys DROP CONSTRAINT signing_keys_public_x_check;
++ALTER TABLE signing_keys
++    ADD CONSTRAINT signing_keys_public_key_length CHECK (
++        (alg = 'EdDSA' AND length(public_x) = 32)
++        OR (alg = 'ES384' AND length(public_x) = 97 AND get_byte(public_x, 0) = 4)
++    );

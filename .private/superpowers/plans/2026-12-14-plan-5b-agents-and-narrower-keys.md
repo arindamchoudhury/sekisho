@@ -261,7 +261,7 @@ first: it lists every file, the schema, the measured costs and the tests.
 - `Store::rotate_signing_key(force: bool, now)` also rotates when the
   newest unretired key's algorithm isn't `SIGNING_ALGORITHM`.
 
-- [ ] **Step 1: Write the failing core tests** (note, "Tests the
+- [x] **Step 1: Write the failing core tests** (note, "Tests the
   implementer must add" 1–6): `es384_known_answer_matches_rfc6979`
   (A.2.6's key gives the JWK `x`, `y`, and signing `"sample"` gives the
   note's 96-byte `r‖s`); `jwk_has_exactly_the_expected_members` (`kty, crv,
@@ -275,16 +275,16 @@ first: it lists every file, the schema, the measured costs and the tests.
   `Invalid`); `same_kid_forgery_is_invalid`; and every existing claim case
   (`iss`, `aud`, aud list, missing `sid`, `typ`, expiry, expired and
   forged) re-run with ES384, errors never quoting token pieces.
-- [ ] **Step 2: Run** `cargo test -p sekisho-core` in WSL2. Expected: FAIL
+- [x] **Step 2: Run** `cargo test -p sekisho-core` in WSL2. Expected: FAIL
   to compile or fail.
-- [ ] **Step 3: Implement** the interfaces above in `sekisho-core`.
+- [x] **Step 3: Implement** the interfaces above in `sekisho-core`.
   `DecodingKey::from_ec_der` takes the SEC1 point, not SPKI DER. Generate
   the key with `os_random::<48>()` and `p384::SecretKey::from_slice`
   (retry in the negligible case it is out of range); the signature is the
   fixed 96-byte `r‖s` jsonwebtoken makes. `verify` reads `decode_header`,
   requires `typ` and `kid`, looks the key up, **requires `header.alg ==
   key.alg.jwt()`**, then validates with exactly that one algorithm.
-- [ ] **Step 4: Write the failing store tests** (note, tests 7 and 8):
+- [x] **Step 4: Write the failing store tests** (note, tests 7 and 8):
   `an_eddsa_key_is_replaced_by_an_es384_key` (startup rotation after the
   upgrade publishes an ES384 key at once, signing 60 s later; the EdDSA key
   signs until then, stays published 65 minutes, and is gone after the next
@@ -293,7 +293,7 @@ first: it lists every file, the schema, the measured costs and the tests.
   `crates/sekisho-auth` `a_session_started_before_the_switch_keeps_working`
   (its EdDSA access token verifies until it expires; its refresh gets an
   ES384 one).
-- [ ] **Step 5: Migration `0021_signing_key_algorithms.sql`:** add
+- [x] **Step 5: Migration `0021_signing_key_algorithms.sql`:** add
   `alg text NOT NULL` (existing rows `'EdDSA'`, then no default; `CHECK (alg
   IN ('EdDSA','ES384'))`); replace the 32-byte check on `public_x` with
   one per algorithm (EdDSA 32 bytes; ES384 97 bytes starting `0x04`); the
@@ -301,20 +301,20 @@ first: it lists every file, the schema, the measured costs and the tests.
   the generated constraint name in a test database first. Update
   `signing_keys.rs` (`insert`, `published`, the active-key load, the
   rotation condition) and its module docs. Run Step 4's tests.
-- [ ] **Step 6: Callers.** Fix every compile error and hand-parse of the
+- [x] **Step 6: Callers.** Fix every compile error and hand-parse of the
   JWKS (`PublicKey::from_jwk`): `sekisho-auth` (dex tests, `oauth.rs`
   asserting `EC`/`P-384`/`ES384`), `sekisho-hooks` tests (the same-kid
   forgery tests build an ES384 key), `sekisho-server`, `sekisho-testkit`,
   `sekisho-e2e/tests/a2a.rs`. Add `jwks_publishes_an_ec_p384_key` to the
   e2e people suite.
-- [ ] **Step 7: The verified-token cache.** Test first:
+- [x] **Step 7: The verified-token cache.** Test first:
   `a_verified_token_is_not_verified_twice` (a counter), `a_cached_token_is_
   refused_after_its_session_ends`, `a_cached_token_is_dropped_when_its_key_
   retires`, `the_cache_is_bounded`. Then use it in
   `credential::authenticate` (and the `ext_proc` path). Run the e2e
   `people` suite's `session_hooks_add_under_5ms_median` in WSL2, alone, a
   handful of times: it must stay green; if not, stop and tell the user.
-- [ ] **Step 8: Docs** as listed; design wording that says "from plan 5b"
+- [x] **Step 8: Docs** as listed; design wording that says "from plan 5b"
   becomes "ES384" (`decisions.tsv` patterns on D83 and D266 match the old
   wording: update them with it). Run `pin-versions.sh --lock --since HEAD`.
 - [ ] **Step 9:** `cargo fmt --check`, clippy, `cargo test --workspace`,
@@ -346,23 +346,23 @@ carry on with Task 3 meanwhile and come back.
   key_shares: Vec<{group: u16, len: usize}>}`; `GET /_tls/hellos` on
   `:8000` returns them as JSON.
 
-- [ ] **Step 1: Write the parser's unit tests** in the testkit on a
+- [x] **Step 1: Write the parser's unit tests** in the testkit on a
   captured ClientHello (built with rustls' client in the test): groups,
   key shares and SNI are read; a truncated or oversized record is refused
   without a panic.
-- [ ] **Step 2: Write the e2e test** in `hosts.rs`,
+- [x] **Step 2: Write the e2e test** in `hosts.rs`,
   `the_gateway_offers_the_hybrid_key_exchange_first`: an
   `openai_compatible` provider at `https://mock-model:8443/v1`
   (`allow_private_network`); one chat call (any 5xx is fine); then read
   `/_tls/hellos` and assert for SNI `mock-model`: `supported_groups[0] ==
   0x11EC`, `key_shares[0] == {0x11EC, 1216}`, and a `0x001D` share of 32
   bytes is also present.
-- [ ] **Step 3: Implement the recorder** (about 80 lines, bounds-checked)
+- [x] **Step 3: Implement the recorder** (about 80 lines, bounds-checked)
   and wire the port. **Run the e2e test against `1.8.1-1`** on a fresh
   stack: it must FAIL (first share `0x001D`). That shows it bites.
-- [ ] **Step 4:** Ask, then commit the recorder and test:
+- [x] **Step 4:** Ask, then commit the recorder and test:
   `test(e2e): record what the gateway offers in a TLS handshake`.
-- [ ] **Step 5 (with the user's yes, in the fork's worktree):** `git
+- [x] **Step 5 (with the user's yes, in the fork's worktree):** `git
   cherry-pick -x bb98295b` onto `sekisho/v1.8.1` (head `7c706b39`) and run
   the fork's checks that its CI runs. **The user** pushes the branch and the
   tag `sekisho-v1.8.1-2` (never a `v*.*.*` tag) to
@@ -370,10 +370,10 @@ carry on with Task 3 meanwhile and come back.
   workflow (its first run with the Node 24 actions), and reads the **index**
   digest (`docker buildx imagetools inspect
   ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2`).
-- [ ] **Step 6: Pin** `e2e/docker-compose.yml` to
+- [x] **Step 6: Pin** `e2e/docker-compose.yml` to
   `…:1.8.1-2@sha256:<index digest>`; update the other files above and the
   fork's head and tag in `CLAUDE.local.md`. Run the new e2e test: PASS.
-- [ ] **Step 7:** Run every e2e suite once in WSL2 on a fresh stack (`scale`
+- [x] **Step 7:** Run every e2e suite once in WSL2 on a fresh stack (`scale`
   last). Record D344 in the SKILL.md "after a bump" list: re-run the hybrid
   test, and drop the patch at the first release that carries #4670. Ask,
   then commit `build: gateway 1.8.1-2 offers the hybrid key exchange first

@@ -257,9 +257,10 @@ flowchart TB
   its config schema and price catalog are byte-identical to v1.8.0's, so
   facts read at v1.8.0 hold for it. Plan 5's Task 1 stays on v1.8.0 only
   if v1.8.1's image isn't published. **From 2026-12-08 the image is the
-  patched fork's `1.8.1-1` (decided, D310):** v1.8.1 with the config watch
-  fix (agentgateway/agentgateway#4429) and an MCP server's own address in
-  `Host`.
+  patched fork's `1.8.1-1` (decided, D310), and from plan 5b's Task 2 its
+  `1.8.1-2` (D331):** v1.8.1 with the config watch fix
+  (agentgateway/agentgateway#4429), an MCP server's own address in `Host`,
+  and upstream #4670 (the hybrid X25519MLKEM768 key exchange offered first).
 - **Dex.** The sign-in layer behind Sekisho's OAuth server: local accounts and
   every external identity provider (section 9.1). It runs as its own
   container, managed by Sekisho through Dex's gRPC API.
@@ -404,9 +405,13 @@ migrations **(our call** on the libraries).
   no check, and by default it removes the token the stream hook reads. MCP
   routes are checked the same way (below, D251).
 - **Sessions (our calls, 2026-11-12, plan 2).**
-  - Access tokens are Ed25519 (EdDSA) JWTs naming the user and the session;
-    from plan 5b they are ES384 JWTs **(decided, 2026-12-12, D327)**, each
-    key recording its algorithm, the switch made by a rotation. **How (our
+  - Access tokens are ES384 JWTs naming the user and the session
+    **(decided, 2026-12-12, D327; Ed25519 (EdDSA) until plan 5b's first
+    task)**, each key recording its algorithm, the switch made by a
+    rotation: the first `serve` after the upgrade rotates out an unretired
+    key whose algorithm isn't ES384, as a forced rotation does, so the
+    ES384 key signs a minute later and the Ed25519 key stays published 65
+    minutes after that. **How (our
     calls, 2026-12-14, D343):** `jsonwebtoken` 11.1.0 with `p384` 0.13.1;
     the algorithm comes from the stored key, never from a token's header;
     ES384 costs about 1.7 ms to sign and 1.1 ms to verify against 40 µs for
@@ -1754,7 +1759,7 @@ migrations **(our call** on the libraries).
   company, so people aren't named to every agent. An agent without it sees
   one caller, so Sekisho refuses its list-tasks method. An end-to-end test
   shows the token reaching the agent. **How (our call, D266):** a 120 s
-  EdDSA token in `x-sekisho-caller` (ES384 from plan 5b, D327), so `Authorization` stays free for the
+  ES384 token in `x-sekisho-caller` (D327; EdDSA until plan 5b), so `Authorization` stays free for the
   agent's own credential. It uses the session-token keys and JWKS, has
   `typ: sekisho-caller+jwt` and the entry's URL as `aud`, and holds the
   user ID, the environment and a key's ID, but no email, name or groups.
@@ -4091,7 +4096,7 @@ Each joins the later item it extends, so it shares that item's design work:
   - session tokens are checked by Sekisho's `extAuthz` on model routes, not
     by agentgateway's `jwtAuth`, and `extAuthz` names the person each charge
     goes to;
-  - session tokens are Ed25519 JWTs (ES384 from plan 5b, D327); signing
+  - session tokens are ES384 JWTs (D327; Ed25519 until plan 5b); signing
     keys rotate every 30 days and on demand, and a new key is published a
     minute before it signs;
   - refresh tokens rotate on every use; a session ends after 30 days
