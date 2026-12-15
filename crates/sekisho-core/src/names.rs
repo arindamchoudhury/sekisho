@@ -141,6 +141,14 @@ name_type!(
     SLUG_RULE
 );
 name_type!(
+    /// An agent's name (a service account, D334), unique across the install.
+    /// The same rule as a group's.
+    AgentName,
+    "agent",
+    is_slug,
+    SLUG_RULE
+);
+name_type!(
     /// The ID of an identity provider's connector at Dex, such as `github`.
     ConnectorId,
     "connector",
@@ -219,6 +227,29 @@ mod tests {
         for bad in ["", "-x", ".x", "/x", "a b", "é", &"a".repeat(129)] {
             assert!(ModelName::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn agent_names_follow_the_group_rule() {
+        for good in ["a", "0", "report-writer", "bot2", &"a".repeat(63)] {
+            assert_eq!(AgentName::parse(good).unwrap().as_str(), good);
+        }
+        for bad in [
+            "",
+            "Bot",
+            "-x",
+            "x-",
+            "a_b",
+            "a/b",
+            "a b",
+            "é",
+            "bot\n",
+            &"a".repeat(64),
+        ] {
+            assert!(AgentName::parse(bad).is_err(), "{bad:?}");
+        }
+        let refused = AgentName::parse("Bot").unwrap_err().to_string();
+        assert!(refused.contains("invalid agent name"), "{refused}");
     }
 
     #[test]

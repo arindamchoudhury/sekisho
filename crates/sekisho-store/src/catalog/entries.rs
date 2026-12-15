@@ -16,6 +16,7 @@ use super::{
 };
 use crate::error::{FieldError, bad_column, check};
 use crate::notify::{ChangeKind, notify};
+use crate::users::agent_cannot;
 use crate::{Result, Store, StoreError};
 
 const MAX_REASON: usize = 500;
@@ -322,18 +323,20 @@ impl Store {
         let id = self.entry_id(key).await?;
         let mut tx = self.pool.begin().await?;
         // Users before entries, as offboarding locks them.
-        let disabled: Option<bool> =
-            sqlx::query_scalar("select disabled_at is not null from users where id = $1 for share")
-                .bind(owner)
-                .fetch_optional(&mut *tx)
-                .await?;
+        let disabled: Option<(bool, bool)> = sqlx::query_as(
+            "select disabled_at is not null, kind = 'agent' from users where id = $1 for share",
+        )
+        .bind(owner)
+        .fetch_optional(&mut *tx)
+        .await?;
         match disabled {
             None => check(vec![FieldError::new("owner", format!("no user {owner}"))])?,
-            Some(true) => check(vec![FieldError::new(
+            Some((_, true)) => check(vec![agent_cannot("owner", "own a catalog entry")])?,
+            Some((true, false)) => check(vec![FieldError::new(
                 "owner",
                 format!("{owner} is disabled"),
             )])?,
-            Some(false) => {}
+            Some((false, false)) => {}
         }
         let updated = sqlx::query("update catalog_entries set owner_id = $2 where id = $1")
             .bind(id)

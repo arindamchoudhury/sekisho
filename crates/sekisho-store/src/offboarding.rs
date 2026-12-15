@@ -13,6 +13,7 @@ use crate::catalog::{EntryKey, entry_kind, entry_name, source_name};
 use crate::error::{FieldError, bad_column};
 use crate::notify::{ChangeKind, notify};
 use crate::sessions::end_user_sessions;
+use crate::users::agent_cannot;
 use crate::{Result, Store, StoreError};
 use crate::{dex_tokens, setup_links};
 
@@ -59,19 +60,26 @@ impl Store {
         // order, so concurrent saves and offboardings can't deadlock.
         let mut ids = vec![*user];
         ids.extend(new_owner.filter(|n| n != user));
-        let people: Vec<(Uuid, Option<String>, bool)> = sqlx::query_as(
-            "select id, dex_subject, disabled_at is not null from users \
+        let people: Vec<(Uuid, Option<String>, bool, bool)> = sqlx::query_as(
+            "select id, dex_subject, disabled_at is not null, kind = 'agent' from users \
              where id = any($1) order by id for update",
         )
         .bind(&ids)
         .fetch_all(&mut *tx)
         .await?;
-        let dex_subject = people
+        let this = people
             .iter()
             .find(|p| p.0 == *user)
-            .ok_or(StoreError::NotFound)?
-            .1
-            .clone();
+            .ok_or(StoreError::NotFound)?;
+        if this.3 {
+            // Disabling is how an agent is stopped; offboarding names new
+            // owners and ends sessions, which are for people.
+            return Err(StoreError::Validation(vec![FieldError::new(
+                "user",
+                "an agent can't be offboarded; disable it instead",
+            )]));
+        }
+        let dex_subject = this.1.clone();
         let owned: Vec<String> =
             sqlx::query_scalar("select name from environments where owner_id = $1 order by name")
                 .bind(user)
@@ -146,7 +154,13 @@ impl Store {
             }
             Some(n) => match people.iter().find(|p| p.0 == n) {
                 None => return Err(refuse(format!("no user {n}"))),
-                Some((_, _, true)) => return Err(refuse(format!("{n} is disabled"))),
+                Some((_, _, _, true)) => {
+                    return Err(StoreError::Validation(vec![agent_cannot(
+                        "new_owner",
+                        "be the new owner of what a person owned",
+                    )]));
+                }
+                Some((_, _, true, false)) => return Err(refuse(format!("{n} is disabled"))),
                 Some(_) => {}
             },
         }

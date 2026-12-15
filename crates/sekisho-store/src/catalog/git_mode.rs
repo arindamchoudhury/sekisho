@@ -13,6 +13,7 @@ use super::sources::open_token;
 use super::{NewSource, Source, SourcePatch};
 use crate::error::{FieldError, check};
 use crate::notify::{ChangeKind, notify};
+use crate::users::agent_cannot;
 use crate::{Result, Store, StoreError};
 
 const MAX_TOKEN: usize = 4096;
@@ -53,6 +54,15 @@ impl Store {
         settings: GitModeSettings,
         actor: Uuid,
     ) -> Result<GitMode> {
+        // The environments it creates are the actor's: never an agent's.
+        let agent: Option<bool> =
+            sqlx::query_scalar("select kind = 'agent' from users where id = $1")
+                .bind(actor)
+                .fetch_optional(&self.pool)
+                .await?;
+        if agent == Some(true) {
+            check(vec![agent_cannot("enabled_by", "turn on Git mode")])?;
+        }
         let token = settings.github_token.as_str();
         if token.is_empty()
             || token.len() > MAX_TOKEN

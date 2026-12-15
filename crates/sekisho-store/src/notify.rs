@@ -35,10 +35,13 @@ pub enum ChangeKind {
     McpServers,
     /// People's MCP connections, which don't.
     McpConnections,
+    /// Agents, who may Run, Call and Manage them, and their A2A links
+    /// (D334, D335).
+    Agents,
 }
 
 impl ChangeKind {
-    pub const ALL: [ChangeKind; 11] = [
+    pub const ALL: [ChangeKind; 12] = [
         ChangeKind::Providers,
         ChangeKind::Models,
         ChangeKind::Environments,
@@ -50,6 +53,7 @@ impl ChangeKind {
         ChangeKind::Catalog,
         ChangeKind::McpServers,
         ChangeKind::McpConnections,
+        ChangeKind::Agents,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -65,6 +69,7 @@ impl ChangeKind {
             ChangeKind::Catalog => "catalog",
             ChangeKind::McpServers => "mcp_servers",
             ChangeKind::McpConnections => "mcp_connections",
+            ChangeKind::Agents => "agents",
         }
     }
 

@@ -69,13 +69,20 @@ impl Store {
         let token = random_secret();
         let expires_at = now + SETUP_LINK_LIFETIME;
         let mut tx = self.pool.begin().await?;
-        let known: Option<Uuid> =
-            sqlx::query_scalar("select id from users where id = $1 for share")
+        let kind: Option<String> =
+            sqlx::query_scalar("select kind from users where id = $1 for share")
                 .bind(user)
                 .fetch_optional(&mut *tx)
                 .await?;
-        if known.is_none() {
-            return Err(StoreError::NotFound);
+        match kind.as_deref() {
+            None => return Err(StoreError::NotFound),
+            // A link makes a local account, and an agent has no sign-in.
+            Some("agent") => {
+                return Err(StoreError::Validation(vec![crate::users::agent_cannot(
+                    "user", "sign in",
+                )]));
+            }
+            Some(_) => {}
         }
         sqlx::query("delete from setup_links where user_id = $1 and used_at is null")
             .bind(user)

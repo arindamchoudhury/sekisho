@@ -13,6 +13,7 @@ use super::{
 };
 use crate::error::{FieldError, bad_column, check, is_unique_violation};
 use crate::notify::{ChangeKind, notify};
+use crate::users::agent_cannot;
 use crate::{Result, Store, StoreError};
 
 /// Every source's columns, its latest sync, whether its latest successful
@@ -129,6 +130,15 @@ impl Store {
         check(errors)?;
         let sealed = new.token.as_ref().map(|t| secret_box.seal(t.as_bytes()));
         let mut tx = self.pool.begin().await?;
+        // Users before sources. Its entries are the adder's: never an agent's.
+        let agent: Option<bool> =
+            sqlx::query_scalar("select kind = 'agent' from users where id = $1 for share")
+                .bind(actor)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if agent == Some(true) {
+            check(vec![agent_cannot("added_by", "add a catalog source")])?;
+        }
         sqlx::query(
             "insert into catalog_sources (name, kind, url, git_ref, folder, username, \
              sealed_token, allow_private_network, added_by) \
@@ -259,6 +269,16 @@ impl Store {
             .map(|e| format!("environment {e}"))
             .collect();
         users.extend(super::toolkits::toolkits_using_source(&mut tx, id).await?);
+        // An agent's address stays: removing it would open its entry to anyone
+        // in the environments that list it, should the source come back.
+        let agents: Vec<String> = sqlx::query_scalar(
+            "select a.name from agents a join catalog_entries c on c.id = a.entry_id \
+             where c.source_id = $1 order by a.name",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        users.extend(agents.into_iter().map(|a| format!("agent {a}")));
         if !users.is_empty() {
             return Err(StoreError::InUse(users.join(", ")));
         }

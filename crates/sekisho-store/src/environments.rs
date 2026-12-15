@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::catalog::{EntryKey, entry_kind, entry_name, source_name, toolkits};
 use crate::error::{FieldError, bad_column, check};
 use crate::notify::{ChangeKind, notify};
+use crate::users::agent_cannot;
 use crate::{Result, Store, StoreError};
 
 /// What an admin sets on an environment. Lists keep their order.
@@ -725,11 +726,12 @@ impl Store {
         let owner = spec.owner.or(stored.and_then(|(_, o)| o)).unwrap_or(actor);
         // Locked before the environment (users before environments, as in
         // offboarding), so offboarding the owner waits for this save.
-        let owner_disabled: Option<bool> =
-            sqlx::query_scalar("select disabled_at is not null from users where id = $1 for share")
-                .bind(owner)
-                .fetch_optional(&mut *tx)
-                .await?;
+        let owner_state: Option<(bool, bool)> = sqlx::query_as(
+            "select disabled_at is not null, kind = 'agent' from users where id = $1 for share",
+        )
+        .bind(owner)
+        .fetch_optional(&mut *tx)
+        .await?;
         // The share lock makes a concurrent delete_model of a listed model
         // wait, then find this environment and refuse.
         let rows = sqlx::query(
@@ -751,10 +753,13 @@ impl Store {
             );
         }
         let mut errors = validate(&spec, &known);
-        match owner_disabled {
+        match owner_state {
             None => errors.push(FieldError::new("owner", format!("no user {owner}"))),
-            Some(true) => errors.push(FieldError::new("owner", format!("{owner} is disabled"))),
-            Some(false) => {}
+            Some((_, true)) => errors.push(agent_cannot("owner", "own an environment")),
+            Some((true, false)) => {
+                errors.push(FieldError::new("owner", format!("{owner} is disabled")))
+            }
+            Some((false, false)) => {}
         }
         let bound = bind_references(&mut tx, stored.map(|(id, _)| id), &spec, &mut errors).await?;
         if errors.is_empty() {
@@ -906,11 +911,12 @@ impl Store {
     pub async fn set_environment_owner(&self, name: &EnvName, owner: Uuid) -> Result<Environment> {
         let mut tx = self.pool.begin().await?;
         // Users before environments, as everywhere.
-        let disabled: Option<bool> =
-            sqlx::query_scalar("select disabled_at is not null from users where id = $1 for share")
-                .bind(owner)
-                .fetch_optional(&mut *tx)
-                .await?;
+        let disabled: Option<(bool, bool)> = sqlx::query_as(
+            "select disabled_at is not null, kind = 'agent' from users where id = $1 for share",
+        )
+        .bind(owner)
+        .fetch_optional(&mut *tx)
+        .await?;
         let exists: bool =
             sqlx::query_scalar("select exists (select 1 from environments where name = $1)")
                 .bind(name.as_str())
@@ -921,11 +927,12 @@ impl Store {
         }
         match disabled {
             None => check(vec![FieldError::new("owner", format!("no user {owner}"))])?,
-            Some(true) => check(vec![FieldError::new(
+            Some((_, true)) => check(vec![agent_cannot("owner", "own an environment")])?,
+            Some((true, false)) => check(vec![FieldError::new(
                 "owner",
                 format!("{owner} is disabled"),
             )])?,
-            Some(false) => {}
+            Some((false, false)) => {}
         }
         sqlx::query("update environments set owner_id = $2, updated_at = now() where name = $1")
             .bind(name.as_str())

@@ -83,6 +83,10 @@ pub async fn get(
     Path(id): Path<String>,
 ) -> Result<Json<UserBody>, ApiError> {
     let user = state.store().user(&user_id(&id)?).await?;
+    // Agents are not people: they are read under /agents.
+    if user.agent {
+        return Err(ApiError::NotFound);
+    }
     Ok(Json(UserBody::new(user, state.admin_groups())))
 }
 
@@ -111,7 +115,9 @@ pub async fn patch(
         ));
     }
     let store = state.store();
-    store.user(&id).await?;
+    if store.user(&id).await?.agent {
+        return Err(ApiError::NotFound);
+    }
     if let Some(admin) = body.admin {
         store.set_admin(&id, admin).await?;
     }
@@ -168,6 +174,9 @@ pub async fn offboard(
         return Err(ApiError::Conflict(
             "you can't offboard yourself; another admin can".into(),
         ));
+    }
+    if state.store().user(&id).await?.agent {
+        return Err(ApiError::NotFound);
     }
     let done = state
         .store()

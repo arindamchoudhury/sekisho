@@ -4,6 +4,7 @@
 //! [`ChangeKind`] in the same transaction (see [`notify`]).
 
 pub mod address;
+mod agents;
 mod budgets;
 mod catalog;
 mod consents;
@@ -33,6 +34,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 use crate::address::OwnAddresses;
 
+pub use agents::Agent;
 pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
 pub use catalog::{
     Applied, Entry, EntryKey, FileMeta, FoundEntry, GitMode, GitModeSettings, NewSource,

@@ -1034,3 +1034,44 @@ async fn sign_in_waits_for_dex_registration() {
     .await;
     assert_eq!(app.call("GET", authorize, None, None).await.status, 302);
 }
+
+#[tokio::test]
+async fn users_api_leaves_agents_out() {
+    let app = app().await;
+    let before = app.admin("GET", "/api/v1/users", None).await;
+    let people = before.body.as_array().unwrap().len();
+    let agent = app
+        .store
+        .create_agent(
+            &sekisho_core::names::AgentName::parse("bot").unwrap(),
+            "",
+            app.owner,
+        )
+        .await
+        .unwrap();
+    // Agents aren't people: not listed, and not found as one to read, change
+    // or offboard.
+    let after = app.admin("GET", "/api/v1/users", None).await;
+    assert_eq!(
+        after.body.as_array().unwrap().len(),
+        people,
+        "{}",
+        after.text
+    );
+    let one = format!("/api/v1/users/{}", agent.id);
+    for (method, path, body) in [
+        ("GET", one.clone(), None),
+        ("PATCH", one.clone(), Some(json!({ "admin": true }))),
+        ("PATCH", one.clone(), Some(json!({ "disabled": true }))),
+        (
+            "POST",
+            format!("{one}/offboard"),
+            Some(json!({ "new_owner": null })),
+        ),
+    ] {
+        let r = app.admin(method, &path, body).await;
+        assert_eq!(r.status, 404, "{method} {path}: {}", r.text);
+    }
+    let user = app.store.user(&agent.id).await.unwrap();
+    assert!(user.agent && !user.admin && user.disabled_at.is_none());
+}

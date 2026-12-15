@@ -31,6 +31,9 @@ pub struct User {
     pub email: String,
     pub name: String,
     pub local: bool,
+    /// An agent (D334), not a person: it has no identity at Dex, is never an
+    /// admin and is left out of [`Store::list_users`].
+    pub agent: bool,
     /// A local account's user ID in Dex's password database.
     pub local_dex_user_id: Option<String>,
     /// Marked as an admin. Admin groups are applied by the server.
@@ -127,9 +130,10 @@ pub struct UserAccess {
 /// `group by u.id`.
 macro_rules! select_users {
     () => {
-        "select u.id, u.email, u.name, u.local, u.local_dex_user_id, u.admin, u.idp_groups, \
-         u.dex_subject, u.dex_connector, u.disabled_at, u.idp_refused_at, u.last_sign_in_at, \
-         u.created_at, coalesce(array_agg(g.name order by g.name) \
+        "select u.id, u.email, u.name, u.local, u.kind = 'agent' as agent, \
+         u.local_dex_user_id, u.admin, u.idp_groups, u.dex_subject, u.dex_connector, \
+         u.disabled_at, u.idp_refused_at, u.last_sign_in_at, u.created_at, \
+         coalesce(array_agg(g.name order by g.name) \
          filter (where g.id is not null), '{}') as groups \
          from users u \
          left join group_members gm on gm.user_id = u.id \
@@ -148,6 +152,7 @@ fn from_row(row: &PgRow) -> Result<User> {
         email: row.try_get("email")?,
         name: row.try_get("name")?,
         local: row.try_get("local")?,
+        agent: row.try_get("agent")?,
         local_dex_user_id: row.try_get("local_dex_user_id")?,
         admin: row.try_get("admin")?,
         idp_groups: row.try_get("idp_groups")?,
@@ -251,6 +256,12 @@ fn local_email(email: &str) -> std::result::Result<String, FieldError> {
         }
         _ => bad("must be an email address"),
     }
+}
+
+/// The refusal for an agent asked to be what only a person can be (D334):
+/// `field` names the input that held the agent's ID.
+pub(crate) fn agent_cannot(field: &str, what: &str) -> FieldError {
+    FieldError::new(field, format!("an agent can't {what}"))
 }
 
 fn check_name(errors: &mut Vec<FieldError>, name: &str) {
@@ -404,11 +415,12 @@ impl Store {
         read_user(&mut conn, id).await
     }
 
-    /// Every user, by email.
+    /// Every person, by email. Agents are not people: see
+    /// [`Store::list_agents`].
     pub async fn list_users(&self) -> Result<Vec<User>> {
         sqlx::query(concat!(
             select_users!(),
-            " group by u.id order by u.email, u.created_at"
+            " where u.kind = 'person' group by u.id order by u.email, u.created_at"
         ))
         .fetch_all(&self.pool)
         .await?
@@ -417,18 +429,26 @@ impl Store {
         .collect()
     }
 
-    /// Marks or unmarks the user as an admin.
+    /// Marks or unmarks the user as an admin. Validation on `admin` for an
+    /// agent, which is never one (D334).
     pub async fn set_admin(&self, id: &Uuid, admin: bool) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let updated = sqlx::query("update users set admin = $2 where id = $1")
+        let kind: String = sqlx::query_scalar("select kind from users where id = $1 for update")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        if admin && kind == "agent" {
+            return Err(StoreError::Validation(vec![agent_cannot(
+                "admin",
+                "be an admin",
+            )]));
+        }
+        sqlx::query("update users set admin = $2 where id = $1")
             .bind(id)
             .bind(admin)
             .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        if updated == 0 {
-            return Err(StoreError::NotFound);
-        }
+            .await?;
         notify(&mut tx, ChangeKind::Users).await?;
         tx.commit().await?;
         Ok(())
