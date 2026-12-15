@@ -1,0 +1,3202 @@
+diff --git a/crates/sekisho-core/src/agents.rs b/crates/sekisho-core/src/agents.rs
+index 0128352..8a20217 100644
+--- a/crates/sekisho-core/src/agents.rs
++++ b/crates/sekisho-core/src/agents.rs
+@@ -2,10 +2,17 @@
+ 
+ use std::collections::BTreeSet;
+ 
++use time::Duration;
+ use uuid::Uuid;
+ 
+ use crate::access::Access;
+ 
++/// The longest an agent's key lives, from the day it is made (D336).
++pub const AGENT_KEY_MAX_LIFE: Duration = Duration::days(90);
++
++/// How long a key rotated away from still works, at most (D336).
++pub const ROTATION_OVERLAP: Duration = Duration::hours(24);
++
+ /// What a person may do with an agent: Run it (use it, with keys of their
+ /// own making), Call it (reach it through its A2A address) or Manage it.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+diff --git a/crates/sekisho-hooks/src/authz.rs b/crates/sekisho-hooks/src/authz.rs
+index 5efc611..3172e7c 100644
+--- a/crates/sekisho-hooks/src/authz.rs
++++ b/crates/sekisho-hooks/src/authz.rs
+@@ -60,7 +60,7 @@ use uuid::Uuid;
+ 
+ use crate::a2a::{A2aDenied, CallerSigner, MAX_BODY, admit};
+ use crate::cache::{AuthCache, CachedEnvironment};
+-use crate::credential::{Accept, Authenticated, Refusal, authenticate, refusal};
++use crate::credential::{Accept, Authenticated, Refusal, authenticate};
+ use crate::mcp_guard::Caller;
+ use crate::ratelimit::Payer;
+ 
+@@ -178,12 +178,42 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
+         &body,
+     )
+     .await;
+-    if !decision.status().is_success() {
++    if decision.status().is_success() {
++        audit_use(&state, &decision);
++    } else {
+         tracing::debug!(path = parts.uri.path(), status = ?decision.status(), "request refused");
+     }
+     decision.into_response()
+ }
+ 
++/// Records each use of an agent's key (D336, D345): which agent, which key,
++/// who made it and in which environment. Never the secret, and nothing for
++/// anyone else's key. `target: "audit"` is how plan 6 finds these.
++fn audit_use(state: &HooksState, decision: &Decision) {
++    let (Decision::Allow { payer, env }
++    | Decision::AllowMcp { payer, env, .. }
++    | Decision::AllowA2a { payer, env, .. }) = decision
++    else {
++        return;
++    };
++    let Some(key) = payer.key.as_ref().and_then(|id| state.cache.key(id)) else {
++        return;
++    };
++    let Some(creator) = key.creator else {
++        return;
++    };
++    let agent = state.cache.user(&payer.person).and_then(|user| user.agent);
++    tracing::info!(
++        target: "audit",
++        action = "agent_key.used",
++        agent = agent.as_deref().unwrap_or("unknown"),
++        key = %key.id,
++        creator = %creator,
++        environment = %env,
++        "an agent key was used"
++    );
++}
++
+ /// The value of exactly one `Authorization` header.
+ fn single_authorization(headers: &HeaderMap) -> Option<&str> {
+     let mut values = headers.get_all(AUTHORIZATION).iter();
+@@ -307,12 +337,9 @@ async fn decide_mcp(
+             else {
+                 return Decision::Forbidden("wrong_environment");
+             };
+-            if let Some(reason) = refusal(&key, now) {
++            if let Some(reason) = state.cache.key_refusal(&key, &owner, &env, now) {
+                 return Decision::Forbidden(reason);
+             }
+-            if !can_use(&owner.access, &env.access_groups) {
+-                return Decision::Forbidden("invalid");
+-            }
+             let payer = Payer {
+                 person: owner.id,
+                 key: Some(key.id.clone()),
+@@ -437,12 +464,9 @@ async fn decide_a2a(
+             else {
+                 return Decision::Forbidden("wrong_environment");
+             };
+-            if let Some(reason) = refusal(&key, now) {
++            if let Some(reason) = state.cache.key_refusal(&key, &owner, &env, now) {
+                 return Decision::Forbidden(reason);
+             }
+-            if !can_use(&owner.access, &env.access_groups) {
+-                return Decision::Forbidden("invalid");
+-            }
+             (
+                 Payer {
+                     person: owner.id,
+@@ -536,12 +560,9 @@ async fn decide(
+             else {
+                 return Decision::Forbidden("wrong_environment");
+             };
+-            if let Some(reason) = refusal(&key, now) {
++            if let Some(reason) = state.cache.key_refusal(&key, &owner, &env, now) {
+                 return Decision::Forbidden(reason);
+             }
+-            if !can_use(&owner.access, &env.access_groups) {
+-                return Decision::Forbidden("invalid");
+-            }
+             let payer = Payer {
+                 person: owner.id,
+                 key: Some(key.id),
+@@ -613,7 +634,9 @@ fn forbidden_message(reason: &str) -> &'static str {
+         "expired" => "this key has expired",
+         "suspended" => "this key is suspended",
+         "wrong_environment" => "this key is not for this environment",
+-        "invalid" => "this key's owner may not use this environment",
++        "invalid" => {
++            "this key may not be used: its owner, or the person who made it, may not use this environment"
++        }
+         "no_access" => "you may not use this environment",
+         _ => "unknown key",
+     }
+diff --git a/crates/sekisho-hooks/src/cache.rs b/crates/sekisho-hooks/src/cache.rs
+index 90d0926..ec548c1 100644
+--- a/crates/sekisho-hooks/src/cache.rs
++++ b/crates/sekisho-hooks/src/cache.rs
+@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+ use std::time::Duration;
+ 
+-use sekisho_core::access::Access;
++use sekisho_core::access::{Access, can_use, is_admin};
++use sekisho_core::agents::{AccessGrant, AgentLevel, held};
+ use sekisho_core::formats::ProviderKind;
+ use sekisho_core::keys::EnvKeyId;
+ use sekisho_core::names::EnvName;
+@@ -41,6 +42,10 @@ pub struct CachedKey {
+     pub revoked: bool,
+     /// May use its owner's connected accounts.
+     pub personal_connections: bool,
++    /// The person who made an agent's key (D336), who must still hold Run on
++    /// the agent and use the environment for the key to work: see
++    /// [`AuthCache::key_refusal`]. `None` for everyone else's keys.
++    pub creator: Option<Uuid>,
+ }
+ 
+ /// What the hooks need to know about a person.
+@@ -50,6 +55,9 @@ pub struct CachedUser {
+     pub access: Access,
+     /// The admin's mark only; admin groups are applied by the server.
+     pub admin_mark: bool,
++    /// The agent's name when this user is an agent (D334) and not a person:
++    /// an agent never holds a level on an agent and is never an admin.
++    pub agent: Option<String>,
+ }
+ 
+ /// What the hooks need to know about an environment.
+@@ -79,6 +87,8 @@ struct Data {
+     a2a_agents: HashMap<EnvName, Vec<EnvAgent>>,
+     /// The connections that can be used now.
+     connected: HashSet<ConnectionKey>,
++    /// Who holds which level on each agent, by the agent's user ID (D335).
++    agent_grants: HashMap<Uuid, Vec<AccessGrant>>,
+     /// The reload this was read by ([`ReloadStart`]); 0 before the first.
+     start: u64,
+ }
+@@ -118,6 +128,9 @@ pub struct AuthCache {
+     /// `SEKISHO_PUBLIC_URL`, every session token's `iss`.
+     issuer: String,
+     gateway_url: String,
++    /// `SEKISHO_ADMIN_GROUPS`: members hold every level on every agent, so an
++    /// agent key's creator may be one (D336).
++    admin_groups: Vec<String>,
+ }
+ 
+ fn changes_auth(kind: ChangeKind) -> bool {
+@@ -131,6 +144,7 @@ fn changes_auth(kind: ChangeKind) -> bool {
+             | ChangeKind::Catalog
+             | ChangeKind::McpServers
+             | ChangeKind::McpConnections
++            | ChangeKind::Agents
+     )
+ }
+ 
+@@ -141,6 +155,18 @@ impl AuthCache {
+         store: &Store,
+         issuer: String,
+         gateway_url: String,
++    ) -> Result<Arc<Self>, StoreError> {
++        Self::load_with_admin_groups(store, issuer, gateway_url, Vec::new()).await
++    }
++
++    /// [`AuthCache::load`] knowing the admin groups (`SEKISHO_ADMIN_GROUPS`),
++    /// which the store doesn't: an admin holds Run on every agent, so an
++    /// agent key's creator in an admin group needs no grant (D336).
++    pub async fn load_with_admin_groups(
++        store: &Store,
++        issuer: String,
++        gateway_url: String,
++        admin_groups: Vec<String>,
+     ) -> Result<Arc<Self>, StoreError> {
+         let cache = Arc::new(Self {
+             data: RwLock::new(Arc::default()),
+@@ -152,6 +178,7 @@ impl AuthCache {
+             sweeps: AtomicU64::new(0),
+             issuer,
+             gateway_url,
++            admin_groups,
+         });
+         cache.reload(store).await?;
+         Ok(cache)
+@@ -188,6 +215,7 @@ impl AuthCache {
+                     suspended: key.suspended,
+                     revoked: key.revoked_at.is_some(),
+                     personal_connections: key.personal_connections,
++                    creator: key.creator,
+                 };
+                 (key.id, cached)
+             })
+@@ -219,6 +247,7 @@ impl AuthCache {
+                         id: u.id,
+                         access: u.access,
+                         admin_mark: u.admin_mark,
++                        agent: u.agent,
+                     };
+                     (u.id, cached)
+                 })
+@@ -232,6 +261,7 @@ impl AuthCache {
+             mcp_servers: snapshot.mcp_servers,
+             a2a_agents: snapshot.a2a_agents,
+             connected: snapshot.connected.into_iter().collect(),
++            agent_grants: snapshot.agent_grants.into_iter().collect(),
+             start,
+         });
+         {
+@@ -310,6 +340,7 @@ impl AuthCache {
+             id: user.id,
+             access: user.access(),
+             admin_mark: user.admin,
++            agent: user.agent.then(|| user.name.clone()),
+         };
+         self.loaded
+             .lock()
+@@ -318,6 +349,55 @@ impl AuthCache {
+         Ok(Some(cached))
+     }
+ 
++    /// Why `key` may not be used at `now`, if it may not: its own state, then
++    /// whether its owner may use the environment, and for an agent's key
++    /// (D336) whether its creator still may make it work. The one judgment
++    /// every path uses (models, MCP, A2A and a running stream), so none
++    /// can forget a part of it.
++    ///
++    /// An agent's key is `invalid` unless its creator exists, is a person,
++    /// isn't disabled or refused by the identity provider, holds Run on the
++    /// agent (an admin or a member of an admin group holds every level), and
++    /// may use the environment. Every other reading fails closed: a key owned
++    /// by an agent with no creator, or a creator on a person's key, is
++    /// `invalid`.
++    pub fn key_refusal(
++        &self,
++        key: &CachedKey,
++        owner: &CachedUser,
++        env: &CachedEnvironment,
++        now: OffsetDateTime,
++    ) -> Option<&'static str> {
++        if let Some(reason) = crate::credential::refusal(key, now) {
++            return Some(reason);
++        }
++        if !can_use(&owner.access, &env.access_groups) {
++            return Some("invalid");
++        }
++        match (&owner.agent, key.creator) {
++            (None, None) => None,
++            (Some(_), Some(creator)) => {
++                let usable = self.user(&creator).is_some_and(|creator| {
++                    // An agent never makes keys, whatever it holds.
++                    creator.agent.is_none()
++                        && can_use(&creator.access, &env.access_groups)
++                        && self.holds_run(&owner.id, &creator)
++                });
++                (!usable).then_some("invalid")
++            }
++            _ => Some("invalid"),
++        }
++    }
++
++    /// Whether `person` (not an agent) holds Run on the agent whose user ID
++    /// is `agent`, an admin through the mark or an admin group included.
++    fn holds_run(&self, agent: &Uuid, person: &CachedUser) -> bool {
++        let admin = is_admin(person.admin_mark, &person.access, &self.admin_groups);
++        let data = self.data();
++        let grants = data.agent_grants.get(agent).map_or(&[][..], Vec::as_slice);
++        held(grants, person.id, &person.access, admin).contains(&AgentLevel::Run)
++    }
++
+     /// Whether the session ended within the last 65 minutes.
+     pub fn session_ended(&self, id: &Uuid) -> bool {
+         self.data().ended_sessions.contains(id)
+diff --git a/crates/sekisho-hooks/src/extproc.rs b/crates/sekisho-hooks/src/extproc.rs
+index d586ccb..173bc49 100644
+--- a/crates/sekisho-hooks/src/extproc.rs
++++ b/crates/sekisho-hooks/src/extproc.rs
+@@ -26,7 +26,6 @@ use std::time::Duration;
+ 
+ use prost_types::value::Kind;
+ use sekisho_a2a::rules::A2aVersion;
+-use sekisho_core::access::can_use;
+ use sekisho_core::keys::EnvKeyId;
+ use sekisho_core::names::EnvName;
+ use sekisho_core::routes::{RouteKind, mcp_resource};
+@@ -118,12 +117,10 @@ fn stopped(
+             if let Some(reason) = refusal(&key, now) {
+                 return Some(reason);
+             }
+-            let owner_can_use = match (cache.user(&key.owner), cache.environment(&key.environment))
+-            {
+-                (Some(owner), Some(env)) => can_use(&owner.access, &env.access_groups),
+-                _ => false,
+-            };
+-            (!owner_can_use).then_some("invalid")
++            match (cache.user(&key.owner), cache.environment(&key.environment)) {
++                (Some(owner), Some(env)) => cache.key_refusal(&key, &owner, &env, now),
++                _ => Some("invalid"),
++            }
+         }
+         // The token's own expiry isn't checked again: a stream outlives it.
+         Credential::Session { user, session } => {
+diff --git a/crates/sekisho-hooks/tests/cache.rs b/crates/sekisho-hooks/tests/cache.rs
+index 360124b..a64df0e 100644
+--- a/crates/sekisho-hooks/tests/cache.rs
++++ b/crates/sekisho-hooks/tests/cache.rs
+@@ -117,6 +117,7 @@ async fn load_reflects_the_store() {
+             suspended: true,
+             revoked: false,
+             personal_connections: false,
++            creator: None,
+         })
+     );
+     assert!(cache.key(&old.id).unwrap().revoked); // revoked keys stay, so the hooks can say so
+diff --git a/crates/sekisho-server/src/api/keys.rs b/crates/sekisho-server/src/api/keys.rs
+index 3f0848b..dfa3337 100644
+--- a/crates/sekisho-server/src/api/keys.rs
++++ b/crates/sekisho-server/src/api/keys.rs
+@@ -23,7 +23,14 @@ pub struct KeyBody {
+     environment: String,
+     /// The owner's user ID.
+     owner: Uuid,
++    /// A person's email; none for an agent (see `agent`).
+     owner_email: Option<String>,
++    /// The agent's name, when an agent owns the key (D336): its label in
++    /// place of an email, which an agent doesn't have.
++    agent: Option<String>,
++    /// The person who made an agent's key, and their email.
++    creator: Option<Uuid>,
++    creator_email: Option<String>,
+     name: String,
+     /// It may use its owner's connected accounts.
+     personal_connections: bool,
+@@ -72,6 +79,9 @@ impl KeyBody {
+             environment: k.environment.to_string(),
+             owner: k.owner,
+             owner_email,
++            agent: None,
++            creator: k.creator,
++            creator_email: None,
+             name: k.name,
+             personal_connections: k.personal_connections,
+             suspended: k.suspended,
+@@ -81,6 +91,13 @@ impl KeyBody {
+             created_at: k.created_at,
+         }
+     }
++
++    /// Names the agent that owns the key and its creator's email.
++    fn labelled(mut self, agent: Option<String>, creator_email: Option<String>) -> Self {
++        self.agent = agent;
++        self.creator_email = creator_email;
++        self
++    }
+ }
+ 
+ pub async fn list(
+@@ -90,17 +107,27 @@ pub async fn list(
+     let environment = EnvName::parse(&environment).map_err(|_| ApiError::NotFound)?;
+     let keys = state.store().list_keys(&environment).await?;
+     let emails = emails(&state).await?;
++    // An agent has no email: its keys show its name (D336).
++    let agents: HashMap<Uuid, String> = state
++        .store()
++        .list_agents()
++        .await?
++        .into_iter()
++        .map(|a| (a.id, a.name.to_string()))
++        .collect();
+     Ok(Json(
+         keys.into_iter()
+             .map(|k| {
+                 let email = emails.get(&k.owner).cloned();
+-                KeyBody::new(k, email)
++                let agent = agents.get(&k.owner).cloned();
++                let creator_email = k.creator.and_then(|c| emails.get(&c).cloned());
++                KeyBody::new(k, email).labelled(agent, creator_email)
+             })
+             .collect(),
+     ))
+ }
+ 
+-/// Every user's email, by ID.
++/// Every person's email, by ID. Agents have none: [`list`] names them.
+ pub(crate) async fn emails(state: &AppState) -> Result<HashMap<Uuid, String>, ApiError> {
+     Ok(state
+         .store()
+diff --git a/crates/sekisho-server/src/api/users.rs b/crates/sekisho-server/src/api/users.rs
+index c17e9f2..4b41549 100644
+--- a/crates/sekisho-server/src/api/users.rs
++++ b/crates/sekisho-server/src/api/users.rs
+@@ -3,6 +3,7 @@
+ use axum::extract::{Path, State};
+ use axum::{Extension, Json};
+ use sekisho_core::access::is_admin;
++use sekisho_core::agents::Subject;
+ use sekisho_store::User;
+ use serde::{Deserialize, Serialize};
+ use time::OffsetDateTime;
+@@ -157,6 +158,43 @@ pub struct OffboardedBody {
+     /// couldn't be reached: Sekisho's part is done, and their refresh token
+     /// at Dex dies at their next sign-in or by Dex's expiry.
+     dex_refresh_revoked: bool,
++    /// The agent keys they made, revoked (D336): the key and its agent.
++    revoked_agent_keys: Vec<RevokedAgentKeyBody>,
++    /// Each agent they held a level on, with who still Runs and Manages it:
++    /// someone must, or the agent has only the admins (D335).
++    agents: Vec<AgentCoverBody>,
++}
++
++#[derive(Serialize)]
++pub struct RevokedAgentKeyBody {
++    key: String,
++    agent: String,
++}
++
++#[derive(Serialize)]
++pub struct AgentCoverBody {
++    agent: String,
++    run: Vec<SubjectBody>,
++    manage: Vec<SubjectBody>,
++    /// Nobody but the admins can Run or Manage it now.
++    admins_only: bool,
++}
++
++/// A person (`{"user": id}`) or a group (`{"group": name}`).
++#[derive(Serialize)]
++#[serde(rename_all = "lowercase")]
++pub enum SubjectBody {
++    User(Uuid),
++    Group(String),
++}
++
++impl From<&Subject> for SubjectBody {
++    fn from(subject: &Subject) -> Self {
++        match subject {
++            Subject::User(id) => Self::User(*id),
++            Subject::Group(name) => Self::Group(name.clone()),
++        }
++    }
+ }
+ 
+ /// Offboards a person in one step: disables them, ends their sessions,
+@@ -227,5 +265,23 @@ pub async fn offboard(
+             .collect(),
+         handed_over_git_mode: done.handed_over_git_mode,
+         dex_refresh_revoked,
++        revoked_agent_keys: done
++            .agent_keys
++            .iter()
++            .map(|(key, agent)| RevokedAgentKeyBody {
++                key: key.to_string(),
++                agent: agent.to_string(),
++            })
++            .collect(),
++        agents: done
++            .agents
++            .iter()
++            .map(|cover| AgentCoverBody {
++                agent: cover.agent.to_string(),
++                run: cover.run.iter().map(SubjectBody::from).collect(),
++                manage: cover.manage.iter().map(SubjectBody::from).collect(),
++                admins_only: cover.admins_only,
++            })
++            .collect(),
+     }))
+ }
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index d3c4328..b32a21a 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -568,9 +568,14 @@ async fn serve() -> anyhow::Result<()> {
+         .context("reading the gateway's secrets")?;
+     config.settings.hooks.exchange_secret = gateway_secrets.exchange_secret.clone();
+     let gateway_url = config.settings.gateway_url.as_str().trim_end_matches('/');
+-    let cache = AuthCache::load(&store, issuer.clone(), gateway_url.to_owned())
+-        .await
+-        .context("loading keys for the hooks")?;
++    let cache = AuthCache::load_with_admin_groups(
++        &store,
++        issuer.clone(),
++        gateway_url.to_owned(),
++        config.settings.admin_groups.clone(),
++    )
++    .await
++    .context("loading keys for the hooks")?;
+     cache.spawn_refresh(store.clone());
+     let clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync> = Arc::new(OffsetDateTime::now_utc);
+     let hooks = HooksState {
+diff --git a/crates/sekisho-server/tests/people.rs b/crates/sekisho-server/tests/people.rs
+index d8903cf..a3b21e9 100644
+--- a/crates/sekisho-server/tests/people.rs
++++ b/crates/sekisho-server/tests/people.rs
+@@ -1075,3 +1075,109 @@ async fn users_api_leaves_agents_out() {
+     let user = app.store.user(&agent.id).await.unwrap();
+     assert!(user.agent && !user.admin && user.disabled_at.is_none());
+ }
++
++/// D336: a key an agent owns shows the agent's name where a person's shows an
++/// email, and who made it; offboarding the person revokes it and names who
++/// else Runs and Manages the agent.
++#[tokio::test]
++async fn an_agents_keys_show_its_name_and_creator_and_offboarding_revokes_them() {
++    use sekisho_core::agents::{AgentLevel, Subject};
++    use sekisho_core::names::{AgentName, EnvName, GroupName};
++
++    let app = app().await;
++    app.provider_and_model().await;
++    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
++    let (bob, _) = app.sign_in("bob@example.com", &["eng"]).await;
++    let name = AgentName::parse("report-bot").unwrap();
++    let agent = app.store.create_agent(&name, "", app.owner).await.unwrap();
++    let bots = GroupName::parse("bots").unwrap();
++    app.store.create_group(&bots).await.unwrap();
++    app.store.add_member(&bots, &agent.id).await.unwrap();
++    let put = app
++        .admin(
++            "PUT",
++            "/api/v1/environments/team-a",
++            Some(json!({ "access_groups": ["github/eng", "bots"] })),
++        )
++        .await;
++    assert_eq!(put.status, 200, "{}", put.text);
++    let (key, token) = app
++        .store
++        .create_agent_key(
++            &name,
++            &EnvName::parse("team-a").unwrap(),
++            ada,
++            "nightly",
++            time::OffsetDateTime::now_utc() + time::Duration::days(30),
++        )
++        .await
++        .unwrap();
++    for (level, who) in [
++        (AgentLevel::Run, ada),
++        (AgentLevel::Run, bob),
++        (AgentLevel::Manage, ada),
++    ] {
++        app.store
++            .grant_access(&name, level, &Subject::User(who), app.owner)
++            .await
++            .unwrap();
++    }
++
++    let listed = app
++        .admin("GET", "/api/v1/environments/team-a/keys", None)
++        .await;
++    assert_eq!(listed.status, 200, "{}", listed.text);
++    let entry = &listed.body[0];
++    assert_eq!(
++        (
++            &entry["owner"],
++            &entry["owner_email"],
++            &entry["agent"],
++            &entry["creator"],
++            &entry["creator_email"],
++            &entry["personal_connections"],
++        ),
++        (
++            &json!(agent.id),
++            &json!(null),
++            &json!("report-bot"),
++            &json!(ada),
++            &json!("ada@example.com"),
++            &json!(false),
++        ),
++        "{}",
++        listed.text
++    );
++    // Nothing of the secret, and no email of the agent's (it has none).
++    assert!(!listed.text.contains(token.rsplit('_').next().unwrap()));
++
++    let done = app
++        .admin(
++            "POST",
++            &format!("/api/v1/users/{ada}/offboard"),
++            Some(json!({})),
++        )
++        .await;
++    assert_eq!(done.status, 200, "{}", done.text);
++    assert_eq!(
++        done.body["revoked_agent_keys"],
++        json!([{ "key": key.id.to_string(), "agent": "report-bot" }]),
++        "{}",
++        done.text
++    );
++    assert_eq!(
++        done.body["agents"],
++        json!([{
++            "agent": "report-bot",
++            "run": [{ "user": bob }],
++            "manage": [],
++            "admins_only": false,
++        }]),
++        "{}",
++        done.text
++    );
++    let after = app
++        .admin("GET", "/api/v1/environments/team-a/keys", None)
++        .await;
++    assert_eq!(after.body[0]["state"], "revoked", "{}", after.text);
++}
+diff --git a/crates/sekisho-store/src/agents.rs b/crates/sekisho-store/src/agents.rs
+index ea3fd31..2abe8ee 100644
+--- a/crates/sekisho-store/src/agents.rs
++++ b/crates/sekisho-store/src/agents.rs
+@@ -118,7 +118,10 @@ fn check_description(errors: &mut Vec<FieldError>, description: &str) {
+ 
+ /// Locks the listed users, in ID order, and answers whether each is an
+ /// agent. A user that doesn't exist is missing from the answer.
+-async fn lock_users(conn: &mut PgConnection, ids: &[Uuid]) -> Result<HashMap<Uuid, bool>> {
++pub(crate) async fn lock_users(
++    conn: &mut PgConnection,
++    ids: &[Uuid],
++) -> Result<HashMap<Uuid, bool>> {
+     let rows: Vec<(Uuid, String)> =
+         sqlx::query_as("select id, kind from users where id = any($1) order by id for share")
+             .bind(ids)
+@@ -448,19 +451,53 @@ impl Store {
+         .await?;
+         let mut grants = rows
+             .into_iter()
+-            .map(|(l, user, group)| {
+-                let subject = match (user, group) {
+-                    (Some(user), None) => Subject::User(user),
+-                    (None, Some(group)) => Subject::Group(group),
+-                    _ => return Err(bad_column("agent access subject", &l)),
+-                };
+-                Ok(AccessGrant {
+-                    level: level(&l)?,
+-                    subject,
+-                })
+-            })
++            .map(|(l, user, group)| grant(&l, user, group))
+             .collect::<Result<Vec<_>>>()?;
+         grants.sort();
+         Ok(grants)
+     }
+ }
++
++/// One `agent_access` row as a grant.
++fn grant(level_text: &str, user: Option<Uuid>, group: Option<String>) -> Result<AccessGrant> {
++    let subject = match (user, group) {
++        (Some(user), None) => Subject::User(user),
++        (None, Some(group)) => Subject::Group(group),
++        _ => return Err(bad_column("agent access subject", level_text)),
++    };
++    Ok(AccessGrant {
++        level: level(level_text)?,
++        subject,
++    })
++}
++
++/// One `agent_access` row with its agent: ID, name, level, user, group.
++type AccessRow = (Uuid, String, String, Option<Uuid>, Option<String>);
++
++/// Every agent that has any access row, with its ID and its grants sorted,
++/// in ID order: what the hooks' cache and offboarding read.
++pub(crate) async fn grants_by_agent(
++    conn: &mut PgConnection,
++) -> Result<Vec<(Uuid, AgentName, Vec<AccessGrant>)>> {
++    let rows: Vec<AccessRow> = sqlx::query_as(
++        "select a.id, a.name, aa.level, aa.user_id, aa.group_name \
++         from agent_access aa join agents a on a.id = aa.agent_id order by a.id",
++    )
++    .fetch_all(conn)
++    .await?;
++    let mut by_agent: Vec<(Uuid, AgentName, Vec<AccessGrant>)> = Vec::new();
++    for (id, name, level, user, group) in rows {
++        let grant = grant(&level, user, group)?;
++        match by_agent.last_mut() {
++            Some((last, _, grants)) if *last == id => grants.push(grant),
++            _ => {
++                let name = AgentName::parse(&name).map_err(|_| bad_column("agent name", &name))?;
++                by_agent.push((id, name, vec![grant]));
++            }
++        }
++    }
++    for (_, _, grants) in &mut by_agent {
++        grants.sort();
++    }
++    Ok(by_agent)
++}
+diff --git a/crates/sekisho-store/src/keys.rs b/crates/sekisho-store/src/keys.rs
+index 7ee541e..ad56d10 100644
+--- a/crates/sekisho-store/src/keys.rs
++++ b/crates/sekisho-store/src/keys.rs
+@@ -1,6 +1,7 @@
+ use std::collections::HashMap;
+ 
+ use sekisho_core::access::{Access, can_use};
++use sekisho_core::agents::AccessGrant;
+ use sekisho_core::formats::ProviderKind;
+ use sekisho_core::keys::{EnvKeyId, KeyState, effective_state, generate_key, with_access};
+ use sekisho_core::names::{EnvName, ModelName};
+@@ -10,6 +11,8 @@ use sqlx::{PgConnection, Row};
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+ 
++use crate::agent_keys;
++use crate::agents::grants_by_agent;
+ use crate::error::{FieldError, bad_column, check, check_label, violates};
+ use crate::mcp::{
+     ConnectionKey, EnvAgent, EnvServer, agents_in, connected_keys_in, env_servers_in,
+@@ -37,6 +40,11 @@ pub struct EnvKey {
+     /// Whether the key may use its owner's connected accounts. Set when the
+     /// key is made, and never changed.
+     pub personal_connections: bool,
++    /// For an agent's key, the person who made it (D336); `None` for a
++    /// person's own. The hooks judge the key by this person too
++    /// (`AuthCache::key_refusal`): [`EnvKey::state`] can't, since who holds
++    /// Run depends on `SEKISHO_ADMIN_GROUPS`, which the store doesn't know.
++    pub creator: Option<Uuid>,
+     /// Whether the owner may use the key's environment, as read: not
+     /// disabled, not refused at the identity provider, and in one of its
+     /// access groups.
+@@ -94,6 +102,9 @@ pub struct AuthSnapshot {
+     pub a2a_agents: HashMap<EnvName, Vec<EnvAgent>>,
+     /// [`Store::connected_keys`].
+     pub connected: Vec<ConnectionKey>,
++    /// Who holds which level on each agent, by the agent's user ID (D335):
++    /// the agents that have any grant, sorted by ID.
++    pub agent_grants: Vec<(Uuid, Vec<AccessGrant>)>,
+ }
+ 
+ /// Expands to the key query up to its filter.
+@@ -101,7 +112,7 @@ macro_rules! select_keys {
+     () => {
+         "select k.id, e.name as environment, e.access_groups, k.owner_id, k.name, k.expires_at, \
+          k.suspended, k.suspended_by_admin, k.revoked_at, k.created_at, k.secret_sha256, \
+-         k.personal_connections \
++         k.personal_connections, k.created_by \
+          from env_keys k join environments e on e.id = k.environment_id"
+     };
+ }
+@@ -138,6 +149,7 @@ fn from_row(row: &PgRow) -> Result<KeyRow> {
+         revoked_at: row.try_get("revoked_at")?,
+         created_at: row.try_get("created_at")?,
+         personal_connections: row.try_get("personal_connections")?,
++        creator: row.try_get("created_by")?,
+         owner_can_use: false,
+     };
+     let secret_sha256 = sha
+@@ -175,6 +187,23 @@ async fn keys_with_owners(
+     Ok(with_owners(rows, &access))
+ }
+ 
++/// The key as read on `conn`, with its owner's access.
++pub(crate) async fn read_key(conn: &mut PgConnection, id: &EnvKeyId) -> Result<EnvKey> {
++    let rows = sqlx::query(concat!(select_keys!(), " where k.id = $1"))
++        .bind(id.as_str())
++        .fetch_all(&mut *conn)
++        .await?;
++    keys_with_owners(conn, &rows)
++        .await?
++        .pop()
++        .map(|(key, _)| key)
++        .ok_or(StoreError::NotFound)
++}
++
++/// A key's `revoked_at`, `created_by`, its agent's name if an agent owns it,
++/// and its environment's name: what revoking it audits.
++type RevokeRow = (Option<OffsetDateTime>, Option<Uuid>, Option<String>, String);
++
+ impl Store {
+     /// Makes a key for `environment`, owned by `owner`, who must be able to
+     /// use it. The token is returned once, here; only the hash of its secret
+@@ -204,8 +233,8 @@ impl Store {
+         let mut tx = self.pool.begin().await?;
+         // Users before environments: offboarding the owner waits for this
+         // key, then revokes it.
+-        let known: Option<Uuid> =
+-            sqlx::query_scalar("select id from users where id = $1 for share")
++        let known: Option<String> =
++            sqlx::query_scalar("select kind from users where id = $1 for share")
+                 .bind(owner)
+                 .fetch_optional(&mut *tx)
+                 .await?;
+@@ -216,11 +245,22 @@ impl Store {
+         .fetch_optional(&mut *tx)
+         .await?;
+         let (environment_id, access_groups) = env.ok_or(StoreError::NotFound)?;
+-        if known.is_none() {
+-            return Err(StoreError::Validation(vec![FieldError::new(
+-                "owner",
+-                format!("no user {owner}"),
+-            )]));
++        match known.as_deref() {
++            None => {
++                return Err(StoreError::Validation(vec![FieldError::new(
++                    "owner",
++                    format!("no user {owner}"),
++                )]));
++            }
++            // An agent's keys name the person who made them and last at
++            // most 90 days (D336): `create_agent_key` makes them.
++            Some("agent") => {
++                return Err(StoreError::Validation(vec![FieldError::new(
++                    "owner",
++                    "an agent's keys are made for the agent, naming who made them",
++                )]));
++            }
++            Some(_) => {}
+         }
+         let access = accesses(&mut tx, &[owner])
+             .await?
+@@ -344,6 +384,11 @@ impl Store {
+         .fetch_all(&mut *tx)
+         .await?;
+         let users = user_accesses(&mut tx, None).await?;
++        let agent_grants = grants_by_agent(&mut tx)
++            .await?
++            .into_iter()
++            .map(|(id, _, grants)| (id, grants))
++            .collect();
+         let ended_sessions: Vec<Uuid> =
+             sqlx::query_scalar("select id from sessions where ended_at >= $1 order by id")
+                 .bind(now - ENDED_SESSIONS_KEPT)
+@@ -395,6 +440,7 @@ impl Store {
+             mcp_servers,
+             a2a_agents,
+             connected,
++            agent_grants,
+         })
+     }
+ 
+@@ -453,21 +499,28 @@ impl Store {
+         Ok(())
+     }
+ 
+-    /// Revokes a key for good. Revoking again keeps the first time.
++    /// Revokes a key for good. Revoking again keeps the first time. The
++    /// revocation of an agent's key is audited (D345).
+     pub async fn revoke_key(&self, id: &EnvKeyId) -> Result<()> {
+         let mut tx = self.pool.begin().await?;
+-        let updated = sqlx::query(
+-            "update env_keys set revoked_at = coalesce(revoked_at, now()) where id = $1",
++        let found: Option<RevokeRow> = sqlx::query_as(
++            "select k.revoked_at, k.created_by, a.name, e.name \
++                 from env_keys k join environments e on e.id = k.environment_id \
++                 left join agents a on a.id = k.owner_id where k.id = $1 for update of k",
+         )
+         .bind(id.as_str())
+-        .execute(&mut *tx)
+-        .await?
+-        .rows_affected();
+-        if updated == 0 {
+-            return Err(StoreError::NotFound);
+-        }
++        .fetch_optional(&mut *tx)
++        .await?;
++        let (revoked_at, creator, agent, environment) = found.ok_or(StoreError::NotFound)?;
++        sqlx::query("update env_keys set revoked_at = coalesce(revoked_at, now()) where id = $1")
++            .bind(id.as_str())
++            .execute(&mut *tx)
++            .await?;
+         notify(&mut tx, ChangeKind::Keys).await?;
+         tx.commit().await?;
++        if let (None, Some(creator), Some(agent)) = (revoked_at, creator, agent) {
++            agent_keys::audit_revoked(&agent, id, creator, &environment, "revoked");
++        }
+         Ok(())
+     }
+ }
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index e31bbad..321b0d3 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -4,6 +4,7 @@
+ //! [`ChangeKind`] in the same transaction (see [`notify`]).
+ 
+ pub mod address;
++mod agent_keys;
+ mod agents;
+ mod budgets;
+ mod catalog;
+@@ -61,7 +62,7 @@ pub use oauth_state::{
+     AUTH_REQUEST_LIFETIME, AuthFlow, AuthRequest, CODE_LIFETIME, CodeGrant, DEVICE_CODE_LIFETIME,
+     DEVICE_INTERVAL, Device, DevicePoll, DeviceStart, NewAuthRequest, NewCode, SLOW_DOWN_STEP,
+ };
+-pub use offboarding::Offboarded;
++pub use offboarding::{AgentCover, Offboarded};
+ pub use providers::{
+     CredentialKind, NewProvider, Provider, ProviderCredential, ProviderOptions, ProviderUpdate,
+ };
+diff --git a/crates/sekisho-store/src/offboarding.rs b/crates/sekisho-store/src/offboarding.rs
+index cb98603..82e52fd 100644
+--- a/crates/sekisho-store/src/offboarding.rs
++++ b/crates/sekisho-store/src/offboarding.rs
+@@ -4,16 +4,23 @@
+ //! on) to a new owner.
+ 
+ use sekisho_catalog::names::SourceName;
++use sekisho_core::agents::Subject;
+ use sekisho_core::keys::EnvKeyId;
+-use sekisho_core::names::EnvName;
++use sekisho_core::names::{AgentName, EnvName};
++use sqlx::PgConnection;
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+ 
++use std::collections::BTreeSet;
++
++use sekisho_core::agents::AgentLevel;
++
++use crate::agents::grants_by_agent;
+ use crate::catalog::{EntryKey, entry_kind, entry_name, source_name};
+ use crate::error::{FieldError, bad_column};
+ use crate::notify::{ChangeKind, notify};
+ use crate::sessions::end_user_sessions;
+-use crate::users::agent_cannot;
++use crate::users::{accesses, agent_cannot};
+ use crate::{Result, Store, StoreError};
+ use crate::{dex_tokens, setup_links};
+ 
+@@ -24,6 +31,12 @@ pub struct Offboarded {
+     pub dex_subject: Option<String>,
+     pub ended_sessions: u64,
+     pub revoked_keys: Vec<EnvKeyId>,
++    /// The agents' keys they made, revoked (D336), with their agents. Not
++    /// the keys they own: those are `revoked_keys`.
++    pub agent_keys: Vec<(EnvKeyId, AgentName)>,
++    /// Each agent they held Run, Call or Manage on, and who else holds Run
++    /// and Manage, by agent name.
++    pub agents: Vec<AgentCover>,
+     /// The environments handed to the new owner, by name.
+     pub handed_over: Vec<EnvName>,
+     /// The catalog entries handed to the new owner, by source, kind and
+@@ -37,6 +50,18 @@ pub struct Offboarded {
+     pub handed_over_git_mode: bool,
+ }
+ 
++/// Who is left to Run and Manage an agent once the person who left is gone.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct AgentCover {
++    pub agent: AgentName,
++    /// Who else holds Run: people and groups, sorted.
++    pub run: Vec<Subject>,
++    /// Who else holds Manage: people and groups, sorted.
++    pub manage: Vec<Subject>,
++    /// Nobody else holds Run or Manage: only admins do.
++    pub admins_only: bool,
++}
++
+ fn refuse(message: impl Into<String>) -> StoreError {
+     StoreError::Validation(vec![FieldError::new("new_owner", message)])
+ }
+@@ -165,6 +190,7 @@ impl Store {
+             },
+         }
+ 
++        let covers = agent_covers(&mut tx, user).await?;
+         sqlx::query("update users set disabled_at = coalesce(disabled_at, $2) where id = $1")
+             .bind(user)
+             .bind(now)
+@@ -183,6 +209,17 @@ impl Store {
+         .bind(now)
+         .fetch_all(&mut *tx)
+         .await?;
++        // The agents' keys they made: revoked for good (D336), so a person
++        // who returns doesn't revive the copy of a secret they made.
++        let agent_keys: Vec<(String, String, String)> = sqlx::query_as(
++            "update env_keys k set revoked_at = $2 from agents a, environments e \
++             where k.created_by = $1 and k.revoked_at is null and a.id = k.owner_id \
++             and e.id = k.environment_id returning k.id, a.name, e.name",
++        )
++        .bind(user)
++        .bind(now)
++        .fetch_all(&mut *tx)
++        .await?;
+         let mut handed: Vec<String> = match new_owner {
+             Some(n) => {
+                 sqlx::query_scalar(
+@@ -223,16 +260,29 @@ impl Store {
+             notify(&mut tx, ChangeKind::Catalog).await?;
+         }
+         notify(&mut tx, ChangeKind::Users).await?;
+-        if !revoked.is_empty() {
++        if !revoked.is_empty() || !agent_keys.is_empty() {
+             notify(&mut tx, ChangeKind::Keys).await?;
+         }
+         if !handed.is_empty() {
+             notify(&mut tx, ChangeKind::Environments).await?;
+         }
+         tx.commit().await?;
++        let mut agent_keys = agent_keys
++            .into_iter()
++            .map(|(key, agent, environment)| {
++                let id = EnvKeyId::parse(&key).ok_or_else(|| bad_column("key id", &key))?;
++                let name =
++                    AgentName::parse(&agent).map_err(|_| bad_column("agent name", &agent))?;
++                crate::agent_keys::audit_revoked(&agent, &id, *user, &environment, "offboarded");
++                Ok((id, name))
++            })
++            .collect::<Result<Vec<_>>>()?;
++        agent_keys.sort_by(|a, b| (a.1.as_str(), a.0.as_str()).cmp(&(b.1.as_str(), b.0.as_str())));
+         Ok(Offboarded {
+             dex_subject,
+             ended_sessions,
++            agent_keys,
++            agents: covers,
+             revoked_keys: revoked
+                 .iter()
+                 .map(|id| EnvKeyId::parse(id).ok_or_else(|| bad_column("key id", id)))
+@@ -255,3 +305,42 @@ impl Store {
+         })
+     }
+ }
++
++/// The agents `user` holds a level on, directly or through a group they are
++/// in, and who else holds Run and Manage on each once their own grants are
++/// gone. Read before they are disabled: it is their groups that count, not
++/// whether they still hold anything.
++async fn agent_covers(conn: &mut PgConnection, user: &Uuid) -> Result<Vec<AgentCover>> {
++    let groups = accesses(conn, &[*user])
++        .await?
++        .remove(user)
++        .map(|a| a.groups)
++        .unwrap_or_default();
++    let is_theirs = |subject: &Subject| match subject {
++        Subject::User(id) => id == user,
++        Subject::Group(group) => groups.contains(group),
++    };
++    let mut covers = Vec::new();
++    for (_, agent, grants) in grants_by_agent(conn).await? {
++        if !grants.iter().any(|g| is_theirs(&g.subject)) {
++            continue;
++        }
++        let others = |level: AgentLevel| -> Vec<Subject> {
++            let held: BTreeSet<Subject> = grants
++                .iter()
++                .filter(|g| g.level == level && g.subject != Subject::User(*user))
++                .map(|g| g.subject.clone())
++                .collect();
++            held.into_iter().collect()
++        };
++        let (run, manage) = (others(AgentLevel::Run), others(AgentLevel::Manage));
++        covers.push(AgentCover {
++            agent,
++            admins_only: run.is_empty() && manage.is_empty(),
++            run,
++            manage,
++        });
++    }
++    covers.sort_by(|a, b| a.agent.as_str().cmp(b.agent.as_str()));
++    Ok(covers)
++}
+diff --git a/crates/sekisho-store/src/users.rs b/crates/sekisho-store/src/users.rs
+index 240d13a..d18ac10 100644
+--- a/crates/sekisho-store/src/users.rs
++++ b/crates/sekisho-store/src/users.rs
+@@ -124,6 +124,10 @@ pub struct UserAccess {
+     pub access: Access,
+     /// The admin's mark only; admin groups are applied by the server.
+     pub admin_mark: bool,
++    /// The agent's name, when the user is an agent (D334) and not a person:
++    /// an agent holds no access to agents and is never an admin, whatever
++    /// groups it is in.
++    pub agent: Option<String>,
+ }
+ 
+ /// Expands to the user query up to its filter; finish it with
+@@ -183,6 +187,7 @@ pub(crate) async fn user_accesses(
+     let rows = sqlx::query(
+         "select u.id, u.disabled_at is not null as disabled, \
+          u.idp_refused_at is not null as refused, u.admin, u.idp_groups, \
++         case when u.kind = 'agent' then u.name end as agent_name, \
+          coalesce(array_agg(g.name) filter (where g.id is not null), '{}') as groups \
+          from users u \
+          left join group_members gm on gm.user_id = u.id \
+@@ -206,6 +211,7 @@ pub(crate) async fn user_accesses(
+                     groups.iter().map(String::as_str),
+                 ),
+                 admin_mark: row.try_get("admin")?,
++                agent: row.try_get("agent_name")?,
+             })
+         })
+         .collect()
+diff --git a/crates/sekisho-store/tests/common/mod.rs b/crates/sekisho-store/tests/common/mod.rs
+index 6d82bf4..2dc4882 100644
+--- a/crates/sekisho-store/tests/common/mod.rs
++++ b/crates/sekisho-store/tests/common/mod.rs
+@@ -2,6 +2,8 @@
+ 
+ #![allow(unused_imports)] // each test file uses a different part
+ 
++pub mod audit;
++
+ pub use sekisho_testkit::people::person;
+ pub use sekisho_testkit::{TEST_ENCRYPTION_KEY, TestStore, store};
+ 
+diff --git a/docs/environments-and-keys.md b/docs/environments-and-keys.md
+index 194e3c2..a8f3bd8 100644
+--- a/docs/environments-and-keys.md
++++ b/docs/environments-and-keys.md
+@@ -408,7 +408,7 @@ Every key answer has a `state`:
+ | `state` | Meaning |
+ |---|---|
+ | `active` | It works |
+-| `invalid` | Its owner may no longer use the environment; it works again if they regain access |
++| `invalid` | Its owner may no longer use the environment, or for an agent's key its creator may not run the agent there any more; it works again if they regain access |
+ | `suspended` | Paused; `suspended_by_admin` says whether an admin paused it |
+ | `expired` | Past `expires_at` |
+ | `revoked` | Ended for good |
+@@ -422,6 +422,38 @@ A key that is revoked, suspended or expires, or whose owner loses access,
+ is refused within about a second, and a stream already running with it is
+ cut about a second later: the tool keeps what it got and gets no more.
+ 
++### Keys an agent owns
++
++An agent (a service account, not a person) can own keys too, so a machine
++works without anyone's login. Each one records the person who made it, its
++`creator`, and the rules differ from a person's key:
++
++- It expires within 90 days of being made: `expires_at` is required, in
++  the future and at most 90 days away. Rotating a key makes a new one under
++  the same limit and ends the old one within 24 hours, so a running job can
++  switch over.
++- It never uses anyone's connected accounts: `personal_connections` is
++  always `false`.
++- The agent must be enabled and able to use the environment, and so must
++  the person who makes it.
++- It works only while its creator still holds Run on the agent (directly,
++  through a group, or as an admin), may use the environment and isn't
++  disabled. When one of those stops being true its `state` is `invalid`,
++  on the model, MCP and A2A routes alike and for streams already running,
++  and it works again when it is true again.
++- It is revoked, and stays revoked, when its creator is
++  [offboarded](people-and-sign-in.md#offboarding): the person coming back
++  doesn't bring it back.
++- Its spend is the agent's, not the creator's: a person budget on the agent
++  counts it ([Budgets and spend](budgets-and-spend.md)).
++
++No API route or CLI command makes agent keys yet. When an admin lists an
++environment's keys, an agent's key shows `agent` (the agent's name) where a
++person's shows `owner_email`, with `creator` (the creator's user ID) and
++`creator_email`. Each creation, rotation, revocation and use of an agent key
++is written to the server's log as an event with target `audit`, naming the
++agent, the key and its creator, and never the secret.
++
+ ### Keys for admins
+ 
+ `GET /api/v1/environments/{name}/keys` lists every key for an environment,
+diff --git a/docs/gateway.md b/docs/gateway.md
+index 2cc995f..79cf879 100644
+--- a/docs/gateway.md
++++ b/docs/gateway.md
+@@ -104,7 +104,7 @@ JSON.
+ | Status | `error` | When |
+ |---|---|---|
+ | 401 | `unauthorized` | No `Authorization: Bearer` credential, or a session token that isn't valid (`reason`: `invalid_token`, `token_expired`, `session_ended`) |
+-| 403 | `forbidden` | The key or person may not use this environment (`reason`: `unknown_key`, `wrong_environment` for a key, `revoked`, `expired`, `suspended`, `invalid` when the key's owner lost access, `no_access` for a session) |
++| 403 | `forbidden` | The key or person may not use this environment (`reason`: `unknown_key`, `wrong_environment` for a key, `revoked`, `expired`, `suspended`, `invalid` when the key's owner lost access (for an agent's key, also its creator), `no_access` for a session) |
+ | 404 | `not_found` | Not a POST to a model endpoint |
+ | 404 | `model_not_found` | The environment lists no model by that name, or the request names none. The answer is the same whether or not Sekisho has the model in another environment |
+ | 400 | `api_not_served` | The client's API can't reach the model; the message names the APIs that can |
+diff --git a/docs/people-and-sign-in.md b/docs/people-and-sign-in.md
+index 888372e..6eff885 100644
+--- a/docs/people-and-sign-in.md
++++ b/docs/people-and-sign-in.md
+@@ -269,3 +269,13 @@ theirs), and
+ `dex_refresh_revoked`: whether Dex
+ dropped their sign-in too. It is `false` when Dex couldn't be reached;
+ Sekisho's part is done anyway. Nobody can offboard themselves.
++
++The agent keys the person made are revoked too, and stay revoked if they
++come back ([Keys an agent owns](environments-and-keys.md#keys-an-agent-owns)).
++`revoked_agent_keys` lists each as `{"key", "agent"}`. `agents` names every
++agent the person held a level on, directly or through a group, and who is
++left to run it: each entry has `agent`, `run` and `manage` (the people, as
++`{"user": id}`, and groups, as `{"group": name}`, who still hold that level),
++and `admins_only`, which is `true` when nobody but the admins can Run or
++Manage the agent now. It is the list to read before the person's agents are
++left without an owner.
+diff --git a/crates/sekisho-hooks/tests/agent_keys.rs b/crates/sekisho-hooks/tests/agent_keys.rs
+new file mode 100644
+index 0000000..a5a1383
+--- /dev/null
++++ b/crates/sekisho-hooks/tests/agent_keys.rs
+@@ -0,0 +1,719 @@
++//! Agent keys at the hooks (D336, D345): an agent's key works only while the
++//! person who made it still holds Run on the agent and may use the
++//! environment, on every route and for every kind of change.
++
++use std::cell::RefCell;
++use std::collections::BTreeMap;
++use std::fmt::Debug;
++use std::sync::{Arc, LazyLock, Mutex, Once};
++use std::time::Duration;
++
++use axum::http::Request;
++use sekisho_core::agents::{AgentLevel, Subject};
++use sekisho_core::formats::ProviderKind;
++use sekisho_core::money::MicroUsd;
++use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName};
++use sekisho_core::secret_box::SecretBox;
++use sekisho_core::subject_token::SubjectKey;
++use sekisho_core::window::{BudgetWindow, WindowKind};
++use sekisho_hooks::a2a::CallerSigner;
++use sekisho_hooks::authz::{A2aAuthz, HooksState, McpAuthz, ROUTE_MODEL_HEADER, router};
++use sekisho_hooks::cache::AuthCache;
++use sekisho_store::{BudgetScope, EnvironmentSpec, NewBudget, NewModel, NewProvider, Store};
++use sekisho_testkit::TestStore;
++use sekisho_testkit::people::person;
++use serde_json::Value;
++use time::OffsetDateTime;
++use tokio::time::{Instant, sleep};
++use tower::ServiceExt;
++use tracing::field::{Field, Visit};
++use tracing::span::{Attributes, Id, Record};
++use tracing::{Event, Metadata, Subscriber};
++use uuid::Uuid;
++
++const ISSUER: &str = "https://sekisho.test";
++const MODEL: &str = "gpt-5";
++const MODEL_PATH: &str = "/env/team/openai/v1/chat/completions";
++const MCP_PATH: &str = "/env/team/mcp";
++const A2A_CARD: &str = "/env/team/a2a/weather/.well-known/agent-card.json";
++
++/// The hook's clock: a day after the real now, as in the other hook tests.
++static NOW: LazyLock<OffsetDateTime> = LazyLock::new(|| {
++    (OffsetDateTime::now_utc() + time::Duration::DAY)
++        .replace_nanosecond(0)
++        .unwrap()
++});
++
++type Fields = BTreeMap<String, String>;
++
++/// Captures the events of target `audit` the current thread emits.
++#[derive(Clone, Default)]
++struct Audit {
++    events: Arc<Mutex<Vec<Fields>>>,
++}
++
++struct Collect<'a>(&'a mut Fields);
++
++impl Visit for Collect<'_> {
++    fn record_str(&mut self, field: &Field, value: &str) {
++        self.0.insert(field.name().to_owned(), value.to_owned());
++    }
++    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
++        self.0.insert(field.name().to_owned(), format!("{value:?}"));
++    }
++}
++
++thread_local! {
++    static SINK: RefCell<Option<Audit>> = const { RefCell::new(None) };
++}
++
++/// The test binary's one subscriber: it hands each `audit` event to the
++/// capture of the thread that emitted it (a scoped subscriber per test loses
++/// events while other tests run: `tracing` caches call sites across threads).
++struct Router;
++
++impl Subscriber for Router {
++    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
++        metadata.target() == "audit"
++    }
++    fn new_span(&self, _: &Attributes<'_>) -> Id {
++        Id::from_u64(1)
++    }
++    fn record(&self, _: &Id, _: &Record<'_>) {}
++    fn record_follows_from(&self, _: &Id, _: &Id) {}
++    fn event(&self, event: &Event<'_>) {
++        SINK.with(|sink| {
++            if let Some(audit) = sink.borrow().as_ref() {
++                let mut fields = Fields::new();
++                event.record(&mut Collect(&mut fields));
++                audit.events.lock().unwrap().push(fields);
++            }
++        });
++    }
++    fn enter(&self, _: &Id) {}
++    fn exit(&self, _: &Id) {}
++}
++
++/// Ends the capture when dropped.
++struct Capture;
++
++impl Drop for Capture {
++    fn drop(&mut self) {
++        SINK.with(|sink| *sink.borrow_mut() = None);
++    }
++}
++
++impl Audit {
++    fn capture() -> (Self, Capture) {
++        static INSTALL: Once = Once::new();
++        INSTALL.call_once(|| {
++            let _ = tracing::subscriber::set_global_default(Router);
++        });
++        let audit = Self::default();
++        SINK.with(|sink| *sink.borrow_mut() = Some(audit.clone()));
++        (audit, Capture)
++    }
++
++    fn of(&self, action: &str) -> Vec<Fields> {
++        self.events
++            .lock()
++            .unwrap()
++            .iter()
++            .filter(|f| f.get("action").is_some_and(|a| a == action))
++            .cloned()
++            .collect()
++    }
++}
++
++struct Reply {
++    status: u16,
++    json: Value,
++    text: String,
++}
++
++struct World {
++    store: TestStore,
++    secret_box: SecretBox,
++    cache: Arc<AuthCache>,
++    routes: axum::Router,
++    /// Made the key; in `github/eng`, which the environment admits.
++    ada: Uuid,
++    /// Runs `report-bot` through the group `runners`.
++    runners: GroupName,
++    agent: sekisho_store::Agent,
++    key: sekisho_store::EnvKey,
++    token: String,
++}
++
++fn env(name: &str) -> EnvName {
++    EnvName::parse(name).unwrap()
++}
++
++async fn environment(store: &Store, groups: &[&str], by: Uuid) {
++    store
++        .upsert_environment(
++            EnvironmentSpec {
++                access_groups: groups.iter().map(|g| (*g).to_owned()).collect(),
++                models: vec![ModelName::parse(MODEL).unwrap()],
++                ..EnvironmentSpec::new(env("team"))
++            },
++            by,
++        )
++        .await
++        .unwrap();
++}
++
++fn state(store: &Store, secret_box: &SecretBox, cache: &Arc<AuthCache>) -> axum::Router {
++    router(HooksState {
++        cache: Arc::clone(cache),
++        store: store.clone(),
++        clock: Arc::new(|| *NOW),
++        mcp: McpAuthz {
++            subject_key: SubjectKey::new([7; 32]),
++            gateway_url: ISSUER.into(),
++        },
++        a2a: A2aAuthz {
++            signer: CallerSigner::new(secret_box.clone()),
++        },
++    })
++}
++
++/// An environment `team` open to `github/eng` and `bots`, an agent
++/// `report-bot` in `bots`, whom the group `runners` may Run, and a key for it
++/// that `ada` made, and the cache `admin_groups` makes admins by.
++async fn world_with(admin_groups: &[&str]) -> World {
++    let (store, secret_box) = sekisho_testkit::store().await;
++    let ada = person(&store, "ada@example.com", &["eng"]).await;
++    let operator = person(&store, "operator@example.com", &["eng"]).await;
++    store
++        .create_provider(
++            &secret_box,
++            NewProvider::keyed(
++                ProviderName::parse("openai").unwrap(),
++                ProviderKind::OpenAi,
++                None,
++                "k",
++            ),
++        )
++        .await
++        .unwrap();
++    store
++        .create_model(NewModel {
++            name: ModelName::parse(MODEL).unwrap(),
++            provider: ProviderName::parse("openai").unwrap(),
++            input_price: None,
++            output_price: None,
++            cache_read_price: None,
++            cache_write_price: None,
++        })
++        .await
++        .unwrap();
++    environment(&store, &["github/eng", "bots"], operator).await;
++    let name = AgentName::parse("report-bot").unwrap();
++    let agent = store.create_agent(&name, "", operator).await.unwrap();
++    let bots = GroupName::parse("bots").unwrap();
++    store.create_group(&bots).await.unwrap();
++    store.add_member(&bots, &agent.id).await.unwrap();
++    let runners = GroupName::parse("runners").unwrap();
++    store.create_group(&runners).await.unwrap();
++    store.add_member(&runners, &ada).await.unwrap();
++    store
++        .grant_access(
++            &name,
++            AgentLevel::Run,
++            &Subject::Group(runners.as_str().to_owned()),
++            operator,
++        )
++        .await
++        .unwrap();
++    let (key, token) = store
++        .create_agent_key(
++            &name,
++            &env("team"),
++            ada,
++            "nightly",
++            OffsetDateTime::now_utc() + time::Duration::days(30),
++        )
++        .await
++        .unwrap();
++    let cache = AuthCache::load_with_admin_groups(
++        &store,
++        ISSUER.into(),
++        ISSUER.into(),
++        admin_groups.iter().map(|g| (*g).to_owned()).collect(),
++    )
++    .await
++    .unwrap();
++    let routes = state(&store, &secret_box, &cache);
++    World {
++        store,
++        secret_box,
++        cache,
++        routes,
++        ada,
++        runners,
++        agent,
++        key,
++        token,
++    }
++}
++
++async fn world() -> World {
++    world_with(&[]).await
++}
++
++impl World {
++    async fn reload(&self) {
++        self.cache.reload(&self.store).await.unwrap();
++    }
++
++    async fn send(&self, method: &str, path: &str, token: &str, extra: &[(&str, &str)]) -> Reply {
++        let mut request = Request::builder()
++            .method(method)
++            .uri(path)
++            .header("authorization", format!("Bearer {token}"));
++        for (name, value) in extra {
++            request = request.header(*name, *value);
++        }
++        let resp = self
++            .routes
++            .clone()
++            .oneshot(request.body(axum::body::Body::empty()).unwrap())
++            .await
++            .unwrap();
++        let status = resp.status().as_u16();
++        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
++            .await
++            .unwrap();
++        let text = String::from_utf8(body.to_vec()).unwrap();
++        Reply {
++            status,
++            json: serde_json::from_str(&text).unwrap_or(Value::Null),
++            text,
++        }
++    }
++
++    /// A model call, with the headers the gateway's route adds.
++    async fn model(&self, token: &str) -> Reply {
++        self.send(
++            "POST",
++            MODEL_PATH,
++            token,
++            &[("x-sekisho-env", "team"), (ROUTE_MODEL_HEADER, MODEL)],
++        )
++        .await
++    }
++
++    async fn mcp(&self, token: &str) -> Reply {
++        self.send("POST", MCP_PATH, token, &[]).await
++    }
++
++    /// An A2A card request; the agent `weather` doesn't exist, so an allowed
++    /// key gets a 404 and a refused one a 403.
++    async fn a2a(&self, token: &str) -> Reply {
++        self.send("GET", A2A_CARD, token, &[]).await
++    }
++
++    /// The status on each of the three routes: model, MCP, A2A.
++    async fn statuses(&self) -> [u16; 3] {
++        [
++            self.model(&self.token).await.status,
++            self.mcp(&self.token).await.status,
++            self.a2a(&self.token).await.status,
++        ]
++    }
++}
++
++const WORKING: [u16; 3] = [200, 200, 404];
++const REFUSED: [u16; 3] = [403, 403, 403];
++
++#[tokio::test]
++async fn an_agent_key_is_refused_while_its_creator_lacks_run() {
++    let w = world().await;
++    assert_eq!(w.statuses().await, WORKING);
++
++    // Taking the creator out of the group that Runs the agent ends the key's
++    // use at once, as the cache is reloaded...
++    w.store.remove_member(&w.runners, &w.ada).await.unwrap();
++    w.reload().await;
++    let reply = w.model(&w.token).await;
++    assert_eq!(
++        (reply.status, &reply.json["reason"]),
++        (403, &"invalid".into())
++    );
++    assert!(
++        reply.json["message"]
++            .as_str()
++            .unwrap()
++            .contains("the person who made it"),
++        "{}",
++        reply.text
++    );
++    assert_eq!(w.statuses().await, REFUSED);
++
++    // ...and putting them back brings the same key back to life.
++    w.store.add_member(&w.runners, &w.ada).await.unwrap();
++    w.reload().await;
++    assert_eq!(w.statuses().await, WORKING);
++
++    // A grant to the person instead of the group is as good as the group's,
++    // and withdrawing the only grant ends the key.
++    let name = w.agent.name.clone();
++    w.store.remove_member(&w.runners, &w.ada).await.unwrap();
++    w.store
++        .grant_access(&name, AgentLevel::Run, &Subject::User(w.ada), w.ada)
++        .await
++        .unwrap();
++    w.reload().await;
++    assert_eq!(w.statuses().await, WORKING);
++    w.store
++        .revoke_access(&name, AgentLevel::Run, &Subject::User(w.ada))
++        .await
++        .unwrap();
++    w.reload().await;
++    assert_eq!(w.statuses().await, REFUSED);
++}
++
++#[tokio::test]
++async fn only_run_counts_not_call_or_manage() {
++    let w = world().await;
++    let name = w.agent.name.clone();
++    w.store.remove_member(&w.runners, &w.ada).await.unwrap();
++    for level in [AgentLevel::Call, AgentLevel::Manage] {
++        w.store
++            .grant_access(&name, level, &Subject::User(w.ada), w.ada)
++            .await
++            .unwrap();
++    }
++    w.reload().await;
++    assert_eq!(w.statuses().await, REFUSED);
++}
++
++#[tokio::test]
++async fn an_agent_key_is_refused_while_its_creator_is_disabled() {
++    let w = world().await;
++    w.store.set_disabled(&w.ada, true, *NOW).await.unwrap();
++    w.reload().await;
++    assert_eq!(w.statuses().await, REFUSED);
++    // Enabled again, with the same grants, the key works again: disabling
++    // is not offboarding.
++    w.store.set_disabled(&w.ada, false, *NOW).await.unwrap();
++    w.reload().await;
++    assert_eq!(w.statuses().await, WORKING);
++}
++
++#[tokio::test]
++async fn an_agent_key_is_refused_while_its_creator_cannot_use_the_environment() {
++    let w = world().await;
++    let operator = person(&w.store, "operator@example.com", &["eng"]).await;
++    // The agent still can (it is in `bots`); ada, who is in `github/eng`
++    // only, no longer can.
++    environment(&w.store, &["bots"], operator).await;
++    w.reload().await;
++    assert_eq!(w.statuses().await, REFUSED);
++    environment(&w.store, &["github/eng", "bots"], operator).await;
++    w.reload().await;
++    assert_eq!(w.statuses().await, WORKING);
++}
++
++#[tokio::test]
++async fn an_admin_creator_holds_run_through_an_admin_group() {
++    // `github/ops` makes admins; root made the key and has no grant at all.
++    let w = world_with(&["github/ops"]).await;
++    let root = person(&w.store, "root@example.com", &["eng", "ops"]).await;
++    let (_, token) = w
++        .store
++        .create_agent_key(
++            &w.agent.name,
++            &env("team"),
++            root,
++            "root-made",
++            OffsetDateTime::now_utc() + time::Duration::days(30),
++        )
++        .await
++        .unwrap();
++    w.reload().await;
++    assert_eq!(w.model(&token).await.status, 200);
++    assert_eq!(w.mcp(&token).await.status, 200);
++
++    // Without the admin groups the same person holds nothing.
++    let plain_cache = AuthCache::load(&w.store, ISSUER.into(), ISSUER.into())
++        .await
++        .unwrap();
++    let mut plain = w;
++    plain.routes = state(&plain.store, &plain.secret_box, &plain_cache);
++    plain.cache = plain_cache;
++    assert_eq!(plain.model(&token).await.status, 403);
++
++    // A person marked as an admin holds Run too, with no admin groups.
++    let marked = person(&plain.store, "marked@example.com", &["eng"]).await;
++    plain.store.set_admin(&marked, true).await.unwrap();
++    let (_, marked_token) = plain
++        .store
++        .create_agent_key(
++            &plain.agent.name,
++            &env("team"),
++            marked,
++            "marked-made",
++            OffsetDateTime::now_utc() + time::Duration::days(30),
++        )
++        .await
++        .unwrap();
++    plain.reload().await;
++    assert_eq!(plain.model(&marked_token).await.status, 200);
++    // Until the mark goes.
++    plain.store.set_admin(&marked, false).await.unwrap();
++    plain.reload().await;
++    assert_eq!(plain.model(&marked_token).await.status, 403);
++}
++
++#[tokio::test]
++async fn the_same_judgment_on_models_mcp_and_a2a() {
++    let w = world().await;
++    let name = w.agent.name.clone();
++    // Each change that must end the key, and how to undo it.
++    for step in 0..3 {
++        assert_eq!(w.statuses().await, WORKING, "step {step} before");
++        match step {
++            0 => w.store.remove_member(&w.runners, &w.ada).await.unwrap(),
++            1 => w.store.set_disabled(&w.ada, true, *NOW).await.unwrap(),
++            _ => w
++                .store
++                .revoke_access(
++                    &name,
++                    AgentLevel::Run,
++                    &Subject::Group(w.runners.as_str().to_owned()),
++                )
++                .await
++                .unwrap(),
++        }
++        w.reload().await;
++        // Every route says the same: forbidden, `invalid`.
++        let replies = [
++            w.model(&w.token).await,
++            w.mcp(&w.token).await,
++            w.a2a(&w.token).await,
++        ];
++        for reply in &replies {
++            assert_eq!(
++                (reply.status, &reply.json["reason"]),
++                (403, &Value::from("invalid")),
++                "step {step}: {}",
++                reply.text
++            );
++        }
++        match step {
++            0 => w.store.add_member(&w.runners, &w.ada).await.unwrap(),
++            1 => w.store.set_disabled(&w.ada, false, *NOW).await.unwrap(),
++            _ => w
++                .store
++                .grant_access(
++                    &name,
++                    AgentLevel::Run,
++                    &Subject::Group(w.runners.as_str().to_owned()),
++                    w.ada,
++                )
++                .await
++                .unwrap(),
++        }
++        w.reload().await;
++    }
++    assert_eq!(w.statuses().await, WORKING);
++}
++
++#[tokio::test]
++async fn a_revoked_creators_key_stays_revoked_after_they_return() {
++    let w = world().await;
++    assert_eq!(w.statuses().await, WORKING);
++    w.store.offboard(&w.ada, None, *NOW).await.unwrap();
++    w.reload().await;
++    let reply = w.model(&w.token).await;
++    assert_eq!(
++        (reply.status, &reply.json["reason"]),
++        (403, &Value::from("revoked"))
++    );
++
++    // They come back (enabled, still in the group, still holding Run): the
++    // key does not.
++    w.store.set_disabled(&w.ada, false, *NOW).await.unwrap();
++    w.reload().await;
++    for reply in [
++        w.model(&w.token).await,
++        w.mcp(&w.token).await,
++        w.a2a(&w.token).await,
++    ] {
++        assert_eq!(
++            (reply.status, &reply.json["reason"]),
++            (403, &Value::from("revoked")),
++            "{}",
++            reply.text
++        );
++    }
++}
++
++#[tokio::test]
++async fn an_agent_keys_spend_is_charged_to_the_agent() {
++    let w = world().await;
++    let ok = w.model(&w.token).await;
++    assert_eq!(ok.status, 200);
++    // The person the gateway charges is the agent, not whoever made the key.
++    let resp = w
++        .routes
++        .clone()
++        .oneshot(
++            Request::builder()
++                .method("POST")
++                .uri(MODEL_PATH)
++                .header("authorization", format!("Bearer {}", w.token))
++                .header("x-sekisho-env", "team")
++                .header(ROUTE_MODEL_HEADER, MODEL)
++                .body(axum::body::Body::empty())
++                .unwrap(),
++        )
++        .await
++        .unwrap();
++    assert_eq!(resp.status(), 200);
++    assert_eq!(resp.headers()["x-sekisho-person"], w.agent.id.to_string());
++    assert_eq!(resp.headers()["x-sekisho-key"], w.key.id.as_str());
++
++    let budget = |name: &str, person: Uuid| NewBudget {
++        name: name.into(),
++        scope: BudgetScope::Person {
++            person,
++            environment: None,
++        },
++        limit: MicroUsd::from_usd_str("0").unwrap(),
++        window: BudgetWindow {
++            kind: WindowKind::Month,
++            calendar: true,
++        },
++    };
++    // A used-up budget of the person who made the key doesn't touch it...
++    w.store
++        .create_budget(budget("ada-month", w.ada))
++        .await
++        .unwrap();
++    assert_eq!(w.model(&w.token).await.status, 200);
++    // ...a person budget on the agent does.
++    w.store
++        .create_budget(budget("agent-month", w.agent.id))
++        .await
++        .unwrap();
++    let reply = w.model(&w.token).await;
++    assert_eq!(
++        (reply.status, &reply.json["budget"]),
++        (402, &Value::from("agent-month"))
++    );
++}
++
++#[tokio::test]
++async fn an_agent_holds_no_agent_levels_and_is_never_admin() {
++    // `bots` is both an admin group and the group that Runs the agent, and
++    // the agent is in it.
++    let w = world_with(&["bots"]).await;
++    w.store
++        .grant_access(
++            &w.agent.name,
++            AgentLevel::Run,
++            &Subject::Group("bots".to_owned()),
++            w.ada,
++        )
++        .await
++        .unwrap();
++    // Nothing in the API makes an agent a key's creator; if a row said so,
++    // the key must not work.
++    sqlx::query("update env_keys set created_by = $1 where id = $2")
++        .bind(w.agent.id)
++        .bind(w.key.id.as_str())
++        .execute(w.store.pool())
++        .await
++        .unwrap();
++    w.reload().await;
++    assert_eq!(w.statuses().await, REFUSED);
++
++    // A creator on a person's key (never made so) fails closed too.
++    let (person_key, person_token) = w
++        .store
++        .create_key(
++            &env("team"),
++            w.ada,
++            "personal",
++            Some(OffsetDateTime::now_utc() + time::Duration::days(10)),
++        )
++        .await
++        .unwrap();
++    assert_eq!(person_key.creator, None);
++    w.reload().await;
++    assert_eq!(w.model(&person_token).await.status, 200);
++    sqlx::query("update env_keys set created_by = $1, personal_connections = false where id = $2")
++        .bind(w.ada)
++        .bind(person_key.id.as_str())
++        .execute(w.store.pool())
++        .await
++        .unwrap();
++    w.reload().await;
++    assert_eq!(w.model(&person_token).await.status, 403);
++}
++
++#[tokio::test]
++async fn a_change_of_who_runs_an_agent_reaches_the_cache_by_notification() {
++    let w = world().await;
++    w.cache.spawn_refresh(w.store.clone());
++    assert_eq!(w.model(&w.token).await.status, 200);
++    w.store
++        .revoke_access(
++            &w.agent.name,
++            AgentLevel::Run,
++            &Subject::Group(w.runners.as_str().to_owned()),
++        )
++        .await
++        .unwrap();
++    let start = Instant::now();
++    while w.model(&w.token).await.status != 403 {
++        assert!(
++            start.elapsed() < Duration::from_secs(2),
++            "the grant's removal was not cached within 2 s"
++        );
++        sleep(Duration::from_millis(20)).await;
++    }
++}
++
++#[tokio::test]
++async fn each_use_of_an_agent_key_is_audited() {
++    let w = world().await;
++    let (audit, _guard) = Audit::capture();
++    assert_eq!(w.model(&w.token).await.status, 200);
++    assert_eq!(w.mcp(&w.token).await.status, 200);
++    let used = audit.of("agent_key.used");
++    assert_eq!(used.len(), 2, "{used:?}");
++    for event in &used {
++        assert_eq!(event["agent"], "report-bot");
++        assert_eq!(event["key"], w.key.id.as_str());
++        assert_eq!(event["creator"], w.ada.to_string());
++        assert_eq!(event["environment"], "team");
++    }
++    // Never the secret.
++    let secret = w.token.rsplit('_').next().unwrap();
++    assert!(
++        audit
++            .events
++            .lock()
++            .unwrap()
++            .iter()
++            .all(|e| e.values().all(|v| !v.contains(secret)))
++    );
++
++    // A refused call is not a use; nor is anyone else's key.
++    w.store.remove_member(&w.runners, &w.ada).await.unwrap();
++    w.reload().await;
++    assert_eq!(w.model(&w.token).await.status, 403);
++    w.store.add_member(&w.runners, &w.ada).await.unwrap();
++    let (_, person_token) = w
++        .store
++        .create_key(&env("team"), w.ada, "mine", None)
++        .await
++        .unwrap();
++    w.reload().await;
++    assert_eq!(w.model(&person_token).await.status, 200);
++    assert_eq!(audit.of("agent_key.used").len(), 2);
++}
+diff --git a/crates/sekisho-store/migrations/0023_agent_keys.sql b/crates/sekisho-store/migrations/0023_agent_keys.sql
+new file mode 100644
+index 0000000..0479fc1
+--- /dev/null
++++ b/crates/sekisho-store/migrations/0023_agent_keys.sql
+@@ -0,0 +1,19 @@
++-- Sekisho plan 5b: agent keys (D336).
++--
++-- An agent's keys are environment keys it owns, each recording the person who
++-- made it. The hooks refuse the key while that person lacks Run on the agent,
++-- can't use the key's environment or is disabled; offboarding the person
++-- revokes it. NULL for a person's own keys.
++ALTER TABLE env_keys ADD COLUMN created_by uuid REFERENCES users (id);
++
++-- An agent key always expires, within 90 days of the day it was made, and
++-- never uses personal connections. That the owner is an agent is the store's
++-- to keep: one table can't say it.
++ALTER TABLE env_keys ADD CONSTRAINT env_keys_agent_key_rules CHECK (
++    created_by IS NULL
++    OR (expires_at IS NOT NULL
++        AND expires_at <= created_at + interval '90 days'
++        AND NOT personal_connections)
++);
++
++CREATE INDEX env_keys_created_by ON env_keys (created_by) WHERE created_by IS NOT NULL;
+diff --git a/crates/sekisho-store/src/agent_keys.rs b/crates/sekisho-store/src/agent_keys.rs
+new file mode 100644
+index 0000000..84caad5
+--- /dev/null
++++ b/crates/sekisho-store/src/agent_keys.rs
+@@ -0,0 +1,315 @@
++//! Agent keys (D336): environment keys an agent owns, each recording the
++//! person who made it.
++//!
++//! A key is made by a person who may use its environment, for an agent that
++//! may too and isn't disabled. It expires within 90 days of the day it is
++//! made, never uses personal connections and is replaced by rotating:
++//! another key with the same agent and environment, whose maker is whoever
++//! rotated it, while the old one keeps working for at most 24 hours more.
++//!
++//! Whether the maker still holds Run on the agent depends on
++//! `SEKISHO_ADMIN_GROUPS`, which the store doesn't know: the hooks refuse the
++//! key while they don't (`AuthCache::key_refusal`), and offboarding revokes
++//! the keys a person made ([`Store::offboard`]).
++//!
++//! Each creation, rotation and revocation is a `tracing` event of target
++//! `audit` (D345), naming the agent, the key and its maker; plan 6 turns
++//! them into records. They never carry a secret.
++
++use sekisho_core::access::{Access, can_use};
++use sekisho_core::agents::{AGENT_KEY_MAX_LIFE, ROTATION_OVERLAP};
++use sekisho_core::keys::{EnvKeyId, generate_key};
++use sekisho_core::names::{AgentName, EnvName};
++use sqlx::PgConnection;
++use time::OffsetDateTime;
++use uuid::Uuid;
++
++use crate::agents::lock_users;
++use crate::error::{FieldError, bad_column, check, check_label, violates};
++use crate::keys::{EnvKey, read_key};
++use crate::notify::{ChangeKind, notify};
++use crate::users::accesses;
++use crate::{Result, Store, StoreError};
++
++/// The agent and environment a new key is for, once checked and locked.
++struct Target {
++    agent: Uuid,
++    environment: Uuid,
++}
++
++/// Why a name and an expiry can't be a new agent key's.
++fn validate(name: &str, expires_at: OffsetDateTime, now: OffsetDateTime) -> Vec<FieldError> {
++    let mut errors = Vec::new();
++    check_label(&mut errors, "name", name);
++    if expires_at <= now {
++        errors.push(FieldError::new("expires_at", "must be in the future"));
++    } else if expires_at > now + AGENT_KEY_MAX_LIFE {
++        errors.push(FieldError::new(
++            "expires_at",
++            "an agent's key lasts at most 90 days",
++        ));
++    }
++    errors
++}
++
++fn why_cannot_use(access: &Access) -> &'static str {
++    if access.disabled {
++        "is disabled"
++    } else if access.idp_refused {
++        "was refused at their identity provider"
++    } else {
++        "is in none of the environment's access groups"
++    }
++}
++
++/// Finds the agent and the environment, locks the agent's and the maker's
++/// user rows (users first, in ID order, as everywhere) and the environment,
++/// and checks what a new key needs: the maker is a person who may use the
++/// environment, and the agent isn't disabled and may use it too.
++async fn lock_target(
++    conn: &mut PgConnection,
++    agent: &AgentName,
++    environment: &EnvName,
++    creator: Uuid,
++) -> Result<Target> {
++    let agent_id: Uuid = sqlx::query_scalar("select id from agents where name = $1")
++        .bind(agent.as_str())
++        .fetch_optional(&mut *conn)
++        .await?
++        .ok_or(StoreError::NotFound)?;
++    let mut ids = vec![agent_id, creator];
++    ids.sort();
++    ids.dedup();
++    let kinds = lock_users(conn, &ids).await?;
++    let env: Option<(Uuid, Vec<String>)> =
++        sqlx::query_as("select id, access_groups from environments where name = $1 for key share")
++            .bind(environment.as_str())
++            .fetch_optional(&mut *conn)
++            .await?;
++    let (environment_id, access_groups) = env.ok_or(StoreError::NotFound)?;
++    let access = accesses(conn, &[agent_id, creator]).await?;
++    let mut errors = Vec::new();
++    match access.get(&agent_id) {
++        Some(a) if !can_use(a, &access_groups) => errors.push(FieldError::new(
++            "agent",
++            format!("{agent} {}", why_cannot_use(a)),
++        )),
++        Some(_) => {}
++        // Locked a moment ago, so only a missing row gets here.
++        None => return Err(StoreError::NotFound),
++    }
++    match (kinds.get(&creator), access.get(&creator)) {
++        (None, _) | (_, None) => {
++            errors.push(FieldError::new("creator", format!("no user {creator}")))
++        }
++        (Some(true), _) => errors.push(FieldError::new(
++            "creator",
++            "an agent can't make an agent's keys; a person does",
++        )),
++        (Some(false), Some(a)) if !can_use(a, &access_groups) => errors.push(FieldError::new(
++            "creator",
++            format!("the person {}", why_cannot_use(a)),
++        )),
++        (Some(false), Some(_)) => {}
++    }
++    check(errors)?;
++    Ok(Target {
++        agent: agent_id,
++        environment: environment_id,
++    })
++}
++
++/// Inserts the key: `created_at` is `now`, the day its 90 days run from.
++async fn insert(
++    conn: &mut PgConnection,
++    target: &Target,
++    creator: Uuid,
++    name: &str,
++    expires_at: OffsetDateTime,
++    now: OffsetDateTime,
++    environment: &EnvName,
++) -> Result<(EnvKey, String)> {
++    let generated = generate_key();
++    sqlx::query(
++        "insert into env_keys (id, environment_id, owner_id, name, secret_sha256, expires_at, \
++         personal_connections, created_by, created_at) values ($1, $2, $3, $4, $5, $6, false, \
++         $7, $8)",
++    )
++    .bind(generated.id.as_str())
++    .bind(target.environment)
++    .bind(target.agent)
++    .bind(name)
++    .bind(&generated.secret_sha256[..])
++    .bind(expires_at)
++    .bind(creator)
++    .bind(now)
++    .execute(&mut *conn)
++    .await
++    .map_err(|e| {
++        if violates(&e, "env_keys_environment_id_name_key") {
++            StoreError::Conflict(format!("{environment} already has a key named {name}"))
++        } else {
++            e.into()
++        }
++    })?;
++    notify(&mut *conn, ChangeKind::Keys).await?;
++    // Read back so timestamps carry the database's precision.
++    let key = read_key(conn, &generated.id).await?;
++    Ok((key, generated.token))
++}
++
++impl Store {
++    /// Makes a key for `agent` in `environment`, which `creator` made and
++    /// answers for. The token is returned once, here.
++    ///
++    /// Validation on `agent` when it is disabled or can't use the
++    /// environment, on `creator` when they don't exist, are an agent or can't
++    /// use the environment, and on `expires_at` when it isn't in the future
++    /// or is past 90 days from now. NotFound for an agent or an environment
++    /// that isn't there; Conflict when the environment has a key of that name.
++    ///
++    /// That the creator holds Run on the agent is the caller's to check
++    /// (admin groups aren't the store's); the hooks check it on every use.
++    pub async fn create_agent_key(
++        &self,
++        agent: &AgentName,
++        environment: &EnvName,
++        creator: Uuid,
++        name: &str,
++        expires_at: OffsetDateTime,
++    ) -> Result<(EnvKey, String)> {
++        let now = OffsetDateTime::now_utc();
++        check(validate(name, expires_at, now))?;
++        let mut tx = self.pool.begin().await?;
++        let target = lock_target(&mut tx, agent, environment, creator).await?;
++        let (key, token) = insert(
++            &mut tx,
++            &target,
++            creator,
++            name,
++            expires_at,
++            now,
++            environment,
++        )
++        .await?;
++        tx.commit().await?;
++        tracing::info!(
++            target: "audit",
++            action = "agent_key.created",
++            agent = %agent,
++            key = %key.id,
++            creator = %creator,
++            environment = %environment,
++            "an agent key was made"
++        );
++        Ok((key, token))
++    }
++
++    /// Replaces the agent key `id` with a new one for the same agent and
++    /// environment, which `creator` made, and ends the old one within 24
++    /// hours: its expiry becomes the earlier of its own and `now` plus 24
++    /// hours. A rotation can't give the new key more than 90 days from `now`.
++    /// The new key will copy the old one's limits (D337, plan 5b task 7).
++    ///
++    /// Validation as for [`Store::create_agent_key`], and on `id` when the
++    /// key is not an agent's; NotFound for a key that isn't there; Conflict
++    /// when it was revoked (a revoked key stays so) or the name is taken.
++    pub async fn rotate_agent_key(
++        &self,
++        id: &EnvKeyId,
++        creator: Uuid,
++        name: &str,
++        expires_at: OffsetDateTime,
++        now: OffsetDateTime,
++    ) -> Result<(EnvKey, String)> {
++        check(validate(name, expires_at, now))?;
++        let mut tx = self.pool.begin().await?;
++        // Who and where, read before anything is locked: users come first.
++        let found: Option<(Option<Uuid>, Option<String>, String)> = sqlx::query_as(
++            "select k.created_by, a.name, e.name from env_keys k \
++             join environments e on e.id = k.environment_id \
++             left join agents a on a.id = k.owner_id where k.id = $1",
++        )
++        .bind(id.as_str())
++        .fetch_optional(&mut *tx)
++        .await?;
++        let (made_by, agent, environment) = found.ok_or(StoreError::NotFound)?;
++        let (Some(old_creator), Some(agent)) = (made_by, agent) else {
++            return Err(StoreError::Validation(vec![FieldError::new(
++                "id",
++                "that is not an agent's key",
++            )]));
++        };
++        let agent = AgentName::parse(&agent).map_err(|_| bad_column("agent name", &agent))?;
++        let environment = EnvName::parse(&environment)
++            .map_err(|_| bad_column("environment name", &environment))?;
++        let target = lock_target(&mut tx, &agent, &environment, creator).await?;
++        let revoked: Option<OffsetDateTime> =
++            sqlx::query_scalar("select revoked_at from env_keys where id = $1 for update")
++                .bind(id.as_str())
++                .fetch_one(&mut *tx)
++                .await?;
++        if revoked.is_some() {
++            return Err(StoreError::Conflict("revoked".into()));
++        }
++        let (key, token) = insert(
++            &mut tx,
++            &target,
++            creator,
++            name,
++            expires_at,
++            now,
++            &environment,
++        )
++        .await?;
++        sqlx::query(
++            "update env_keys set expires_at = least(coalesce(expires_at, $2), $2) where id = $1",
++        )
++        .bind(id.as_str())
++        .bind(now + ROTATION_OVERLAP)
++        .execute(&mut *tx)
++        .await?;
++        tx.commit().await?;
++        tracing::info!(
++            target: "audit",
++            action = "agent_key.created",
++            agent = %agent,
++            key = %key.id,
++            creator = %creator,
++            environment = %environment,
++            "an agent key was made"
++        );
++        tracing::info!(
++            target: "audit",
++            action = "agent_key.rotated",
++            agent = %agent,
++            key = %key.id,
++            replaces = %id,
++            creator = %creator,
++            previous_creator = %old_creator,
++            environment = %environment,
++            "an agent key was rotated"
++        );
++        Ok((key, token))
++    }
++}
++
++/// The audit event of an agent key's revocation.
++pub(crate) fn audit_revoked(
++    agent: &str,
++    key: &EnvKeyId,
++    creator: Uuid,
++    environment: &str,
++    reason: &str,
++) {
++    tracing::info!(
++        target: "audit",
++        action = "agent_key.revoked",
++        agent = %agent,
++        key = %key,
++        creator = %creator,
++        environment = %environment,
++        reason = %reason,
++        "an agent key was revoked"
++    );
++}
+diff --git a/crates/sekisho-store/tests/agent_keys.rs b/crates/sekisho-store/tests/agent_keys.rs
+new file mode 100644
+index 0000000..df7e377
+--- /dev/null
++++ b/crates/sekisho-store/tests/agent_keys.rs
+@@ -0,0 +1,563 @@
++//! Agent keys (D336): environment keys an agent owns, each bound to the
++//! person who made it.
++
++mod common;
++
++use std::time::Duration as StdDuration;
++
++use common::audit::Audit;
++use sekisho_core::agents::{AccessGrant, AgentLevel, Subject};
++use sekisho_core::keys::{EnvKeyId, KeyState, parse_token, verify_secret};
++use sekisho_core::names::{AgentName, EnvName, GroupName};
++use sekisho_store::{Agent, ChangeKind, EnvironmentSpec, FieldError, Store, StoreError};
++use sekisho_testkit::TestStore;
++use time::{Duration, OffsetDateTime};
++use tokio_stream::StreamExt;
++use uuid::Uuid;
++
++fn now() -> OffsetDateTime {
++    OffsetDateTime::now_utc()
++}
++
++fn agent_name(s: &str) -> AgentName {
++    AgentName::parse(s).unwrap()
++}
++
++fn env(s: &str) -> EnvName {
++    EnvName::parse(s).unwrap()
++}
++
++fn fields(err: StoreError) -> Vec<String> {
++    match err {
++        StoreError::Validation(f) => f
++            .into_iter()
++            .map(|FieldError { field, .. }| field)
++            .collect(),
++        other => panic!("expected Validation, got {other:?}"),
++    }
++}
++
++struct World {
++    store: TestStore,
++    /// A person who can use `team`.
++    ada: Uuid,
++    /// Another, who can too.
++    bob: Uuid,
++    /// An agent that can use `team` (it is in the group `bots`).
++    agent: Agent,
++    /// Open to `github/eng` and `bots`.
++    team: EnvName,
++}
++
++async fn environment(store: &Store, name: &str, groups: &[&str], by: Uuid) -> EnvName {
++    store
++        .upsert_environment(
++            EnvironmentSpec {
++                access_groups: groups.iter().map(|g| (*g).to_owned()).collect(),
++                ..EnvironmentSpec::new(env(name))
++            },
++            by,
++        )
++        .await
++        .unwrap()
++        .spec
++        .name
++}
++
++async fn world() -> World {
++    let (store, _sb) = common::store().await;
++    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
++    let bob = common::person(&store, "bob@example.com", &["eng"]).await;
++    let agent = store
++        .create_agent(&agent_name("report-bot"), "", ada)
++        .await
++        .unwrap();
++    let bots = GroupName::parse("bots").unwrap();
++    store.create_group(&bots).await.unwrap();
++    store.add_member(&bots, &agent.id).await.unwrap();
++    let team = environment(&store, "team", &["github/eng", "bots"], ada).await;
++    World {
++        store,
++        ada,
++        bob,
++        agent,
++        team,
++    }
++}
++
++impl World {
++    async fn key(&self, who: Uuid, name: &str) -> (sekisho_store::EnvKey, String) {
++        self.store
++            .create_agent_key(
++                &self.agent.name,
++                &self.team,
++                who,
++                name,
++                now() + Duration::days(30),
++            )
++            .await
++            .unwrap()
++    }
++}
++
++#[tokio::test]
++async fn an_agent_key_expires_within_90_days() {
++    let w = world().await;
++    let made = now();
++    for days in [91, 365] {
++        let err = w
++            .store
++            .create_agent_key(
++                &w.agent.name,
++                &w.team,
++                w.ada,
++                "too-long",
++                made + Duration::days(days),
++            )
++            .await
++            .unwrap_err();
++        assert_eq!(fields(err), ["expires_at"], "{days} days");
++    }
++    // Not in the past, and not now.
++    for at in [made - Duration::hours(1), made] {
++        let err = w
++            .store
++            .create_agent_key(&w.agent.name, &w.team, w.ada, "late", at)
++            .await
++            .unwrap_err();
++        assert_eq!(fields(err), ["expires_at"]);
++    }
++    // Nothing was left behind by the refusals.
++    assert!(w.store.list_keys(&w.team).await.unwrap().is_empty());
++
++    // Exactly 90 days is the longest.
++    let at = made + Duration::days(90);
++    let (key, token) = w
++        .store
++        .create_agent_key(&w.agent.name, &w.team, w.ada, "longest", at)
++        .await
++        .unwrap();
++    let kept = key.expires_at.unwrap();
++    assert!((kept - at).abs() < Duration::milliseconds(1), "{kept} {at}");
++    assert_eq!(key.owner, w.agent.id);
++    assert_eq!(key.creator, Some(w.ada));
++    assert_eq!(key.environment, w.team);
++    assert!(key.owner_can_use);
++    assert_eq!(key.state(made), KeyState::Active);
++    // The token is the key's, and only its hash is stored.
++    let (id, secret) = parse_token(&token).unwrap();
++    assert_eq!(id, key.id);
++    let (found, sha) = w.store.find_key(&id).await.unwrap().unwrap();
++    assert_eq!(found, key);
++    assert!(verify_secret(&secret, &sha));
++
++    // The database says it too, whatever writes a key: always an expiry,
++    // never longer than 90 days, never personal connections.
++    let insert = |days: Option<i32>, personal: bool| {
++        let store = w.store.clone();
++        let id = id.clone();
++        async move {
++            sqlx::query(
++                "insert into env_keys (id, environment_id, owner_id, name, secret_sha256, \
++                 expires_at, personal_connections, created_by, created_at) \
++                 select 'rawkeyaaaaaa', environment_id, owner_id, 'raw', secret_sha256, \
++                 now() + make_interval(days => $2::int), $3::boolean, created_by, now() \
++                 from env_keys where id = $1",
++            )
++            .bind(id.as_str())
++            .bind(days)
++            .bind(personal)
++            .execute(store.pool())
++            .await
++        }
++    };
++    assert!(insert(None, false).await.is_err(), "no expiry");
++    assert!(insert(Some(91), false).await.is_err(), "91 days");
++    assert!(
++        insert(Some(30), true).await.is_err(),
++        "personal connections"
++    );
++    assert!(insert(Some(30), false).await.is_ok());
++    // A person's key is as before: no expiry needed.
++    let (plain, _) = w
++        .store
++        .create_key(&w.team, w.ada, "mine", None)
++        .await
++        .unwrap();
++    assert_eq!(plain.creator, None);
++}
++
++#[tokio::test]
++async fn an_agent_key_never_uses_personal_connections() {
++    let w = world().await;
++    let (key, _) = w.key(w.ada, "ci").await;
++    assert!(!key.personal_connections);
++    let turned_on = sqlx::query("update env_keys set personal_connections = true where id = $1")
++        .bind(key.id.as_str())
++        .execute(w.store.pool())
++        .await;
++    assert!(turned_on.is_err(), "the CHECK refuses it");
++    let (key, _) = w.store.find_key(&key.id).await.unwrap().unwrap();
++    assert!(!key.personal_connections);
++}
++
++#[tokio::test]
++async fn a_key_cannot_be_made_for_an_environment_the_agent_cannot_use() {
++    let w = world().await;
++    // ada can use it; the agent is in none of its groups.
++    let people_only = environment(&w.store, "people-only", &["github/eng"], w.ada).await;
++    let err = w
++        .store
++        .create_agent_key(
++            &w.agent.name,
++            &people_only,
++            w.ada,
++            "no",
++            now() + Duration::days(1),
++        )
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["agent"]);
++    // An environment that isn't there.
++    let err = w
++        .store
++        .create_agent_key(
++            &w.agent.name,
++            &env("ghost"),
++            w.ada,
++            "no",
++            now() + Duration::days(1),
++        )
++        .await
++        .unwrap_err();
++    assert!(matches!(err, StoreError::NotFound), "{err:?}");
++    // Nor an agent that isn't there.
++    let err = w
++        .store
++        .create_agent_key(
++            &agent_name("ghost"),
++            &w.team,
++            w.ada,
++            "no",
++            now() + Duration::days(1),
++        )
++        .await
++        .unwrap_err();
++    assert!(matches!(err, StoreError::NotFound), "{err:?}");
++    assert!(w.store.list_keys(&people_only).await.unwrap().is_empty());
++}
++
++#[tokio::test]
++async fn a_key_cannot_be_made_by_someone_who_cannot_use_the_environment() {
++    let w = world().await;
++    // The agent can use it; ada can't.
++    let bots_only = environment(&w.store, "bots-only", &["bots"], w.ada).await;
++    let at = now() + Duration::days(1);
++    let err = w
++        .store
++        .create_agent_key(&w.agent.name, &bots_only, w.ada, "no", at)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["creator"]);
++    // Someone who doesn't exist, an agent and a disabled person.
++    let other = w
++        .store
++        .create_agent(&agent_name("other-bot"), "", w.ada)
++        .await
++        .unwrap();
++    for creator in [Uuid::nil(), other.id] {
++        let err = w
++            .store
++            .create_agent_key(&w.agent.name, &w.team, creator, "no", at)
++            .await
++            .unwrap_err();
++        assert_eq!(fields(err), ["creator"], "{creator}");
++    }
++    w.store.set_disabled(&w.bob, true, now()).await.unwrap();
++    let err = w
++        .store
++        .create_agent_key(&w.agent.name, &w.team, w.bob, "no", at)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["creator"]);
++    assert!(w.store.list_keys(&bots_only).await.unwrap().is_empty());
++    assert!(w.store.list_keys(&w.team).await.unwrap().is_empty());
++}
++
++#[tokio::test]
++async fn a_disabled_agent_gets_no_new_keys() {
++    let w = world().await;
++    let at = now() + Duration::days(1);
++    w.store
++        .set_agent_disabled(&w.agent.name, true)
++        .await
++        .unwrap();
++    let err = w
++        .store
++        .create_agent_key(&w.agent.name, &w.team, w.ada, "no", at)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["agent"]);
++    w.store
++        .set_agent_disabled(&w.agent.name, false)
++        .await
++        .unwrap();
++    w.store
++        .create_agent_key(&w.agent.name, &w.team, w.ada, "yes", at)
++        .await
++        .unwrap();
++}
++
++#[tokio::test]
++async fn rotating_makes_a_new_key_and_ends_the_old_one_within_24_hours() {
++    let w = world().await;
++    let (old, old_token) = w.key(w.ada, "ci").await;
++    let at = now();
++    let (new, new_token) = w
++        .store
++        .rotate_agent_key(&old.id, w.bob, "ci-2", at + Duration::days(60), at)
++        .await
++        .unwrap();
++    // The new key is the agent's, made by whoever rotated it.
++    assert_ne!(new.id, old.id);
++    assert_ne!(new_token, old_token);
++    assert_eq!(new.owner, w.agent.id);
++    assert_eq!(new.environment, w.team);
++    assert_eq!(new.creator, Some(w.bob));
++    assert_eq!(new.name, "ci-2");
++    assert!(!new.personal_connections && !new.suspended);
++    assert_eq!(new.revoked_at, None);
++    // The old one lives 24 hours more, the earlier of its own end (30 days)
++    // and then.
++    let (old, _) = w.store.find_key(&old.id).await.unwrap().unwrap();
++    let ends = old.expires_at.unwrap();
++    assert!(
++        (ends - (at + Duration::hours(24))).abs() < Duration::milliseconds(1),
++        "{ends}"
++    );
++    assert_eq!(old.state(at + Duration::hours(23)), KeyState::Active);
++    assert_eq!(old.state(at + Duration::hours(25)), KeyState::Expired);
++    assert_eq!(old.revoked_at, None, "ended, not revoked");
++    assert_eq!(old.creator, Some(w.ada), "it keeps its own creator");
++    assert_eq!(new.state(at + Duration::hours(25)), KeyState::Active);
++
++    // A key already ending sooner keeps that.
++    let (soon, _) = w
++        .store
++        .create_agent_key(
++            &w.agent.name,
++            &w.team,
++            w.ada,
++            "short",
++            at + Duration::hours(2),
++        )
++        .await
++        .unwrap();
++    let (_, _) = w
++        .store
++        .rotate_agent_key(&soon.id, w.ada, "short-2", at + Duration::days(1), at)
++        .await
++        .unwrap();
++    let (soon_after, _) = w.store.find_key(&soon.id).await.unwrap().unwrap();
++    assert_eq!(soon_after.expires_at, soon.expires_at);
++
++    // Rotating twice is the same key's replacement again, with its own name;
++    // the same name is taken.
++    let err = w
++        .store
++        .rotate_agent_key(&new.id, w.ada, "ci-2", at + Duration::days(60), at)
++        .await
++        .unwrap_err();
++    assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
++    let (_, _) = w
++        .store
++        .rotate_agent_key(&new.id, w.ada, "ci-3", at + Duration::days(60), at)
++        .await
++        .unwrap();
++}
++
++#[tokio::test]
++async fn a_person_cannot_rotate_into_a_longer_life_than_90_days() {
++    let w = world().await;
++    let (old, _) = w.key(w.ada, "ci").await;
++    let at = now();
++    let err = w
++        .store
++        .rotate_agent_key(&old.id, w.ada, "ci-2", at + Duration::days(91), at)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["expires_at"]);
++    // Nor into the past.
++    let err = w
++        .store
++        .rotate_agent_key(&old.id, w.ada, "ci-2", at - Duration::hours(1), at)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["expires_at"]);
++    // Nothing changed: no new key, the old one's end is as it was.
++    let keys = w.store.list_keys(&w.team).await.unwrap();
++    assert_eq!(keys.len(), 1);
++    assert_eq!(keys[0], old);
++    // 90 days from `now` is the longest.
++    w.store
++        .rotate_agent_key(&old.id, w.ada, "ci-2", at + Duration::days(90), at)
++        .await
++        .unwrap();
++}
++
++#[tokio::test]
++async fn only_an_agents_key_that_works_can_be_rotated_by_someone_who_can_use_it() {
++    let w = world().await;
++    let (old, _) = w.key(w.ada, "ci").await;
++    let at = now();
++    let later = at + Duration::days(10);
++    // A person's own key isn't an agent key; one that doesn't exist isn't a key.
++    let (mine, _) = w
++        .store
++        .create_key(&w.team, w.ada, "mine", None)
++        .await
++        .unwrap();
++    let err = w
++        .store
++        .rotate_agent_key(&mine.id, w.ada, "mine-2", later, at)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["id"]);
++    let ghost = EnvKeyId::parse("ghostghostab").unwrap();
++    let err = w
++        .store
++        .rotate_agent_key(&ghost, w.ada, "x", later, at)
++        .await
++        .unwrap_err();
++    assert!(matches!(err, StoreError::NotFound), "{err:?}");
++    // Whoever rotates must be able to use the environment, and a disabled
++    // agent's keys aren't renewed.
++    let outsider = common::person(&w.store, "carol@example.com", &["ops"]).await;
++    let err = w
++        .store
++        .rotate_agent_key(&old.id, outsider, "ci-2", later, at)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["creator"]);
++    w.store
++        .set_agent_disabled(&w.agent.name, true)
++        .await
++        .unwrap();
++    let err = w
++        .store
++        .rotate_agent_key(&old.id, w.ada, "ci-2", later, at)
++        .await
++        .unwrap_err();
++    assert_eq!(fields(err), ["agent"]);
++    w.store
++        .set_agent_disabled(&w.agent.name, false)
++        .await
++        .unwrap();
++    // A revoked key stays revoked: it isn't replaced into life.
++    w.store.revoke_key(&old.id).await.unwrap();
++    let err = w
++        .store
++        .rotate_agent_key(&old.id, w.ada, "ci-2", later, at)
++        .await
++        .unwrap_err();
++    assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
++    let names: Vec<String> = w
++        .store
++        .list_keys(&w.team)
++        .await
++        .unwrap()
++        .into_iter()
++        .map(|k| k.name)
++        .collect();
++    assert_eq!(names, ["ci", "mine"], "nothing was made");
++}
++
++#[tokio::test]
++async fn the_auth_snapshot_carries_creators_grants_and_agents() {
++    let w = world().await;
++    let (key, _) = w.key(w.ada, "ci").await;
++    w.store
++        .grant_access(&w.agent.name, AgentLevel::Run, &Subject::User(w.ada), w.ada)
++        .await
++        .unwrap();
++    let snapshot = w.store.auth_snapshot(now()).await.unwrap();
++    let (found, _) = snapshot.keys.iter().find(|(k, _)| k.id == key.id).unwrap();
++    assert_eq!(found.creator, Some(w.ada));
++    assert_eq!(
++        snapshot.agent_grants,
++        vec![(
++            w.agent.id,
++            vec![AccessGrant {
++                level: AgentLevel::Run,
++                subject: Subject::User(w.ada),
++            }]
++        )]
++    );
++    // Who is an agent, by name; nobody else is.
++    let who = |id: Uuid| {
++        snapshot
++            .users
++            .iter()
++            .find(|u| u.id == id)
++            .unwrap()
++            .agent
++            .clone()
++    };
++    assert_eq!(who(w.agent.id).as_deref(), Some("report-bot"));
++    assert_eq!(who(w.ada), None);
++}
++
++#[tokio::test]
++async fn making_rotating_and_revoking_agent_keys_are_announced_and_audited() {
++    let w = world().await;
++    let mut changes = w.store.listen().await.unwrap();
++    let (audit, _guard) = Audit::capture();
++    let (key, token) = w.key(w.ada, "ci").await;
++    let (_, secret) = parse_token(&token).unwrap();
++    let kind = tokio::time::timeout(StdDuration::from_secs(5), changes.next())
++        .await
++        .unwrap();
++    assert_eq!(kind, Some(ChangeKind::Keys));
++
++    let at = now();
++    let (new, _) = w
++        .store
++        .rotate_agent_key(&key.id, w.bob, "ci-2", at + Duration::days(30), at)
++        .await
++        .unwrap();
++    w.store.revoke_key(&new.id).await.unwrap();
++    // Revoking again is not a second revocation.
++    w.store.revoke_key(&new.id).await.unwrap();
++    // A person's own key is not an agent's: no event.
++    let (mine, _) = w
++        .store
++        .create_key(&w.team, w.ada, "mine", None)
++        .await
++        .unwrap();
++    w.store.revoke_key(&mine.id).await.unwrap();
++
++    let created = audit.of("agent_key.created");
++    assert_eq!(created.len(), 2, "made, and made by rotating: {created:?}");
++    let first = &created[0];
++    assert_eq!(first["agent"], "report-bot");
++    assert_eq!(first["key"], key.id.as_str());
++    assert_eq!(first["creator"], w.ada.to_string());
++    assert_eq!(first["environment"], "team");
++    let rotated = audit.of("agent_key.rotated");
++    assert_eq!(rotated.len(), 1);
++    assert_eq!(rotated[0]["agent"], "report-bot");
++    assert_eq!(rotated[0]["key"], new.id.as_str());
++    assert_eq!(rotated[0]["replaces"], key.id.as_str());
++    assert_eq!(rotated[0]["creator"], w.bob.to_string());
++    let revoked = audit.of("agent_key.revoked");
++    assert_eq!(revoked.len(), 1, "{revoked:?}");
++    assert_eq!(revoked[0]["agent"], "report-bot");
++    assert_eq!(revoked[0]["key"], new.id.as_str());
++    assert_eq!(revoked[0]["creator"], w.bob.to_string());
++    // Nothing says the secret.
++    for event in audit.events() {
++        for value in event.values() {
++            assert!(!value.contains(&secret), "{event:?}");
++        }
++    }
++}
+diff --git a/crates/sekisho-store/tests/common/audit.rs b/crates/sekisho-store/tests/common/audit.rs
+new file mode 100644
+index 0000000..8a8f40c
+--- /dev/null
++++ b/crates/sekisho-store/tests/common/audit.rs
+@@ -0,0 +1,101 @@
++//! Captures the `tracing` events of target `audit` (D345) that the current
++//! thread emits, for tests. Written with `tracing` alone: `tracing-subscriber`
++//! is not a dependency of this crate.
++
++#![allow(dead_code)] // each test file uses a different part
++
++use std::cell::RefCell;
++use std::collections::BTreeMap;
++use std::fmt::Debug;
++use std::sync::{Arc, Mutex, Once};
++
++use tracing::field::{Field, Visit};
++use tracing::span::{Attributes, Id, Record};
++use tracing::{Event, Metadata, Subscriber};
++
++/// One audit event: its fields, by name, as text.
++pub type Fields = BTreeMap<String, String>;
++
++#[derive(Clone, Default)]
++pub struct Audit {
++    events: Arc<Mutex<Vec<Fields>>>,
++}
++
++struct Collect<'a>(&'a mut Fields);
++
++impl Visit for Collect<'_> {
++    fn record_str(&mut self, field: &Field, value: &str) {
++        self.0.insert(field.name().to_owned(), value.to_owned());
++    }
++    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
++        self.0.insert(field.name().to_owned(), format!("{value:?}"));
++    }
++}
++
++thread_local! {
++    /// Where this thread's events go, while a test captures.
++    static SINK: RefCell<Option<Audit>> = const { RefCell::new(None) };
++}
++
++/// The one subscriber of the test binary: it hands each `audit` event to the
++/// capture of the thread that emitted it. A scoped subscriber per test
++/// (`set_default`) loses events while other tests run, because `tracing`
++/// caches whether a call site is enabled across threads.
++struct Router;
++
++impl Subscriber for Router {
++    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
++        metadata.target() == "audit"
++    }
++    fn new_span(&self, _: &Attributes<'_>) -> Id {
++        Id::from_u64(1)
++    }
++    fn record(&self, _: &Id, _: &Record<'_>) {}
++    fn record_follows_from(&self, _: &Id, _: &Id) {}
++    fn event(&self, event: &Event<'_>) {
++        SINK.with(|sink| {
++            if let Some(audit) = sink.borrow().as_ref() {
++                let mut fields = Fields::new();
++                event.record(&mut Collect(&mut fields));
++                audit.events.lock().unwrap().push(fields);
++            }
++        });
++    }
++    fn enter(&self, _: &Id) {}
++    fn exit(&self, _: &Id) {}
++}
++
++/// Ends the capture when dropped.
++pub struct Capture;
++
++impl Drop for Capture {
++    fn drop(&mut self) {
++        SINK.with(|sink| *sink.borrow_mut() = None);
++    }
++}
++
++impl Audit {
++    /// Starts capturing what this thread emits until the guard is dropped.
++    pub fn capture() -> (Self, Capture) {
++        static INSTALL: Once = Once::new();
++        INSTALL.call_once(|| {
++            let _ = tracing::subscriber::set_global_default(Router);
++        });
++        let audit = Self::default();
++        SINK.with(|sink| *sink.borrow_mut() = Some(audit.clone()));
++        (audit, Capture)
++    }
++
++    /// Everything captured so far.
++    pub fn events(&self) -> Vec<Fields> {
++        self.events.lock().unwrap().clone()
++    }
++
++    /// The captured events of this `action`.
++    pub fn of(&self, action: &str) -> Vec<Fields> {
++        self.events()
++            .into_iter()
++            .filter(|f| f.get("action").is_some_and(|a| a == action))
++            .collect()
++    }
++}
+diff --git a/crates/sekisho-store/tests/offboarding.rs b/crates/sekisho-store/tests/offboarding.rs
+new file mode 100644
+index 0000000..f2429dd
+--- /dev/null
++++ b/crates/sekisho-store/tests/offboarding.rs
+@@ -0,0 +1,238 @@
++//! Offboarding and agents (D336): the keys a person made for agents are
++//! revoked, and who else holds Run and Manage on each of their agents is
++//! said.
++
++mod common;
++
++use common::audit::Audit;
++use sekisho_core::agents::{AgentLevel, Subject};
++use sekisho_core::names::{AgentName, EnvName, GroupName};
++use sekisho_store::{AgentCover, EnvKey, EnvironmentSpec, Store};
++use time::{Duration, OffsetDateTime};
++use uuid::Uuid;
++
++fn now() -> OffsetDateTime {
++    OffsetDateTime::now_utc()
++}
++
++fn agent_name(s: &str) -> AgentName {
++    AgentName::parse(s).unwrap()
++}
++
++async fn team(store: &Store, by: Uuid) -> EnvName {
++    store
++        .upsert_environment(
++            EnvironmentSpec {
++                access_groups: vec!["github/eng".into(), "bots".into()],
++                ..EnvironmentSpec::new(EnvName::parse("team").unwrap())
++            },
++            by,
++        )
++        .await
++        .unwrap()
++        .spec
++        .name
++}
++
++/// The agents `names` made by `by`, in the group `bots`.
++async fn agents(store: &Store, names: &[&str], by: Uuid) -> Vec<sekisho_store::Agent> {
++    let bots = GroupName::parse("bots").unwrap();
++    store.create_group(&bots).await.unwrap();
++    let mut made = Vec::new();
++    for name in names {
++        let agent = store.create_agent(&agent_name(name), "", by).await.unwrap();
++        store.add_member(&bots, &agent.id).await.unwrap();
++        made.push(agent);
++    }
++    made
++}
++
++async fn make_key(store: &Store, agent: &AgentName, env: &EnvName, by: Uuid, name: &str) -> EnvKey {
++    store
++        .create_agent_key(agent, env, by, name, now() + Duration::days(30))
++        .await
++        .unwrap()
++        .0
++}
++
++#[tokio::test]
++async fn offboarding_revokes_the_agent_keys_the_person_made() {
++    let (store, _sb) = common::store().await;
++    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
++    let bob = common::person(&store, "bob@example.com", &["eng"]).await;
++    // Someone else owns the environment, so offboarding Ada needs no new owner.
++    let team = team(&store, common::admin(&store).await).await;
++    let made = agents(&store, &["alpha", "beta"], ada).await;
++    let (alpha, beta) = (&made[0].name, &made[1].name);
++
++    let theirs_1 = make_key(&store, alpha, &team, ada, "a-1").await;
++    let theirs_2 = make_key(&store, beta, &team, ada, "b-1").await;
++    let bobs = make_key(&store, alpha, &team, bob, "a-bob").await;
++    let (own, _) = store.create_key(&team, ada, "mine", None).await.unwrap();
++
++    let (audit, _guard) = Audit::capture();
++    let out = store.offboard(&ada, None, now()).await.unwrap();
++
++    // Her own key, and the agents' keys she made, each said apart.
++    assert_eq!(out.revoked_keys, std::slice::from_ref(&own.id));
++    let mut keys = out.agent_keys.clone();
++    keys.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
++    assert_eq!(
++        keys,
++        [
++            (theirs_1.id.clone(), alpha.clone()),
++            (theirs_2.id.clone(), beta.clone())
++        ]
++    );
++    for id in [&own.id, &theirs_1.id, &theirs_2.id] {
++        let (key, _) = store.find_key(id).await.unwrap().unwrap();
++        assert!(key.revoked_at.is_some(), "{id} is revoked");
++    }
++    // Bob's key for the same agent is untouched.
++    let (kept, _) = store.find_key(&bobs.id).await.unwrap().unwrap();
++    assert_eq!(kept.revoked_at, None);
++    assert_eq!(kept.creator, Some(bob));
++
++    // Each revocation of an agent's key is audited, with its creator.
++    let revoked = audit.of("agent_key.revoked");
++    assert_eq!(revoked.len(), 2, "{revoked:?}");
++    for event in &revoked {
++        assert_eq!(event["creator"], ada.to_string());
++        assert_eq!(event["reason"], "offboarded");
++    }
++    let mut named: Vec<(&str, &str)> = revoked
++        .iter()
++        .map(|e| (e["agent"].as_str(), e["key"].as_str()))
++        .collect();
++    named.sort();
++    assert_eq!(
++        named,
++        [
++            ("alpha", theirs_1.id.as_str()),
++            ("beta", theirs_2.id.as_str())
++        ]
++    );
++
++    // Coming back doesn't bring the keys back: they were revoked, not only
++    // invalid.
++    store.set_disabled(&ada, false, now()).await.unwrap();
++    for id in [&theirs_1.id, &theirs_2.id] {
++        let (key, _) = store.find_key(id).await.unwrap().unwrap();
++        assert!(key.revoked_at.is_some());
++    }
++}
++
++#[tokio::test]
++async fn offboarding_without_agent_keys_says_so() {
++    let (store, _sb) = common::store().await;
++    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
++    let out = store.offboard(&ada, None, now()).await.unwrap();
++    assert!(out.agent_keys.is_empty());
++    assert!(out.agents.is_empty());
++}
++
++#[tokio::test]
++async fn offboarding_names_who_else_runs_and_manages_each_agent() {
++    let (store, _sb) = common::store().await;
++    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
++    let bob = common::person(&store, "bob@example.com", &["eng"]).await;
++    let carol = common::person(&store, "carol@example.com", &["ops"]).await;
++    let made = agents(&store, &["alpha", "beta", "gamma", "delta"], bob).await;
++    let ops = GroupName::parse("ops").unwrap();
++    store.create_group(&ops).await.unwrap();
++    store.add_member(&ops, &carol).await.unwrap();
++
++    let give = |agent: usize, level: AgentLevel, subject: Subject| {
++        let store = store.clone();
++        let name = made[agent].name.clone();
++        async move {
++            store
++                .grant_access(&name, level, &subject, bob)
++                .await
++                .unwrap();
++        }
++    };
++    // alpha: ada has Run and Manage directly; bob Runs it; the group ops
++    // Manages it; and github/eng, which ada is in, Runs it.
++    give(0, AgentLevel::Run, Subject::User(ada)).await;
++    give(0, AgentLevel::Manage, Subject::User(ada)).await;
++    give(0, AgentLevel::Run, Subject::User(bob)).await;
++    give(0, AgentLevel::Manage, Subject::Group("ops".into())).await;
++    give(0, AgentLevel::Run, Subject::Group("github/eng".into())).await;
++    // beta: ada only Calls it, and bob Runs it.
++    give(1, AgentLevel::Call, Subject::User(ada)).await;
++    give(1, AgentLevel::Run, Subject::User(bob)).await;
++    // gamma: ada reaches Manage only through a group she is in.
++    give(2, AgentLevel::Manage, Subject::Group("github/eng".into())).await;
++    // delta: ada has nothing; bob does.
++    give(3, AgentLevel::Manage, Subject::User(bob)).await;
++
++    let out = store.offboard(&ada, None, now()).await.unwrap();
++    assert_eq!(
++        out.agents,
++        vec![
++            AgentCover {
++                agent: agent_name("alpha"),
++                run: vec![Subject::User(bob), Subject::Group("github/eng".into())],
++                manage: vec![Subject::Group("ops".into())],
++                admins_only: false,
++            },
++            AgentCover {
++                agent: agent_name("beta"),
++                run: vec![Subject::User(bob)],
++                manage: vec![],
++                // Bob still Runs it: only its Manager is gone.
++                admins_only: false,
++            },
++            AgentCover {
++                agent: agent_name("gamma"),
++                run: vec![],
++                manage: vec![Subject::Group("github/eng".into())],
++                admins_only: false,
++            },
++        ]
++    );
++    // Offboarding takes nothing from anyone else.
++    let grants = store.agent_grants(&made[0].name).await.unwrap();
++    assert!(
++        grants
++            .iter()
++            .any(|g| g.level == AgentLevel::Run && g.subject == Subject::User(bob))
++    );
++}
++
++#[tokio::test]
++async fn an_agent_with_no_one_else_is_left_with_admins() {
++    let (store, _sb) = common::store().await;
++    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
++    let made = agents(&store, &["alpha", "beta"], ada).await;
++    // alpha: ada alone Runs and Manages it. beta: ada only Calls it.
++    for level in [AgentLevel::Run, AgentLevel::Manage] {
++        store
++            .grant_access(&made[0].name, level, &Subject::User(ada), ada)
++            .await
++            .unwrap();
++    }
++    store
++        .grant_access(&made[1].name, AgentLevel::Call, &Subject::User(ada), ada)
++        .await
++        .unwrap();
++    let out = store.offboard(&ada, None, now()).await.unwrap();
++    assert_eq!(
++        out.agents,
++        vec![
++            AgentCover {
++                agent: agent_name("alpha"),
++                run: vec![],
++                manage: vec![],
++                admins_only: true,
++            },
++            AgentCover {
++                agent: agent_name("beta"),
++                run: vec![],
++                manage: vec![],
++                admins_only: true,
++            },
++        ]
++    );
++}

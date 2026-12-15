@@ -496,7 +496,7 @@ them.
   the environment. The model, MCP and A2A paths in `authz.rs` call it
   instead of repeating the checks.
 
-- [ ] **Step 1: Write the failing store tests:**
+- [x] **Step 1: Write the failing store tests:**
   `an_agent_key_expires_within_90_days` (91 days refused, 90 accepted, none
   refused), `an_agent_key_never_uses_personal_connections`,
   `a_key_cannot_be_made_for_an_environment_the_agent_cannot_use`,
@@ -508,7 +508,7 @@ them.
   `offboarding_revokes_the_agent_keys_the_person_made` (their own keys too),
   `offboarding_names_who_else_runs_and_manages_each_agent` and
   `an_agent_with_no_one_else_is_left_with_admins`.
-- [ ] **Step 2: Write the failing hooks tests** (`authz.rs`-style, as the
+- [x] **Step 2: Write the failing hooks tests** (`authz.rs`-style, as the
   existing key tests): `an_agent_key_is_refused_while_its_creator_lacks_run`
   (grant Run by a group, remove the member, reload: `invalid`; add back:
   works), `...creator_is_disabled`, `...creator_cannot_use_the_environment`,
@@ -517,14 +517,14 @@ them.
   `a_revoked_creators_key_stays_revoked_after_they_return`, and
   `an_agent_keys_spend_is_charged_to_the_agent` (the payer is the agent's
   user ID; a person budget on the agent counts it).
-- [ ] **Step 3: Run** both in WSL2: FAIL.
-- [ ] **Step 4: Implement** the migration, store functions, `Offboarded`,
+- [x] **Step 3: Run** both in WSL2: FAIL.
+- [x] **Step 4: Implement** the migration, store functions, `Offboarded`,
   snapshot, cache and `key_refusal`; route the three `authz.rs` paths
   through it. Emit a `tracing` event with target `audit` for each key
   creation, rotation and revocation, naming the agent, the key and its
   creator (D345), and for each use of an agent key the same plus the
   environment. Add a test that captures the events.
-- [ ] **Step 5:** Docs as listed. `cargo test -p sekisho-store -p
+- [x] **Step 5:** Docs as listed. `cargo test -p sekisho-store -p
   sekisho-hooks`, then `cargo test --workspace`, fmt, clippy.
 - [ ] **Step 6:** Ask, then commit `feat: agent keys bound to their
   creators, revoked at offboarding (D336)`.
