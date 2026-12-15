@@ -17,11 +17,11 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
 
 ## Pinned version and bumping
 
-- The pin is `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-1`
-  (image index `sha256:379c1c98…ad44`): v1.8.1 (git `b22a72a0`, taken before
+- The pin is `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2`
+  (image index `sha256:60c48ac6…1de5`): v1.8.1 (git `b22a72a0`, taken before
   it was 14 days old for v1.8.0's MCP session fixes, D246, D288) plus the
   fixes on [`sekisho/v1.8.1`](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1) (D310): the config watch (upstream
-  PR 4429) and an MCP server's own address in `Host`.
+  PR 4429), an MCP server's own address in `Host`, and upstream #4670 (`bb98295b`): the hybrid X25519MLKEM768 key exchange is offered first on every TLS backend (D331).
 - **To publish a build:** commit on the branch, push it, then push a tag
   `sekisho-v<release>-<n>`; its workflow builds and pushes the image. Never
   push a `v*.*.*` tag to the fork: it starts upstream's release workflow. On
@@ -65,6 +65,11 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
     until a release fixes it, cherry-pick the fork's fix (upstream PR
     4429): the gateway agent writes each version once (D311), so without
     the fix a gateway can keep an older config after a burst of changes;
+  - re-run the hybrid key exchange test (`the_gateway_offers_the_hybrid_key_exchange_first`
+    in the `hosts` suite, D344): it shows the gateway offers X25519MLKEM768
+    first with a key share. Drop the fork's cherry-pick of #4670 at the
+    first release that carries it (check with `git merge-base --is-ancestor
+    bb98295b <tag>` in the agentgateway clone);
   - re-validate every config and re-run every e2e suite (`e2e`, `hosts`,
     `people`, then `scale` last on a fresh stack).
 

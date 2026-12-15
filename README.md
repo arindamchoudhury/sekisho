@@ -11,7 +11,7 @@ and what they carried.
 
 > **Status:** release 1 is being built, and isn't ready to use yet. Its first
 > three parts work and are tested end to end against agentgateway v1.8.1
-> ([with two fixes](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1)) and
+> ([with three fixes](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1)) and
 > Dex v2.46.1. **Sign-in:** people sign in through Dex, with local accounts
 > (the first admin is made on `/setup`) or an identity provider's connector,
 > and get one-hour session tokens that work on the gateway like environment
