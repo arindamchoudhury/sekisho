@@ -78,6 +78,12 @@
 //! With `MOCK_HOOKS_HTTP` and `MOCK_HOOKS_GRPC` set, the same binary serves
 //! the stand-in gateway hooks ([`stand_in_hooks`]) on those addresses.
 //!
+//! TLS (plan 5b): a second listener, `MOCK_TLS_LISTEN` (default
+//! `0.0.0.0:8443`), reads the ClientHello of whoever connects over `https://`,
+//! records what it offered (SNI, key exchange groups, key shares) and closes
+//! the connection: it never finishes a handshake. `GET /_tls/hellos` lists
+//! the last 100 ([`tls_hello`]).
+//!
 //! Every other path answers 200 `{"mock": "unrouted"}`, so a request that
 //! should never have reached the provider is visible. Every request except
 //! `/_…` and `/healthz` is recorded: `GET /_requests` lists them (method, raw
@@ -108,7 +114,8 @@ use axum::{Json, Router};
 use sekisho_testkit::git_http::{self, Repo};
 use sekisho_testkit::stand_in_hooks::{self, Hooks};
 use sekisho_testkit::{
-    a2a_agent, agents, caller, eventstream, github, mcp_server, packages, registry, upstream_oauth,
+    a2a_agent, agents, caller, eventstream, github, mcp_server, packages, registry, tls_hello,
+    upstream_oauth,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -122,6 +129,12 @@ async fn main() {
     let addr = std::env::var("MOCK_LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
     let seen: Seen = Arc::default();
     stand_in_hooks_from_env().await;
+    let hellos = tls_hello::Hellos::default();
+    let tls_addr = std::env::var("MOCK_TLS_LISTEN").unwrap_or_else(|_| "0.0.0.0:8443".into());
+    let tls_listener = tokio::net::TcpListener::bind(&tls_addr)
+        .await
+        .unwrap_or_else(|e| panic!("cannot listen on {tls_addr}: {e}"));
+    tokio::spawn(tls_hello::serve(tls_listener, hellos.clone()));
     let oauth = upstream_oauth::OAuth::default();
     let catalog = Catalog::new();
     let (github_router, _) = github::router(catalog.root.clone());
@@ -158,6 +171,7 @@ async fn main() {
         .merge(outside)
         .merge(mcp_server::router(oauth.clone()))
         .merge(a2a_agent::router())
+        .merge(tls_hello::router(hellos))
         .merge(upstream_oauth::router(oauth))
         .fallback(unrouted)
         .layer(middleware::from_fn_with_state(seen, record));

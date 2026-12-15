@@ -20,6 +20,7 @@ pub mod packages;
 pub mod people;
 pub mod registry;
 pub mod stand_in_hooks;
+pub mod tls_hello;
 pub mod upstream_oauth;
 
 pub use fake_dex::FakeDex;

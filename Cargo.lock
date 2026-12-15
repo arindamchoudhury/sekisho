@@ -3805,6 +3805,7 @@ dependencies = [
  "prost-types",
  "reqwest",
  "rmcp",
+ "rustls",
  "sekisho-auth",
  "sekisho-core",
  "sekisho-proto",

@@ -685,3 +685,81 @@ async fn providers_never_see_the_tool_header() {
     assert_bearer(&r, "/v1/chat/completions", CHAT_HOST_KEY);
     assert!(r["headers"].get("x-sekisho-tool").is_none(), "{r}");
 }
+
+/// A provider at an `https://` address of the mock's TLS recorder, which
+/// reads each ClientHello and closes the connection.
+const TLS_KEY: &str = "e2e-tls-host-key";
+const TLS_MODEL: &str = "tls-mock";
+
+/// TLS codepoints (IANA "TLS Supported Groups"): X25519MLKEM768 and X25519.
+const X25519_MLKEM768: u64 = 0x11EC;
+const X25519: u64 = 0x001D;
+
+/// D331: every TLS connection the gateway makes to a provider offers the
+/// hybrid post-quantum key exchange first. The mock never finishes a
+/// handshake: a client sends its ClientHello before it sees any certificate,
+/// so what the gateway offered is all there is to read. This proves the
+/// offer, not that a server chooses it.
+#[tokio::test]
+#[ignore]
+async fn the_gateway_offers_the_hybrid_key_exchange_first() {
+    ensure_hosts().await;
+    ensure(
+        "/api/v1/providers",
+        json!({
+            "name": "host-tls", "kind": "openai_compatible", "base_url": "https://mock-model:8443/v1",
+            "apis": [{ "api": "chat_completions" }], "api_key": TLS_KEY, "allow_private_network": true
+        }),
+    )
+    .await;
+    ensure(
+        "/api/v1/models",
+        json!({ "name": TLS_MODEL, "provider": "host-tls", "input_price": "1", "output_price": "2" }),
+    )
+    .await;
+    let (env, _, token, _) = cloud_env("tls-hello", &[TLS_MODEL], "openai").await;
+
+    // The handshake never finishes, so the call fails; how is not the point.
+    let (status, _, text) = send(chat(&env, &token, TLS_MODEL, 1)).await;
+    assert!(status.is_server_error(), "{status} {text}");
+
+    // The hello is recorded before the connection closes, so it is there by
+    // the time the gateway has answered; the loop is only for slack.
+    let mut hello = None;
+    for _ in 0..50 {
+        let hellos: Vec<Value> = http()
+            .get(format!("{MOCK}/_tls/hellos"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        hello = hellos.into_iter().rfind(|h| h["sni"] == "mock-model");
+        if hello.is_some() {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    let hello = hello.expect("no ClientHello for mock-model reached the recorder");
+
+    assert_eq!(
+        hello["supported_groups"][0], X25519_MLKEM768,
+        "the first group offered is not X25519MLKEM768: {hello}"
+    );
+    // The hybrid share is the ML-KEM-768 key (1184 bytes) and X25519's (32).
+    assert_eq!(
+        hello["key_shares"][0],
+        json!({ "group": X25519_MLKEM768, "len": 1216 }),
+        "the first key share sent is not X25519MLKEM768's: {hello}"
+    );
+    // A server without the hybrid is answered from the share beside it, with
+    // no extra round trip.
+    assert!(
+        hello["key_shares"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({ "group": X25519, "len": 32 })),
+        "no X25519 share beside the hybrid one: {hello}"
+    );
+}
