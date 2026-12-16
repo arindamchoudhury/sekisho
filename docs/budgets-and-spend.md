@@ -26,6 +26,35 @@ A request counts against every budget that applies to it: its person's
 `GET /api/v1/budgets` lists every budget and `DELETE /api/v1/budgets/{id}`
 deletes one. Deleting an environment deletes its budgets and its keys'.
 
+### Budgets on an agent
+
+An [agent](agents.md) is a person budget's person like any other: its
+requests are charged to it, under every budget that counts the agent. What an
+agent's keys spend is the agent's, not the person's who made the key. An admin
+can add one with `scope: person` and the agent's ID (`GET /api/v1/agents`
+shows it), and so can anyone who holds Manage on the agent, without being an
+admin:
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  https://sekisho.example.com/api/v1/agents/reports-bot/budgets \
+  -d '{"name": "reports bot", "limit": "25", "window": "month", "environment": "data-team"}'
+```
+
+The body is the table's fields without `scope` and `person`; `environment` is
+optional and limits the budget to one environment. The answer is the budget,
+with `person` set to the agent's ID. `DELETE
+/api/v1/agents/{name}/budgets/{id}` deletes one, and only one of the agent's.
+An agent's budgets are listed in `GET /api/v1/agents/{name}` for those who
+hold Manage, and in `GET /api/v1/budgets` for admins. Nothing about how a
+request is charged changes.
+
+`GET /api/v1/me/spend` called with an agent's key answers the key's budgets
+and its environment's, like any key's. It does not list the agent's own person
+budgets, though they count the key's requests: to see them, read `GET
+/api/v1/agents/{name}` (for those who hold Manage) or `GET /api/v1/budgets`
+and `…/budgets/{id}/status` (admins).
+
 ## How much is left
 
 `GET /api/v1/budgets/{id}/status` answers the budget with `spent` in its

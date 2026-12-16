@@ -48,7 +48,7 @@ pub enum KeyAction {
 }
 
 impl KeyAction {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             KeyAction::Suspend => "suspend",
             KeyAction::Resume => "resume",
@@ -56,7 +56,7 @@ impl KeyAction {
         }
     }
 
-    fn done(self) -> &'static str {
+    pub(super) fn done(self) -> &'static str {
         match self {
             KeyAction::Suspend => "Suspended",
             KeyAction::Resume => "Resumed",

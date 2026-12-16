@@ -7,6 +7,8 @@
 //! store's validation fields. Money is an exact USD decimal string; times
 //! are RFC 3339.
 
+mod agent_keys;
+mod agents;
 mod budgets;
 mod catalog_entries;
 mod catalog_sources;
@@ -61,6 +63,33 @@ pub(crate) fn router(state: AppState) -> Router {
             get(connections::in_environment),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
+    // Agents (D334-D336): any signed-in person may ask, and each route works
+    // out from the person's levels on that agent what they may do; a person
+    // with no level on an agent gets the answer for one that isn't there.
+    let agents = Router::new()
+        .route("/api/v1/me/agents", get(agents::mine))
+        .route(
+            "/api/v1/agents/{name}",
+            get(agents::get).patch(agents::patch),
+        )
+        .route(
+            "/api/v1/agents/{name}/access/{level}",
+            put(agents::give).delete(agents::take),
+        )
+        .route(
+            "/api/v1/agents/{name}/keys",
+            get(agent_keys::list).post(agent_keys::create),
+        )
+        .route(
+            "/api/v1/agents/{name}/keys/{id}/{action}",
+            post(agent_keys::act),
+        )
+        .route("/api/v1/agents/{name}/budgets", post(agents::create_budget))
+        .route(
+            "/api/v1/agents/{name}/budgets/{id}",
+            delete(agents::delete_budget),
+        )
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
     // What machines read: for people and for environment keys (D198, D212).
     let machines = Router::new()
         .route(
@@ -78,6 +107,9 @@ pub(crate) fn router(state: AppState) -> Router {
             require_person_or_key,
         ));
     let admin = Router::new()
+        .route("/api/v1/agents", get(agents::list).post(agents::create))
+        .route("/api/v1/agents/{name}/disable", post(agents::disable))
+        .route("/api/v1/agents/{name}/enable", post(agents::enable))
         .route(
             "/api/v1/providers",
             get(providers::list).post(providers::create),
@@ -216,7 +248,8 @@ pub(crate) fn router(state: AppState) -> Router {
             state.clone(),
             require_gateway,
         ));
-    me.merge(machines)
+    me.merge(agents)
+        .merge(machines)
         .merge(admin)
         .merge(internal)
         .with_state(state)
@@ -229,6 +262,9 @@ pub enum ApiError {
     Unauthorized(String),
     /// Signed in, but not an admin.
     Forbidden,
+    /// Signed in and allowed to see the thing, but not to do this to it; the
+    /// message says what is needed.
+    Denied(String),
     NotFound,
     BadRequest(String),
     Validation(Vec<FieldError>),
@@ -264,6 +300,7 @@ impl IntoResponse for ApiError {
                 "forbidden",
                 "only admins may do this".to_owned(),
             ),
+            ApiError::Denied(m) => (StatusCode::FORBIDDEN, "forbidden", m.clone()),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".to_owned()),
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m.clone()),
             ApiError::Validation(_) => (

@@ -104,6 +104,11 @@ enum Command {
         #[command(subcommand)]
         command: KeysCommand,
     },
+    /// The agents you hold a level on, and the keys of those you Run.
+    Agents {
+        #[command(subcommand)]
+        command: AgentsCommand,
+    },
     /// Your accounts at environments' remote MCP servers: list them,
     /// connect one in your browser, or disconnect one.
     Connections {
@@ -339,6 +344,82 @@ struct KeyTarget {
     env: Option<String>,
 }
 
+#[derive(Subcommand)]
+enum AgentsCommand {
+    /// The agents you hold a level on, with your levels.
+    List {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// An agent's keys: for those who Run it.
+    Keys {
+        #[command(subcommand)]
+        command: AgentKeysCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentKeysCommand {
+    /// List an agent's keys (never their tokens).
+    List {
+        /// The agent.
+        agent: String,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make a key for an agent and print its token, this once. It works
+    /// only while you may still Run the agent and use the environment.
+    Create {
+        /// The agent.
+        agent: String,
+        /// The environment it is for.
+        env: String,
+        /// Its name, unique among the environment's keys.
+        #[arg(long)]
+        name: String,
+        /// When it stops working, within 90 days (the default): days (30d),
+        /// a date (2027-03-01) or an RFC 3339 time.
+        #[arg(long)]
+        expires: Option<String>,
+    },
+    /// Make a new key in the place of one, print its token this once, and
+    /// let the old one work for up to 24 more hours.
+    Rotate {
+        /// The agent.
+        agent: String,
+        /// The key's name or ID.
+        key: String,
+        /// The new key's name.
+        #[arg(long)]
+        name: String,
+        /// The environment, when its keys in several share the name.
+        #[arg(long)]
+        env: Option<String>,
+        /// When the new key stops working, within 90 days (the default).
+        #[arg(long)]
+        expires: Option<String>,
+    },
+    /// Pause a key until you resume it.
+    Suspend(AgentKeyTarget),
+    /// Let a suspended key work again.
+    Resume(AgentKeyTarget),
+    /// End a key for good.
+    Revoke(AgentKeyTarget),
+}
+
+#[derive(clap::Args)]
+struct AgentKeyTarget {
+    /// The agent.
+    agent: String,
+    /// The key's name or ID.
+    key: String,
+    /// The environment, when keys in several share the name.
+    #[arg(long)]
+    env: Option<String>,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -363,6 +444,7 @@ async fn main() -> ExitCode {
             command: EnvCommand::List { json },
         } => run_here(async |ctx| commands::env_list(ctx, json).await).await,
         Command::Keys { command } => keys(command).await,
+        Command::Agents { command } => agents(command).await,
         Command::Connections { command } => {
             let action = match command.unwrap_or(ConnectionsCommand::List {
                 env: None,
@@ -500,6 +582,65 @@ async fn keys(command: KeysCommand) -> Result<(), sekisho_cli::output::CliError>
     }
 }
 
+async fn agents(command: AgentsCommand) -> Result<(), sekisho_cli::output::CliError> {
+    let act = |action: KeyAction, target: AgentKeyTarget| {
+        run_here(async move |ctx| {
+            commands::agent_keys_act(
+                ctx,
+                action,
+                &target.agent,
+                &target.key,
+                target.env.as_deref(),
+            )
+            .await
+        })
+    };
+    match command {
+        AgentsCommand::List { json } => {
+            run_here(async |ctx| commands::agents_list(ctx, json).await).await
+        }
+        AgentsCommand::Keys { command } => match command {
+            AgentKeysCommand::List { agent, json } => {
+                run_here(async |ctx| commands::agent_keys_list(ctx, &agent, json).await).await
+            }
+            AgentKeysCommand::Create {
+                agent,
+                env,
+                name,
+                expires,
+            } => {
+                run_here(async |ctx| {
+                    commands::agent_keys_create(ctx, &agent, &env, &name, expires.as_deref()).await
+                })
+                .await
+            }
+            AgentKeysCommand::Rotate {
+                agent,
+                key,
+                name,
+                env,
+                expires,
+            } => {
+                run_here(async |ctx| {
+                    commands::agent_keys_rotate(
+                        ctx,
+                        &agent,
+                        &key,
+                        &name,
+                        env.as_deref(),
+                        expires.as_deref(),
+                    )
+                    .await
+                })
+                .await
+            }
+            AgentKeysCommand::Suspend(target) => act(KeyAction::Suspend, target).await,
+            AgentKeysCommand::Resume(target) => act(KeyAction::Resume, target).await,
+            AgentKeysCommand::Revoke(target) => act(KeyAction::Revoke, target).await,
+        },
+    }
+}
+
 async fn run_service(command: Command) -> ExitCode {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
@@ -521,6 +662,7 @@ async fn run_service(command: Command) -> ExitCode {
         | Command::Mcp { .. }
         | Command::Env { .. }
         | Command::Keys { .. }
+        | Command::Agents { .. }
         | Command::Connections { .. }
         | Command::Use { .. }
         | Command::Uninstall { .. }

@@ -98,7 +98,7 @@ impl KeyBody {
     /// `creator_stands` is whether the person who made an agent's key may
     /// still have it work ([`creator_standing`]): a key the store calls
     /// active is `invalid` when not, as the gateway refuses it.
-    fn labelled(
+    pub(super) fn labelled(
         mut self,
         agent: Option<String>,
         creator_email: Option<String>,

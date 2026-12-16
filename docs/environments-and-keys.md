@@ -450,7 +450,9 @@ works without anyone's login. Each one records the person who made it, its
 - Its spend is the agent's, not the creator's: a person budget on the agent
   counts it ([Budgets and spend](budgets-and-spend.md)).
 
-No API route or CLI command makes agent keys yet. When an admin lists an
+Someone who holds Run on the agent makes them, with
+`POST /api/v1/agents/{name}/keys` or `sekisho agents keys create`
+([Agents](agents.md#keys)). When an admin lists an
 environment's keys, an agent's key shows `agent` (the agent's name) where a
 person's shows `owner_email`, with `creator` (the creator's user ID) and
 `creator_email`. Each creation, rotation, revocation and use of an agent key

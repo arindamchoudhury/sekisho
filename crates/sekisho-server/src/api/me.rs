@@ -97,7 +97,7 @@ pub struct NewKeyBody {
 
 /// One answer for an environment that doesn't exist and one they may not
 /// use, so the answer reveals no environment's name.
-fn not_usable(environment: &str) -> ApiError {
+pub(super) fn not_usable(environment: &str) -> ApiError {
     ApiError::Validation(vec![FieldError::new(
         "environment",
         format!("you can't use an environment named {environment}"),

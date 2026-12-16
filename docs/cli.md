@@ -1140,6 +1140,30 @@ stops (exit 2) until `--env` picks one.
 `env list` and `keys` act as you, so they need `sekisho login`: with
 `SEKISHO_KEY` set they stop with exit 4.
 
+## Agents
+
+`sekisho agents` shows the [agents](agents.md) you hold a level on and
+makes their keys. It acts as you, so it needs `sekisho login` too, and what
+you may do is what the server allows: an agent you hold nothing on isn't
+there for you (the same error as for a name that doesn't exist).
+
+| Command | What it does |
+|---|---|
+| `sekisho agents list [--json]` | The agents you hold a level on: name, your levels, whether it is disabled, its A2A entry and description. `--json` prints `{name, description, entry, disabled, levels}` for each |
+| `sekisho agents keys list <agent> [--json]` | Its keys, for those who hold Run or Manage: ID, name, environment, state, expiry and who made it, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, creator_email, expires_at, created_at, …}` |
+| `sekisho agents keys create <agent> <env> --name <name> [--expires <when>]` | Make a key for the agent (you hold Run) and print its token, this once |
+| `sekisho agents keys rotate <agent> <key> --name <new name> [--env <env>] [--expires <when>]` | Make a new key for the same environment and print its token; the old one works for up to 24 more hours |
+| `sekisho agents keys suspend`, `resume` or `revoke <agent> <key> [--env <env>]` | Pause a key, let it work again (not one an admin suspended) or end it for good |
+
+`--expires` takes what `sekisho keys create` does, but at most 90 days
+(`90d`, or a date or time within 90 days): longer is a usage error (exit 2)
+before any request. Left out, the key lives 90 days. The token is printed
+alone on stdout, with a warning on stderr that it is shown this once.
+`<key>` is the key's ID, or the name of one of the agent's keys that isn't
+revoked, with `--env` when several environments' keys share the name. The
+key works only while you hold Run on the agent and may use the environment
+([Agents](agents.md#keys)).
+
 ## Settings
 
 | Variable | Meaning |

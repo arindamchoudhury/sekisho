@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::{Extension, Json};
 use sekisho_core::access::is_admin;
 use sekisho_core::names::GroupName;
+use sekisho_store::FieldError;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -95,13 +96,57 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The user a membership change is about: `None` when there is no such user,
+/// which is the store's to refuse as before. Any other error ends the call.
+async fn target(state: &AppState, user: &Uuid) -> Result<Option<sekisho_store::User>, ApiError> {
+    match state.store().user(user).await {
+        Ok(user) => Ok(Some(user)),
+        Err(sekisho_store::StoreError::NotFound) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Putting an agent in a group, or taking it out, is what widens or narrows
+/// what it reaches: it is an `audit` event (D345). Not people's membership.
+fn audit_membership(
+    action: &'static str,
+    caller: &Caller,
+    group: &GroupName,
+    agent: &sekisho_store::User,
+) {
+    tracing::info!(
+        target: "audit",
+        action,
+        actor = %caller.user.id,
+        group = %group,
+        agent = %agent.id,
+        agent_name = %agent.name,
+        "an agent's groups changed"
+    );
+}
+
 pub async fn add_member(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path((name, user)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let name = group(&name)?;
     let user: Uuid = user.parse().map_err(|_| ApiError::NotFound)?;
+    let member = target(&state, &user).await?;
+    // An agent in an admin group would be an admin, and no agent is (D336).
+    let agent = member.as_ref().filter(|u| u.agent);
+    if agent.is_some() && state.admin_groups().iter().any(|g| g == name.as_str()) {
+        return Err(ApiError::Validation(vec![FieldError::new(
+            "user",
+            "an agent can't be in an admin group",
+        )]));
+    }
     state.store().add_member(&name, &user).await?;
+    if let Some(agent) = agent
+        && !agent.groups.contains(&name)
+    {
+        audit_membership("agent_group.joined", &caller, &name, agent);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -115,6 +160,13 @@ pub async fn remove_member(
     if user == caller.user.id {
         keeps_own_admin(&state, &caller, &name)?;
     }
+    let member = target(&state, &user).await?;
     state.store().remove_member(&name, &user).await?;
+    if let Some(agent) = member
+        .as_ref()
+        .filter(|u| u.agent && u.groups.contains(&name))
+    {
+        audit_membership("agent_group.left", &caller, &name, agent);
+    }
     Ok(StatusCode::NO_CONTENT)
 }

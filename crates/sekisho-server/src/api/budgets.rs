@@ -33,7 +33,7 @@ pub struct NewBudgetBody {
     calendar: bool,
 }
 
-fn calendar_by_default() -> bool {
+pub(super) fn calendar_by_default() -> bool {
     true
 }
 
@@ -154,18 +154,29 @@ fn scope(fields: &mut Fields, body: &NewBudgetBody) -> Option<BudgetScope> {
     }
 }
 
+/// A budget's limit (USD) and window length, checked together; shared with
+/// the agents' budget route.
+pub(super) fn limit_and_window(
+    fields: &mut Fields,
+    limit: &str,
+    window: &str,
+) -> Option<(MicroUsd, WindowKind)> {
+    let limit = fields.check("limit", MicroUsd::from_usd_str(limit));
+    let kind = fields.check(
+        "window",
+        WindowKind::parse(window).ok_or("use day, week or month"),
+    );
+    Some((limit?, kind?))
+}
+
 pub async fn create(
     State(state): State<AppState>,
     ApiJson(body): ApiJson<NewBudgetBody>,
 ) -> Result<(StatusCode, Json<BudgetBody>), ApiError> {
     let mut fields = Fields::default();
-    let limit = fields.check("limit", MicroUsd::from_usd_str(&body.limit));
-    let kind = fields.check(
-        "window",
-        WindowKind::parse(&body.window).ok_or("use day, week or month"),
-    );
+    let limit_and_window = limit_and_window(&mut fields, &body.limit, &body.window);
     let scope = scope(&mut fields, &body);
-    let (Some(limit), Some(kind), Some(scope)) = (limit, kind, scope) else {
+    let (Some((limit, kind)), Some(scope)) = (limit_and_window, scope) else {
         return Err(fields.fail());
     };
     fields.finish()?;

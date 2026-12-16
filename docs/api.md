@@ -17,6 +17,10 @@ checks), never elsewhere on the API.
   environment keys; a key reads only its own environment. A key that is
   revoked, expired or suspended, or whose owner may no longer use its
   environment, gets 401 with the reason.
+- `/api/v1/agents…` (except what is marked for admins in
+  [Agents](agents.md#the-routes)) is for anyone signed in who holds a level
+  on the agent, or is an admin; anyone else gets the answer for an agent
+  that doesn't exist.
 - Everything else is for admins: people marked as an admin, and members of
   the groups in `SEKISHO_ADMIN_GROUPS`. Anyone else gets 403.
 
@@ -78,6 +82,7 @@ Every error is JSON with an `error` code and a `message` for people:
 | `GET /api/v1/me` | Who you are: your ID, email, name, groups and whether you're an admin | [People](people-and-sign-in.md#you) |
 | `GET`, `POST /api/v1/me/connections` | Your connections to MCP servers; get a one-time link to make one | [Connecting](mcp.md#connecting-your-accounts) |
 | `DELETE /api/v1/me/connections/{id}` | Remove one: `{"revoked"}` | [Connecting](mcp.md#connecting-your-accounts) |
+| `GET /api/v1/me/agents` | The agents you hold a level on, with your levels | [Agents](agents.md#the-routes) |
 | `GET /api/v1/me/environments` | The environments you may use | [Environments](environments-and-keys.md#the-environments-you-may-use) |
 | `GET`, `POST /api/v1/me/keys` | Your environment keys; make one | [Keys](environments-and-keys.md#environment-keys) |
 | `POST /api/v1/me/keys/{id}/{suspend,resume,revoke}` | Change one of your keys | [Keys](environments-and-keys.md#environment-keys) |
@@ -98,6 +103,13 @@ Every error is JSON with an `error` code and a `message` for people:
 | `GET`, `PUT`, `DELETE /api/v1/git-mode` | Read, turn on or change, or turn off Git mode | [Git mode](environments-and-keys.md#git-mode) |
 | `GET /api/v1/environments/{name}/keys` | Every key for an environment | [Keys](environments-and-keys.md#keys-for-admins) |
 | `POST /api/v1/keys/{id}/{suspend,resume,revoke}` | Change anyone's key | [Keys](environments-and-keys.md#keys-for-admins) |
+| `GET`, `POST /api/v1/agents` | Admins: list agents; make one | [Agents](agents.md#the-routes) |
+| `GET`, `PATCH /api/v1/agents/{name}` | Read an agent (any level); change its description and A2A link (Manage) | [Agents](agents.md#the-routes) |
+| `POST /api/v1/agents/{name}/{disable,enable}` | Admins: disable or enable an agent | [Agents](agents.md#the-routes) |
+| `PUT`, `DELETE /api/v1/agents/{name}/access/{level}` | Give or take Run, Manage (Manage) or Call (admins) | [Agents](agents.md#the-routes) |
+| `GET`, `POST /api/v1/agents/{name}/keys` | An agent's keys; make one (Run) | [Agents](agents.md#keys) |
+| `POST /api/v1/agents/{name}/keys/{id}/{suspend,resume,revoke,rotate}` | Change or rotate one of its keys (Run) | [Agents](agents.md#keys) |
+| `POST /api/v1/agents/{name}/budgets`, `DELETE …/budgets/{id}` | Budget an agent; delete its budget (Manage) | [Agents](agents.md#budgets) |
 | `GET`, `POST /api/v1/budgets` | List or add budgets | [Budgets](budgets-and-spend.md) |
 | `DELETE /api/v1/budgets/{id}` | Delete a budget | [Budgets](budgets-and-spend.md) |
 | `GET /api/v1/budgets/{id}/status` | Spend in the current window | [Budgets](budgets-and-spend.md#how-much-is-left) |

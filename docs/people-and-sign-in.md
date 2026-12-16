@@ -239,6 +239,12 @@ in an environment's `access_groups` or in `SEKISHO_ADMIN_GROUPS`.
 | `DELETE /api/v1/groups/{name}/members/{user}` | Remove someone |
 | `DELETE /api/v1/groups/{name}` | Delete a group |
 
+An [agent](agents.md) is added to a group the same way, by its ID: that is
+how it gets an environment (the environment's `access_groups` names the
+group). Only admins do this, so nobody else widens what an agent reaches. An
+agent can't be added to a group named in `SEKISHO_ADMIN_GROUPS`: 422 on
+`user`.
+
 Admins are the people with the admin mark, and the members of the groups
 in `SEKISHO_ADMIN_GROUPS`. An admin can't remove themselves from, or
 delete, the group that alone makes them an admin (409): another admin can.

@@ -35,7 +35,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 use crate::address::OwnAddresses;
 
-pub use agents::Agent;
+pub use agents::{Agent, validate_description};
 pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
 pub use catalog::{
     Applied, Entry, EntryKey, FileMeta, FoundEntry, GitMode, GitModeSettings, NewSource,

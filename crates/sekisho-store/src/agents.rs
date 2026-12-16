@@ -116,6 +116,15 @@ fn check_description(errors: &mut Vec<FieldError>, description: &str) {
     }
 }
 
+/// Whether `description` is one an agent may have (the check the store makes
+/// on every write), so a caller can refuse it before changing anything else.
+/// Validation on `description` otherwise.
+pub fn validate_description(description: &str) -> Result<()> {
+    let mut errors = Vec::new();
+    check_description(&mut errors, description);
+    check(errors)
+}
+
 /// Locks the listed users, in ID order, and answers whether each is an
 /// agent. A user that doesn't exist is missing from the answer.
 pub(crate) async fn lock_users(
