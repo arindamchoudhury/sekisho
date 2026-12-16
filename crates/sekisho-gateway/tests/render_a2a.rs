@@ -34,7 +34,6 @@ fn agent(target: &str, url: &str) -> A2aAgentRoute {
     A2aAgentRoute {
         target: target.into(),
         url: url.into(),
-        caller_identity: false,
         card: Some(card(target)),
         credential: None,
     }
@@ -262,50 +261,48 @@ fn the_clients_credentials_and_sekisho_headers_never_reach_the_agent() {
             "{header} is not removed: {removed:?}"
         );
     }
-    // An agent that isn't told who calls never gets a caller header either.
-    assert!(removed.contains(&"x-sekisho-caller"));
-    // Only the encoding is set: the guard can't read a compressed answer.
+    // The caller header is set from the hook's answer, not removed: a set that
+    // fails (the hook sent no token) leaves no header either.
+    assert!(!removed.contains(&"x-sekisho-caller"));
     assert_eq!(
         call["policies"]["transformations"]["request"]["set"],
-        json!({ "accept-encoding": "'identity'" })
-    );
-    assert!(
-        call["policies"]["extAuthz"]["protocol"]["http"]["metadata"]
-            .get("caller")
-            .is_none()
+        json!({ "accept-encoding": "'identity'", "x-sekisho-caller": "extauthz.caller" })
     );
 }
 
 #[test]
-fn only_an_agent_told_who_calls_gets_the_caller_header() {
-    let mut who = agent("who", "https://who.example.com/a2a");
-    who.caller_identity = true;
+fn every_call_route_passes_the_caller_token_the_hooks_send_and_none_otherwise() {
+    // The render doesn't depend on whether an agent is linked or told who
+    // calls (D341): a link made a moment ago needs no new config, because the
+    // hooks alone decide whether a token is sent.
     let doc = rendered(vec![env(
         "data-team",
-        vec![who, agent("weather", "https://w.example.com/a2a")],
+        vec![
+            agent("who", "https://who.example.com/a2a"),
+            agent("weather", "https://w.example.com/a2a"),
+        ],
     )]);
-    let call = route(&doc, "a2a.data-team.who");
-    let transformation = &call["policies"]["transformations"]["request"];
-    assert_eq!(
-        transformation["set"],
-        json!({ "accept-encoding": "'identity'", "x-sekisho-caller": "extauthz.caller" })
-    );
-    // Set, so a client's copy is overwritten; not removed after being set.
-    assert!(
-        !transformation["remove"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("x-sekisho-caller"))
-    );
-    assert_eq!(
-        call["policies"]["extAuthz"]["protocol"]["http"]["metadata"]["caller"],
-        "default(response.headers[\"x-sekisho-caller\"], \"\")"
-    );
-    let other = route(&doc, "a2a.data-team.weather");
-    assert_eq!(
-        other["policies"]["transformations"]["request"]["set"],
-        json!({ "accept-encoding": "'identity'" })
-    );
+    for name in ["a2a.data-team.who", "a2a.data-team.weather"] {
+        let call = route(&doc, name);
+        let transformation = &call["policies"]["transformations"]["request"];
+        assert_eq!(
+            transformation["set"]["x-sekisho-caller"], "extauthz.caller",
+            "{name}"
+        );
+        assert!(
+            !transformation["remove"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("x-sekisho-caller")),
+            "{name}"
+        );
+        // Asked for without a default, so it is absent when the hook sends none.
+        assert_eq!(
+            call["policies"]["extAuthz"]["protocol"]["http"]["metadata"]["caller"],
+            "response.headers[\"x-sekisho-caller\"]",
+            "{name}"
+        );
+    }
 }
 
 #[test]

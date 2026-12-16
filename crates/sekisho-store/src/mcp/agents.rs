@@ -41,8 +41,14 @@ pub struct EnvAgent {
     pub entry_id: Uuid,
     /// Where the entry says the agent is.
     pub url: String,
-    /// Sekisho tells the agent who is calling (D160, D266).
-    pub caller_identity: bool,
+    /// What the catalog entry says about telling the agent who is calling
+    /// (D247, D266). Use [`EnvAgent::caller_identity`], which also counts a
+    /// link.
+    pub catalog_caller_identity: bool,
+    /// The Sekisho agent whose A2A address this entry is (its user ID), when
+    /// one is linked (D341): the entry then serves only callers who hold Call
+    /// on that agent, and always gets the caller token.
+    pub linked: Option<Uuid>,
     /// Where and how Sekisho calls it, or why it can't.
     pub interface: Result<Interface, NoInterface>,
     /// The pinned card, only when it was asked for.
@@ -50,6 +56,12 @@ pub struct EnvAgent {
 }
 
 impl EnvAgent {
+    /// Whether Sekisho tells the agent who is calling: the catalog says so, or
+    /// the entry is a Sekisho agent's address (D160, D341), which always is.
+    pub fn caller_identity(&self) -> bool {
+        self.catalog_caller_identity || self.linked.is_some()
+    }
+
     /// The interface, when there is one: the agent has a route only then.
     pub fn callable(&self) -> Option<&Interface> {
         self.interface.as_ref().ok()
@@ -176,6 +188,16 @@ pub(crate) async fn agents_in(
             specs.insert(revision, (entry, spec));
         }
     }
+    // The Sekisho agent each entry is the address of, by entry (D341): one
+    // agent at most per entry.
+    let entries: Vec<Uuid> = specs.values().map(|(entry, _)| *entry).collect();
+    let linked: HashMap<Uuid, Uuid> =
+        sqlx::query_as("select entry_id, id from agents where entry_id = any($1)")
+            .bind(&entries)
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect();
     let mut out = HashMap::new();
     for env in environments {
         let mut list: Vec<EnvAgent> = Vec::new();
@@ -193,7 +215,8 @@ pub(crate) async fn agents_in(
                 entry: d.key.clone(),
                 entry_id: *entry_id,
                 url: spec.url.clone(),
-                caller_identity: spec.caller_identity,
+                catalog_caller_identity: spec.caller_identity,
+                linked: linked.get(entry_id).copied(),
                 interface: found,
                 card: if with_cards {
                     card.cloned().map(Arc::new)

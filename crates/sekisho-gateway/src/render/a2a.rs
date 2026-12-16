@@ -83,28 +83,24 @@ fn route_name(environment: &A2aRoute, agent: &A2aAgentRoute) -> String {
     format!("a2a.{}.{}", environment.env, agent.target)
 }
 
-/// What the hook tells the gateway about who is calling.
-fn metadata(with_caller: bool) -> Value {
-    let mut metadata = json!({
+/// What the hook tells the gateway about who is calling. The caller token is
+/// asked for on every route, so the hooks alone decide whether an agent gets
+/// one (D266, D341): it is absent from the metadata when the hook sends none,
+/// as an expression that finds no header is left out.
+fn metadata() -> Value {
+    json!({
         "key": "response.headers[\"x-sekisho-key\"]",
         "person": "response.headers[\"x-sekisho-person\"]",
-    });
-    if with_caller {
-        // Absent when the hook sends none.
-        metadata[CALLER.trim_start_matches("x-sekisho-")] = json!(format!(
-            "default(response.headers[{}], \"\")",
-            cel_string(CALLER)
-        ));
-    }
-    metadata
+        "caller": format!("response.headers[{}]", cel_string(CALLER)),
+    })
 }
 
 /// Checks the request with Sekisho, which never fails open here (D293): the
 /// hook's answer must have named a person.
-fn authz(snapshot: &GatewaySnapshot, with_caller: bool, body: bool) -> Value {
+fn authz(snapshot: &GatewaySnapshot, body: bool) -> Value {
     let mut authz = json!({
         "host": snapshot.hooks.authz_http,
-        "protocol": { "http": { "metadata": metadata(with_caller) } },
+        "protocol": { "http": { "metadata": metadata() } },
         "includeRequestHeaders": ["authorization", "origin"],
         "failureMode": "deny",
     });
@@ -120,7 +116,7 @@ fn call_route(
     agent: &A2aAgentRoute,
     upstream: &Upstream,
 ) -> Value {
-    let mut removed: Vec<&str> = CLIENT_CREDENTIAL_HEADERS
+    let removed: Vec<&str> = CLIENT_CREDENTIAL_HEADERS
         .into_iter()
         .chain([
             "cookie",
@@ -140,17 +136,14 @@ fn call_route(
     // The guard reads each answer to record its task IDs, which it can't in
     // a compressed one: ask the agent for none, whatever the client asked.
     set.insert("accept-encoding".into(), json!("'identity'"));
-    if agent.caller_identity {
-        // Overwrites whatever the client sent.
-        set.insert(CALLER.into(), json!("extauthz.caller"));
-    } else {
-        removed.push(CALLER);
-    }
+    // The token the hooks signed for this call, whatever the client sent. When
+    // the hooks sent none, the expression fails and the gateway removes the
+    // header (a `set` that fails never leaves the client's copy), so an agent
+    // that isn't told who calls, or isn't yet, never sees one.
+    set.insert(CALLER.into(), json!("extauthz.caller"));
     let mut transformation = Map::new();
     transformation.insert("remove".into(), json!(removed));
-    if !set.is_empty() {
-        transformation.insert("set".into(), Value::Object(set));
-    }
+    transformation.insert("set".into(), Value::Object(set));
     let mut backend = Map::new();
     backend.insert("host".into(), json!(upstream.host_port));
     let mut policies = Map::new();
@@ -171,7 +164,7 @@ fn call_route(
         "gateways": GATEWAY,
         "matches": [{ "path": { "exact": path(environment, agent) }, "method": "POST" }],
         "policies": {
-            "extAuthz": authz(snapshot, agent.caller_identity, true),
+            "extAuthz": authz(snapshot, true),
             "authorization": { "rules": [{
                 "require": "request.method == 'POST' && has(extauthz.person)",
             }] },
@@ -223,7 +216,7 @@ fn card_route(
             "method": "GET",
         }],
         "policies": {
-            "extAuthz": authz(snapshot, false, false),
+            "extAuthz": authz(snapshot, false),
             "authorization": { "rules": [{
                 "require": "request.method == 'GET' && has(extauthz.person)",
             }] },

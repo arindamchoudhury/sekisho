@@ -218,8 +218,13 @@ object of an allowed method (403 `a2a_refused`), or that names another
 person's task or context (404, `-32001`), never reaches the agent, and
 an answer that would hand a caller another person's task isn't passed
 on (502). An agent that doesn't exist, isn't listed, has no usable
-interface or is quarantined gets 404 `no such agent`. Both hooks fail closed
-here. [A2A agents](a2a-agents.md) has every case.
+interface or is quarantined gets 404 `no such agent`, and so does a caller
+who may not call it because it is a Sekisho agent's address ([Who may call an
+agent](a2a-agents.md#who-may-call-an-agent)). Both hooks fail closed
+here. Every call route passes on the caller token the `authz` hook signed for
+the call, if it signed one, and removes any `x-sekisho-caller` the client
+sent: the hook alone decides which agents are told who calls, so linking an
+agent changes no gateway config. [A2A agents](a2a-agents.md) has every case.
 
 ## While a request runs
 

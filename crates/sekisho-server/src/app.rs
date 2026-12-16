@@ -509,5 +509,8 @@ mod publisher_tests {
         assert!(changes_config(ChangeKind::Catalog));
         assert!(changes_config(ChangeKind::McpServers));
         assert!(!changes_config(ChangeKind::McpConnections));
+        // An agent's link and access are read by the hooks: the route passes the
+        // caller token on whenever the hooks send one (D341).
+        assert!(!changes_config(ChangeKind::Agents));
     }
 }

@@ -10,9 +10,10 @@ use sekisho_catalog::card::check_card;
 use sekisho_catalog::model::{A2aAgentSpec, CheckedEntry, EntrySpec};
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
-use sekisho_core::caller_token;
+use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::caller_token::{self, CallerKind};
 use sekisho_core::keys::EnvKeyId;
-use sekisho_core::names::EnvName;
+use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::subject_token::SubjectKey;
 use sekisho_hooks::a2a::{CallerSigner, MAX_BODY};
@@ -32,8 +33,8 @@ use sekisho_proto::ext_proc::{
     HeaderMap, HttpBody, HttpHeaders, ProcessingRequest, ProcessingResponse,
 };
 use sekisho_store::{
-    EnvAgent, EnvironmentSpec, FoundEntry, IdsAdmitted, NewSource, Store, SyncFound, SyncOutcome,
-    SyncRecord,
+    EntryKey, EnvAgent, EnvironmentSpec, FoundEntry, IdsAdmitted, NewSource, Store, SyncFound,
+    SyncOutcome, SyncRecord,
 };
 use sekisho_testkit::TestStore;
 use sekisho_testkit::people::{person, rebound, session_token};
@@ -145,7 +146,8 @@ async fn environment(store: &Store, name: &str, agents: &[&str]) -> Uuid {
     store
         .upsert_environment(
             EnvironmentSpec {
-                access_groups: vec!["github/eng".into()],
+                // `bots` is the group the tests of agents as callers use.
+                access_groups: vec!["github/eng".into(), "bots".into()],
                 a2a_agents: agents.iter().map(|a| EntryRef::parse(a).unwrap()).collect(),
                 ..EnvironmentSpec::new(EnvName::parse(name).unwrap())
             },
@@ -183,6 +185,9 @@ struct Rig {
     client: ExternalProcessorClient<Channel>,
     store: TestStore,
     env_id: Uuid,
+    cache: Arc<AuthCache>,
+    /// Made the catalog and the environments.
+    admin: Uuid,
     ana: Uuid,
     ana_key: EnvKeyId,
     ana_token: String,
@@ -195,6 +200,11 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(&[]).await
+}
+
+/// A rig whose hooks take members of `admin_groups` for admins.
+async fn rig_with(admin_groups: &[&str]) -> Rig {
     let (store, secret_box) = sekisho_testkit::store().await;
     catalog(
         &store,
@@ -215,6 +225,7 @@ async fn rig() -> Rig {
     )
     .await;
     let env_id = environment(&store, "data-team", &["weather", "who", "legacy", "blank"]).await;
+    let admin = person(&store, "admin@example.com", &["eng"]).await;
     environment(&store, "ml-team", &["elsewhere"]).await;
     let env = EnvName::parse("data-team").unwrap();
     let expires = OffsetDateTime::now_utc() + time::Duration::days(1);
@@ -237,9 +248,14 @@ async fn rig() -> Rig {
     )
     .await;
 
-    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
-        .await
-        .unwrap();
+    let cache = AuthCache::load_with_admin_groups(
+        &store,
+        ISSUER.into(),
+        ISSUER.into(),
+        admin_groups.iter().map(|g| (*g).to_owned()).collect(),
+    )
+    .await
+    .unwrap();
     cache.spawn_refresh(store.clone());
     let clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync> = Arc::new(OffsetDateTime::now_utc);
     let state = HooksState {
@@ -286,6 +302,8 @@ async fn rig() -> Rig {
         client,
         store,
         env_id,
+        cache,
+        admin,
         ana,
         ana_key: ana_key.id,
         ana_token,
@@ -299,6 +317,7 @@ async fn rig() -> Rig {
 struct Reply {
     status: u16,
     json: Value,
+    text: String,
     headers: ReplyHeaders,
 }
 
@@ -317,6 +336,7 @@ async fn send(rig: &Rig, method: &str, path: &str, token: Option<&str>, body: Ve
     Reply {
         status,
         json: serde_json::from_str(&text).unwrap_or(Value::Null),
+        text,
         headers,
     }
 }
@@ -1063,6 +1083,677 @@ async fn an_agent_taken_out_of_the_environment_ends_its_running_answers() {
     answer_headers(&tx, "text/event-stream").await;
     next(&mut out).await.unwrap();
     environment(&rig.store, "data-team", &["who", "legacy"]).await;
+    let cut = timeout(Duration::from_secs(3), out.next())
+        .await
+        .expect("cut within 3 s")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        immediate(&cut),
+        (
+            403,
+            json!({"error": "forbidden", "reason": "agent_removed"})
+        )
+    );
+}
+
+// ---- Call, the A2A link and the caller token (D341) ----
+
+mod call {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::fmt::Debug;
+    use std::sync::{Arc, Mutex, Once};
+
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Metadata, Subscriber};
+
+    pub type Fields = BTreeMap<String, String>;
+
+    /// Captures the events of target `audit` the current thread emits (the
+    /// same arrangement as the agent key tests': one global subscriber, one
+    /// capture per thread; these tests run their server on the test's own
+    /// thread).
+    #[derive(Clone, Default)]
+    pub struct Audit {
+        events: Arc<Mutex<Vec<Fields>>>,
+    }
+
+    struct Collect<'a>(&'a mut Fields);
+
+    impl Visit for Collect<'_> {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.insert(field.name().to_owned(), value.to_owned());
+        }
+        fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+            self.0.insert(field.name().to_owned(), format!("{value:?}"));
+        }
+    }
+
+    thread_local! {
+        static SINK: RefCell<Option<Audit>> = const { RefCell::new(None) };
+    }
+
+    struct Router;
+
+    impl Subscriber for Router {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target() == "audit"
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &Event<'_>) {
+            SINK.with(|sink| {
+                if let Some(audit) = sink.borrow().as_ref() {
+                    let mut fields = Fields::new();
+                    event.record(&mut Collect(&mut fields));
+                    audit.events.lock().unwrap().push(fields);
+                }
+            });
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    /// Ends the capture when dropped.
+    pub struct Capture;
+
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            SINK.with(|sink| *sink.borrow_mut() = None);
+        }
+    }
+
+    impl Audit {
+        pub fn capture() -> (Self, Capture) {
+            static INSTALL: Once = Once::new();
+            INSTALL.call_once(|| {
+                let _ = tracing::subscriber::set_global_default(Router);
+            });
+            let audit = Self::default();
+            SINK.with(|sink| *sink.borrow_mut() = Some(audit.clone()));
+            (audit, Capture)
+        }
+
+        pub fn of(&self, action: &str) -> Vec<Fields> {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|f| f.get("action").is_some_and(|a| a == action))
+                .cloned()
+                .collect()
+        }
+
+        pub fn all(&self) -> Vec<Fields> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+}
+
+use call::Audit;
+
+fn entry_key(name: &str) -> EntryKey {
+    EntryKey {
+        kind: EntryKind::A2aAgent,
+        source: SourceName::parse("agents").unwrap(),
+        name: EntryName::parse(name).unwrap(),
+    }
+}
+
+fn agent_name(name: &str) -> AgentName {
+    AgentName::parse(name).unwrap()
+}
+
+fn card_path(agent: &str) -> String {
+    format!("/env/data-team/a2a/{agent}/.well-known/agent-card.json")
+}
+
+impl Rig {
+    /// The hooks' cache, read again, as a change notification does.
+    async fn reload(&self) {
+        self.cache.reload(&self.store).await.unwrap();
+    }
+
+    /// Makes the agent `name`, whose A2A address is the catalog entry `entry`.
+    async fn linked(&self, name: &str, entry: &str) -> sekisho_store::Agent {
+        let made = self
+            .store
+            .create_agent(&agent_name(name), "", self.admin)
+            .await
+            .unwrap();
+        self.store
+            .set_agent_link(&agent_name(name), Some(&entry_key(entry)))
+            .await
+            .unwrap();
+        self.reload().await;
+        made
+    }
+
+    async fn grant(&self, agent: &str, level: AgentLevel, subject: Subject) {
+        self.store
+            .grant_access(&agent_name(agent), level, &subject, self.admin)
+            .await
+            .unwrap();
+        self.reload().await;
+    }
+
+    /// An agent in the group `bots` (which the environment admits) with a key
+    /// that `by` made, who is given Run on it. Returns the agent's user ID,
+    /// the key's ID and its token.
+    async fn bot(&self, name: &str, by: Uuid) -> (Uuid, EnvKeyId, String) {
+        let made = self
+            .store
+            .create_agent(&agent_name(name), "", self.admin)
+            .await
+            .unwrap();
+        let bots = GroupName::parse("bots").unwrap();
+        let _ = self.store.create_group(&bots).await;
+        self.store.add_member(&bots, &made.id).await.unwrap();
+        self.store
+            .grant_access(
+                &agent_name(name),
+                AgentLevel::Run,
+                &Subject::User(by),
+                self.admin,
+            )
+            .await
+            .unwrap();
+        let (key, token) = self
+            .store
+            .create_agent_key(
+                &agent_name(name),
+                &EnvName::parse("data-team").unwrap(),
+                by,
+                name,
+                OffsetDateTime::now_utc() + time::Duration::days(30),
+            )
+            .await
+            .unwrap();
+        self.reload().await;
+        (made.id, key.id, token)
+    }
+
+    async fn claims_of(&self, reply: &Reply, audience: &str) -> caller_token::CallerClaims {
+        let token = caller_token_of(reply).expect("a caller token");
+        let now = OffsetDateTime::now_utc();
+        let keys = self.store.published_keys(now).await.unwrap();
+        caller_token::verify(
+            &token,
+            |kid| keys.iter().find(|k| k.kid == kid).cloned(),
+            ISSUER,
+            audience,
+            now,
+        )
+        .unwrap()
+    }
+}
+
+/// The two replies are the same answer: status, headers (but the date) and
+/// body.
+fn same_answer(a: &Reply, b: &Reply, what: &str) {
+    assert_eq!(a.status, b.status, "{what}");
+    assert_eq!(a.text, b.text, "{what}");
+    let seen = |r: &Reply| {
+        let mut headers: Vec<(String, String)> = r
+            .headers
+            .iter()
+            .filter(|(name, _)| name.as_str() != "date")
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+            .collect();
+        headers.sort();
+        headers
+    };
+    assert_eq!(seen(a), seen(b), "{what}");
+}
+
+#[tokio::test]
+async fn a_caller_without_call_gets_no_such_agent_on_the_route_and_the_card() {
+    let rig = rig().await;
+    rig.linked("forecaster", "weather").await;
+    let body = send_message(1, None, None);
+    let callers = [
+        ("ana's key", rig.ana_token.clone()),
+        ("ben's key", rig.ben_token.clone()),
+        ("ana's session", rig.cli.clone()),
+    ];
+    for (who, token) in &callers {
+        let token = Some(token.as_str());
+        let nobody = post(&rig, "nobody", token, &body).await;
+        assert_eq!(nobody.status, 404, "{who}");
+        assert_eq!(
+            nobody.json,
+            json!({"error": "not_found", "message": "no such agent"})
+        );
+        same_answer(&post(&rig, "weather", token, &body).await, &nobody, who);
+        // A request the agent would refuse is no different: the agent isn't
+        // asked about before the caller may call it.
+        for bad in [b"not json".to_vec(), Vec::new()] {
+            let nobody = post_raw(&rig, "nobody", token, bad.clone()).await;
+            let denied = post_raw(&rig, "weather", token, bad).await;
+            same_answer(&denied, &nobody, who);
+        }
+        let nobody = send(&rig, "GET", &card_path("nobody"), token, Vec::new()).await;
+        assert_eq!(nobody.status, 404, "{who}");
+        let card = send(&rig, "GET", &card_path("weather"), token, Vec::new()).await;
+        same_answer(&card, &nobody, who);
+    }
+
+    // Call goes to Ana alone, by her ID: her key and her session both call.
+    rig.grant("forecaster", AgentLevel::Call, Subject::User(rig.ana))
+        .await;
+    for token in [&rig.ana_token, &rig.cli] {
+        let sent = post(&rig, "weather", Some(token), &body).await;
+        assert_eq!(sent.status, 200, "{}", sent.text);
+        let card = send(&rig, "GET", &card_path("weather"), Some(token), Vec::new()).await;
+        assert_eq!(card.status, 200);
+    }
+    let nobody = post(&rig, "nobody", Some(&rig.ben_token), &body).await;
+    same_answer(
+        &post(&rig, "weather", Some(&rig.ben_token), &body).await,
+        &nobody,
+        "ben still",
+    );
+    // Run and Manage aren't Call.
+    for level in [AgentLevel::Run, AgentLevel::Manage] {
+        rig.grant("forecaster", level, Subject::User(rig.ben)).await;
+        assert_eq!(
+            post(&rig, "weather", Some(&rig.ben_token), &body)
+                .await
+                .status,
+            404,
+            "{level:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unlinked_entry_keeps_environment_access_only() {
+    let rig = rig().await;
+    // `forecaster` is the address of `who`; `weather` is nobody's.
+    rig.linked("forecaster", "who").await;
+    let body = send_message(1, None, None);
+    for token in [&rig.ana_token, &rig.ben_token, &rig.cli] {
+        let sent = post(&rig, "weather", Some(token), &body).await;
+        assert_eq!(sent.status, 200, "{}", sent.text);
+        assert_eq!(
+            send(&rig, "GET", &card_path("weather"), Some(token), Vec::new())
+                .await
+                .status,
+            200
+        );
+        assert_eq!(post(&rig, "who", Some(token), &body).await.status, 404);
+    }
+    // D347: a Manager may clear the link, and the entry is then as open as
+    // any unlinked one.
+    rig.store
+        .set_agent_link(&agent_name("forecaster"), None)
+        .await
+        .unwrap();
+    rig.reload().await;
+    for token in [&rig.ana_token, &rig.ben_token] {
+        assert_eq!(post(&rig, "who", Some(token), &body).await.status, 200);
+    }
+}
+
+#[tokio::test]
+async fn an_admin_holds_call() {
+    let rig = rig_with(&["github/ops"]).await;
+    rig.linked("forecaster", "weather").await;
+    let body = send_message(1, None, None);
+    assert_eq!(
+        post(&rig, "weather", Some(&rig.ben_token), &body)
+            .await
+            .status,
+        404
+    );
+    // Marked as an admin.
+    rig.store.set_admin(&rig.ben, true).await.unwrap();
+    rig.reload().await;
+    assert_eq!(
+        post(&rig, "weather", Some(&rig.ben_token), &body)
+            .await
+            .status,
+        200
+    );
+    rig.store.set_admin(&rig.ben, false).await.unwrap();
+    rig.reload().await;
+    assert_eq!(
+        post(&rig, "weather", Some(&rig.ben_token), &body)
+            .await
+            .status,
+        404
+    );
+    // In an admin group, and they need no grant.
+    let cy = person(&rig.store, "cy@example.com", &["eng", "ops"]).await;
+    let (_, cy_token) = rig
+        .store
+        .create_key(
+            &EnvName::parse("data-team").unwrap(),
+            cy,
+            "ci-cy",
+            Some(OffsetDateTime::now_utc() + time::Duration::days(1)),
+        )
+        .await
+        .unwrap();
+    rig.reload().await;
+    assert_eq!(
+        post(&rig, "weather", Some(&cy_token), &body).await.status,
+        200
+    );
+}
+
+#[tokio::test]
+async fn an_agent_key_cannot_call_a_linked_agent() {
+    // Even where the agent's group is an admin group, and holds Call.
+    let rig = rig_with(&["bots"]).await;
+    rig.linked("forecaster", "weather").await;
+    let (bot, _, token) = rig.bot("caller-bot", rig.ana).await;
+    rig.grant(
+        "forecaster",
+        AgentLevel::Call,
+        Subject::Group("bots".into()),
+    )
+    .await;
+    let body = send_message(1, None, None);
+    let nobody = post(&rig, "nobody", Some(&token), &body).await;
+    assert_eq!(nobody.status, 404);
+    same_answer(
+        &post(&rig, "weather", Some(&token), &body).await,
+        &nobody,
+        "the route",
+    );
+    same_answer(
+        &send(&rig, "GET", &card_path("weather"), Some(&token), Vec::new()).await,
+        &send(&rig, "GET", &card_path("nobody"), Some(&token), Vec::new()).await,
+        "the card",
+    );
+    // The same key calls an entry nobody's agent is the address of.
+    assert_eq!(post(&rig, "who", Some(&token), &body).await.status, 200);
+    // And a person in that group calls the linked one.
+    let dee = person(&rig.store, "dee@example.com", &["eng"]).await;
+    let (_, dee_token) = rig
+        .store
+        .create_key(
+            &EnvName::parse("data-team").unwrap(),
+            dee,
+            "ci-dee",
+            Some(OffsetDateTime::now_utc() + time::Duration::days(1)),
+        )
+        .await
+        .unwrap();
+    let callers = GroupName::parse("callers").unwrap();
+    rig.store.create_group(&callers).await.unwrap();
+    rig.store.add_member(&callers, &dee).await.unwrap();
+    rig.grant(
+        "forecaster",
+        AgentLevel::Call,
+        Subject::Group("callers".into()),
+    )
+    .await;
+    assert_eq!(
+        post(&rig, "weather", Some(&dee_token), &body).await.status,
+        200
+    );
+    assert_ne!(bot, dee);
+}
+
+#[tokio::test]
+async fn a_linked_agent_always_gets_the_caller_token() {
+    let rig = rig().await;
+    rig.linked("forecaster", "weather").await;
+    rig.grant("forecaster", AgentLevel::Call, Subject::User(rig.ana))
+        .await;
+    let body = send_message(1, None, None);
+    // `weather` asks for no token in the catalog; the link makes it one.
+    let reply = post(&rig, "weather", Some(&rig.ana_token), &body).await;
+    assert_eq!(reply.status, 200);
+    let claims = rig.claims_of(&reply, WEATHER).await;
+    assert_eq!(claims.sub, rig.ana.to_string());
+    // And it may be asked who else has tasks, as any agent told who calls.
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "ListTasks", "params": {}});
+    assert_eq!(
+        post(&rig, "weather", Some(&rig.ana_token), &list)
+            .await
+            .status,
+        200
+    );
+    // Unlinked again, it gets none.
+    rig.store
+        .set_agent_link(&agent_name("forecaster"), None)
+        .await
+        .unwrap();
+    rig.reload().await;
+    let reply = post(&rig, "weather", Some(&rig.ana_token), &body).await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(caller_token_of(&reply), None);
+    assert_eq!(
+        post(&rig, "weather", Some(&rig.ana_token), &list)
+            .await
+            .status,
+        403
+    );
+}
+
+#[tokio::test]
+async fn the_token_names_the_callers_kind() {
+    let rig = rig().await;
+    let (bot, bot_key, bot_token) = rig.bot("caller-bot", rig.ana).await;
+    let body = send_message(1, None, None);
+
+    // A person by a key, and by a session.
+    let reply = post(&rig, "who", Some(&rig.ana_token), &body).await;
+    let claims = rig.claims_of(&reply, WHO).await;
+    assert_eq!(claims.kind, CallerKind::Person);
+    assert_eq!(claims.sub, rig.ana.to_string());
+    assert_eq!(claims.key.as_deref(), Some(rig.ana_key.as_str()));
+    assert_eq!(claims.act, None);
+    let reply = post(&rig, "who", Some(&rig.cli), &body).await;
+    let claims = rig.claims_of(&reply, WHO).await;
+    assert_eq!(claims.kind, CallerKind::Person);
+    assert_eq!(claims.key, None);
+
+    // An agent by its key: the agent is the caller, not the person who made
+    // the key.
+    let reply = post(&rig, "who", Some(&bot_token), &body).await;
+    assert_eq!(reply.status, 200, "{}", reply.text);
+    let claims = rig.claims_of(&reply, WHO).await;
+    assert_eq!(claims.kind, CallerKind::Agent);
+    assert_eq!(claims.sub, bot.to_string());
+    assert_eq!(claims.key.as_deref(), Some(bot_key.as_str()));
+    assert_ne!(claims.sub, rig.ana.to_string());
+    let raw = caller_token::unverified_claims(&caller_token_of(&reply).unwrap()).unwrap();
+    assert_eq!(raw["kind"], "agent");
+    for left_out in ["email", "name", "groups", "act"] {
+        assert!(raw.get(left_out).is_none(), "{left_out} in {raw}");
+    }
+}
+
+#[tokio::test]
+async fn a_task_started_by_one_caller_is_not_the_others() {
+    // D290 holds with agents as callers: two agents, and the person who
+    // made their keys, are three callers.
+    let rig = rig().await;
+    let (first, _, first_token) = rig.bot("first-bot", rig.ana).await;
+    let (_, _, second_token) = rig.bot("second-bot", rig.ana).await;
+    let weather = agent(&rig, "weather").await;
+    rig.store
+        .remember_a2a_ids(
+            weather.entry_id,
+            "data-team",
+            first,
+            &ids(&["t1"], &["c1"]),
+            OffsetDateTime::now_utc(),
+        )
+        .await
+        .unwrap();
+    let not_found = |id: u64| json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32001, "message": "Task not found"}});
+    for (who, token) in [
+        ("the other agent", &second_token),
+        ("the person who made the key", &rig.ana_token),
+        ("another person", &rig.ben_token),
+    ] {
+        for (id, body) in [
+            (7, get_task(7, "t1")),
+            (8, send_message(8, Some("t1"), None)),
+            (9, send_message(9, None, Some("c1"))),
+        ] {
+            let reply = post(&rig, "weather", Some(token), &body).await;
+            assert_eq!((reply.status, reply.json), (404, not_found(id)), "{who}");
+        }
+    }
+    for body in [get_task(1, "t1"), send_message(2, Some("t1"), Some("c1"))] {
+        assert_eq!(
+            post(&rig, "weather", Some(&first_token), &body)
+                .await
+                .status,
+            200
+        );
+    }
+    // And the other way: an agent can't take a person's.
+    rig.store
+        .remember_a2a_ids(
+            weather.entry_id,
+            "data-team",
+            rig.ana,
+            &ids(&["t2"], &[]),
+            OffsetDateTime::now_utc(),
+        )
+        .await
+        .unwrap();
+    let reply = post(&rig, "weather", Some(&first_token), &get_task(3, "t2")).await;
+    assert_eq!((reply.status, reply.json), (404, not_found(3)));
+}
+
+#[tokio::test]
+async fn a_group_grant_follows_membership() {
+    let rig = rig().await;
+    rig.linked("forecaster", "weather").await;
+    let callers = GroupName::parse("callers").unwrap();
+    rig.store.create_group(&callers).await.unwrap();
+    rig.grant(
+        "forecaster",
+        AgentLevel::Call,
+        Subject::Group("callers".into()),
+    )
+    .await;
+    let body = send_message(1, None, None);
+    let status = |token: String| {
+        let rig = &rig;
+        let body = &body;
+        async move { post(rig, "weather", Some(&token), body).await.status }
+    };
+    assert_eq!(status(rig.ana_token.clone()).await, 404);
+    rig.store.add_member(&callers, &rig.ana).await.unwrap();
+    rig.reload().await;
+    assert_eq!(status(rig.ana_token.clone()).await, 200);
+    assert_eq!(status(rig.ben_token.clone()).await, 404);
+    // Out of the group, the next reload stops the call; back in, it works.
+    rig.store.remove_member(&callers, &rig.ana).await.unwrap();
+    rig.reload().await;
+    assert_eq!(status(rig.ana_token.clone()).await, 404);
+    rig.store.add_member(&callers, &rig.ana).await.unwrap();
+    rig.reload().await;
+    assert_eq!(status(rig.ana_token.clone()).await, 200);
+    // Taking the grant away does the same.
+    rig.store
+        .revoke_access(
+            &agent_name("forecaster"),
+            AgentLevel::Call,
+            &Subject::Group("callers".into()),
+        )
+        .await
+        .unwrap();
+    rig.reload().await;
+    assert_eq!(status(rig.ana_token.clone()).await, 404);
+}
+
+#[tokio::test]
+async fn each_call_is_audited_once_naming_the_caller_and_never_a_token() {
+    let (audit, _capture) = Audit::capture();
+    let rig = rig().await;
+    rig.linked("forecaster", "weather").await;
+    rig.grant("forecaster", AgentLevel::Call, Subject::User(rig.ana))
+        .await;
+    let (bot, bot_key, bot_token) = rig.bot("caller-bot", rig.ana).await;
+    let body = send_message(1, None, None);
+
+    let by_key = post(&rig, "weather", Some(&rig.ana_token), &body).await;
+    assert_eq!(by_key.status, 200);
+    let by_session = post(&rig, "weather", Some(&rig.cli), &body).await;
+    assert_eq!(by_session.status, 200);
+    let by_bot = post(&rig, "who", Some(&bot_token), &body).await;
+    assert_eq!(by_bot.status, 200);
+    // Refused calls are no call.
+    assert_eq!(
+        post(&rig, "weather", Some(&rig.ben_token), &body)
+            .await
+            .status,
+        404
+    );
+    assert_eq!(
+        post(&rig, "weather", Some(&bot_token), &body).await.status,
+        404
+    );
+
+    let calls = audit.of("a2a.call");
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    let field = |event: &call::Fields, name: &str| event.get(name).cloned().unwrap_or_default();
+    assert_eq!(field(&calls[0], "caller"), rig.ana.to_string());
+    assert_eq!(field(&calls[0], "kind"), "person");
+    assert_eq!(field(&calls[0], "key"), rig.ana_key.as_str());
+    assert_eq!(field(&calls[0], "agent"), "weather");
+    assert_eq!(field(&calls[0], "environment"), "data-team");
+    assert_eq!(field(&calls[0], "sekisho_agent"), "forecaster");
+    assert_eq!(field(&calls[1], "caller"), rig.ana.to_string());
+    assert_eq!(field(&calls[1], "kind"), "person");
+    assert_eq!(field(&calls[1], "key"), "none");
+    assert_eq!(field(&calls[2], "caller"), bot.to_string());
+    assert_eq!(field(&calls[2], "kind"), "agent");
+    assert_eq!(field(&calls[2], "key"), bot_key.as_str());
+    assert_eq!(field(&calls[2], "agent"), "who");
+    assert_eq!(field(&calls[2], "sekisho_agent"), "");
+    // No event holds a credential or a caller token.
+    let secrets = [
+        rig.ana_token.clone(),
+        rig.ben_token.clone(),
+        rig.cli.clone(),
+        bot_token.clone(),
+        caller_token_of(&by_key).unwrap(),
+        caller_token_of(&by_session).unwrap(),
+        caller_token_of(&by_bot).unwrap(),
+    ];
+    for event in audit.all() {
+        for value in event.values() {
+            for secret in &secrets {
+                assert!(!value.contains(secret.as_str()), "{event:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn losing_call_ends_a_running_answer() {
+    let rig = rig().await;
+    rig.linked("forecaster", "weather").await;
+    rig.grant("forecaster", AgentLevel::Call, Subject::User(rig.ana))
+        .await;
+    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+    answer_headers(&tx, "text/event-stream").await;
+    next(&mut out).await.unwrap();
+    rig.store
+        .revoke_access(
+            &agent_name("forecaster"),
+            AgentLevel::Call,
+            &Subject::User(rig.ana),
+        )
+        .await
+        .unwrap();
+    rig.reload().await;
     let cut = timeout(Duration::from_secs(3), out.next())
         .await
         .expect("cut within 3 s")

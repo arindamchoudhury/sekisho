@@ -30,8 +30,33 @@ environment. A token that an MCP client got for the environment's MCP
 endpoint is bound to that endpoint and is refused here. No model or budget is
 checked. An agent that doesn't exist, isn't listed, has no usable interface
 or is quarantined gets the same 404, `{"error": "not_found", "message": "no
-such agent"}`, so a person learns nothing about agents they can't call. The
-credential and the environment are checked first.
+such agent"}`, so the route, the card and the tools tell a person nothing
+about agents they can't call. (The environment's delivery document still lists
+every entry it has, so the entry's name isn't secret.) The credential and the
+environment are checked first.
+
+### Who may call an agent
+
+An entry that is the address of a [Sekisho agent](agents.md#call) (the agent is
+"linked" to it) is called only by a person who holds Call on that agent: an
+admin, or a person or group that was given Call. An entry that isn't any
+agent's address is called by anyone who may use an environment that lists it.
+Someone who may not call a linked agent gets the same 404 as for an agent that
+isn't there, on the route, on its card and in the tools, and the call is not
+started. A key that an agent owns never may call a linked agent. An admin who
+clears the link (or a Manager of the agent) makes the entry callable by anyone
+who can use its environments again ([the A2A link](agents.md#the-a2a-link)).
+
+Each request to an agent that Sekisho lets through, linked or not, is one
+event in the server's log with target `audit` and action `a2a.call`, naming
+the caller, whether it is a person or an agent, the key's ID if a key made the
+call (`none` otherwise), the environment, the agent called and the Sekisho
+agent it is the address of (empty when it is nobody's). It is one event per
+request to the agent, not per call: a `sekisho_ask_<agent>` tool call sends
+the message and may then send more requests for the task, each its own event.
+The event is written when the request has passed every check and is about to
+be passed on, so a refused request gets
+none. No token or secret is in it.
 
 ### The card Sekisho serves
 
@@ -88,7 +113,7 @@ interface:
 | `GetTask` | `tasks/get` |
 | `CancelTask` | `tasks/cancel` |
 | `SubscribeToTask` | `tasks/resubscribe` |
-| `ListTasks` (only with `caller_identity`) | `tasks/list` (the same) |
+| `ListTasks` (only for an agent that is told who calls) | `tasks/list` (the same) |
 
 A method of the other version is refused. So is everything else, including
 every push-notification method, and a `configuration` that carries a push
@@ -119,7 +144,8 @@ receives nothing.
 
 `ListTasks` asks the agent for every task it has, and the agent can only
 filter them by who is calling if it is told. So it passes only for an agent
-with `caller_identity`, and then the agent must filter by the caller.
+that is told who calls (its entry has `caller_identity`, or it is a Sekisho
+agent's address), and then the agent must filter by the caller.
 
 ## Tasks and contexts belong to a person
 
@@ -143,7 +169,9 @@ caller:
   instead), and the agent should be looked at.
 
 IDs belong to the person, not to the key: a person's second key, or their
-signed-in session, reaches the same tasks. Each use renews an ID for 30 days.
+signed-in session, reaches the same tasks. An agent that calls an unlinked
+agent through its own key is a caller like a person: the IDs are its own, not
+its creator's. Each use renews an ID for 30 days.
 
 Sekisho reads each answer before the caller does. A JSON answer is held whole
 and a stream is read one event at a time, and the IDs are recorded before the
@@ -167,7 +195,11 @@ Then two things are added, if they apply:
 
 - the **admin's credential** for the agent, if there is one (below);
 - the **caller token** in `x-sekisho-caller`, if the agent's entry says
-  `caller_identity: true`.
+  `caller_identity: true` **or the entry is a Sekisho agent's address**: a
+  linked agent gets it on every call, from the moment it is linked (the
+  gateway's route always passes on the token Sekisho signs, and Sekisho signs
+  one for every call to such an agent, so linking needs no new gateway
+  configuration).
 
 ### Agent credentials
 
@@ -195,10 +227,12 @@ sends it.
 
 ### Telling the agent who calls
 
-With `caller_identity: true` in its entry, an agent gets `x-sekisho-caller`:
-a signed token that says who is calling, so it can serve each person their
-own data. Without it the agent sees only Sekisho. Sekisho overwrites the
-header on every call, so a caller can't forge it.
+With `caller_identity: true` in its entry, or when it is a Sekisho agent's
+address, an agent gets `x-sekisho-caller`: a signed token that says who is
+calling, so it can serve each caller their own data. An agent with neither
+gets no `x-sekisho-caller` at all: it sees only Sekisho. The header on every
+call is Sekisho's or none, whatever the caller sent, so a caller can't forge
+it.
 
 The token is a JWT: algorithm `ES384` (ECDSA on P-384 with SHA-384), header
 `typ` `sekisho-caller+jwt`, and a `kid` naming one of the keys in Sekisho's
@@ -207,7 +241,8 @@ JWKS at `SEKISHO_PUBLIC_URL/oauth/jwks`. It lasts 120 seconds and holds:
 | Claim | Is |
 |---|---|
 | `iss` | `SEKISHO_PUBLIC_URL` |
-| `sub` | The person's user ID |
+| `sub` | The caller's user ID: a person's, or an agent's |
+| `kind` | `person` or `agent`: what `sub` is. A token without it doesn't verify |
 | `aud` | The agent's URL, exactly as its catalog entry has it |
 | `env` | The environment the call was made in |
 | `key` | The environment key's ID, when a key made the call |
@@ -215,7 +250,17 @@ JWKS at `SEKISHO_PUBLIC_URL/oauth/jwks`. It lasts 120 seconds and holds:
 | `jti` | Unique to the token, for an agent that wants to refuse a replay |
 
 No email, name or groups: the agent asks Sekisho (or its own directory) for
-what it needs about `sub`. An agent has to check **all** of these, because
+what it needs about `sub`. The token has a claim `act`, `{"sub": "<person>"}`,
+reserved for the person acting as an agent that calls. Sekisho doesn't send it
+yet: no token holds `act` today. An agent should ignore a claim it doesn't
+know.
+
+**What an agent's author must do.** Keep each caller's memory, tasks and
+answers apart, by the token's `sub` and `kind`, and never answer one caller
+with another's data. Sekisho keeps tasks and contexts apart at its own route
+([whose tasks are whose](#tasks-and-contexts-belong-to-a-person)) but only the agent knows what
+it holds. An agent that has one memory for everyone gives it to anyone who may
+call it. An agent has to check **all** of these, because
 Sekisho's keys also sign other tokens:
 
 ```python
@@ -232,12 +277,15 @@ def caller(token: str) -> dict:
     return jwt.decode(
         token, key, algorithms=["ES384"],
         audience=MY_URL, issuer=ISSUER,
-        options={"require": ["exp", "iss", "aud", "sub"]},
+        options={"require": ["exp", "iss", "aud", "sub", "kind"]},
     )
 ```
 
 Without the `typ` check, a session token Sekisho signed for someone could
 pass as a caller token; without `aud`, a token made for another agent could.
+Without requiring `kind`, an agent can't tell a person's token from an agent's
+and may serve an agent's call as a person's data; Sekisho's own check refuses
+a token that has none.
 Name the algorithm in `algorithms`, as above, and never read it from the
 token.
 
@@ -251,14 +299,15 @@ above) sees no failed call, and can drop `EdDSA` afterwards.
 The signing key is read at most every 30 seconds, so a key that was just
 retired may still sign for up to 30 seconds; Sekisho keeps retired keys in
 the JWKS for longer than a token lives. A `ListTasks` call arrives only for an
-agent that was given this.
+agent that is told who calls.
 
 ## While a call runs
 
 A call is checked when it starts and again while it streams, as for the
 [other routes](gateway.md#while-a-request-runs): a key that is revoked, suspended or expires, or a
 person who loses access, cuts the stream about a second later, and so does
-removing the agent from the environment or quarantining it. The agent sees the connection close.
+removing the agent from the environment, quarantining it, or the caller
+losing Call on the agent it is the address of. The agent sees the connection close.
 
 The route's hooks never fail open: `SEKISHO_HOOKS_FAIL_OPEN` doesn't apply,
 because the hook is what decides whose tasks a request may name. If Sekisho's

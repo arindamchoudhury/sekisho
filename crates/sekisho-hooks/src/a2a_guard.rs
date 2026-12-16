@@ -11,7 +11,8 @@
 //! client.
 //!
 //! The stream also ends when the agent stops being listed or callable (a
-//! quarantine, a changed card) or its interface changes.
+//! quarantine, a changed card) or its interface changes, or when the caller
+//! no longer holds Call on the Sekisho agent the entry is the address of.
 
 use sekisho_a2a::rules::A2aVersion;
 use sekisho_core::names::EnvName;
@@ -30,6 +31,7 @@ use uuid::Uuid;
 use crate::a2a::remember_ids;
 use crate::cache::AuthCache;
 use crate::extproc::{answer, header, immediate};
+use crate::mcp_guard::Caller;
 
 /// The most of one JSON answer that is held to be read.
 const MOST_HELD: usize = 8 * 1024 * 1024;
@@ -77,7 +79,9 @@ impl A2aStream {
     }
 
     /// Why the stream may not go on, if it may not: the agent is no longer
-    /// listed, or is no longer called the way it was.
+    /// listed, is no longer called the way it was, or the caller no longer
+    /// holds Call on the agent the entry is the address of (D341). The key
+    /// isn't passed to [`AuthCache::may_call`], which ignores it.
     pub fn ended(&self, cache: &AuthCache) -> Option<&'static str> {
         let Some(current) = cache.a2a_agent(&self.env, &self.agent.target) else {
             return Some("agent_removed");
@@ -86,7 +90,13 @@ impl A2aStream {
             && current
                 .callable()
                 .is_some_and(|i| i.version == self.version);
-        (!same).then_some("agent_removed")
+        // The caller lost Call on the agent the entry is the address of
+        // (D341), or the link was made after the call began.
+        let caller = Caller {
+            user: self.user,
+            key: None,
+        };
+        (!(same && cache.may_call(&caller, &current))).then_some("agent_removed")
     }
 
     pub async fn handle(&mut self, store: &Store, now: OffsetDateTime, message: Message) -> Step {

@@ -292,7 +292,8 @@ such fields, so its servers get the defaults.
 
 An A2A agent may set `caller_identity: true` (off by default): Sekisho will
 tell that agent who is calling, in a signed token, and lets it be asked
-for `ListTasks` ([A2A agents](a2a-agents.md#telling-the-agent-who-calls)).
+for `ListTasks` ([A2A agents](a2a-agents.md#telling-the-agent-who-calls)). An
+agent that is a Sekisho agent's address is told whatever this says.
 
 ### `skills`
 

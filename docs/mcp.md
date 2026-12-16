@@ -557,8 +557,8 @@ for any server. A client sees these, and only what the caller may use:
 
 | Tool | Offered when | What it does |
 |---|---|---|
-| `sekisho_ask_<agent>` | The environment lists the [A2A agent](a2a-agents.md) | Sends `message` to the agent, and `conversation_id` to continue a conversation |
-| `sekisho_agent_result` | The environment lists any agent | Gives the result of a conversation whose call stopped waiting: `conversation_id` |
+| `sekisho_ask_<agent>` | The environment lists the [A2A agent](a2a-agents.md), and the caller may call it: it isn't a [Sekisho agent's address](a2a-agents.md#who-may-call-an-agent), or the caller is a person who holds Call on that agent | Sends `message` to the agent, and `conversation_id` to continue a conversation |
+| `sekisho_agent_result` | The caller may call any agent the environment lists | Gives the result of a conversation whose call stopped waiting: `conversation_id` |
 | `sekisho_connect` | The caller is a person's tool, not a key, and a server needs sign-in that they haven't given | Without `server`, names the servers to connect. With it, gives the link ([Connecting your accounts](#connecting-your-accounts)) |
 
 A key gets no `connect`, with or without `personal_connections`: a key

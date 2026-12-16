@@ -5,7 +5,7 @@ mod common;
 
 use axum::http::{StatusCode, header};
 use common::app::*;
-use sekisho_core::caller_token::{self, CallerClaims};
+use sekisho_core::caller_token::{self, CallerClaims, CallerKind};
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{SessionClaims, issue};
 use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
@@ -293,7 +293,15 @@ async fn no_other_kind_of_token_is_a_subject() {
         .unwrap();
     let caller = caller_token::issue(
         &key,
-        &CallerClaims::new(ISSUER, &mine.sub, "dev", None, "sekisho", t.now()),
+        &CallerClaims::new(
+            ISSUER,
+            &mine.sub,
+            CallerKind::Person,
+            "dev",
+            None,
+            "sekisho",
+            t.now(),
+        ),
     );
     // Task 9's subject token.
     let subject = subject_token::issue(

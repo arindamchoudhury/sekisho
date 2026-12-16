@@ -119,8 +119,6 @@ pub struct A2aAgentRoute {
     pub target: String,
     /// Where it is called: its one interface's URL (D265).
     pub url: String,
-    /// Sekisho tells the agent who is calling (D266).
-    pub caller_identity: bool,
     /// The card Sekisho serves for it. An agent without one has neither
     /// route nor card: they go together.
     pub card: Option<serde_json::Value>,
@@ -234,7 +232,6 @@ pub async fn build_snapshot(
                     }),
                     target: agent.target,
                     url: interface.url,
-                    caller_identity: agent.caller_identity,
                     card,
                 })
             })

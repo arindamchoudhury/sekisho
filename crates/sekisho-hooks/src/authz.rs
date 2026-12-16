@@ -497,11 +497,17 @@ async fn decide_a2a(
     if *method != wanted {
         return Decision::A2a(A2aDenied::NotFound);
     }
+    let caller = Caller {
+        user: payer.person,
+        key: payer.key.clone(),
+    };
     if card {
+        // The card is shown only to those who may call the agent; to anyone
+        // else the answer is the one for an agent that isn't there (D341).
         let callable = state
             .cache
             .a2a_agent(&env, agent.as_str())
-            .is_some_and(|a| a.callable().is_some());
+            .is_some_and(|a| a.callable().is_some() && state.cache.may_call(&caller, &a));
         return if callable {
             Decision::Allow { payer, env }
         } else {
@@ -512,10 +518,6 @@ async fn decide_a2a(
         Body::Bytes(bytes) => bytes.as_ref(),
         Body::None => &[],
         Body::TooLarge => return Decision::A2a(A2aDenied::TooLarge),
-    };
-    let caller = Caller {
-        user: payer.person,
-        key: payer.key.clone(),
     };
     match admit(state, &env, agent.as_str(), &caller, bytes, now).await {
         Ok(admitted) => Decision::AllowA2a {

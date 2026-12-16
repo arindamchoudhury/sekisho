@@ -1,10 +1,17 @@
 //! Caller tokens (D266): what Sekisho tells an A2A agent about who is
-//! calling, only when the agent's entry has `caller_identity` on. An ES384
+//! calling, only when the agent's entry has `caller_identity` on or is a
+//! Sekisho agent's address (a linked one). An ES384
 //! JWT (D327) signed with the session keys, so an agent checks it against
 //! Sekisho's JWKS; for a minute or so after an upgrade the key that signs may
 //! still be an Ed25519 one, and the header's `alg` says which. It lives 120
-//! seconds, is for one agent (`aud` is the entry's URL) and holds the user ID
-//! and environment, plus the key's ID for a key: no email, name or groups.
+//! seconds, is for one agent (`aud` is the entry's URL) and holds the caller's
+//! ID, whether the caller is a `person` or an `agent` (`kind`, D341) and the
+//! environment, plus the key's ID for a key: no email, name or groups. For a
+//! person acting as an agent it will also hold `act` (RFC 8693, D342), which
+//! nothing makes yet.
+//!
+//! A token with no `kind` is refused by [`verify`]: it can't say whether the
+//! caller is a person or an agent, and Sekisho fails closed (D341).
 //!
 //! Its header `typ` is `sekisho-caller+jwt`, not `JWT`, so Sekisho's own
 //! [`session_token::verify`] and [`session_token::verify_for_resource`]
@@ -25,13 +32,49 @@ pub const CALLER_LIFETIME: Duration = Duration::seconds(120);
 /// What sets it apart from every other token Sekisho signs.
 pub const TYP: &str = "sekisho-caller+jwt";
 
+/// What kind of caller a token names (D341). An agent builder keeps each
+/// caller's memory and tasks apart by `sub`, and may treat an agent caller
+/// differently from a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CallerKind {
+    /// A person, by their session or a key of theirs.
+    Person,
+    /// An agent of Sekisho's, by a key it owns.
+    Agent,
+}
+
+impl CallerKind {
+    /// As the claim spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CallerKind::Person => "person",
+            CallerKind::Agent => "agent",
+        }
+    }
+}
+
+/// The person behind a caller that acts as an agent (RFC 8693 `act`, D342).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Actor {
+    /// The person's user ID.
+    pub sub: String,
+}
+
 /// What a caller token says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallerClaims {
     /// `SEKISHO_PUBLIC_URL`.
     pub iss: String,
-    /// The person's user ID.
+    /// The caller's user ID: a person's, or an agent's.
     pub sub: String,
+    /// Whether `sub` is a person or an agent. A token without it doesn't
+    /// verify.
+    pub kind: CallerKind,
+    /// The person acting as the agent `sub`, when there is one. Left out
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<Actor>,
     /// The agent's URL, as its catalog entry has it.
     pub aud: String,
     /// The environment the call was made in.
@@ -46,10 +89,12 @@ pub struct CallerClaims {
 }
 
 impl CallerClaims {
-    /// The claims for a call made at `now`: 120 seconds, a new `jti`.
+    /// The claims for a call by `user`, a `kind`, made at `now`: 120 seconds,
+    /// a new `jti`, no `act`.
     pub fn new(
         issuer: &str,
         user: &str,
+        kind: CallerKind,
         env: &str,
         key: Option<&str>,
         audience: &str,
@@ -58,6 +103,8 @@ impl CallerClaims {
         Self {
             iss: issuer.to_owned(),
             sub: user.to_owned(),
+            kind,
+            act: None,
             aud: audience.to_owned(),
             env: env.to_owned(),
             key: key.map(str::to_owned),
@@ -138,7 +185,7 @@ mod tests {
     }
 
     fn claims(key: Option<&str>) -> CallerClaims {
-        CallerClaims::new(ISSUER, USER, "dev", key, AGENT, now())
+        CallerClaims::new(ISSUER, USER, CallerKind::Person, "dev", key, AGENT, now())
     }
 
     #[test]
@@ -163,7 +210,10 @@ mod tests {
             .map(String::as_str)
             .collect();
         names.sort();
-        assert_eq!(names, ["aud", "env", "exp", "iat", "iss", "jti", "sub"]);
+        assert_eq!(
+            names,
+            ["aud", "env", "exp", "iat", "iss", "jti", "kind", "sub"]
+        );
         assert_eq!(body["iss"], ISSUER);
         assert_eq!(body["sub"], USER);
         assert_eq!(body["aud"], AGENT);
@@ -188,7 +238,9 @@ mod tests {
         names.sort();
         assert_eq!(
             names,
-            ["aud", "env", "exp", "iat", "iss", "jti", "key", "sub"]
+            [
+                "aud", "env", "exp", "iat", "iss", "jti", "key", "kind", "sub"
+            ]
         );
         assert_eq!(body["key"], "ek_abc");
         let c = verify(&token, only(&key), ISSUER, AGENT, now()).unwrap();
@@ -399,7 +451,15 @@ mod tests {
         let resource = "https://sekisho.test/env/dev/mcp/builtin";
         let token = issue(
             &key,
-            &CallerClaims::new(ISSUER, USER, "dev", None, resource, now()),
+            &CallerClaims::new(
+                ISSUER,
+                USER,
+                CallerKind::Person,
+                "dev",
+                None,
+                resource,
+                now(),
+            ),
         );
         assert_eq!(
             session_token::verify_for_resource(&token, only(&key), ISSUER, resource, now()),
@@ -412,11 +472,89 @@ mod tests {
         // Even with the audience Sekisho's own tokens have.
         let own = issue(
             &key,
-            &CallerClaims::new(ISSUER, USER, "dev", None, session_token::AUDIENCE, now()),
+            &CallerClaims::new(
+                ISSUER,
+                USER,
+                CallerKind::Person,
+                "dev",
+                None,
+                session_token::AUDIENCE,
+                now(),
+            ),
         );
         assert_eq!(
             session_token::verify(&own, only(&key), ISSUER, now()),
             Err(TokenError::Invalid)
         );
+    }
+
+    fn signed_body(key: &SigningKey, body: &serde_json::Value) -> String {
+        let header = json!({"alg": "ES384", "typ": TYP, "kid": key.kid()});
+        let part = |v: &serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
+        let message = format!("{}.{}", part(&header), part(body));
+        let signature =
+            jsonwebtoken::crypto::sign(message.as_bytes(), &key.encoding_key(), key.alg().jwt())
+                .unwrap();
+        format!("{message}.{signature}")
+    }
+
+    #[test]
+    fn the_kind_is_a_person_or_an_agent_and_survives_the_round_trip() {
+        let key = SigningKey::generate();
+        for kind in [CallerKind::Person, CallerKind::Agent] {
+            let issued = CallerClaims::new(ISSUER, USER, kind, "dev", None, AGENT, now());
+            let token = issue(&key, &issued);
+            assert_eq!(unverified_claims(&token).unwrap()["kind"], kind.as_str());
+            let verified = verify(&token, only(&key), ISSUER, AGENT, now()).unwrap();
+            assert_eq!(verified.kind, kind);
+            assert_eq!(verified.act, None);
+        }
+    }
+
+    #[test]
+    fn act_is_left_out_unless_given_and_is_read_back() {
+        let key = SigningKey::generate();
+        let plain = unverified_claims(&issue(&key, &claims(None))).unwrap();
+        assert!(plain.get("act").is_none(), "{plain}");
+        let mut acting =
+            CallerClaims::new(ISSUER, USER, CallerKind::Agent, "dev", None, AGENT, now());
+        acting.act = Some(Actor { sub: "p1".into() });
+        let token = issue(&key, &acting);
+        assert_eq!(
+            unverified_claims(&token).unwrap()["act"],
+            json!({"sub": "p1"})
+        );
+        assert_eq!(
+            verify(&token, only(&key), ISSUER, AGENT, now()).unwrap(),
+            acting
+        );
+    }
+
+    #[test]
+    fn a_token_without_a_kind_or_with_another_one_is_refused() {
+        let key = SigningKey::generate();
+        let good = serde_json::to_value(claims(None)).unwrap();
+        assert!(verify(&signed_body(&key, &good), only(&key), ISSUER, AGENT, now()).is_ok());
+        let mut without = good.clone();
+        without.as_object_mut().unwrap().remove("kind");
+        assert_eq!(
+            verify(
+                &signed_body(&key, &without),
+                only(&key),
+                ISSUER,
+                AGENT,
+                now()
+            ),
+            Err(TokenError::Invalid)
+        );
+        for other in [json!("service"), json!("Person"), json!(null), json!(1)] {
+            let mut body = good.clone();
+            body["kind"] = other.clone();
+            assert_eq!(
+                verify(&signed_body(&key, &body), only(&key), ISSUER, AGENT, now()),
+                Err(TokenError::Invalid),
+                "{other}"
+            );
+        }
     }
 }

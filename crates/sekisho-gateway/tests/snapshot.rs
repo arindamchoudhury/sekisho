@@ -751,7 +751,6 @@ async fn an_agent_an_environment_lists_gets_its_routes_with_the_card_and_credent
     };
     assert_eq!(agent.target, "weather");
     assert_eq!(agent.url, "https://agent.example.com/a2a");
-    assert!(agent.caller_identity);
     let credential = agent.credential.as_ref().unwrap();
     assert_eq!(credential.header, "x-agent-key");
     assert_eq!(credential.value.expose(), "s3cr3t-value");

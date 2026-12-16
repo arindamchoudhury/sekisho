@@ -12,7 +12,7 @@ use std::sync::Arc;
 use sekisho_a2a::rules::{
     A2aRefusal, A2aVersion, TaskIds, answer_ids, inspect, named_ids, request_id,
 };
-use sekisho_core::caller_token::{self, CallerClaims};
+use sekisho_core::caller_token::{self, CallerClaims, CallerKind};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::secret_box::SecretBox;
@@ -98,11 +98,13 @@ impl CallerSigner {
     }
 
     /// A token for `audience`, the agent's URL. `None` when there is no key.
+    #[allow(clippy::too_many_arguments)]
     pub async fn sign(
         &self,
         store: &Store,
         issuer: &str,
         caller: &Caller,
+        kind: CallerKind,
         env: &EnvName,
         audience: &str,
         now: OffsetDateTime,
@@ -111,6 +113,7 @@ impl CallerSigner {
         let claims = CallerClaims::new(
             issuer,
             &caller.user.to_string(),
+            kind,
             env.as_str(),
             caller.key.as_ref().map(EnvKeyId::as_str),
             audience,
@@ -138,10 +141,19 @@ pub async fn admit(
     let Some(interface) = agent.callable().cloned() else {
         return Err(A2aDenied::NotFound);
     };
+    // Before anything else about the request is looked at, so nothing in
+    // the answer tells a caller without Call from a caller of an agent that
+    // isn't there (D341).
+    if !state.cache.may_call(caller, &agent) {
+        return Err(A2aDenied::NotFound);
+    }
+    let Some(kind) = state.cache.user(&caller.user).map(|user| user.kind()) else {
+        return Err(A2aDenied::Unavailable);
+    };
     if body.len() > MAX_BODY {
         return Err(A2aDenied::TooLarge);
     }
-    let (call, value) = inspect(body, agent.caller_identity).map_err(A2aDenied::Refused)?;
+    let (call, value) = inspect(body, agent.caller_identity()).map_err(A2aDenied::Refused)?;
     if call.version != interface.version {
         return Err(A2aDenied::Refused(A2aRefusal::MethodNotAllowed));
     }
@@ -160,7 +172,7 @@ pub async fn admit(
             return Err(A2aDenied::Unavailable);
         }
     }
-    let caller_token = if agent.caller_identity {
+    let caller_token = if agent.caller_identity() {
         let token = state
             .a2a
             .signer
@@ -168,6 +180,7 @@ pub async fn admit(
                 &state.store,
                 state.cache.issuer(),
                 caller,
+                kind,
                 env,
                 &agent.url,
                 now,
@@ -180,6 +193,19 @@ pub async fn admit(
     } else {
         None
     };
+    // One event per admitted call (D345): who, of what kind, with which key,
+    // and the agent. Never a token or a secret.
+    tracing::info!(
+        target: "audit",
+        action = "a2a.call",
+        caller = %caller.user,
+        kind = kind.as_str(),
+        key = caller.key.as_ref().map_or("none", EnvKeyId::as_str),
+        environment = env.as_str(),
+        agent = target,
+        sekisho_agent = state.cache.linked_agent_name(&agent).unwrap_or_default(),
+        "a2a call"
+    );
     Ok(Admitted {
         entry: agent,
         caller_token,

@@ -224,13 +224,17 @@ impl Tools {
             .remove(&who.env_id)
             .and_then(Result::ok)
             .unwrap_or_default();
+        // Only agents the caller may call (D341): for any other, the answer
+        // is the one for an agent that isn't there.
+        let cache = &self.hooks.cache;
         agents.retain(|agent| {
             agent.callable().is_some()
-                && self
-                    .hooks
-                    .cache
+                && cache.may_call(&who.caller, agent)
+                && cache
                     .a2a_agent(who.env(), &agent.target)
-                    .is_some_and(|live| live.callable().is_some())
+                    .is_some_and(|live| {
+                        live.callable().is_some() && cache.may_call(&who.caller, &live)
+                    })
         });
         agents.sort_by(|a, b| a.target.cmp(&b.target));
         Ok(agents)
@@ -530,7 +534,7 @@ impl Tools {
         let cache = &self.hooks.cache;
         if cache
             .a2a_agent(who.env(), target)
-            .is_none_or(|agent| agent.callable().is_none())
+            .is_none_or(|agent| agent.callable().is_none() || !cache.may_call(&who.caller, &agent))
         {
             return Some(LOST_AGENT.to_owned());
         }

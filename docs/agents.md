@@ -14,7 +14,7 @@ agent.
 | Level | What it lets you do |
 |---|---|
 | `run` | Make, rotate, suspend, resume and revoke the agent's keys, and list them |
-| `call` | Reserved for calling the agent. **Nothing reads it yet**: giving it changes nothing today |
+| `call` | Call the agent's A2A entry, when the agent is linked to one ([Call](#call)) |
 | `manage` | Change the agent's description and A2A link, give and take Run and Manage, set its budgets, and see who holds what |
 
 The levels don't add up: Manage doesn't include Run, so a manager who
@@ -31,8 +31,25 @@ wants to make a key needs Run as well. They are given as follows.
 
 A person who holds no level on an agent, and isn't an admin, gets the
 answer for an agent that doesn't exist (404, the same body), whatever they
-ask: nothing tells them an agent is there. The answers for a level they are
+ask: nothing in the API tells them an agent is there. The answers for a level they are
 missing on an agent they do see are 403 `forbidden`, saying which level.
+
+## Call
+
+When an agent is linked to an A2A entry (below), the entry is the agent's
+address, and only a **person** who holds Call on the agent may call it, at the
+A2A route and its card, with `sekisho_ask_<agent>` and when fetching its
+result with `sekisho_agent_result` ([A2A agents](a2a-agents.md#who-may-call-an-agent)).
+An admin, or a member of an admin group, holds Call. An agent never does: a
+key that an agent owns can't call a linked agent, whatever the agent or its
+groups were given. A person who doesn't hold Call gets the answer for an
+agent that isn't there, the same status and body, so the route, the card and
+the tools tell them nothing about it (the environment's delivery document
+still lists the entry, since entry names aren't secret). An entry no agent is linked to is called as before, by anyone
+who may use an environment that lists it.
+
+Losing Call ends a call that is running within about two seconds (the stream is
+cut, and `sekisho_ask_<agent>` says the agent is no longer available).
 
 ## The routes
 
@@ -111,13 +128,14 @@ agent, across all environments or only the one named. Any other field is 400.
 ## The A2A link
 
 `PATCH /agents/{name}` with `entry` sets or clears the agent's A2A link, and
-anyone who holds Manage may, not only admins. Once Call is read (it isn't
-yet), the link is what limits who may call an A2A entry: a linked entry is
-callable by the agent's Call holders, an unlinked one by anyone who may use an
-environment that lists it. So **a Manager who clears the link makes the entry
-callable by anyone who can use its environments**, as for any unlinked A2A
-entry. An admin who wants Call to stay restricted gives Manage only to people
-they trust with the link.
+anyone who holds Manage may, not only admins. The link is what limits who may
+call an A2A entry: a linked entry is callable by the agent's Call holders, an
+unlinked one by anyone who may use an environment that lists it
+([Call](#call)). So **a Manager who clears the link
+makes the entry callable by anyone who can use its environments**, as for any
+unlinked A2A entry. That is how it works: there is no setting that stops a
+Manager from clearing the link. An admin who wants Call to stay restricted
+gives Manage only to people they trust with the link.
 
 A Manager who asks for an entry that is another agent's address gets 409
 without that agent's name; an admin gets the name. A Manager still learns

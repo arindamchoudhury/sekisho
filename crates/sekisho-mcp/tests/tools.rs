@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use sekisho_a2a::client::Settings;
 use sekisho_catalog::model::McpServerSpec;
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+use sekisho_core::agents::{AgentLevel, Subject as Grantee};
+use sekisho_core::names::AgentName;
 use sekisho_core::secret::Secret;
 use sekisho_core::subject_token::{Subject, SubjectCredential};
 use sekisho_hooks::a2a::MAX_BODY;
@@ -901,4 +903,189 @@ async fn an_unknown_tool_is_an_error() {
         is_error(&r.call(&ana, "ask_weather", json!({})).await),
         "a message is required"
     );
+}
+
+// ---- Call (D341) ----
+
+impl Rig {
+    /// A Sekisho agent `name` whose address is the A2A entry `entry`.
+    async fn link(&self, name: &str, entry: &str) {
+        let name = AgentName::parse(name).unwrap();
+        self.w
+            .store
+            .create_agent(&name, "", self.w.user)
+            .await
+            .unwrap();
+        let key = EntryKey {
+            kind: EntryKind::A2aAgent,
+            source: SourceName::parse("agents").unwrap(),
+            name: EntryName::parse(entry).unwrap(),
+        };
+        self.w
+            .store
+            .set_agent_link(&name, Some(&key))
+            .await
+            .unwrap();
+        self.hooks.cache.reload(&self.w.store).await.unwrap();
+    }
+
+    /// Give `subject` Call on the agent, or take it away.
+    async fn call_access(&self, agent: &str, give: bool, subject: Grantee) {
+        let name = AgentName::parse(agent).unwrap();
+        if give {
+            self.w
+                .store
+                .grant_access(&name, AgentLevel::Call, &subject, self.w.user)
+                .await
+                .unwrap();
+        } else {
+            self.w
+                .store
+                .revoke_access(&name, AgentLevel::Call, &subject)
+                .await
+                .unwrap();
+        }
+        self.hooks.cache.reload(&self.w.store).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_caller_without_call_gets_no_ask_tool_and_the_answer_for_an_unknown_agent() {
+    let r = rig(
+        vec![],
+        &[Agent::new("weather"), Agent::new("legacy").v03()],
+        quick(),
+    )
+    .await;
+    r.link("forecaster", "weather").await;
+    let ana = r.session(r.w.user);
+    let ben = r.session(r.ben);
+    let ana_key = r.key(r.w.user, false).await;
+
+    // Nobody holds Call: the linked agent isn't offered to anyone, and the
+    // unlinked one is offered to everyone.
+    for who in [&ana, &ben, &ana_key] {
+        assert_eq!(r.names(who).await, ["ask_legacy", "agent_result"]);
+        let hidden = r
+            .call(who, "ask_weather", json!({"message": "say:hi"}))
+            .await;
+        let unknown = r
+            .call(who, "ask_nobody", json!({"message": "say:hi"}))
+            .await;
+        assert!(is_error(&hidden), "{}", text(&hidden));
+        assert_eq!(text(&hidden), text(&unknown));
+        assert_eq!(blocks(&hidden), blocks(&unknown));
+        assert_eq!(hidden.structured_content, unknown.structured_content);
+        assert!(text(&hidden).contains("no such agent"), "{}", text(&hidden));
+    }
+    assert!(
+        r.log("weather").await.is_empty(),
+        "nothing reached the agent"
+    );
+
+    // Call to Ana alone: her session and her keys.
+    r.call_access("forecaster", true, Grantee::User(r.w.user))
+        .await;
+    for who in [&ana, &ana_key] {
+        assert_eq!(
+            r.names(who).await,
+            ["ask_legacy", "ask_weather", "agent_result"]
+        );
+        let said = r
+            .call(who, "ask_weather", json!({"message": "say:hi"}))
+            .await;
+        assert!(!is_error(&said), "{}", text(&said));
+    }
+    assert_eq!(r.names(&ben).await, ["ask_legacy", "agent_result"]);
+    let hidden = r
+        .call(&ben, "ask_weather", json!({"message": "say:hi"}))
+        .await;
+    let unknown = r
+        .call(&ben, "ask_nobody", json!({"message": "say:hi"}))
+        .await;
+    assert_eq!(blocks(&hidden), blocks(&unknown));
+}
+
+#[tokio::test]
+async fn an_agent_key_is_offered_and_can_call_no_linked_agent() {
+    let r = rig(
+        vec![],
+        &[Agent::new("weather"), Agent::new("legacy").v03()],
+        quick(),
+    )
+    .await;
+    r.link("forecaster", "weather").await;
+    let (bot, _) = agent_key_made_by(&r, r.w.user).await;
+    // The group the calling agent is in holds Call: an agent still cannot.
+    r.call_access("forecaster", true, Grantee::Group("bots".into()))
+        .await;
+    assert_eq!(r.names(&bot).await, ["ask_legacy", "agent_result"]);
+    let hidden = r
+        .call(&bot, "ask_weather", json!({"message": "say:hi"}))
+        .await;
+    let unknown = r
+        .call(&bot, "ask_nobody", json!({"message": "say:hi"}))
+        .await;
+    assert!(is_error(&hidden), "{}", text(&hidden));
+    assert_eq!(blocks(&hidden), blocks(&unknown));
+    // It calls an agent that is nobody's address, as before.
+    let said = r
+        .call(&bot, "ask_legacy", json!({"message": "say:hi"}))
+        .await;
+    assert!(!is_error(&said), "{}", text(&said));
+}
+
+#[tokio::test]
+async fn an_admin_is_offered_a_linked_agent_without_a_grant() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    r.link("forecaster", "weather").await;
+    let ana = r.session(r.w.user);
+    assert!(r.names(&ana).await.is_empty());
+    r.w.store.set_admin(&r.w.user, true).await.unwrap();
+    r.hooks.cache.reload(&r.w.store).await.unwrap();
+    assert_eq!(r.names(&ana).await, ["ask_weather", "agent_result"]);
+}
+
+#[tokio::test]
+async fn losing_call_ends_a_running_call_within_two_seconds() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    r.link("forecaster", "weather").await;
+    r.call_access("forecaster", true, Grantee::User(r.w.user))
+        .await;
+    let ana = r.session(r.w.user);
+    let (took, answer) = call_ended_by(&r, &ana, async {
+        r.w.store
+            .revoke_access(
+                &AgentName::parse("forecaster").unwrap(),
+                AgentLevel::Call,
+                &Grantee::User(r.w.user),
+            )
+            .await
+            .unwrap();
+    })
+    .await;
+    assert!(took < Duration::from_millis(500 + 2000), "{took:?}");
+    assert!(is_error(&answer), "{}", text(&answer));
+    assert!(text(&answer).contains("no longer"), "{}", text(&answer));
+}
+
+#[tokio::test]
+async fn a_linked_agent_is_sent_a_caller_token_naming_the_callers_kind() {
+    // The entry doesn't ask for the token: the link alone makes it one.
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    r.link("forecaster", "weather").await;
+    r.call_access("forecaster", true, Grantee::User(r.w.user))
+        .await;
+    let ana = r.session(r.w.user);
+    let said = r
+        .call(&ana, "ask_weather", json!({"message": "say:hi"}))
+        .await;
+    assert!(!is_error(&said), "{}", text(&said));
+    let log = r.log("weather").await;
+    let token = log[0]["headers"]["x-sekisho-caller"]
+        .as_str()
+        .expect("the linked agent was sent a caller token");
+    let claims = sekisho_core::caller_token::unverified_claims(token).unwrap();
+    assert_eq!(claims["kind"], "person");
+    assert_eq!(claims["sub"], r.w.user.to_string());
 }

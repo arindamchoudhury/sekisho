@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
-use sekisho_core::access::{Access, can_use};
-use sekisho_core::agents::{AccessGrant, creator_keeps_key};
+use sekisho_core::access::{Access, can_use, is_admin};
+use sekisho_core::agents::{AccessGrant, AgentLevel, creator_keeps_key, held};
+use sekisho_core::caller_token::CallerKind;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
@@ -21,6 +22,8 @@ use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt;
 use uuid::Uuid;
+
+use crate::mcp_guard::Caller;
 
 /// How often the cache reloads even without notifications, in case one was
 /// lost.
@@ -58,6 +61,17 @@ pub struct CachedUser {
     /// The agent's name when this user is an agent (D334) and not a person:
     /// an agent never holds a level on an agent and is never an admin.
     pub agent: Option<String>,
+}
+
+impl CachedUser {
+    /// What kind of principal this is, as a caller token names it.
+    pub fn kind(&self) -> CallerKind {
+        if self.agent.is_some() {
+            CallerKind::Agent
+        } else {
+            CallerKind::Person
+        }
+    }
 }
 
 /// What the hooks need to know about an environment.
@@ -317,6 +331,37 @@ impl AuthCache {
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
             .map(|(_, user)| user.clone())
+    }
+
+    /// Whether `caller` may call the entry (D341): always when the entry
+    /// isn't a Sekisho agent's address, otherwise only a person who holds
+    /// Call on that agent (an admin, or a member of an admin group, holds
+    /// every level). An agent principal, meaning a key owned by an agent,
+    /// never may, whatever it or its groups were granted, and a caller the
+    /// cache doesn't know fails closed. The one judgment the route, the
+    /// card, the tools and a running call all use.
+    pub fn may_call(&self, caller: &Caller, entry: &EnvAgent) -> bool {
+        let Some(linked) = entry.linked else {
+            return true;
+        };
+        let Some(user) = self.user(&caller.user) else {
+            return false;
+        };
+        if user.agent.is_some() {
+            return false;
+        }
+        let data = self.data();
+        let grants = data
+            .agent_grants
+            .get(&linked)
+            .map_or(&[][..], Vec::as_slice);
+        let admin = is_admin(user.admin_mark, &user.access, &self.admin_groups);
+        held(grants, user.id, &user.access, admin).contains(&AgentLevel::Call)
+    }
+
+    /// The name of the Sekisho agent an entry is the address of, if any.
+    pub fn linked_agent_name(&self, entry: &EnvAgent) -> Option<String> {
+        self.user(&entry.linked?)?.agent
     }
 
     /// The user, read from the database once if the cache doesn't have them

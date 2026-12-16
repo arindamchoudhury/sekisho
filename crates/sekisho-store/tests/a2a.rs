@@ -225,7 +225,7 @@ async fn an_environment_names_each_agents_route_and_interface() {
     ));
     assert_eq!(of("weather").url, "https://agent.example.com/a2a");
     assert_eq!(of("weather").entry, key("agents", "weather"));
-    assert!(!of("weather").caller_identity);
+    assert!(!of("weather").caller_identity());
 }
 
 #[tokio::test]
