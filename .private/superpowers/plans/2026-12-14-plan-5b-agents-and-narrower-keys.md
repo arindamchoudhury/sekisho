@@ -574,7 +574,7 @@ maximum 90d), `keys list <agent>`, `keys rotate <agent> <key> --name <n>`,
 `keys revoke|suspend|resume <agent> <key>`; each acts as the signed-in
 person.
 
-- [ ] **Step 1: Write the failing API tests** (the server test harness as
+- [x] **Step 1: Write the failing API tests** (the server test harness as
   in `tests/people.rs`): one per row above for the allowed and the refused
   caller (a Manager can't give Call: 403; a Run holder can't give Run: 403;
   a stranger gets 404 for an agent they hold nothing on, the same as for a
@@ -585,14 +585,14 @@ person.
   model_calls` (store-level: the payer's budgets include it);
   `me_agents_shows_only_the_callers_own_levels`; `a_disabled_agent_is_
   shown_as_disabled_and_its_keys_as_invalid`.
-- [ ] **Step 2: Run** `cargo test -p sekisho-server` in WSL2: FAIL.
-- [ ] **Step 3: Implement** the routes with one helper
+- [x] **Step 2: Run** `cargo test -p sekisho-server` in WSL2: FAIL.
+- [x] **Step 3: Implement** the routes with one helper
   `levels(state, caller, agent) -> BTreeSet<AgentLevel>` (a caller with no
   level and no admin gets the not-found answer); the CLI mirrors the keys
   commands (`commands/keys.rs`) and prints the token once to stdout with
   the warning on stderr. Add `tracing` `audit` events for each grant, take,
   disable and enable (D345).
-- [ ] **Step 4: Run** the tests: PASS. Write the docs (one new page and the
+- [x] **Step 4: Run** the tests: PASS. Write the docs (one new page and the
   edits above), from the code as built.
 - [ ] **Step 5:** fmt, clippy, `cargo test -p sekisho-server -p
   sekisho-cli`. Ask, then commit `feat(api): agents, who may run, call and

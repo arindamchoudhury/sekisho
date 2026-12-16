@@ -1,0 +1,4053 @@
+diff --git a/crates/sekisho-cli/src/commands.rs b/crates/sekisho-cli/src/commands.rs
+index f5faee7..832a101 100644
+--- a/crates/sekisho-cli/src/commands.rs
++++ b/crates/sekisho-cli/src/commands.rs
+@@ -4,6 +4,7 @@
+ //! `env list` and `keys` run on a [`Context`], so tests can give them
+ //! their own folders and store; they return what goes to stdout.
+ 
++mod agents;
+ mod check;
+ mod connections;
+ mod env;
+@@ -31,6 +32,10 @@ use crate::output::{CliError, note};
+ use crate::server::Server;
+ use crate::token::{self, Sources};
+ 
++pub use agents::{
++    AgentKeyRow, AgentRow, agent_keys_act, agent_keys_create, agent_keys_list, agent_keys_rotate,
++    agents_list,
++};
+ pub use check::{CheckArgs, CheckOutput, check};
+ pub use connections::{ConnectionRow, ConnectionsAction, connections, open_in_browser};
+ pub use env::env_list;
+diff --git a/crates/sekisho-cli/src/commands/keys.rs b/crates/sekisho-cli/src/commands/keys.rs
+index 5975fdd..90e1939 100644
+--- a/crates/sekisho-cli/src/commands/keys.rs
++++ b/crates/sekisho-cli/src/commands/keys.rs
+@@ -48,7 +48,7 @@ pub enum KeyAction {
+ }
+ 
+ impl KeyAction {
+-    fn as_str(self) -> &'static str {
++    pub(super) fn as_str(self) -> &'static str {
+         match self {
+             KeyAction::Suspend => "suspend",
+             KeyAction::Resume => "resume",
+@@ -56,7 +56,7 @@ impl KeyAction {
+         }
+     }
+ 
+-    fn done(self) -> &'static str {
++    pub(super) fn done(self) -> &'static str {
+         match self {
+             KeyAction::Suspend => "Suspended",
+             KeyAction::Resume => "Resumed",
+diff --git a/crates/sekisho-server/src/api/budgets.rs b/crates/sekisho-server/src/api/budgets.rs
+index 78ba647..02436f5 100644
+--- a/crates/sekisho-server/src/api/budgets.rs
++++ b/crates/sekisho-server/src/api/budgets.rs
+@@ -33,7 +33,7 @@ pub struct NewBudgetBody {
+     calendar: bool,
+ }
+ 
+-fn calendar_by_default() -> bool {
++pub(super) fn calendar_by_default() -> bool {
+     true
+ }
+ 
+@@ -154,18 +154,29 @@ fn scope(fields: &mut Fields, body: &NewBudgetBody) -> Option<BudgetScope> {
+     }
+ }
+ 
++/// A budget's limit (USD) and window length, checked together; shared with
++/// the agents' budget route.
++pub(super) fn limit_and_window(
++    fields: &mut Fields,
++    limit: &str,
++    window: &str,
++) -> Option<(MicroUsd, WindowKind)> {
++    let limit = fields.check("limit", MicroUsd::from_usd_str(limit));
++    let kind = fields.check(
++        "window",
++        WindowKind::parse(window).ok_or("use day, week or month"),
++    );
++    Some((limit?, kind?))
++}
++
+ pub async fn create(
+     State(state): State<AppState>,
+     ApiJson(body): ApiJson<NewBudgetBody>,
+ ) -> Result<(StatusCode, Json<BudgetBody>), ApiError> {
+     let mut fields = Fields::default();
+-    let limit = fields.check("limit", MicroUsd::from_usd_str(&body.limit));
+-    let kind = fields.check(
+-        "window",
+-        WindowKind::parse(&body.window).ok_or("use day, week or month"),
+-    );
++    let limit_and_window = limit_and_window(&mut fields, &body.limit, &body.window);
+     let scope = scope(&mut fields, &body);
+-    let (Some(limit), Some(kind), Some(scope)) = (limit, kind, scope) else {
++    let (Some((limit, kind)), Some(scope)) = (limit_and_window, scope) else {
+         return Err(fields.fail());
+     };
+     fields.finish()?;
+diff --git a/crates/sekisho-server/src/api/groups.rs b/crates/sekisho-server/src/api/groups.rs
+index 2b9eaa9..6a1536b 100644
+--- a/crates/sekisho-server/src/api/groups.rs
++++ b/crates/sekisho-server/src/api/groups.rs
+@@ -6,6 +6,7 @@ use axum::http::StatusCode;
+ use axum::{Extension, Json};
+ use sekisho_core::access::is_admin;
+ use sekisho_core::names::GroupName;
++use sekisho_store::FieldError;
+ use serde::{Deserialize, Serialize};
+ use uuid::Uuid;
+ 
+@@ -101,6 +102,16 @@ pub async fn add_member(
+ ) -> Result<StatusCode, ApiError> {
+     let name = group(&name)?;
+     let user: Uuid = user.parse().map_err(|_| ApiError::NotFound)?;
++    // An agent in an admin group would be an admin, and no agent is (D336).
++    // A user who isn't there is the store's to refuse, as before.
++    if state.admin_groups().iter().any(|g| g == name.as_str())
++        && matches!(state.store().user(&user).await, Ok(u) if u.agent)
++    {
++        return Err(ApiError::Validation(vec![FieldError::new(
++            "user",
++            "an agent can't be in an admin group",
++        )]));
++    }
+     state.store().add_member(&name, &user).await?;
+     Ok(StatusCode::NO_CONTENT)
+ }
+diff --git a/crates/sekisho-server/src/api/keys.rs b/crates/sekisho-server/src/api/keys.rs
+index 8c16749..9cbf6d4 100644
+--- a/crates/sekisho-server/src/api/keys.rs
++++ b/crates/sekisho-server/src/api/keys.rs
+@@ -98,7 +98,7 @@ impl KeyBody {
+     /// `creator_stands` is whether the person who made an agent's key may
+     /// still have it work ([`creator_standing`]): a key the store calls
+     /// active is `invalid` when not, as the gateway refuses it.
+-    fn labelled(
++    pub(super) fn labelled(
+         mut self,
+         agent: Option<String>,
+         creator_email: Option<String>,
+diff --git a/crates/sekisho-server/src/api/me.rs b/crates/sekisho-server/src/api/me.rs
+index 9a1b759..1722041 100644
+--- a/crates/sekisho-server/src/api/me.rs
++++ b/crates/sekisho-server/src/api/me.rs
+@@ -97,7 +97,7 @@ pub struct NewKeyBody {
+ 
+ /// One answer for an environment that doesn't exist and one they may not
+ /// use, so the answer reveals no environment's name.
+-fn not_usable(environment: &str) -> ApiError {
++pub(super) fn not_usable(environment: &str) -> ApiError {
+     ApiError::Validation(vec![FieldError::new(
+         "environment",
+         format!("you can't use an environment named {environment}"),
+diff --git a/crates/sekisho-server/src/api/mod.rs b/crates/sekisho-server/src/api/mod.rs
+index 2fcbe89..a1dbf53 100644
+--- a/crates/sekisho-server/src/api/mod.rs
++++ b/crates/sekisho-server/src/api/mod.rs
+@@ -7,6 +7,8 @@
+ //! store's validation fields. Money is an exact USD decimal string; times
+ //! are RFC 3339.
+ 
++mod agent_keys;
++mod agents;
+ mod budgets;
+ mod catalog_entries;
+ mod catalog_sources;
+@@ -61,6 +63,33 @@ pub(crate) fn router(state: AppState) -> Router {
+             get(connections::in_environment),
+         )
+         .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
++    // Agents (D334-D336): any signed-in person may ask, and each route works
++    // out from the person's levels on that agent what they may do; a person
++    // with no level on an agent gets the answer for one that isn't there.
++    let agents = Router::new()
++        .route("/api/v1/me/agents", get(agents::mine))
++        .route(
++            "/api/v1/agents/{name}",
++            get(agents::get).patch(agents::patch),
++        )
++        .route(
++            "/api/v1/agents/{name}/access/{level}",
++            put(agents::give).delete(agents::take),
++        )
++        .route(
++            "/api/v1/agents/{name}/keys",
++            get(agent_keys::list).post(agent_keys::create),
++        )
++        .route(
++            "/api/v1/agents/{name}/keys/{id}/{action}",
++            post(agent_keys::act),
++        )
++        .route("/api/v1/agents/{name}/budgets", post(agents::create_budget))
++        .route(
++            "/api/v1/agents/{name}/budgets/{id}",
++            delete(agents::delete_budget),
++        )
++        .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
+     // What machines read: for people and for environment keys (D198, D212).
+     let machines = Router::new()
+         .route(
+@@ -78,6 +107,9 @@ pub(crate) fn router(state: AppState) -> Router {
+             require_person_or_key,
+         ));
+     let admin = Router::new()
++        .route("/api/v1/agents", get(agents::list).post(agents::create))
++        .route("/api/v1/agents/{name}/disable", post(agents::disable))
++        .route("/api/v1/agents/{name}/enable", post(agents::enable))
+         .route(
+             "/api/v1/providers",
+             get(providers::list).post(providers::create),
+@@ -216,7 +248,8 @@ pub(crate) fn router(state: AppState) -> Router {
+             state.clone(),
+             require_gateway,
+         ));
+-    me.merge(machines)
++    me.merge(agents)
++        .merge(machines)
+         .merge(admin)
+         .merge(internal)
+         .with_state(state)
+@@ -229,6 +262,9 @@ pub enum ApiError {
+     Unauthorized(String),
+     /// Signed in, but not an admin.
+     Forbidden,
++    /// Signed in and allowed to see the thing, but not to do this to it; the
++    /// message says what is needed.
++    Denied(String),
+     NotFound,
+     BadRequest(String),
+     Validation(Vec<FieldError>),
+@@ -264,6 +300,7 @@ impl IntoResponse for ApiError {
+                 "forbidden",
+                 "only admins may do this".to_owned(),
+             ),
++            ApiError::Denied(m) => (StatusCode::FORBIDDEN, "forbidden", m.clone()),
+             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".to_owned()),
+             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m.clone()),
+             ApiError::Validation(_) => (
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index b32a21a..480d362 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -104,6 +104,11 @@ enum Command {
+         #[command(subcommand)]
+         command: KeysCommand,
+     },
++    /// The agents you hold a level on, and the keys of those you Run.
++    Agents {
++        #[command(subcommand)]
++        command: AgentsCommand,
++    },
+     /// Your accounts at environments' remote MCP servers: list them,
+     /// connect one in your browser, or disconnect one.
+     Connections {
+@@ -339,6 +344,82 @@ struct KeyTarget {
+     env: Option<String>,
+ }
+ 
++#[derive(Subcommand)]
++enum AgentsCommand {
++    /// The agents you hold a level on, with your levels.
++    List {
++        /// Print JSON.
++        #[arg(long)]
++        json: bool,
++    },
++    /// An agent's keys: for those who Run it.
++    Keys {
++        #[command(subcommand)]
++        command: AgentKeysCommand,
++    },
++}
++
++#[derive(Subcommand)]
++enum AgentKeysCommand {
++    /// List an agent's keys (never their tokens).
++    List {
++        /// The agent.
++        agent: String,
++        /// Print JSON.
++        #[arg(long)]
++        json: bool,
++    },
++    /// Make a key for an agent and print its token, this once. It works
++    /// only while you may still Run the agent and use the environment.
++    Create {
++        /// The agent.
++        agent: String,
++        /// The environment it is for.
++        env: String,
++        /// Its name, unique among the environment's keys.
++        #[arg(long)]
++        name: String,
++        /// When it stops working, within 90 days (the default): days (30d),
++        /// a date (2027-03-01) or an RFC 3339 time.
++        #[arg(long)]
++        expires: Option<String>,
++    },
++    /// Make a new key in the place of one, print its token this once, and
++    /// let the old one work for up to 24 more hours.
++    Rotate {
++        /// The agent.
++        agent: String,
++        /// The key's name or ID.
++        key: String,
++        /// The new key's name.
++        #[arg(long)]
++        name: String,
++        /// The environment, when its keys in several share the name.
++        #[arg(long)]
++        env: Option<String>,
++        /// When the new key stops working, within 90 days (the default).
++        #[arg(long)]
++        expires: Option<String>,
++    },
++    /// Pause a key until you resume it.
++    Suspend(AgentKeyTarget),
++    /// Let a suspended key work again.
++    Resume(AgentKeyTarget),
++    /// End a key for good.
++    Revoke(AgentKeyTarget),
++}
++
++#[derive(clap::Args)]
++struct AgentKeyTarget {
++    /// The agent.
++    agent: String,
++    /// The key's name or ID.
++    key: String,
++    /// The environment, when keys in several share the name.
++    #[arg(long)]
++    env: Option<String>,
++}
++
+ #[tokio::main]
+ async fn main() -> ExitCode {
+     let cli = Cli::parse();
+@@ -363,6 +444,7 @@ async fn main() -> ExitCode {
+             command: EnvCommand::List { json },
+         } => run_here(async |ctx| commands::env_list(ctx, json).await).await,
+         Command::Keys { command } => keys(command).await,
++        Command::Agents { command } => agents(command).await,
+         Command::Connections { command } => {
+             let action = match command.unwrap_or(ConnectionsCommand::List {
+                 env: None,
+@@ -500,6 +582,65 @@ async fn keys(command: KeysCommand) -> Result<(), sekisho_cli::output::CliError>
+     }
+ }
+ 
++async fn agents(command: AgentsCommand) -> Result<(), sekisho_cli::output::CliError> {
++    let act = |action: KeyAction, target: AgentKeyTarget| {
++        run_here(async move |ctx| {
++            commands::agent_keys_act(
++                ctx,
++                action,
++                &target.agent,
++                &target.key,
++                target.env.as_deref(),
++            )
++            .await
++        })
++    };
++    match command {
++        AgentsCommand::List { json } => {
++            run_here(async |ctx| commands::agents_list(ctx, json).await).await
++        }
++        AgentsCommand::Keys { command } => match command {
++            AgentKeysCommand::List { agent, json } => {
++                run_here(async |ctx| commands::agent_keys_list(ctx, &agent, json).await).await
++            }
++            AgentKeysCommand::Create {
++                agent,
++                env,
++                name,
++                expires,
++            } => {
++                run_here(async |ctx| {
++                    commands::agent_keys_create(ctx, &agent, &env, &name, expires.as_deref()).await
++                })
++                .await
++            }
++            AgentKeysCommand::Rotate {
++                agent,
++                key,
++                name,
++                env,
++                expires,
++            } => {
++                run_here(async |ctx| {
++                    commands::agent_keys_rotate(
++                        ctx,
++                        &agent,
++                        &key,
++                        &name,
++                        env.as_deref(),
++                        expires.as_deref(),
++                    )
++                    .await
++                })
++                .await
++            }
++            AgentKeysCommand::Suspend(target) => act(KeyAction::Suspend, target).await,
++            AgentKeysCommand::Resume(target) => act(KeyAction::Resume, target).await,
++            AgentKeysCommand::Revoke(target) => act(KeyAction::Revoke, target).await,
++        },
++    }
++}
++
+ async fn run_service(command: Command) -> ExitCode {
+     tracing_subscriber::fmt()
+         .with_max_level(tracing::Level::INFO)
+@@ -521,6 +662,7 @@ async fn run_service(command: Command) -> ExitCode {
+         | Command::Mcp { .. }
+         | Command::Env { .. }
+         | Command::Keys { .. }
++        | Command::Agents { .. }
+         | Command::Connections { .. }
+         | Command::Use { .. }
+         | Command::Uninstall { .. }
+diff --git a/crates/sekisho-server/tests/common/mod.rs b/crates/sekisho-server/tests/common/mod.rs
+index 8eca372..2d88ead 100644
+--- a/crates/sekisho-server/tests/common/mod.rs
++++ b/crates/sekisho-server/tests/common/mod.rs
+@@ -3,6 +3,8 @@
+ 
+ #![allow(dead_code)]
+ 
++pub mod audit;
++
+ use std::sync::Arc;
+ use std::time::{Duration, Instant};
+ 
+diff --git a/docs/README.md b/docs/README.md
+index 1bdf77c..e4c3f52 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -56,12 +56,13 @@ documentation.
+ | [The API](api.md) | Who may call what, JSON conventions, error answers, and every route |
+ | [Providers and models](providers-and-models.md) | Model providers, their credentials, OpenAI-compatible hosts and presets, models and their prices |
+ | [Environments and keys](environments-and-keys.md) | Environments, who may use them, their catalog entries and toolkits, default models, labels, YAML, what machines read to install one, and environment keys |
++| [Agents](agents.md) | Agents as service accounts: who may Run, Call and Manage them, their keys and budgets, and what an admin alone does |
+ | [Budgets and spend](budgets-and-spend.md) | Dollar budgets, and how each request is charged |
+ | [The gateway](gateway.md) | Calling models through an environment's routes, which client API reaches which model, and every refusal |
+ | [MCP](mcp.md) | How MCP clients register and sign in, `sekisho mcp` over SSH and in CI, redirect addresses and the MCP settings |
+ | [A2A agents](a2a-agents.md) | Calling A2A agents through an environment: routes and served cards, what may be asked, whose tasks are whose, agent credentials and the caller token |
+ | [Catalogs](catalogs.md) | Catalog sources (MCP servers, A2A agents, skills, plugins, prompts, instructions and toolkits), syncs, entries, owners, quarantine, registry credentials and importing Obot catalogs |
+-| [The `sekisho` CLI](cli.md) | Installing it, the tool versions tested end to end, signing in with `sekisho login`, where tokens are kept on each system, `sekisho token` and `logout`, `env list` and `keys`, installing an environment with `sekisho use` and `uninstall` (what each of the eight coding tools gets), starting a tool with `sekisho run`, `sekisho mcp`, `sekisho status`, `sekisho check`, `SEKISHO_URL` and `SEKISHO_KEY`, exit codes |
++| [The `sekisho` CLI](cli.md) | Installing it, the tool versions tested end to end, signing in with `sekisho login`, where tokens are kept on each system, `sekisho token` and `logout`, `env list`, `keys` and `agents`, installing an environment with `sekisho use` and `uninstall` (what each of the eight coding tools gets), starting a tool with `sekisho run`, `sekisho mcp`, `sekisho status`, `sekisho check`, `SEKISHO_URL` and `SEKISHO_KEY`, exit codes |
+ | [People and sign-in](people-and-sign-in.md) | Signing in, tokens, a token for one MCP endpoint, the first admin, local accounts, identity providers, groups, admins and offboarding |
+ | [Testing on Linux](testing-on-linux.md) | `make check`: building Sekisho and running every test, the images and the end-to-end suite on a Linux machine |
+ | [Testing on Linux by hand](testing-on-linux-by-hand.md) | The same checks as commands to run one at a time, with a results checklist |
+diff --git a/docs/api.md b/docs/api.md
+index c553e96..712bf1f 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -17,6 +17,10 @@ checks), never elsewhere on the API.
+   environment keys; a key reads only its own environment. A key that is
+   revoked, expired or suspended, or whose owner may no longer use its
+   environment, gets 401 with the reason.
++- `/api/v1/agents…` (except what is marked for admins in
++  [Agents](agents.md#the-routes)) is for anyone signed in who holds a level
++  on the agent, or is an admin; anyone else gets the answer for an agent
++  that doesn't exist.
+ - Everything else is for admins: people marked as an admin, and members of
+   the groups in `SEKISHO_ADMIN_GROUPS`. Anyone else gets 403.
+ 
+@@ -78,6 +82,7 @@ Every error is JSON with an `error` code and a `message` for people:
+ | `GET /api/v1/me` | Who you are: your ID, email, name, groups and whether you're an admin | [People](people-and-sign-in.md#you) |
+ | `GET`, `POST /api/v1/me/connections` | Your connections to MCP servers; get a one-time link to make one | [Connecting](mcp.md#connecting-your-accounts) |
+ | `DELETE /api/v1/me/connections/{id}` | Remove one: `{"revoked"}` | [Connecting](mcp.md#connecting-your-accounts) |
++| `GET /api/v1/me/agents` | The agents you hold a level on, with your levels | [Agents](agents.md#the-routes) |
+ | `GET /api/v1/me/environments` | The environments you may use | [Environments](environments-and-keys.md#the-environments-you-may-use) |
+ | `GET`, `POST /api/v1/me/keys` | Your environment keys; make one | [Keys](environments-and-keys.md#environment-keys) |
+ | `POST /api/v1/me/keys/{id}/{suspend,resume,revoke}` | Change one of your keys | [Keys](environments-and-keys.md#environment-keys) |
+@@ -98,6 +103,13 @@ Every error is JSON with an `error` code and a `message` for people:
+ | `GET`, `PUT`, `DELETE /api/v1/git-mode` | Read, turn on or change, or turn off Git mode | [Git mode](environments-and-keys.md#git-mode) |
+ | `GET /api/v1/environments/{name}/keys` | Every key for an environment | [Keys](environments-and-keys.md#keys-for-admins) |
+ | `POST /api/v1/keys/{id}/{suspend,resume,revoke}` | Change anyone's key | [Keys](environments-and-keys.md#keys-for-admins) |
++| `GET`, `POST /api/v1/agents` | Admins: list agents; make one | [Agents](agents.md#the-routes) |
++| `GET`, `PATCH /api/v1/agents/{name}` | Read an agent (any level); change its description and A2A link (Manage) | [Agents](agents.md#the-routes) |
++| `POST /api/v1/agents/{name}/{disable,enable}` | Admins: disable or enable an agent | [Agents](agents.md#the-routes) |
++| `PUT`, `DELETE /api/v1/agents/{name}/access/{level}` | Give or take Run, Manage (Manage) or Call (admins) | [Agents](agents.md#the-routes) |
++| `GET`, `POST /api/v1/agents/{name}/keys` | An agent's keys; make one (Run) | [Agents](agents.md#keys) |
++| `POST /api/v1/agents/{name}/keys/{id}/{suspend,resume,revoke,rotate}` | Change or rotate one of its keys (Run) | [Agents](agents.md#keys) |
++| `POST /api/v1/agents/{name}/budgets`, `DELETE …/budgets/{id}` | Budget an agent; delete its budget (Manage) | [Agents](agents.md#budgets) |
+ | `GET`, `POST /api/v1/budgets` | List or add budgets | [Budgets](budgets-and-spend.md) |
+ | `DELETE /api/v1/budgets/{id}` | Delete a budget | [Budgets](budgets-and-spend.md) |
+ | `GET /api/v1/budgets/{id}/status` | Spend in the current window | [Budgets](budgets-and-spend.md#how-much-is-left) |
+diff --git a/docs/budgets-and-spend.md b/docs/budgets-and-spend.md
+index e6dae3f..cde8428 100644
+--- a/docs/budgets-and-spend.md
++++ b/docs/budgets-and-spend.md
+@@ -26,6 +26,33 @@ A request counts against every budget that applies to it: its person's
+ `GET /api/v1/budgets` lists every budget and `DELETE /api/v1/budgets/{id}`
+ deletes one. Deleting an environment deletes its budgets and its keys'.
+ 
++### Budgets on an agent
++
++An [agent](agents.md) is a person budget's person like any other: its
++requests are charged to it, under every budget that counts the agent. What an
++agent's keys spend is the agent's, not the person's who made the key. An admin
++can add one with `scope: person` and the agent's ID (`GET /api/v1/agents`
++shows it), and so can anyone who holds Manage on the agent, without being an
++admin:
++
++```bash
++curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
++  https://sekisho.example.com/api/v1/agents/reports-bot/budgets \
++  -d '{"name": "reports bot", "limit": "25", "window": "month", "environment": "data-team"}'
++```
++
++The body is the table's fields without `scope` and `person`; `environment` is
++optional and limits the budget to one environment. The answer is the budget,
++with `person` set to the agent's ID. `DELETE
++/api/v1/agents/{name}/budgets/{id}` deletes one, and only one of the agent's.
++An agent's budgets are listed in `GET /api/v1/agents/{name}` for those who
++hold Manage, and in `GET /api/v1/budgets` for admins. Nothing about how a
++request is charged changes.
++
++`GET /api/v1/me/spend` called with an agent's key answers the key's budgets
++and its environment's, like any key's; the agent's own person budgets aren't in
++that list yet.
++
+ ## How much is left
+ 
+ `GET /api/v1/budgets/{id}/status` answers the budget with `spent` in its
+diff --git a/docs/cli.md b/docs/cli.md
+index 690a3f5..62a0acd 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -1140,6 +1140,30 @@ stops (exit 2) until `--env` picks one.
+ `env list` and `keys` act as you, so they need `sekisho login`: with
+ `SEKISHO_KEY` set they stop with exit 4.
+ 
++## Agents
++
++`sekisho agents` shows the [agents](agents.md) you hold a level on and
++makes their keys. It acts as you, so it needs `sekisho login` too, and what
++you may do is what the server allows: an agent you hold nothing on isn't
++there for you (the same error as for a name that doesn't exist).
++
++| Command | What it does |
++|---|---|
++| `sekisho agents list [--json]` | The agents you hold a level on: name, your levels, whether it is disabled, its A2A entry and description. `--json` prints `{name, description, entry, disabled, levels}` for each |
++| `sekisho agents keys list <agent> [--json]` | Its keys, for those who hold Run or Manage: ID, name, environment, state, expiry and who made it, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, creator_email, expires_at, created_at, …}` |
++| `sekisho agents keys create <agent> <env> --name <name> [--expires <when>]` | Make a key for the agent (you hold Run) and print its token, this once |
++| `sekisho agents keys rotate <agent> <key> --name <new name> [--env <env>] [--expires <when>]` | Make a new key for the same environment and print its token; the old one works for up to 24 more hours |
++| `sekisho agents keys suspend`, `resume` or `revoke <agent> <key> [--env <env>]` | Pause a key, let it work again (not one an admin suspended) or end it for good |
++
++`--expires` takes what `sekisho keys create` does, but at most 90 days
++(`90d`, or a date or time within 90 days): longer is a usage error (exit 2)
++before any request. Left out, the key lives 90 days. The token is printed
++alone on stdout, with a warning on stderr that it is shown this once.
++`<key>` is the key's ID, or the name of one of the agent's keys that isn't
++revoked, with `--env` when several environments' keys share the name. The
++key works only while you hold Run on the agent and may use the environment
++([Agents](agents.md#keys)).
++
+ ## Settings
+ 
+ | Variable | Meaning |
+diff --git a/docs/environments-and-keys.md b/docs/environments-and-keys.md
+index 0f33477..1a23a1b 100644
+--- a/docs/environments-and-keys.md
++++ b/docs/environments-and-keys.md
+@@ -450,7 +450,9 @@ works without anyone's login. Each one records the person who made it, its
+ - Its spend is the agent's, not the creator's: a person budget on the agent
+   counts it ([Budgets and spend](budgets-and-spend.md)).
+ 
+-No API route or CLI command makes agent keys yet. When an admin lists an
++Someone who holds Run on the agent makes them, with
++`POST /api/v1/agents/{name}/keys` or `sekisho agents keys create`
++([Agents](agents.md#keys)). When an admin lists an
+ environment's keys, an agent's key shows `agent` (the agent's name) where a
+ person's shows `owner_email`, with `creator` (the creator's user ID) and
+ `creator_email`. Each creation, rotation, revocation and use of an agent key
+diff --git a/docs/people-and-sign-in.md b/docs/people-and-sign-in.md
+index 6eff885..b4430c1 100644
+--- a/docs/people-and-sign-in.md
++++ b/docs/people-and-sign-in.md
+@@ -239,6 +239,12 @@ in an environment's `access_groups` or in `SEKISHO_ADMIN_GROUPS`.
+ | `DELETE /api/v1/groups/{name}/members/{user}` | Remove someone |
+ | `DELETE /api/v1/groups/{name}` | Delete a group |
+ 
++An [agent](agents.md) is added to a group the same way, by its ID: that is
++how it gets an environment (the environment's `access_groups` names the
++group). Only admins do this, so nobody else widens what an agent reaches. An
++agent can't be added to a group named in `SEKISHO_ADMIN_GROUPS`: 422 on
++`user`.
++
+ Admins are the people with the admin mark, and the members of the groups
+ in `SEKISHO_ADMIN_GROUPS`. An admin can't remove themselves from, or
+ delete, the group that alone makes them an admin (409): another admin can.
+diff --git a/crates/sekisho-cli/src/commands/agents.rs b/crates/sekisho-cli/src/commands/agents.rs
+new file mode 100644
+index 0000000..69bf150
+--- /dev/null
++++ b/crates/sekisho-cli/src/commands/agents.rs
+@@ -0,0 +1,322 @@
++//! `sekisho agents`: the agents the signed-in person holds a level on, and
++//! the keys of those they can Run (D334-D336). Everything acts as the signed-in
++//! person over the `agents` routes, so what they may do is what the server
++//! says: an agent they hold nothing on is not there for them.
++//!
++//! `keys create` and `keys rotate` print the new token once on stdout and
++//! keep it nowhere. The other key commands take a key's ID, or a name that
++//! one of the agent's keys that isn't revoked has (`--env` when two
++//! environments' keys share it).
++
++use serde::{Deserialize, Serialize};
++use serde_json::{Value, json};
++use time::Duration;
++use time::format_description::well_known::Rfc3339;
++
++use super::Context;
++use super::keys::{KeyAction, parse_expiry};
++use crate::output::{CliError, json as json_text, table, warn};
++
++/// The longest an agent's key lives: 90 days (D336). The server enforces
++/// it; checking here says so before the request.
++const MAX_LIFE: Duration = Duration::days(90);
++
++/// An agent as `sekisho agents list --json` prints it.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub struct AgentRow {
++    pub name: String,
++    #[serde(default)]
++    pub description: String,
++    /// The A2A entry that is its address, if linked.
++    #[serde(default)]
++    pub entry: Option<String>,
++    #[serde(default)]
++    pub disabled: bool,
++    /// What the signed-in person holds on it: `run`, `call`, `manage`.
++    pub levels: Vec<String>,
++}
++
++/// An agent's key as `sekisho agents keys list --json` prints it. Never its
++/// token.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub struct AgentKeyRow {
++    pub id: String,
++    pub environment: String,
++    pub name: String,
++    /// `active`, `invalid`, `suspended`, `expired` or `revoked`. `invalid`:
++    /// the person who made it no longer may run the agent there.
++    pub state: String,
++    #[serde(default)]
++    pub suspended_by_admin: bool,
++    #[serde(default)]
++    pub creator_email: Option<String>,
++    #[serde(default)]
++    pub expires_at: Option<String>,
++    pub created_at: String,
++}
++
++#[derive(Deserialize)]
++struct Created {
++    #[serde(flatten)]
++    key: AgentKeyRow,
++    token: String,
++}
++
++/// `sekisho agents list [--json]`: the agents they hold a level on.
++pub async fn agents_list(ctx: &Context<'_>, as_json: bool) -> Result<String, CliError> {
++    let (server, credential) = ctx.person().await?;
++    let agents: Vec<AgentRow> = server
++        .get_json("/api/v1/me/agents", Some(&credential))
++        .await?;
++    if as_json {
++        return Ok(json_text(&agents));
++    }
++    if agents.is_empty() {
++        return Ok(
++            "You hold no level on any agent. An admin or one of its managers can give you one.\n"
++                .to_owned(),
++        );
++    }
++    let rows: Vec<Vec<String>> = agents
++        .iter()
++        .map(|a| {
++            vec![
++                a.name.clone(),
++                a.levels.join(", "),
++                if a.disabled { "disabled" } else { "enabled" }.to_owned(),
++                a.entry.clone().unwrap_or_else(|| "-".to_owned()),
++                a.description.clone(),
++            ]
++        })
++        .collect();
++    Ok(table(
++        &["NAME", "YOUR LEVELS", "STATE", "A2A ENTRY", "DESCRIPTION"],
++        &rows,
++    ))
++}
++
++/// The agent's name as a path segment: refused here when it could change
++/// the path, so a name never reaches the server as something else.
++fn segment(agent: &str) -> Result<&str, CliError> {
++    if agent.is_empty()
++        || !agent
++            .bytes()
++            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
++    {
++        return Err(CliError::usage(format!("{agent:?} isn't an agent's name")));
++    }
++    Ok(agent)
++}
++
++async fn keys_of(ctx: &Context<'_>, agent: &str) -> Result<Vec<AgentKeyRow>, CliError> {
++    let (server, credential) = ctx.person().await?;
++    Ok(server
++        .get_json(
++            &format!("/api/v1/agents/{}/keys", segment(agent)?),
++            Some(&credential),
++        )
++        .await?)
++}
++
++/// `--expires` for an agent's key: as for a person's, and within 90 days.
++fn expires_at(ctx: &Context<'_>, expires: Option<&str>) -> Result<Option<String>, CliError> {
++    let Some(text) = expires else {
++        return Ok(None);
++    };
++    let at = parse_expiry(text, ctx.now)?;
++    if at > ctx.now + MAX_LIFE {
++        return Err(CliError::usage(
++            "an agent's key lives 90 days at most: --expires takes up to 90d",
++        ));
++    }
++    Ok(Some(at.format(&Rfc3339).expect("times format")))
++}
++
++fn shown_once(created: &Created, agent: &str) -> String {
++    warn(&format!(
++        "key {} ({}) for {agent} in {}: this is the only time its token is shown, and Sekisho keeps only a hash of it; store it somewhere safe",
++        created.key.name, created.key.id, created.key.environment
++    ));
++    format!("{}\n", created.token)
++}
++
++/// `sekisho agents keys create <agent> <env> --name <name> [--expires <when>]`:
++/// the token and a newline, the only time it is shown. Left out, the key
++/// lives 90 days.
++pub async fn agent_keys_create(
++    ctx: &Context<'_>,
++    agent: &str,
++    env: &str,
++    name: &str,
++    expires: Option<&str>,
++) -> Result<String, CliError> {
++    let expires_at = expires_at(ctx, expires)?;
++    let (server, credential) = ctx.person().await?;
++    let mut body = json!({ "environment": env, "name": name });
++    if let Some(at) = expires_at {
++        body["expires_at"] = Value::String(at);
++    }
++    let created: Created = server
++        .post_json(
++            &format!("/api/v1/agents/{}/keys", segment(agent)?),
++            &body,
++            Some(&credential),
++        )
++        .await?;
++    Ok(shown_once(&created, agent))
++}
++
++/// `sekisho agents keys list <agent> [--json]`.
++pub async fn agent_keys_list(
++    ctx: &Context<'_>,
++    agent: &str,
++    as_json: bool,
++) -> Result<String, CliError> {
++    let keys = keys_of(ctx, agent).await?;
++    if as_json {
++        return Ok(json_text(&keys));
++    }
++    if keys.is_empty() {
++        return Ok(format!(
++            "{agent} has no keys. Make one with `sekisho agents keys create {agent} <env> --name <name>`.\n"
++        ));
++    }
++    let rows: Vec<Vec<String>> = keys
++        .iter()
++        .map(|k| {
++            vec![
++                k.id.clone(),
++                k.name.clone(),
++                k.environment.clone(),
++                if k.suspended_by_admin && k.state == "suspended" {
++                    "suspended by an admin".to_owned()
++                } else {
++                    k.state.clone()
++                },
++                k.expires_at.clone().unwrap_or_else(|| "never".to_owned()),
++                k.creator_email.clone().unwrap_or_else(|| "-".to_owned()),
++            ]
++        })
++        .collect();
++    Ok(table(
++        &["ID", "NAME", "ENVIRONMENT", "STATE", "EXPIRES", "MADE BY"],
++        &rows,
++    ))
++}
++
++/// The agent's key by ID, or by the name one that isn't revoked has.
++async fn find_key(
++    ctx: &Context<'_>,
++    agent: &str,
++    which: &str,
++    env: Option<&str>,
++) -> Result<AgentKeyRow, CliError> {
++    let keys = keys_of(ctx, agent).await?;
++    let in_env = |k: &&AgentKeyRow| env.is_none_or(|e| k.environment == e);
++    if let Some(key) = keys.iter().filter(in_env).find(|k| k.id == which) {
++        return Ok(key.clone());
++    }
++    let named: Vec<&AgentKeyRow> = keys
++        .iter()
++        .filter(in_env)
++        .filter(|k| k.name == which && k.state != "revoked")
++        .collect();
++    match named.as_slice() {
++        [key] => Ok((*key).clone()),
++        [] => {
++            let place = env.map(|e| format!(" in {e}")).unwrap_or_default();
++            Err(CliError::error(format!(
++                "{agent} has no key named {which:?}{place} that isn't revoked"
++            ))
++            .with_hint(format!(
++                "see its keys with `sekisho agents keys list {agent}`"
++            )))
++        }
++        several => {
++            let envs: Vec<&str> = several.iter().map(|k| k.environment.as_str()).collect();
++            Err(CliError::usage(format!(
++                "{agent}'s keys in {} are all named {which:?}",
++                envs.join(", ")
++            ))
++            .with_hint("choose one with --env <env>, or give the key's ID"))
++        }
++    }
++}
++
++/// `sekisho agents keys suspend|resume|revoke <agent> <name or ID> [--env <env>]`.
++pub async fn agent_keys_act(
++    ctx: &Context<'_>,
++    action: KeyAction,
++    agent: &str,
++    which: &str,
++    env: Option<&str>,
++) -> Result<String, CliError> {
++    let key = find_key(ctx, agent, which, env).await?;
++    let (server, credential) = ctx.person().await?;
++    let _: Value = server
++        .post_json(
++            &format!(
++                "/api/v1/agents/{}/keys/{}/{}",
++                segment(agent)?,
++                key.id,
++                action.as_str()
++            ),
++            &json!({}),
++            Some(&credential),
++        )
++        .await?;
++    super::note(&format!(
++        "{} key {} ({}) of {agent} for {}.",
++        action.done(),
++        key.name,
++        key.id,
++        key.environment
++    ));
++    Ok(String::new())
++}
++
++/// `sekisho agents keys rotate <agent> <name or ID> --name <new name>
++/// [--env <env>] [--expires <when>]`: a new key for the same environment,
++/// its token printed once; the old one keeps working for up to 24 hours.
++pub async fn agent_keys_rotate(
++    ctx: &Context<'_>,
++    agent: &str,
++    which: &str,
++    new_name: &str,
++    env: Option<&str>,
++    expires: Option<&str>,
++) -> Result<String, CliError> {
++    let expires_at = expires_at(ctx, expires)?;
++    let key = find_key(ctx, agent, which, env).await?;
++    let (server, credential) = ctx.person().await?;
++    let mut body = json!({ "name": new_name });
++    if let Some(at) = expires_at {
++        body["expires_at"] = Value::String(at);
++    }
++    let created: Created = server
++        .post_json(
++            &format!("/api/v1/agents/{}/keys/{}/rotate", segment(agent)?, key.id),
++            &body,
++            Some(&credential),
++        )
++        .await?;
++    super::note(&format!(
++        "Rotated key {} ({}): it works for up to 24 more hours.",
++        key.name, key.id
++    ));
++    Ok(shown_once(&created, agent))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn names_that_could_change_a_path_are_refused() {
++        assert!(segment("bot").is_ok());
++        assert!(segment("support-bot_2").is_ok());
++        for bad in ["", "../x", "a/b", "a b", "a?b", "a#b"] {
++            assert!(segment(bad).is_err(), "{bad:?}");
++        }
++    }
++}
+diff --git a/crates/sekisho-cli/tests/agents.rs b/crates/sekisho-cli/tests/agents.rs
+new file mode 100644
+index 0000000..80dc917
+--- /dev/null
++++ b/crates/sekisho-cli/tests/agents.rs
+@@ -0,0 +1,343 @@
++//! `sekisho agents` against Sekisho's real server on a loopback port, signed
++//! in through a session in a memory store: the agents a person holds a level
++//! on, and the keys of those they Run (D334-D336).
++
++mod common;
++
++use common::{Harness, server};
++use sekisho_cli::commands::{
++    Context, KeyAction, agent_keys_act, agent_keys_create, agent_keys_list, agent_keys_rotate,
++    agents_list,
++};
++use sekisho_cli::config::{Dirs, ServerUrl, Vars};
++use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
++use sekisho_cli::output::Exit;
++use sekisho_core::agents::{AgentLevel, Subject};
++use sekisho_core::names::{AgentName, EnvName, GroupName};
++use sekisho_store::EnvironmentSpec;
++use sekisho_testkit::people::{person, session_token};
++use serde_json::Value;
++use time::OffsetDateTime;
++use uuid::Uuid;
++
++/// A person signed in to the harness: the folders the CLI uses and its
++/// store, holding their session.
++struct Signed {
++    store: MemoryStore,
++    config: tempfile::TempDir,
++    folder: tempfile::TempDir,
++    vars: Vars,
++}
++
++impl Signed {
++    fn context(&self) -> Context<'_> {
++        Context {
++            vars: self.vars.clone(),
++            dirs: Dirs::at(self.config.path().to_owned()),
++            store: &self.store,
++            folder: self.folder.path().to_owned(),
++            home: self.folder.path().join("home"),
++            sekisho: "sekisho".into(),
++            now: OffsetDateTime::now_utc(),
++        }
++    }
++}
++
++async fn sign_in(h: &Harness, email: &str, groups: &[&str]) -> (Uuid, Signed) {
++    let user = person(&h.store, email, groups).await;
++    let (access, _) = session_token(&h.store, &h.sb, &h.base, user).await;
++    let store = MemoryStore::default();
++    store
++        .save(
++            ServerUrl::parse(&h.base).unwrap().key(),
++            &Tokens {
++                access,
++                access_expires_at: OffsetDateTime::now_utc() + time::Duration::hours(1),
++                refresh: "never-used".into(),
++            },
++        )
++        .unwrap();
++    let config = tempfile::tempdir().unwrap();
++    let vars = Vars::from_pairs(&[
++        ("SEKISHO_URL", &h.base),
++        ("SEKISHO_CONFIG_DIR", config.path().to_str().unwrap()),
++    ]);
++    (
++        user,
++        Signed {
++            store,
++            config,
++            folder: tempfile::tempdir().unwrap(),
++            vars,
++        },
++    )
++}
++
++/// Agents `bot` and `other` (in the group `bots`), and the environments
++/// `pay` and `ops` that `eng` and `bots` may use.
++async fn world(h: &Harness, actor: Uuid) {
++    for name in ["bot", "other"] {
++        let agent = h
++            .store
++            .create_agent(&AgentName::parse(name).unwrap(), "Writes reports", actor)
++            .await
++            .unwrap();
++        let group = GroupName::parse("bots").unwrap();
++        let _ = h.store.create_group(&group).await;
++        h.store.add_member(&group, &agent.id).await.unwrap();
++    }
++    for name in ["pay", "ops"] {
++        let mut spec = EnvironmentSpec::new(EnvName::parse(name).unwrap());
++        spec.access_groups = vec!["github/eng".into(), "bots".into()];
++        spec.owner = Some(actor);
++        h.store.upsert_environment(spec, actor).await.unwrap();
++    }
++}
++
++async fn give(h: &Harness, agent: &str, level: AgentLevel, who: Uuid, by: Uuid) {
++    h.store
++        .grant_access(
++            &AgentName::parse(agent).unwrap(),
++            level,
++            &Subject::User(who),
++            by,
++        )
++        .await
++        .unwrap();
++}
++
++async fn keys(signed: &Signed, agent: &str) -> Value {
++    serde_json::from_str(
++        &agent_keys_list(&signed.context(), agent, true)
++            .await
++            .unwrap(),
++    )
++    .unwrap()
++}
++
++#[tokio::test]
++async fn agents_list_shows_only_what_i_hold() {
++    let h = server().await;
++    let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
++    let (bob, _) = sign_in(&h, "bob@example.com", &["eng"]).await;
++    world(&h, ada).await;
++    give(&h, "bot", AgentLevel::Run, ada, ada).await;
++    give(&h, "bot", AgentLevel::Manage, ada, ada).await;
++    give(&h, "other", AgentLevel::Run, bob, ada).await;
++
++    let text = agents_list(&signed.context(), false).await.unwrap();
++    assert!(
++        text.contains("bot") && text.contains("run, manage"),
++        "{text}"
++    );
++    assert!(!text.contains("other"), "bob's agent is not shown: {text}");
++
++    let json: Value =
++        serde_json::from_str(&agents_list(&signed.context(), true).await.unwrap()).unwrap();
++    assert_eq!(json.as_array().unwrap().len(), 1, "{json}");
++    assert_eq!(json[0]["name"], "bot");
++    assert_eq!(json[0]["levels"], serde_json::json!(["run", "manage"]));
++    assert!(json[0].get("grants").is_none(), "no one's grants: {json}");
++}
++
++#[tokio::test]
++async fn an_agents_key_is_shown_once_and_listed_without_its_token() {
++    let h = server().await;
++    let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
++    world(&h, ada).await;
++    give(&h, "bot", AgentLevel::Run, ada, ada).await;
++
++    let printed = agent_keys_create(&signed.context(), "bot", "pay", "ci", Some("30d"))
++        .await
++        .unwrap();
++    let token = printed.trim_end_matches('\n');
++    assert!(token.starts_with("sek_"), "{printed:?}");
++    assert_eq!(printed.lines().count(), 1, "only the token on stdout");
++
++    // The key is the agent's, made by Ada.
++    let bot = h
++        .store
++        .agent(&AgentName::parse("bot").unwrap())
++        .await
++        .unwrap();
++    let stored = h.store.list_user_keys(&bot.id).await.unwrap();
++    assert_eq!(stored.len(), 1);
++    assert_eq!(stored[0].creator, Some(ada));
++
++    for json in [false, true] {
++        let listed = agent_keys_list(&signed.context(), "bot", json)
++            .await
++            .unwrap();
++        assert!(listed.contains("ci"), "{listed}");
++        assert!(!listed.contains(token), "{listed}");
++        assert!(
++            !listed.contains(token.rsplit('_').next().unwrap()),
++            "{listed}"
++        );
++    }
++    let listed = keys(&signed, "bot").await;
++    assert_eq!(listed[0]["state"], "active");
++    assert_eq!(listed[0]["environment"], "pay");
++    assert_eq!(listed[0]["creator_email"], "ada@example.com");
++
++    // A person's own key list never holds it.
++    let mine = sekisho_cli::commands::keys_list(&signed.context(), None, true)
++        .await
++        .unwrap();
++    assert_eq!(mine.trim(), "[]");
++}
++
++#[tokio::test]
++async fn an_agents_key_lives_90_days_at_most() {
++    let h = server().await;
++    let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
++    world(&h, ada).await;
++    give(&h, "bot", AgentLevel::Run, ada, ada).await;
++    let before = h
++        .store
++        .list_user_keys(
++            &h.store
++                .agent(&AgentName::parse("bot").unwrap())
++                .await
++                .unwrap()
++                .id,
++        )
++        .await
++        .unwrap()
++        .len();
++    for too_long in ["91d", "365d", "2099-01-01"] {
++        let e = agent_keys_create(&signed.context(), "bot", "pay", "ci", Some(too_long))
++            .await
++            .unwrap_err();
++        assert_eq!(e.exit, Exit::Usage, "{too_long}: {e:?}");
++        assert!(e.message.contains("90"), "{}", e.message);
++    }
++    assert_eq!(keys(&signed, "bot").await.as_array().unwrap().len(), before);
++    // Left out, the server's default is 90 days: it works.
++    agent_keys_create(&signed.context(), "bot", "pay", "default", None)
++        .await
++        .unwrap();
++    agent_keys_create(&signed.context(), "bot", "pay", "ninety", Some("90d"))
++        .await
++        .unwrap();
++}
++
++#[tokio::test]
++async fn keys_are_suspended_rotated_and_revoked_by_name_or_id() {
++    let h = server().await;
++    let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
++    world(&h, ada).await;
++    give(&h, "bot", AgentLevel::Run, ada, ada).await;
++    agent_keys_create(&signed.context(), "bot", "pay", "ci", None)
++        .await
++        .unwrap();
++
++    agent_keys_act(&signed.context(), KeyAction::Suspend, "bot", "ci", None)
++        .await
++        .unwrap();
++    assert_eq!(keys(&signed, "bot").await[0]["state"], "suspended");
++    agent_keys_act(&signed.context(), KeyAction::Resume, "bot", "ci", None)
++        .await
++        .unwrap();
++    assert_eq!(keys(&signed, "bot").await[0]["state"], "active");
++
++    let rotated = agent_keys_rotate(&signed.context(), "bot", "ci", "ci-2", None, None)
++        .await
++        .unwrap();
++    let token = rotated.trim_end_matches('\n');
++    assert!(token.starts_with("sek_"), "{rotated:?}");
++    assert_eq!(rotated.lines().count(), 1, "only the token on stdout");
++    let listed = keys(&signed, "bot").await;
++    assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
++    let new = listed
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|k| k["name"] == "ci-2")
++        .unwrap();
++    assert_eq!(new["environment"], "pay");
++    assert_eq!(new["state"], "active");
++    let old = listed
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|k| k["name"] == "ci")
++        .unwrap();
++    let id = old["id"].as_str().unwrap().to_owned();
++
++    agent_keys_act(&signed.context(), KeyAction::Revoke, "bot", &id, None)
++        .await
++        .unwrap();
++    let listed = keys(&signed, "bot").await;
++    assert_eq!(
++        listed
++            .as_array()
++            .unwrap()
++            .iter()
++            .find(|k| k["id"] == id.as_str())
++            .unwrap()["state"],
++        "revoked"
++    );
++    // A revoked key's name no longer names a key to act on.
++    let e = agent_keys_act(&signed.context(), KeyAction::Suspend, "bot", "ci", None)
++        .await
++        .unwrap_err();
++    assert_eq!(e.exit, Exit::Error, "{e:?}");
++}
++
++#[tokio::test]
++async fn an_agent_one_holds_nothing_on_is_not_there() {
++    let h = server().await;
++    let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
++    world(&h, ada).await;
++    // Ada holds Run on `other` only.
++    give(&h, "other", AgentLevel::Run, ada, ada).await;
++    let strange = agent_keys_create(&signed.context(), "bot", "pay", "ci", None)
++        .await
++        .unwrap_err();
++    let missing = agent_keys_create(&signed.context(), "nope", "pay", "ci", None)
++        .await
++        .unwrap_err();
++    assert_eq!(strange.exit, missing.exit, "{strange:?} {missing:?}");
++    assert_eq!(
++        strange.message.replace("bot", "X"),
++        missing.message.replace("nope", "X")
++    );
++    let strange = agent_keys_list(&signed.context(), "bot", false)
++        .await
++        .unwrap_err();
++    let missing = agent_keys_list(&signed.context(), "nope", false)
++        .await
++        .unwrap_err();
++    assert_eq!(
++        strange.message.replace("bot", "X"),
++        missing.message.replace("nope", "X")
++    );
++    // A name that could change the path never leaves the machine.
++    let e = agent_keys_list(&signed.context(), "../me", false)
++        .await
++        .unwrap_err();
++    assert_eq!(e.exit, Exit::Usage, "{e:?}");
++}
++
++#[tokio::test]
++async fn a_key_for_an_environment_i_cannot_use_gets_the_answer_for_a_missing_one() {
++    let h = server().await;
++    let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
++    world(&h, ada).await;
++    give(&h, "bot", AgentLevel::Run, ada, ada).await;
++    let mut spec = EnvironmentSpec::new(EnvName::parse("hr").unwrap());
++    spec.access_groups = vec!["github/sales".into()];
++    spec.owner = Some(ada);
++    h.store.upsert_environment(spec, ada).await.unwrap();
++    let hr = agent_keys_create(&signed.context(), "bot", "hr", "ci", None)
++        .await
++        .unwrap_err();
++    let nope = agent_keys_create(&signed.context(), "bot", "nope", "ci", None)
++        .await
++        .unwrap_err();
++    assert_eq!(
++        hr.message.replace("hr", "X"),
++        nope.message.replace("nope", "X")
++    );
++}
+diff --git a/crates/sekisho-server/src/api/agent_keys.rs b/crates/sekisho-server/src/api/agent_keys.rs
+new file mode 100644
+index 0000000..d8bf6f3
+--- /dev/null
++++ b/crates/sekisho-server/src/api/agent_keys.rs
+@@ -0,0 +1,210 @@
++//! An agent's environment keys (D336): made, rotated, suspended and revoked
++//! by the people who hold Run on it. Each key remembers its creator, and
++//! works only while the creator may still Run the agent and use the
++//! environment: the key list shows one whose creator has lost that as
++//! `invalid`, as the gateway refuses it.
++//!
++//! The caller must hold Run before the store is asked to make a key: the
++//! store can't judge the admin groups, so the check is here, first.
++
++use axum::extract::{Path, State};
++use axum::http::StatusCode;
++use axum::{Extension, Json};
++use sekisho_core::agents::{AGENT_KEY_MAX_LIFE, AgentLevel};
++use sekisho_core::keys::EnvKeyId;
++use sekisho_core::names::EnvName;
++use sekisho_store::StoreError;
++use serde::Deserialize;
++use time::OffsetDateTime;
++
++use super::agents::{Standing, levels};
++use super::keys::{CreatedKeyBody, KeyBody, emails};
++use super::me::not_usable;
++use super::{ApiError, ApiJson};
++use crate::app::AppState;
++use crate::auth::{Caller, creator_standing};
++
++/// Run, or Manage for those who only look: what listing needs.
++fn require_look(standing: &Standing) -> Result<(), ApiError> {
++    if standing.levels.contains(&AgentLevel::Run) || standing.levels.contains(&AgentLevel::Manage) {
++        Ok(())
++    } else {
++        Err(ApiError::Denied(
++            "you need run or manage on this agent to see its keys".to_owned(),
++        ))
++    }
++}
++
++/// `GET /agents/{name}/keys`: for Run and Manage holders and admins.
++pub async fn list(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path(name): Path<String>,
++) -> Result<Json<Vec<KeyBody>>, ApiError> {
++    let standing = levels(&state, &caller, &name).await?;
++    require_look(&standing)?;
++    let keys = state.store().list_user_keys(&standing.agent.id).await?;
++    let emails = emails(&state).await?;
++    let mut body = Vec::with_capacity(keys.len());
++    for k in keys {
++        let creator_email = k.creator.and_then(|c| emails.get(&c).cloned());
++        let stands = creator_standing(&state, &k).await?;
++        body.push(KeyBody::new(k, None).labelled(
++            Some(standing.agent.name.to_string()),
++            creator_email,
++            stands,
++        ));
++    }
++    Ok(Json(body))
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct NewAgentKeyBody {
++    environment: String,
++    name: String,
++    /// Within 90 days; 90 days from now when left out.
++    #[serde(default, with = "time::serde::rfc3339::option")]
++    expires_at: Option<OffsetDateTime>,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct RotateBody {
++    name: String,
++    #[serde(default, with = "time::serde::rfc3339::option")]
++    expires_at: Option<OffsetDateTime>,
++}
++
++/// The expiry asked for, or 90 days from now by the server's own clock.
++fn expiry(asked: Option<OffsetDateTime>) -> OffsetDateTime {
++    asked.unwrap_or_else(|| OffsetDateTime::now_utc() + AGENT_KEY_MAX_LIFE)
++}
++
++/// The store refused: an environment the caller can't use gets the answer a
++/// missing one does.
++fn refused(e: StoreError, environment: &str) -> ApiError {
++    match e {
++        StoreError::NotFound => not_usable(environment),
++        StoreError::Validation(fields) if fields.iter().any(|f| f.field == "creator") => {
++            not_usable(environment)
++        }
++        e => e.into(),
++    }
++}
++
++/// `POST /agents/{name}/keys`: the caller, holding Run, makes a key for the
++/// agent in an environment; its token is shown this once.
++pub async fn create(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path(name): Path<String>,
++    ApiJson(body): ApiJson<NewAgentKeyBody>,
++) -> Result<(StatusCode, Json<CreatedKeyBody>), ApiError> {
++    let standing = levels(&state, &caller, &name).await?;
++    standing.require(AgentLevel::Run, "make keys for it")?;
++    let Ok(environment) = EnvName::parse(&body.environment) else {
++        return Err(not_usable(&body.environment));
++    };
++    let (key, token) = state
++        .store()
++        .create_agent_key(
++            &standing.agent.name,
++            &environment,
++            caller.user.id,
++            &body.name,
++            expiry(body.expires_at),
++        )
++        .await
++        .map_err(|e| refused(e, &body.environment))?;
++    let creator_email = Some(caller.user.email.clone());
++    Ok((
++        StatusCode::CREATED,
++        Json(CreatedKeyBody::new(
++            KeyBody::new(key, None).labelled(
++                Some(standing.agent.name.to_string()),
++                creator_email,
++                true,
++            ),
++            token,
++        )),
++    ))
++}
++
++/// `POST /agents/{name}/keys/{id}/{suspend|resume|revoke|rotate}`: for
++/// Run holders and admins, on this agent's own keys only.
++pub async fn act(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path((name, id, action)): Path<(String, String, String)>,
++    body: axum::body::Bytes,
++) -> Result<axum::response::Response, ApiError> {
++    use axum::response::IntoResponse;
++    let standing = levels(&state, &caller, &name).await?;
++    standing.require(AgentLevel::Run, "change its keys")?;
++    let id = EnvKeyId::parse(&id).ok_or(ApiError::NotFound)?;
++    let store = state.store();
++    let key = match store.find_key(&id).await? {
++        Some((key, _)) if key.owner == standing.agent.id => key,
++        _ => return Err(ApiError::NotFound),
++    };
++    let audit = |action: &'static str| {
++        tracing::info!(
++            target: "audit",
++            action,
++            actor = %caller.user.id,
++            agent = %standing.agent.name,
++            key = %id,
++            "an agent's key was changed"
++        );
++    };
++    match action.as_str() {
++        "suspend" | "resume" => {
++            let suspended = action == "suspend";
++            if caller.admin {
++                store.set_suspended(&id, suspended).await?;
++            } else {
++                store.set_suspended_by_owner(&id, suspended).await?;
++            }
++            audit(if suspended {
++                "agent_key.suspended"
++            } else {
++                "agent_key.resumed"
++            });
++            Ok(StatusCode::NO_CONTENT.into_response())
++        }
++        "revoke" => {
++            store.revoke_key(&id).await?;
++            Ok(StatusCode::NO_CONTENT.into_response())
++        }
++        "rotate" => {
++            let body: RotateBody = serde_json::from_slice(&body)
++                .map_err(|e| ApiError::BadRequest(format!("rotating a key needs a name: {e}")))?;
++            let environment = key.environment.to_string();
++            let (new, token) = store
++                .rotate_agent_key(
++                    &id,
++                    caller.user.id,
++                    &body.name,
++                    expiry(body.expires_at),
++                    OffsetDateTime::now_utc(),
++                )
++                .await
++                .map_err(|e| refused(e, &environment))?;
++            let creator_email = Some(caller.user.email.clone());
++            Ok((
++                StatusCode::CREATED,
++                Json(CreatedKeyBody::new(
++                    KeyBody::new(new, None).labelled(
++                        Some(standing.agent.name.to_string()),
++                        creator_email,
++                        true,
++                    ),
++                    token,
++                )),
++            )
++                .into_response())
++        }
++        _ => Err(ApiError::NotFound),
++    }
++}
+diff --git a/crates/sekisho-server/src/api/agents.rs b/crates/sekisho-server/src/api/agents.rs
+new file mode 100644
+index 0000000..63e19c3
+--- /dev/null
++++ b/crates/sekisho-server/src/api/agents.rs
+@@ -0,0 +1,651 @@
++//! Agents (D334-D336): service accounts that people Run, Call and Manage.
++//!
++//! Admins make agents, disable and enable them, and give Call (D300). A
++//! Manager edits an agent's description and A2A link, gives and takes Run and
++//! Manage, and sets its budgets. A Run holder makes and rotates its keys
++//! (`agent_keys`). Every route but the admin's own works out from the
++//! caller's levels what they may do ([`levels`]): a person with no level on
++//! an agent gets the answer for one that isn't there, so the answer names no
++//! agent, and admins hold every level.
++//!
++//! What an agent reaches is not set here: only admins put an agent in a
++//! group (the groups routes) and so give it environments, and nothing here
++//! takes an environment or a group as a field.
++//!
++//! Each grant, take, disable, enable, link and budget change is a `tracing`
++//! event of target `audit` (D345) naming the actor and the agent; plan 6 turns
++//! them into records. They never carry a secret.
++
++use std::collections::{BTreeSet, HashMap};
++
++use axum::extract::{Path, State};
++use axum::http::StatusCode;
++use axum::{Extension, Json};
++use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
++use sekisho_core::agents::{AccessGrant, AgentLevel, Subject, held};
++use sekisho_core::names::{AgentName, EnvName};
++use sekisho_core::window::BudgetWindow;
++use sekisho_store::{Agent, BudgetScope, EntryKey, FieldError, NewBudget};
++use serde::{Deserialize, Serialize};
++use time::OffsetDateTime;
++use uuid::Uuid;
++
++use super::budgets::{BudgetBody, calendar_by_default, limit_and_window};
++use super::keys::emails;
++use super::{ApiError, ApiJson, Fields, present};
++use crate::app::AppState;
++use crate::auth::Caller;
++
++/// What the caller may do with one agent: the agent, its grants and the
++/// levels they hold on it.
++pub(crate) struct Standing {
++    pub agent: Agent,
++    pub grants: Vec<AccessGrant>,
++    pub levels: BTreeSet<AgentLevel>,
++}
++
++impl Standing {
++    /// `Denied` unless the caller holds `level`; admins hold all of them.
++    pub fn require(&self, level: AgentLevel, to: &str) -> Result<(), ApiError> {
++        if self.levels.contains(&level) {
++            Ok(())
++        } else {
++            Err(ApiError::Denied(format!(
++                "you need {} on this agent to {to}",
++                level.as_str()
++            )))
++        }
++    }
++
++    /// Whether the caller can see the agent's grants, groups and budgets:
++    /// they hold Manage, which admins do.
++    fn manages(&self) -> bool {
++        self.levels.contains(&AgentLevel::Manage)
++    }
++}
++
++/// The caller's standing on the agent named in a path. A name that isn't an
++/// agent's, an agent that isn't there and an agent the caller holds no level
++/// on are all `NotFound`, so that nothing tells them apart. An admin holds
++/// every level.
++pub(crate) async fn levels(
++    state: &AppState,
++    caller: &Caller,
++    name: &str,
++) -> Result<Standing, ApiError> {
++    let name = AgentName::parse(name).map_err(|_| ApiError::NotFound)?;
++    let store = state.store();
++    let agent = store.agent(&name).await?;
++    let grants = store.agent_grants(&name).await?;
++    let levels = held(&grants, caller.user.id, &caller.user.access(), caller.admin);
++    if levels.is_empty() {
++        return Err(ApiError::NotFound);
++    }
++    Ok(Standing {
++        agent,
++        grants,
++        levels,
++    })
++}
++
++fn level_names(levels: &BTreeSet<AgentLevel>) -> Vec<&'static str> {
++    levels.iter().map(|l| l.as_str()).collect()
++}
++
++/// An agent's address as the API spells it: `a2a-agents/<source>/<name>`.
++fn entry_text(entry: &EntryKey) -> String {
++    format!(
++        "{}/{}/{}",
++        entry.kind.path_segment(),
++        entry.source,
++        entry.name
++    )
++}
++
++/// `{"level": "run", "user": <id>, "email": ...}` or `{"level": ..., "group": ...}`.
++#[derive(Serialize)]
++pub struct GrantBody {
++    level: &'static str,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    user: Option<Uuid>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    email: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    group: Option<String>,
++}
++
++fn grant_body(grant: &AccessGrant, emails: &HashMap<Uuid, String>) -> GrantBody {
++    let (user, group) = match &grant.subject {
++        Subject::User(id) => (Some(*id), None),
++        Subject::Group(name) => (None, Some(name.clone())),
++    };
++    GrantBody {
++        level: grant.level.as_str(),
++        email: user.and_then(|id| emails.get(&id).cloned()),
++        user,
++        group,
++    }
++}
++
++/// An agent. `levels` are the caller's; `grants`, `groups` and `budgets`
++/// only for those who manage it.
++#[derive(Serialize)]
++pub struct AgentBody {
++    id: Uuid,
++    name: String,
++    description: String,
++    /// The A2A entry that is its address: `a2a-agents/<source>/<name>`.
++    entry: Option<String>,
++    disabled: bool,
++    #[serde(with = "time::serde::rfc3339")]
++    created_at: OffsetDateTime,
++    levels: Vec<&'static str>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    grants: Option<Vec<GrantBody>>,
++    /// The Sekisho groups it is in, which give it environments.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    groups: Option<Vec<String>>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    budgets: Option<Vec<BudgetBody>>,
++}
++
++impl AgentBody {
++    fn plain(agent: &Agent, levels: &BTreeSet<AgentLevel>) -> Self {
++        Self {
++            id: agent.id,
++            name: agent.name.to_string(),
++            description: agent.description.clone(),
++            entry: agent.entry.as_ref().map(entry_text),
++            disabled: agent.disabled,
++            created_at: agent.created_at,
++            levels: level_names(levels),
++            grants: None,
++            groups: None,
++            budgets: None,
++        }
++    }
++}
++
++/// The agent's groups, as the caller who manages it sees them.
++async fn groups_of(state: &AppState, agent: &Agent) -> Result<Vec<String>, ApiError> {
++    Ok(state
++        .store()
++        .user(&agent.id)
++        .await?
++        .groups
++        .iter()
++        .map(ToString::to_string)
++        .collect())
++}
++
++/// The agent's budgets: those whose person it is.
++async fn budgets_of(state: &AppState, agent: &Agent) -> Result<Vec<BudgetBody>, ApiError> {
++    Ok(state
++        .store()
++        .list_budgets()
++        .await?
++        .into_iter()
++        .filter(|b| matches!(&b.scope, BudgetScope::Person { person, .. } if *person == agent.id))
++        .map(Into::into)
++        .collect())
++}
++
++/// The agent as the caller may see it.
++async fn detail(state: &AppState, standing: &Standing) -> Result<AgentBody, ApiError> {
++    let mut body = AgentBody::plain(&standing.agent, &standing.levels);
++    if standing.manages() {
++        let emails = emails(state).await?;
++        body.grants = Some(
++            standing
++                .grants
++                .iter()
++                .map(|g| grant_body(g, &emails))
++                .collect(),
++        );
++        body.groups = Some(groups_of(state, &standing.agent).await?);
++        body.budgets = Some(budgets_of(state, &standing.agent).await?);
++    }
++    Ok(body)
++}
++
++fn audit_actor(action: &'static str, caller: &Caller, agent: &AgentName) {
++    tracing::info!(
++        target: "audit",
++        action,
++        actor = %caller.user.id,
++        agent = %agent,
++        "an agent was changed"
++    );
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct NewAgentBody {
++    name: String,
++    #[serde(default)]
++    description: String,
++}
++
++/// `POST /agents`: an admin makes an agent.
++pub async fn create(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    ApiJson(body): ApiJson<NewAgentBody>,
++) -> Result<(StatusCode, Json<AgentBody>), ApiError> {
++    let mut fields = Fields::default();
++    let Some(name) = fields.check("name", AgentName::parse(&body.name)) else {
++        return Err(fields.fail());
++    };
++    let agent = state
++        .store()
++        .create_agent(&name, &body.description, caller.user.id)
++        .await?;
++    audit_actor("agent.created", &caller, &name);
++    let levels: BTreeSet<AgentLevel> = AgentLevel::ALL.into_iter().collect();
++    let mut shown = AgentBody::plain(&agent, &levels);
++    shown.grants = Some(Vec::new());
++    shown.groups = Some(Vec::new());
++    shown.budgets = Some(Vec::new());
++    Ok((StatusCode::CREATED, Json(shown)))
++}
++
++/// `GET /agents`: every agent with its grants, groups and link, for admins.
++pub async fn list(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++) -> Result<Json<Vec<AgentBody>>, ApiError> {
++    let store = state.store();
++    let agents = store.list_agents().await?;
++    let emails = emails(&state).await?;
++    let mut groups: HashMap<Uuid, Vec<String>> = HashMap::new();
++    for (name, members) in store.list_groups().await? {
++        for member in members {
++            groups.entry(member).or_default().push(name.to_string());
++        }
++    }
++    let mut body = Vec::with_capacity(agents.len());
++    for agent in agents {
++        let grants = store.agent_grants(&agent.name).await?;
++        let levels = held(&grants, caller.user.id, &caller.user.access(), caller.admin);
++        let mut shown = AgentBody::plain(&agent, &levels);
++        shown.grants = Some(grants.iter().map(|g| grant_body(g, &emails)).collect());
++        shown.groups = Some(groups.remove(&agent.id).unwrap_or_default());
++        body.push(shown);
++    }
++    Ok(Json(body))
++}
++
++/// An agent the caller holds a level on, with their levels and nothing of
++/// anyone else's.
++#[derive(Serialize)]
++pub struct MyAgentBody {
++    name: String,
++    description: String,
++    entry: Option<String>,
++    disabled: bool,
++    levels: Vec<&'static str>,
++}
++
++/// `GET /me/agents`: the agents the caller holds a level on (an admin, every
++/// agent), each with the caller's own levels.
++pub async fn mine(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++) -> Result<Json<Vec<MyAgentBody>>, ApiError> {
++    let store = state.store();
++    let access = caller.user.access();
++    let mut body = Vec::new();
++    for agent in store.list_agents().await? {
++        let grants = store.agent_grants(&agent.name).await?;
++        let levels = held(&grants, caller.user.id, &access, caller.admin);
++        if levels.is_empty() {
++            continue;
++        }
++        body.push(MyAgentBody {
++            name: agent.name.to_string(),
++            description: agent.description,
++            entry: agent.entry.as_ref().map(entry_text),
++            disabled: agent.disabled,
++            levels: level_names(&levels),
++        });
++    }
++    Ok(Json(body))
++}
++
++/// `GET /agents/{name}`: for anyone who holds a level on it.
++pub async fn get(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path(name): Path<String>,
++) -> Result<Json<AgentBody>, ApiError> {
++    let standing = levels(&state, &caller, &name).await?;
++    Ok(Json(detail(&state, &standing).await?))
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct AgentPatch {
++    #[serde(default)]
++    description: Option<String>,
++    /// `"a2a-agents/<source>/<name>"`, or `null` to take the link away.
++    #[serde(default, deserialize_with = "present")]
++    entry: Option<Option<String>>,
++}
++
++/// An A2A entry's path as the API spells it.
++fn parse_entry(text: &str) -> Result<EntryKey, ApiError> {
++    let invalid = |why: &str| {
++        ApiError::Validation(vec![FieldError::new(
++            "entry",
++            format!("{why}: use a2a-agents/<source>/<name>"),
++        )])
++    };
++    let mut parts = text.split('/');
++    let (Some(kind), Some(source), Some(name), None) =
++        (parts.next(), parts.next(), parts.next(), parts.next())
++    else {
++        return Err(invalid("not an entry's path"));
++    };
++    if EntryKind::from_path_segment(kind) != Some(EntryKind::A2aAgent) {
++        return Err(invalid("not an A2A agent"));
++    }
++    Ok(EntryKey {
++        kind: EntryKind::A2aAgent,
++        source: SourceName::parse(source).map_err(|e| invalid(&e.to_string()))?,
++        name: EntryName::parse(name).map_err(|e| invalid(&e.to_string()))?,
++    })
++}
++
++/// `PATCH /agents/{name}`: a Manager (or an admin) changes the description
++/// and the A2A link.
++pub async fn patch(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path(name): Path<String>,
++    ApiJson(body): ApiJson<AgentPatch>,
++) -> Result<Json<AgentBody>, ApiError> {
++    let mut standing = levels(&state, &caller, &name).await?;
++    standing.require(AgentLevel::Manage, "edit it")?;
++    let store = state.store();
++    let agent_name = standing.agent.name.clone();
++    // The link first: it is the likelier refusal, and nothing has changed
++    // when it comes.
++    match &body.entry {
++        Some(Some(text)) => {
++            let key = parse_entry(text)?;
++            standing.agent = store.set_agent_link(&agent_name, Some(&key)).await?;
++            tracing::info!(
++                target: "audit",
++                action = "agent.linked",
++                actor = %caller.user.id,
++                agent = %agent_name,
++                entry = %text,
++                "an agent was linked to its A2A entry"
++            );
++        }
++        Some(None) => {
++            standing.agent = store.set_agent_link(&agent_name, None).await?;
++            audit_actor("agent.unlinked", &caller, &agent_name);
++        }
++        None => {}
++    }
++    if let Some(description) = &body.description {
++        standing.agent = store.update_agent(&agent_name, Some(description)).await?;
++        audit_actor("agent.described", &caller, &agent_name);
++    }
++    Ok(Json(detail(&state, &standing).await?))
++}
++
++/// `POST /agents/{name}/disable` and `/enable`, for admins.
++async fn set_disabled(
++    state: AppState,
++    caller: Caller,
++    name: String,
++    disabled: bool,
++) -> Result<Json<AgentBody>, ApiError> {
++    let mut standing = levels(&state, &caller, &name).await?;
++    if standing.agent.disabled != disabled {
++        standing.agent = state
++            .store()
++            .set_agent_disabled(&standing.agent.name, disabled)
++            .await?;
++        audit_actor(
++            if disabled {
++                "agent.disabled"
++            } else {
++                "agent.enabled"
++            },
++            &caller,
++            &standing.agent.name,
++        );
++    }
++    Ok(Json(detail(&state, &standing).await?))
++}
++
++pub async fn disable(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path(name): Path<String>,
++) -> Result<Json<AgentBody>, ApiError> {
++    set_disabled(state, caller, name, true).await
++}
++
++pub async fn enable(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path(name): Path<String>,
++) -> Result<Json<AgentBody>, ApiError> {
++    set_disabled(state, caller, name, false).await
++}
++
++/// Who a level is given to or taken from: one person or one group.
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct SubjectBody {
++    #[serde(default)]
++    user: Option<String>,
++    #[serde(default)]
++    group: Option<String>,
++}
++
++fn subject(body: SubjectBody) -> Result<Subject, ApiError> {
++    match (body.user, body.group) {
++        (Some(user), None) => user
++            .parse::<Uuid>()
++            .map(Subject::User)
++            .map_err(|_| ApiError::Validation(vec![FieldError::new("user", "not a user ID")])),
++        (None, Some(group)) => Ok(Subject::Group(group)),
++        _ => Err(ApiError::Validation(vec![FieldError::new(
++            "user",
++            "give exactly one of user and group",
++        )])),
++    }
++}
++
++/// The level in a path, and what the caller needs to give or take it: Call
++/// only admins (D300); Run and Manage a Manager.
++fn changeable(standing: &Standing, caller: &Caller, level: &str) -> Result<AgentLevel, ApiError> {
++    let level = AgentLevel::parse(level).ok_or(ApiError::NotFound)?;
++    match level {
++        AgentLevel::Call if !caller.admin => Err(ApiError::Denied(
++            "only admins give or take Call on an agent".to_owned(),
++        )),
++        AgentLevel::Call => Ok(level),
++        AgentLevel::Run | AgentLevel::Manage => {
++            standing.require(AgentLevel::Manage, "give or take Run and Manage")?;
++            Ok(level)
++        }
++    }
++}
++
++fn audit_access(
++    action: &'static str,
++    caller: &Caller,
++    agent: &AgentName,
++    level: AgentLevel,
++    subject: &Subject,
++) {
++    let (kind, who) = match subject {
++        Subject::User(id) => ("user", id.to_string()),
++        Subject::Group(name) => ("group", name.clone()),
++    };
++    tracing::info!(
++        target: "audit",
++        action,
++        actor = %caller.user.id,
++        agent = %agent,
++        level = level.as_str(),
++        subject_kind = kind,
++        subject = %who,
++        "an agent's access changed"
++    );
++}
++
++/// `PUT /agents/{name}/access/{level}`: gives Run or Manage (a Manager) or
++/// Call (an admin) to a person or a group. A person who is an agent is
++/// refused by the store.
++pub async fn give(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path((name, level)): Path<(String, String)>,
++    ApiJson(body): ApiJson<SubjectBody>,
++) -> Result<StatusCode, ApiError> {
++    let standing = levels(&state, &caller, &name).await?;
++    let level = changeable(&standing, &caller, &level)?;
++    let subject = subject(body)?;
++    state
++        .store()
++        .grant_access(&standing.agent.name, level, &subject, caller.user.id)
++        .await?;
++    let already = standing.grants.contains(&AccessGrant {
++        level,
++        subject: subject.clone(),
++    });
++    if !already {
++        audit_access(
++            "agent_access.granted",
++            &caller,
++            &standing.agent.name,
++            level,
++            &subject,
++        );
++    }
++    Ok(StatusCode::NO_CONTENT)
++}
++
++/// `DELETE /agents/{name}/access/{level}`: takes it away; not holding it is
++/// fine.
++pub async fn take(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path((name, level)): Path<(String, String)>,
++    ApiJson(body): ApiJson<SubjectBody>,
++) -> Result<StatusCode, ApiError> {
++    let standing = levels(&state, &caller, &name).await?;
++    let level = changeable(&standing, &caller, &level)?;
++    let subject = subject(body)?;
++    state
++        .store()
++        .revoke_access(&standing.agent.name, level, &subject)
++        .await?;
++    let held = standing.grants.contains(&AccessGrant {
++        level,
++        subject: subject.clone(),
++    });
++    if held {
++        audit_access(
++            "agent_access.taken",
++            &caller,
++            &standing.agent.name,
++            level,
++            &subject,
++        );
++    }
++    Ok(StatusCode::NO_CONTENT)
++}
++
++/// A budget on an agent: the body of `/budgets` without a scope or a
++/// person, since both are the agent's.
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct NewAgentBudget {
++    name: String,
++    /// Only within this environment; otherwise across all of them.
++    #[serde(default)]
++    environment: Option<String>,
++    limit: String,
++    window: String,
++    #[serde(default = "calendar_by_default")]
++    calendar: bool,
++}
++
++/// `POST /agents/{name}/budgets`: a Manager caps what the agent spends.
++pub async fn create_budget(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path(name): Path<String>,
++    ApiJson(body): ApiJson<NewAgentBudget>,
++) -> Result<(StatusCode, Json<BudgetBody>), ApiError> {
++    let standing = levels(&state, &caller, &name).await?;
++    standing.require(AgentLevel::Manage, "budget it")?;
++    let mut fields = Fields::default();
++    let limit_and_window = limit_and_window(&mut fields, &body.limit, &body.window);
++    let environment = match &body.environment {
++        Some(text) => fields.check("environment", EnvName::parse(text)).map(Some),
++        None => Some(None),
++    };
++    let (Some((limit, kind)), Some(environment)) = (limit_and_window, environment) else {
++        return Err(fields.fail());
++    };
++    fields.finish()?;
++    let budget = state
++        .store()
++        .create_budget(NewBudget {
++            name: body.name,
++            scope: BudgetScope::Person {
++                person: standing.agent.id,
++                environment,
++            },
++            limit,
++            window: BudgetWindow {
++                kind,
++                calendar: body.calendar,
++            },
++        })
++        .await?;
++    tracing::info!(
++        target: "audit",
++        action = "agent_budget.created",
++        actor = %caller.user.id,
++        agent = %standing.agent.name,
++        budget = %budget.id,
++        "an agent was given a budget"
++    );
++    Ok((StatusCode::CREATED, Json(budget.into())))
++}
++
++/// `DELETE /agents/{name}/budgets/{id}`: only a budget of this agent.
++pub async fn delete_budget(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    Path((name, id)): Path<(String, String)>,
++) -> Result<StatusCode, ApiError> {
++    let standing = levels(&state, &caller, &name).await?;
++    standing.require(AgentLevel::Manage, "take its budgets away")?;
++    let id: Uuid = id.parse().map_err(|_| ApiError::NotFound)?;
++    let store = state.store();
++    match store.get_budget(id).await?.scope {
++        BudgetScope::Person { person, .. } if person == standing.agent.id => {}
++        _ => return Err(ApiError::NotFound),
++    }
++    store.delete_budget(id).await?;
++    tracing::info!(
++        target: "audit",
++        action = "agent_budget.deleted",
++        actor = %caller.user.id,
++        agent = %standing.agent.name,
++        budget = %id,
++        "an agent's budget was deleted"
++    );
++    Ok(StatusCode::NO_CONTENT)
++}
+diff --git a/crates/sekisho-server/tests/agents.rs b/crates/sekisho-server/tests/agents.rs
+new file mode 100644
+index 0000000..1afd54c
+--- /dev/null
++++ b/crates/sekisho-server/tests/agents.rs
+@@ -0,0 +1,1680 @@
++//! Agents through the API (D334-D336, D300, D345): admins make them; people
++//! Run, Call and Manage them within their level; their keys, budgets and
++//! offboarding follow.
++
++mod common;
++
++use common::audit::Audit;
++use common::*;
++use sekisho_catalog::model::{A2aAgentSpec, CheckedEntry, EntrySpec};
++use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
++use sekisho_catalog::source::{Folder, SourceUrl};
++use sekisho_core::agents::{AgentLevel, Subject};
++use sekisho_core::keys::EnvKeyId;
++use sekisho_core::money::MicroUsd;
++use sekisho_core::names::{AgentName, EnvName};
++use sekisho_core::window::{BudgetWindow, WindowKind};
++use sekisho_store::{
++    BudgetScope, FoundEntry, NewBudget, NewSource, SyncFound, SyncOutcome, SyncRecord,
++};
++use serde_json::{Value, json};
++use time::OffsetDateTime;
++use uuid::Uuid;
++
++/// An agent `bot` that reaches `team-a` (through the group `bots`), and
++/// people: ada, bob and cy may use `team-a`; eve may not.
++struct World {
++    app: TestApp,
++    bot: Uuid,
++    ada: (Uuid, String),
++    bob: (Uuid, String),
++    cy: (Uuid, String),
++    eve: (Uuid, String),
++}
++
++async fn world() -> World {
++    let app = app().await;
++    app.provider_and_model().await;
++    let made = app
++        .admin(
++            "POST",
++            "/api/v1/agents",
++            Some(json!({ "name": "bot", "description": "Writes the reports" })),
++        )
++        .await;
++    assert_eq!(made.status, 201, "{}", made.text);
++    let bot: Uuid = made.body["id"].as_str().unwrap().parse().unwrap();
++    let group = app
++        .admin("POST", "/api/v1/groups", Some(json!({ "name": "bots" })))
++        .await;
++    assert_eq!(group.status, 201, "{}", group.text);
++    let member = app
++        .admin("PUT", &format!("/api/v1/groups/bots/members/{bot}"), None)
++        .await;
++    assert_eq!(member.status, 204, "{}", member.text);
++    let env = app
++        .admin(
++            "PUT",
++            "/api/v1/environments/team-a",
++            Some(json!({ "models": ["mock-model"], "access_groups": ["github/eng", "bots"] })),
++        )
++        .await;
++    assert_eq!(env.status, 200, "{}", env.text);
++    let ada = app.sign_in("ada@example.com", &["eng"]).await;
++    let bob = app.sign_in("bob@example.com", &["eng"]).await;
++    let cy = app.sign_in("cy@example.com", &["eng"]).await;
++    let eve = app.sign_in("eve@example.com", &["sales"]).await;
++    World {
++        app,
++        bot,
++        ada,
++        bob,
++        cy,
++        eve,
++    }
++}
++
++impl World {
++    /// The admin gives `level` to the person.
++    async fn give(&self, level: &str, who: Uuid) {
++        let r = self
++            .app
++            .admin(
++                "PUT",
++                &format!("/api/v1/agents/bot/access/{level}"),
++                Some(json!({ "user": who })),
++            )
++            .await;
++        assert_eq!(r.status, 204, "{level} to {who}: {}", r.text);
++    }
++
++    async fn by(&self, token: &str, method: &str, path: &str, body: Option<Value>) -> Reply {
++        self.app.by(token, method, path, body).await
++    }
++
++    /// A key for `bot` in `team-a`, made by the holder of `token`.
++    async fn key(&self, token: &str, name: &str) -> Reply {
++        self.by(
++            token,
++            "POST",
++            "/api/v1/agents/bot/keys",
++            Some(json!({ "environment": "team-a", "name": name })),
++        )
++        .await
++    }
++}
++
++fn names(reply: &Reply) -> Vec<String> {
++    reply
++        .body
++        .as_array()
++        .unwrap_or_else(|| panic!("not a list: {}", reply.text))
++        .iter()
++        .map(|a| a["name"].as_str().unwrap().to_owned())
++        .collect()
++}
++
++fn fields(reply: &Reply) -> Vec<String> {
++    reply.body["fields"]
++        .as_array()
++        .unwrap_or_else(|| panic!("no fields in {}", reply.text))
++        .iter()
++        .map(|f| f["field"].as_str().unwrap().to_owned())
++        .collect()
++}
++
++#[tokio::test]
++async fn admins_make_and_list_agents_and_nobody_else_does() {
++    let w = world().await;
++    // The made agent, as the admin sees it.
++    let one = w.app.admin("GET", "/api/v1/agents/bot", None).await;
++    assert_eq!(one.status, 200, "{}", one.text);
++    assert_eq!(one.body["name"], "bot");
++    assert_eq!(one.body["description"], "Writes the reports");
++    assert_eq!(one.body["entry"], Value::Null);
++    assert_eq!(one.body["disabled"], false);
++    assert_eq!(one.body["groups"], json!(["bots"]));
++    assert_eq!(one.body["grants"], json!([]));
++    assert_eq!(one.body["levels"], json!(["run", "call", "manage"]));
++
++    let dup = w
++        .app
++        .admin(
++            "POST",
++            "/api/v1/agents",
++            Some(json!({ "name": "bot", "description": "" })),
++        )
++        .await;
++    assert_eq!(dup.status, 409, "{}", dup.text);
++    for (body, field) in [
++        (json!({ "name": "Bad Name", "description": "" }), "name"),
++        (
++            json!({ "name": "long", "description": "x".repeat(501) }),
++            "description",
++        ),
++    ] {
++        let r = w.app.admin("POST", "/api/v1/agents", Some(body)).await;
++        assert_eq!(r.status, 422, "{}", r.text);
++        assert_eq!(fields(&r), [field], "{}", r.text);
++    }
++    // An unknown field is a mistake, not ignored.
++    let r = w
++        .app
++        .admin(
++            "POST",
++            "/api/v1/agents",
++            Some(json!({ "name": "x", "description": "", "admin": true })),
++        )
++        .await;
++    assert_eq!(r.status, 400, "{}", r.text);
++
++    let second = w
++        .app
++        .admin(
++            "POST",
++            "/api/v1/agents",
++            Some(json!({ "name": "alpha", "description": "" })),
++        )
++        .await;
++    assert_eq!(second.status, 201, "{}", second.text);
++    let all = w.app.admin("GET", "/api/v1/agents", None).await;
++    assert_eq!(all.status, 200, "{}", all.text);
++    assert_eq!(names(&all), ["alpha", "bot"]);
++    assert_eq!(all.body[1]["groups"], json!(["bots"]));
++    assert_eq!(all.body[1]["grants"], json!([]));
++
++    // Only admins make or list them all; and nobody is admin by being an agent.
++    for (method, path, body) in [
++        (
++            "POST",
++            "/api/v1/agents",
++            Some(json!({ "name": "mine", "description": "" })),
++        ),
++        ("GET", "/api/v1/agents", None),
++    ] {
++        let r = w.by(&w.ada.1, method, path, body).await;
++        assert_eq!((r.status, &r.body["error"]), (403, &json!("forbidden")));
++        assert_eq!(w.app.call(method, path, None, None).await.status, 401);
++    }
++    // Agents are not people: not in /users, and they don't make people.
++    let users = w.app.admin("GET", "/api/v1/users", None).await;
++    assert!(
++        !users.text.contains("bot") && !users.text.contains(&w.bot.to_string()),
++        "{}",
++        users.text
++    );
++}
++
++#[tokio::test]
++async fn a_stranger_gets_the_answer_for_an_agent_that_does_not_exist() {
++    let w = world().await;
++    let routes: [(&str, &str, Option<Value>); 10] = [
++        ("GET", "/api/v1/agents/NAME", None),
++        (
++            "PATCH",
++            "/api/v1/agents/NAME",
++            Some(json!({ "description": "x" })),
++        ),
++        (
++            "PUT",
++            "/api/v1/agents/NAME/access/run",
++            Some(json!({ "group": "eng" })),
++        ),
++        (
++            "DELETE",
++            "/api/v1/agents/NAME/access/run",
++            Some(json!({ "group": "eng" })),
++        ),
++        ("GET", "/api/v1/agents/NAME/keys", None),
++        (
++            "POST",
++            "/api/v1/agents/NAME/keys",
++            Some(json!({ "environment": "team-a", "name": "k" })),
++        ),
++        (
++            "POST",
++            "/api/v1/agents/NAME/keys/sek_abcdefghijkl/revoke",
++            None,
++        ),
++        (
++            "POST",
++            "/api/v1/agents/NAME/keys/sek_abcdefghijkl/rotate",
++            Some(json!({ "name": "k2" })),
++        ),
++        (
++            "POST",
++            "/api/v1/agents/NAME/budgets",
++            Some(json!({ "name": "b", "limit": "5", "window": "day" })),
++        ),
++        (
++            "DELETE",
++            "/api/v1/agents/NAME/budgets/00000000-0000-0000-0000-000000000000",
++            None,
++        ),
++    ];
++    for (method, path, body) in routes {
++        let real = path.replace("NAME", "bot");
++        let missing = path.replace("NAME", "no-such-agent");
++        let bad = path.replace("NAME", "Not%20A%20Name");
++        let a = w.by(&w.eve.1, method, &real, body.clone()).await;
++        let b = w.by(&w.eve.1, method, &missing, body.clone()).await;
++        let c = w.by(&w.eve.1, method, &bad, body).await;
++        assert_eq!(a.status, 404, "{method} {real}: {}", a.text);
++        assert_eq!(
++            (a.status, &a.body, &a.text),
++            (b.status, &b.body, &b.text),
++            "{method} {path}"
++        );
++        assert_eq!((a.status, &a.body), (c.status, &c.body), "{method} {path}");
++    }
++}
++
++#[tokio::test]
++async fn levels_decide_what_a_person_sees_of_an_agent() {
++    let w = world().await;
++    w.give("run", w.ada.0).await;
++    w.give("call", w.bob.0).await;
++    w.give("manage", w.cy.0).await;
++
++    let ada = w.by(&w.ada.1, "GET", "/api/v1/agents/bot", None).await;
++    assert_eq!(ada.status, 200, "{}", ada.text);
++    assert_eq!(ada.body["levels"], json!(["run"]));
++    assert_eq!(ada.body["name"], "bot");
++    // Not who else holds what, nor which groups it is in, nor its budgets.
++    for secret in ["grants", "groups", "budgets"] {
++        assert!(ada.body.get(secret).is_none(), "{secret}: {}", ada.text);
++    }
++    let bob = w.by(&w.bob.1, "GET", "/api/v1/agents/bot", None).await;
++    assert_eq!((bob.status, &bob.body["levels"]), (200, &json!(["call"])));
++    assert!(bob.body.get("grants").is_none(), "{}", bob.text);
++
++    let cy = w.by(&w.cy.1, "GET", "/api/v1/agents/bot", None).await;
++    assert_eq!(cy.status, 200, "{}", cy.text);
++    assert_eq!(cy.body["levels"], json!(["manage"]));
++    assert_eq!(
++        cy.body["grants"],
++        json!([
++            { "level": "run", "user": w.ada.0, "email": "ada@example.com" },
++            { "level": "call", "user": w.bob.0, "email": "bob@example.com" },
++            { "level": "manage", "user": w.cy.0, "email": "cy@example.com" },
++        ])
++    );
++    assert_eq!(cy.body["groups"], json!(["bots"]));
++    assert_eq!(cy.body["budgets"], json!([]));
++    let admin = w.app.admin("GET", "/api/v1/agents/bot", None).await;
++    assert_eq!(admin.body["grants"], cy.body["grants"]);
++}
++
++#[tokio::test]
++async fn me_agents_shows_only_the_callers_own_levels() {
++    let w = world().await;
++    let other = w
++        .app
++        .admin(
++            "POST",
++            "/api/v1/agents",
++            Some(json!({ "name": "other", "description": "" })),
++        )
++        .await;
++    assert_eq!(other.status, 201, "{}", other.text);
++    // A level from a group, and one of their own.
++    let runners = w
++        .app
++        .admin("POST", "/api/v1/groups", Some(json!({ "name": "runners" })))
++        .await;
++    assert_eq!(runners.status, 201);
++    let ada_in = w
++        .app
++        .admin(
++            "PUT",
++            &format!("/api/v1/groups/runners/members/{}", w.ada.0),
++            None,
++        )
++        .await;
++    assert_eq!(ada_in.status, 204);
++    let by_group = w
++        .app
++        .admin(
++            "PUT",
++            "/api/v1/agents/bot/access/run",
++            Some(json!({ "group": "runners" })),
++        )
++        .await;
++    assert_eq!(by_group.status, 204, "{}", by_group.text);
++    w.give("manage", w.ada.0).await;
++    w.give("call", w.bob.0).await;
++    w.give("run", w.cy.0).await;
++
++    let ada = w.by(&w.ada.1, "GET", "/api/v1/me/agents", None).await;
++    assert_eq!(ada.status, 200, "{}", ada.text);
++    assert_eq!(names(&ada), ["bot"]);
++    assert_eq!(ada.body[0]["levels"], json!(["run", "manage"]));
++    // Others' grants never appear: not their IDs, not their emails.
++    for hidden in ["grants", "groups"] {
++        assert!(ada.body[0].get(hidden).is_none(), "{}", ada.text);
++    }
++    for text in [&ada.text] {
++        for leaked in [
++            w.bob.0.to_string(),
++            w.cy.0.to_string(),
++            "bob@example.com".to_owned(),
++            "cy@example.com".to_owned(),
++        ] {
++            assert!(!text.contains(&leaked), "{text}");
++        }
++    }
++    let bob = w.by(&w.bob.1, "GET", "/api/v1/me/agents", None).await;
++    assert_eq!(bob.body[0]["levels"], json!(["call"]));
++    assert_eq!(names(&bob), ["bot"]);
++    let cy = w.by(&w.cy.1, "GET", "/api/v1/me/agents", None).await;
++    assert_eq!(cy.body[0]["levels"], json!(["run"]));
++    let eve = w.by(&w.eve.1, "GET", "/api/v1/me/agents", None).await;
++    assert_eq!((eve.status, &eve.body), (200, &json!([])));
++    // An admin holds every level on every agent.
++    let admin = w.app.admin("GET", "/api/v1/me/agents", None).await;
++    assert_eq!(names(&admin), ["bot", "other"]);
++    assert_eq!(admin.body[1]["levels"], json!(["run", "call", "manage"]));
++    assert_eq!(
++        w.app
++            .call("GET", "/api/v1/me/agents", None, None)
++            .await
++            .status,
++        401
++    );
++
++    // Leaving the group takes that level, at the next request.
++    let left = w
++        .app
++        .admin(
++            "DELETE",
++            &format!("/api/v1/groups/runners/members/{}", w.ada.0),
++            None,
++        )
++        .await;
++    assert_eq!(left.status, 204);
++    let ada = w.by(&w.ada.1, "GET", "/api/v1/me/agents", None).await;
++    assert_eq!(ada.body[0]["levels"], json!(["manage"]));
++}
++
++/// A2A entries `agents/weather` and `agents/other`, for an agent's address.
++async fn with_a2a_entries(app: &TestApp) {
++    let source = SourceName::parse("agents").unwrap();
++    app.store
++        .add_source(
++            &app.sb,
++            NewSource {
++                name: source.clone(),
++                kind: SourceKind::Catalog,
++                url: SourceUrl::parse("https://git.example.com/agents.git", false).unwrap(),
++                git_ref: None,
++                folder: Folder::default(),
++                username: None,
++                token: None,
++                allow_private_network: false,
++            },
++            app.owner,
++        )
++        .await
++        .unwrap();
++    let entry = |name: &str| CheckedEntry {
++        kind: EntryKind::A2aAgent,
++        name: EntryName::parse(name).unwrap(),
++        path: format!("{name}.yaml"),
++        spec: EntrySpec::A2aAgent(A2aAgentSpec {
++            description: format!("The {name} agent."),
++            url: "https://agent.example.com/a2a".into(),
++            card_url: None,
++            card: None,
++            caller_identity: false,
++        }),
++        files: Vec::new(),
++    };
++    let now = OffsetDateTime::now_utc();
++    app.store
++        .record_sync(
++            &app.sb,
++            &source,
++            SyncRecord {
++                settings_at: None,
++                commit: Some("c1".into()),
++                started_at: now,
++                finished_at: now,
++                outcome: SyncOutcome::Ok(SyncFound {
++                    entries: [entry("weather"), entry("other")]
++                        .into_iter()
++                        .map(FoundEntry::from_checked)
++                        .collect(),
++                    refused: Vec::new(),
++                    warnings: Vec::new(),
++                    vmcps: Vec::new(),
++                    environments: Value::Null,
++                }),
++            },
++            now + time::Duration::hours(1),
++        )
++        .await
++        .unwrap();
++}
++
++#[tokio::test]
++async fn managers_and_admins_edit_an_agent_and_nobody_else_does() {
++    let w = world().await;
++    with_a2a_entries(&w.app).await;
++    w.give("run", w.ada.0).await;
++    w.give("call", w.bob.0).await;
++    w.give("manage", w.cy.0).await;
++    let patch = |token: &str, body: Value| {
++        let token = token.to_owned();
++        let w = &w;
++        async move {
++            w.by(&token, "PATCH", "/api/v1/agents/bot", Some(body))
++                .await
++        }
++    };
++
++    // Run and Call alone may not edit.
++    for token in [&w.ada.1, &w.bob.1] {
++        let r = patch(token, json!({ "description": "mine now" })).await;
++        assert_eq!((r.status, &r.body["error"]), (403, &json!("forbidden")));
++    }
++    assert_eq!(
++        w.app.admin("GET", "/api/v1/agents/bot", None).await.body["description"],
++        "Writes the reports"
++    );
++    // A Manager changes the description and the A2A link.
++    let r = patch(&w.cy.1, json!({ "description": "Reports, weekly" })).await;
++    assert_eq!(r.status, 200, "{}", r.text);
++    assert_eq!(r.body["description"], "Reports, weekly");
++    assert_eq!(r.body["entry"], Value::Null);
++    let r = patch(&w.cy.1, json!({ "entry": "a2a-agents/agents/weather" })).await;
++    assert_eq!(r.status, 200, "{}", r.text);
++    assert_eq!(r.body["entry"], "a2a-agents/agents/weather");
++    // The description stays when only the link changes, and the other way.
++    assert_eq!(r.body["description"], "Reports, weekly");
++    let r = patch(&w.cy.1, json!({ "description": "Weekly" })).await;
++    assert_eq!(r.body["entry"], "a2a-agents/agents/weather");
++    // An admin edits too, and null takes the link away.
++    let r = patch(&w.app.token, json!({ "entry": null })).await;
++    assert_eq!(r.status, 200, "{}", r.text);
++    assert_eq!(r.body["entry"], Value::Null);
++    assert_eq!(r.body["description"], "Weekly");
++
++    // What is no address, or isn't valid, is refused naming the field.
++    for entry in [
++        json!("skills/agents/weather"),
++        json!("a2a-agents/agents/nowhere"),
++        json!("a2a-agents/nosuch/weather"),
++        json!("a2a-agents/agents"),
++        json!("weather"),
++        json!(""),
++        json!(7),
++    ] {
++        let r = patch(&w.cy.1, json!({ "entry": entry })).await;
++        assert!(
++            r.status == 422 || r.status == 400,
++            "{entry}: {} {}",
++            r.status,
++            r.text
++        );
++        if r.status == 422 {
++            assert_eq!(fields(&r), ["entry"], "{entry}");
++        }
++    }
++    let r = patch(&w.cy.1, json!({ "description": "x".repeat(501) })).await;
++    assert_eq!(
++        (r.status, fields(&r)),
++        (422, vec!["description".to_owned()])
++    );
++    // The name, the groups and the environments are not for a Manager to
++    // edit: those fields don't exist.
++    for body in [
++        json!({ "name": "renamed" }),
++        json!({ "groups": ["bots"] }),
++        json!({ "environments": ["team-a"] }),
++        json!({ "admin": true }),
++        json!({ "disabled": false }),
++    ] {
++        let r = patch(&w.cy.1, body.clone()).await;
++        assert_eq!(r.status, 400, "{body}: {}", r.text);
++    }
++    // An entry is one agent's address.
++    let other = w
++        .app
++        .admin(
++            "POST",
++            "/api/v1/agents",
++            Some(json!({ "name": "other", "description": "" })),
++        )
++        .await;
++    assert_eq!(other.status, 201);
++    let link = |name: &str| {
++        let name = name.to_owned();
++        let w = &w;
++        async move {
++            w.app
++                .admin(
++                    "PATCH",
++                    &format!("/api/v1/agents/{name}"),
++                    Some(json!({ "entry": "a2a-agents/agents/weather" })),
++                )
++                .await
++        }
++    };
++    assert_eq!(link("bot").await.status, 200);
++    let clash = link("other").await;
++    assert_eq!(clash.status, 409, "{}", clash.text);
++}
++
++#[tokio::test]
++async fn only_admins_disable_and_enable_an_agent() {
++    let w = world().await;
++    w.give("manage", w.cy.0).await;
++    w.give("run", w.ada.0).await;
++    for action in ["disable", "enable"] {
++        for token in [&w.cy.1, &w.ada.1, &w.eve.1] {
++            let r = w
++                .by(token, "POST", &format!("/api/v1/agents/bot/{action}"), None)
++                .await;
++            assert_eq!(r.status, 403, "{action}: {}", r.text);
++        }
++    }
++    let gone = w
++        .app
++        .admin("POST", "/api/v1/agents/nowhere/disable", None)
++        .await;
++    assert_eq!(gone.status, 404);
++    let off = w
++        .app
++        .admin("POST", "/api/v1/agents/bot/disable", None)
++        .await;
++    assert_eq!(off.status, 200, "{}", off.text);
++    assert_eq!(off.body["disabled"], true);
++    for token in [&w.cy.1, &w.ada.1] {
++        let shown = w.by(token, "GET", "/api/v1/agents/bot", None).await;
++        assert_eq!(shown.body["disabled"], true, "{}", shown.text);
++    }
++    let on = w.app.admin("POST", "/api/v1/agents/bot/enable", None).await;
++    assert_eq!((on.status, &on.body["disabled"]), (200, &json!(false)));
++}
++
++#[tokio::test]
++async fn a_disabled_agent_is_shown_as_disabled_and_its_keys_as_invalid() {
++    let w = world().await;
++    w.give("run", w.ada.0).await;
++    let made = w.key(&w.ada.1, "nightly").await;
++    assert_eq!(made.status, 201, "{}", made.text);
++    let token = made.body["token"].as_str().unwrap().to_owned();
++    let state = || async {
++        let listed = w.by(&w.ada.1, "GET", "/api/v1/agents/bot/keys", None).await;
++        assert_eq!(listed.status, 200, "{}", listed.text);
++        listed.body[0]["state"].as_str().unwrap().to_owned()
++    };
++    let spend = || async {
++        w.app
++            .by(&token, "GET", "/api/v1/me/spend", None)
++            .await
++            .status
++    };
++    assert_eq!((state().await.as_str(), spend().await), ("active", 200));
++
++    let off = w
++        .app
++        .admin("POST", "/api/v1/agents/bot/disable", None)
++        .await;
++    assert_eq!(off.status, 200, "{}", off.text);
++    let all = w.app.admin("GET", "/api/v1/agents", None).await;
++    assert_eq!(all.body[0]["disabled"], true, "{}", all.text);
++    assert_eq!((state().await.as_str(), spend().await), ("invalid", 401));
++    // The same in the environment's list.
++    let env_keys = w
++        .app
++        .admin("GET", "/api/v1/environments/team-a/keys", None)
++        .await;
++    assert_eq!(env_keys.body[0]["state"], "invalid", "{}", env_keys.text);
++    // A new key for it is refused while it is disabled.
++    let again = w.key(&w.ada.1, "second").await;
++    assert_eq!(again.status, 422, "{}", again.text);
++    assert_eq!(fields(&again), ["agent"]);
++
++    let on = w.app.admin("POST", "/api/v1/agents/bot/enable", None).await;
++    assert_eq!(on.status, 200, "{}", on.text);
++    assert_eq!((state().await.as_str(), spend().await), ("active", 200));
++}
++
++#[tokio::test]
++async fn run_and_manage_are_given_by_managers_and_call_only_by_admins() {
++    let w = world().await;
++    w.give("run", w.ada.0).await;
++    w.give("manage", w.bob.0).await;
++    let put = |who: &str, token: &str, level: &str, body: Value| {
++        let (who, token, level) = (who.to_owned(), token.to_owned(), level.to_owned());
++        let w = &w;
++        async move {
++            w.by(
++                &token,
++                "PUT",
++                &format!("/api/v1/agents/{who}/access/{level}"),
++                Some(body),
++            )
++            .await
++        }
++    };
++    let held = |token: &str| {
++        let token = token.to_owned();
++        let w = &w;
++        async move { w.by(&token, "GET", "/api/v1/me/agents", None).await.body[0]["levels"].clone() }
++    };
++
++    // A Run holder holds Run, not Manage: they give nothing.
++    for level in ["run", "manage", "call"] {
++        let r = put("bot", &w.ada.1, level, json!({ "user": w.cy.0 })).await;
++        assert_eq!(r.status, 403, "{level}: {}", r.text);
++    }
++    assert_eq!(held(&w.cy.1).await, Value::Null);
++    // A Manager gives Run and Manage, to a person and to a group...
++    let r = put("bot", &w.bob.1, "run", json!({ "user": w.cy.0 })).await;
++    assert_eq!(r.status, 204, "{}", r.text);
++    assert_eq!(held(&w.cy.1).await, json!(["run"]));
++    let r = put("bot", &w.bob.1, "manage", json!({ "group": "github/eng" })).await;
++    assert_eq!(r.status, 204, "{}", r.text);
++    assert_eq!(held(&w.cy.1).await, json!(["run", "manage"]));
++    // ...and giving what one already has is fine.
++    let r = put("bot", &w.bob.1, "run", json!({ "user": w.cy.0 })).await;
++    assert_eq!(r.status, 204);
++    // ...but never Call: D300, only admins give it.
++    for body in [json!({ "user": w.cy.0 }), json!({ "group": "github/eng" })] {
++        let r = put("bot", &w.bob.1, "call", body).await;
++        assert_eq!((r.status, &r.body["error"]), (403, &json!("forbidden")));
++    }
++    // An admin does.
++    let r = put("bot", &w.app.token, "call", json!({ "user": w.cy.0 })).await;
++    assert_eq!(r.status, 204, "{}", r.text);
++    assert_eq!(held(&w.cy.1).await, json!(["run", "call", "manage"]));
++
++    // Who is given must be a person, or a group name that can exist.
++    let r = put("bot", &w.bob.1, "run", json!({ "user": w.bot })).await;
++    assert_eq!((r.status, fields(&r)), (422, vec!["user".to_owned()]));
++    let r = put("bot", &w.bob.1, "run", json!({ "user": Uuid::new_v4() })).await;
++    assert_eq!((r.status, fields(&r)), (422, vec!["user".to_owned()]));
++    let r = put("bot", &w.bob.1, "run", json!({ "user": "not-an-id" })).await;
++    assert_eq!(r.status, 422, "{}", r.text);
++    let r = put("bot", &w.bob.1, "run", json!({ "group": "Not A Group" })).await;
++    assert_eq!((r.status, fields(&r)), (422, vec!["group".to_owned()]));
++    for body in [
++        json!({}),
++        json!({ "user": w.cy.0, "group": "eng" }),
++        json!({ "user": null, "group": null }),
++    ] {
++        let r = put("bot", &w.bob.1, "run", body.clone()).await;
++        assert_eq!(r.status, 422, "{body}: {}", r.text);
++    }
++    let r = put("bot", &w.bob.1, "owner", json!({ "user": w.cy.0 })).await;
++    assert_eq!(r.status, 404, "{}", r.text);
++    let r = put("bot", &w.eve.1, "run", json!({ "user": w.eve.0 })).await;
++    assert_eq!(r.status, 404, "a stranger can't give themselves access");
++
++    // Taking: the same rules.
++    let take = |token: &str, level: &str, body: Value| {
++        let (token, level) = (token.to_owned(), level.to_owned());
++        let w = &w;
++        async move {
++            w.by(
++                &token,
++                "DELETE",
++                &format!("/api/v1/agents/bot/access/{level}"),
++                Some(body),
++            )
++            .await
++        }
++    };
++    // Ada is a Manager now, through the group; Dee only Runs it.
++    let (dee, dee_token) = w.app.sign_in("dee@example.com", &["ops"]).await;
++    w.give("run", dee).await;
++    let r = take(&dee_token, "run", json!({ "user": w.cy.0 })).await;
++    assert_eq!(r.status, 403, "{}", r.text);
++    let r = take(&dee_token, "run", json!({ "user": dee })).await;
++    assert_eq!(
++        r.status, 403,
++        "a Run holder can't even take their own: {}",
++        r.text
++    );
++    let r = take(&w.bob.1, "call", json!({ "user": w.cy.0 })).await;
++    assert_eq!(r.status, 403, "{}", r.text);
++    let r = take(&w.bob.1, "run", json!({ "user": w.cy.0 })).await;
++    assert_eq!(r.status, 204, "{}", r.text);
++    assert_eq!(held(&w.cy.1).await, json!(["call", "manage"]));
++    // Not holding it is fine.
++    let r = take(&w.bob.1, "run", json!({ "user": w.cy.0 })).await;
++    assert_eq!(r.status, 204, "{}", r.text);
++    let r = take(&w.app.token, "call", json!({ "user": w.cy.0 })).await;
++    assert_eq!(r.status, 204, "{}", r.text);
++    assert_eq!(held(&w.cy.1).await, json!(["manage"]));
++    // Taking needs exactly one subject, too.
++    let r = take(&w.bob.1, "run", json!({})).await;
++    assert_eq!(r.status, 422, "{}", r.text);
++}
++
++#[tokio::test]
++async fn a_manager_cannot_widen_what_an_agent_reaches() {
++    let w = world().await;
++    w.give("manage", w.cy.0).await;
++    let before = w.app.admin("GET", "/api/v1/agents/bot", None).await;
++    assert_eq!(before.body["groups"], json!(["bots"]));
++    let envs_before = w.app.admin("GET", "/api/v1/environments", None).await;
++
++    // The only routes that put an agent in a group or give it an
++    // environment are the groups and environments routes, which are for
++    // admins; and an agent route has no field for either.
++    let eng = w
++        .app
++        .admin("POST", "/api/v1/groups", Some(json!({ "name": "wide" })))
++        .await;
++    assert_eq!(eng.status, 201);
++    for (method, path, body) in [
++        (
++            "PUT",
++            format!("/api/v1/groups/wide/members/{}", w.bot),
++            None,
++        ),
++        (
++            "PUT",
++            "/api/v1/environments/team-a".to_owned(),
++            Some(json!({ "access_groups": ["github/eng", "bots", "wide"] })),
++        ),
++        (
++            "PATCH",
++            "/api/v1/environments/team-a".to_owned(),
++            Some(json!({ "access_groups": ["wide"] })),
++        ),
++        (
++            "POST",
++            "/api/v1/groups".to_owned(),
++            Some(json!({ "name": "mine" })),
++        ),
++    ] {
++        let r = w.by(&w.cy.1, method, &path, body).await;
++        assert_eq!(r.status, 403, "{method} {path}: {}", r.text);
++    }
++    // No agent route does it.
++    for (method, path, body) in [
++        ("PUT", "/api/v1/agents/bot/groups/wide", Some(json!({}))),
++        (
++            "POST",
++            "/api/v1/agents/bot/groups",
++            Some(json!({ "group": "wide" })),
++        ),
++        (
++            "PUT",
++            "/api/v1/agents/bot/environments/team-a",
++            Some(json!({})),
++        ),
++        (
++            "POST",
++            "/api/v1/agents/bot/environments",
++            Some(json!({ "environment": "team-a" })),
++        ),
++    ] {
++        let r = w.by(&w.cy.1, method, path, body.clone()).await;
++        assert!(
++            r.status == 404 || r.status == 405,
++            "{method} {path}: {} {}",
++            r.status,
++            r.text
++        );
++        let r = w.app.admin(method, path, body).await;
++        assert!(
++            r.status == 404 || r.status == 405,
++            "{method} {path} even for an admin: {} {}",
++            r.status,
++            r.text
++        );
++    }
++    let after = w.app.admin("GET", "/api/v1/agents/bot", None).await;
++    assert_eq!(after.body["groups"], before.body["groups"]);
++    assert_eq!(
++        w.app.admin("GET", "/api/v1/environments", None).await.body,
++        envs_before.body
++    );
++    // A person can't be turned into an agent: names are for agents only.
++    for path in [
++        format!("/api/v1/agents/{}", w.ada.0),
++        "/api/v1/agents/ada@example.com".to_owned(),
++    ] {
++        assert_eq!(w.app.admin("GET", &path, None).await.status, 404, "{path}");
++    }
++}
++
++#[tokio::test]
++async fn an_agent_cannot_be_added_to_an_admin_group() {
++    let w = world().await;
++    // `sekisho-admins` is in SEKISHO_ADMIN_GROUPS.
++    let made = w
++        .app
++        .admin(
++            "POST",
++            "/api/v1/groups",
++            Some(json!({ "name": ADMIN_GROUP })),
++        )
++        .await;
++    assert_eq!(made.status, 201, "{}", made.text);
++    let refused = w
++        .app
++        .admin(
++            "PUT",
++            &format!("/api/v1/groups/{ADMIN_GROUP}/members/{}", w.bot),
++            None,
++        )
++        .await;
++    assert_eq!(refused.status, 422, "{}", refused.text);
++    assert_eq!(fields(&refused), ["user"]);
++    let listed = w.app.admin("GET", "/api/v1/groups", None).await;
++    let admins = listed
++        .body
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|g| g["name"] == ADMIN_GROUP)
++        .unwrap();
++    assert_eq!(admins["members"], json!([]), "{}", listed.text);
++    let user = w.app.store.user(&w.bot).await.unwrap();
++    assert!(user.agent && !user.admin);
++    assert!(
++        !sekisho_core::access::is_admin(user.admin, &user.access(), &["sekisho-admins".into()]),
++        "an agent in no admin group is no admin"
++    );
++    // A person may be added; and the agent may be in any other group.
++    let person = w
++        .app
++        .admin(
++            "PUT",
++            &format!("/api/v1/groups/{ADMIN_GROUP}/members/{}", w.ada.0),
++            None,
++        )
++        .await;
++    assert_eq!(person.status, 204, "{}", person.text);
++    let other = w
++        .app
++        .admin("POST", "/api/v1/groups", Some(json!({ "name": "helpers" })))
++        .await;
++    assert_eq!(other.status, 201);
++    let ok = w
++        .app
++        .admin(
++            "PUT",
++            &format!("/api/v1/groups/helpers/members/{}", w.bot),
++            None,
++        )
++        .await;
++    assert_eq!(ok.status, 204, "{}", ok.text);
++}
++
++#[tokio::test]
++async fn only_someone_holding_run_makes_an_agents_key() {
++    let w = world().await;
++    w.give("manage", w.bob.0).await;
++    w.give("call", w.cy.0).await;
++    // Run from a group that the person leaves.
++    let runners = w
++        .app
++        .admin("POST", "/api/v1/groups", Some(json!({ "name": "runners" })))
++        .await;
++    assert_eq!(runners.status, 201);
++    let member = format!("/api/v1/groups/runners/members/{}", w.ada.0);
++    assert_eq!(w.app.admin("PUT", &member, None).await.status, 204);
++    let given = w
++        .app
++        .admin(
++            "PUT",
++            "/api/v1/agents/bot/access/run",
++            Some(json!({ "group": "runners" })),
++        )
++        .await;
++    assert_eq!(given.status, 204, "{}", given.text);
++
++    // Manage is not Run; Call is not Run; a stranger doesn't see the agent.
++    for token in [&w.bob.1, &w.cy.1] {
++        let r = w.key(token, "k").await;
++        assert_eq!(r.status, 403, "{}", r.text);
++    }
++    assert_eq!(w.key(&w.eve.1, "k").await.status, 404);
++    // A Run holder by group makes one; the agent owns it; they made it.
++    let made = w.key(&w.ada.1, "ci").await;
++    assert_eq!(made.status, 201, "{}", made.text);
++    assert!(made.body["token"].as_str().unwrap().starts_with("sek_"));
++    assert_eq!(made.body["agent"], "bot");
++    assert_eq!(made.body["owner"], json!(w.bot));
++    assert_eq!(made.body["creator"], json!(w.ada.0));
++    assert_eq!(made.body["creator_email"], "ada@example.com");
++    assert_eq!(made.body["personal_connections"], false);
++    assert_eq!(made.body["state"], "active");
++    assert_eq!(made.body["environment"], "team-a");
++    // It expires in 90 days unless the request says sooner.
++    let expires = OffsetDateTime::parse(
++        made.body["expires_at"].as_str().unwrap(),
++        &time::format_description::well_known::Rfc3339,
++    )
++    .unwrap();
++    let in_90 = OffsetDateTime::now_utc() + time::Duration::days(90);
++    assert!(
++        (expires - in_90).abs() < time::Duration::minutes(1),
++        "{expires}"
++    );
++    let token = made.body["token"].as_str().unwrap().to_owned();
++    // The key works at the server's machine routes while Ada keeps Run.
++    assert_eq!(
++        w.app
++            .by(&token, "GET", "/api/v1/me/spend", None)
++            .await
++            .status,
++        200
++    );
++
++    // Ada leaves the group: no longer a Run holder, no longer anything to
++    // the agent, and the key stops working.
++    assert_eq!(w.app.admin("DELETE", &member, None).await.status, 204);
++    let none = w.key(&w.ada.1, "again").await;
++    assert_eq!(none.status, 404, "{}", none.text);
++    assert_eq!(
++        w.app
++            .by(&token, "GET", "/api/v1/me/spend", None)
++            .await
++            .status,
++        401
++    );
++    // Rotating needs Run as well.
++    let id = made.body["id"].as_str().unwrap();
++    let rotate = w
++        .by(
++            &w.ada.1,
++            "POST",
++            &format!("/api/v1/agents/bot/keys/{id}/rotate"),
++            Some(json!({ "name": "ci-2" })),
++        )
++        .await;
++    assert_eq!(rotate.status, 404, "{}", rotate.text);
++    let rotate = w
++        .by(
++            &w.bob.1,
++            "POST",
++            &format!("/api/v1/agents/bot/keys/{id}/rotate"),
++            Some(json!({ "name": "ci-2" })),
++        )
++        .await;
++    assert_eq!(rotate.status, 403, "{}", rotate.text);
++    // Admins hold Run on every agent.
++    let by_admin = w.key(&w.app.token, "ops").await;
++    assert_eq!(by_admin.status, 201, "{}", by_admin.text);
++    assert_eq!(by_admin.body["creator"], json!(w.app.owner));
++    // And an admin sees Ada's key `invalid`, as the gateway judges it.
++    let listed = w.app.admin("GET", "/api/v1/agents/bot/keys", None).await;
++    let states: Vec<(String, String)> = listed
++        .body
++        .as_array()
++        .unwrap()
++        .iter()
++        .map(|k| {
++            (
++                k["name"].as_str().unwrap().to_owned(),
++                k["state"].as_str().unwrap().to_owned(),
++            )
++        })
++        .collect();
++    assert_eq!(
++        states,
++        [
++            ("ci".to_owned(), "invalid".to_owned()),
++            ("ops".to_owned(), "active".to_owned())
++        ]
++    );
++}
++
++#[tokio::test]
++async fn a_key_for_an_environment_the_caller_cannot_use_is_refused() {
++    let w = world().await;
++    w.give("run", w.eve.0).await;
++    w.give("run", w.ada.0).await;
++    for (name, group) in [("sales-only", "github/sales"), ("eng-only", "github/eng")] {
++        let r = w
++            .app
++            .admin(
++                "PUT",
++                &format!("/api/v1/environments/{name}"),
++                Some(json!({ "access_groups": [group] })),
++            )
++            .await;
++        assert_eq!(r.status, 200, "{}", r.text);
++    }
++    let make = |token: &str, environment: &str| {
++        let (token, environment) = (token.to_owned(), environment.to_owned());
++        let w = &w;
++        async move {
++            w.by(
++                &token,
++                "POST",
++                "/api/v1/agents/bot/keys",
++                Some(json!({ "environment": environment, "name": "k" })),
++            )
++            .await
++        }
++    };
++    // Eve Runs the agent but may not use team-a; an environment that doesn't
++    // exist gets the same answer, so the answer names no environment.
++    let hidden = make(&w.eve.1, "team-a").await;
++    let missing = make(&w.eve.1, "nowhere").await;
++    assert_eq!(hidden.status, 422, "{}", hidden.text);
++    assert_eq!(fields(&hidden), ["environment"]);
++    assert_eq!(
++        hidden.text.replace("team-a", "X"),
++        missing.text.replace("nowhere", "X")
++    );
++    assert_eq!(missing.status, 422);
++    // Ada may use eng-only but the agent may not (it is in no group there):
++    // the agent is what's refused.
++    let agent_side = make(&w.ada.1, "eng-only").await;
++    assert_eq!(agent_side.status, 422, "{}", agent_side.text);
++    assert_eq!(fields(&agent_side), ["agent"]);
++    // And an environment she can use but never heard of: the same as missing.
++    let missing = make(&w.ada.1, "nowhere").await;
++    assert_eq!(fields(&missing), ["environment"]);
++    // A bad name or expiry is a field error, whoever asks.
++    for (body, field) in [
++        (json!({ "environment": "team-a", "name": "" }), "name"),
++        (
++            json!({ "environment": "team-a", "name": "k", "expires_at": "2000-01-01T00:00:00Z" }),
++            "expires_at",
++        ),
++        (
++            json!({ "environment": "team-a", "name": "k", "expires_at": "2099-01-01T00:00:00Z" }),
++            "expires_at",
++        ),
++    ] {
++        let r = w
++            .by(&w.ada.1, "POST", "/api/v1/agents/bot/keys", Some(body))
++            .await;
++        assert_eq!(r.status, 422, "{}", r.text);
++        assert_eq!(fields(&r), [field], "{}", r.text);
++    }
++    // No personal connections, however the request asks.
++    let r = w
++        .by(
++            &w.ada.1,
++            "POST",
++            "/api/v1/agents/bot/keys",
++            Some(json!({ "environment": "team-a", "name": "k", "personal_connections": true })),
++        )
++        .await;
++    assert_eq!(r.status, 400, "{}", r.text);
++    let ok = w
++        .by(
++            &w.ada.1,
++            "POST",
++            "/api/v1/agents/bot/keys",
++            Some(json!({
++                "environment": "team-a",
++                "name": "short",
++                "expires_at": (OffsetDateTime::now_utc() + time::Duration::days(30))
++                    .format(&time::format_description::well_known::Rfc3339).unwrap(),
++            })),
++        )
++        .await;
++    assert_eq!(ok.status, 201, "{}", ok.text);
++    // The same name twice in one environment is a conflict.
++    let again = make(&w.ada.1, "team-a").await;
++    assert_eq!(again.status, 201, "{}", again.text);
++    let twice = make(&w.ada.1, "team-a").await;
++    assert_eq!(twice.status, 409, "{}", twice.text);
++}
++
++#[tokio::test]
++async fn run_holders_list_and_manage_an_agents_keys_and_nobody_else_does() {
++    let w = world().await;
++    w.give("run", w.ada.0).await;
++    w.give("run", w.bob.0).await;
++    w.give("manage", w.cy.0).await;
++    let by_ada = w.key(&w.ada.1, "ada-key").await;
++    let id = by_ada.body["id"].as_str().unwrap().to_owned();
++    let token = by_ada.body["token"].as_str().unwrap().to_owned();
++    let secret = token.rsplit('_').next().unwrap().to_owned();
++    // A key of the agent's own other agent, and a person's key: not these.
++    let other = w
++        .app
++        .admin(
++            "POST",
++            "/api/v1/agents",
++            Some(json!({ "name": "other", "description": "" })),
++        )
++        .await;
++    assert_eq!(other.status, 201);
++    let personal = w.app.owners_key("team-a", "mine").await;
++    let personal_id = personal.body["id"].as_str().unwrap().to_owned();
++
++    // Run, Manage and admins list the keys; the token is never in the list.
++    for token in [&w.ada.1, &w.bob.1, &w.cy.1, &w.app.token] {
++        let listed = w.by(token, "GET", "/api/v1/agents/bot/keys", None).await;
++        assert_eq!(listed.status, 200, "{}", listed.text);
++        assert_eq!(listed.body.as_array().unwrap().len(), 1, "{}", listed.text);
++        assert_eq!(listed.body[0]["name"], "ada-key");
++        assert_eq!(listed.body[0]["creator"], json!(w.ada.0));
++        assert_eq!(listed.body[0]["agent"], "bot");
++        assert!(listed.body[0]["expires_at"].is_string());
++        assert!(!listed.text.contains(&secret), "{}", listed.text);
++    }
++    // Call alone doesn't, and a stranger doesn't see the agent.
++    w.give("call", w.eve.0).await;
++    let r = w.by(&w.eve.1, "GET", "/api/v1/agents/bot/keys", None).await;
++    assert_eq!(r.status, 403, "{}", r.text);
++    let r = w
++        .by(
++            &w.cy.1,
++            "POST",
++            &format!("/api/v1/agents/bot/keys/{id}/suspend"),
++            None,
++        )
++        .await;
++    assert_eq!(r.status, 403, "a Manager who doesn't Run it: {}", r.text);
++
++    // Another Run holder acts on Ada's key.
++    let act = |token: &str, id: &str, action: &str, body: Option<Value>| {
++        let (token, id, action) = (token.to_owned(), id.to_owned(), action.to_owned());
++        let w = &w;
++        async move {
++            w.by(
++                &token,
++                "POST",
++                &format!("/api/v1/agents/bot/keys/{id}/{action}"),
++                body,
++            )
++            .await
++        }
++    };
++    let state = || async {
++        w.app
++            .admin("GET", "/api/v1/agents/bot/keys", None)
++            .await
++            .body[0]["state"]
++            .as_str()
++            .unwrap()
++            .to_owned()
++    };
++    assert_eq!(act(&w.bob.1, &id, "suspend", None).await.status, 204);
++    assert_eq!(state().await, "suspended");
++    assert_eq!(act(&w.bob.1, &id, "resume", None).await.status, 204);
++    assert_eq!(state().await, "active");
++    // An admin's suspension is only an admin's to lift.
++    assert_eq!(act(&w.app.token, &id, "suspend", None).await.status, 204);
++    let r = act(&w.bob.1, &id, "resume", None).await;
++    assert_eq!(r.status, 409, "{}", r.text);
++    assert_eq!(act(&w.app.token, &id, "resume", None).await.status, 204);
++    // Not a key of this agent: not found, however the ID is spelled.
++    for who in [&w.bob.1, &w.app.token] {
++        for wrong in [personal_id.as_str(), "sek_aaaaaaaaaaaa", "nonsense"] {
++            let r = act(who, wrong, "revoke", None).await;
++            assert_eq!(r.status, 404, "{wrong}: {}", r.text);
++        }
++    }
++    let other_key = w.app.store.list_user_keys(&w.bot).await.unwrap().len();
++    assert_eq!(other_key, 1);
++    let r = act(&w.bob.1, &id, "explode", None).await;
++    assert_eq!(r.status, 404, "{}", r.text);
++
++    // Rotating: a new key by Bob, the old one ending within 24 hours.
++    let rotated = act(
++        &w.bob.1,
++        &id,
++        "rotate",
++        Some(json!({ "name": "ada-key-2" })),
++    )
++    .await;
++    assert_eq!(rotated.status, 201, "{}", rotated.text);
++    let new_token = rotated.body["token"].as_str().unwrap();
++    assert!(new_token.starts_with("sek_") && new_token != token);
++    assert_eq!(rotated.body["creator"], json!(w.bob.0));
++    assert_eq!(rotated.body["environment"], "team-a");
++    assert_eq!(rotated.body["agent"], "bot");
++    let listed = w.app.admin("GET", "/api/v1/agents/bot/keys", None).await;
++    let old = listed
++        .body
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|k| k["id"] == id)
++        .unwrap();
++    let ends = OffsetDateTime::parse(
++        old["expires_at"].as_str().unwrap(),
++        &time::format_description::well_known::Rfc3339,
++    )
++    .unwrap();
++    assert!(
++        ends <= OffsetDateTime::now_utc() + time::Duration::hours(24),
++        "{ends}"
++    );
++    // Rotating needs a name; a revoked key is not rotated.
++    let r = act(&w.bob.1, &id, "rotate", Some(json!({}))).await;
++    assert_eq!(r.status, 400, "{}", r.text);
++    assert_eq!(act(&w.bob.1, &id, "revoke", None).await.status, 204);
++    let r = act(&w.bob.1, &id, "rotate", Some(json!({ "name": "again" }))).await;
++    assert_eq!(r.status, 409, "{}", r.text);
++    let revoked = w.app.admin("GET", "/api/v1/agents/bot/keys", None).await;
++    let old = revoked
++        .body
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|k| k["id"] == id)
++        .unwrap();
++    assert_eq!(old["state"], "revoked");
++    // The ex-key doesn't work any more; the new one does.
++    assert_eq!(
++        w.app
++            .by(&token, "GET", "/api/v1/me/spend", None)
++            .await
++            .status,
++        401
++    );
++    assert_eq!(
++        w.app
++            .by(new_token, "GET", "/api/v1/me/spend", None)
++            .await
++            .status,
++        200
++    );
++    let id_new = rotated.body["id"].as_str().unwrap();
++    assert!(EnvKeyId::parse(id_new).is_some());
++}
++
++#[tokio::test]
++async fn managers_and_admins_budget_an_agent() {
++    let w = world().await;
++    w.give("run", w.ada.0).await;
++    w.give("manage", w.cy.0).await;
++    let post = |token: &str, body: Value| {
++        let token = token.to_owned();
++        let w = &w;
++        async move {
++            w.by(&token, "POST", "/api/v1/agents/bot/budgets", Some(body))
++                .await
++        }
++    };
++    let across = json!({ "name": "monthly", "limit": "25.50", "window": "month" });
++    // Run alone doesn't; a Manager does.
++    let r = post(&w.ada.1, across.clone()).await;
++    assert_eq!(r.status, 403, "{}", r.text);
++    let made = post(&w.cy.1, across.clone()).await;
++    assert_eq!(made.status, 201, "{}", made.text);
++    assert_eq!(made.body["scope"], "person");
++    assert_eq!(made.body["person"], json!(w.bot.to_string()));
++    assert_eq!(made.body["limit"], "25.5");
++    assert!(made.body.get("environment").is_none());
++    let budget = made.body["id"].as_str().unwrap().to_owned();
++    // In one environment, by an admin.
++    let within = post(
++        &w.app.token,
++        json!({ "name": "daily", "limit": "1", "window": "day", "environment": "team-a", "calendar": false }),
++    )
++    .await;
++    assert_eq!(within.status, 201, "{}", within.text);
++    assert_eq!(within.body["environment"], "team-a");
++    assert_eq!(within.body["calendar"], false);
++
++    // The admin's budget list sees them as the agent's.
++    let all = w.app.admin("GET", "/api/v1/budgets", None).await;
++    assert_eq!(all.body.as_array().unwrap().len(), 2, "{}", all.text);
++    // A Manager sees the agent's budgets on the agent.
++    let one = w.by(&w.cy.1, "GET", "/api/v1/agents/bot", None).await;
++    assert_eq!(
++        one.body["budgets"].as_array().unwrap().len(),
++        2,
++        "{}",
++        one.text
++    );
++
++    // What isn't a budget of this agent isn't one to take away.
++    let others = w
++        .app
++        .admin(
++            "POST",
++            "/api/v1/budgets",
++            Some(json!({ "name": "ada", "scope": "person", "person": w.ada.0, "limit": "5", "window": "day" })),
++        )
++        .await;
++    assert_eq!(others.status, 201, "{}", others.text);
++    let env_budget = w
++        .app
++        .admin(
++            "POST",
++            "/api/v1/budgets",
++            Some(json!({ "name": "team", "scope": "environment", "environment": "team-a", "limit": "5", "window": "day" })),
++        )
++        .await;
++    for foreign in [
++        others.body["id"].as_str().unwrap(),
++        env_budget.body["id"].as_str().unwrap(),
++    ] {
++        for token in [&w.cy.1, &w.app.token] {
++            let r = w
++                .by(
++                    token,
++                    "DELETE",
++                    &format!("/api/v1/agents/bot/budgets/{foreign}"),
++                    None,
++                )
++                .await;
++            assert_eq!(r.status, 404, "{}", r.text);
++        }
++    }
++    let r = w
++        .by(
++            &w.cy.1,
++            "DELETE",
++            "/api/v1/agents/bot/budgets/not-an-id",
++            None,
++        )
++        .await;
++    assert_eq!(r.status, 404);
++    assert_eq!(
++        w.app
++            .admin("GET", "/api/v1/budgets", None)
++            .await
++            .body
++            .as_array()
++            .unwrap()
++            .len(),
++        4
++    );
++    // Run holders don't delete; Managers do.
++    let r = w
++        .by(
++            &w.ada.1,
++            "DELETE",
++            &format!("/api/v1/agents/bot/budgets/{budget}"),
++            None,
++        )
++        .await;
++    assert_eq!(r.status, 403, "{}", r.text);
++    let r = w
++        .by(
++            &w.cy.1,
++            "DELETE",
++            &format!("/api/v1/agents/bot/budgets/{budget}"),
++            None,
++        )
++        .await;
++    assert_eq!(r.status, 204, "{}", r.text);
++    let r = w
++        .by(
++            &w.cy.1,
++            "DELETE",
++            &format!("/api/v1/agents/bot/budgets/{budget}"),
++            None,
++        )
++        .await;
++    assert_eq!(r.status, 404, "already gone");
++
++    // Bad bodies name the field.
++    for (body, field) in [
++        (
++            json!({ "name": "x", "limit": "lots", "window": "day" }),
++            "limit",
++        ),
++        (
++            json!({ "name": "x", "limit": "1", "window": "fortnight" }),
++            "window",
++        ),
++        (
++            json!({ "name": "x", "limit": "1", "window": "day", "environment": "nowhere" }),
++            "environment",
++        ),
++        (json!({ "name": "", "limit": "1", "window": "day" }), "name"),
++    ] {
++        let r = post(&w.cy.1, body.clone()).await;
++        assert_eq!(r.status, 422, "{body}: {}", r.text);
++        assert_eq!(fields(&r), [field], "{}", r.text);
++    }
++    // The scope and the person are the agent's: not the body's to choose.
++    for extra in [
++        json!({ "name": "x", "limit": "1", "window": "day", "person": w.ada.0 }),
++        json!({ "name": "x", "limit": "1", "window": "day", "scope": "environment" }),
++        json!({ "name": "x", "limit": "1", "window": "day", "key": "sek_abcdefghijkl" }),
++    ] {
++        let r = post(&w.cy.1, extra.clone()).await;
++        assert_eq!(r.status, 400, "{extra}: {}", r.text);
++    }
++}
++
++/// D300's note: an agent's model calls, and the work done when it is
++/// called, are charged to the agent. The payer of a call through an agent's
++/// key is the key's owner, the agent, so a budget on the agent counts its
++/// calls and stops them.
++#[tokio::test]
++async fn a_budget_on_an_agent_stops_its_model_calls() {
++    let w = world().await;
++    w.give("run", w.ada.0).await;
++    let made = w.key(&w.ada.1, "ci").await;
++    let key = EnvKeyId::parse(made.body["id"].as_str().unwrap()).unwrap();
++    let budget = w
++        .by(
++            &w.app.token,
++            "POST",
++            "/api/v1/agents/bot/budgets",
++            Some(json!({ "name": "cap", "limit": "1", "window": "day" })),
++        )
++        .await;
++    assert_eq!(budget.status, 201, "{}", budget.text);
++    let id: Uuid = budget.body["id"].as_str().unwrap().parse().unwrap();
++    let env = EnvName::parse("team-a").unwrap();
++    let store = &w.app.store;
++
++    // The hooks charge the key's owner: its budgets include the agent's own.
++    let owner = store.user(&w.bot).await.unwrap().id;
++    let applicable = store
++        .applicable_budgets(&env, Some(&key), owner)
++        .await
++        .unwrap();
++    assert_eq!(
++        applicable.iter().map(|b| b.id).collect::<Vec<_>>(),
++        [id],
++        "{applicable:?}"
++    );
++    assert_eq!(
++        applicable[0].scope,
++        BudgetScope::Person {
++            person: w.bot,
++            environment: None
++        }
++    );
++    // A person's budget isn't the agent's, nor the agent's a person's.
++    let ada_budget = store
++        .create_budget(NewBudget {
++            name: "ada".into(),
++            scope: BudgetScope::Person {
++                person: w.ada.0,
++                environment: None,
++            },
++            limit: MicroUsd::from_usd_str("1").unwrap(),
++            window: BudgetWindow {
++                kind: WindowKind::Day,
++                calendar: true,
++            },
++        })
++        .await
++        .unwrap();
++    let through_key = store
++        .applicable_budgets(&env, Some(&key), w.bot)
++        .await
++        .unwrap();
++    assert!(through_key.iter().all(|b| b.id != ada_budget.id));
++    let ada_own = store.applicable_budgets(&env, None, w.ada.0).await.unwrap();
++    assert!(ada_own.iter().all(|b| b.id != id), "{ada_own:?}");
++
++    // Spend counts, and at the limit it is exhausted: the hooks refuse.
++    let now = OffsetDateTime::now_utc();
++    store
++        .charge(&[id], MicroUsd::from_usd_str("1").unwrap(), now)
++        .await
++        .unwrap();
++    let status = store.status(&applicable, now).await.unwrap();
++    assert!(status[0].exhausted(), "{status:?}");
++    let shown = w
++        .app
++        .admin("GET", &format!("/api/v1/budgets/{id}/status"), None)
++        .await;
++    assert_eq!(shown.status, 200, "{}", shown.text);
++    assert_eq!(shown.body["spent"], "1");
++    assert_eq!(shown.body["exhausted"], true);
++}
++
++#[tokio::test]
++async fn grants_takes_disables_and_enables_are_audited_without_secrets() {
++    let w = world().await;
++    let (audit, _guard) = Audit::capture();
++    // A Manager gives Run to a person and to a group, and takes the person's.
++    w.give("manage", w.cy.0).await;
++    let r = w
++        .by(
++            &w.cy.1,
++            "PUT",
++            "/api/v1/agents/bot/access/run",
++            Some(json!({ "user": w.ada.0 })),
++        )
++        .await;
++    assert_eq!(r.status, 204, "{}", r.text);
++    let r = w
++        .by(
++            &w.cy.1,
++            "PUT",
++            "/api/v1/agents/bot/access/run",
++            Some(json!({ "group": "github/eng" })),
++        )
++        .await;
++    assert_eq!(r.status, 204);
++    let r = w
++        .by(
++            &w.cy.1,
++            "DELETE",
++            "/api/v1/agents/bot/access/run",
++            Some(json!({ "user": w.ada.0 })),
++        )
++        .await;
++    assert_eq!(r.status, 204);
++    // A refused grant is not an event.
++    let r = w
++        .by(
++            &w.cy.1,
++            "PUT",
++            "/api/v1/agents/bot/access/call",
++            Some(json!({ "user": w.ada.0 })),
++        )
++        .await;
++    assert_eq!(r.status, 403);
++    let r = w
++        .app
++        .admin(
++            "PUT",
++            "/api/v1/agents/bot/access/call",
++            Some(json!({ "user": w.bob.0 })),
++        )
++        .await;
++    assert_eq!(r.status, 204);
++    assert_eq!(
++        w.app
++            .admin("POST", "/api/v1/agents/bot/disable", None)
++            .await
++            .status,
++        200
++    );
++    assert_eq!(
++        w.app
++            .admin("POST", "/api/v1/agents/bot/enable", None)
++            .await
++            .status,
++        200
++    );
++    let made = w.key(&w.app.token, "ci").await;
++    let secret = made.body["token"]
++        .as_str()
++        .unwrap()
++        .rsplit('_')
++        .next()
++        .unwrap()
++        .to_owned();
++
++    let granted = audit.of("agent_access.granted");
++    assert_eq!(granted.len(), 4, "{granted:?}");
++    // The Manager's first grant: actor, agent, level and subject.
++    let first = &granted[1];
++    assert_eq!(first["actor"], w.cy.0.to_string(), "{first:?}");
++    assert_eq!(first["agent"], "bot");
++    assert_eq!(first["level"], "run");
++    assert_eq!(first["subject_kind"], "user");
++    assert_eq!(first["subject"], w.ada.0.to_string());
++    assert_eq!(granted[2]["subject_kind"], "group");
++    assert_eq!(granted[2]["subject"], "github/eng");
++    assert_eq!(granted[3]["level"], "call");
++    assert_eq!(granted[3]["actor"], w.app.owner.to_string());
++    let taken = audit.of("agent_access.taken");
++    assert_eq!(taken.len(), 1, "{taken:?}");
++    assert_eq!(taken[0]["actor"], w.cy.0.to_string());
++    assert_eq!(taken[0]["level"], "run");
++    assert_eq!(taken[0]["subject"], w.ada.0.to_string());
++    for (action, count) in [
++        ("agent.disabled", 1),
++        ("agent.enabled", 1),
++        ("agent.created", 0),
++    ] {
++        let events = audit.of(action);
++        assert_eq!(events.len(), count, "{action}: {events:?}");
++    }
++    let disabled = &audit.of("agent.disabled")[0];
++    assert_eq!(disabled["actor"], w.app.owner.to_string());
++    assert_eq!(disabled["agent"], "bot");
++    for event in audit.events() {
++        for value in event.values() {
++            assert!(!value.contains(&secret), "{event:?}");
++            assert!(!value.contains("sek_"), "{event:?}");
++        }
++    }
++    // Giving what is held and taking what isn't change nothing and say so
++    // only when something changed.
++    let before = audit.of("agent_access.granted").len();
++    let r = w
++        .app
++        .admin(
++            "PUT",
++            "/api/v1/agents/bot/access/call",
++            Some(json!({ "user": w.bob.0 })),
++        )
++        .await;
++    assert_eq!(r.status, 204);
++    assert_eq!(audit.of("agent_access.granted").len(), before);
++}
++
++#[tokio::test]
++async fn an_agent_is_not_a_holder_of_anything_through_the_api() {
++    let w = world().await;
++    // The agent as a user ID in a grant is refused for every level.
++    for level in ["run", "call", "manage"] {
++        let r = w
++            .app
++            .admin(
++                "PUT",
++                &format!("/api/v1/agents/bot/access/{level}"),
++                Some(json!({ "user": w.bot })),
++            )
++            .await;
++        assert_eq!(r.status, 422, "{level}: {}", r.text);
++        assert_eq!(fields(&r), ["user"]);
++    }
++    // Nor does the store hold an access row for it.
++    let grants = w
++        .app
++        .store
++        .agent_grants(&AgentName::parse("bot").unwrap())
++        .await
++        .unwrap();
++    assert!(grants.is_empty(), "{grants:?}");
++    assert!(
++        !grants
++            .iter()
++            .any(|g| g.subject == Subject::User(w.bot) && g.level == AgentLevel::Run)
++    );
++}
+diff --git a/crates/sekisho-server/tests/common/audit.rs b/crates/sekisho-server/tests/common/audit.rs
+new file mode 100644
+index 0000000..ac775f5
+--- /dev/null
++++ b/crates/sekisho-server/tests/common/audit.rs
+@@ -0,0 +1,101 @@
++//! Captures the `tracing` events of target `audit` (D345) that the current
++//! thread emits, for tests (the same as the store tests' helper). Written with
++//! `tracing` alone.
++
++#![allow(dead_code)] // each test file uses a different part
++
++use std::cell::RefCell;
++use std::collections::BTreeMap;
++use std::fmt::Debug;
++use std::sync::{Arc, Mutex, Once};
++
++use tracing::field::{Field, Visit};
++use tracing::span::{Attributes, Id, Record};
++use tracing::{Event, Metadata, Subscriber};
++
++/// One audit event: its fields, by name, as text.
++pub type Fields = BTreeMap<String, String>;
++
++#[derive(Clone, Default)]
++pub struct Audit {
++    events: Arc<Mutex<Vec<Fields>>>,
++}
++
++struct Collect<'a>(&'a mut Fields);
++
++impl Visit for Collect<'_> {
++    fn record_str(&mut self, field: &Field, value: &str) {
++        self.0.insert(field.name().to_owned(), value.to_owned());
++    }
++    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
++        self.0.insert(field.name().to_owned(), format!("{value:?}"));
++    }
++}
++
++thread_local! {
++    /// Where this thread's events go, while a test captures.
++    static SINK: RefCell<Option<Audit>> = const { RefCell::new(None) };
++}
++
++/// The one subscriber of the test binary: it hands each `audit` event to the
++/// capture of the thread that emitted it. A scoped subscriber per test
++/// (`set_default`) loses events while other tests run, because `tracing`
++/// caches whether a call site is enabled across threads.
++struct Router;
++
++impl Subscriber for Router {
++    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
++        metadata.target() == "audit"
++    }
++    fn new_span(&self, _: &Attributes<'_>) -> Id {
++        Id::from_u64(1)
++    }
++    fn record(&self, _: &Id, _: &Record<'_>) {}
++    fn record_follows_from(&self, _: &Id, _: &Id) {}
++    fn event(&self, event: &Event<'_>) {
++        SINK.with(|sink| {
++            if let Some(audit) = sink.borrow().as_ref() {
++                let mut fields = Fields::new();
++                event.record(&mut Collect(&mut fields));
++                audit.events.lock().unwrap().push(fields);
++            }
++        });
++    }
++    fn enter(&self, _: &Id) {}
++    fn exit(&self, _: &Id) {}
++}
++
++/// Ends the capture when dropped.
++pub struct Capture;
++
++impl Drop for Capture {
++    fn drop(&mut self) {
++        SINK.with(|sink| *sink.borrow_mut() = None);
++    }
++}
++
++impl Audit {
++    /// Starts capturing what this thread emits until the guard is dropped.
++    pub fn capture() -> (Self, Capture) {
++        static INSTALL: Once = Once::new();
++        INSTALL.call_once(|| {
++            let _ = tracing::subscriber::set_global_default(Router);
++        });
++        let audit = Self::default();
++        SINK.with(|sink| *sink.borrow_mut() = Some(audit.clone()));
++        (audit, Capture)
++    }
++
++    /// Everything captured so far.
++    pub fn events(&self) -> Vec<Fields> {
++        self.events.lock().unwrap().clone()
++    }
++
++    /// The captured events of this `action`.
++    pub fn of(&self, action: &str) -> Vec<Fields> {
++        self.events()
++            .into_iter()
++            .filter(|f| f.get("action").is_some_and(|a| a == action))
++            .collect()
++    }
++}
+diff --git a/docs/agents.md b/docs/agents.md
+new file mode 100644
+index 0000000..23a189e
+--- /dev/null
++++ b/docs/agents.md
+@@ -0,0 +1,115 @@
++# Agents
++
++An agent is a service account: a name that a machine works under, so a job
++or a bot needs no person's login. It is not a person. It owns
++[environment keys](environments-and-keys.md#keys-an-agent-owns), takes
++[budgets](budgets-and-spend.md#budgets-on-an-agent) and can be linked to an A2A
++entry, and it gets its environments the way a person does: through groups.
++Agents are not in the people lists (`GET /api/v1/users`) and can't sign in.
++
++People hold three levels on an agent. Each is given to a person or to a group
++(an identity provider's group included), and admins hold all three on every
++agent.
++
++| Level | What it lets you do |
++|---|---|
++| `run` | Make, rotate, suspend, resume and revoke the agent's keys, and list them |
++| `call` | Reserved for calling the agent. **Nothing reads it yet**: giving it changes nothing today |
++| `manage` | Change the agent's description and A2A link, give and take Run and Manage, set its budgets, and see who holds what |
++
++The levels don't add up: Manage doesn't include Run, so a manager who
++wants to make a key needs Run as well. They are given as follows.
++
++- Only an admin makes an agent, disables or enables it, gives or takes
++  Call, and puts it in a group. Putting an agent in a group is what gives it
++  an environment, so a manager can never widen what an agent reaches.
++- A manager gives and takes Run and Manage, to a person or a group. Someone
++  who holds only Run can't give Run to anyone else.
++- An agent holds no level: giving one to an agent is refused (422 on `user`).
++- An agent can't be put in a group named in `SEKISHO_ADMIN_GROUPS`; the
++  groups route answers 422 on `user`. No agent is an admin.
++
++A person who holds no level on an agent, and isn't an admin, gets the
++answer for an agent that doesn't exist (404, the same body), whatever they
++ask: nothing tells them an agent is there. The answers for a level they are
++missing on an agent they do see are 403 `forbidden`, saying which level.
++
++## The routes
++
++All under `/api/v1`, JSON, with a session token. "Level" means the caller's.
++
++| Call | Who | What it does |
++|---|---|---|
++| `POST /agents` `{name, description}` | admin | Make an agent. The name is a lowercase slug; `description` is optional |
++| `GET /agents` | admin | Every agent with its grants, groups, link and whether it is disabled |
++| `GET /me/agents` | anyone signed in | The agents you hold a level on, each with your own levels, and nobody else's grants |
++| `GET /agents/{name}` | any level | One agent. `grants` (each `{level, user, email}` or `{level, group}`), `groups` and `budgets` are shown only to those who hold Manage |
++| `PATCH /agents/{name}` | manage | `{description?, entry?}`. `entry` is `"a2a-agents/<source>/<name>"` of an A2A entry in the catalog, or `null` to unlink it. Another field is 400; an entry that isn't there or isn't an A2A entry (422 on `entry`) or is another agent's address (409) is refused |
++| `POST /agents/{name}/disable`, `/enable` | admin | Disable or enable it. A disabled agent's keys are `invalid` |
++| `PUT`, `DELETE /agents/{name}/access/{level}` `{user}` or `{group}` | `run` and `manage`: manage; `call`: admin | Give or take a level. Give exactly one of `user` (a person's ID) and `group`; 204 either way, and taking what isn't held is fine |
++| `GET /agents/{name}/keys` | run or manage | The agent's keys, never their tokens |
++| `POST /agents/{name}/keys` `{environment, name, expires_at?}` | run | Make a key; its token is in the answer, this once |
++| `POST /agents/{name}/keys/{id}/{suspend,resume,revoke}` | run | Change one of the agent's keys (204). A key an admin suspended is resumed only by an admin (409 for anyone else) |
++| `POST /agents/{name}/keys/{id}/rotate` `{name, expires_at?}` | run | Make a new key for the same environment, with its token in the answer, and end the old one within 24 hours |
++| `POST /agents/{name}/budgets` | manage | Add a budget on the agent |
++| `DELETE /agents/{name}/budgets/{id}` | manage | Delete one of the agent's budgets (any other budget is 404) |
++
++Group membership uses the [groups routes](people-and-sign-in.md#groups),
++which are for admins: an agent's ID goes where a person's does.
++
++An agent as the API shows it:
++
++```json
++{"id": "…", "name": "reports-bot", "description": "Writes the reports",
++ "entry": "a2a-agents/main/reports", "disabled": false,
++ "created_at": "2026-12-15T09:00:00Z", "levels": ["run", "manage"],
++ "grants": [{"level": "run", "user": "…", "email": "ada@example.com"},
++            {"level": "manage", "group": "github/eng"}],
++ "groups": ["bots"], "budgets": []}
++```
++
++`levels` is the caller's, in the order `run`, `call`, `manage`.
++
++## Keys
++
++`POST /agents/{name}/keys` makes a key that belongs to the agent and
++remembers its creator: you. The rules of
++[Keys an agent owns](environments-and-keys.md#keys-an-agent-owns) apply, and
++you must hold Run on the agent. The agent and you must both be able to use
++the environment; if you can't, or it doesn't exist, the answer is the same
++422 on `environment`, so it names no environment. If the agent can't use it,
++the 422 is on `agent`.
++
++`expires_at` is within 90 days; left out, it is 90 days from the server's
++clock. The key works only while its creator still holds Run, may use the
++environment and the agent is enabled: otherwise its state is `invalid` in
++the key list, and the gateway refuses it. It is revoked for good when its
++creator is [offboarded](people-and-sign-in.md#offboarding).
++
++A key made by someone who later loses Run stays in the list as `invalid`
++until a person who holds Run revokes it, or the creator gets Run back. Anyone
++holding Run can suspend, resume, revoke and rotate any of the agent's keys;
++rotating makes the new key in your name, so it works while you hold Run.
++
++## Budgets
++
++`POST /agents/{name}/budgets` takes `{name, limit, window, environment?,
++calendar?}`, which are the [`/budgets` fields](budgets-and-spend.md#budgets)
++without `scope` and `person`: it makes a person budget whose person is the
++agent, across all environments or only the one named. Any other field is 400.
++`DELETE …/budgets/{id}` deletes a budget only if it is the agent's.
++
++## Audit
++
++Each grant, take, disable, enable, link change, budget change and key
++suspend or resume is written to the server's log as an event with target
++`audit` (`agent_access.granted`, `agent_access.taken`, `agent.created`,
++`agent.disabled`, `agent.enabled`, and so on), naming the actor, the agent and,
++for a level, its subject. A grant that was already held, or a take of one that
++wasn't, writes nothing. No event holds a token or a secret. Key creation,
++rotation and revocation are written by the store as
++[described](environments-and-keys.md#keys-an-agent-owns).
++
++## On the command line
++
++`sekisho agents` acts as you; see [the CLI](cli.md#agents).

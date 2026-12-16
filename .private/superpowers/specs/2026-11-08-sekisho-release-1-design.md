@@ -2803,7 +2803,7 @@ principals.
     Run and Manage; an agent whose only Manager leaves stays with the admins.
   - **Plan 5b,** after plan 5, builds agents and narrower keys: Call needs
     plan 5's MCP endpoint and A2A client.
-  - **How plan 5b builds it (our calls, 2026-12-14, D334–D346;** research
+  - **How plan 5b builds it (our calls, 2026-12-14, D334–D347;** research
     `.private/research/plan-5b-*.md`**):**
     - **D334:** an agent is a `users` row with `kind = 'agent'` plus an
       `agents` row, so keys, groups, budgets, spend and the hooks' payer work
@@ -2827,6 +2827,8 @@ principals.
     - **D341:** the caller token gains `kind` and `act`; a linked agent
       always gets it; an agent principal holds no Call.
     - **D343, D344:** see section 9.1 and D331.
+    - **D347 (decided, 2026-12-15):** a Manager may set or clear the link that
+      gates Call; see section 14.
     - **D345:** audit is plan 6's; plan 5b emits `tracing` events named
       `audit` where this section says audit records.
     - **D346:** the limits and the read-only default are enforced in the
@@ -3931,6 +3933,14 @@ Each joins the later item it extends, so it shares that item's design work:
   Gemini models unchanged; opted-out projects set the write price by
   hand; plan 6 checks how Gemini reports cache writes, which agentgateway
   v1.8.1 doesn't read.
+
+- A Manager may set or clear an agent's A2A link even though the link is
+  what gates Call, so a Manager who clears it makes the entry callable by
+  anyone who can use its environments, as for any unlinked A2A entry
+  (the owner, 2026-12-15, D347; plan 5b's Task 5 review found the gap
+  between D159 and D300 and the owner chose to leave it as built; section
+  9.14). An admin who wants Call to stay restricted gives Manage only to
+  people they trust with the link.
 
 **Our calls, open to change:**
 
