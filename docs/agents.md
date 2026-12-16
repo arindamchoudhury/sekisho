@@ -65,7 +65,7 @@ All under `/api/v1`, JSON, with a session token. "Level" means the caller's.
 | `POST /agents/{name}/disable`, `/enable` | admin | Disable or enable it. A disabled agent's keys are `invalid` |
 | `PUT`, `DELETE /agents/{name}/access/{level}` `{user}` or `{group}` | `run` and `manage`: manage; `call`: admin | Give or take a level. Give exactly one of `user` (a person's ID) and `group`; 204 either way, and taking what isn't held is fine |
 | `GET /agents/{name}/keys` | run or manage | The agent's keys, never their tokens |
-| `POST /agents/{name}/keys` `{environment, name, expires_at?}` | run | Make a key; its token is in the answer, this once |
+| `POST /agents/{name}/keys` `{environment, name, expires_at?, limits?}` | run | Make a key; its token is in the answer, this once |
 | `POST /agents/{name}/keys/{id}/{suspend,resume,revoke}` | run | Change one of the agent's keys (204). A key an admin suspended is resumed only by an admin (409 for anyone else) |
 | `POST /agents/{name}/keys/{id}/rotate` `{name, expires_at?}` | run | Make a new key for the same environment, with its token in the answer, and end the old one within 24 hours |
 | `POST /agents/{name}/budgets` | manage | Add a budget on the agent |
@@ -97,7 +97,7 @@ the environment; if you can't, or it doesn't exist, the answer is the same
 422 on `environment`, so it names no environment. If the agent can't use it,
 the 422 is on `agent`.
 
-`expires_at` is within 90 days; left out, it is 90 days from the server's
+`limits` narrows the key to some models, servers, agents or tools, as for a person's key ([Narrower keys](environments-and-keys.md#narrower-keys)); rotating the key copies them to the new key. `expires_at` is within 90 days; left out, it is 90 days from the server's
 clock. The key works only while its creator still holds Run, may use the
 environment and the agent is enabled: otherwise its state is `invalid` in
 the key list, and the gateway refuses it. It is revoked for good when its

@@ -48,6 +48,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use sekisho_core::access::can_use;
 use sekisho_core::formats::{ClientApi, ProviderKind, reaches};
+use sekisho_core::key_limits::{KeyLimits, MAX_TOOLS_HEADER, tools_header};
 use sekisho_core::names::{EntryName, EnvName};
 use sekisho_core::routes::{RouteKind, mcp_resource, resource_metadata_url};
 use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
@@ -116,6 +117,8 @@ enum Decision {
     /// The environment doesn't list the model; `None` when the request
     /// names none.
     ModelNotFound(Option<String>),
+    /// The environment lists the model, but the key's list doesn't (D337).
+    ModelNotAllowed(String),
     /// The client's API doesn't reach the model.
     ApiNotServed {
         model: String,
@@ -129,6 +132,8 @@ enum Decision {
         env: EnvName,
         subject: String,
         targets: Vec<String>,
+        /// What the caller's tools are, as the inner route's rule reads them.
+        tools: String,
         /// What the kept servers' instructions come to, for `initialize`.
         instructions: Option<String>,
     },
@@ -256,6 +261,7 @@ fn model_refusal(
     path: &str,
     headers: &HeaderMap,
     env: &CachedEnvironment,
+    limits: Option<&KeyLimits>,
 ) -> Option<Decision> {
     let Some(api) = ClientApi::of_route(path).filter(|_| method == Method::POST) else {
         return Some(Decision::NotFound);
@@ -264,6 +270,10 @@ fn model_refusal(
     let Some((model, kind)) = named.and_then(|m| env.models.get_key_value(m)) else {
         return Some(Decision::ModelNotFound(named.map(str::to_owned)));
     };
+    // A key's own list narrows the environment's, never widens it.
+    if limits.is_some_and(|limits| !limits.allows_model(model)) {
+        return Some(Decision::ModelNotAllowed(model.clone()));
+    }
     (!reaches(api, *kind, model)).then(|| Decision::ApiNotServed {
         model: model.clone(),
         api,
@@ -311,7 +321,7 @@ async fn decide_mcp(
     let resource = mcp_resource(gateway, &env);
     let accept = Accept::Resource(&resource);
     let authenticated = authenticate(&state.cache, &state.store, authorization, now, accept).await;
-    let (payer, credential, env, personal) = match authenticated {
+    let (payer, credential, env, personal, key) = match authenticated {
         Authenticated::Refused(refused) => {
             return match refused_credential(refused) {
                 Decision::Unauthorized(reason) => {
@@ -345,10 +355,11 @@ async fn decide_mcp(
                 key: Some(key.id.clone()),
             };
             let credential = SubjectCredential::Key {
-                id: key.id,
+                id: key.id.clone(),
                 personal_connections: key.personal_connections,
             };
-            (payer, credential, env.name, key.personal_connections)
+            let personal = key.personal_connections;
+            (payer, credential, env.name, personal, Some(key))
         }
         Authenticated::Session { user, session } => {
             // An environment that doesn't exist gets the answer one the person
@@ -363,20 +374,47 @@ async fn decide_mcp(
                 person: user.id,
                 key: None,
             };
-            (payer, SubjectCredential::Session(session), env.name, true)
+            (
+                payer,
+                SubjectCredential::Session(session),
+                env.name,
+                true,
+                None,
+            )
         }
     };
     if !matches!(*method, Method::POST | Method::GET | Method::DELETE) {
         return Decision::NotFound;
     }
-    let targets = state.cache.mcp_targets(&env, payer.person, personal);
+    // What the caller reaches: the servers they can use, narrowed by the key's
+    // limits (D337). An answer past the cap is refused, never cut.
+    let reach = state
+        .cache
+        .mcp_reach(key.as_ref(), &env, payer.person, personal);
+    let tools = tools_header(&reach);
+    if tools.len() > MAX_TOOLS_HEADER {
+        tracing::warn!(
+            target: "audit",
+            action = "key_limits.refused",
+            environment = %env,
+            key = %payer.key.as_ref().map(ToString::to_string).unwrap_or_default(),
+            limit = %MAX_TOOLS_HEADER,
+            "a key's limits make a list of tools past the cap"
+        );
+        return Decision::Forbidden("limits_too_large");
+    }
+    let targets = if reach.unlimited {
+        state.cache.mcp_targets(&env, payer.person, personal)
+    } else {
+        reach.servers.keys().cloned().collect()
+    };
     let subject = Subject {
         user: payer.person,
         credential,
         env: env.clone(),
     };
     let instructions = if *method == Method::POST && opens_session(body) {
-        kept_instructions(state, &env, payer.person, personal).await
+        kept_instructions(state, &env, payer.person, personal, &targets).await
     } else {
         None
     };
@@ -385,6 +423,7 @@ async fn decide_mcp(
         payer,
         env,
         targets,
+        tools,
         instructions,
     }
 }
@@ -414,8 +453,15 @@ async fn kept_instructions(
     env: &EnvName,
     person: Uuid,
     personal: bool,
+    reached: &[String],
 ) -> Option<String> {
-    let kept = state.cache.mcp_kept(env, person, personal);
+    // A server the caller can't reach tells them nothing.
+    let kept: Vec<_> = state
+        .cache
+        .mcp_kept(env, person, personal)
+        .into_iter()
+        .filter(|(target, ..)| reached.contains(target))
+        .collect();
     if kept.is_empty() {
         return None;
     }
@@ -553,7 +599,7 @@ async fn decide(
         Accept::Sekisho,
     )
     .await;
-    let (payer, env) = match authenticated {
+    let (payer, env, limits) = match authenticated {
         Authenticated::Refused(refused) => return refused_credential(refused),
         Authenticated::Key { key, owner } => {
             let Some(env) = route
@@ -569,7 +615,7 @@ async fn decide(
                 person: owner.id,
                 key: Some(key.id),
             };
-            (payer, env)
+            (payer, env, Some(*key.limits))
         }
         Authenticated::Session { user, .. } => {
             // As on an MCP route: an environment that doesn't exist, or none
@@ -584,10 +630,10 @@ async fn decide(
                 person: user.id,
                 key: None,
             };
-            (payer, env)
+            (payer, env, None)
         }
     };
-    if let Some(refusal) = model_refusal(method, path, headers, &env) {
+    if let Some(refusal) = model_refusal(method, path, headers, &env, limits.as_ref()) {
         return refusal;
     }
     let env = env.name;
@@ -640,6 +686,9 @@ fn forbidden_message(reason: &str) -> &'static str {
             "this key may not be used: its owner, or the person who made it, may not use this environment"
         }
         "no_access" => "you may not use this environment",
+        "limits_too_large" => {
+            "this key's limits make a list of tools past 64 KiB; make a key with narrower limits"
+        }
         _ => "unknown key",
     }
 }
@@ -676,7 +725,9 @@ impl Decision {
                 StatusCode::UNAUTHORIZED
             }
             Decision::Forbidden(_) | Decision::BadOrigin => StatusCode::FORBIDDEN,
-            Decision::NotFound | Decision::ModelNotFound(_) => StatusCode::NOT_FOUND,
+            Decision::NotFound | Decision::ModelNotFound(_) | Decision::ModelNotAllowed(_) => {
+                StatusCode::NOT_FOUND
+            }
             Decision::ApiNotServed { .. } => StatusCode::BAD_REQUEST,
             // D234: not 429, which coding tools retry for minutes.
             Decision::BudgetExhausted(_) => StatusCode::PAYMENT_REQUIRED,
@@ -720,12 +771,14 @@ impl IntoResponse for Decision {
                 env,
                 subject,
                 targets,
+                tools,
                 instructions,
             } => {
                 let mut headers = caller_headers(&payer, &env);
                 set(&mut headers, "x-sekisho-subject", &subject);
                 // Empty rather than missing when there are none.
                 set(&mut headers, "x-sekisho-mcp", &targets.join(","));
+                set(&mut headers, "x-sekisho-mcp-tools", &tools);
                 if let Some(text) = instructions {
                     // Base64: the text has newlines and any character.
                     use base64::Engine as _;
@@ -812,6 +865,10 @@ impl IntoResponse for Decision {
                     Some(model) => format!("this environment has no model named {model}"),
                     None => "the request names no model".to_owned(),
                 },
+            }),
+            Decision::ModelNotAllowed(model) => json!({
+                "error": "model_not_found",
+                "message": format!("this key may not use model {model}"),
             }),
             Decision::ApiNotServed { model, api, kind } => json!({
                 "error": "api_not_served",

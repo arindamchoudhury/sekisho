@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::keys::{CreatedKeyBody, KeyBody};
+use super::keys::{CreatedKeyBody, KeyBody, LimitsInput};
 use super::{ApiError, ApiJson};
 use crate::app::AppState;
 use crate::auth::{Caller, Principal};
@@ -77,9 +77,11 @@ pub async fn keys(
     Extension(caller): Extension<Caller>,
 ) -> Result<Json<Vec<KeyBody>>, ApiError> {
     let keys = state.store().list_user_keys(&caller.user.id).await?;
+    let views = state.store().limits_views(&keys).await?;
     Ok(Json(
         keys.into_iter()
-            .map(|k| KeyBody::new(k, Some(caller.user.email.clone())))
+            .zip(views)
+            .map(|(k, view)| KeyBody::new(k, Some(caller.user.email.clone())).with_limits(view))
             .collect(),
     ))
 }
@@ -93,6 +95,9 @@ pub struct NewKeyBody {
     expires_at: Option<OffsetDateTime>,
     #[serde(default)]
     personal_connections: bool,
+    /// What the key is limited to beyond its environment (D337).
+    #[serde(default)]
+    limits: LimitsInput,
 }
 
 /// One answer for an environment that doesn't exist and one they may not
@@ -113,14 +118,16 @@ pub async fn create_key(
     let Ok(environment) = EnvName::parse(&body.environment) else {
         return Err(not_usable(&body.environment));
     };
+    let limits = body.limits.spec()?;
     let made = state
         .store()
-        .create_key_with(
+        .create_key_limited(
             &environment,
             caller.user.id,
             &body.name,
             body.expires_at,
             body.personal_connections,
+            &limits,
         )
         .await;
     let (key, token) = match made {
@@ -132,10 +139,15 @@ pub async fn create_key(
         Err(e) => return Err(e.into()),
     };
     tracing::info!(user = %caller.user.id, key = %key.id, environment = %environment, "made a key");
+    let view = state
+        .store()
+        .limits_views(std::slice::from_ref(&key))
+        .await?
+        .remove(0);
     Ok((
         StatusCode::CREATED,
         Json(CreatedKeyBody::new(
-            KeyBody::new(key, Some(caller.user.email)),
+            KeyBody::new(key, Some(caller.user.email)).with_limits(view),
             token,
         )),
     ))

@@ -33,6 +33,7 @@ Limits:
   a server that asks anyway gets a refusal instead. Questions in a form are
   passed on to the tool, and none of the eight answered one in a run with a
   prompt ([below](#questions-and-web-pages)).
+- A key [limited to some servers or tools](environments-and-keys.md#narrower-keys) lists only those. A tool it can't see is refused as an unknown tool (JSON-RPC -32602) and never asked of the server, and a server with a tool list serves tools only: its prompts, resources and tasks are left out of the lists, and a request for one is refused without being sent to the server.
 - A session belongs to the person who started it
   ([The gateway](gateway.md#whose-a-session-is)). A tool that is given
   someone else's session ID gets 404.
@@ -564,6 +565,10 @@ for any server. A client sees these, and only what the caller may use:
 A key gets no `connect`, with or without `personal_connections`: a key
 can't sign in. Nothing of Sekisho's is listed in an environment with no
 agents and nothing to connect.
+
+Each tool says what it does in its annotations: `sekisho_connect` and `sekisho_agent_result` are `readOnlyHint: true`, and an ask tool is `readOnlyHint: false` and `openWorldHint: true`, since an agent may act on the world.
+
+A key [limited to some agents](environments-and-keys.md#narrower-keys) gets an ask tool, and `sekisho_agent_result`, for those agents only; a conversation with another agent is answered as if it were not there.
 
 A tool's description is `Agent: ` and the agent's own card description and
 skills, cut at 2,000 characters. The full name of an ask tool is

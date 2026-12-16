@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use crate::agents::lock_users;
 use crate::error::{FieldError, bad_column, check, check_label, violates};
+use crate::key_limits::{self, LimitsSpec};
 use crate::keys::{EnvKey, read_key};
 use crate::notify::{ChangeKind, notify};
 use crate::users::accesses;
@@ -178,10 +179,32 @@ impl Store {
         name: &str,
         expires_at: OffsetDateTime,
     ) -> Result<(EnvKey, String)> {
+        self.create_agent_key_inner(
+            agent,
+            environment,
+            creator,
+            name,
+            expires_at,
+            &LimitsSpec::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn create_agent_key_inner(
+        &self,
+        agent: &AgentName,
+        environment: &EnvName,
+        creator: Uuid,
+        name: &str,
+        expires_at: OffsetDateTime,
+        limits: &LimitsSpec,
+    ) -> Result<(EnvKey, String)> {
         let now = OffsetDateTime::now_utc();
         check(validate(name, expires_at, now))?;
         let mut tx = self.pool.begin().await?;
         let target = lock_target(&mut tx, agent, environment, creator).await?;
+        let resolved =
+            key_limits::resolve(&mut tx, target.environment, environment, limits).await?;
         let (key, token) = insert(
             &mut tx,
             &target,
@@ -192,6 +215,12 @@ impl Store {
             environment,
         )
         .await?;
+        let key = if resolved.is_unlimited() {
+            key
+        } else {
+            key_limits::write(&mut tx, &key.id, &resolved).await?;
+            read_key(&mut tx, &key.id).await?
+        };
         tx.commit().await?;
         tracing::info!(
             target: "audit",
@@ -267,6 +296,8 @@ impl Store {
             &environment,
         )
         .await?;
+        key_limits::copy(&mut tx, id, &key.id).await?;
+        let key = read_key(&mut tx, &key.id).await?;
         sqlx::query(
             "update env_keys set expires_at = least(coalesce(expires_at, $2), $2) where id = $1",
         )

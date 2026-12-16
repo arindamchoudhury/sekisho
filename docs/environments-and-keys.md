@@ -422,6 +422,73 @@ A key that is revoked, suspended or expires, or whose owner loses access,
 is refused within about a second, and a stream already running with it is
 cut about a second later: the tool keeps what it got and gets no more.
 
+### Narrower keys
+
+A key can be limited to less than its environment gives: some of its models,
+some of its MCP servers and A2A agents, and some of a server's tools. Give
+`limits` when you make the key, with the CLI
+(`sekisho keys create data-team --name ci --models gpt-5 --servers mcp-servers/github/issues --tools mcp-servers/github/issues=read,list`,
+[The CLI](cli.md#environment-keys)) or in the API body:
+
+```json
+{"environment": "data-team", "name": "ci",
+ "limits": {
+   "models": ["gpt-5"],
+   "entries": ["mcp-servers/github/issues", "a2a-agents/ops/weather"],
+   "tools": {"mcp-servers/github/issues": ["read", "list"]}
+ }}
+```
+
+- `models` are names the environment lists. `entries` are MCP servers and
+  A2A agents the environment lists, as `mcp-servers/<source>/<name>` or
+  `a2a-agents/<source>/<name>`. `tools` is by server, each with the server's
+  own tool names (letters, digits, `_`, `.` and `-`, up to 128 characters),
+  and only for a server the key can reach. A name outside what the
+  environment lists is a 422 naming the field (`limits.models[0]`,
+  `limits.entries[1]`, `limits.tools[0].tools[2]`); nothing is made.
+- **A limit only narrows.** It never reaches what the environment doesn't
+  list: the tools a key may call are the ones both its list and the
+  environment's `tools` for that server allow, and a server whose tools
+  come to none isn't reached. A tool the environment's own list leaves out
+  can't be added by a key.
+- **Left out or `null` is no limit; an empty list is nothing.**
+  `"models": []` reaches no model, `"entries": []` no server or agent, and a
+  server with `"tools": []` no tools. It is never "all".
+- The answer and `GET /api/v1/me/keys` show the limits, with `null` where a
+  key has none. An entry shows as `{"entry": "mcp-servers/github/issues"}`,
+  and with `"removed": true` once the environment or the catalog no longer
+  has it: such an entry matches nothing, so it never widens the key, and
+  the CLI and API keep showing it so nobody wonders where it went. A tool
+  list shows the same way, as `{"entry": …, "tools": […]}`.
+- Limits are fixed when the key is made. To change them, make a new key. An
+  [agent's key](#keys-an-agent-owns) takes `limits` too, and rotating it
+  copies them to the new key.
+
+What a limited key gets:
+
+- **Models.** A request for a model outside `models` gets 404
+  `model_not_found`, "this key may not use model X" ([The gateway](gateway.md#when-the-gateway-says-no)).
+  The delivery document lists only the key's models, and no default
+  that the key may not use.
+- **MCP servers.** The endpoint lists only the servers in `entries`, and
+  for a server with a tool list only those tools, and none of its prompts,
+  resources or tasks. A call to a tool the key can't see is refused as an
+  unknown tool (JSON-RPC -32602) and never asked of the server
+  ([MCP](mcp.md#using-the-endpoint)). The delivery document lists only the
+  key's servers, with the tools the key may call.
+- **A2A agents.** A key limited to some `entries` calls only those agents,
+  on the route and on the card (404 for another, as for an agent that
+  isn't there), and through Sekisho's own `ask_<agent>` and `agent_result`
+  tools.
+
+How the gateway tells the MCP route: Sekisho's hook gives the gateway a
+list of the servers and tools the caller may use in an `x-sekisho-mcp-tools`
+header, set by Sekisho and never taken from the client: the gateway
+overwrites one a client sends, and a server never sees it. The list may not pass 64 KiB, and it reaches the gateway's inner route over HTTP/1.1 whatever the client speaks, so an HTTP/2 client gets the same limit. Making a key whose list would is
+refused (422 on `limits.tools`), and the gateway refuses a request whose list
+has grown past it (403 `forbidden`, `reason` `limits_too_large`), never
+cutting it short. About 570 tools with 100-character names fit.
+
 ### Keys an agent owns
 
 An agent (a service account, not a person) can own keys too, so a machine

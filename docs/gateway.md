@@ -106,7 +106,7 @@ JSON.
 | 401 | `unauthorized` | No `Authorization: Bearer` credential, or a session token that isn't valid (`reason`: `invalid_token`, `token_expired`, `session_ended`) |
 | 403 | `forbidden` | The key or person may not use this environment (`reason`: `unknown_key`, `wrong_environment` for a key, `revoked`, `expired`, `suspended`, `invalid` when the key's owner lost access (for an agent's key, also its creator), `no_access` for a session) |
 | 404 | `not_found` | Not a POST to a model endpoint |
-| 404 | `model_not_found` | The environment lists no model by that name, or the request names none. The answer is the same whether or not Sekisho has the model in another environment |
+| 404 | `model_not_found` | The environment lists no model by that name, or the request names none. The answer is the same whether or not Sekisho has the model in another environment. A key limited to other models ([Narrower keys](environments-and-keys.md#narrower-keys)) gets "this key may not use model X" for one the environment does list |
 | 400 | `api_not_served` | The client's API can't reach the model; the message names the APIs that can |
 | 402 | `budget_exhausted` | A budget the request counts against is used up; `budget` and `resets_at` say which and until when. The answer carries `x-should-retry: false`, so coding tools show it rather than retry for minutes (Codex retries five times first) |
 | 503 | `unavailable` | Sekisho couldn't check the request; try again |
@@ -142,7 +142,7 @@ MCP client got for that endpoint ([MCP](mcp.md)), or that
 
 A tool is named `<server>_<tool>`. Where the environment lists a server's
 `tools`, only those are listed or can be called, and none of that server's
-prompts, resources or tasks. A server that is down is left out; the others
+prompts, resources or tasks. A key limited to some servers or tools ([Narrower keys](environments-and-keys.md#narrower-keys)) gets only those, the same way: a tool it can't see is refused as an unknown tool (-32602), and a server it may not reach is not routed to (-32603); neither reaches the server. A server that is down is left out; the others
 keep working. A server's own instructions reach the client only when its
 catalog entry says `instructions: keep`, and then in a limited form
 ([MCP](mcp.md#servers-instructions)).
@@ -151,7 +151,7 @@ catalog entry says `instructions: keep`, and then in a limited form
 |---|---|---|
 | 403 | `forbidden` (`reason`: `bad_origin`) | An `Origin` header that isn't the gateway's own. Checked first; most tools send none |
 | 401 | `unauthorized` | As for a model request. `WWW-Authenticate` names the endpoint's metadata, with `error="invalid_token"` when a token was sent. The answer is the same whether or not the environment exists |
-| 403 | `forbidden` | As for a model request |
+| 403 | `forbidden` | As for a model request. A key whose limits make a list of tools past 64 KiB gets `reason` `limits_too_large` |
 | 404 | `not_found` | A method other than POST, GET or DELETE |
 | 503 | `unavailable` | Sekisho couldn't check the request; try again |
 
@@ -220,7 +220,7 @@ an answer that would hand a caller another person's task isn't passed
 on (502). An agent that doesn't exist, isn't listed, has no usable
 interface or is quarantined gets 404 `no such agent`, and so does a caller
 who may not call it because it is a Sekisho agent's address ([Who may call an
-agent](a2a-agents.md#who-may-call-an-agent)). Both hooks fail closed
+agent](a2a-agents.md#who-may-call-an-agent)), or because the key is limited to other agents ([Narrower keys](environments-and-keys.md#narrower-keys)). Both hooks fail closed
 here. Every call route passes on the caller token the `authz` hook signed for
 the call, if it signed one, and removes any `x-sekisho-caller` the client
 sent: the hook alone decides which agents are told who calls, so linking an

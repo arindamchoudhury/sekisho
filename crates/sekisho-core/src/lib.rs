@@ -6,6 +6,7 @@ pub mod caller_token;
 pub mod catalog;
 pub mod client_address;
 pub mod formats;
+pub mod key_limits;
 pub mod keys;
 pub mod mac;
 pub mod money;

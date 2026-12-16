@@ -1089,3 +1089,174 @@ async fn a_linked_agent_is_sent_a_caller_token_naming_the_callers_kind() {
     assert_eq!(claims["kind"], "person");
     assert_eq!(claims["sub"], r.w.user.to_string());
 }
+
+impl Rig {
+    /// A key of the person's with these limits.
+    async fn limited_key(&self, user: Uuid, limits: &sekisho_store::LimitsSpec) -> Subject {
+        let expires = OffsetDateTime::now_utc() + time::Duration::days(1);
+        let (key, _) = self
+            .w
+            .store
+            .create_key_limited(
+                &env(),
+                user,
+                &format!("k-{}", Uuid::new_v4().simple()),
+                Some(expires),
+                false,
+                limits,
+            )
+            .await
+            .unwrap();
+        self.hooks.cache.reload(&self.w.store).await.unwrap();
+        Subject {
+            user,
+            credential: SubjectCredential::Key {
+                id: key.id,
+                personal_connections: false,
+            },
+            env: env(),
+        }
+    }
+}
+
+fn agent_entry(name: &str) -> EntryKey {
+    EntryKey {
+        kind: EntryKind::A2aAgent,
+        source: SourceName::parse("agents").unwrap(),
+        name: EntryName::parse(name).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn ask_tools_and_agent_result_follow_the_keys_scope() {
+    let r = rig(
+        vec![],
+        &[Agent::new("weather"), Agent::new("legacy").v03()],
+        quick(),
+    )
+    .await;
+    let ana = r.session(r.w.user);
+    let made = r
+        .call(&ana, "ask_weather", json!({"message": "done:mine"}))
+        .await;
+    assert!(!is_error(&made), "{}", text(&made));
+    let conversation = conversation_id(&made);
+
+    // A key limited to `legacy` is offered that agent and the result tool,
+    // and nothing else: not the agent the environment also has.
+    let only_legacy = r
+        .limited_key(
+            r.w.user,
+            &sekisho_store::LimitsSpec {
+                entries: Some(vec![agent_entry("legacy")]),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert_eq!(r.names(&only_legacy).await, ["ask_legacy", "agent_result"]);
+
+    // A call to the hidden agent is the answer for an agent nobody has, and
+    // never reaches it.
+    let before = r.log("weather").await.len();
+    let hidden = r
+        .call(&only_legacy, "ask_weather", json!({"message": "say:hi"}))
+        .await;
+    let unknown = r
+        .call(&only_legacy, "ask_nobody", json!({"message": "say:hi"}))
+        .await;
+    assert!(is_error(&hidden), "{}", text(&hidden));
+    assert_eq!(text(&hidden), text(&unknown));
+    assert_eq!(r.log("weather").await.len(), before);
+
+    // A conversation with the hidden agent, even the same person's, is a
+    // conversation nobody has: for a new message and for its result.
+    let nobody = r
+        .call(
+            &only_legacy,
+            "ask_legacy",
+            json!({"message": "hi", "conversation_id": Uuid::new_v4().to_string()}),
+        )
+        .await;
+    for (tool, args) in [
+        (
+            "ask_weather",
+            json!({"message": "hi", "conversation_id": conversation}),
+        ),
+        ("agent_result", json!({"conversation_id": conversation})),
+    ] {
+        let answer = r.call(&only_legacy, tool, args).await;
+        assert!(is_error(&answer), "{tool}: {}", text(&answer));
+        // The answer for an agent that isn't there, as for any caller who may
+        // not call it.
+        assert_eq!(
+            text(&answer),
+            "There is no such agent in this environment.",
+            "{tool}"
+        );
+    }
+    assert!(is_error(&nobody));
+    // Only the first message, made by the unlimited session, reached it.
+    assert_eq!(rpc_methods(&r.log("weather").await).len(), before);
+
+    // An empty list is no agent at all, never every agent.
+    let none = r
+        .limited_key(
+            r.w.user,
+            &sekisho_store::LimitsSpec {
+                entries: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .await;
+    // With no agent to call there is no tool of Sekisho's to list.
+    assert_eq!(r.names(&none).await, Vec::<String>::new());
+    let refused = r
+        .call(&none, "ask_legacy", json!({"message": "say:hi"}))
+        .await;
+    assert!(is_error(&refused), "{}", text(&refused));
+    assert!(r.log("legacy").await.is_empty());
+
+    // Limits on models alone leave the agents as they were.
+    let models_only = r
+        .limited_key(
+            r.w.user,
+            &sekisho_store::LimitsSpec {
+                models: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert_eq!(
+        r.names(&models_only).await,
+        ["ask_legacy", "ask_weather", "agent_result"]
+    );
+    // And a key that lists the weather agent can fetch that conversation's
+    // result as its owner.
+    let weather = r
+        .limited_key(
+            r.w.user,
+            &sekisho_store::LimitsSpec {
+                entries: Some(vec![agent_entry("weather")]),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert_eq!(r.names(&weather).await, ["ask_weather", "agent_result"]);
+}
+
+#[tokio::test]
+async fn sekishos_own_tools_say_what_they_do() {
+    let r = rig(vec![notes()], &[Agent::new("weather")], quick()).await;
+    let tools = r.tools.list(&r.session(r.w.user)).await.unwrap();
+    let hints = |name: &str| {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let a = tool
+            .annotations
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}"));
+        (a.read_only_hint, a.open_world_hint)
+    };
+    assert_eq!(hints("connect"), (Some(true), None));
+    assert_eq!(hints("agent_result"), (Some(true), None));
+    assert_eq!(hints("ask_weather"), (Some(false), Some(true)));
+}

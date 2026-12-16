@@ -300,6 +300,33 @@ enum ConnectionsCommand {
     },
 }
 
+/// What a new key may reach beyond its environment: left out, nothing is
+/// limited.
+#[derive(clap::Args, Clone, Default)]
+struct LimitArgs {
+    /// Only these of the environment's models, by name, comma-separated.
+    #[arg(long, value_delimiter = ',')]
+    models: Option<Vec<String>>,
+    /// Only these MCP servers and A2A agents, as `mcp-servers/<source>/<name>`
+    /// or `a2a-agents/<source>/<name>`, comma-separated.
+    #[arg(long, value_delimiter = ',')]
+    servers: Option<Vec<String>>,
+    /// Only these tools of one MCP server: `mcp-servers/<source>/<name>=read,list`.
+    /// Repeat the flag for another server.
+    #[arg(long = "tools")]
+    tools: Vec<String>,
+}
+
+impl From<LimitArgs> for commands::LimitFlags {
+    fn from(a: LimitArgs) -> Self {
+        commands::LimitFlags {
+            models: a.models,
+            servers: a.servers,
+            tools: a.tools,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum KeysCommand {
     /// List your keys (never their tokens).
@@ -326,6 +353,8 @@ enum KeysCommand {
         /// then acts as you on those servers. Can't be changed later.
         #[arg(long)]
         personal_connections: bool,
+        #[command(flatten)]
+        limits: LimitArgs,
     },
     /// Pause a key until you resume it.
     Suspend(KeyTarget),
@@ -383,6 +412,8 @@ enum AgentKeysCommand {
         /// a date (2027-03-01) or an RFC 3339 time.
         #[arg(long)]
         expires: Option<String>,
+        #[command(flatten)]
+        limits: LimitArgs,
     },
     /// Make a new key in the place of one, print its token this once, and
     /// let the old one work for up to 24 more hours.
@@ -569,10 +600,13 @@ async fn keys(command: KeysCommand) -> Result<(), sekisho_cli::output::CliError>
             name,
             expires,
             personal_connections,
+            limits,
         } => {
+            let limits = limits.into();
             run_here(async |ctx| {
                 let expires = expires.as_deref();
-                commands::keys_create(ctx, &env, &name, expires, personal_connections).await
+                commands::keys_create_with(ctx, &env, &name, expires, personal_connections, &limits)
+                    .await
             })
             .await
         }
@@ -608,9 +642,19 @@ async fn agents(command: AgentsCommand) -> Result<(), sekisho_cli::output::CliEr
                 env,
                 name,
                 expires,
+                limits,
             } => {
+                let limits = limits.into();
                 run_here(async |ctx| {
-                    commands::agent_keys_create(ctx, &agent, &env, &name, expires.as_deref()).await
+                    commands::agent_keys_create_with(
+                        ctx,
+                        &agent,
+                        &env,
+                        &name,
+                        expires.as_deref(),
+                        &limits,
+                    )
+                    .await
                 })
                 .await
             }

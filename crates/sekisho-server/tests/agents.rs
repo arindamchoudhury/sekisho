@@ -1920,3 +1920,100 @@ async fn a_manager_learns_no_environment_or_agent_from_a_budget_or_a_link() {
     assert_eq!(admin.status, 409, "{}", admin.text);
     assert!(admin.text.contains("rival"), "{}", admin.text);
 }
+
+/// An agent's key takes limits like a person's, shows them, and rotating
+/// copies them (D337): what the environment doesn't list is a 422 naming the
+/// field, and nothing is made.
+#[tokio::test]
+async fn an_agents_key_takes_limits_shows_them_and_rotating_copies_them() {
+    let w = world().await;
+    w.give("run", w.ada.0).await;
+    let made = w
+        .by(
+            &w.ada.1,
+            "POST",
+            "/api/v1/agents/bot/keys",
+            Some(json!({
+                "environment": "team-a", "name": "narrow",
+                "limits": {"models": ["mock-model"], "entries": []}
+            })),
+        )
+        .await;
+    assert_eq!(made.status, 201, "{}", made.text);
+    assert_eq!(
+        made.body["limits"],
+        json!({"models": ["mock-model"], "entries": [], "tools": null})
+    );
+
+    // A key without limits shows none.
+    let plain = w.key(&w.ada.1, "plain").await;
+    assert_eq!(plain.status, 201, "{}", plain.text);
+    assert_eq!(
+        plain.body["limits"],
+        json!({"models": null, "entries": null, "tools": null})
+    );
+
+    // Refused: a model the environment doesn't list, and a malformed entry.
+    let refused = w
+        .by(
+            &w.ada.1,
+            "POST",
+            "/api/v1/agents/bot/keys",
+            Some(json!({
+                "environment": "team-a", "name": "bad",
+                "limits": {"models": ["gpt-9"], "entries": ["nonsense"]}
+            })),
+        )
+        .await;
+    assert_eq!(refused.status, 422, "{}", refused.text);
+    // What can't be read is refused first; what the environment doesn't list
+    // is the store's answer.
+    assert_eq!(fields(&refused), ["limits.entries[0]"]);
+    let refused = w
+        .by(
+            &w.ada.1,
+            "POST",
+            "/api/v1/agents/bot/keys",
+            Some(json!({
+                "environment": "team-a", "name": "bad",
+                "limits": {"models": ["gpt-9"]}
+            })),
+        )
+        .await;
+    assert_eq!(refused.status, 422, "{}", refused.text);
+    assert_eq!(fields(&refused), ["limits.models[0]"]);
+    let unknown = w
+        .by(
+            &w.ada.1,
+            "POST",
+            "/api/v1/agents/bot/keys",
+            Some(json!({
+                "environment": "team-a", "name": "bad",
+                "limits": {"nothing": true}
+            })),
+        )
+        .await;
+    assert_eq!(unknown.status, 400, "{}", unknown.text);
+
+    // The list shows them, and rotating copies them to the new key.
+    let list = w.by(&w.ada.1, "GET", "/api/v1/agents/bot/keys", None).await;
+    let narrow: Vec<&Value> = list
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|k| k["name"] == "narrow")
+        .collect();
+    assert_eq!(narrow[0]["limits"]["models"], json!(["mock-model"]));
+    let id = made.body["id"].as_str().unwrap();
+    let rotated = w
+        .by(
+            &w.ada.1,
+            "POST",
+            &format!("/api/v1/agents/bot/keys/{id}/rotate"),
+            Some(json!({"name": "narrow-2"})),
+        )
+        .await;
+    assert_eq!(rotated.status, 201, "{}", rotated.text);
+    assert_eq!(rotated.body["limits"], made.body["limits"]);
+}

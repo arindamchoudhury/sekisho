@@ -26,7 +26,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http::Method;
 use http::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Resource, ResourceContents, Tool};
+use rmcp::model::{
+    CallToolResult, ContentBlock, JsonObject, Resource, ResourceContents, Tool, ToolAnnotations,
+};
 use sekisho_a2a::client::{
     self, Answer, Client, ClientError, Failure, FileContent, Observer, Outcome, Part, Question,
     Reply, Settings, State, Transport,
@@ -329,6 +331,19 @@ impl Tools {
                         }
                     }
                 })),
+            ));
+        }
+        // What each tool does, for clients that gate calls on it (D338): the
+        // results and sign-in links only read; asking an agent can change
+        // things out in the world.
+        for tool in &mut tools {
+            let asks = tool.name.starts_with("ask_");
+            tool.annotations = Some(ToolAnnotations::from_raw(
+                None,
+                Some(!asks),
+                None,
+                None,
+                asks.then_some(true),
             ));
         }
         Ok(tools)

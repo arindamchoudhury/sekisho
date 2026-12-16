@@ -9,7 +9,7 @@ use sekisho_gateway::{
 };
 use serde_json::{Value, json};
 
-const REMOVED: [&str; 14] = [
+const REMOVED: [&str; 15] = [
     "authorization",
     "x-api-key",
     "api-key",
@@ -24,6 +24,7 @@ const REMOVED: [&str; 14] = [
     "x-sekisho-subject",
     "x-sekisho-mcp",
     "x-sekisho-instructions",
+    "x-sekisho-mcp-tools",
 ];
 
 fn card(name: &str) -> Value {

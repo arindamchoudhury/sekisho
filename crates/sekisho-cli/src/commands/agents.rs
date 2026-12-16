@@ -14,7 +14,7 @@ use time::Duration;
 use time::format_description::well_known::Rfc3339;
 
 use super::Context;
-use super::keys::{KeyAction, parse_expiry};
+use super::keys::{KeyAction, LimitFlags, parse_expiry};
 use crate::output::{CliError, json as json_text, table, warn};
 
 /// The longest an agent's key lives: 90 days (D336). The server enforces
@@ -52,6 +52,10 @@ pub struct AgentKeyRow {
     pub creator_email: Option<String>,
     #[serde(default)]
     pub expires_at: Option<String>,
+    /// What the key is limited to beyond its environment, as the server
+    /// shows it; absent from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<serde_json::Value>,
     pub created_at: String,
 }
 
@@ -152,12 +156,26 @@ pub async fn agent_keys_create(
     name: &str,
     expires: Option<&str>,
 ) -> Result<String, CliError> {
+    agent_keys_create_with(ctx, agent, env, name, expires, &LimitFlags::default()).await
+}
+
+/// `agent_keys_create` with the limits `--models`, `--servers` and
+/// `--tools` ask for.
+pub async fn agent_keys_create_with(
+    ctx: &Context<'_>,
+    agent: &str,
+    env: &str,
+    name: &str,
+    expires: Option<&str>,
+    limits: &LimitFlags,
+) -> Result<String, CliError> {
     let expires_at = expires_at(ctx, expires)?;
     let (server, credential) = ctx.person().await?;
     let mut body = json!({ "environment": env, "name": name });
     if let Some(at) = expires_at {
         body["expires_at"] = Value::String(at);
     }
+    limits.add_to(&mut body)?;
     let created: Created = server
         .post_json(
             &format!("/api/v1/agents/{}/keys", segment(agent)?),

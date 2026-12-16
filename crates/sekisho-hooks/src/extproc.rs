@@ -154,6 +154,8 @@ async fn guard(
         mcp: mcp_guard,
     } = shared;
     let mut credential: Option<Credential> = None;
+    // The key the stream came in with, for an agent call's limits (D337).
+    let mut caller_key: Option<EnvKeyId> = None;
     // Set for an MCP route.
     let mut mcp: Option<McpStream> = None;
     // Set for an A2A route.
@@ -205,6 +207,7 @@ async fn guard(
             let authorization = authorization.as_deref();
             let user = match authenticate(&cache, &store, authorization, clock(), accept).await {
                 Authenticated::Key { key, owner } => {
+                    caller_key = Some(key.id.clone());
                     if let Some((env, _)) = endpoint {
                         let caller = Caller {
                             user: owner.id,
@@ -241,7 +244,13 @@ async fn guard(
             };
             match a2a_target {
                 Some(A2aEndpoint::Agent(env, agent, version)) => {
-                    a2a = Some(A2aStream::new(env, *agent, version, user));
+                    a2a = Some(A2aStream::new(
+                        env,
+                        *agent,
+                        version,
+                        user,
+                        caller_key.clone(),
+                    ));
                 }
                 // The agent was removed since the hook let the call in.
                 Some(A2aEndpoint::Missing) => {

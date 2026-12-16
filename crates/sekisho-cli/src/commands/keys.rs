@@ -29,6 +29,10 @@ pub struct KeyRow {
     pub personal_connections: bool,
     #[serde(default)]
     pub expires_at: Option<String>,
+    /// What the key is limited to beyond its environment, as the server
+    /// shows it; absent from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<serde_json::Value>,
     pub created_at: String,
 }
 
@@ -154,6 +158,57 @@ pub fn parse_expiry(text: &str, now: OffsetDateTime) -> Result<OffsetDateTime, C
     Ok(at)
 }
 
+/// What `--models`, `--servers` and `--tools` ask a new key to be limited
+/// to (D337). A flag left out is no limit of that kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LimitFlags {
+    /// Model names.
+    pub models: Option<Vec<String>>,
+    /// `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`.
+    pub servers: Option<Vec<String>>,
+    /// `<mcp-servers/<source>/<name>>=<tool>[,<tool>...]`.
+    pub tools: Vec<String>,
+}
+
+impl LimitFlags {
+    /// The `limits` member of the request, or `None` when nothing is limited.
+    pub fn to_json(&self) -> Result<Option<Value>, CliError> {
+        let mut limits = serde_json::Map::new();
+        if let Some(models) = &self.models {
+            limits.insert("models".to_owned(), json!(models));
+        }
+        if let Some(servers) = &self.servers {
+            limits.insert("entries".to_owned(), json!(servers));
+        }
+        if !self.tools.is_empty() {
+            let mut tools = serde_json::Map::new();
+            for spec in &self.tools {
+                let Some((entry, names)) = spec.split_once('=') else {
+                    return Err(CliError::usage(format!(
+                        "--tools takes <mcp-servers/<source>/<name>>=<tool>,<tool>, not {spec:?}"
+                    )));
+                };
+                let names: Vec<&str> = names.split(',').filter(|n| !n.is_empty()).collect();
+                if tools.insert(entry.to_owned(), json!(names)).is_some() {
+                    return Err(CliError::usage(format!(
+                        "--tools names {entry} twice: put its tools in one flag"
+                    )));
+                }
+            }
+            limits.insert("tools".to_owned(), Value::Object(tools));
+        }
+        Ok((!limits.is_empty()).then(|| Value::Object(limits)))
+    }
+
+    /// Adds the limits to a request body.
+    pub(super) fn add_to(&self, body: &mut Value) -> Result<(), CliError> {
+        if let Some(limits) = self.to_json()? {
+            body["limits"] = limits;
+        }
+        Ok(())
+    }
+}
+
 /// `sekisho keys create <env> --name <name> [--expires <when>]
 /// [--personal-connections]`: the token and a newline, the only time it is shown.
 pub async fn keys_create(
@@ -162,6 +217,26 @@ pub async fn keys_create(
     name: &str,
     expires: Option<&str>,
     personal_connections: bool,
+) -> Result<String, CliError> {
+    keys_create_with(
+        ctx,
+        env,
+        name,
+        expires,
+        personal_connections,
+        &LimitFlags::default(),
+    )
+    .await
+}
+
+/// `keys_create` with the limits `--models`, `--servers` and `--tools` ask for.
+pub async fn keys_create_with(
+    ctx: &Context<'_>,
+    env: &str,
+    name: &str,
+    expires: Option<&str>,
+    personal_connections: bool,
+    limits: &LimitFlags,
 ) -> Result<String, CliError> {
     let expires_at = expires
         .map(|text| parse_expiry(text, ctx.now))
@@ -176,6 +251,7 @@ pub async fn keys_create(
     if personal_connections {
         body["personal_connections"] = Value::Bool(true);
     }
+    limits.add_to(&mut body)?;
     let created: Created = server
         .post_json("/api/v1/me/keys", &body, Some(&credential))
         .await?;

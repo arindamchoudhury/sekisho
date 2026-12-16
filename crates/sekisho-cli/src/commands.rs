@@ -33,13 +33,13 @@ use crate::server::Server;
 use crate::token::{self, Sources};
 
 pub use agents::{
-    AgentKeyRow, AgentRow, agent_keys_act, agent_keys_create, agent_keys_list, agent_keys_rotate,
-    agents_list,
+    AgentKeyRow, AgentRow, agent_keys_act, agent_keys_create, agent_keys_create_with,
+    agent_keys_list, agent_keys_rotate, agents_list,
 };
 pub use check::{CheckArgs, CheckOutput, check};
 pub use connections::{ConnectionRow, ConnectionsAction, connections, open_in_browser};
 pub use env::env_list;
-pub use keys::{KeyAction, keys_act, keys_create, keys_list};
+pub use keys::{KeyAction, LimitFlags, keys_act, keys_create, keys_create_with, keys_list};
 pub use run::run_tool;
 pub use status::{StatusArgs, StatusReport, status, status_report};
 pub use use_::{UninstallArgs, UseArgs, uninstall, use_, use_notices};

@@ -15,6 +15,7 @@ mod error;
 mod gateway_config;
 mod groups;
 mod install;
+mod key_limits;
 mod keys;
 mod mcp;
 mod models;
@@ -47,6 +48,7 @@ pub use dex_tokens::{DexTokenLock, IDP_CHECK_EVERY};
 pub use environments::{Delivered, EffectiveDefaults, EnvEntry, Environment, EnvironmentSpec};
 pub use error::{FieldError, StoreError};
 pub use install::{GatewaySecrets, PackageRegistries};
+pub use key_limits::{LimitEntry, LimitTools, LimitsSpec, LimitsView};
 pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
 pub use mcp::{
     A2A_ID_LIFETIME, AgentCredential, CONNECT_LINK_LIFETIME, ConnectFlow, ConnectLink,

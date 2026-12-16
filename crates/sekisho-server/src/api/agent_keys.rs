@@ -18,7 +18,7 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 
 use super::agents::{Standing, levels};
-use super::keys::{CreatedKeyBody, KeyBody, emails};
+use super::keys::{CreatedKeyBody, KeyBody, LimitsInput, emails};
 use super::me::not_usable;
 use super::{ApiError, ApiJson};
 use crate::app::AppState;
@@ -45,11 +45,12 @@ pub async fn list(
     require_look(&standing)?;
     let keys = state.store().list_user_keys(&standing.agent.id).await?;
     let emails = emails(&state).await?;
+    let views = state.store().limits_views(&keys).await?;
     let mut body = Vec::with_capacity(keys.len());
-    for k in keys {
+    for (k, view) in keys.into_iter().zip(views) {
         let creator_email = k.creator.and_then(|c| emails.get(&c).cloned());
         let stands = creator_standing(&state, &k).await?;
-        body.push(KeyBody::new(k, None).labelled(
+        body.push(KeyBody::new(k, None).with_limits(view).labelled(
             Some(standing.agent.name.to_string()),
             creator_email,
             stands,
@@ -66,6 +67,9 @@ pub struct NewAgentKeyBody {
     /// Within 90 days; 90 days from now when left out.
     #[serde(default, with = "time::serde::rfc3339::option")]
     expires_at: Option<OffsetDateTime>,
+    /// What the key is limited to beyond its environment (D337).
+    #[serde(default)]
+    limits: LimitsInput,
 }
 
 #[derive(Deserialize)]
@@ -106,22 +110,29 @@ pub async fn create(
     let Ok(environment) = EnvName::parse(&body.environment) else {
         return Err(not_usable(&body.environment));
     };
+    let limits = body.limits.spec()?;
     let (key, token) = state
         .store()
-        .create_agent_key(
+        .create_agent_key_limited(
             &standing.agent.name,
             &environment,
             caller.user.id,
             &body.name,
             expiry(body.expires_at),
+            &limits,
         )
         .await
         .map_err(|e| refused(e, &body.environment))?;
+    let view = state
+        .store()
+        .limits_views(std::slice::from_ref(&key))
+        .await?
+        .remove(0);
     let creator_email = Some(caller.user.email.clone());
     Ok((
         StatusCode::CREATED,
         Json(CreatedKeyBody::new(
-            KeyBody::new(key, None).labelled(
+            KeyBody::new(key, None).with_limits(view).labelled(
                 Some(standing.agent.name.to_string()),
                 creator_email,
                 true,
@@ -195,10 +206,14 @@ pub async fn act(
                 .await
                 .map_err(|e| refused(e, &environment))?;
             let creator_email = Some(caller.user.email.clone());
+            let view = store
+                .limits_views(std::slice::from_ref(&new))
+                .await?
+                .remove(0);
             Ok((
                 StatusCode::CREATED,
                 Json(CreatedKeyBody::new(
-                    KeyBody::new(new, None).labelled(
+                    KeyBody::new(new, None).with_limits(view).labelled(
                         Some(standing.agent.name.to_string()),
                         creator_email,
                         true,

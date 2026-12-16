@@ -1126,9 +1126,19 @@ to MCP servers: **anyone who has it acts as you on those servers**
 ([Environment keys](environments-and-keys.md#environment-keys)). It can't be
 added or removed later.
 
+Three flags make a key [narrower than its environment](environments-and-keys.md#narrower-keys), each left out meaning no limit of that kind:
+
+| Flag | Limits the key to |
+|---|---|
+| `--models <name>[,<name>…]` | These of the environment's models |
+| `--servers <path>[,<path>…]` | These MCP servers and A2A agents, as `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>` |
+| `--tools <path>=<tool>[,<tool>…]` | These tools of one MCP server; repeat the flag for another server |
+
+For example `sekisho keys create data-team --name ci --models gpt-5 --servers mcp-servers/github/issues --tools mcp-servers/github/issues=read,list`. Something the environment doesn't list is refused with the server's message, and no key is made. A `--tools` flag without an `=`, or one naming a server twice, is a usage error (exit 2). The limits are fixed when the key is made. `sekisho keys list --json` shows them as `limits`, with `null` for each kind that is not limited.
+
 | Command | What it does |
 |---|---|
-| `sekisho keys list [--env <env>] [--json]` | Your keys: ID, name, environment, state, expiry and whether they use your connections, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, personal_connections, expires_at, created_at}` for each |
+| `sekisho keys list [--env <env>] [--json]` | Your keys: ID, name, environment, state, expiry and whether they use your connections, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, personal_connections, expires_at, limits, created_at}` for each |
 | `sekisho keys suspend <key> [--env <env>]` | Pause a key until you resume it |
 | `sekisho keys resume <key> [--env <env>]` | Let it work again (not one an admin suspended) |
 | `sekisho keys revoke <key> [--env <env>]` | End it for good |
@@ -1151,7 +1161,7 @@ there for you (the same error as for a name that doesn't exist).
 |---|---|
 | `sekisho agents list [--json]` | The agents you hold a level on: name, your levels, whether it is disabled, its A2A entry and description. `--json` prints `{name, description, entry, disabled, levels}` for each |
 | `sekisho agents keys list <agent> [--json]` | Its keys, for those who hold Run or Manage: ID, name, environment, state, expiry and who made it, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, creator_email, expires_at, created_at, …}` |
-| `sekisho agents keys create <agent> <env> --name <name> [--expires <when>]` | Make a key for the agent (you hold Run) and print its token, this once |
+| `sekisho agents keys create <agent> <env> --name <name> [--expires <when>] [--models …] [--servers …] [--tools …]` | Make a key for the agent (you hold Run) and print its token, this once. The three flags limit it as they do for [`sekisho keys create`](#environment-keys); rotating the key keeps them |
 | `sekisho agents keys rotate <agent> <key> --name <new name> [--env <env>] [--expires <when>]` | Make a new key for the same environment and print its token; the old one works for up to 24 more hours |
 | `sekisho agents keys suspend`, `resume` or `revoke <agent> <key> [--env <env>]` | Pause a key, let it work again (not one an admin suspended) or end it for good |
 

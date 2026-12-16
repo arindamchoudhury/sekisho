@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use sekisho_core::access::{Access, can_use};
 use sekisho_core::agents::AccessGrant;
 use sekisho_core::formats::ProviderKind;
+use sekisho_core::key_limits::KeyLimits;
 use sekisho_core::keys::{EnvKeyId, KeyState, effective_state, generate_key, with_access};
 use sekisho_core::names::{EnvName, ModelName};
 use sekisho_core::session_token::PublicKey;
@@ -14,6 +15,7 @@ use uuid::Uuid;
 use crate::agent_keys;
 use crate::agents::grants_by_agent;
 use crate::error::{FieldError, bad_column, check, check_label, violates};
+use crate::key_limits::{self, LimitsSpec};
 use crate::mcp::{
     ConnectionKey, EnvAgent, EnvServer, agents_in, connected_keys_in, env_servers_in,
 };
@@ -45,6 +47,9 @@ pub struct EnvKey {
     /// (`AuthCache::key_refusal`): [`EnvKey::state`] can't, since who holds
     /// Run depends on `SEKISHO_ADMIN_GROUPS`, which the store doesn't know.
     pub creator: Option<Uuid>,
+    /// What the key is limited to, beyond its environment (D337). Fixed when
+    /// the key is made.
+    pub limits: KeyLimits,
     /// Whether the owner may use the key's environment, as read: not
     /// disabled, not refused at the identity provider, and in one of its
     /// access groups.
@@ -112,7 +117,7 @@ macro_rules! select_keys {
     () => {
         "select k.id, e.name as environment, e.access_groups, k.owner_id, k.name, k.expires_at, \
          k.suspended, k.suspended_by_admin, k.revoked_at, k.created_at, k.secret_sha256, \
-         k.personal_connections, k.created_by \
+         k.personal_connections, k.created_by, k.models, k.entries, k.tools_limited \
          from env_keys k join environments e on e.id = k.environment_id"
     };
 }
@@ -150,6 +155,11 @@ fn from_row(row: &PgRow) -> Result<KeyRow> {
         created_at: row.try_get("created_at")?,
         personal_connections: row.try_get("personal_connections")?,
         creator: row.try_get("created_by")?,
+        limits: key_limits::from_columns(
+            row.try_get("models")?,
+            row.try_get("entries")?,
+            row.try_get("tools_limited")?,
+        )?,
         owner_can_use: false,
     };
     let secret_sha256 = sha
@@ -179,7 +189,8 @@ async fn keys_with_owners(
     conn: &mut PgConnection,
     rows: &[PgRow],
 ) -> Result<Vec<(EnvKey, [u8; 32])>> {
-    let rows = rows.iter().map(from_row).collect::<Result<Vec<_>>>()?;
+    let mut rows = rows.iter().map(from_row).collect::<Result<Vec<_>>>()?;
+    key_limits::fill_tools(conn, rows.iter_mut().map(|r| &mut r.key)).await?;
     let mut owners: Vec<Uuid> = rows.iter().map(|r| r.key.owner).collect();
     owners.sort();
     owners.dedup();
@@ -228,6 +239,26 @@ impl Store {
         name: &str,
         expires_at: Option<OffsetDateTime>,
         personal_connections: bool,
+    ) -> Result<(EnvKey, String)> {
+        self.create_key_inner(
+            environment,
+            owner,
+            name,
+            expires_at,
+            personal_connections,
+            &LimitsSpec::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn create_key_inner(
+        &self,
+        environment: &EnvName,
+        owner: Uuid,
+        name: &str,
+        expires_at: Option<OffsetDateTime>,
+        personal_connections: bool,
+        limits: &LimitsSpec,
     ) -> Result<(EnvKey, String)> {
         check(validate(name, expires_at))?;
         let mut tx = self.pool.begin().await?;
@@ -300,6 +331,8 @@ impl Store {
                 e.into()
             }
         })?;
+        let resolved = key_limits::resolve(&mut tx, environment_id, environment, limits).await?;
+        key_limits::write(&mut tx, &generated.id, &resolved).await?;
         notify(&mut tx, ChangeKind::Keys).await?;
         // Read back so timestamps carry the database's precision.
         let rows = sqlx::query(concat!(select_keys!(), " where k.id = $1"))
@@ -359,12 +392,13 @@ impl Store {
         sqlx::query("set transaction isolation level repeatable read, read only")
             .execute(&mut *tx)
             .await?;
-        let key_rows = sqlx::query(concat!(select_keys!(), " order by k.id"))
+        let mut key_rows = sqlx::query(concat!(select_keys!(), " order by k.id"))
             .fetch_all(&mut *tx)
             .await?
             .iter()
             .map(from_row)
             .collect::<Result<Vec<_>>>()?;
+        key_limits::fill_tools(&mut tx, key_rows.iter_mut().map(|r| &mut r.key)).await?;
         let environments: Vec<(Uuid, String, Vec<String>, Option<Uuid>)> = sqlx::query_as(
             "select id, name, access_groups, owner_id from environments order by name",
         )

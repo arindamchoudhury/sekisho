@@ -24,10 +24,16 @@ const REQUEST_BODY: u32 = 32_768;
 pub(super) const SUBJECT: &str = "x-sekisho-subject";
 pub(super) const SERVERS: &str = "x-sekisho-mcp";
 pub(super) const INSTRUCTIONS: &str = "x-sekisho-instructions";
+/// What the caller's tools are (D337): `,*,`, or `,<target>/*,<target>/<tool>,...,`,
+/// or `,,`. The `require` rule on every inner route reads it.
+pub(super) const TOOLS: &str = sekisho_core::key_limits::TOOLS_HEADER;
 
 /// Sekisho's own server, on the services listener.
 const OWN: &str = "sekisho";
 const KINDS: [&str; 4] = ["tool", "prompt", "resource", "task"];
+/// The tool names a key's list may hold (and so the header): see
+/// `sekisho_core::key_limits::safe_tool_name`.
+const TOOL_NAME_PATTERN: &str = "^[A-Za-z0-9_.-]{1,128}$";
 
 /// Replaces every server's instructions with what the hook sent, or none
 /// (D297).
@@ -124,6 +130,9 @@ fn path_match(environment: &McpRoute) -> Value {
 
 /// Checks the request with Sekisho, which never fails open here (D293),
 /// removes the client's credentials and passes the answer to the inner route.
+/// The tools header is not in the removed list: agentgateway removes after it
+/// sets, so listing it would delete the hook's answer. The `set` below
+/// overwrites whatever the client sent under that name.
 fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
     let removed: Vec<&str> = CLIENT_CREDENTIAL_HEADERS
         .into_iter()
@@ -151,6 +160,8 @@ fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
                     "metadata": {
                         "subject": from_hook(SUBJECT),
                         "mcp": from_hook(SERVERS),
+                        // Absent when the hook sends none: no tool at all.
+                        "tools": format!("default({}, \"\")", from_hook(TOOLS)),
                         // Absent when the hook sends none.
                         "instructions": format!("default({}, \"\")", from_hook(INSTRUCTIONS)),
                     },
@@ -191,10 +202,17 @@ fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
                     SUBJECT: "extauthz.subject",
                     SERVERS: "extauthz.mcp",
                     INSTRUCTIONS: "extauthz.instructions",
+                    TOOLS: "extauthz.tools",
                 },
             } },
         },
-        "backends": [{ "host": format!("{LOOPBACK}:{PORT}") }],
+        // The hook's answer rides in a header up to 64 KiB, which an HTTP/2
+        // server of the inner gateway would cap at 16 KiB, as it passes a
+        // plaintext client's HTTP/2 on: the hop is always HTTP/1.1.
+        "backends": [{
+            "host": format!("{LOOPBACK}:{PORT}"),
+            "policies": { "http": { "version": "HTTP/1.1" } },
+        }],
     })
 }
 
@@ -224,7 +242,45 @@ fn allow(kind: &str, target: &str) -> String {
     )
 }
 
-fn rules(servers: &[&EnvServer]) -> Vec<String> {
+/// The one rule every inner route has (D337): what the caller's tools header
+/// names, and Sekisho's own server, which applies the key's scope itself. A
+/// server's prompts, resources and tasks need `<target>/*,`; a tool needs
+/// its own name (written only in the safe set, so a name can't end the
+/// token early) or `<target>/*,`. The header is the hook's, never the
+/// client's: the public route removes the client's and sets it. A request
+/// that lacks it reaches only Sekisho's own server.
+fn require() -> String {
+    let tools = format!("default({}, \"\")", request_header(TOOLS));
+    let own = KINDS
+        .iter()
+        .map(|kind| {
+            format!(
+                "(has(mcp.{kind}) && mcp.{kind}.target == {})",
+                cel_string(OWN)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" || ");
+    let wildcard = format!("{tools}.contains(\",*,\")");
+    let tool = format!(
+        "(has(mcp.tool) && ({tools}.contains(\",\" + mcp.tool.target + \"/*,\") || (mcp.tool.name.matches({}) && {tools}.contains(\",\" + mcp.tool.target + \"/\" + mcp.tool.name + \",\"))))",
+        cel_string(TOOL_NAME_PATTERN)
+    );
+    let others = ["prompt", "resource", "task"].map(|kind| {
+        format!("(has(mcp.{kind}) && {tools}.contains(\",\" + mcp.{kind}.target + \"/*,\"))")
+    });
+    let mut parts = vec![own, wildcard, tool];
+    parts.extend(others);
+    parts.join(" || ")
+}
+
+fn rules(servers: &[&EnvServer]) -> Vec<Value> {
+    let mut rules: Vec<Value> = vec![json!({ "require": require() })];
+    rules.extend(allow_rules(servers).into_iter().map(Value::String));
+    rules
+}
+
+fn allow_rules(servers: &[&EnvServer]) -> Vec<String> {
     let mut rules: Vec<String> = KINDS.iter().map(|kind| allow(kind, OWN)).collect();
     for server in servers {
         let listed = listed(&server.target);
@@ -287,7 +343,7 @@ fn own_target(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
         "mcp": { "host": format!("http://{}/mcp/{}", snapshot.hooks.services, environment.env) },
         "policies": {
             "transformations": { "request": { "set": { SUBJECT: request_header(SUBJECT) } } },
-            "requestHeaderModifier": { "remove": [SERVERS, INSTRUCTIONS] },
+            "requestHeaderModifier": { "remove": [SERVERS, INSTRUCTIONS, TOOLS] },
         },
     })
 }
@@ -303,7 +359,10 @@ fn target(snapshot: &GatewaySnapshot, environment: &McpRoute, server: &EnvServer
             .collect();
         headers.insert("set".into(), Value::Object(set));
     }
-    headers.insert("remove".into(), json!([SUBJECT, SERVERS, INSTRUCTIONS]));
+    headers.insert(
+        "remove".into(),
+        json!([SUBJECT, SERVERS, INSTRUCTIONS, TOOLS]),
+    );
     let mut policies = Map::new();
     let location = match &server.sign_in {
         ServerSignIn::OAuth => Some(None),

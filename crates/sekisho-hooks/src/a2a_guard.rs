@@ -15,6 +15,7 @@
 //! no longer holds Call on the Sekisho agent the entry is the address of.
 
 use sekisho_a2a::rules::A2aVersion;
+use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_proto::ext_proc::body_mutation::Mutation;
 use sekisho_proto::ext_proc::processing_request::Request as Message;
@@ -63,25 +64,35 @@ pub struct A2aStream {
     agent: EnvAgent,
     version: A2aVersion,
     user: Uuid,
+    /// The key the call came in with, whose limits apply for as long as the
+    /// stream runs (D337).
+    key: Option<EnvKeyId>,
     mode: Mode,
 }
 
 impl A2aStream {
     /// `agent` is the one the request was let in for, with an interface.
-    pub fn new(env: EnvName, agent: EnvAgent, version: A2aVersion, user: Uuid) -> Self {
+    pub fn new(
+        env: EnvName,
+        agent: EnvAgent,
+        version: A2aVersion,
+        user: Uuid,
+        key: Option<EnvKeyId>,
+    ) -> Self {
         Self {
             env,
             agent,
             version,
             user,
+            key,
             mode: Mode::Waiting,
         }
     }
 
     /// Why the stream may not go on, if it may not: the agent is no longer
     /// listed, is no longer called the way it was, or the caller no longer
-    /// holds Call on the agent the entry is the address of (D341). The key
-    /// isn't passed to [`AuthCache::may_call`], which ignores it.
+    /// holds Call on the agent the entry is the address of (D341). The
+    /// key's own list of agents (D337) is judged too.
     pub fn ended(&self, cache: &AuthCache) -> Option<&'static str> {
         let Some(current) = cache.a2a_agent(&self.env, &self.agent.target) else {
             return Some("agent_removed");
@@ -94,7 +105,7 @@ impl A2aStream {
         // (D341), or the link was made after the call began.
         let caller = Caller {
             user: self.user,
-            key: None,
+            key: self.key.clone(),
         };
         (!(same && cache.may_call(&caller, &current))).then_some("agent_removed")
     }

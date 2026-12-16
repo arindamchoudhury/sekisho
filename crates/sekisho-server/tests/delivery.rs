@@ -1101,3 +1101,305 @@ async fn the_mcp_endpoint_is_delivered_when_there_is_something_to_serve() {
     assert_eq!(r.body["mcp"], Value::Null);
     assert_ne!(r.body["revision"], before);
 }
+
+async fn limited_key(app: &TestApp, token: &str, limits: Value) -> String {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let made = app
+        .by(
+            token,
+            "POST",
+            "/api/v1/me/keys",
+            Some(json!({"environment": "both", "name": format!("narrow-{n}"), "limits": limits})),
+        )
+        .await;
+    assert_eq!(made.status, 201, "{}", made.text);
+    made.body["token"].as_str().unwrap().to_owned()
+}
+
+fn names(doc: &Value, kind: &str) -> Vec<String> {
+    doc["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == kind)
+        .map(|e| e["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A key narrower than its environment reads a delivery document that lists
+/// only what the key may use (D337): its models (and the defaults that stay
+/// among them), its servers and agents, and each server's tools as both lists
+/// allow. Everything the key doesn't limit is as the environment has it.
+#[tokio::test]
+async fn the_delivery_document_lists_only_the_keys_models_and_servers() {
+    let app = app().await;
+    world(&app).await;
+    sync(
+        &app,
+        "team",
+        "c2",
+        vec![
+            pdf(PDF_MD),
+            skill("notes", vec![file("SKILL.md", "Take notes.\n", false)]),
+            skill("lint", vec![file("SKILL.md", "Lint things.\n", false)]),
+            plugin("fmt"),
+            toolkit("kit", &["notes", "pdf"]),
+            remote_server("issues"),
+            remote_server("wiki"),
+            agent("helper"),
+        ],
+    )
+    .await;
+    let applied = app
+        .admin("POST", "/api/v1/catalog-sources/team/apply", None)
+        .await;
+    assert_eq!(applied.status, 200, "{}", applied.text);
+    put_env(
+        &app,
+        "both",
+        json!({
+            "models": ["mock-model", "small-model"],
+            "default_models": {"anthropic": "mock-model"},
+            "small_model": "small-model",
+            "mcp_servers": ["issues@team", {"server": "wiki@team", "tools": ["search", "read"]}],
+            "a2a_agents": ["helper@team"],
+            "skills": ["pdf@team"],
+        }),
+    )
+    .await;
+    let dev = developer(&app).await;
+    let open = delivery(&app, &dev, "both").await;
+    assert_eq!(open.status, 200, "{}", open.text);
+    assert_eq!(names(&open.body, "mcp_server"), ["issues", "wiki"]);
+    assert_eq!(names(&open.body, "a2a_agent"), ["helper"]);
+
+    // No limits: the person's document.
+    let plain = limited_key(&app, &dev, json!({})).await;
+    assert_eq!(delivery(&app, &plain, "both").await.body, open.body);
+
+    // Models: only those, and a default outside them is no default.
+    let key = limited_key(&app, &dev, json!({"models": ["small-model"]})).await;
+    let r = delivery(&app, &key, "both").await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    let listed: Vec<&str> = r.body["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, ["small-model"]);
+    assert_eq!(
+        r.body["defaults"],
+        json!({"anthropic": null, "openai": null, "gemini": null, "small": "small-model"})
+    );
+    assert_eq!(names(&r.body, "mcp_server"), ["issues", "wiki"]);
+    assert_ne!(r.body["revision"], open.body["revision"]);
+
+    // An empty list of models is no model.
+    let key = limited_key(&app, &dev, json!({"models": []})).await;
+    let r = delivery(&app, &key, "both").await;
+    assert_eq!(r.body["models"], json!([]));
+    assert_eq!(
+        r.body["defaults"],
+        json!({"anthropic": null, "openai": null, "gemini": null, "small": null})
+    );
+
+    // Entries: the servers and agents it names, nothing else of those kinds;
+    // skills are not limited.
+    let key = limited_key(
+        &app,
+        &dev,
+        json!({"entries": ["mcp-servers/team/wiki", "a2a-agents/team/helper"]}),
+    )
+    .await;
+    let r = delivery(&app, &key, "both").await;
+    assert_eq!(names(&r.body, "mcp_server"), ["wiki"]);
+    assert_eq!(names(&r.body, "a2a_agent"), ["helper"]);
+    assert_eq!(names(&r.body, "skill"), names(&open.body, "skill"));
+    assert!(r.body["mcp"].is_object());
+
+    // The endpoint follows: a key with nothing to serve has none.
+    let key = limited_key(&app, &dev, json!({"entries": []})).await;
+    let r = delivery(&app, &key, "both").await;
+    assert!(names(&r.body, "mcp_server").is_empty());
+    assert!(names(&r.body, "a2a_agent").is_empty());
+    assert_eq!(names(&r.body, "skill"), names(&open.body, "skill"));
+    assert_eq!(r.body["mcp"], Value::Null);
+    assert_eq!(r.body["models"], open.body["models"]);
+
+    // Tools: both lists must allow a tool. The server's own list is cut to
+    // the key's; one the environment doesn't list a tool for takes the key's.
+    let key = limited_key(
+        &app,
+        &dev,
+        json!({"tools": {
+            "mcp-servers/team/wiki": ["read", "write"],
+            "mcp-servers/team/issues": ["create"],
+        }}),
+    )
+    .await;
+    let r = delivery(&app, &key, "both").await;
+    assert_eq!(
+        entry(&r.body, "mcp_server", "wiki").unwrap()["tools"],
+        json!(["read"])
+    );
+    assert_eq!(
+        entry(&r.body, "mcp_server", "issues").unwrap()["tools"],
+        json!(["create"])
+    );
+    // A server whose lists share no tool is delivered with none, not all.
+    let key = limited_key(
+        &app,
+        &dev,
+        json!({"tools": {"mcp-servers/team/wiki": ["write"]}}),
+    )
+    .await;
+    let r = delivery(&app, &key, "both").await;
+    assert_eq!(
+        entry(&r.body, "mcp_server", "wiki").unwrap()["tools"],
+        json!([])
+    );
+    // The person's own document never changed.
+    assert_eq!(delivery(&app, &dev, "both").await.body, open.body);
+}
+
+/// What `POST /me/keys` takes in `limits` is checked against the
+/// environment and shown by the key list (D337): a limit the environment
+/// can't meet is a 422 naming each field, and an entry that leaves the
+/// environment stays in the list as removed.
+#[tokio::test]
+async fn limits_on_a_key_are_checked_shown_and_marked_removed() {
+    let app = app().await;
+    world(&app).await;
+    sync(
+        &app,
+        "team",
+        "c3",
+        vec![
+            remote_server("issues"),
+            remote_server("wiki"),
+            agent("helper"),
+        ],
+    )
+    .await;
+    let applied = app
+        .admin("POST", "/api/v1/catalog-sources/team/apply", None)
+        .await;
+    assert_eq!(applied.status, 200, "{}", applied.text);
+    put_env(
+        &app,
+        "both",
+        json!({
+            "models": ["mock-model", "small-model"],
+            "mcp_servers": ["issues@team", "wiki@team"],
+            "a2a_agents": ["helper@team"],
+        }),
+    )
+    .await;
+    let dev = developer(&app).await;
+    let make = |limits: Value| {
+        app.by(
+            &dev,
+            "POST",
+            "/api/v1/me/keys",
+            Some(json!({"environment": "both", "name": "k", "limits": limits})),
+        )
+    };
+    let fields = |r: &Reply| -> Vec<String> {
+        r.body["fields"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no fields in {}", r.text))
+            .iter()
+            .map(|f| f["field"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let refused = make(json!({
+        "models": ["gpt-9"],
+        "entries": ["mcp-servers/team/nope", "skills/team/pdf", "bad"],
+        "tools": {"mcp-servers/team/wiki": ["has space"]},
+    }))
+    .await;
+    assert_eq!(refused.status, 422, "{}", refused.text);
+    // What can't be read is refused first, each field named.
+    assert_eq!(fields(&refused), ["limits.entries[1]", "limits.entries[2]"]);
+    // Then what the environment doesn't list.
+    let refused = make(json!({
+        "models": ["gpt-9"],
+        "entries": ["mcp-servers/team/nope"],
+        "tools": {"mcp-servers/team/wiki": ["has space"]},
+    }))
+    .await;
+    assert_eq!(refused.status, 422, "{}", refused.text);
+    let named = fields(&refused);
+    for field in ["limits.models[0]", "limits.entries[0]"] {
+        assert!(named.iter().any(|f| f == field), "{field} in {named:?}");
+    }
+    // A tool list for a server the key's entries leave out is refused.
+    let refused = make(json!({
+        "entries": ["mcp-servers/team/issues"],
+        "tools": {"mcp-servers/team/wiki": ["read"]},
+    }))
+    .await;
+    assert_eq!(refused.status, 422, "{}", refused.text);
+    assert_eq!(fields(&refused), ["limits.tools[0]"]);
+
+    // Made, it shows what it was asked, in the answer and the list.
+    let made = make(json!({
+        "models": ["small-model"],
+        "entries": ["mcp-servers/team/wiki", "a2a-agents/team/helper"],
+        "tools": {"mcp-servers/team/wiki": ["read"]},
+    }))
+    .await;
+    assert_eq!(made.status, 201, "{}", made.text);
+    let shown = json!({
+        "models": ["small-model"],
+        "entries": [
+            {"entry": "mcp-servers/team/wiki"},
+            {"entry": "a2a-agents/team/helper"},
+        ],
+        "tools": [{"entry": "mcp-servers/team/wiki", "tools": ["read"]}],
+    });
+    assert_eq!(made.body["limits"], shown);
+    let listed = app.by(&dev, "GET", "/api/v1/me/keys", None).await;
+    let mine: Vec<&Value> = listed
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|k| k["id"] == made.body["id"])
+        .collect();
+    assert_eq!(mine[0]["limits"], shown);
+
+    // A server the environment drops stays in the list, as removed.
+    put_env(
+        &app,
+        "both",
+        json!({
+            "models": ["mock-model", "small-model"],
+            "mcp_servers": ["issues@team"],
+            "a2a_agents": ["helper@team"],
+        }),
+    )
+    .await;
+    let listed = app.by(&dev, "GET", "/api/v1/me/keys", None).await;
+    let mine: Vec<&Value> = listed
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|k| k["id"] == made.body["id"])
+        .collect();
+    assert_eq!(
+        mine[0]["limits"]["entries"],
+        json!([
+            {"entry": "mcp-servers/team/wiki", "removed": true},
+            {"entry": "a2a-agents/team/helper"},
+        ])
+    );
+    assert_eq!(
+        mine[0]["limits"]["tools"],
+        json!([{"entry": "mcp-servers/team/wiki", "tools": ["read"], "removed": true}])
+    );
+}

@@ -6,7 +6,9 @@ mod common;
 use std::path::Path;
 
 use common::{Harness, server};
-use sekisho_cli::commands::{Context, KeyAction, env_list, keys_act, keys_create, keys_list};
+use sekisho_cli::commands::{
+    Context, KeyAction, LimitFlags, env_list, keys_act, keys_create, keys_create_with, keys_list,
+};
 use sekisho_cli::config::{Dirs, ServerUrl, Vars};
 use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
 use sekisho_cli::output::Exit;
@@ -246,7 +248,7 @@ async fn a_key_is_shown_once_and_never_stored() {
         let listed = keys_list(&signed.context(), None, json).await.unwrap();
         assert!(listed.contains("ci"), "{listed}");
         assert!(!listed.contains(token), "{listed}");
-        let secret = token.rsplit('_').next().unwrap();
+        let secret = token.splitn(3, '_').nth(2).unwrap();
         assert!(!listed.contains(secret), "{listed}");
     }
     let listed: Value =
@@ -434,4 +436,88 @@ async fn a_key_made_with_personal_connections_says_so() {
     let row = |name: &str| table.lines().find(|l| l.contains(name)).unwrap();
     assert!(row("mine").contains("yes"), "{table}");
     assert!(row("plain").contains("no"), "{table}");
+}
+
+#[tokio::test]
+async fn a_key_asked_to_be_narrower_is_made_with_those_limits() {
+    let h = server().await;
+    let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
+    environments(&h, ada).await;
+    let ctx = signed.context();
+
+    // No flags is no limit.
+    let flags = LimitFlags::default();
+    assert_eq!(flags.to_json().unwrap(), None);
+    keys_create_with(&ctx, "pay", "open", None, false, &flags)
+        .await
+        .unwrap();
+    // `--models` names models the environment lists.
+    let narrow = LimitFlags {
+        models: Some(vec!["mock-model".into()]),
+        ..Default::default()
+    };
+    assert_eq!(
+        narrow.to_json().unwrap(),
+        Some(json!({"models": ["mock-model"]}))
+    );
+    keys_create_with(&ctx, "pay", "narrow", None, false, &narrow)
+        .await
+        .unwrap();
+    let listed: Value = serde_json::from_str(&keys_list(&ctx, None, true).await.unwrap()).unwrap();
+    let limits = |name: &str| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["name"] == name)
+            .unwrap()["limits"]
+            .clone()
+    };
+    assert_eq!(
+        limits("open"),
+        json!({"models": null, "entries": null, "tools": null})
+    );
+    assert_eq!(
+        limits("narrow"),
+        json!({"models": ["mock-model"], "entries": null, "tools": null})
+    );
+
+    // A model the environment doesn't list is refused, and no key is made.
+    let wrong = LimitFlags {
+        models: Some(vec!["gpt-9".into()]),
+        ..Default::default()
+    };
+    let e = keys_create_with(&ctx, "pay", "wrong", None, false, &wrong)
+        .await
+        .unwrap_err();
+    assert!(format!("{e:?}").contains("limits.models[0]"), "{e:?}");
+    let listed = keys_list(&ctx, None, true).await.unwrap();
+    assert!(!listed.contains("wrong"), "{listed}");
+
+    // `--tools` takes <path>=<tool>,<tool> and names a server once.
+    let tools = LimitFlags {
+        tools: vec![
+            "mcp-servers/s/a=read,list".into(),
+            "mcp-servers/s/b=write".into(),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        tools.to_json().unwrap(),
+        Some(json!({"tools": {
+            "mcp-servers/s/a": ["read", "list"],
+            "mcp-servers/s/b": ["write"],
+        }}))
+    );
+    for bad in [
+        vec!["no-equals"],
+        vec!["mcp-servers/s/a=x", "mcp-servers/s/a=y"],
+    ] {
+        let flags = LimitFlags {
+            tools: bad.into_iter().map(String::from).collect(),
+            ..Default::default()
+        };
+        let e = flags.to_json().unwrap_err();
+        assert_eq!(e.exit, Exit::Usage, "{e:?}");
+    }
 }

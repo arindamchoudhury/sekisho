@@ -16,7 +16,7 @@
 use sekisho_a2a::rules::MAX_BODY;
 use serde_json::{Map, Value, json};
 
-use super::mcp::{INSTRUCTIONS, SERVERS, SUBJECT, refusal};
+use super::mcp::{INSTRUCTIONS, SERVERS, SUBJECT, TOOLS, refusal};
 use super::{CLIENT_CREDENTIAL_HEADERS, ENV_HEADER, GATEWAY, MODEL_HEADER, Upstream, cel_string};
 use crate::{A2aAgentRoute, A2aRoute, GatewaySnapshot};
 
@@ -130,6 +130,7 @@ fn call_route(
             SUBJECT,
             SERVERS,
             INSTRUCTIONS,
+            TOOLS,
         ])
         .collect();
     let mut set = Map::new();

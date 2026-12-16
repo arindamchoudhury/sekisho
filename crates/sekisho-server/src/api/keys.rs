@@ -7,10 +7,11 @@ use std::collections::HashMap;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
 use sekisho_core::keys::{EnvKeyId, KeyState};
-use sekisho_core::names::EnvName;
-use sekisho_store::EnvKey;
-use serde::Serialize;
+use sekisho_core::names::{EnvName, ModelName};
+use sekisho_store::{EntryKey, EnvKey, FieldError, LimitsSpec, LimitsView};
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -46,6 +47,158 @@ pub struct KeyBody {
     revoked_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
+    /// What the key may reach beyond its environment (D337); each part is
+    /// `null` when the key has no limit of that kind.
+    limits: LimitsBody,
+}
+
+/// What a key is asked to be limited to (D337), by name. Left out or `null`
+/// is no limit; an empty list is nothing, never "all". Fixed when the key
+/// is made: rotate to change.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsInput {
+    /// Models the environment lists.
+    #[serde(default)]
+    models: Option<Vec<String>>,
+    /// `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`.
+    #[serde(default)]
+    entries: Option<Vec<String>>,
+    /// By `mcp-servers/<source>/<name>`, the server's own tool names.
+    #[serde(default)]
+    tools: Option<std::collections::BTreeMap<String, Vec<String>>>,
+}
+
+fn entry_key(field: String, path: &str) -> Result<EntryKey, FieldError> {
+    let bad = |why: &str| FieldError::new(field.clone(), format!("{path:?} {why}"));
+    let mut parts = path.split('/');
+    let (Some(kind), Some(source), Some(name), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(bad(
+            "isn't of the form mcp-servers/<source>/<name> or a2a-agents/<source>/<name>",
+        ));
+    };
+    let kind = EntryKind::from_path_segment(kind)
+        .filter(|k| matches!(k, EntryKind::McpServer | EntryKind::A2aAgent))
+        .ok_or_else(|| bad("must start with mcp-servers or a2a-agents"))?;
+    Ok(EntryKey {
+        kind,
+        source: SourceName::parse(source).map_err(|_| bad("has no valid source name"))?,
+        name: EntryName::parse(name).map_err(|_| bad("has no valid entry name"))?,
+    })
+}
+
+impl LimitsInput {
+    /// What the store checks, or every field that can't be read.
+    pub(super) fn spec(self) -> Result<LimitsSpec, ApiError> {
+        let mut errors = Vec::new();
+        let models = self.models.map(|models| {
+            models
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| match ModelName::parse(m) {
+                    Ok(m) => Some(m),
+                    Err(_) => {
+                        errors.push(FieldError::new(
+                            format!("limits.models[{i}]"),
+                            format!("{m:?} isn't a model name"),
+                        ));
+                        None
+                    }
+                })
+                .collect()
+        });
+        let entries = self.entries.map(|entries| {
+            entries
+                .iter()
+                .enumerate()
+                .filter_map(
+                    |(i, e)| match entry_key(format!("limits.entries[{i}]"), e) {
+                        Ok(k) => Some(k),
+                        Err(e) => {
+                            errors.push(e);
+                            None
+                        }
+                    },
+                )
+                .collect()
+        });
+        let tools = self.tools.map(|tools| {
+            tools
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, (path, names))| {
+                    match entry_key(format!("limits.tools[{i}]"), &path) {
+                        Ok(k) => Some((k, names)),
+                        Err(e) => {
+                            errors.push(e);
+                            None
+                        }
+                    }
+                })
+                .collect()
+        });
+        if errors.is_empty() {
+            Ok(LimitsSpec {
+                models,
+                entries,
+                tools,
+            })
+        } else {
+            Err(ApiError::Validation(errors))
+        }
+    }
+}
+
+/// A key's limits as shown.
+#[derive(Serialize)]
+pub struct LimitsBody {
+    models: Option<Vec<String>>,
+    entries: Option<Vec<EntryLimit>>,
+    tools: Option<Vec<ToolLimit>>,
+}
+
+/// An entry in a key's list; `removed` when the environment or the catalog
+/// no longer has it, so it matches nothing.
+#[derive(Serialize)]
+struct EntryLimit {
+    entry: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    removed: bool,
+}
+
+#[derive(Serialize)]
+struct ToolLimit {
+    entry: String,
+    tools: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    removed: bool,
+}
+
+impl From<LimitsView> for LimitsBody {
+    fn from(view: LimitsView) -> Self {
+        Self {
+            models: view.models,
+            entries: view.entries.map(|list| {
+                list.into_iter()
+                    .map(|e| EntryLimit {
+                        entry: e.entry,
+                        removed: e.removed,
+                    })
+                    .collect()
+            }),
+            tools: view.tools.map(|list| {
+                list.into_iter()
+                    .map(|t| ToolLimit {
+                        entry: t.entry,
+                        tools: t.tools,
+                        removed: t.removed,
+                    })
+                    .collect()
+            }),
+        }
+    }
 }
 
 /// A new key with its token, which is never shown again.
@@ -90,7 +243,14 @@ impl KeyBody {
             expires_at: k.expires_at,
             revoked_at: k.revoked_at,
             created_at: k.created_at,
+            limits: LimitsView::default().into(),
         }
+    }
+
+    /// With the key's limits as the store shows them.
+    pub(super) fn with_limits(mut self, view: LimitsView) -> Self {
+        self.limits = view.into();
+        self
     }
 
     /// Names the agent that owns the key and its creator's email.
@@ -128,13 +288,18 @@ pub async fn list(
         .into_iter()
         .map(|a| (a.id, a.name.to_string()))
         .collect();
+    let views = state.store().limits_views(&keys).await?;
     let mut body = Vec::new();
-    for k in keys {
+    for (k, view) in keys.into_iter().zip(views) {
         let email = emails.get(&k.owner).cloned();
         let agent = agents.get(&k.owner).cloned();
         let creator_email = k.creator.and_then(|c| emails.get(&c).cloned());
         let stands = creator_standing(&state, &k).await?;
-        body.push(KeyBody::new(k, email).labelled(agent, creator_email, stands));
+        body.push(
+            KeyBody::new(k, email)
+                .with_limits(view)
+                .labelled(agent, creator_email, stands),
+        );
     }
     Ok(Json(body))
 }

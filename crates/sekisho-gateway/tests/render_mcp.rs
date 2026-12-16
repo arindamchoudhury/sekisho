@@ -136,14 +136,46 @@ fn names(targets: &[Value]) -> Vec<&str> {
         .collect()
 }
 
+/// The inner route's `allow` rules: plain strings, as before D337.
 fn rules(doc: &Value, env: &str) -> Vec<String> {
     route_named(doc, &format!("mcp-{env}-inner"))["policies"]["mcpAuthorization"]["rules"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r.as_str().unwrap().to_owned())
+        .filter_map(|r| r.as_str().map(str::to_owned))
         .collect()
 }
+
+/// The inner route's `require` rules (D337), as `{ "require": "<CEL>" }`.
+fn requires(doc: &Value, env: &str) -> Vec<String> {
+    route_named(doc, &format!("mcp-{env}-inner"))["policies"]["mcpAuthorization"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| !r.is_string())
+        .map(|r| {
+            let object = r.as_object().unwrap();
+            assert_eq!(object.len(), 1, "{r}");
+            object["require"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+/// A key's limits, in the CEL the note (1.3) gives. `H` is the header, with a
+/// default so a request without it reaches only Sekisho's own server.
+const REQUIRE: &str = concat!(
+    r#"(has(mcp.tool) && mcp.tool.target == "sekisho")"#,
+    r#" || (has(mcp.prompt) && mcp.prompt.target == "sekisho")"#,
+    r#" || (has(mcp.resource) && mcp.resource.target == "sekisho")"#,
+    r#" || (has(mcp.task) && mcp.task.target == "sekisho")"#,
+    r#" || default(request.headers["x-sekisho-mcp-tools"], "").contains(",*,")"#,
+    r#" || (has(mcp.tool) && (default(request.headers["x-sekisho-mcp-tools"], "").contains("," + mcp.tool.target + "/*,")"#,
+    r#" || (mcp.tool.name.matches("^[A-Za-z0-9_.-]{1,128}$")"#,
+    r#" && default(request.headers["x-sekisho-mcp-tools"], "").contains("," + mcp.tool.target + "/" + mcp.tool.name + ","))))"#,
+    r#" || (has(mcp.prompt) && default(request.headers["x-sekisho-mcp-tools"], "").contains("," + mcp.prompt.target + "/*,"))"#,
+    r#" || (has(mcp.resource) && default(request.headers["x-sekisho-mcp-tools"], "").contains("," + mcp.resource.target + "/*,"))"#,
+    r#" || (has(mcp.task) && default(request.headers["x-sekisho-mcp-tools"], "").contains("," + mcp.task.target + "/*,"))"#,
+);
 
 fn listed(target: &str) -> String {
     format!(r#"("," + request.headers["x-sekisho-mcp"] + ",").contains(",{target},")"#)
@@ -165,7 +197,10 @@ fn an_environment_has_a_public_and_an_inner_route() {
         public["matches"],
         json!([{ "path": { "exact": "/env/team/mcp" } }])
     );
-    assert_eq!(public["backends"], json!([{ "host": "127.0.0.1:3001" }]));
+    assert_eq!(
+        public["backends"],
+        json!([{ "host": "127.0.0.1:3001", "policies": { "http": { "version": "HTTP/1.1" } } }])
+    );
     assert_eq!(
         public["policies"]["extAuthz"],
         json!({
@@ -177,6 +212,8 @@ fn an_environment_has_a_public_and_an_inner_route() {
                     "mcp": "response.headers[\"x-sekisho-mcp\"]",
                     // The hook may send none, which must not be an error.
                     "instructions": "default(response.headers[\"x-sekisho-instructions\"], \"\")",
+                    // Likewise: the hook sends it with every allowed answer.
+                    "tools": "default(response.headers[\"x-sekisho-mcp-tools\"], \"\")",
                 },
             } },
             "includeRequestHeaders": [
@@ -195,6 +232,7 @@ fn an_environment_has_a_public_and_an_inner_route() {
             "x-sekisho-subject": "extauthz.subject",
             "x-sekisho-mcp": "extauthz.mcp",
             "x-sekisho-instructions": "extauthz.instructions",
+            "x-sekisho-mcp-tools": "extauthz.tools",
         })
     );
     // The guard sees the whole request and every chunk of the answer (D262).
@@ -231,7 +269,8 @@ fn every_kind_of_target() {
     let removed_at_target = json!([
         "x-sekisho-subject",
         "x-sekisho-mcp",
-        "x-sekisho-instructions"
+        "x-sekisho-instructions",
+        "x-sekisho-mcp-tools"
     ]);
 
     let sekisho = &targets[0];
@@ -244,7 +283,7 @@ fn every_kind_of_target() {
                 "x-sekisho-subject": "request.headers[\"x-sekisho-subject\"]",
             } } },
             "requestHeaderModifier": {
-                "remove": ["x-sekisho-mcp", "x-sekisho-instructions"],
+                "remove": ["x-sekisho-mcp", "x-sekisho-instructions", "x-sekisho-mcp-tools"],
             },
         })
     );
@@ -359,6 +398,66 @@ fn rules_only_allow_what_the_person_and_the_allow_list_name() {
             .collect::<Vec<_>>()
     );
     assert_eq!(rules.len(), 4 + 1 + 4);
+}
+
+#[test]
+fn every_inner_route_has_the_one_require_rule_beside_the_allow_rules() {
+    // The rule is the same text whatever the environment has, so the config
+    // doesn't grow with the number of keys, agents or servers (D337).
+    let mut limited = open("limited");
+    limited.tools = Some(vec!["read".into()]);
+    let doc = rendered(vec![
+        route("a", vec![]),
+        route("b", every_kind()),
+        route("c", vec![limited, open("whole")]),
+    ]);
+    for env in ["a", "b", "c"] {
+        assert_eq!(requires(&doc, env), [REQUIRE], "{env}");
+        let rules = &route_named(&doc, &format!("mcp-{env}-inner"))["policies"]["mcpAuthorization"]
+            ["rules"];
+        // The require rule leads, so a reader sees the narrowing first; the
+        // allow rules follow, unchanged.
+        assert_eq!(rules[0], json!({ "require": REQUIRE }), "{env}");
+        assert!(rules.as_array().unwrap()[1..].iter().all(|r| r.is_string()));
+    }
+    let own = &rules(&doc, "a");
+    assert_eq!(own.len(), 4);
+    assert_eq!(rules(&doc, "b").len(), 4 + 4 * 4);
+    assert_eq!(rules(&doc, "c").len(), 4 + 1 + 4);
+}
+
+#[test]
+fn the_require_rule_appears_on_no_other_route() {
+    let doc = rendered(vec![route("a", every_kind())]);
+    for route in doc["routes"].as_array().unwrap() {
+        let name = route["name"].as_str().unwrap();
+        let text = route["policies"]["mcpAuthorization"].to_string();
+        assert_eq!(
+            text.contains("x-sekisho-mcp-tools"),
+            name == "mcp-a-inner",
+            "{name}"
+        );
+    }
+    assert_eq!(
+        doc["llm"]["policies"].get("mcpAuthorization"),
+        None,
+        "the model routes have no MCP rules"
+    );
+}
+
+#[test]
+fn the_require_rule_names_no_key_and_reads_only_the_header() {
+    let doc = rendered(vec![route("team", every_kind())]);
+    let rule = &requires(&doc, "team")[0];
+    assert!(!rule.contains("sek_"), "{rule}");
+    // Every read of the header has a default: a request without it reaches
+    // only Sekisho's own server.
+    assert_eq!(
+        rule.matches(r#"request.headers["x-sekisho-mcp-tools"]"#)
+            .count(),
+        rule.matches(r#"default(request.headers["x-sekisho-mcp-tools"], "")"#)
+            .count()
+    );
 }
 
 #[test]

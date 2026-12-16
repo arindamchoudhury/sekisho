@@ -84,7 +84,7 @@ Every error is JSON with an `error` code and a `message` for people:
 | `DELETE /api/v1/me/connections/{id}` | Remove one: `{"revoked"}` | [Connecting](mcp.md#connecting-your-accounts) |
 | `GET /api/v1/me/agents` | The agents you hold a level on, with your levels | [Agents](agents.md#the-routes) |
 | `GET /api/v1/me/environments` | The environments you may use | [Environments](environments-and-keys.md#the-environments-you-may-use) |
-| `GET`, `POST /api/v1/me/keys` | Your environment keys; make one | [Keys](environments-and-keys.md#environment-keys) |
+| `GET`, `POST /api/v1/me/keys` | Your environment keys; make one, with `limits` to narrow it | [Keys](environments-and-keys.md#environment-keys), [Narrower keys](environments-and-keys.md#narrower-keys) |
 | `POST /api/v1/me/keys/{id}/{suspend,resume,revoke}` | Change one of your keys | [Keys](environments-and-keys.md#environment-keys) |
 | `GET /api/v1/me/environments/{name}/connections` | Each server of an environment you may use that signs people in, with your connection or `null` | [Connecting](mcp.md#connecting-your-accounts) |
 | `GET /api/v1/me/environments/{name}/delivery` | Everything `sekisho use` installs for an environment you may use, or your key's environment | [What `sekisho use` reads](environments-and-keys.md#what-sekisho-use-reads) |

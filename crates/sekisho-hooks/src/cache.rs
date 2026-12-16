@@ -12,6 +12,7 @@ use sekisho_core::access::{Access, can_use, is_admin};
 use sekisho_core::agents::{AccessGrant, AgentLevel, creator_keeps_key, held};
 use sekisho_core::caller_token::CallerKind;
 use sekisho_core::formats::ProviderKind;
+use sekisho_core::key_limits::{KeyLimits, Reach, Reachable, reach};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{PublicKey, SessionClaims};
@@ -49,6 +50,9 @@ pub struct CachedKey {
     /// the agent and use the environment for the key to work: see
     /// [`AuthCache::key_refusal`]. `None` for everyone else's keys.
     pub creator: Option<Uuid>,
+    /// What the key is limited to beyond its environment (D337); no limit
+    /// for a key that has none. Boxed to keep the enum small.
+    pub limits: Box<KeyLimits>,
 }
 
 /// What the hooks need to know about a person.
@@ -230,6 +234,7 @@ impl AuthCache {
                     revoked: key.revoked_at.is_some(),
                     personal_connections: key.personal_connections,
                     creator: key.creator,
+                    limits: Box::new(key.limits),
                 };
                 (key.id, cached)
             })
@@ -341,6 +346,16 @@ impl AuthCache {
     /// cache doesn't know fails closed. The one judgment the route, the
     /// card, the tools and a running call all use.
     pub fn may_call(&self, caller: &Caller, entry: &EnvAgent) -> bool {
+        // A key limited to some servers and agents reaches only those, a
+        // limit that only narrows (D337). A key the cache doesn't know fails
+        // closed.
+        if let Some(id) = &caller.key
+            && !self
+                .key(id)
+                .is_some_and(|key| key.limits.allows_entry(entry.entry_id))
+        {
+            return false;
+        }
         let Some(linked) = entry.linked else {
             return true;
         };
@@ -571,6 +586,29 @@ impl AuthCache {
             .collect();
         servers.sort_by(|a, b| a.0.cmp(&b.0));
         servers
+    }
+
+    /// What `user` reaches on the environment's MCP endpoint now (D337):
+    /// the servers they can use, narrowed by the key's limits (`None` for a
+    /// session, which is never narrowed).
+    pub fn mcp_reach(
+        &self,
+        key: Option<&CachedKey>,
+        env: &EnvName,
+        user: Uuid,
+        personal: bool,
+    ) -> Reach {
+        let usable =
+            self.usable_servers(env, user, personal, |s| Some((s.entry_id, s.tools.clone())));
+        let servers: Vec<Reachable<'_>> = usable
+            .iter()
+            .map(|(target, (entry, tools))| Reachable {
+                target,
+                entry: *entry,
+                env_tools: tools.as_deref(),
+            })
+            .collect();
+        reach(key.map(|k| &*k.limits), &servers)
     }
 
     /// The names of the environment's MCP servers `user` can use now, sorted:

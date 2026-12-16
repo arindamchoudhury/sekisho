@@ -13,10 +13,11 @@ use sekisho_catalog::delivery::{
     Registries,
 };
 use sekisho_catalog::model::{EntrySpec, McpRuntime};
+use sekisho_catalog::names::EntryKind;
 use sekisho_core::access::can_use;
 use sekisho_core::formats::{ClientApi, reaches};
 use sekisho_core::names::EnvName;
-use sekisho_store::{Delivered, Environment, StoreError};
+use sekisho_store::{Delivered, Environment, LimitsView, StoreError};
 use uuid::Uuid;
 
 use super::ApiError;
@@ -53,6 +54,74 @@ fn installable(catalog: &[Delivered]) -> impl Iterator<Item = (&Delivered, Uuid)
         .filter_map(|d| d.revision.map(|r| (d, r)))
 }
 
+/// What the key the caller used is limited to (D337); `None` for a person,
+/// who is never limited here, and for a key without limits.
+async fn key_limits(
+    state: &AppState,
+    principal: &Principal,
+) -> Result<Option<LimitsView>, ApiError> {
+    let Principal::Key { id, .. } = principal else {
+        return Ok(None);
+    };
+    // A key that no longer exists reads nothing.
+    let Some((key, _)) = state.store().find_key(id).await? else {
+        return Err(ApiError::NotFound);
+    };
+    let mut views = state
+        .store()
+        .limits_views(std::slice::from_ref(&key))
+        .await?;
+    let view = views.remove(0);
+    Ok((view.models.is_some() || view.entries.is_some() || view.tools.is_some()).then_some(view))
+}
+
+/// The address a key's limits name an entry by.
+fn entry_path(d: &Delivered) -> String {
+    format!(
+        "{}/{}/{}",
+        d.key.kind.path_segment(),
+        d.key.source,
+        d.key.name
+    )
+}
+
+/// What a key that lists entries or tools reaches of one delivered entry:
+/// the entry itself, and an MCP server's tools narrowed to the key's.
+/// `None` leaves the entry out. A limit only narrows (D337): an entry the
+/// key doesn't list is out, and a tool the environment doesn't allow stays
+/// out; an empty overlap leaves none.
+fn narrowed(
+    view: &LimitsView,
+    d: &Delivered,
+    tools: Option<Vec<String>>,
+) -> Option<Option<Vec<String>>> {
+    let path = entry_path(d);
+    let mcp_or_a2a = matches!(d.key.kind, EntryKind::McpServer | EntryKind::A2aAgent);
+    if !mcp_or_a2a {
+        return Some(tools);
+    }
+    if let Some(entries) = &view.entries
+        && !entries.iter().any(|e| !e.removed && e.entry == path)
+    {
+        return None;
+    }
+    let Some(limited) = view
+        .tools
+        .iter()
+        .flatten()
+        .find(|t| !t.removed && t.entry == path)
+    else {
+        return Some(tools);
+    };
+    Some(Some(match tools {
+        Some(env) => env
+            .into_iter()
+            .filter(|t| limited.tools.contains(t))
+            .collect(),
+        None => limited.tools.clone(),
+    }))
+}
+
 /// The environment's MCP endpoint, when it has a remote server or an
 /// agent to serve, with each tool's pre-registered client by adapter name
 /// (`sekisho-claude-code` for `claude-code`).
@@ -79,11 +148,20 @@ pub async fn delivery(
 ) -> Result<Json<Delivery>, ApiError> {
     let environment = readable(&state, &principal, &name).await?;
     let store = state.store();
+    let limits = key_limits(&state, &principal).await?;
     let catalog = store.environment_catalog(environment.id).await?;
     let ids: Vec<Uuid> = installable(&catalog).map(|(_, r)| r).collect();
     let mut revisions = store.revisions(&ids).await?;
     let mut entries = Vec::with_capacity(ids.len());
     for (d, id) in installable(&catalog) {
+        // A key limited to some servers, agents or tools gets only those.
+        let tools = match &limits {
+            Some(view) => match narrowed(view, d, d.tools.clone()) {
+                Some(tools) => tools,
+                None => continue,
+            },
+            None => d.tools.clone(),
+        };
         let revision = revisions.remove(&id).ok_or_else(|| {
             tracing::error!(revision = %id, "an applied revision is missing");
             ApiError::Internal
@@ -99,7 +177,7 @@ pub async fn delivery(
             commit: revision.commit,
             digest: revision.digest,
             applied_at,
-            tools: d.tools.clone(),
+            tools,
             spec: revision.spec,
             files: revision
                 .files
@@ -126,6 +204,12 @@ pub async fn delivery(
         .environment_models(environment.id)
         .await?
         .into_iter()
+        .filter(|m| {
+            limits
+                .as_ref()
+                .and_then(|l| l.models.as_ref())
+                .is_none_or(|allowed| allowed.iter().any(|a| a == m.name.as_str()))
+        })
         .map(|m| DeliveredModel {
             apis: ClientApi::ALL
                 .into_iter()
@@ -135,6 +219,15 @@ pub async fn delivery(
         })
         .collect();
     let registries = store.package_registries().await?;
+    // A default the key may not use is no default.
+    let allowed = |m: Option<sekisho_core::names::ModelName>| {
+        m.filter(|m| {
+            limits
+                .as_ref()
+                .and_then(|l| l.models.as_ref())
+                .is_none_or(|allowed| allowed.iter().any(|a| a == m.as_str()))
+        })
+    };
     let defaults = environment.effective_defaults;
     let name = environment.spec.name;
     let gateway_url = format!(
@@ -150,10 +243,10 @@ pub async fn delivery(
             revision: String::new(),
             models,
             defaults: Defaults {
-                anthropic: defaults.anthropic,
-                openai: defaults.openai,
-                gemini: defaults.gemini,
-                small: defaults.small,
+                anthropic: allowed(defaults.anthropic),
+                openai: allowed(defaults.openai),
+                gemini: allowed(defaults.gemini),
+                small: allowed(defaults.small),
             },
             entries,
             quarantined,
