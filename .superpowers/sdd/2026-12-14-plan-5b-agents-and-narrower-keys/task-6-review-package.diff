@@ -1,0 +1,2517 @@
+diff --git a/crates/sekisho-auth/tests/exchange.rs b/crates/sekisho-auth/tests/exchange.rs
+index 2b0e474..f7800f5 100644
+--- a/crates/sekisho-auth/tests/exchange.rs
++++ b/crates/sekisho-auth/tests/exchange.rs
+@@ -5,7 +5,7 @@ mod common;
+ 
+ use axum::http::{StatusCode, header};
+ use common::app::*;
+-use sekisho_core::caller_token::{self, CallerClaims};
++use sekisho_core::caller_token::{self, CallerClaims, CallerKind};
+ use sekisho_core::names::EnvName;
+ use sekisho_core::session_token::{SessionClaims, issue};
+ use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
+@@ -293,7 +293,15 @@ async fn no_other_kind_of_token_is_a_subject() {
+         .unwrap();
+     let caller = caller_token::issue(
+         &key,
+-        &CallerClaims::new(ISSUER, &mine.sub, "dev", None, "sekisho", t.now()),
++        &CallerClaims::new(
++            ISSUER,
++            &mine.sub,
++            CallerKind::Person,
++            "dev",
++            None,
++            "sekisho",
++            t.now(),
++        ),
+     );
+     // Task 9's subject token.
+     let subject = subject_token::issue(
+diff --git a/crates/sekisho-core/src/caller_token.rs b/crates/sekisho-core/src/caller_token.rs
+index 37bdede..f0763a2 100644
+--- a/crates/sekisho-core/src/caller_token.rs
++++ b/crates/sekisho-core/src/caller_token.rs
+@@ -3,8 +3,14 @@
+ //! JWT (D327) signed with the session keys, so an agent checks it against
+ //! Sekisho's JWKS; for a minute or so after an upgrade the key that signs may
+ //! still be an Ed25519 one, and the header's `alg` says which. It lives 120
+-//! seconds, is for one agent (`aud` is the entry's URL) and holds the user ID
+-//! and environment, plus the key's ID for a key: no email, name or groups.
++//! seconds, is for one agent (`aud` is the entry's URL) and holds the caller's
++//! ID, whether the caller is a `person` or an `agent` (`kind`, D341) and the
++//! environment, plus the key's ID for a key: no email, name or groups. For a
++//! person acting as an agent it will also hold `act` (RFC 8693, D342), which
++//! nothing makes yet.
++//!
++//! A token with no `kind` is refused by [`verify`]: it can't say whether the
++//! caller is a person or an agent, and Sekisho fails closed (D341).
+ //!
+ //! Its header `typ` is `sekisho-caller+jwt`, not `JWT`, so Sekisho's own
+ //! [`session_token::verify`] and [`session_token::verify_for_resource`]
+@@ -25,13 +31,49 @@ pub const CALLER_LIFETIME: Duration = Duration::seconds(120);
+ /// What sets it apart from every other token Sekisho signs.
+ pub const TYP: &str = "sekisho-caller+jwt";
+ 
++/// What kind of caller a token names (D341). An agent builder keeps each
++/// caller's memory and tasks apart by `sub`, and may treat an agent caller
++/// differently from a person.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum CallerKind {
++    /// A person, by their session or a key of theirs.
++    Person,
++    /// An agent of Sekisho's, by a key it owns.
++    Agent,
++}
++
++impl CallerKind {
++    /// As the claim spells it.
++    pub fn as_str(self) -> &'static str {
++        match self {
++            CallerKind::Person => "person",
++            CallerKind::Agent => "agent",
++        }
++    }
++}
++
++/// The person behind a caller that acts as an agent (RFC 8693 `act`, D342).
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub struct Actor {
++    /// The person's user ID.
++    pub sub: String,
++}
++
+ /// What a caller token says.
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct CallerClaims {
+     /// `SEKISHO_PUBLIC_URL`.
+     pub iss: String,
+-    /// The person's user ID.
++    /// The caller's user ID: a person's, or an agent's.
+     pub sub: String,
++    /// Whether `sub` is a person or an agent. A token without it doesn't
++    /// verify.
++    pub kind: CallerKind,
++    /// The person acting as the agent `sub`, when there is one. Left out
++    /// otherwise.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub act: Option<Actor>,
+     /// The agent's URL, as its catalog entry has it.
+     pub aud: String,
+     /// The environment the call was made in.
+@@ -46,10 +88,12 @@ pub struct CallerClaims {
+ }
+ 
+ impl CallerClaims {
+-    /// The claims for a call made at `now`: 120 seconds, a new `jti`.
++    /// The claims for a call by `user`, a `kind`, made at `now`: 120 seconds,
++    /// a new `jti`, no `act`.
+     pub fn new(
+         issuer: &str,
+         user: &str,
++        kind: CallerKind,
+         env: &str,
+         key: Option<&str>,
+         audience: &str,
+@@ -58,6 +102,8 @@ impl CallerClaims {
+         Self {
+             iss: issuer.to_owned(),
+             sub: user.to_owned(),
++            kind,
++            act: None,
+             aud: audience.to_owned(),
+             env: env.to_owned(),
+             key: key.map(str::to_owned),
+@@ -138,7 +184,7 @@ mod tests {
+     }
+ 
+     fn claims(key: Option<&str>) -> CallerClaims {
+-        CallerClaims::new(ISSUER, USER, "dev", key, AGENT, now())
++        CallerClaims::new(ISSUER, USER, CallerKind::Person, "dev", key, AGENT, now())
+     }
+ 
+     #[test]
+@@ -163,7 +209,10 @@ mod tests {
+             .map(String::as_str)
+             .collect();
+         names.sort();
+-        assert_eq!(names, ["aud", "env", "exp", "iat", "iss", "jti", "sub"]);
++        assert_eq!(
++            names,
++            ["aud", "env", "exp", "iat", "iss", "jti", "kind", "sub"]
++        );
+         assert_eq!(body["iss"], ISSUER);
+         assert_eq!(body["sub"], USER);
+         assert_eq!(body["aud"], AGENT);
+@@ -188,7 +237,9 @@ mod tests {
+         names.sort();
+         assert_eq!(
+             names,
+-            ["aud", "env", "exp", "iat", "iss", "jti", "key", "sub"]
++            [
++                "aud", "env", "exp", "iat", "iss", "jti", "key", "kind", "sub"
++            ]
+         );
+         assert_eq!(body["key"], "ek_abc");
+         let c = verify(&token, only(&key), ISSUER, AGENT, now()).unwrap();
+@@ -399,7 +450,15 @@ mod tests {
+         let resource = "https://sekisho.test/env/dev/mcp/builtin";
+         let token = issue(
+             &key,
+-            &CallerClaims::new(ISSUER, USER, "dev", None, resource, now()),
++            &CallerClaims::new(
++                ISSUER,
++                USER,
++                CallerKind::Person,
++                "dev",
++                None,
++                resource,
++                now(),
++            ),
+         );
+         assert_eq!(
+             session_token::verify_for_resource(&token, only(&key), ISSUER, resource, now()),
+@@ -412,11 +471,89 @@ mod tests {
+         // Even with the audience Sekisho's own tokens have.
+         let own = issue(
+             &key,
+-            &CallerClaims::new(ISSUER, USER, "dev", None, session_token::AUDIENCE, now()),
++            &CallerClaims::new(
++                ISSUER,
++                USER,
++                CallerKind::Person,
++                "dev",
++                None,
++                session_token::AUDIENCE,
++                now(),
++            ),
+         );
+         assert_eq!(
+             session_token::verify(&own, only(&key), ISSUER, now()),
+             Err(TokenError::Invalid)
+         );
+     }
++
++    fn signed_body(key: &SigningKey, body: &serde_json::Value) -> String {
++        let header = json!({"alg": "ES384", "typ": TYP, "kid": key.kid()});
++        let part = |v: &serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
++        let message = format!("{}.{}", part(&header), part(body));
++        let signature =
++            jsonwebtoken::crypto::sign(message.as_bytes(), &key.encoding_key(), key.alg().jwt())
++                .unwrap();
++        format!("{message}.{signature}")
++    }
++
++    #[test]
++    fn the_kind_is_a_person_or_an_agent_and_survives_the_round_trip() {
++        let key = SigningKey::generate();
++        for kind in [CallerKind::Person, CallerKind::Agent] {
++            let issued = CallerClaims::new(ISSUER, USER, kind, "dev", None, AGENT, now());
++            let token = issue(&key, &issued);
++            assert_eq!(unverified_claims(&token).unwrap()["kind"], kind.as_str());
++            let verified = verify(&token, only(&key), ISSUER, AGENT, now()).unwrap();
++            assert_eq!(verified.kind, kind);
++            assert_eq!(verified.act, None);
++        }
++    }
++
++    #[test]
++    fn act_is_left_out_unless_given_and_is_read_back() {
++        let key = SigningKey::generate();
++        let plain = unverified_claims(&issue(&key, &claims(None))).unwrap();
++        assert!(plain.get("act").is_none(), "{plain}");
++        let mut acting =
++            CallerClaims::new(ISSUER, USER, CallerKind::Agent, "dev", None, AGENT, now());
++        acting.act = Some(Actor { sub: "p1".into() });
++        let token = issue(&key, &acting);
++        assert_eq!(
++            unverified_claims(&token).unwrap()["act"],
++            json!({"sub": "p1"})
++        );
++        assert_eq!(
++            verify(&token, only(&key), ISSUER, AGENT, now()).unwrap(),
++            acting
++        );
++    }
++
++    #[test]
++    fn a_token_without_a_kind_or_with_another_one_is_refused() {
++        let key = SigningKey::generate();
++        let good = serde_json::to_value(claims(None)).unwrap();
++        assert!(verify(&signed_body(&key, &good), only(&key), ISSUER, AGENT, now()).is_ok());
++        let mut without = good.clone();
++        without.as_object_mut().unwrap().remove("kind");
++        assert_eq!(
++            verify(
++                &signed_body(&key, &without),
++                only(&key),
++                ISSUER,
++                AGENT,
++                now()
++            ),
++            Err(TokenError::Invalid)
++        );
++        for other in [json!("service"), json!("Person"), json!(null), json!(1)] {
++            let mut body = good.clone();
++            body["kind"] = other.clone();
++            assert_eq!(
++                verify(&signed_body(&key, &body), only(&key), ISSUER, AGENT, now()),
++                Err(TokenError::Invalid),
++                "{other}"
++            );
++        }
++    }
+ }
+diff --git a/crates/sekisho-gateway/src/snapshot.rs b/crates/sekisho-gateway/src/snapshot.rs
+index 06b51cc..27401c9 100644
+--- a/crates/sekisho-gateway/src/snapshot.rs
++++ b/crates/sekisho-gateway/src/snapshot.rs
+@@ -227,6 +227,7 @@ pub async fn build_snapshot(
+                     .card
+                     .as_deref()
+                     .and_then(|pinned| served_card(pinned, &agent.url, &route_url, issuer).ok());
++                let caller_identity = agent.caller_identity();
+                 Some(A2aAgentRoute {
+                     credential: credentials.get(&agent.entry_id).map(|c| A2aCredential {
+                         header: c.header.clone(),
+@@ -234,7 +235,7 @@ pub async fn build_snapshot(
+                     }),
+                     target: agent.target,
+                     url: interface.url,
+-                    caller_identity: agent.caller_identity,
++                    caller_identity,
+                     card,
+                 })
+             })
+diff --git a/crates/sekisho-hooks/src/a2a.rs b/crates/sekisho-hooks/src/a2a.rs
+index 7434ea3..7150d17 100644
+--- a/crates/sekisho-hooks/src/a2a.rs
++++ b/crates/sekisho-hooks/src/a2a.rs
+@@ -12,7 +12,7 @@ use std::sync::Arc;
+ use sekisho_a2a::rules::{
+     A2aRefusal, A2aVersion, TaskIds, answer_ids, inspect, named_ids, request_id,
+ };
+-use sekisho_core::caller_token::{self, CallerClaims};
++use sekisho_core::caller_token::{self, CallerClaims, CallerKind};
+ use sekisho_core::keys::EnvKeyId;
+ use sekisho_core::names::EnvName;
+ use sekisho_core::secret_box::SecretBox;
+@@ -98,11 +98,13 @@ impl CallerSigner {
+     }
+ 
+     /// A token for `audience`, the agent's URL. `None` when there is no key.
++    #[allow(clippy::too_many_arguments)]
+     pub async fn sign(
+         &self,
+         store: &Store,
+         issuer: &str,
+         caller: &Caller,
++        kind: CallerKind,
+         env: &EnvName,
+         audience: &str,
+         now: OffsetDateTime,
+@@ -111,6 +113,7 @@ impl CallerSigner {
+         let claims = CallerClaims::new(
+             issuer,
+             &caller.user.to_string(),
++            kind,
+             env.as_str(),
+             caller.key.as_ref().map(EnvKeyId::as_str),
+             audience,
+@@ -138,10 +141,19 @@ pub async fn admit(
+     let Some(interface) = agent.callable().cloned() else {
+         return Err(A2aDenied::NotFound);
+     };
++    // Before anything else about the request is looked at, so nothing in
++    // the answer tells a caller without Call from a caller of an agent that
++    // isn't there (D341).
++    if !state.cache.may_call(caller, &agent) {
++        return Err(A2aDenied::NotFound);
++    }
++    let Some(kind) = state.cache.user(&caller.user).map(|user| user.kind()) else {
++        return Err(A2aDenied::Unavailable);
++    };
+     if body.len() > MAX_BODY {
+         return Err(A2aDenied::TooLarge);
+     }
+-    let (call, value) = inspect(body, agent.caller_identity).map_err(A2aDenied::Refused)?;
++    let (call, value) = inspect(body, agent.caller_identity()).map_err(A2aDenied::Refused)?;
+     if call.version != interface.version {
+         return Err(A2aDenied::Refused(A2aRefusal::MethodNotAllowed));
+     }
+@@ -160,7 +172,7 @@ pub async fn admit(
+             return Err(A2aDenied::Unavailable);
+         }
+     }
+-    let caller_token = if agent.caller_identity {
++    let caller_token = if agent.caller_identity() {
+         let token = state
+             .a2a
+             .signer
+@@ -168,6 +180,7 @@ pub async fn admit(
+                 &state.store,
+                 state.cache.issuer(),
+                 caller,
++                kind,
+                 env,
+                 &agent.url,
+                 now,
+@@ -180,6 +193,19 @@ pub async fn admit(
+     } else {
+         None
+     };
++    // One event per admitted call (D345): who, of what kind, with which key,
++    // and the agent. Never a token or a secret.
++    tracing::info!(
++        target: "audit",
++        action = "a2a.call",
++        caller = %caller.user,
++        kind = kind.as_str(),
++        key = caller.key.as_ref().map_or("none", EnvKeyId::as_str),
++        environment = env.as_str(),
++        agent = target,
++        sekisho_agent = state.cache.linked_agent_name(&agent).unwrap_or_default(),
++        "a2a call"
++    );
+     Ok(Admitted {
+         entry: agent,
+         caller_token,
+diff --git a/crates/sekisho-hooks/src/a2a_guard.rs b/crates/sekisho-hooks/src/a2a_guard.rs
+index b102b17..b903891 100644
+--- a/crates/sekisho-hooks/src/a2a_guard.rs
++++ b/crates/sekisho-hooks/src/a2a_guard.rs
+@@ -11,7 +11,8 @@
+ //! client.
+ //!
+ //! The stream also ends when the agent stops being listed or callable (a
+-//! quarantine, a changed card) or its interface changes.
++//! quarantine, a changed card) or its interface changes, or when the caller
++//! no longer holds Call on the Sekisho agent the entry is the address of.
+ 
+ use sekisho_a2a::rules::A2aVersion;
+ use sekisho_core::names::EnvName;
+@@ -30,6 +31,7 @@ use uuid::Uuid;
+ use crate::a2a::remember_ids;
+ use crate::cache::AuthCache;
+ use crate::extproc::{answer, header, immediate};
++use crate::mcp_guard::Caller;
+ 
+ /// The most of one JSON answer that is held to be read.
+ const MOST_HELD: usize = 8 * 1024 * 1024;
+@@ -86,7 +88,13 @@ impl A2aStream {
+             && current
+                 .callable()
+                 .is_some_and(|i| i.version == self.version);
+-        (!same).then_some("agent_removed")
++        // The caller lost Call on the agent the entry is the address of
++        // (D341), or the link was made after the call began.
++        let caller = Caller {
++            user: self.user,
++            key: None,
++        };
++        (!(same && cache.may_call(&caller, &current))).then_some("agent_removed")
+     }
+ 
+     pub async fn handle(&mut self, store: &Store, now: OffsetDateTime, message: Message) -> Step {
+diff --git a/crates/sekisho-hooks/src/authz.rs b/crates/sekisho-hooks/src/authz.rs
+index 3172e7c..9622806 100644
+--- a/crates/sekisho-hooks/src/authz.rs
++++ b/crates/sekisho-hooks/src/authz.rs
+@@ -497,11 +497,17 @@ async fn decide_a2a(
+     if *method != wanted {
+         return Decision::A2a(A2aDenied::NotFound);
+     }
++    let caller = Caller {
++        user: payer.person,
++        key: payer.key.clone(),
++    };
+     if card {
++        // The card is shown only to those who may call the agent; to anyone
++        // else the answer is the one for an agent that isn't there (D341).
+         let callable = state
+             .cache
+             .a2a_agent(&env, agent.as_str())
+-            .is_some_and(|a| a.callable().is_some());
++            .is_some_and(|a| a.callable().is_some() && state.cache.may_call(&caller, &a));
+         return if callable {
+             Decision::Allow { payer, env }
+         } else {
+@@ -513,10 +519,6 @@ async fn decide_a2a(
+         Body::None => &[],
+         Body::TooLarge => return Decision::A2a(A2aDenied::TooLarge),
+     };
+-    let caller = Caller {
+-        user: payer.person,
+-        key: payer.key.clone(),
+-    };
+     match admit(state, &env, agent.as_str(), &caller, bytes, now).await {
+         Ok(admitted) => Decision::AllowA2a {
+             payer,
+diff --git a/crates/sekisho-hooks/src/cache.rs b/crates/sekisho-hooks/src/cache.rs
+index 6e319ff..fcae059 100644
+--- a/crates/sekisho-hooks/src/cache.rs
++++ b/crates/sekisho-hooks/src/cache.rs
+@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+ use std::time::Duration;
+ 
+-use sekisho_core::access::{Access, can_use};
+-use sekisho_core::agents::{AccessGrant, creator_keeps_key};
++use sekisho_core::access::{Access, can_use, is_admin};
++use sekisho_core::agents::{AccessGrant, AgentLevel, creator_keeps_key, held};
++use sekisho_core::caller_token::CallerKind;
+ use sekisho_core::formats::ProviderKind;
+ use sekisho_core::keys::EnvKeyId;
+ use sekisho_core::names::EnvName;
+@@ -22,6 +23,8 @@ use tokio::task::JoinHandle;
+ use tokio_stream::StreamExt;
+ use uuid::Uuid;
+ 
++use crate::mcp_guard::Caller;
++
+ /// How often the cache reloads even without notifications, in case one was
+ /// lost.
+ pub const SAFETY_NET: Duration = Duration::from_secs(30);
+@@ -60,6 +63,17 @@ pub struct CachedUser {
+     pub agent: Option<String>,
+ }
+ 
++impl CachedUser {
++    /// What kind of principal this is, as a caller token names it.
++    pub fn kind(&self) -> CallerKind {
++        if self.agent.is_some() {
++            CallerKind::Agent
++        } else {
++            CallerKind::Person
++        }
++    }
++}
++
+ /// What the hooks need to know about an environment.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct CachedEnvironment {
+@@ -319,6 +333,37 @@ impl AuthCache {
+             .map(|(_, user)| user.clone())
+     }
+ 
++    /// Whether `caller` may call the entry (D341): always when the entry
++    /// isn't a Sekisho agent's address, otherwise only a person who holds
++    /// Call on that agent (an admin, or a member of an admin group, holds
++    /// every level). An agent principal, meaning a key owned by an agent,
++    /// never may, whatever it or its groups were granted, and a caller the
++    /// cache doesn't know fails closed. The one judgment the route, the
++    /// card, the tools and a running call all use.
++    pub fn may_call(&self, caller: &Caller, entry: &EnvAgent) -> bool {
++        let Some(linked) = entry.linked else {
++            return true;
++        };
++        let Some(user) = self.user(&caller.user) else {
++            return false;
++        };
++        if user.agent.is_some() {
++            return false;
++        }
++        let data = self.data();
++        let grants = data
++            .agent_grants
++            .get(&linked)
++            .map_or(&[][..], Vec::as_slice);
++        let admin = is_admin(user.admin_mark, &user.access, &self.admin_groups);
++        held(grants, user.id, &user.access, admin).contains(&AgentLevel::Call)
++    }
++
++    /// The name of the Sekisho agent an entry is the address of, if any.
++    pub fn linked_agent_name(&self, entry: &EnvAgent) -> Option<String> {
++        self.user(&entry.linked?)?.agent
++    }
++
+     /// The user, read from the database once if the cache doesn't have them
+     /// yet (they signed in since the last reload); kept until the next
+     /// reload. `None` for an unknown user.
+diff --git a/crates/sekisho-hooks/tests/a2a.rs b/crates/sekisho-hooks/tests/a2a.rs
+index 3e8bcca..84e8809 100644
+--- a/crates/sekisho-hooks/tests/a2a.rs
++++ b/crates/sekisho-hooks/tests/a2a.rs
+@@ -10,9 +10,10 @@ use sekisho_catalog::card::check_card;
+ use sekisho_catalog::model::{A2aAgentSpec, CheckedEntry, EntrySpec};
+ use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
+ use sekisho_catalog::source::{Folder, SourceUrl};
+-use sekisho_core::caller_token;
++use sekisho_core::agents::{AgentLevel, Subject};
++use sekisho_core::caller_token::{self, CallerKind};
+ use sekisho_core::keys::EnvKeyId;
+-use sekisho_core::names::EnvName;
++use sekisho_core::names::{AgentName, EnvName, GroupName};
+ use sekisho_core::secret_box::SecretBox;
+ use sekisho_core::subject_token::SubjectKey;
+ use sekisho_hooks::a2a::{CallerSigner, MAX_BODY};
+@@ -32,8 +33,8 @@ use sekisho_proto::ext_proc::{
+     HeaderMap, HttpBody, HttpHeaders, ProcessingRequest, ProcessingResponse,
+ };
+ use sekisho_store::{
+-    EnvAgent, EnvironmentSpec, FoundEntry, IdsAdmitted, NewSource, Store, SyncFound, SyncOutcome,
+-    SyncRecord,
++    EntryKey, EnvAgent, EnvironmentSpec, FoundEntry, IdsAdmitted, NewSource, Store, SyncFound,
++    SyncOutcome, SyncRecord,
+ };
+ use sekisho_testkit::TestStore;
+ use sekisho_testkit::people::{person, rebound, session_token};
+@@ -145,7 +146,8 @@ async fn environment(store: &Store, name: &str, agents: &[&str]) -> Uuid {
+     store
+         .upsert_environment(
+             EnvironmentSpec {
+-                access_groups: vec!["github/eng".into()],
++                // `bots` is the group the tests of agents as callers use.
++                access_groups: vec!["github/eng".into(), "bots".into()],
+                 a2a_agents: agents.iter().map(|a| EntryRef::parse(a).unwrap()).collect(),
+                 ..EnvironmentSpec::new(EnvName::parse(name).unwrap())
+             },
+@@ -183,6 +185,9 @@ struct Rig {
+     client: ExternalProcessorClient<Channel>,
+     store: TestStore,
+     env_id: Uuid,
++    cache: Arc<AuthCache>,
++    /// Made the catalog and the environments.
++    admin: Uuid,
+     ana: Uuid,
+     ana_key: EnvKeyId,
+     ana_token: String,
+@@ -195,6 +200,11 @@ struct Rig {
+ }
+ 
+ async fn rig() -> Rig {
++    rig_with(&[]).await
++}
++
++/// A rig whose hooks take members of `admin_groups` for admins.
++async fn rig_with(admin_groups: &[&str]) -> Rig {
+     let (store, secret_box) = sekisho_testkit::store().await;
+     catalog(
+         &store,
+@@ -215,6 +225,7 @@ async fn rig() -> Rig {
+     )
+     .await;
+     let env_id = environment(&store, "data-team", &["weather", "who", "legacy", "blank"]).await;
++    let admin = person(&store, "admin@example.com", &["eng"]).await;
+     environment(&store, "ml-team", &["elsewhere"]).await;
+     let env = EnvName::parse("data-team").unwrap();
+     let expires = OffsetDateTime::now_utc() + time::Duration::days(1);
+@@ -237,9 +248,14 @@ async fn rig() -> Rig {
+     )
+     .await;
+ 
+-    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+-        .await
+-        .unwrap();
++    let cache = AuthCache::load_with_admin_groups(
++        &store,
++        ISSUER.into(),
++        ISSUER.into(),
++        admin_groups.iter().map(|g| (*g).to_owned()).collect(),
++    )
++    .await
++    .unwrap();
+     cache.spawn_refresh(store.clone());
+     let clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync> = Arc::new(OffsetDateTime::now_utc);
+     let state = HooksState {
+@@ -286,6 +302,8 @@ async fn rig() -> Rig {
+         client,
+         store,
+         env_id,
++        cache,
++        admin,
+         ana,
+         ana_key: ana_key.id,
+         ana_token,
+@@ -299,6 +317,7 @@ async fn rig() -> Rig {
+ struct Reply {
+     status: u16,
+     json: Value,
++    text: String,
+     headers: ReplyHeaders,
+ }
+ 
+@@ -317,6 +336,7 @@ async fn send(rig: &Rig, method: &str, path: &str, token: Option<&str>, body: Ve
+     Reply {
+         status,
+         json: serde_json::from_str(&text).unwrap_or(Value::Null),
++        text,
+         headers,
+     }
+ }
+@@ -1076,3 +1096,674 @@ async fn an_agent_taken_out_of_the_environment_ends_its_running_answers() {
+         )
+     );
+ }
++
++// ---- Call, the A2A link and the caller token (D341) ----
++
++mod call {
++    use std::cell::RefCell;
++    use std::collections::BTreeMap;
++    use std::fmt::Debug;
++    use std::sync::{Arc, Mutex, Once};
++
++    use tracing::field::{Field, Visit};
++    use tracing::span::{Attributes, Id, Record};
++    use tracing::{Event, Metadata, Subscriber};
++
++    pub type Fields = BTreeMap<String, String>;
++
++    /// Captures the events of target `audit` the current thread emits (the
++    /// same arrangement as the agent key tests': one global subscriber, one
++    /// capture per thread; these tests run their server on the test's own
++    /// thread).
++    #[derive(Clone, Default)]
++    pub struct Audit {
++        events: Arc<Mutex<Vec<Fields>>>,
++    }
++
++    struct Collect<'a>(&'a mut Fields);
++
++    impl Visit for Collect<'_> {
++        fn record_str(&mut self, field: &Field, value: &str) {
++            self.0.insert(field.name().to_owned(), value.to_owned());
++        }
++        fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
++            self.0.insert(field.name().to_owned(), format!("{value:?}"));
++        }
++    }
++
++    thread_local! {
++        static SINK: RefCell<Option<Audit>> = const { RefCell::new(None) };
++    }
++
++    struct Router;
++
++    impl Subscriber for Router {
++        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
++            metadata.target() == "audit"
++        }
++        fn new_span(&self, _: &Attributes<'_>) -> Id {
++            Id::from_u64(1)
++        }
++        fn record(&self, _: &Id, _: &Record<'_>) {}
++        fn record_follows_from(&self, _: &Id, _: &Id) {}
++        fn event(&self, event: &Event<'_>) {
++            SINK.with(|sink| {
++                if let Some(audit) = sink.borrow().as_ref() {
++                    let mut fields = Fields::new();
++                    event.record(&mut Collect(&mut fields));
++                    audit.events.lock().unwrap().push(fields);
++                }
++            });
++        }
++        fn enter(&self, _: &Id) {}
++        fn exit(&self, _: &Id) {}
++    }
++
++    /// Ends the capture when dropped.
++    pub struct Capture;
++
++    impl Drop for Capture {
++        fn drop(&mut self) {
++            SINK.with(|sink| *sink.borrow_mut() = None);
++        }
++    }
++
++    impl Audit {
++        pub fn capture() -> (Self, Capture) {
++            static INSTALL: Once = Once::new();
++            INSTALL.call_once(|| {
++                let _ = tracing::subscriber::set_global_default(Router);
++            });
++            let audit = Self::default();
++            SINK.with(|sink| *sink.borrow_mut() = Some(audit.clone()));
++            (audit, Capture)
++        }
++
++        pub fn of(&self, action: &str) -> Vec<Fields> {
++            self.events
++                .lock()
++                .unwrap()
++                .iter()
++                .filter(|f| f.get("action").is_some_and(|a| a == action))
++                .cloned()
++                .collect()
++        }
++
++        pub fn all(&self) -> Vec<Fields> {
++            self.events.lock().unwrap().clone()
++        }
++    }
++}
++
++use call::Audit;
++
++fn entry_key(name: &str) -> EntryKey {
++    EntryKey {
++        kind: EntryKind::A2aAgent,
++        source: SourceName::parse("agents").unwrap(),
++        name: EntryName::parse(name).unwrap(),
++    }
++}
++
++fn agent_name(name: &str) -> AgentName {
++    AgentName::parse(name).unwrap()
++}
++
++fn card_path(agent: &str) -> String {
++    format!("/env/data-team/a2a/{agent}/.well-known/agent-card.json")
++}
++
++impl Rig {
++    /// The hooks' cache, read again, as a change notification does.
++    async fn reload(&self) {
++        self.cache.reload(&self.store).await.unwrap();
++    }
++
++    /// Makes the agent `name`, whose A2A address is the catalog entry `entry`.
++    async fn linked(&self, name: &str, entry: &str) -> sekisho_store::Agent {
++        let made = self
++            .store
++            .create_agent(&agent_name(name), "", self.admin)
++            .await
++            .unwrap();
++        self.store
++            .set_agent_link(&agent_name(name), Some(&entry_key(entry)))
++            .await
++            .unwrap();
++        self.reload().await;
++        made
++    }
++
++    async fn grant(&self, agent: &str, level: AgentLevel, subject: Subject) {
++        self.store
++            .grant_access(&agent_name(agent), level, &subject, self.admin)
++            .await
++            .unwrap();
++        self.reload().await;
++    }
++
++    /// An agent in the group `bots` (which the environment admits) with a key
++    /// that `by` made, who is given Run on it. Returns the agent's user ID,
++    /// the key's ID and its token.
++    async fn bot(&self, name: &str, by: Uuid) -> (Uuid, EnvKeyId, String) {
++        let made = self
++            .store
++            .create_agent(&agent_name(name), "", self.admin)
++            .await
++            .unwrap();
++        let bots = GroupName::parse("bots").unwrap();
++        let _ = self.store.create_group(&bots).await;
++        self.store.add_member(&bots, &made.id).await.unwrap();
++        self.store
++            .grant_access(
++                &agent_name(name),
++                AgentLevel::Run,
++                &Subject::User(by),
++                self.admin,
++            )
++            .await
++            .unwrap();
++        let (key, token) = self
++            .store
++            .create_agent_key(
++                &agent_name(name),
++                &EnvName::parse("data-team").unwrap(),
++                by,
++                name,
++                OffsetDateTime::now_utc() + time::Duration::days(30),
++            )
++            .await
++            .unwrap();
++        self.reload().await;
++        (made.id, key.id, token)
++    }
++
++    async fn claims_of(&self, reply: &Reply, audience: &str) -> caller_token::CallerClaims {
++        let token = caller_token_of(reply).expect("a caller token");
++        let now = OffsetDateTime::now_utc();
++        let keys = self.store.published_keys(now).await.unwrap();
++        caller_token::verify(
++            &token,
++            |kid| keys.iter().find(|k| k.kid == kid).cloned(),
++            ISSUER,
++            audience,
++            now,
++        )
++        .unwrap()
++    }
++}
++
++/// The two replies are the same answer: status, headers (but the date) and
++/// body.
++fn same_answer(a: &Reply, b: &Reply, what: &str) {
++    assert_eq!(a.status, b.status, "{what}");
++    assert_eq!(a.text, b.text, "{what}");
++    let seen = |r: &Reply| {
++        let mut headers: Vec<(String, String)> = r
++            .headers
++            .iter()
++            .filter(|(name, _)| name.as_str() != "date")
++            .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
++            .collect();
++        headers.sort();
++        headers
++    };
++    assert_eq!(seen(a), seen(b), "{what}");
++}
++
++#[tokio::test]
++async fn a_caller_without_call_gets_no_such_agent_on_the_route_and_the_card() {
++    let rig = rig().await;
++    rig.linked("forecaster", "weather").await;
++    let body = send_message(1, None, None);
++    let callers = [
++        ("ana's key", rig.ana_token.clone()),
++        ("ben's key", rig.ben_token.clone()),
++        ("ana's session", rig.cli.clone()),
++    ];
++    for (who, token) in &callers {
++        let token = Some(token.as_str());
++        let nobody = post(&rig, "nobody", token, &body).await;
++        assert_eq!(nobody.status, 404, "{who}");
++        assert_eq!(
++            nobody.json,
++            json!({"error": "not_found", "message": "no such agent"})
++        );
++        same_answer(&post(&rig, "weather", token, &body).await, &nobody, who);
++        // A request the agent would refuse is no different: the agent isn't
++        // asked about before the caller may call it.
++        for bad in [b"not json".to_vec(), Vec::new()] {
++            let nobody = post_raw(&rig, "nobody", token, bad.clone()).await;
++            let denied = post_raw(&rig, "weather", token, bad).await;
++            same_answer(&denied, &nobody, who);
++        }
++        let nobody = send(&rig, "GET", &card_path("nobody"), token, Vec::new()).await;
++        assert_eq!(nobody.status, 404, "{who}");
++        let card = send(&rig, "GET", &card_path("weather"), token, Vec::new()).await;
++        same_answer(&card, &nobody, who);
++    }
++
++    // Call goes to Ana alone, by her ID: her key and her session both call.
++    rig.grant("forecaster", AgentLevel::Call, Subject::User(rig.ana))
++        .await;
++    for token in [&rig.ana_token, &rig.cli] {
++        let sent = post(&rig, "weather", Some(token), &body).await;
++        assert_eq!(sent.status, 200, "{}", sent.text);
++        let card = send(&rig, "GET", &card_path("weather"), Some(token), Vec::new()).await;
++        assert_eq!(card.status, 200);
++    }
++    let nobody = post(&rig, "nobody", Some(&rig.ben_token), &body).await;
++    same_answer(
++        &post(&rig, "weather", Some(&rig.ben_token), &body).await,
++        &nobody,
++        "ben still",
++    );
++    // Run and Manage aren't Call.
++    for level in [AgentLevel::Run, AgentLevel::Manage] {
++        rig.grant("forecaster", level, Subject::User(rig.ben)).await;
++        assert_eq!(
++            post(&rig, "weather", Some(&rig.ben_token), &body)
++                .await
++                .status,
++            404,
++            "{level:?}"
++        );
++    }
++}
++
++#[tokio::test]
++async fn an_unlinked_entry_keeps_environment_access_only() {
++    let rig = rig().await;
++    // `forecaster` is the address of `who`; `weather` is nobody's.
++    rig.linked("forecaster", "who").await;
++    let body = send_message(1, None, None);
++    for token in [&rig.ana_token, &rig.ben_token, &rig.cli] {
++        let sent = post(&rig, "weather", Some(token), &body).await;
++        assert_eq!(sent.status, 200, "{}", sent.text);
++        assert_eq!(
++            send(&rig, "GET", &card_path("weather"), Some(token), Vec::new())
++                .await
++                .status,
++            200
++        );
++        assert_eq!(post(&rig, "who", Some(token), &body).await.status, 404);
++    }
++    // D347: a Manager may clear the link, and the entry is then as open as
++    // any unlinked one.
++    rig.store
++        .set_agent_link(&agent_name("forecaster"), None)
++        .await
++        .unwrap();
++    rig.reload().await;
++    for token in [&rig.ana_token, &rig.ben_token] {
++        assert_eq!(post(&rig, "who", Some(token), &body).await.status, 200);
++    }
++}
++
++#[tokio::test]
++async fn an_admin_holds_call() {
++    let rig = rig_with(&["github/ops"]).await;
++    rig.linked("forecaster", "weather").await;
++    let body = send_message(1, None, None);
++    assert_eq!(
++        post(&rig, "weather", Some(&rig.ben_token), &body)
++            .await
++            .status,
++        404
++    );
++    // Marked as an admin.
++    rig.store.set_admin(&rig.ben, true).await.unwrap();
++    rig.reload().await;
++    assert_eq!(
++        post(&rig, "weather", Some(&rig.ben_token), &body)
++            .await
++            .status,
++        200
++    );
++    rig.store.set_admin(&rig.ben, false).await.unwrap();
++    rig.reload().await;
++    assert_eq!(
++        post(&rig, "weather", Some(&rig.ben_token), &body)
++            .await
++            .status,
++        404
++    );
++    // In an admin group, and they need no grant.
++    let cy = person(&rig.store, "cy@example.com", &["eng", "ops"]).await;
++    let (_, cy_token) = rig
++        .store
++        .create_key(
++            &EnvName::parse("data-team").unwrap(),
++            cy,
++            "ci-cy",
++            Some(OffsetDateTime::now_utc() + time::Duration::days(1)),
++        )
++        .await
++        .unwrap();
++    rig.reload().await;
++    assert_eq!(
++        post(&rig, "weather", Some(&cy_token), &body).await.status,
++        200
++    );
++}
++
++#[tokio::test]
++async fn an_agent_key_cannot_call_a_linked_agent() {
++    // Even where the agent's group is an admin group, and holds Call.
++    let rig = rig_with(&["bots"]).await;
++    rig.linked("forecaster", "weather").await;
++    let (bot, _, token) = rig.bot("caller-bot", rig.ana).await;
++    rig.grant(
++        "forecaster",
++        AgentLevel::Call,
++        Subject::Group("bots".into()),
++    )
++    .await;
++    let body = send_message(1, None, None);
++    let nobody = post(&rig, "nobody", Some(&token), &body).await;
++    assert_eq!(nobody.status, 404);
++    same_answer(
++        &post(&rig, "weather", Some(&token), &body).await,
++        &nobody,
++        "the route",
++    );
++    same_answer(
++        &send(&rig, "GET", &card_path("weather"), Some(&token), Vec::new()).await,
++        &send(&rig, "GET", &card_path("nobody"), Some(&token), Vec::new()).await,
++        "the card",
++    );
++    // The same key calls an entry nobody's agent is the address of.
++    assert_eq!(post(&rig, "who", Some(&token), &body).await.status, 200);
++    // And a person in that group calls the linked one.
++    let dee = person(&rig.store, "dee@example.com", &["eng"]).await;
++    let (_, dee_token) = rig
++        .store
++        .create_key(
++            &EnvName::parse("data-team").unwrap(),
++            dee,
++            "ci-dee",
++            Some(OffsetDateTime::now_utc() + time::Duration::days(1)),
++        )
++        .await
++        .unwrap();
++    let callers = GroupName::parse("callers").unwrap();
++    rig.store.create_group(&callers).await.unwrap();
++    rig.store.add_member(&callers, &dee).await.unwrap();
++    rig.grant(
++        "forecaster",
++        AgentLevel::Call,
++        Subject::Group("callers".into()),
++    )
++    .await;
++    assert_eq!(
++        post(&rig, "weather", Some(&dee_token), &body).await.status,
++        200
++    );
++    assert_ne!(bot, dee);
++}
++
++#[tokio::test]
++async fn a_linked_agent_always_gets_the_caller_token() {
++    let rig = rig().await;
++    rig.linked("forecaster", "weather").await;
++    rig.grant("forecaster", AgentLevel::Call, Subject::User(rig.ana))
++        .await;
++    let body = send_message(1, None, None);
++    // `weather` asks for no token in the catalog; the link makes it one.
++    let reply = post(&rig, "weather", Some(&rig.ana_token), &body).await;
++    assert_eq!(reply.status, 200);
++    let claims = rig.claims_of(&reply, WEATHER).await;
++    assert_eq!(claims.sub, rig.ana.to_string());
++    // And it may be asked who else has tasks, as any agent told who calls.
++    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "ListTasks", "params": {}});
++    assert_eq!(
++        post(&rig, "weather", Some(&rig.ana_token), &list)
++            .await
++            .status,
++        200
++    );
++    // Unlinked again, it gets none.
++    rig.store
++        .set_agent_link(&agent_name("forecaster"), None)
++        .await
++        .unwrap();
++    rig.reload().await;
++    let reply = post(&rig, "weather", Some(&rig.ana_token), &body).await;
++    assert_eq!(reply.status, 200);
++    assert_eq!(caller_token_of(&reply), None);
++    assert_eq!(
++        post(&rig, "weather", Some(&rig.ana_token), &list)
++            .await
++            .status,
++        403
++    );
++}
++
++#[tokio::test]
++async fn the_token_names_the_callers_kind() {
++    let rig = rig().await;
++    let (bot, bot_key, bot_token) = rig.bot("caller-bot", rig.ana).await;
++    let body = send_message(1, None, None);
++
++    // A person by a key, and by a session.
++    let reply = post(&rig, "who", Some(&rig.ana_token), &body).await;
++    let claims = rig.claims_of(&reply, WHO).await;
++    assert_eq!(claims.kind, CallerKind::Person);
++    assert_eq!(claims.sub, rig.ana.to_string());
++    assert_eq!(claims.key.as_deref(), Some(rig.ana_key.as_str()));
++    assert_eq!(claims.act, None);
++    let reply = post(&rig, "who", Some(&rig.cli), &body).await;
++    let claims = rig.claims_of(&reply, WHO).await;
++    assert_eq!(claims.kind, CallerKind::Person);
++    assert_eq!(claims.key, None);
++
++    // An agent by its key: the agent is the caller, not the person who made
++    // the key.
++    let reply = post(&rig, "who", Some(&bot_token), &body).await;
++    assert_eq!(reply.status, 200, "{}", reply.text);
++    let claims = rig.claims_of(&reply, WHO).await;
++    assert_eq!(claims.kind, CallerKind::Agent);
++    assert_eq!(claims.sub, bot.to_string());
++    assert_eq!(claims.key.as_deref(), Some(bot_key.as_str()));
++    assert_ne!(claims.sub, rig.ana.to_string());
++    let raw = caller_token::unverified_claims(&caller_token_of(&reply).unwrap()).unwrap();
++    assert_eq!(raw["kind"], "agent");
++    for left_out in ["email", "name", "groups", "act"] {
++        assert!(raw.get(left_out).is_none(), "{left_out} in {raw}");
++    }
++}
++
++#[tokio::test]
++async fn a_task_started_by_one_caller_is_not_the_others() {
++    // D290 holds with agents as callers: two agents, and the person who
++    // made their keys, are three callers.
++    let rig = rig().await;
++    let (first, _, first_token) = rig.bot("first-bot", rig.ana).await;
++    let (_, _, second_token) = rig.bot("second-bot", rig.ana).await;
++    let weather = agent(&rig, "weather").await;
++    rig.store
++        .remember_a2a_ids(
++            weather.entry_id,
++            "data-team",
++            first,
++            &ids(&["t1"], &["c1"]),
++            OffsetDateTime::now_utc(),
++        )
++        .await
++        .unwrap();
++    let not_found = |id: u64| json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32001, "message": "Task not found"}});
++    for (who, token) in [
++        ("the other agent", &second_token),
++        ("the person who made the key", &rig.ana_token),
++        ("another person", &rig.ben_token),
++    ] {
++        for (id, body) in [
++            (7, get_task(7, "t1")),
++            (8, send_message(8, Some("t1"), None)),
++            (9, send_message(9, None, Some("c1"))),
++        ] {
++            let reply = post(&rig, "weather", Some(token), &body).await;
++            assert_eq!((reply.status, reply.json), (404, not_found(id)), "{who}");
++        }
++    }
++    for body in [get_task(1, "t1"), send_message(2, Some("t1"), Some("c1"))] {
++        assert_eq!(
++            post(&rig, "weather", Some(&first_token), &body)
++                .await
++                .status,
++            200
++        );
++    }
++    // And the other way: an agent can't take a person's.
++    rig.store
++        .remember_a2a_ids(
++            weather.entry_id,
++            "data-team",
++            rig.ana,
++            &ids(&["t2"], &[]),
++            OffsetDateTime::now_utc(),
++        )
++        .await
++        .unwrap();
++    let reply = post(&rig, "weather", Some(&first_token), &get_task(3, "t2")).await;
++    assert_eq!((reply.status, reply.json), (404, not_found(3)));
++}
++
++#[tokio::test]
++async fn a_group_grant_follows_membership() {
++    let rig = rig().await;
++    rig.linked("forecaster", "weather").await;
++    let callers = GroupName::parse("callers").unwrap();
++    rig.store.create_group(&callers).await.unwrap();
++    rig.grant(
++        "forecaster",
++        AgentLevel::Call,
++        Subject::Group("callers".into()),
++    )
++    .await;
++    let body = send_message(1, None, None);
++    let status = |token: String| {
++        let rig = &rig;
++        let body = &body;
++        async move { post(rig, "weather", Some(&token), body).await.status }
++    };
++    assert_eq!(status(rig.ana_token.clone()).await, 404);
++    rig.store.add_member(&callers, &rig.ana).await.unwrap();
++    rig.reload().await;
++    assert_eq!(status(rig.ana_token.clone()).await, 200);
++    assert_eq!(status(rig.ben_token.clone()).await, 404);
++    // Out of the group, the next reload stops the call; back in, it works.
++    rig.store.remove_member(&callers, &rig.ana).await.unwrap();
++    rig.reload().await;
++    assert_eq!(status(rig.ana_token.clone()).await, 404);
++    rig.store.add_member(&callers, &rig.ana).await.unwrap();
++    rig.reload().await;
++    assert_eq!(status(rig.ana_token.clone()).await, 200);
++    // Taking the grant away does the same.
++    rig.store
++        .revoke_access(
++            &agent_name("forecaster"),
++            AgentLevel::Call,
++            &Subject::Group("callers".into()),
++        )
++        .await
++        .unwrap();
++    rig.reload().await;
++    assert_eq!(status(rig.ana_token.clone()).await, 404);
++}
++
++#[tokio::test]
++async fn each_call_is_audited_once_naming_the_caller_and_never_a_token() {
++    let (audit, _capture) = Audit::capture();
++    let rig = rig().await;
++    rig.linked("forecaster", "weather").await;
++    rig.grant("forecaster", AgentLevel::Call, Subject::User(rig.ana))
++        .await;
++    let (bot, bot_key, bot_token) = rig.bot("caller-bot", rig.ana).await;
++    let body = send_message(1, None, None);
++
++    let by_key = post(&rig, "weather", Some(&rig.ana_token), &body).await;
++    assert_eq!(by_key.status, 200);
++    let by_session = post(&rig, "weather", Some(&rig.cli), &body).await;
++    assert_eq!(by_session.status, 200);
++    let by_bot = post(&rig, "who", Some(&bot_token), &body).await;
++    assert_eq!(by_bot.status, 200);
++    // Refused calls are no call.
++    assert_eq!(
++        post(&rig, "weather", Some(&rig.ben_token), &body)
++            .await
++            .status,
++        404
++    );
++    assert_eq!(
++        post(&rig, "weather", Some(&bot_token), &body).await.status,
++        404
++    );
++
++    let calls = audit.of("a2a.call");
++    assert_eq!(calls.len(), 3, "{calls:?}");
++    let field = |event: &call::Fields, name: &str| event.get(name).cloned().unwrap_or_default();
++    assert_eq!(field(&calls[0], "caller"), rig.ana.to_string());
++    assert_eq!(field(&calls[0], "kind"), "person");
++    assert_eq!(field(&calls[0], "key"), rig.ana_key.as_str());
++    assert_eq!(field(&calls[0], "agent"), "weather");
++    assert_eq!(field(&calls[0], "environment"), "data-team");
++    assert_eq!(field(&calls[0], "sekisho_agent"), "forecaster");
++    assert_eq!(field(&calls[1], "caller"), rig.ana.to_string());
++    assert_eq!(field(&calls[1], "kind"), "person");
++    assert_eq!(field(&calls[1], "key"), "none");
++    assert_eq!(field(&calls[2], "caller"), bot.to_string());
++    assert_eq!(field(&calls[2], "kind"), "agent");
++    assert_eq!(field(&calls[2], "key"), bot_key.as_str());
++    assert_eq!(field(&calls[2], "agent"), "who");
++    assert_eq!(field(&calls[2], "sekisho_agent"), "");
++    // No event holds a credential or a caller token.
++    let secrets = [
++        rig.ana_token.clone(),
++        rig.ben_token.clone(),
++        rig.cli.clone(),
++        bot_token.clone(),
++        caller_token_of(&by_key).unwrap(),
++        caller_token_of(&by_session).unwrap(),
++        caller_token_of(&by_bot).unwrap(),
++    ];
++    for event in audit.all() {
++        for value in event.values() {
++            for secret in &secrets {
++                assert!(!value.contains(secret.as_str()), "{event:?}");
++            }
++        }
++    }
++}
++
++#[tokio::test]
++async fn losing_call_ends_a_running_answer() {
++    let rig = rig().await;
++    rig.linked("forecaster", "weather").await;
++    rig.grant("forecaster", AgentLevel::Call, Subject::User(rig.ana))
++        .await;
++    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
++    answer_headers(&tx, "text/event-stream").await;
++    next(&mut out).await.unwrap();
++    rig.store
++        .revoke_access(
++            &agent_name("forecaster"),
++            AgentLevel::Call,
++            &Subject::User(rig.ana),
++        )
++        .await
++        .unwrap();
++    rig.reload().await;
++    let cut = timeout(Duration::from_secs(3), out.next())
++        .await
++        .expect("cut within 3 s")
++        .unwrap()
++        .unwrap();
++    assert_eq!(
++        immediate(&cut),
++        (
++            403,
++            json!({"error": "forbidden", "reason": "agent_removed"})
++        )
++    );
++}
+diff --git a/crates/sekisho-mcp/src/tools.rs b/crates/sekisho-mcp/src/tools.rs
+index 882f6c3..2d932d6 100644
+--- a/crates/sekisho-mcp/src/tools.rs
++++ b/crates/sekisho-mcp/src/tools.rs
+@@ -224,13 +224,17 @@ impl Tools {
+             .remove(&who.env_id)
+             .and_then(Result::ok)
+             .unwrap_or_default();
++        // Only agents the caller may call (D341): for any other, the answer
++        // is the one for an agent that isn't there.
++        let cache = &self.hooks.cache;
+         agents.retain(|agent| {
+             agent.callable().is_some()
+-                && self
+-                    .hooks
+-                    .cache
++                && cache.may_call(&who.caller, agent)
++                && cache
+                     .a2a_agent(who.env(), &agent.target)
+-                    .is_some_and(|live| live.callable().is_some())
++                    .is_some_and(|live| {
++                        live.callable().is_some() && cache.may_call(&who.caller, &live)
++                    })
+         });
+         agents.sort_by(|a, b| a.target.cmp(&b.target));
+         Ok(agents)
+@@ -530,7 +534,7 @@ impl Tools {
+         let cache = &self.hooks.cache;
+         if cache
+             .a2a_agent(who.env(), target)
+-            .is_none_or(|agent| agent.callable().is_none())
++            .is_none_or(|agent| agent.callable().is_none() || !cache.may_call(&who.caller, &agent))
+         {
+             return Some(LOST_AGENT.to_owned());
+         }
+diff --git a/crates/sekisho-mcp/tests/tools.rs b/crates/sekisho-mcp/tests/tools.rs
+index 7f33b09..7400fb6 100644
+--- a/crates/sekisho-mcp/tests/tools.rs
++++ b/crates/sekisho-mcp/tests/tools.rs
+@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
+ use sekisho_a2a::client::Settings;
+ use sekisho_catalog::model::McpServerSpec;
+ use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
++use sekisho_core::agents::{AgentLevel, Subject as Grantee};
++use sekisho_core::names::AgentName;
+ use sekisho_core::secret::Secret;
+ use sekisho_core::subject_token::{Subject, SubjectCredential};
+ use sekisho_hooks::a2a::MAX_BODY;
+@@ -902,3 +904,188 @@ async fn an_unknown_tool_is_an_error() {
+         "a message is required"
+     );
+ }
++
++// ---- Call (D341) ----
++
++impl Rig {
++    /// A Sekisho agent `name` whose address is the A2A entry `entry`.
++    async fn link(&self, name: &str, entry: &str) {
++        let name = AgentName::parse(name).unwrap();
++        self.w
++            .store
++            .create_agent(&name, "", self.w.user)
++            .await
++            .unwrap();
++        let key = EntryKey {
++            kind: EntryKind::A2aAgent,
++            source: SourceName::parse("agents").unwrap(),
++            name: EntryName::parse(entry).unwrap(),
++        };
++        self.w
++            .store
++            .set_agent_link(&name, Some(&key))
++            .await
++            .unwrap();
++        self.hooks.cache.reload(&self.w.store).await.unwrap();
++    }
++
++    /// Give `subject` Call on the agent, or take it away.
++    async fn call_access(&self, agent: &str, give: bool, subject: Grantee) {
++        let name = AgentName::parse(agent).unwrap();
++        if give {
++            self.w
++                .store
++                .grant_access(&name, AgentLevel::Call, &subject, self.w.user)
++                .await
++                .unwrap();
++        } else {
++            self.w
++                .store
++                .revoke_access(&name, AgentLevel::Call, &subject)
++                .await
++                .unwrap();
++        }
++        self.hooks.cache.reload(&self.w.store).await.unwrap();
++    }
++}
++
++#[tokio::test]
++async fn a_caller_without_call_gets_no_ask_tool_and_the_answer_for_an_unknown_agent() {
++    let r = rig(
++        vec![],
++        &[Agent::new("weather"), Agent::new("legacy").v03()],
++        quick(),
++    )
++    .await;
++    r.link("forecaster", "weather").await;
++    let ana = r.session(r.w.user);
++    let ben = r.session(r.ben);
++    let ana_key = r.key(r.w.user, false).await;
++
++    // Nobody holds Call: the linked agent isn't offered to anyone, and the
++    // unlinked one is offered to everyone.
++    for who in [&ana, &ben, &ana_key] {
++        assert_eq!(r.names(who).await, ["ask_legacy", "agent_result"]);
++        let hidden = r
++            .call(who, "ask_weather", json!({"message": "say:hi"}))
++            .await;
++        let unknown = r
++            .call(who, "ask_nobody", json!({"message": "say:hi"}))
++            .await;
++        assert!(is_error(&hidden), "{}", text(&hidden));
++        assert_eq!(text(&hidden), text(&unknown));
++        assert_eq!(blocks(&hidden), blocks(&unknown));
++        assert_eq!(hidden.structured_content, unknown.structured_content);
++        assert!(text(&hidden).contains("no such agent"), "{}", text(&hidden));
++    }
++    assert!(
++        r.log("weather").await.is_empty(),
++        "nothing reached the agent"
++    );
++
++    // Call to Ana alone: her session and her keys.
++    r.call_access("forecaster", true, Grantee::User(r.w.user))
++        .await;
++    for who in [&ana, &ana_key] {
++        assert_eq!(
++            r.names(who).await,
++            ["ask_legacy", "ask_weather", "agent_result"]
++        );
++        let said = r
++            .call(who, "ask_weather", json!({"message": "say:hi"}))
++            .await;
++        assert!(!is_error(&said), "{}", text(&said));
++    }
++    assert_eq!(r.names(&ben).await, ["ask_legacy", "agent_result"]);
++    let hidden = r
++        .call(&ben, "ask_weather", json!({"message": "say:hi"}))
++        .await;
++    let unknown = r
++        .call(&ben, "ask_nobody", json!({"message": "say:hi"}))
++        .await;
++    assert_eq!(blocks(&hidden), blocks(&unknown));
++}
++
++#[tokio::test]
++async fn an_agent_key_is_offered_and_can_call_no_linked_agent() {
++    let r = rig(
++        vec![],
++        &[Agent::new("weather"), Agent::new("legacy").v03()],
++        quick(),
++    )
++    .await;
++    r.link("forecaster", "weather").await;
++    let (bot, _) = agent_key_made_by(&r, r.w.user).await;
++    // The group the calling agent is in holds Call: an agent still cannot.
++    r.call_access("forecaster", true, Grantee::Group("bots".into()))
++        .await;
++    assert_eq!(r.names(&bot).await, ["ask_legacy", "agent_result"]);
++    let hidden = r
++        .call(&bot, "ask_weather", json!({"message": "say:hi"}))
++        .await;
++    let unknown = r
++        .call(&bot, "ask_nobody", json!({"message": "say:hi"}))
++        .await;
++    assert!(is_error(&hidden), "{}", text(&hidden));
++    assert_eq!(blocks(&hidden), blocks(&unknown));
++    // It calls an agent that nobody's address, as before.
++    let said = r
++        .call(&bot, "ask_legacy", json!({"message": "say:hi"}))
++        .await;
++    assert!(!is_error(&said), "{}", text(&said));
++}
++
++#[tokio::test]
++async fn an_admin_is_offered_a_linked_agent_without_a_grant() {
++    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
++    r.link("forecaster", "weather").await;
++    let ana = r.session(r.w.user);
++    assert!(r.names(&ana).await.is_empty());
++    r.w.store.set_admin(&r.w.user, true).await.unwrap();
++    r.hooks.cache.reload(&r.w.store).await.unwrap();
++    assert_eq!(r.names(&ana).await, ["ask_weather", "agent_result"]);
++}
++
++#[tokio::test]
++async fn losing_call_ends_a_running_call_within_two_seconds() {
++    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
++    r.link("forecaster", "weather").await;
++    r.call_access("forecaster", true, Grantee::User(r.w.user))
++        .await;
++    let ana = r.session(r.w.user);
++    let (took, answer) = call_ended_by(&r, &ana, async {
++        r.w.store
++            .revoke_access(
++                &AgentName::parse("forecaster").unwrap(),
++                AgentLevel::Call,
++                &Grantee::User(r.w.user),
++            )
++            .await
++            .unwrap();
++    })
++    .await;
++    assert!(took < Duration::from_millis(500 + 2000), "{took:?}");
++    assert!(is_error(&answer), "{}", text(&answer));
++    assert!(text(&answer).contains("no longer"), "{}", text(&answer));
++}
++
++#[tokio::test]
++async fn a_linked_agent_is_sent_a_caller_token_naming_the_callers_kind() {
++    // The entry doesn't ask for the token: the link alone makes it one.
++    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
++    r.link("forecaster", "weather").await;
++    r.call_access("forecaster", true, Grantee::User(r.w.user))
++        .await;
++    let ana = r.session(r.w.user);
++    let said = r
++        .call(&ana, "ask_weather", json!({"message": "say:hi"}))
++        .await;
++    assert!(!is_error(&said), "{}", text(&said));
++    let log = r.log("weather").await;
++    let token = log[0]["headers"]["x-sekisho-caller"]
++        .as_str()
++        .expect("the linked agent was sent a caller token");
++    let claims = sekisho_core::caller_token::unverified_claims(token).unwrap();
++    assert_eq!(claims["kind"], "person");
++    assert_eq!(claims["sub"], r.w.user.to_string());
++}
+diff --git a/crates/sekisho-server/src/app.rs b/crates/sekisho-server/src/app.rs
+index 2832258..67f4ad1 100644
+--- a/crates/sekisho-server/src/app.rs
++++ b/crates/sekisho-server/src/app.rs
+@@ -399,7 +399,8 @@ pub fn start_sign_in_upkeep(
+     })
+ }
+ 
+-/// Kinds of change that alter the gateway config. Keys and budgets are
++/// Kinds of change that alter the gateway config. An agent's A2A link does: a
++/// linked entry's route passes the caller token on (D341). Keys and budgets are
+ /// checked by the hooks at request time instead.
+ fn changes_config(kind: ChangeKind) -> bool {
+     matches!(
+@@ -409,6 +410,7 @@ fn changes_config(kind: ChangeKind) -> bool {
+             | ChangeKind::Environments
+             | ChangeKind::Catalog
+             | ChangeKind::McpServers
++            | ChangeKind::Agents
+     )
+ }
+ 
+@@ -509,5 +511,7 @@ mod publisher_tests {
+         assert!(changes_config(ChangeKind::Catalog));
+         assert!(changes_config(ChangeKind::McpServers));
+         assert!(!changes_config(ChangeKind::McpConnections));
++        // An agent's link decides whether its route passes the caller token.
++        assert!(changes_config(ChangeKind::Agents));
+     }
+ }
+diff --git a/crates/sekisho-store/src/mcp/agents.rs b/crates/sekisho-store/src/mcp/agents.rs
+index 92606b3..2371d45 100644
+--- a/crates/sekisho-store/src/mcp/agents.rs
++++ b/crates/sekisho-store/src/mcp/agents.rs
+@@ -41,8 +41,14 @@ pub struct EnvAgent {
+     pub entry_id: Uuid,
+     /// Where the entry says the agent is.
+     pub url: String,
+-    /// Sekisho tells the agent who is calling (D160, D266).
+-    pub caller_identity: bool,
++    /// What the catalog entry says about telling the agent who is calling
++    /// (D247, D266). Use [`EnvAgent::caller_identity`], which also counts a
++    /// link.
++    pub catalog_caller_identity: bool,
++    /// The Sekisho agent whose A2A address this entry is (its user ID), when
++    /// one is linked (D341): the entry then serves only callers who hold Call
++    /// on that agent, and always gets the caller token.
++    pub linked: Option<Uuid>,
+     /// Where and how Sekisho calls it, or why it can't.
+     pub interface: Result<Interface, NoInterface>,
+     /// The pinned card, only when it was asked for.
+@@ -50,6 +56,12 @@ pub struct EnvAgent {
+ }
+ 
+ impl EnvAgent {
++    /// Whether Sekisho tells the agent who is calling: the catalog says so, or
++    /// the entry is a Sekisho agent's address (D160, D341), which always is.
++    pub fn caller_identity(&self) -> bool {
++        self.catalog_caller_identity || self.linked.is_some()
++    }
++
+     /// The interface, when there is one: the agent has a route only then.
+     pub fn callable(&self) -> Option<&Interface> {
+         self.interface.as_ref().ok()
+@@ -176,6 +188,16 @@ pub(crate) async fn agents_in(
+             specs.insert(revision, (entry, spec));
+         }
+     }
++    // The Sekisho agent each entry is the address of, by entry (D341): one
++    // agent at most per entry.
++    let entries: Vec<Uuid> = specs.values().map(|(entry, _)| *entry).collect();
++    let linked: HashMap<Uuid, Uuid> =
++        sqlx::query_as("select entry_id, id from agents where entry_id = any($1)")
++            .bind(&entries)
++            .fetch_all(&mut *conn)
++            .await?
++            .into_iter()
++            .collect();
+     let mut out = HashMap::new();
+     for env in environments {
+         let mut list: Vec<EnvAgent> = Vec::new();
+@@ -193,7 +215,8 @@ pub(crate) async fn agents_in(
+                 entry: d.key.clone(),
+                 entry_id: *entry_id,
+                 url: spec.url.clone(),
+-                caller_identity: spec.caller_identity,
++                catalog_caller_identity: spec.caller_identity,
++                linked: linked.get(entry_id).copied(),
+                 interface: found,
+                 card: if with_cards {
+                     card.cloned().map(Arc::new)
+diff --git a/crates/sekisho-store/tests/a2a.rs b/crates/sekisho-store/tests/a2a.rs
+index 3e2ae93..9ddba65 100644
+--- a/crates/sekisho-store/tests/a2a.rs
++++ b/crates/sekisho-store/tests/a2a.rs
+@@ -225,7 +225,7 @@ async fn an_environment_names_each_agents_route_and_interface() {
+     ));
+     assert_eq!(of("weather").url, "https://agent.example.com/a2a");
+     assert_eq!(of("weather").entry, key("agents", "weather"));
+-    assert!(!of("weather").caller_identity);
++    assert!(!of("weather").caller_identity());
+ }
+ 
+ #[tokio::test]
+diff --git a/docs/a2a-agents.md b/docs/a2a-agents.md
+index b8f8980..3de7eeb 100644
+--- a/docs/a2a-agents.md
++++ b/docs/a2a-agents.md
+@@ -33,6 +33,23 @@ or is quarantined gets the same 404, `{"error": "not_found", "message": "no
+ such agent"}`, so a person learns nothing about agents they can't call. The
+ credential and the environment are checked first.
+ 
++### Who may call an agent
++
++An entry that is the address of a [Sekisho agent](agents.md#call) (the agent is
++"linked" to it) is called only by a person who holds Call on that agent: an
++admin, or a person or group that was given Call. An entry that isn't any
++agent's address is called by anyone who may use an environment that lists it.
++Someone who may not call a linked agent gets the same 404 as for an agent that
++isn't there, on the route, on its card and in the tools, and the call is not
++started. A key that an agent owns never may call a linked agent. An admin who
++clears the link (or a Manager of the agent) makes the entry callable by anyone
++who can use its environments again ([the A2A link](agents.md#the-a2a-link)).
++
++Each call Sekisho lets through is one event in the server's log with target
++`audit` and action `a2a.call`, naming the caller, whether it is a person or an
++agent, the key's ID if a key made the call, the environment, the agent called
++and the Sekisho agent it is the address of. No token or secret is in it.
++
+ ### The card Sekisho serves
+ 
+ A card is static text. Sekisho serves its own, made from the card it pinned
+@@ -143,7 +160,9 @@ caller:
+   instead), and the agent should be looked at.
+ 
+ IDs belong to the person, not to the key: a person's second key, or their
+-signed-in session, reaches the same tasks. Each use renews an ID for 30 days.
++signed-in session, reaches the same tasks. An agent that calls an unlinked
++agent through its own key is a caller like a person: the IDs are its own, not
++its creator's. Each use renews an ID for 30 days.
+ 
+ Sekisho reads each answer before the caller does. A JSON answer is held whole
+ and a stream is read one event at a time, and the IDs are recorded before the
+@@ -167,7 +186,8 @@ Then two things are added, if they apply:
+ 
+ - the **admin's credential** for the agent, if there is one (below);
+ - the **caller token** in `x-sekisho-caller`, if the agent's entry says
+-  `caller_identity: true`.
++  `caller_identity: true` **or the entry is a Sekisho agent's address**: a
++  linked agent always gets it.
+ 
+ ### Agent credentials
+ 
+@@ -195,9 +215,10 @@ sends it.
+ 
+ ### Telling the agent who calls
+ 
+-With `caller_identity: true` in its entry, an agent gets `x-sekisho-caller`:
+-a signed token that says who is calling, so it can serve each person their
+-own data. Without it the agent sees only Sekisho. Sekisho overwrites the
++With `caller_identity: true` in its entry, or when it is a Sekisho agent's
++address, an agent gets `x-sekisho-caller`: a signed token that says who is
++calling, so it can serve each caller their own data. Without either the agent
++sees only Sekisho. Sekisho overwrites the
+ header on every call, so a caller can't forge it.
+ 
+ The token is a JWT: algorithm `ES384` (ECDSA on P-384 with SHA-384), header
+@@ -207,7 +228,8 @@ JWKS at `SEKISHO_PUBLIC_URL/oauth/jwks`. It lasts 120 seconds and holds:
+ | Claim | Is |
+ |---|---|
+ | `iss` | `SEKISHO_PUBLIC_URL` |
+-| `sub` | The person's user ID |
++| `sub` | The caller's user ID: a person's, or an agent's |
++| `kind` | `person` or `agent`: what `sub` is. A token without it doesn't verify |
+ | `aud` | The agent's URL, exactly as its catalog entry has it |
+ | `env` | The environment the call was made in |
+ | `key` | The environment key's ID, when a key made the call |
+@@ -215,7 +237,16 @@ JWKS at `SEKISHO_PUBLIC_URL/oauth/jwks`. It lasts 120 seconds and holds:
+ | `jti` | Unique to the token, for an agent that wants to refuse a replay |
+ 
+ No email, name or groups: the agent asks Sekisho (or its own directory) for
+-what it needs about `sub`. An agent has to check **all** of these, because
++what it needs about `sub`. A token for a caller that is an agent may also hold
++`act`, `{"sub": "<person>"}`, the person acting as it; a caller that was
++not given it doesn't.
++
++**What an agent's author must do.** Keep each caller's memory, tasks and
++answers apart, by the token's `sub` and `kind`, and never answer one caller
++with another's data. Sekisho keeps tasks and contexts apart at its own route
++([whose tasks are whose](#tasks-and-contexts-belong-to-a-person)) but only the agent knows what
++it holds. An agent that has one memory for everyone gives it to anyone who may
++call it. An agent has to check **all** of these, because
+ Sekisho's keys also sign other tokens:
+ 
+ ```python
+@@ -258,7 +289,8 @@ agent that was given this.
+ A call is checked when it starts and again while it streams, as for the
+ [other routes](gateway.md#while-a-request-runs): a key that is revoked, suspended or expires, or a
+ person who loses access, cuts the stream about a second later, and so does
+-removing the agent from the environment or quarantining it. The agent sees the connection close.
++removing the agent from the environment, quarantining it, or the caller
++losing Call on the agent it is the address of. The agent sees the connection close.
+ 
+ The route's hooks never fail open: `SEKISHO_HOOKS_FAIL_OPEN` doesn't apply,
+ because the hook is what decides whose tasks a request may name. If Sekisho's
+diff --git a/docs/agents.md b/docs/agents.md
+index 46de442..2c5acff 100644
+--- a/docs/agents.md
++++ b/docs/agents.md
+@@ -14,7 +14,7 @@ agent.
+ | Level | What it lets you do |
+ |---|---|
+ | `run` | Make, rotate, suspend, resume and revoke the agent's keys, and list them |
+-| `call` | Reserved for calling the agent. **Nothing reads it yet**: giving it changes nothing today |
++| `call` | Call the agent's A2A entry, when the agent is linked to one ([Call](#call)) |
+ | `manage` | Change the agent's description and A2A link, give and take Run and Manage, set its budgets, and see who holds what |
+ 
+ The levels don't add up: Manage doesn't include Run, so a manager who
+@@ -34,6 +34,22 @@ answer for an agent that doesn't exist (404, the same body), whatever they
+ ask: nothing tells them an agent is there. The answers for a level they are
+ missing on an agent they do see are 403 `forbidden`, saying which level.
+ 
++## Call
++
++When an agent is linked to an A2A entry (below), the entry is the agent's
++address, and only a **person** who holds Call on the agent may call it, at the
++A2A route and its card, with `sekisho_ask_<agent>` and when fetching its
++result with `sekisho_agent_result` ([A2A agents](a2a-agents.md#who-may-call-an-agent)).
++An admin, or a member of an admin group, holds Call. An agent never does: a
++key that an agent owns can't call a linked agent, whatever the agent or its
++groups were given. A person who doesn't hold Call gets the answer for an
++agent that isn't there, the same status and body, so nothing tells them the
++agent exists. An entry no agent is linked to is called as before, by anyone
++who may use an environment that lists it.
++
++Losing Call ends a call that is running within about two seconds (the stream is
++cut, and `sekisho_ask_<agent>` says the agent is no longer available).
++
+ ## The routes
+ 
+ All under `/api/v1`, JSON, with a session token. "Level" means the caller's.
+@@ -111,13 +127,13 @@ agent, across all environments or only the one named. Any other field is 400.
+ ## The A2A link
+ 
+ `PATCH /agents/{name}` with `entry` sets or clears the agent's A2A link, and
+-anyone who holds Manage may, not only admins. Once Call is read (it isn't
+-yet), the link is what limits who may call an A2A entry: a linked entry is
+-callable by the agent's Call holders, an unlinked one by anyone who may use an
+-environment that lists it. So **a Manager who clears the link makes the entry
+-callable by anyone who can use its environments**, as for any unlinked A2A
+-entry. An admin who wants Call to stay restricted gives Manage only to people
+-they trust with the link.
++anyone who holds Manage may, not only admins. The link is what limits who may call an A2A entry: a linked entry is callable
++by the agent's Call holders, an unlinked one by anyone who may use an
++environment that lists it ([Call](#call)). So **a Manager who clears the link
++makes the entry callable by anyone who can use its environments**, as for any
++unlinked A2A entry. That is how it works: there is no setting that stops a
++Manager from clearing the link. An admin who wants Call to stay restricted
++gives Manage only to people they trust with the link.
+ 
+ A Manager who asks for an entry that is another agent's address gets 409
+ without that agent's name; an admin gets the name. A Manager still learns
+diff --git a/docs/catalogs.md b/docs/catalogs.md
+index 716e773..6d57ab7 100644
+--- a/docs/catalogs.md
++++ b/docs/catalogs.md
+@@ -292,7 +292,8 @@ such fields, so its servers get the defaults.
+ 
+ An A2A agent may set `caller_identity: true` (off by default): Sekisho will
+ tell that agent who is calling, in a signed token, and lets it be asked
+-for `ListTasks` ([A2A agents](a2a-agents.md#telling-the-agent-who-calls)).
++for `ListTasks` ([A2A agents](a2a-agents.md#telling-the-agent-who-calls)). An
++agent that is a Sekisho agent's address is told whatever this says.
+ 
+ ### `skills`
+ 
+diff --git a/docs/gateway.md b/docs/gateway.md
+index 79cf879..915c99c 100644
+--- a/docs/gateway.md
++++ b/docs/gateway.md
+@@ -218,7 +218,9 @@ object of an allowed method (403 `a2a_refused`), or that names another
+ person's task or context (404, `-32001`), never reaches the agent, and
+ an answer that would hand a caller another person's task isn't passed
+ on (502). An agent that doesn't exist, isn't listed, has no usable
+-interface or is quarantined gets 404 `no such agent`. Both hooks fail closed
++interface or is quarantined gets 404 `no such agent`, and so does a caller
++who may not call it because it is a Sekisho agent's address ([Who may call an
++agent](a2a-agents.md#who-may-call-an-agent)). Both hooks fail closed
+ here. [A2A agents](a2a-agents.md) has every case.
+ 
+ ## While a request runs
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 0abb575..d572ec0 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -557,8 +557,8 @@ for any server. A client sees these, and only what the caller may use:
+ 
+ | Tool | Offered when | What it does |
+ |---|---|---|
+-| `sekisho_ask_<agent>` | The environment lists the [A2A agent](a2a-agents.md) | Sends `message` to the agent, and `conversation_id` to continue a conversation |
+-| `sekisho_agent_result` | The environment lists any agent | Gives the result of a conversation whose call stopped waiting: `conversation_id` |
++| `sekisho_ask_<agent>` | The environment lists the [A2A agent](a2a-agents.md), and the caller may call it: it isn't a [Sekisho agent's address](a2a-agents.md#who-may-call-an-agent), or the caller is a person who holds Call on that agent | Sends `message` to the agent, and `conversation_id` to continue a conversation |
++| `sekisho_agent_result` | The caller may call any agent the environment lists | Gives the result of a conversation whose call stopped waiting: `conversation_id` |
+ | `sekisho_connect` | The caller is a person's tool, not a key, and a server needs sign-in that they haven't given | Without `server`, names the servers to connect. With it, gives the link ([Connecting your accounts](#connecting-your-accounts)) |
+ 
+ A key gets no `connect`, with or without `personal_connections`: a key
+diff --git a/crates/sekisho-core/tests/caller_token.rs b/crates/sekisho-core/tests/caller_token.rs
+new file mode 100644
+index 0000000..25d9354
+--- /dev/null
++++ b/crates/sekisho-core/tests/caller_token.rs
+@@ -0,0 +1,52 @@
++//! What a caller token says about its caller (D266, D341).
++
++use sekisho_core::caller_token::{self, CallerClaims, CallerKind};
++use sekisho_core::session_token::SigningKey;
++use time::macros::datetime;
++
++const ISSUER: &str = "https://sekisho.test";
++const AGENT: &str = "https://agent.example.com/a2a";
++
++#[test]
++fn caller_claims_carry_kind_and_no_email_name_or_groups() {
++    let key = SigningKey::generate();
++    let now = datetime!(2026-12-10 12:00 UTC);
++    for (kind, word) in [(CallerKind::Person, "person"), (CallerKind::Agent, "agent")] {
++        let claims = CallerClaims::new(
++            ISSUER,
++            "0194c4f0-7b7e-7000-8000-000000000001",
++            kind,
++            "dev",
++            Some("sek_abc"),
++            AGENT,
++            now,
++        );
++        let token = caller_token::issue(&key, &claims);
++        let body = caller_token::unverified_claims(&token).unwrap();
++        let mut names: Vec<&str> = body
++            .as_object()
++            .unwrap()
++            .keys()
++            .map(String::as_str)
++            .collect();
++        names.sort();
++        // `act` is there only for a person acting as an agent: nothing
++        // makes one yet. No email, name or group, ever.
++        assert_eq!(
++            names,
++            [
++                "aud", "env", "exp", "iat", "iss", "jti", "key", "kind", "sub"
++            ]
++        );
++        assert_eq!(body["kind"], word);
++        let verified = caller_token::verify(
++            &token,
++            |kid| (kid == key.kid()).then(|| key.public()),
++            ISSUER,
++            AGENT,
++            now,
++        )
++        .unwrap();
++        assert_eq!(verified.kind, kind);
++    }
++}
+diff --git a/crates/sekisho-e2e/tests/agents.rs b/crates/sekisho-e2e/tests/agents.rs
+new file mode 100644
+index 0000000..ad1f92a
+--- /dev/null
++++ b/crates/sekisho-e2e/tests/agents.rs
+@@ -0,0 +1,593 @@
++//! Who may call an agent that is another's address (D341), and what the
++//! agent is told about who calls: through agentgateway, the A2A route and
++//! Sekisho's own MCP server.
++
++use std::time::{Duration, Instant};
++
++use reqwest::StatusCode;
++use sekisho_core::caller_token;
++use sekisho_core::session_token::PublicKey;
++use sekisho_e2e::*;
++use serde_json::{Value, json};
++use uuid::Uuid;
++
++const PROTOCOL: &str = "2025-11-25";
++
++fn rpc(text: &str) -> Value {
++    json!({
++        "jsonrpc": "2.0", "id": 1, "method": "SendMessage",
++        "params": { "message": { "messageId": "m1", "role": "ROLE_USER", "parts": [{ "text": text }] } }
++    })
++}
++
++/// A catalog source with the A2A agents `echo` (which doesn't ask for the
++/// caller token itself) and `plain` (which does), and an environment that
++/// lists both and the mock model.
++struct World {
++    source: String,
++    env: String,
++    /// The mock's name for each agent, and its URL.
++    echo: (String, String),
++    plain: (String, String),
++}
++
++async fn world() -> World {
++    seed().await;
++    let source = unique("calls");
++    let mut files = Vec::new();
++    let mut made = Vec::new();
++    for (name, told) in [("echo", false), ("plain", true)] {
++        let mock = unique(name);
++        let url = format!("{MOCK_INTERNAL}/a2a/{mock}");
++        set_card(&mock, agent_card(&url)).await;
++        files.push((
++            format!("{name}.yaml"),
++            format!(
++                "apiVersion: sekisho/v1alpha1\nkind: A2AAgent\nname: {name}\n\
++                 description: The {name} agent.\nurl: {url}\ncaller_identity: {told}\n"
++            ),
++        ));
++        made.push((mock, url));
++    }
++    let files: Vec<(&str, &str)> = files
++        .iter()
++        .map(|(p, t)| (p.as_str(), t.as_str()))
++        .collect();
++    git_commit(&source, &files).await;
++    let report = add_source(&source, "catalog", &source).await;
++    assert_eq!(report["refused"], json!([]), "{report}");
++    let env = unique("calls");
++    let (s, body) = admin(
++        "PUT",
++        &format!("/api/v1/environments/{env}"),
++        Some(json!({
++            "models": [MODEL], "access_groups": [GROUP],
++            "a2a_agents": [format!("echo@{source}"), format!("plain@{source}")]
++        })),
++    )
++    .await;
++    assert_eq!(s, StatusCode::OK, "{body}");
++    let plain = made.pop().unwrap();
++    let echo = made.pop().unwrap();
++    World {
++        source,
++        env,
++        echo,
++        plain,
++    }
++}
++
++impl World {
++    fn route(&self, agent: &str) -> String {
++        format!("{GATEWAY}/env/{}/a2a/{agent}", self.env)
++    }
++
++    async fn post(&self, agent: &str, token: &str) -> (StatusCode, Value, String) {
++        let response = http()
++            .post(self.route(agent))
++            .bearer_auth(token)
++            .header("content-type", "application/json")
++            .body(rpc("hello").to_string())
++            .send()
++            .await
++            .unwrap();
++        let status = response.status();
++        let content_type = response
++            .headers()
++            .get("content-type")
++            .map(|v| v.to_str().unwrap().to_owned())
++            .unwrap_or_default();
++        let text = response.text().await.unwrap();
++        (
++            status,
++            serde_json::from_str(&text).unwrap_or(Value::Null),
++            content_type,
++        )
++    }
++
++    async fn card(&self, agent: &str, token: &str) -> (StatusCode, String) {
++        let response = http()
++            .get(format!("{}/.well-known/agent-card.json", self.route(agent)))
++            .bearer_auth(token)
++            .send()
++            .await
++            .unwrap();
++        (response.status(), response.text().await.unwrap())
++    }
++
++    /// What reached the agent's mock, calls only.
++    async fn calls(&self, mock: &str) -> Vec<Value> {
++        let mut all: Vec<Value> = http()
++            .get(format!("{MOCK}/a2a-requests/{mock}"))
++            .send()
++            .await
++            .unwrap()
++            .json()
++            .await
++            .unwrap();
++        all.retain(|e| e["method"].is_string());
++        all
++    }
++}
++
++struct Person {
++    id: Uuid,
++    api: String,
++}
++
++async fn person(prefix: &str) -> Person {
++    let email = format!("{}@example.com", unique(prefix));
++    let (id, password) = invite(&admin_token().await, &email, &[GROUP]).await;
++    let api = sign_in(&email, &password).await.access;
++    Person { id, api }
++}
++
++impl Person {
++    async fn key(&self, env: &str) -> (String, String) {
++        let body = json!({ "environment": env, "name": unique("key") });
++        let (s, body) = by(&self.api, "POST", "/api/v1/me/keys", Some(body)).await;
++        assert_eq!(s, StatusCode::CREATED, "{body}");
++        (
++            body["id"].as_str().unwrap().to_owned(),
++            body["token"].as_str().unwrap().to_owned(),
++        )
++    }
++}
++
++/// Sekisho's MCP endpoint for one environment, called with one token.
++struct Tools {
++    env: String,
++    key: String,
++    session: Option<String>,
++}
++
++impl Tools {
++    async fn start(env: &str, key: &str) -> Self {
++        let mut tools = Self {
++            env: env.to_owned(),
++            key: key.to_owned(),
++            session: None,
++        };
++        let params = json!({
++            "protocolVersion": PROTOCOL, "capabilities": {},
++            "clientInfo": { "name": "e2e", "version": "1" }
++        });
++        // A new key and a config change take a moment to reach the hooks.
++        let start = Instant::now();
++        loop {
++            let (status, session, body) = tools.post("initialize", params.clone(), 1).await;
++            if status == StatusCode::OK {
++                tools.session = session;
++                break;
++            }
++            assert!(
++                start.elapsed() < Duration::from_secs(30),
++                "never started: {status} {body}"
++            );
++            tokio::time::sleep(Duration::from_millis(300)).await;
++        }
++        tools.post("notifications/initialized", json!({}), 0).await;
++        tools
++    }
++
++    async fn post(
++        &self,
++        method: &str,
++        params: Value,
++        id: i64,
++    ) -> (StatusCode, Option<String>, Value) {
++        let mut message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
++        if id > 0 {
++            message["id"] = id.into();
++        }
++        let mut request = http()
++            .post(format!("{GATEWAY}/env/{}/mcp", self.env))
++            .bearer_auth(&self.key)
++            .header("accept", "application/json, text/event-stream")
++            .header("mcp-protocol-version", PROTOCOL)
++            .header("mcp-method", method)
++            .json(&message);
++        if let Some(session) = &self.session {
++            request = request.header("mcp-session-id", session);
++        }
++        let response = request.send().await.expect("the gateway answers");
++        let status = response.status();
++        let session = response
++            .headers()
++            .get("mcp-session-id")
++            .map(|v| v.to_str().unwrap().to_owned());
++        let body = if id > 0 {
++            mcp_answer(response, id).await
++        } else {
++            Value::Null
++        };
++        (status, session, body)
++    }
++
++    /// The tool names, sorted, once the gateway serves `expected` of them.
++    async fn listed(&self, expected: &[&str]) {
++        let start = Instant::now();
++        loop {
++            let (status, _, body) = self.post("tools/list", json!({}), 2).await;
++            let mut names: Vec<String> = body["result"]["tools"]
++                .as_array()
++                .map(|l| {
++                    l.iter()
++                        .map(|t| t["name"].as_str().unwrap().to_owned())
++                        .collect()
++                })
++                .unwrap_or_default();
++            names.sort();
++            if status == StatusCode::OK && names == expected {
++                return;
++            }
++            assert!(
++                start.elapsed() < Duration::from_secs(30),
++                "never listed {expected:?}: {status} {names:?} {body}"
++            );
++            tokio::time::sleep(Duration::from_millis(300)).await;
++        }
++    }
++
++    /// A tool's result: whether it is an error, and what it says.
++    async fn call(&self, tool: &str, arguments: Value) -> (bool, String) {
++        let params = json!({ "name": tool, "arguments": arguments });
++        let (status, _, body) = self.post("tools/call", params, 3).await;
++        let result = &body["result"];
++        let said: Vec<&str> = result["content"]
++            .as_array()
++            .map(|blocks| blocks.iter().filter_map(|b| b["text"].as_str()).collect())
++            .unwrap_or_default();
++        if status == StatusCode::OK && !said.is_empty() {
++            (result["isError"] == true, said.join("\n"))
++        } else {
++            (true, format!("{status} {body}"))
++        }
++    }
++}
++
++async fn keys_of_sekisho() -> Vec<PublicKey> {
++    let jwks: Value = http()
++        .get(format!("{ADMIN}/oauth/jwks"))
++        .send()
++        .await
++        .unwrap()
++        .json()
++        .await
++        .unwrap();
++    jwks["keys"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .map(|k| PublicKey::from_jwk(k).expect("a JWK Sekisho signs with"))
++        .collect()
++}
++
++/// Waits until `check` is true, up to 30 s.
++async fn until<F, Fut>(what: &str, mut check: F)
++where
++    F: FnMut() -> Fut,
++    Fut: std::future::Future<Output = bool>,
++{
++    let start = Instant::now();
++    while !check().await {
++        assert!(
++            start.elapsed() < Duration::from_secs(30),
++            "never happened: {what}"
++        );
++        tokio::time::sleep(Duration::from_millis(300)).await;
++    }
++}
++
++#[tokio::test]
++#[ignore]
++async fn only_those_who_hold_call_can_call_an_agent_that_is_anothers_address() {
++    let w = world().await;
++    let admin_api = admin_token().await;
++    let ana = person("calls-ana").await;
++    let ben = person("calls-ben").await;
++    let (_, ana_key) = ana.key(&w.env).await;
++    let (ben_key_id, ben_key) = ben.key(&w.env).await;
++
++    // A Sekisho agent whose address is `echo`, in the group every test
++    // environment admits, and a key of its own.
++    let name = unique("forecaster");
++    let (s, made) = admin("POST", "/api/v1/agents", Some(json!({ "name": name }))).await;
++    assert_eq!(s, StatusCode::CREATED, "{made}");
++    let agent_id: Uuid = made["id"].as_str().unwrap().parse().unwrap();
++    join(&admin_api, GROUP, agent_id).await;
++    let (s, linked) = admin(
++        "PATCH",
++        &format!("/api/v1/agents/{name}"),
++        Some(json!({ "entry": format!("a2a-agents/{}/echo", w.source) })),
++    )
++    .await;
++    assert_eq!(s, StatusCode::OK, "{linked}");
++    let (s, bot_key) = admin(
++        "POST",
++        &format!("/api/v1/agents/{name}/keys"),
++        Some(json!({ "environment": w.env, "name": unique("bot") })),
++    )
++    .await;
++    assert_eq!(s, StatusCode::CREATED, "{bot_key}");
++    let bot_key_id = bot_key["id"].as_str().unwrap().to_owned();
++    let bot = bot_key["token"].as_str().unwrap().to_owned();
++
++    // The agent nobody's address needs no Call, and is the control: what a
++    // caller without Call gets for `echo` must be what it gets for an agent
++    // that isn't there.
++    until("the route lists plain", || async {
++        w.post("plain", &ana_key).await.0 == StatusCode::OK
++    })
++    .await;
++    for (who, token) in [("ana", &ana_key), ("ben", &ben_key), ("the agent", &bot)] {
++        let (status, body, content_type) = w.post("echo", token).await;
++        let (nobody_status, nobody_body, nobody_type) = w.post("nobody", token).await;
++        assert_eq!(status, StatusCode::NOT_FOUND, "{who}: {body}");
++        assert_eq!(status, nobody_status, "{who}");
++        assert_eq!(body, nobody_body, "{who}");
++        assert_eq!(content_type, nobody_type, "{who}");
++        let (status, card) = w.card("echo", token).await;
++        let (nobody_status, nobody_card) = w.card("nobody", token).await;
++        assert_eq!(status, StatusCode::NOT_FOUND, "{who}: {card}");
++        assert_eq!((status, card), (nobody_status, nobody_card), "{who}");
++    }
++    assert!(w.calls(&w.echo.0).await.is_empty(), "nothing reached echo");
++    // The agent nobody's address is called by an agent's key, and told that
++    // the caller is an agent: its kind, and the agent's own ID.
++    until("the agent calls plain with the token", || async {
++        w.post("plain", &bot).await.0 == StatusCode::OK
++            && w.calls(&w.plain.0)
++                .await
++                .last()
++                .is_some_and(|c| c["headers"]["x-sekisho-caller"].is_string())
++    })
++    .await;
++    let last = w.calls(&w.plain.0).await.pop().unwrap();
++    let token = last["headers"]["x-sekisho-caller"].as_str().unwrap();
++    let jwks = keys_of_sekisho().await;
++    let claims = caller_token::verify(
++        token,
++        |kid| jwks.iter().find(|k| k.kid == kid).cloned(),
++        ADMIN,
++        &w.plain.1,
++        time::OffsetDateTime::now_utc(),
++    )
++    .unwrap_or_else(|e| panic!("the token doesn't verify: {e:?}"));
++    assert_eq!(claims.kind, caller_token::CallerKind::Agent);
++    assert_eq!(claims.sub, agent_id.to_string());
++    assert_eq!(claims.key.as_deref(), Some(bot_key_id.as_str()));
++    assert!(claims.act.is_none());
++
++    // No `ask_echo` tool either, and the same answer as for an agent that
++    // isn't there.
++    let ana_tools = Tools::start(&w.env, &ana_key).await;
++    ana_tools
++        .listed(&["sekisho_agent_result", "sekisho_ask_plain"])
++        .await;
++    let hidden = ana_tools
++        .call("sekisho_ask_echo", json!({ "message": "say:hi" }))
++        .await;
++    let unknown = ana_tools
++        .call("sekisho_ask_nobody", json!({ "message": "say:hi" }))
++        .await;
++    assert_eq!(hidden.0, unknown.0);
++    assert_eq!(
++        hidden.1.replace("echo", "nobody"),
++        unknown.1.replace("echo", "nobody")
++    );
++
++    // Call to Ana alone. An agent in a group that holds it still can't.
++    let (s, body) = admin(
++        "PUT",
++        &format!("/api/v1/agents/{name}/access/call"),
++        Some(json!({ "user": ana.id })),
++    )
++    .await;
++    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
++    let (s, body) = admin(
++        "PUT",
++        &format!("/api/v1/agents/{name}/access/call"),
++        Some(json!({ "group": GROUP })),
++    )
++    .await;
++    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
++    // With the group, Ben holds Call too and the agent still doesn't.
++    // The hooks open the route at once; the gateway takes a few seconds more
++    // to add the caller token to it, so wait for a call that has it.
++    until("Ana's route to echo opens with the token", || async {
++        w.post("echo", &ana_key).await.0 == StatusCode::OK
++            && w.calls(&w.echo.0)
++                .await
++                .last()
++                .is_some_and(|c| c["headers"]["x-sekisho-caller"].is_string())
++    })
++    .await;
++    let before = w.calls(&w.echo.0).await.len();
++    let (status, sent, _) = w.post("echo", &ben_key).await;
++    assert_eq!(status, StatusCode::OK, "{sent}");
++    let (status, refused, _) = w.post("echo", &bot).await;
++    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
++    let (status, _) = w.card("echo", &bot).await;
++    assert_eq!(status, StatusCode::NOT_FOUND);
++    let bot_tools = Tools::start(&w.env, &bot).await;
++    bot_tools
++        .listed(&["sekisho_agent_result", "sekisho_ask_plain"])
++        .await;
++
++    // The tool works for those who hold Call.
++    ana_tools
++        .listed(&[
++            "sekisho_agent_result",
++            "sekisho_ask_echo",
++            "sekisho_ask_plain",
++        ])
++        .await;
++    let (failed, said) = ana_tools
++        .call("sekisho_ask_echo", json!({ "message": "say:hi" }))
++        .await;
++    assert!(!failed, "{said}");
++
++    // The agent was told who called: the token is Sekisho's, for echo's
++    // URL, and names the caller and its kind.
++    let all = w.calls(&w.echo.0).await;
++    let calls = all[before - 1..].to_vec();
++    assert!(calls.len() >= 3, "{calls:?}");
++    let jwks = keys_of_sekisho().await;
++    let now = time::OffsetDateTime::now_utc();
++    let mut seen = Vec::new();
++    for call in &calls {
++        let token = call["headers"]["x-sekisho-caller"]
++            .as_str()
++            .expect("a linked agent is always sent the caller token");
++        let claims = caller_token::verify(
++            token,
++            |kid| jwks.iter().find(|k| k.kid == kid).cloned(),
++            ADMIN,
++            &w.echo.1,
++            now,
++        )
++        .unwrap_or_else(|e| panic!("the token doesn't verify: {e:?}"));
++        assert_eq!(claims.kind, caller_token::CallerKind::Person);
++        assert_eq!(claims.env, w.env);
++        let raw = caller_token::unverified_claims(token).unwrap();
++        assert_eq!(raw["kind"], "person", "{raw}");
++        for absent in ["email", "name", "groups"] {
++            assert!(raw.get(absent).is_none(), "{absent} in {raw}");
++        }
++        seen.push(claims.sub);
++    }
++    assert!(seen.contains(&ana.id.to_string()), "{seen:?}");
++    assert!(seen.contains(&ben.id.to_string()), "{seen:?}");
++    // The one Ben's key made names his key.
++    let by_ben = calls
++        .iter()
++        .find(|c| {
++            let token = c["headers"]["x-sekisho-caller"].as_str().unwrap();
++            caller_token::unverified_claims(token).unwrap()["sub"] == ben.id.to_string()
++        })
++        .unwrap();
++    let raw =
++        caller_token::unverified_claims(by_ben["headers"]["x-sekisho-caller"].as_str().unwrap())
++            .unwrap();
++    assert_eq!(raw["key"], ben_key_id);
++
++    // Take Call away: the route closes again.
++    for subject in [json!({ "user": ana.id }), json!({ "group": GROUP })] {
++        let (s, body) = admin(
++            "DELETE",
++            &format!("/api/v1/agents/{name}/access/call"),
++            Some(subject),
++        )
++        .await;
++        assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
++    }
++    until("Ana's route to echo closes", || async {
++        w.post("echo", &ana_key).await.0 == StatusCode::NOT_FOUND
++    })
++    .await;
++    assert_eq!(w.post("echo", &ben_key).await.0, StatusCode::NOT_FOUND);
++}
++
++#[tokio::test]
++#[ignore]
++async fn a_linked_agent_that_calls_through_its_own_key_is_charged_to_itself_and_a_caller_to_the_caller()
++ {
++    let w = world().await;
++    let admin_api = admin_token().await;
++    let ana = person("calls-spend").await;
++    let (_, ana_key) = ana.key(&w.env).await;
++    let name = unique("spender");
++    let (s, made) = admin("POST", "/api/v1/agents", Some(json!({ "name": name }))).await;
++    assert_eq!(s, StatusCode::CREATED, "{made}");
++    let agent_id: Uuid = made["id"].as_str().unwrap().parse().unwrap();
++    join(&admin_api, GROUP, agent_id).await;
++    let (s, linked) = admin(
++        "PATCH",
++        &format!("/api/v1/agents/{name}"),
++        Some(json!({ "entry": format!("a2a-agents/{}/echo", w.source) })),
++    )
++    .await;
++    assert_eq!(s, StatusCode::OK, "{linked}");
++    let (s, body) = admin(
++        "PUT",
++        &format!("/api/v1/agents/{name}/access/call"),
++        Some(json!({ "user": ana.id })),
++    )
++    .await;
++    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
++    let (s, bot_key) = admin(
++        "POST",
++        &format!("/api/v1/agents/{name}/keys"),
++        Some(json!({ "environment": w.env, "name": unique("bot") })),
++    )
++    .await;
++    assert_eq!(s, StatusCode::CREATED, "{bot_key}");
++    let bot = bot_key["token"].as_str().unwrap().to_owned();
++    // A budget on the agent and one on Ana, each its own.
++    let (s, agent_budget) = admin(
++        "POST",
++        &format!("/api/v1/agents/{name}/budgets"),
++        Some(json!({ "name": unique("agent"), "limit": "100", "window": "month" })),
++    )
++    .await;
++    assert_eq!(s, StatusCode::CREATED, "{agent_budget}");
++    let agent_budget = agent_budget["id"].as_str().unwrap().to_owned();
++    let (s, ana_budget) = admin(
++        "POST",
++        "/api/v1/budgets",
++        Some(json!({
++            "name": unique("ana"), "scope": "person", "person": ana.id,
++            "limit": "100", "window": "month"
++        })),
++    )
++    .await;
++    assert_eq!(s, StatusCode::CREATED, "{ana_budget}");
++    let ana_budget = ana_budget["id"].as_str().unwrap().to_owned();
++    wait_route(&w.env, &ana_key).await;
++    wait_route(&w.env, &bot).await;
++
++    // Ana calls the agent: the call to the agent costs Ana nothing here.
++    until("Ana calls echo", || async {
++        w.post("echo", &ana_key).await.0 == StatusCode::OK
++    })
++    .await;
++    assert_eq!(micro_usd(&spent(&ana_budget).await), 0);
++    assert_eq!(micro_usd(&spent(&agent_budget).await), 0);
++    // The agent's own model call is the agent's.
++    let (status, body) = chat(&w.env, &bot, 3).await;
++    assert_eq!(status, StatusCode::OK, "{body}");
++    let agent_spend = charged(&agent_budget).await;
++    assert!(agent_spend > 0);
++    assert_eq!(micro_usd(&spent(&ana_budget).await), 0, "Ana paid nothing");
++    // Ana's own is Ana's.
++    let (status, body) = chat(&w.env, &ana_key, 3).await;
++    assert_eq!(status, StatusCode::OK, "{body}");
++    let ana_spend = charged(&ana_budget).await;
++    assert!(ana_spend > 0);
++    assert_eq!(
++        micro_usd(&spent(&agent_budget).await),
++        agent_spend,
++        "the agent paid nothing for Ana's call"
++    );
++}
