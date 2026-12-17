@@ -712,12 +712,12 @@ note, sections 1.1–1.3, 1.5 and 1.6, first.
   one `require` with the CEL of the note's section 1.3, identical on every
   inner route.
 
-- [ ] **Step 1: Write the failing render tests:** the `require` rule's
+- [x] **Step 1: Write the failing render tests:** the `require` rule's
   exact text is on every inner route beside today's `allow` rules and
   nowhere else; the header is in the public route's removed list and its
   transformation `set`, and in `own_target`'s and every target's `remove`
   list; the config doesn't change size with the number of keys.
-- [ ] **Step 2: Write the failing hook tests:** header composition for a
+- [x] **Step 2: Write the failing hook tests:** header composition for a
   session (`,*,`), an unlimited key (`,*,`), a server list, a tool list, an
   empty server list (`,,`), unsafe tool names skipped, a target dropped from
   `x-sekisho-mcp` when its effective set is empty;
@@ -728,15 +728,15 @@ note, sections 1.1–1.3, 1.5 and 1.6, first.
   keys_scope` (Sekisho's own server applies the same scope, `agent_result`
   only for the caller's own tasks); `the_delivery_document_lists_only_the_
   keys_models_and_servers`; `a_removed_entry_matches_nothing`.
-- [ ] **Step 3: Write the failing store tests:** each limit's validation,
+- [x] **Step 3: Write the failing store tests:** each limit's validation,
   the 64 KiB cap, `rotate_copies_the_limits`.
-- [ ] **Step 4: Run** in WSL2: FAIL.
-- [ ] **Step 5: Implement** migration, store, API, hooks, render and
+- [x] **Step 4: Run** in WSL2: FAIL.
+- [x] **Step 5: Implement** migration, store, API, hooks, render and
   `tools.rs`. Tool names stored are the server's own, never D257's
   prefixed names. Annotate Sekisho's own tools: `connect` and
   `agent_result` `readOnlyHint: true`, `ask_*` `readOnlyHint: false,
   openWorldHint: true`.
-- [ ] **Step 6: e2e** (`key_limits.rs`, WSL2, a fresh stack): a limited
+- [x] **Step 6: e2e** (`key_limits.rs`, WSL2, a fresh stack): a limited
   key's `tools/list` hides tools and a `tools/call` on a hidden one is
   -32602 and **never reaches the mock server**; a client-sent
   `x-sekisho-mcp-tools` is stripped and never reaches an upstream; a
@@ -745,7 +745,7 @@ note, sections 1.1–1.3, 1.5 and 1.6, first.
   another on either route; a 60 KiB header works and an edit past 64 KiB is
   refused. Check the inner hop's protocol (HTTP/2 would cap headers at
   16 KiB) and record it.
-- [ ] **Step 7:** Docs as listed. fmt, clippy, `cargo test --workspace`.
+- [x] **Step 7:** Docs as listed. fmt, clippy, `cargo test --workspace`.
   Ask, then commit `feat: keys narrower than their environment (D337, D338)`.
 
 
