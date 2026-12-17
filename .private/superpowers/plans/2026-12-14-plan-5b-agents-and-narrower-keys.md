@@ -44,7 +44,7 @@ fork), the existing crates.
 **Spec:** `.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md`
 sections 9.1, 9.5, 9.14 and 10 (4.5, 8, 9.6, 9.8, 9.11 apply), and
 decisions D155, D256, D266, D290, D300, D301, D306, D327, D331 and
-D334–D346 (this plan's). Research for this plan, written 2026-12-14:
+D334–D348 (this plan's). Research for this plan, written 2026-12-14:
 `.private/research/plan-5b-agents-ach-obot.md`,
 `plan-5b-es384-and-pq-tls.md`, `plan-5b-key-limits-and-readonly.md`.
 Earlier: `agent-credentials.md`, `hacker-news-2026-12.md` (sections 3, 5).
@@ -91,6 +91,7 @@ Written into the design (9.14, 9.5, 9.1, 10 and section 14) and
 | D344 | The hybrid is proven by a ClientHello recorder in `sekisho-mock-model`: it shows the gateway **offers** X25519MLKEM768 first with a key share, which is all the server's choice leaves for a client to control. A literal negotiated-group check (`openssl s_server`) is left unless the owner asks |
 | D345 | Audit is plan 6's; this plan emits a `tracing` event named `audit` at each point 9.14 says audit records (an agent's key use with its creator, the caller of a call, grants, approvals, a tool first seen read-only), so plan 6 turns them into records |
 | D346 | The read-only default and grants are enforced in `extAuthz`'s header and in `sekisho`'s own tools and A2A routes, not only in `mcpAuthorization`: an agent can't reach a tool through `ask_*` or an A2A route it isn't granted |
+| D348 | How the read-only default is built (our call, 2026-12-17, from Task 8): a tool is read-only only when `readOnlyHint` is true and `destructiveHint` is absent or false; anonymous probes of servers that need no sign-in; a moved URL resets approved MCP grants; an unlinked A2A entry needs a fresh `*` grant and a linked one is never callable by an agent; an approval binds the digest current when written unless the approver names the digest they read; a requester can't approve their own request unless an admin |
 
 ## Global Constraints
 
@@ -814,13 +815,13 @@ and 2, first.
   CLI: `sekisho agents grants request|list|revoke`, `sekisho grants
   pending|approve|refuse`.
 
-- [ ] **Step 1: Write the failing probe tests** (`sekisho-mcp`, against
+- [x] **Step 1: Write the failing probe tests** (`sekisho-mcp`, against
   the testkit's mock MCP server): two pages are both stored; a 21st page,
   a 2,001st tool and an oversized page fail the probe and **store nothing**;
   `readOnlyHint` alone, `destructiveHint: true` with `readOnlyHint: true`
   (not read-only), no annotations (not read-only); the digest changes when
   the description changes and not when the field order does.
-- [ ] **Step 2: Write the failing store tests:** the ratchet
+- [x] **Step 2: Write the failing store tests:** the ratchet
   (`read-only, then not, then read-only again` stays out of the default;
   `first seen read-only` joins it and emits the event once);
   `a_grant_needs_the_owners_or_an_admins_approval`; `a_requester_cannot_
@@ -829,26 +830,26 @@ and 2, first.
   cannot_be_granted`; `an_agent_without_a_grant_gets_nothing_beyond_the_
   default`; `a_person_is_never_affected_by_the_default`; `grants_are_
   removed_with_the_entry`.
-- [ ] **Step 3: Write the failing hooks tests:** an agent key's header
+- [x] **Step 3: Write the failing hooks tests:** an agent key's header
   carries only read-only tools and fresh grants; a server never probed or
   needing sign-in reaches no tools for an agent and all for a person key;
   `ask_*` are hidden and refused without the grant (-32602 in `tools/call`);
   `a_toolkit_member_added_later_is_not_read_only_until_probed`;
   `a_stale_grant_is_not_in_the_header`.
-- [ ] **Step 4: Run** in WSL2: FAIL.
-- [ ] **Step 5: Implement** the migration, probes (the checker runs
+- [x] **Step 4: Run** in WSL2: FAIL.
+- [x] **Step 5: Implement** the migration, probes (the checker runs
   `list_tools` for every `sign_in: None` server and stores the result
   through `record_probe`), store, API, CLI and hooks. Anonymous probes
   see what an agent sees, since agents can't sign in (note section 1.4).
   Emit `audit` events for each request, approval, refusal, revocation and
   stale grant found (D345).
-- [ ] **Step 6: e2e** (`agent_readonly.rs`, WSL2): an agent key lists only
+- [x] **Step 6: e2e** (`agent_readonly.rs`, WSL2): an agent key lists only
   the read-only tools; calling a destructive one is refused by the gateway
   and **never reaches the mock server**; after the owner approves a grant it
   is listed and works; when the mock server changes that tool's definition,
   the next probe makes the grant stale and the call is refused; a person key
   in the same environment still sees every tool.
-- [ ] **Step 7:** Docs as listed. fmt, clippy, `cargo test --workspace`.
+- [x] **Step 7:** Docs as listed. fmt, clippy, `cargo test --workspace`.
   Ask, then commit `feat: agents start read-only, tools are granted and
   approved (D339, D340, D346)`.
 

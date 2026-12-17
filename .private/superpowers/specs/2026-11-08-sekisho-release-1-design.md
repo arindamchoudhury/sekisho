@@ -2803,7 +2803,7 @@ principals.
     Run and Manage; an agent whose only Manager leaves stays with the admins.
   - **Plan 5b,** after plan 5, builds agents and narrower keys: Call needs
     plan 5's MCP endpoint and A2A client.
-  - **How plan 5b builds it (our calls, 2026-12-14, D334–D347;** research
+  - **How plan 5b builds it (our calls, 2026-12-14, D334–D348;** research
     `.private/research/plan-5b-*.md`**):**
     - **D334:** an agent is a `users` row with `kind = 'agent'` plus an
       `agents` row, so keys, groups, budgets, spend and the hooks' payer work
@@ -2834,6 +2834,20 @@ principals.
     - **D346:** the limits and the read-only default are enforced in the
       header and in `sekisho`'s own tools and A2A routes, not only in
       `mcpAuthorization`.
+    - **D348 (our call, 2026-12-17):** a tool counts as read-only only when
+      `readOnlyHint` is true and `destructiveHint` is absent or false (a hint
+      that isn't a boolean counts as not read-only). Sekisho probes each
+      remote MCP server that needs no sign-in anonymously, every 10 minutes
+      and backing off after failures; a server that needs sign-in or was
+      never probed gives an agent no tools. A server whose URL moves sends
+      its approved MCP grants back to requested. An unlinked A2A entry needs
+      a fresh `*` grant for an agent key, and a linked one is never callable
+      by an agent (D341). An approval binds the digest current when it is
+      written, unless the approver names the digest they read (409 if it
+      changed). The grant routes name an entry by kind, source and name. A
+      requester can't approve their own request unless they are an admin.
+      Tool descriptions shown to owners have control and hidden characters
+      replaced.
 - **How the others do it:**
   - The Agentic Identity Broker registers an agent as an OAuth client that
     acts only for people who consented to it; its tokens name both. Sekisho's
@@ -3966,7 +3980,15 @@ Each joins the later item it extends, so it shares that item's design work:
   narrows D331's test);
   audit is `tracing` events named `audit` until plan 6 (D345); the limits are enforced
   in the header and in Sekisho's own tools and A2A routes, not only in
-  `mcpAuthorization` (D346).
+  `mcpAuthorization` (D346); how the read-only default is built (D348): a
+  tool is read-only only when `readOnlyHint` is true and `destructiveHint`
+  is absent or false, Sekisho probes servers that need no sign-in
+  anonymously and gives an agent nothing from a server that needs sign-in
+  or was never probed, a moved URL sends approved MCP grants back to
+  requested, an unlinked A2A entry needs a fresh `*` grant and a linked
+  one is never callable by an agent, an approval binds the digest current
+  when written unless the approver names the digest they read, and a
+  requester can't approve their own request unless they are an admin.
 
 - An MCP server's answer, or one event of its stream, that grows past
   4 MiB before it ends is cut off with a 502 instead of passed unread; a
