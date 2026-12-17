@@ -33,7 +33,7 @@ Limits:
   a server that asks anyway gets a refusal instead. Questions in a form are
   passed on to the tool, and none of the eight answered one in a run with a
   prompt ([below](#questions-and-web-pages)).
-- A key [limited to some servers or tools](environments-and-keys.md#narrower-keys) lists only those. A tool it can't see is refused as an unknown tool (JSON-RPC -32602) and never asked of the server, and a server with a tool list serves tools only: its prompts, resources and tasks are left out of the lists, and a request for one is refused without being sent to the server.
+- A key [limited to some servers or tools](environments-and-keys.md#narrower-keys) lists only those. A tool of a listed server that it can't see is refused as an unknown tool (JSON-RPC -32602), and a tool of a server it may not reach as a failed send (-32603); neither is asked of the server. A server with a tool list serves tools only: a request for one of its prompts, resources or tasks by name is refused without being sent to the server, and `prompts/list` and `resources/list` still go to every server but their answers are cut down to what the key may see.
 - A session belongs to the person who started it
   ([The gateway](gateway.md#whose-a-session-is)). A tool that is given
   someone else's session ID gets 404.

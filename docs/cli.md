@@ -1130,8 +1130,8 @@ Three flags make a key [narrower than its environment](environments-and-keys.md#
 
 | Flag | Limits the key to |
 |---|---|
-| `--models <name>[,<name>…]` | These of the environment's models |
-| `--servers <path>[,<path>…]` | These MCP servers and A2A agents, as `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>` |
+| `--models <name>[,<name>…]` | These of the environment's models; `none` alone is no model |
+| `--servers <path>[,<path>…]` | These MCP servers and A2A agents, as `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`; `none` alone is no server or agent |
 | `--tools <path>=<tool>[,<tool>…]` | These tools of one MCP server; repeat the flag for another server |
 
 For example `sekisho keys create data-team --name ci --models gpt-5 --servers mcp-servers/github/issues --tools mcp-servers/github/issues=read,list`. Something the environment doesn't list is refused with the server's message, and no key is made. A `--tools` flag without an `=`, or one naming a server twice, is a usage error (exit 2). The limits are fixed when the key is made. `sekisho keys list --json` shows them as `limits`, with `null` for each kind that is not limited.

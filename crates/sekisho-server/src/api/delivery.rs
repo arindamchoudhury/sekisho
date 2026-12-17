@@ -113,13 +113,16 @@ fn narrowed(
     else {
         return Some(tools);
     };
-    Some(Some(match tools {
+    let kept: Vec<String> = match tools {
         Some(env) => env
             .into_iter()
             .filter(|t| limited.tools.contains(t))
             .collect(),
         None => limited.tools.clone(),
-    }))
+    };
+    // No tool in common: the gateway doesn't reach the server at all, so it
+    // isn't delivered either.
+    (!kept.is_empty()).then_some(Some(kept))
 }
 
 /// The environment's MCP endpoint, when it has a remote server or an

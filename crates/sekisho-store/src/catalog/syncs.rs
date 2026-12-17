@@ -625,6 +625,35 @@ async fn apply_in(
                         continue;
                     }
                 }
+                // A toolkit that brings servers or tools, or a server that
+                // comes back, which would take a live key's tools past the
+                // header cap, keeps its last version too (D338).
+                if kind == EntryKind::Toolkit || (kind == EntryKind::McpServer && removed.is_some())
+                {
+                    let listing = crate::key_limits::environments_listing(conn, id).await?;
+                    let over = crate::key_limits::over_cap(conn, &listing).await?;
+                    if !over.is_empty() {
+                        sqlx::query(
+                            "update catalog_entries set applied_revision_id = $2, \
+                             removed_at = $3 where id = $1",
+                        )
+                        .bind(id)
+                        .bind(applied_rev)
+                        .bind(removed)
+                        .execute(&mut *conn)
+                        .await?;
+                        applied.refused.push(Refusal {
+                            path,
+                            kind: Some(kind),
+                            name: Some(name),
+                            reason: format!(
+                                "{}; the last version stays",
+                                crate::key_limits::refused(&over)
+                            ),
+                        });
+                        continue;
+                    }
+                }
                 sqlx::query(
                     "update catalog_revisions set applied_at = $2 \
                      where id = (select latest_revision_id from catalog_entries where id = $1) \

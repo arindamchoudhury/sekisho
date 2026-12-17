@@ -171,7 +171,7 @@ async fn an_agents_key_is_shown_once_and_listed_without_its_token() {
         assert!(listed.contains("ci"), "{listed}");
         assert!(!listed.contains(token), "{listed}");
         assert!(
-            !listed.contains(token.rsplit('_').next().unwrap()),
+            !listed.contains(token.splitn(3, '_').nth(2).unwrap()),
             "{listed}"
         );
     }

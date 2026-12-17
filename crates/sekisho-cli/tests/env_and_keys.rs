@@ -464,15 +464,7 @@ async fn a_key_asked_to_be_narrower_is_made_with_those_limits() {
         .await
         .unwrap();
     let listed: Value = serde_json::from_str(&keys_list(&ctx, None, true).await.unwrap()).unwrap();
-    let limits = |name: &str| {
-        listed
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|k| k["name"] == name)
-            .unwrap()["limits"]
-            .clone()
-    };
+    let limits = |name: &str| limits_of(&listed, name);
     assert_eq!(
         limits("open"),
         json!({"models": null, "entries": null, "tools": null})
@@ -493,6 +485,34 @@ async fn a_key_asked_to_be_narrower_is_made_with_those_limits() {
     assert!(format!("{e:?}").contains("limits.models[0]"), "{e:?}");
     let listed = keys_list(&ctx, None, true).await.unwrap();
     assert!(!listed.contains("wrong"), "{listed}");
+
+    // `none` alone is the empty list: no model, no server, never "all".
+    let nothing = LimitFlags {
+        models: Some(vec!["none".into()]),
+        servers: Some(vec!["none".into()]),
+        ..Default::default()
+    };
+    assert_eq!(
+        nothing.to_json().unwrap(),
+        Some(json!({"models": [], "entries": []}))
+    );
+    keys_create_with(&ctx, "pay", "nothing", None, false, &nothing)
+        .await
+        .unwrap();
+    let listed: Value = serde_json::from_str(&keys_list(&ctx, None, true).await.unwrap()).unwrap();
+    assert_eq!(
+        limits_of(&listed, "nothing"),
+        json!({"models": [], "entries": [], "tools": null})
+    );
+    // Beside other names it is a name, which the environment doesn't list.
+    let mixed = LimitFlags {
+        models: Some(vec!["mock-model".into(), "none".into()]),
+        ..Default::default()
+    };
+    assert_eq!(
+        mixed.to_json().unwrap(),
+        Some(json!({"models": ["mock-model", "none"]}))
+    );
 
     // `--tools` takes <path>=<tool>,<tool> and names a server once.
     let tools = LimitFlags {
@@ -520,4 +540,15 @@ async fn a_key_asked_to_be_narrower_is_made_with_those_limits() {
         let e = flags.to_json().unwrap_err();
         assert_eq!(e.exit, Exit::Usage, "{e:?}");
     }
+}
+
+/// The `limits` of the key `name` in a key list.
+fn limits_of(listed: &Value, name: &str) -> Value {
+    listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["name"] == name)
+        .unwrap()["limits"]
+        .clone()
 }

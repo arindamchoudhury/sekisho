@@ -10,12 +10,14 @@ use common::audit::Audit;
 use sekisho_catalog::environment::McpServerUse;
 use sekisho_catalog::model::{
     A2aAgentSpec, CheckedEntry, EntrySpec, McpRuntime, McpServerSpec, ServerInstructions, SignIn,
+    ToolkitServer, ToolkitSpec,
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::key_limits::MAX_TOOLS_HEADER;
 use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName};
+use sekisho_core::secret_box::SecretBox;
 use sekisho_store::{
     Agent, EntryKey, EnvKey, EnvironmentSpec, FieldError, FoundEntry, LimitEntry, LimitTools,
     LimitsSpec, LimitsView, NewModel, NewProvider, NewSource, StoreError, SyncFound, SyncOutcome,
@@ -103,8 +105,44 @@ fn a2a_entry(name: &str) -> FoundEntry {
     })
 }
 
+/// What the `tools` source holds; `delta` too when `delta`.
+fn tool_entries(delta: bool) -> Vec<FoundEntry> {
+    let mut entries = vec![mcp_entry("alpha"), mcp_entry("beta"), mcp_entry("gamma")];
+    if delta {
+        entries.push(mcp_entry("delta"));
+    }
+    entries.extend([a2a_entry("weather"), a2a_entry("stray")]);
+    entries
+}
+
+/// The toolkit `kit` of the source `kits`, with these servers of `tools`.
+fn kit(servers: &[&str]) -> FoundEntry {
+    FoundEntry::from_checked(CheckedEntry {
+        kind: EntryKind::Toolkit,
+        name: EntryName::parse("kit").unwrap(),
+        path: "kit.yaml".into(),
+        spec: EntrySpec::Toolkit(ToolkitSpec {
+            description: String::new(),
+            mcp_servers: servers
+                .iter()
+                .map(|s| ToolkitServer {
+                    server: EntryRef::parse(&format!("{s}@tools")).unwrap(),
+                    tools: None,
+                })
+                .collect(),
+            a2a_agents: Vec::new(),
+            skills: Vec::new(),
+            plugins: Vec::new(),
+            prompts: Vec::new(),
+            instructions: Vec::new(),
+        }),
+        files: Vec::new(),
+    })
+}
+
 struct World {
     store: TestStore,
+    sb: SecretBox,
     ada: Uuid,
     admin: Uuid,
     /// `report-bot`, which uses `team` through the group `bots`.
@@ -172,14 +210,7 @@ async fn world() -> World {
                 started_at: now,
                 finished_at: now,
                 outcome: SyncOutcome::Ok(SyncFound {
-                    entries: vec![
-                        mcp_entry("alpha"),
-                        mcp_entry("beta"),
-                        mcp_entry("gamma"),
-                        mcp_entry("delta"),
-                        a2a_entry("weather"),
-                        a2a_entry("stray"),
-                    ],
+                    entries: tool_entries(true),
                     refused: Vec::new(),
                     warnings: Vec::new(),
                     vmcps: Vec::new(),
@@ -199,7 +230,7 @@ async fn world() -> World {
     store.add_member(&bots, &bot.id).await.unwrap();
     let w = World {
         store,
-
+        sb,
         ada,
         admin,
         bot,
@@ -212,29 +243,32 @@ impl World {
     /// `team` lists these servers (gamma with its own tool list) and agents.
     async fn list(&self, servers: &[&str], agents: &[&str]) {
         self.store
-            .upsert_environment(
-                EnvironmentSpec {
-                    access_groups: vec!["github/eng".into(), "bots".into()],
-                    models: models(&[GPT5, GPT4O]).unwrap(),
-                    mcp_servers: servers
-                        .iter()
-                        .map(|name| McpServerUse {
-                            server: EntryRef::parse(&format!("{name}@tools")).unwrap(),
-                            tools: (*name == "gamma")
-                                .then(|| vec!["read".to_owned(), "list".to_owned()]),
-                            scopes: None,
-                        })
-                        .collect(),
-                    a2a_agents: agents
-                        .iter()
-                        .map(|a| EntryRef::parse(&format!("{a}@tools")).unwrap())
-                        .collect(),
-                    ..EnvironmentSpec::new(env())
-                },
-                self.admin,
-            )
+            .upsert_environment(self.spec(servers, agents, true), self.admin)
             .await
             .unwrap();
+    }
+
+    /// The spec of `team`; `gamma` keeps its own tool list when
+    /// `gamma_tools`.
+    fn spec(&self, servers: &[&str], agents: &[&str], gamma_tools: bool) -> EnvironmentSpec {
+        EnvironmentSpec {
+            access_groups: vec!["github/eng".into(), "bots".into()],
+            models: models(&[GPT5, GPT4O]).unwrap(),
+            mcp_servers: servers
+                .iter()
+                .map(|name| McpServerUse {
+                    server: EntryRef::parse(&format!("{name}@tools")).unwrap(),
+                    tools: (*name == "gamma" && gamma_tools)
+                        .then(|| vec!["read".to_owned(), "list".to_owned()]),
+                    scopes: None,
+                })
+                .collect(),
+            a2a_agents: agents
+                .iter()
+                .map(|a| EntryRef::parse(&format!("{a}@tools")).unwrap())
+                .collect(),
+            ..EnvironmentSpec::new(env())
+        }
     }
 
     async fn make(&self, name: &str, limits: &LimitsSpec) -> Result<EnvKey, StoreError> {
@@ -256,6 +290,64 @@ impl World {
         .fetch_one(self.store.pool())
         .await
         .unwrap()
+    }
+
+    /// Adds the source `kits`.
+    async fn add_kits(&self) {
+        self.store
+            .add_source(
+                &self.sb,
+                NewSource {
+                    name: SourceName::parse("kits").unwrap(),
+                    kind: SourceKind::Catalog,
+                    url: SourceUrl::parse("https://git.example.com/kits.git", false).unwrap(),
+                    git_ref: None,
+                    folder: Folder::default(),
+                    username: None,
+                    token: None,
+                    allow_private_network: false,
+                },
+                self.admin,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Records a sync of `source`: the source's first is applied at once,
+    /// any later one waits for [`World::apply`].
+    async fn sync(&self, source: &str, commit: &str, entries: Vec<FoundEntry>) {
+        let now = OffsetDateTime::now_utc();
+        self.store
+            .record_sync(
+                &self.sb,
+                &SourceName::parse(source).unwrap(),
+                SyncRecord {
+                    settings_at: None,
+                    commit: Some(commit.into()),
+                    started_at: now,
+                    finished_at: now,
+                    outcome: SyncOutcome::Ok(SyncFound {
+                        entries,
+                        refused: Vec::new(),
+                        warnings: Vec::new(),
+                        vmcps: Vec::new(),
+                        environments: Value::Null,
+                    }),
+                },
+                now + Duration::HOUR,
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn apply(&self, source: &str) -> sekisho_store::Applied {
+        self.store
+            .apply_source(
+                &SourceName::parse(source).unwrap(),
+                OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap()
     }
 
     async fn view(&self, key: &EnvKey) -> LimitsView {
@@ -520,12 +612,12 @@ async fn tools_are_for_servers_the_key_can_reach_and_names_must_be_safe() {
     let err = make(None, vec![tools(agent("weather"), &["read"])])
         .await
         .unwrap_err();
-    assert_eq!(fields(err), ["limits.tools[0]"]);
+    assert_eq!(fields(err), ["limits.tools[a2a-agents/tools/weather]"]);
     // A server the environment doesn't list.
     let err = make(None, vec![tools(server("delta"), &["read"])])
         .await
         .unwrap_err();
-    assert_eq!(fields(err), ["limits.tools[0]"]);
+    assert_eq!(fields(err), ["limits.tools[mcp-servers/tools/delta]"]);
     // A server the key's own list leaves out would never be reached.
     let err = make(
         Some(vec![server("beta")]),
@@ -533,7 +625,7 @@ async fn tools_are_for_servers_the_key_can_reach_and_names_must_be_safe() {
     )
     .await
     .unwrap_err();
-    assert_eq!(fields(err), ["limits.tools[0]"]);
+    assert_eq!(fields(err), ["limits.tools[mcp-servers/tools/alpha]"]);
     // Names outside the safe set: a comma and a slash are what the header
     // is written with.
     let long = "n".repeat(129);
@@ -558,13 +650,13 @@ async fn tools_are_for_servers_the_key_can_reach_and_names_must_be_safe() {
     assert_eq!(
         fields(err),
         [
-            "limits.tools[0].tools[1]",
-            "limits.tools[0].tools[2]",
-            "limits.tools[0].tools[3]",
-            "limits.tools[0].tools[4]",
-            "limits.tools[0].tools[5]",
-            "limits.tools[0].tools[6]",
-            "limits.tools[0].tools[7]",
+            "limits.tools[mcp-servers/tools/alpha].tools[1]",
+            "limits.tools[mcp-servers/tools/alpha].tools[2]",
+            "limits.tools[mcp-servers/tools/alpha].tools[3]",
+            "limits.tools[mcp-servers/tools/alpha].tools[4]",
+            "limits.tools[mcp-servers/tools/alpha].tools[5]",
+            "limits.tools[mcp-servers/tools/alpha].tools[6]",
+            "limits.tools[mcp-servers/tools/alpha].tools[7]",
         ]
     );
     // The edge of the safe set is fine.
@@ -663,6 +755,214 @@ async fn the_cap_counts_every_server_a_key_that_lists_none_could_reach() {
     // 1 + 517 * 127 + 15 = 65,675: over.
     let err = w.make("over", &more).await.unwrap_err();
     assert_eq!(fields(err), ["limits.tools"]);
+}
+
+// ---- an environment edit never takes a live key past the cap ----
+
+/// A key that names tools of `alpha` and no servers: 515 names of 120
+/// characters and one of 105, which make 65,533 bytes with `beta` and
+/// `gamma` listed. A server more (`delta/*,`, 8 bytes) is past the cap.
+fn near_the_cap() -> LimitsSpec {
+    let mut names: Vec<String> = (0..515)
+        .map(|i| format!("{i:04}{}", "t".repeat(116)))
+        .collect();
+    names.push("u".repeat(105));
+    LimitsSpec {
+        tools: Some(vec![(server("alpha"), names)]),
+        ..LimitsSpec::default()
+    }
+}
+
+/// The environment is as it was: `team` lists these servers.
+async fn lists_servers(w: &World, want: &[&str]) {
+    let env = w.store.get_environment(&env()).await.unwrap();
+    let got: Vec<String> = env
+        .spec
+        .mcp_servers
+        .iter()
+        .map(|s| s.server.to_string())
+        .collect();
+    let want: Vec<String> = want.iter().map(|s| format!("{s}@tools")).collect();
+    assert_eq!(got, want);
+}
+
+fn refusal_of(err: StoreError) -> FieldError {
+    match err {
+        StoreError::Validation(mut f) if f.len() == 1 => f.remove(0),
+        other => panic!("expected one field error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_save_that_adds_a_server_past_a_keys_cap_is_refused() {
+    let w = world().await;
+    let (audit, _guard) = Audit::capture();
+    w.make("near", &near_the_cap()).await.unwrap();
+    // A key that names one server isn't touched by `delta`.
+    let narrow = LimitsSpec {
+        entries: Some(vec![server("alpha")]),
+        ..LimitsSpec::default()
+    };
+    w.make("narrow", &narrow).await.unwrap();
+
+    let more = w.spec(&["alpha", "beta", "gamma", "delta"], &["weather"], true);
+    let refused = refusal_of(
+        w.store
+            .upsert_environment(more.clone(), w.admin)
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(refused.field, "mcp_servers");
+    assert!(
+        refused.message.contains("64 KiB") && refused.message.contains("1 key of team"),
+        "{}",
+        refused.message
+    );
+    // Refused whole: the environment is as it was, and the refusal audited.
+    lists_servers(&w, &["alpha", "beta", "gamma"]).await;
+    let events = audit.of("key_limits.refused");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["environment"], "team");
+    assert_eq!(events[0]["keys"], "1");
+    assert_eq!(events[0]["limit"], "65536");
+
+    // The same through a check (Git mode's proposals) and Git mode's apply.
+    let checked = w.store.check_environment(more.clone(), w.admin).await;
+    assert!(
+        matches!(checked, Err(StoreError::Validation(_))),
+        "{checked:?}"
+    );
+    let git = w
+        .store
+        .apply_git_environment(more.clone(), "team.yaml", w.admin)
+        .await;
+    assert!(matches!(git, Err(StoreError::Validation(_))), "{git:?}");
+    lists_servers(&w, &["alpha", "beta", "gamma"]).await;
+
+    // Once the key is revoked the edit goes through.
+    let near = w
+        .store
+        .list_keys(&env())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|k| k.name == "near")
+        .unwrap();
+    w.store.revoke_key(&near.id).await.unwrap();
+    w.store.upsert_environment(more, w.admin).await.unwrap();
+    lists_servers(&w, &["alpha", "beta", "gamma", "delta"]).await;
+}
+
+#[tokio::test]
+async fn a_save_that_drops_a_tool_list_past_a_keys_cap_is_refused() {
+    let w = world().await;
+    // `gamma` lets `read` and `list` through, so a key that names 520 long
+    // tools of it reaches none of them but `read`: far under the cap now.
+    let mut names: Vec<String> = (0..520)
+        .map(|i| format!("{i:04}{}", "t".repeat(116)))
+        .collect();
+    names.push("read".to_owned());
+    let limits = LimitsSpec {
+        entries: Some(vec![server("gamma")]),
+        tools: Some(vec![(server("gamma"), names)]),
+        ..LimitsSpec::default()
+    };
+    w.make("many", &limits).await.unwrap();
+
+    // Without the environment's list all 521 get through: past 64 KiB.
+    let freed = w.spec(&["alpha", "beta", "gamma"], &["weather"], false);
+    let refused = refusal_of(
+        w.store
+            .upsert_environment(freed.clone(), w.admin)
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(refused.field, "mcp_servers");
+    assert!(
+        refused.message.contains("1 key of team"),
+        "{}",
+        refused.message
+    );
+    // The list stays: `gamma` still lets through two tools.
+    let env = w.store.get_environment(&env()).await.unwrap();
+    let gamma = &env.spec.mcp_servers[2];
+    assert_eq!(gamma.tools.as_deref().map(<[String]>::len), Some(2));
+}
+
+#[tokio::test]
+async fn a_toolkit_version_that_takes_a_key_past_its_cap_keeps_the_last() {
+    let w = world().await;
+    let (audit, _guard) = Audit::capture();
+    w.add_kits().await;
+    w.sync("kits", "k1", vec![kit(&["alpha"])]).await;
+    let mut spec = w.spec(&["alpha", "beta", "gamma"], &["weather"], true);
+    spec.toolkits = vec![EntryRef::parse("kit@kits").unwrap()];
+    w.store.upsert_environment(spec, w.admin).await.unwrap();
+    w.make("near", &near_the_cap()).await.unwrap();
+
+    // A version that brings `delta` would take the key past the cap.
+    w.sync("kits", "k2", vec![kit(&["alpha", "delta"])]).await;
+    let done = w.apply("kits").await;
+    assert!(done.updated.is_empty(), "{:?}", done.updated);
+    assert_eq!(done.refused.len(), 1);
+    assert!(
+        done.refused[0].reason.contains("64 KiB")
+            && done.refused[0].reason.contains("1 key of team")
+            && done.refused[0].reason.contains("last version stays"),
+        "{}",
+        done.refused[0].reason
+    );
+    let entry = w
+        .store
+        .get_entry(&entry(EntryKind::Toolkit, "kits", "kit"))
+        .await
+        .unwrap();
+    assert_ne!(entry.applied.unwrap().id, entry.pending.unwrap().id);
+    assert_eq!(audit.of("key_limits.refused").len(), 1);
+}
+
+#[tokio::test]
+async fn a_server_that_returns_past_a_keys_cap_stays_away() {
+    let w = world().await;
+    // `delta` is listed, then leaves the source, then the key is made.
+    w.list(&["alpha", "beta", "gamma", "delta"], &["weather"])
+        .await;
+    w.sync("tools", "c2", tool_entries(false)).await;
+    w.apply("tools").await;
+    w.make("near", &near_the_cap()).await.unwrap();
+
+    // It comes back: the apply refuses it, and it stays removed.
+    w.sync("tools", "c3", tool_entries(true)).await;
+    let done = w.apply("tools").await;
+    assert!(done.updated.is_empty(), "{:?}", done.updated);
+    assert_eq!(done.refused.len(), 1, "{:?}", done.refused);
+    assert!(done.refused[0].reason.contains("1 key of team"));
+    let entry = w.store.get_entry(&server("delta")).await.unwrap();
+    assert!(entry.removed_at.is_some());
+}
+
+#[tokio::test]
+async fn a_server_whose_quarantine_is_lifted_past_a_keys_cap_stays_quarantined() {
+    let w = world().await;
+    w.list(&["alpha", "beta", "gamma", "delta"], &["weather"])
+        .await;
+    let now = OffsetDateTime::now_utc();
+    w.store
+        .quarantine(&server("delta"), "looks odd", w.admin, now)
+        .await
+        .unwrap();
+    w.make("near", &near_the_cap()).await.unwrap();
+
+    let err = w
+        .store
+        .lift_quarantine(&server("delta"), w.admin, now)
+        .await
+        .unwrap_err();
+    let refused = refusal_of(err);
+    assert_eq!(refused.field, "quarantine");
+    assert!(refused.message.contains("1 key of team"));
+    let entry = w.store.get_entry(&server("delta")).await.unwrap();
+    assert!(entry.quarantine.is_some());
 }
 
 // ---- agents' keys and rotation ----

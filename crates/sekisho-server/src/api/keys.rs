@@ -127,9 +127,8 @@ impl LimitsInput {
         let tools = self.tools.map(|tools| {
             tools
                 .into_iter()
-                .enumerate()
-                .filter_map(|(i, (path, names))| {
-                    match entry_key(format!("limits.tools[{i}]"), &path) {
+                .filter_map(|(path, names)| {
+                    match entry_key(format!("limits.tools[{path}]"), &path) {
                         Ok(k) => Some((k, names)),
                         Err(e) => {
                             errors.push(e);

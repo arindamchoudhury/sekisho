@@ -787,10 +787,6 @@ impl Store {
             }
         }
         check(errors)?;
-        if matches!(mode, Save::Check) {
-            // Dropped, the transaction rolls back: nothing was written.
-            return Ok(None);
-        }
         spec.owner = Some(owner);
 
         let id_of = |m: &Option<ModelName>| m.as_ref().map(|m| known[m.as_str()].0);
@@ -867,6 +863,20 @@ impl Store {
             .bind(&b.scopes)
             .execute(&mut *tx)
             .await?;
+        }
+        // A save that would take a live key's tools past the header cap is
+        // refused whole, as is a check of it: the transaction rolls back
+        // (D338). A check goes this far so it answers as the save would.
+        let over = crate::key_limits::over_cap(&mut tx, &[id]).await?;
+        if !over.is_empty() {
+            return Err(StoreError::Validation(vec![FieldError::new(
+                "mcp_servers",
+                crate::key_limits::refused(&over),
+            )]));
+        }
+        if matches!(mode, Save::Check) {
+            // Dropped, the transaction rolls back: nothing was written.
+            return Ok(None);
         }
         crate::mcp::prune(&mut tx).await?;
         notify(&mut tx, ChangeKind::Environments).await?;

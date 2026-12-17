@@ -409,6 +409,23 @@ async fn prompts_resources_and_tasks_of_a_tool_limited_server_are_refused() {
         json!({ "tools": { format!("mcp-servers/{source}/alpha"): ["echo"] } }),
     )
     .await;
+    // The same person's key with no limits: what the server really serves.
+    let open = token_of(&env, Value::Null).await;
+    let everything = [
+        "alpha_ask",
+        "alpha_count",
+        "alpha_echo",
+        "alpha_slow",
+        "alpha_task",
+        "alpha_whoami",
+        "beta_ask",
+        "beta_count",
+        "beta_echo",
+        "beta_slow",
+        "beta_task",
+        "beta_whoami",
+    ];
+    let all = session_with(&env, &open, &everything).await;
     let mcp = session_with(
         &env,
         &narrow,
@@ -424,43 +441,122 @@ async fn prompts_resources_and_tasks_of_a_tool_limited_server_are_refused() {
     )
     .await;
 
-    // The control: beta has no tool list, so its prompts and resources show.
-    let prompts = mcp.request("prompts/list", json!({})).await;
-    let listed: Vec<String> = names(&prompts.body["result"]["prompts"]);
-    assert_eq!(listed, ["beta_greet"], "{}", prompts.body);
-    let resources = mcp.request("resources/list", json!({})).await;
+    // The unlimited key sees both servers' prompts and resources.
+    let prompts = all.request("prompts/list", json!({})).await;
     assert_eq!(
-        resources.body["result"]["resources"]
-            .as_array()
-            .map(Vec::len),
-        Some(1),
+        names(&prompts.body["result"]["prompts"]),
+        ["alpha_greet", "beta_greet"],
         "{}",
-        resources.body
+        prompts.body
     );
+    let resources = all.request("resources/list", json!({})).await;
+    let uris: Vec<String> = resources.body["result"]["resources"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}", resources.body))
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap().to_owned())
+        .collect();
+    let of = |server: &str| {
+        uris.iter()
+            .find(|u| u.starts_with(&format!("{server}+")))
+            .unwrap_or_else(|| panic!("no {server} resource in {uris:?}"))
+            .clone()
+    };
+    let (alpha_uri, beta_uri) = (of("alpha"), of("beta"));
 
-    // Alpha's tools are listed, so only its tools are served.
+    // The control: beta has no tool list, so its prompts and resources show
+    // to the limited key, and it can read them.
+    let listed = mcp.request("prompts/list", json!({})).await;
+    assert_eq!(
+        names(&listed.body["result"]["prompts"]),
+        ["beta_greet"],
+        "{}",
+        listed.body
+    );
+    let listed = mcp.request("resources/list", json!({})).await;
+    let kept: Vec<&str> = listed.body["result"]["resources"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}", listed.body))
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, [beta_uri.as_str()], "{}", listed.body);
+    let read = mcp
+        .request("resources/read", json!({ "uri": beta_uri }))
+        .await;
+    assert!(read.body["result"]["contents"].is_array(), "{}", read.body);
+
+    // What alpha serves the unlimited key: a prompt and a resource.
+    let greeting = all
+        .request("prompts/get", json!({ "name": "alpha_greet" }))
+        .await;
+    assert!(greeting.body["result"].is_object(), "{}", greeting.body);
+    let read = all
+        .request("resources/read", json!({ "uri": alpha_uri }))
+        .await;
+    assert!(
+        read.body["result"]["contents"].is_array(),
+        "the unlimited key reads alpha's resource: {}",
+        read.body
+    );
+    // A subscription, whatever the server makes of it: the unlimited key's
+    // reaches alpha, which the count below sets apart from the limited
+    // key's.
+    all.request("resources/subscribe", json!({ "uri": alpha_uri }))
+        .await;
+    let subscribed = count(&upstream(&a).await.0, "resources/subscribe");
+
+    // Alpha's tools are listed for the limited key, so only its tools are
+    // served: its prompt, its resource and a subscription are refused.
     let hidden = mcp
         .request("prompts/get", json!({ "name": "alpha_greet" }))
         .await;
     assert!(hidden.body["error"].is_object(), "{}", hidden.body);
+    assert!(hidden.body["result"].is_null(), "{}", hidden.body);
+    let read = mcp
+        .request("resources/read", json!({ "uri": alpha_uri }))
+        .await;
+    assert!(read.body["error"].is_object(), "{}", read.body);
+    assert!(read.body["result"].is_null(), "{}", read.body);
+    let subscribe = mcp
+        .request("resources/subscribe", json!({ "uri": alpha_uri }))
+        .await;
+    assert!(subscribe.body["error"].is_object(), "{}", subscribe.body);
+    // A task of alpha's. The mock makes a task only for a client of the
+    // 2026-07-28 protocol, which the gateway doesn't pass on to a server in
+    // a session, so no task id of alpha's exists to try here: this is a
+    // made-up id, refused before the gateway looks for a server, and that
+    // a task of a tool-limited server needs the server's `<target>/*,` is
+    // held by the render test of the rule (`render_mcp`), not by this one.
     let task = mcp.request("tasks/get", json!({ "taskId": "t-1" })).await;
     assert!(task.body["error"].is_object(), "{}", task.body);
+
+    // Exactly the unlimited key's requests reached alpha: one of each.
+    // (A list call fans out to every server and the answer is cut down to
+    // what the key may see, so a list reaches alpha; what asks for one
+    // prompt, resource or task of it never does for the limited key.)
     let (log, text) = upstream(&a).await;
-    // A list call fans out to every server and the answer is cut down to what
-    // the key may see (the lists above), so a list reaches alpha; what asks
-    // for one prompt, resource or task of it never does.
-    for method in [
-        "prompts/get",
-        "resources/read",
-        "resources/subscribe",
-        "tasks/",
-    ] {
-        assert!(
-            !text.contains(&format!("\\\"method\\\":\\\"{method}")),
-            "{method} reached alpha: {text}"
-        );
-    }
-    drop(log);
+    assert_eq!(count(&log, "prompts/get"), 1, "{text}");
+    assert_eq!(count(&log, "resources/read"), 1, "{text}");
+    assert_eq!(count(&log, "resources/subscribe"), subscribed, "{text}");
+    assert_eq!(count(&log, "tasks/"), 0, "{text}");
+}
+
+/// How many requests in a mock server's `log` have a method that starts with
+/// `method`.
+fn count(log: &[Value], method: &str) -> usize {
+    log.iter()
+        .filter(|entry| {
+            entry["body"]
+                .as_str()
+                .and_then(|body| serde_json::from_str::<Value>(body).ok())
+                .is_some_and(|body| {
+                    body["method"]
+                        .as_str()
+                        .is_some_and(|m| m.starts_with(method))
+                })
+        })
+        .count()
 }
 
 #[tokio::test]
@@ -626,8 +722,8 @@ fn long_names(count: usize) -> Vec<String> {
 #[tokio::test]
 #[ignore]
 async fn a_60_kib_header_works_and_one_past_64_kib_is_refused() {
-    let (a, b) = (unique("alpha"), unique("beta"));
-    let source = source(&[item("alpha", &a), item("beta", &b)]).await;
+    let (a, b, g) = (unique("alpha"), unique("beta"), unique("gamma"));
+    let source = source(&[item("alpha", &a), item("beta", &b), item("gamma", &g)]).await;
     let env = environment(json!([format!("alpha@{source}"), format!("beta@{source}")])).await;
     let entry = format!("mcp-servers/{source}/alpha");
 
@@ -686,10 +782,54 @@ async fn a_60_kib_header_works_and_one_past_64_kib_is_refused() {
 
     // Past the cap a key is refused at creation, naming `limits.tools`.
     let too_many = CAP / per + 2;
-    let (status, body) =
-        limited_key(&env, json!({ "tools": { entry: long_names(too_many) } })).await;
+    let (status, body) = limited_key(
+        &env,
+        json!({ "tools": { entry.clone(): long_names(too_many) } }),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.to_string().contains("limits.tools"), "{body}");
+
+    // An edit of the environment that would take a key past the cap is
+    // refused too, never cut: this key's header is 4 bytes under the cap
+    // with `alpha` and `beta`, and `gamma` would add `gamma/*,`.
+    let mut near = long_names((CAP - 12) / per);
+    let used: usize = near
+        .iter()
+        .map(|n| "alpha/".len() + n.len() + 1)
+        .sum::<usize>()
+        + 1
+        + "beta/*,".len();
+    let room = CAP - 4 - used;
+    assert!(
+        room > "alpha/".len() + 1 && room - "alpha/".len() - 1 <= 128,
+        "{room}"
+    );
+    near.push("f".repeat(room - "alpha/".len() - 1));
+    token_of(&env, json!({ "tools": { entry.clone(): near } })).await;
+    let (s, edit) = admin(
+        "PUT",
+        &format!("/api/v1/environments/{env}"),
+        Some(json!({
+            "access_groups": [GROUP],
+            "mcp_servers": [
+                format!("alpha@{source}"), format!("beta@{source}"), format!("gamma@{source}")
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{edit}");
+    let text = edit.to_string();
+    assert!(
+        text.contains("mcp_servers")
+            && text.contains("64 KiB")
+            && text.contains(&format!("1 key of {env}")),
+        "{edit}"
+    );
+    // The environment still lists two servers.
+    let (s, now) = admin("GET", &format!("/api/v1/environments/{env}"), None).await;
+    assert_eq!(s, StatusCode::OK, "{now}");
+    assert!(!now.to_string().contains("gamma"), "{now}");
 }
 
 /// `tools/list` sent with curl over HTTP/2 without TLS: the HTTP version

@@ -69,7 +69,7 @@ pub struct NewAgentKeyBody {
     expires_at: Option<OffsetDateTime>,
     /// What the key is limited to beyond its environment (D337).
     #[serde(default)]
-    limits: LimitsInput,
+    limits: Option<LimitsInput>,
 }
 
 #[derive(Deserialize)]
@@ -110,7 +110,7 @@ pub async fn create(
     let Ok(environment) = EnvName::parse(&body.environment) else {
         return Err(not_usable(&body.environment));
     };
-    let limits = body.limits.spec()?;
+    let limits = body.limits.unwrap_or_default().spec()?;
     let (key, token) = state
         .store()
         .create_agent_key_limited(

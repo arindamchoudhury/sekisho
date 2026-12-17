@@ -454,6 +454,19 @@ impl Store {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        // A server or toolkit that returns to environments with keys that
+        // limit tools must not take their lists past the header cap: the
+        // lift is refused, and the entry stays quarantined (D338).
+        if matches!(key.kind, EntryKind::McpServer | EntryKind::Toolkit) {
+            let listing = crate::key_limits::environments_listing(&mut tx, id).await?;
+            let over = crate::key_limits::over_cap(&mut tx, &listing).await?;
+            if !over.is_empty() {
+                return Err(StoreError::Validation(vec![FieldError::new(
+                    "quarantine",
+                    crate::key_limits::refused(&over),
+                )]));
+            }
+        }
         notify(&mut tx, ChangeKind::Catalog).await?;
         // What environments deliver changes (D186).
         notify(&mut tx, ChangeKind::Environments).await?;

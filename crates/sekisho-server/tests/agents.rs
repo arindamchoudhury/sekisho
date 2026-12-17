@@ -1134,7 +1134,7 @@ async fn run_holders_list_and_manage_an_agents_keys_and_nobody_else_does() {
     let by_ada = w.key(&w.ada.1, "ada-key").await;
     let id = by_ada.body["id"].as_str().unwrap().to_owned();
     let token = by_ada.body["token"].as_str().unwrap().to_owned();
-    let secret = token.rsplit('_').next().unwrap().to_owned();
+    let secret = token.splitn(3, '_').nth(2).unwrap().to_owned();
     // A key of the agent's own other agent, and a person's key: not these.
     let other = w
         .app
@@ -1645,8 +1645,8 @@ async fn grants_takes_disables_and_enables_are_audited_without_secrets() {
     let secret = made.body["token"]
         .as_str()
         .unwrap()
-        .rsplit('_')
-        .next()
+        .splitn(3, '_')
+        .nth(2)
         .unwrap()
         .to_owned();
 

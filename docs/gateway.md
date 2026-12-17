@@ -142,7 +142,7 @@ MCP client got for that endpoint ([MCP](mcp.md)), or that
 
 A tool is named `<server>_<tool>`. Where the environment lists a server's
 `tools`, only those are listed or can be called, and none of that server's
-prompts, resources or tasks. A key limited to some servers or tools ([Narrower keys](environments-and-keys.md#narrower-keys)) gets only those, the same way: a tool it can't see is refused as an unknown tool (-32602), and a server it may not reach is not routed to (-32603); neither reaches the server. A server that is down is left out; the others
+prompts, resources or tasks. A key limited to some servers or tools ([Narrower keys](environments-and-keys.md#narrower-keys)) gets only those, the same way: a tool it can't see is refused as an unknown tool (-32602), and a server it may not reach is not routed to (-32603); neither reaches the server. `prompts/list` and `resources/list` still go to every server, and their answers are cut down to what the key may see. A server that is down is left out; the others
 keep working. A server's own instructions reach the client only when its
 catalog entry says `instructions: keep`, and then in a limited form
 ([MCP](mcp.md#servers-instructions)).

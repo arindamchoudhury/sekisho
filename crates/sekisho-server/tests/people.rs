@@ -1149,7 +1149,7 @@ async fn an_agents_keys_show_its_name_and_creator_and_offboarding_revokes_them()
         listed.text
     );
     // Nothing of the secret, and no email of the agent's (it has none).
-    assert!(!listed.text.contains(token.rsplit('_').next().unwrap()));
+    assert!(!listed.text.contains(token.splitn(3, '_').nth(2).unwrap()));
 
     let done = app
         .admin(

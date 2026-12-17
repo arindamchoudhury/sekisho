@@ -1248,7 +1248,8 @@ async fn the_delivery_document_lists_only_the_keys_models_and_servers() {
         entry(&r.body, "mcp_server", "issues").unwrap()["tools"],
         json!(["create"])
     );
-    // A server whose lists share no tool is delivered with none, not all.
+    // A server whose lists share no tool isn't delivered, as the gateway
+    // doesn't reach it: never "all of it".
     let key = limited_key(
         &app,
         &dev,
@@ -1256,10 +1257,26 @@ async fn the_delivery_document_lists_only_the_keys_models_and_servers() {
     )
     .await;
     let r = delivery(&app, &key, "both").await;
-    assert_eq!(
-        entry(&r.body, "mcp_server", "wiki").unwrap()["tools"],
-        json!([])
-    );
+    assert_eq!(names(&r.body, "mcp_server"), ["issues"]);
+    assert!(r.body["mcp"].is_object(), "issues is still served");
+    // An empty tool list is the same: nothing of the server.
+    let key = limited_key(&app, &dev, json!({"tools": {"mcp-servers/team/wiki": []}})).await;
+    let r = delivery(&app, &key, "both").await;
+    assert_eq!(names(&r.body, "mcp_server"), ["issues"]);
+    // And when that was the only server, there is no endpoint.
+    let key = limited_key(
+        &app,
+        &dev,
+        json!({
+            "entries": ["mcp-servers/team/wiki"],
+            "tools": {"mcp-servers/team/wiki": ["write"]},
+        }),
+    )
+    .await;
+    let r = delivery(&app, &key, "both").await;
+    assert!(names(&r.body, "mcp_server").is_empty());
+    assert!(names(&r.body, "a2a_agent").is_empty());
+    assert_eq!(r.body["mcp"], Value::Null);
     // The person's own document never changed.
     assert_eq!(delivery(&app, &dev, "both").await.body, open.body);
 }
@@ -1343,7 +1360,7 @@ async fn limits_on_a_key_are_checked_shown_and_marked_removed() {
     }))
     .await;
     assert_eq!(refused.status, 422, "{}", refused.text);
-    assert_eq!(fields(&refused), ["limits.tools[0]"]);
+    assert_eq!(fields(&refused), ["limits.tools[mcp-servers/team/wiki]"]);
 
     // Made, it shows what it was asked, in the answer and the list.
     let made = make(json!({
@@ -1371,6 +1388,21 @@ async fn limits_on_a_key_are_checked_shown_and_marked_removed() {
         .filter(|k| k["id"] == made.body["id"])
         .collect();
     assert_eq!(mine[0]["limits"], shown);
+
+    // `"limits": null` is no limit, as leaving it out is.
+    let nothing = app
+        .by(
+            &dev,
+            "POST",
+            "/api/v1/me/keys",
+            Some(json!({"environment": "both", "name": "k-null", "limits": null})),
+        )
+        .await;
+    assert_eq!(nothing.status, 201, "{}", nothing.text);
+    assert_eq!(
+        nothing.body["limits"],
+        json!({"models": null, "entries": null, "tools": null})
+    );
 
     // A server the environment drops stays in the list, as removed.
     put_env(

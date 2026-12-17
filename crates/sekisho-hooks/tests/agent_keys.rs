@@ -704,7 +704,7 @@ async fn each_use_of_an_agent_key_is_audited() {
         assert_eq!(event["environment"], "team");
     }
     // Never the secret.
-    let secret = w.token.rsplit('_').next().unwrap();
+    let secret = w.token.splitn(3, '_').nth(2).unwrap();
     assert!(
         audit
             .events

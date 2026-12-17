@@ -103,9 +103,12 @@ async fn entry_ids(conn: &mut PgConnection, keys: &[&EntryKey]) -> Result<Vec<Op
     Ok(ids)
 }
 
-/// How many bytes of header the limits could ever make for the environment:
-/// the most of any time, with every server the key could reach listed (the
-/// environment's own tool lists only cut it, never add to it).
+/// How many bytes of header the limits make for the servers the environment
+/// lists now, with its own tool lists applied. An edit of the environment
+/// can grow it: a server added brings its `<target>/*,` to a key that names
+/// no servers, and a tool list dropped lets through the tools a key named
+/// that it cut before. Environment edits are refused when they would take
+/// a live key past the cap ([`over_cap`]).
 pub(crate) fn header_size(limits: &KeyLimits, servers: &[EnvServer]) -> usize {
     let reachable: Vec<Reachable<'_>> = servers
         .iter()
@@ -116,6 +119,135 @@ pub(crate) fn header_size(limits: &KeyLimits, servers: &[EnvServer]) -> usize {
         })
         .collect();
     tools_header(&reach(Some(limits), &reachable)).len()
+}
+
+/// An environment where some live key's tools would make a header past the
+/// cap, with how many such keys.
+pub(crate) struct Over {
+    pub environment: String,
+    pub keys: usize,
+}
+
+/// The environments, among `environments`, where keys that limit servers or
+/// tools would make a header past the 64 KiB cap with what each lists now.
+/// Revoked keys are left out; suspended and expired ones count, as they can
+/// come back. An environment whose names clash lists no servers, and is
+/// skipped: nothing is delivered for it.
+pub(crate) async fn over_cap(conn: &mut PgConnection, environments: &[Uuid]) -> Result<Vec<Over>> {
+    // The environment, its name, the key, its servers and its tool-limited servers.
+    type LimitedKey = (Uuid, String, String, Option<Vec<Uuid>>, Option<Vec<Uuid>>);
+    let keys: Vec<LimitedKey> = sqlx::query_as(
+        "select k.environment_id, e.name, k.id, k.entries, k.tools_limited \
+             from env_keys k join environments e on e.id = k.environment_id \
+             where k.environment_id = any($1) and k.revoked_at is null \
+             and (k.entries is not null or k.tools_limited is not null) \
+             order by e.name, k.id",
+    )
+    .bind(environments)
+    .fetch_all(&mut *conn)
+    .await?;
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<&str> = keys.iter().map(|k| k.2.as_str()).collect();
+    let rows: Vec<(String, Uuid, String)> = sqlx::query_as(
+        "select key_id, entry_id, tool from env_key_tools where key_id = any($1) \
+         order by key_id, entry_id, tool",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut tools: HashMap<&str, BTreeMap<Uuid, Vec<String>>> = HashMap::new();
+    for (key, entry, tool) in &rows {
+        tools
+            .entry(key.as_str())
+            .or_default()
+            .entry(*entry)
+            .or_default()
+            .push(tool.clone());
+    }
+    let mut env_ids: Vec<Uuid> = keys.iter().map(|k| k.0).collect();
+    env_ids.sort();
+    env_ids.dedup();
+    let servers = env_servers_in(conn, &env_ids).await?;
+    let mut over: Vec<Over> = Vec::new();
+    for (environment, name, id, entries, limited) in &keys {
+        let Some(Ok(listed)) = servers.get(environment).map(|r| r.as_ref()) else {
+            continue;
+        };
+        let mut by_entry = tools.remove(id.as_str()).unwrap_or_default();
+        let limits = KeyLimits {
+            models: None,
+            entries: entries.clone(),
+            tools: limited.as_ref().map(|ids| {
+                ids.iter()
+                    .map(|e| (*e, by_entry.remove(e).unwrap_or_default()))
+                    .collect()
+            }),
+        };
+        if header_size(&limits, listed) > MAX_TOOLS_HEADER {
+            match over.last_mut() {
+                Some(o) if &o.environment == name => o.keys += 1,
+                _ => over.push(Over {
+                    environment: name.clone(),
+                    keys: 1,
+                }),
+            }
+        }
+    }
+    Ok(over)
+}
+
+/// The environments that list the entry, directly or through a toolkit's
+/// applied version.
+pub(crate) async fn environments_listing(
+    conn: &mut PgConnection,
+    entry: Uuid,
+) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "select environment_id from environment_entries where entry_id = $1 \
+         union \
+         select ee.environment_id from environment_entries ee \
+         join catalog_entries t on t.id = ee.entry_id \
+         join catalog_toolkit_members m on m.revision_id = t.applied_revision_id \
+         where ee.kind = 'toolkit' and m.entry_id = $1",
+    )
+    .bind(entry)
+    .fetch_all(&mut *conn)
+    .await?)
+}
+
+/// What an edit of an environment's servers or toolkits that would take a
+/// live key's tools past the cap is told: how many keys, and the cap. It is
+/// audited too. The edit is refused whole, never cut (D338).
+pub(crate) fn refused(over: &[Over]) -> String {
+    for o in over {
+        tracing::warn!(
+            target: "audit",
+            action = "key_limits.refused",
+            environment = %o.environment,
+            keys = o.keys,
+            limit = %MAX_TOOLS_HEADER,
+            "an edit would take keys' lists of tools past the cap"
+        );
+    }
+    let list: Vec<String> = over
+        .iter()
+        .map(|o| {
+            format!(
+                "{} key{} of {}",
+                o.keys,
+                if o.keys == 1 { "" } else { "s" },
+                o.environment
+            )
+        })
+        .collect();
+    format!(
+        "this would make the list of tools of {} more than the {} KiB a key's tools may \
+         take; narrow those keys' tool lists or revoke them first",
+        list.join(", "),
+        MAX_TOOLS_HEADER / 1024
+    )
 }
 
 /// Checks the limits against what the environment lists, and what a header
@@ -177,8 +309,13 @@ pub(crate) async fn resolve(
 
     let mut tools: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
     if let Some(wanted) = &spec.tools {
-        for (i, (key, names)) in wanted.iter().enumerate() {
-            let field = format!("limits.tools[{i}]");
+        for (key, names) in wanted {
+            let field = format!(
+                "limits.tools[{}/{}/{}]",
+                key.kind.path_segment(),
+                key.source,
+                key.name
+            );
             if key.kind != EntryKind::McpServer || !listed.contains(key) {
                 errors.push(FieldError::new(
                     field,

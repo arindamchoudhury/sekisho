@@ -170,15 +170,24 @@ pub struct LimitFlags {
     pub tools: Vec<String>,
 }
 
+/// The names a `--models` or `--servers` flag gives. `none` alone is the empty
+/// list, which limits the key to nothing of that kind, never "all".
+fn list(items: &[String]) -> Vec<&str> {
+    if items.len() == 1 && items[0] == "none" {
+        return Vec::new();
+    }
+    items.iter().map(String::as_str).collect()
+}
+
 impl LimitFlags {
     /// The `limits` member of the request, or `None` when nothing is limited.
     pub fn to_json(&self) -> Result<Option<Value>, CliError> {
         let mut limits = serde_json::Map::new();
         if let Some(models) = &self.models {
-            limits.insert("models".to_owned(), json!(models));
+            limits.insert("models".to_owned(), json!(list(models)));
         }
         if let Some(servers) = &self.servers {
-            limits.insert("entries".to_owned(), json!(servers));
+            limits.insert("entries".to_owned(), json!(list(servers)));
         }
         if !self.tools.is_empty() {
             let mut tools = serde_json::Map::new();

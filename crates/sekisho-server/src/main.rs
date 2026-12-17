@@ -304,11 +304,13 @@ enum ConnectionsCommand {
 /// limited.
 #[derive(clap::Args, Clone, Default)]
 struct LimitArgs {
-    /// Only these of the environment's models, by name, comma-separated.
+    /// Only these of the environment's models, by name, comma-separated;
+    /// `none` alone for no model.
     #[arg(long, value_delimiter = ',')]
     models: Option<Vec<String>>,
     /// Only these MCP servers and A2A agents, as `mcp-servers/<source>/<name>`
-    /// or `a2a-agents/<source>/<name>`, comma-separated.
+    /// or `a2a-agents/<source>/<name>`, comma-separated; `none` alone for no
+    /// server or agent.
     #[arg(long, value_delimiter = ',')]
     servers: Option<Vec<String>>,
     /// Only these tools of one MCP server: `mcp-servers/<source>/<name>=read,list`.

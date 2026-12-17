@@ -127,8 +127,11 @@ report, entries left on the version they had because another source
 applied their [name](#names) first since the sync, or because their new
 version would take an environment over its
 [16 KiB of instructions](#instructions) (an instruction, or a toolkit
-that brings some; the reason names each environment and its total). It is
-409 when there is nothing to apply.
+that brings some; the reason names each environment and its total), or
+would take a key's list of tools past the 64 KiB a
+[narrower key](environments-and-keys.md#narrower-keys) may have (a toolkit
+that brings servers, or a removed server that comes back; the reason names
+the cap and how many keys). It is 409 when there is nothing to apply.
 
 ### How Sekisho reads Git
 
@@ -552,7 +555,9 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
 ```
 
 `reason` has 1–500 characters, newlines allowed. Quarantining an entry
-that is quarantined already, or lifting one that isn't, is 409. Every
+that is quarantined already, or lifting one that isn't, is 409. Lifting the quarantine of a server or
+toolkit that would take a key's list of tools past 64 KiB is refused (422
+on `quarantine`), and the entry stays quarantined. Every
 period is kept in the entry's `quarantine_history`. Environments that
 list a quarantined entry keep listing it, flagged in their
 `catalog_status` and `delivered`, and new ones can't add it; a quarantined

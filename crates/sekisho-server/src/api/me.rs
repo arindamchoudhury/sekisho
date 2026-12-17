@@ -97,7 +97,7 @@ pub struct NewKeyBody {
     personal_connections: bool,
     /// What the key is limited to beyond its environment (D337).
     #[serde(default)]
-    limits: LimitsInput,
+    limits: Option<LimitsInput>,
 }
 
 /// One answer for an environment that doesn't exist and one they may not
@@ -118,7 +118,7 @@ pub async fn create_key(
     let Ok(environment) = EnvName::parse(&body.environment) else {
         return Err(not_usable(&body.environment));
     };
-    let limits = body.limits.spec()?;
+    let limits = body.limits.unwrap_or_default().spec()?;
     let made = state
         .store()
         .create_key_limited(
