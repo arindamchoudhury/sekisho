@@ -249,6 +249,7 @@ async fn record(State(seen): State<Seen>, req: Request, next: Next) -> Response 
         "/files/",
         "/mcp/",
         "/mcp-requests/",
+        "/mcp-tools/",
         "/upstream-oauth/",
         "/.well-known/",
     ]

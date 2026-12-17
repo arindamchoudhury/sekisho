@@ -146,7 +146,7 @@ fn headers_and_sign_in(
 
 /// [`Store::env_servers`] inside a transaction, which sees its own writes.
 /// Quarantined entries are included, marked, for pruning.
-pub(super) async fn servers_in(
+pub(crate) async fn servers_in(
     conn: &mut PgConnection,
     environments: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<(EnvServer, bool)>>> {
@@ -217,6 +217,93 @@ pub(super) async fn servers_in(
             ));
         }
         out.insert(*env, list);
+    }
+    Ok(out)
+}
+
+/// The remote servers worth probing for agents' tools, each once: applied,
+/// not removed and not quarantined, and listed by an environment or by one of
+/// its unquarantined toolkits. What differs by environment (the allowed
+/// tools, the scopes, the name on the endpoint) is left empty or as the entry
+/// says: a probe asks the server what it has, not what an environment allows.
+/// Cheaper than [`servers_in`] for every environment, which is what runs
+/// every few seconds.
+pub(crate) async fn probe_candidates(conn: &mut PgConnection) -> Result<Vec<EnvServer>> {
+    let rows: Vec<(Uuid, String, String, Uuid)> = sqlx::query_as(
+        "select c.id, s.name, c.name, c.applied_revision_id \
+         from catalog_entries c join catalog_sources s on s.id = c.source_id \
+         where c.kind = 'mcp_server' and c.removed_at is null and c.quarantined_at is null \
+           and c.applied_revision_id is not null \
+           and (exists (select 1 from environment_entries ee where ee.entry_id = c.id) \
+             or exists (select 1 from environment_entries ee \
+                join catalog_entries t on t.id = ee.entry_id and t.quarantined_at is null \
+                join catalog_toolkit_members m on m.revision_id = t.applied_revision_id \
+                where ee.kind = 'toolkit' and m.entry_id = c.id)) \
+         order by c.id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let revisions: Vec<Uuid> = rows.iter().map(|r| r.3).collect();
+    let specs: Vec<(Uuid, serde_json::Value)> =
+        sqlx::query_as("select id, spec from catalog_revisions where id = any($1)")
+            .bind(&revisions)
+            .fetch_all(&mut *conn)
+            .await?;
+    let specs: HashMap<Uuid, McpServerSpec> = specs
+        .into_iter()
+        .filter_map(
+            |(revision, spec)| match serde_json::from_value::<EntrySpec>(spec) {
+                Ok(EntrySpec::McpServer(spec)) => Some(Ok((revision, spec))),
+                Ok(_) => None,
+                Err(e) => Some(Err(bad_column("revision spec", &e.to_string()))),
+            },
+        )
+        .collect::<Result<_>>()?;
+    let entries: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+    let states: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+        "select entry_id, url, mode, metadata->>'reason' from mcp_server_sign_in \
+         where entry_id = any($1)",
+    )
+    .bind(&entries)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut found = HashMap::new();
+    for (entry, url, mode, reason) in states {
+        let state = match mode.as_str() {
+            "unknown" => ServerState::Unknown,
+            "none" => ServerState::None,
+            "oauth" => ServerState::OAuth,
+            "unsupported" => ServerState::Unsupported(reason.unwrap_or_default()),
+            other => return Err(bad_column("sign-in mode", other)),
+        };
+        found.insert((entry, url), state);
+    }
+    let mut out = Vec::new();
+    for (entry_id, source, name, revision) in rows {
+        // Two entries may share a revision only by being the same entry.
+        let Some(spec) = specs.get(&revision) else {
+            continue;
+        };
+        let McpRuntime::Remote { url } = &spec.runtime else {
+            continue;
+        };
+        let state = found.get(&(entry_id, url.clone())).cloned();
+        let (fixed_headers, sign_in) = headers_and_sign_in(spec, state);
+        out.push(EnvServer {
+            target: String::new(),
+            entry: EntryKey {
+                kind: EntryKind::McpServer,
+                source: crate::catalog::source_name(&source)?,
+                name: crate::catalog::entry_name(&name)?,
+            },
+            entry_id,
+            url: url.clone(),
+            cap: effective_cap(spec.oauth_scopes.as_deref(), None),
+            tools: None,
+            fixed_headers,
+            sign_in,
+            keep_instructions: spec.instructions == ServerInstructions::Keep,
+        });
     }
     Ok(out)
 }

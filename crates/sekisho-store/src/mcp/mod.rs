@@ -29,4 +29,4 @@ pub use servers::{
 
 pub(crate) use agents::agents_in;
 pub(crate) use connections::{connected_keys_in, forget_entries_of_source, forget_users, prune};
-pub(crate) use servers::env_servers_in;
+pub(crate) use servers::{env_servers_in, probe_candidates};

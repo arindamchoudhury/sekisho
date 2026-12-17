@@ -546,6 +546,12 @@ hands a person's entries to their new owner, with the sources they added.
 An entry a later sync finds is owned by whoever added its source, or
 whoever it was handed to.
 
+The owner of an MCP server or A2A agent also decides which of its tools
+[agents](agents.md#what-an-agent-may-call) may call beyond the read-only
+default: `sekisho grants pending` shows the requests, and `approve` or
+`refuse` decides them. Handing the entry to someone else hands them the
+decisions; an admin may decide any. Deleting a source deletes its entries, and their grants with them.
+
 ### Quarantine
 
 ```bash

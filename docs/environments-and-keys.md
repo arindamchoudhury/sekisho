@@ -506,7 +506,7 @@ at three places:
   quarantined), and the refusal says why. Narrow or revoke those keys
   first. Each refusal is in the audit log as `key_limits.refused`.
 - The gateway refuses a request whose list has grown past it anyway (403
-  `forbidden`, `reason` `limits_too_large`).
+  `forbidden`, `reason` `limits_too_large`; for an agent's key, `agent_tools_too_many`, whose message names the agent's allowed tools).
 
 How many tools fit depends on their names and on the servers' names: about
 610 tools with 100-character names fit on one server whose name is 5 characters long, and fewer on a longer name.
@@ -523,6 +523,11 @@ works without anyone's login. Each one records the person who made it, its
   switch over.
 - It never uses anyone's connected accounts: `personal_connections` is
   always `false`.
+- It **starts read-only**: of the environment's MCP servers it reaches only
+  the tools their servers say are read-only, and of its A2A agents none,
+  until the owner of the entry approves more ([What an agent may
+  call](agents.md#what-an-agent-may-call)). Its `limits` narrow that further
+  and never widen it.
 - The agent must be enabled and able to use the environment, and so must
   the person who makes it.
 - It works only while its creator still holds Run on the agent (directly,

@@ -102,9 +102,12 @@ but never quoting a secret.
 `SEKISHO_E2E_PLAIN_HTTP=1` lets catalog sources, registries and agents be
 reached over plain HTTP, and the [package registries](catalogs.md#package-registries)
 be `http://` URLs. `SEKISHO_E2E_ACCESS_TOKEN_SECONDS` (10 to 3600) makes
-access tokens last that long instead of an hour. Both are for the
-end-to-end tests alone: only a build with the `e2e` feature accepts them,
-and any other build refuses to start with either set.
+access tokens last that long instead of an hour.
+`SEKISHO_E2E_TOOL_PROBE_SECONDS` (5 to 3600) makes the
+[probes of MCP servers' tools](agents.md#what-an-agent-may-call) run that
+often instead of every 10 minutes. All three are for the end-to-end tests
+alone: only a build with the `e2e` feature accepts them, and any other
+build refuses to start with one set.
 
 Expose only the API listener to people. The hook listeners are for
 agentgateway alone.

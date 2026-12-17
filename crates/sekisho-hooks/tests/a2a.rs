@@ -1274,6 +1274,29 @@ impl Rig {
             )
             .await
             .unwrap();
+        // An agent's key starts read-only (D339): it calls an A2A agent only
+        // with an approved `*`. These tests are about who is told what, so
+        // an admin approves every entry nobody's agent is the address of; one
+        // that is a linked agent's address can't be asked for at all, which
+        // is the rule they test. `readonly.rs` tests the grants themselves.
+        for entry in ["weather", "who", "legacy", "blank"] {
+            let key = EntryKey {
+                kind: EntryKind::A2aAgent,
+                source: SourceName::parse("agents").unwrap(),
+                name: EntryName::parse(entry).unwrap(),
+            };
+            let now = OffsetDateTime::now_utc();
+            let asked = self
+                .store
+                .request_grants(&agent_name(name), &key, &["*".to_owned()], self.admin, now)
+                .await;
+            if asked.is_ok() {
+                self.store
+                    .approve_grant(&agent_name(name), &key, "*", self.admin, true, now)
+                    .await
+                    .unwrap();
+            }
+        }
         self.reload().await;
         (made.id, key.id, token)
     }

@@ -36,7 +36,8 @@ pub enum ChangeKind {
     /// People's MCP connections, which don't.
     McpConnections,
     /// Agents, who may Run, Call and Manage them, and their A2A links
-    /// (D334, D335).
+    /// (D334, D335), and the tools agents may call: what probes saw of
+    /// servers' tools and the grants for them (D339, D340).
     Agents,
 }
 

@@ -28,6 +28,9 @@ pub struct CatalogSettings {
     pub allow_plain_http: bool,
     /// The `git` to run.
     pub git_program: PathBuf,
+    /// How often a server's tools are probed: ten minutes, shorter only in
+    /// an end-to-end build (`SEKISHO_E2E_TOOL_PROBE_SECONDS`).
+    pub tool_probe_every: Duration,
 }
 
 impl Default for CatalogSettings {
@@ -36,6 +39,7 @@ impl Default for CatalogSettings {
             sync_every: Duration::from_secs(60 * 60),
             allow_plain_http: false,
             git_program: PathBuf::from("git"),
+            tool_probe_every: Duration::from_secs(10 * 60),
         }
     }
 }

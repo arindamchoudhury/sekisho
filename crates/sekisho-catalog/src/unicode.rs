@@ -30,29 +30,7 @@ pub struct Scan {
     pub warnings: Vec<Finding>,
 }
 
-enum Class {
-    Critical(&'static str),
-    Warning(&'static str),
-}
-
-fn classify(c: char, first: bool) -> Option<Class> {
-    use Class::{Critical, Warning};
-    Some(match c {
-        '\u{202A}'..='\u{202E}' => Critical("bidirectional embedding or override"),
-        '\u{2066}'..='\u{2069}' => Critical("bidirectional isolate"),
-        '\u{E0001}'..='\u{E007F}' => Critical("tag character"),
-        '\u{E0100}'..='\u{E01EF}' => Critical("variation selector supplement"),
-        '\u{200B}'..='\u{200F}' => Warning("zero-width character or direction mark"),
-        '\u{2060}'..='\u{2064}' => Warning("word joiner or invisible operator"),
-        '\u{206A}'..='\u{206F}' => Warning("deprecated format character"),
-        '\u{00AD}' => Warning("soft hyphen"),
-        '\u{061C}' => Warning("Arabic letter mark"),
-        '\u{FE00}'..='\u{FE0E}' => Warning("variation selector"),
-        '\u{FFF9}'..='\u{FFFB}' => Warning("interlinear annotation"),
-        '\u{FEFF}' if !first => Warning("byte order mark after the start"),
-        _ => return None,
-    })
-}
+use sekisho_core::hidden_chars::{Class, classify, invisible_kind};
 
 /// Finds every hidden character in `text`.
 pub fn scan(text: &str) -> Scan {
@@ -94,13 +72,8 @@ pub fn invisible(text: &str) -> Option<Finding> {
             continue;
         }
         column += 1;
-        let what = match c {
-            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' => "zero-width character",
-            '\u{061C}' | '\u{200E}' | '\u{200F}' => "direction mark",
-            '\u{202A}'..='\u{202E}' => "bidirectional embedding or override",
-            '\u{2066}'..='\u{2069}' => "bidirectional isolate",
-            '\u{E0000}'..='\u{E007F}' => "tag character",
-            _ => continue,
+        let Some(what) = invisible_kind(c) else {
+            continue;
         };
         return Some(Finding {
             line,

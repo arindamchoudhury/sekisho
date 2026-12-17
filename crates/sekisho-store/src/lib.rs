@@ -27,6 +27,7 @@ mod providers;
 mod sessions;
 mod setup_links;
 mod signing_keys;
+mod tool_grants;
 mod users;
 
 use std::sync::Arc;
@@ -74,6 +75,9 @@ pub use sessions::{
 };
 pub use setup_links::{SETUP_LINK_LIFETIME, SetupClaim};
 pub use signing_keys::{KEY_LEAD, KEY_ROTATION, KEY_TAIL};
+pub use tool_grants::{
+    Decided, Grant, GrantState, ProbeTarget, ProbedTool, ProbedTools, ToolAccess, ToolDef,
+};
 pub use users::{Confirmation, LOCAL_CONNECTOR, SignIn, SignInOutcome, User, UserAccess};
 
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;

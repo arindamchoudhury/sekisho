@@ -4,8 +4,9 @@
 use http::Method;
 use http::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, WWW_AUTHENTICATE};
 use sekisho_catalog::model::SignIn;
+use sekisho_core::tool_defs::ToolDef;
 use sekisho_outbound::{Fetched, is_own_address};
-use sekisho_store::{RemoteServer, ServerState, StoreError};
+use sekisho_store::{ProbeTarget, RemoteServer, ServerState, StoreError};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use url::Url;
@@ -34,6 +35,97 @@ pub async fn check_due(s: &McpState) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// How many servers are asked at once. A server that hangs costs the
+/// outbound timeout (30 s), so a round of many must not wait for them one
+/// after another.
+const PROBES_AT_ONCE: usize = 8;
+
+/// Probes the tools of every server whose entry needs no sign-in and that is
+/// due (not probed in `every`), and keeps what each lists, all of it or none
+/// (D339). The agents' read-only default and the grants' freshness come from
+/// these probes. A server that fails, or whose result can't be stored, is
+/// logged and counted (a moved one is asked less often); the others go on.
+/// Only the claim of the servers that are due is an error.
+pub async fn probe_tools_due(s: &McpState, every: time::Duration) -> Result<(), StoreError> {
+    let now = OffsetDateTime::now_utc();
+    let mut due = s.store.claim_tool_probes(now, every).await?.into_iter();
+    let mut running = tokio::task::JoinSet::new();
+    loop {
+        while running.len() < PROBES_AT_ONCE {
+            let Some(target) = due.next() else {
+                break;
+            };
+            let s = s.clone();
+            running.spawn(async move { probe_one(&s, target).await });
+        }
+        let Some(done) = running.join_next().await else {
+            return Ok(());
+        };
+        if let Err(error) = done {
+            tracing::error!(%error, "a probe of an MCP server's tools stopped");
+        }
+    }
+}
+
+/// One server: asks it, keeps what it listed, or says why not.
+async fn probe_one(s: &McpState, target: ProbeTarget) {
+    let outcome = match s.store.remote_server(target.entry_id).await {
+        Ok(Some(server)) => {
+            let listed = probe_tools(s, &server, &target.headers).await;
+            match listed {
+                Ok(tools) => s
+                    .store
+                    .record_probe(
+                        target.entry_id,
+                        &server.url,
+                        &tools,
+                        OffsetDateTime::now_utc(),
+                    )
+                    .await
+                    .map_err(|error| format!("what it listed could not be kept: {error}")),
+                Err(reason) => Err(reason),
+            }
+        }
+        Ok(None) => return,
+        Err(error) => Err(format!("the server could not be read: {error}")),
+    };
+    if let Err(reason) = outcome {
+        tracing::warn!(
+            target: "audit",
+            action = "tool_probe.failed",
+            entry = %target.entry_id,
+            reason = %reason,
+            "a server's tools could not be listed; what was kept stays as it was"
+        );
+        if let Err(error) = s
+            .store
+            .probe_failed(target.entry_id, OffsetDateTime::now_utc())
+            .await
+        {
+            tracing::error!(%error, entry = %target.entry_id, "noting a failed probe failed");
+        }
+    }
+}
+
+async fn probe_tools(
+    s: &McpState,
+    server: &RemoteServer,
+    fixed: &[(String, String)],
+) -> Result<Vec<ToolDef>, String> {
+    let url = reachable(s, server).await?;
+    let mut headers = HeaderMap::new();
+    for (name, value) in fixed {
+        let name = http::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| "a fixed header name is not valid".to_owned())?;
+        let value = HeaderValue::from_str(value)
+            .map_err(|_| "a fixed header value is not valid".to_owned())?;
+        headers.insert(name, value);
+    }
+    list_tools(s, &url, server.allow_private, headers)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// A real call was refused with this `WWW-Authenticate`. Turns sign-in on
 /// when the server's metadata is good, and says whether it did.
 pub async fn challenged(s: &McpState, entry: Uuid, header: &str) -> Result<bool, StoreError> {
@@ -55,23 +147,29 @@ pub async fn challenged(s: &McpState, entry: Uuid, header: &str) -> Result<bool,
     Ok(true)
 }
 
+/// The server's URL, once it is known to be somewhere Sekisho may ask:
+/// resolvable, allowed and not Sekisho's own. Why not, otherwise.
+async fn reachable(s: &McpState, server: &RemoteServer) -> Result<Url, String> {
+    let url = Url::parse(&server.url).map_err(|_| "its URL can't be read".to_owned())?;
+    let (Some(host), Some(port)) = (url.host(), url.port_or_known_default()) else {
+        return Err("its URL has no host".into());
+    };
+    let found =
+        sekisho_store::address::resolve_checked(&host.to_owned(), port, server.allow_private)
+            .await?;
+    let addresses: Vec<_> = found.iter().map(|a| a.ip()).collect();
+    if is_own_address(&url, &addresses, &s.own) {
+        return Err("it is one of Sekisho's own addresses".into());
+    }
+    Ok(url)
+}
+
 /// One server, now.
 async fn check(s: &McpState, server: &RemoteServer) -> ServerState {
-    let Ok(url) = Url::parse(&server.url) else {
-        return ServerState::Unsupported("its URL can't be read".into());
+    let url = match reachable(s, server).await {
+        Ok(url) => url,
+        Err(why) => return ServerState::Unsupported(why),
     };
-    let (Some(host), Some(port)) = (url.host(), url.port_or_known_default()) else {
-        return ServerState::Unsupported("its URL has no host".into());
-    };
-    let resolved =
-        sekisho_store::address::resolve_checked(&host.to_owned(), port, server.allow_private).await;
-    let addresses: Vec<_> = match resolved {
-        Ok(found) => found.iter().map(|a| a.ip()).collect(),
-        Err(e) => return ServerState::Unsupported(e),
-    };
-    if is_own_address(&url, &addresses, &s.own) {
-        return ServerState::Unsupported("it is one of Sekisho's own addresses".into());
-    }
     match ask(s, &url, server.allow_private).await {
         Asked::Open => ServerState::None,
         Asked::Refused(header) => {
@@ -173,6 +271,11 @@ impl Session<'_> {
 
     /// Whether a request succeeded.
     async fn call(&mut self, method: &str, params: Value) -> Result<bool, Asked> {
+        Ok(self.request(method, params).await?.is_some())
+    }
+
+    /// What a request answered, if it succeeded.
+    async fn request(&mut self, method: &str, params: Value) -> Result<Option<Value>, Asked> {
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
         let fetched = self.post(method, body).await?;
         let result = (fetched.status == 200)
@@ -186,7 +289,7 @@ impl Session<'_> {
                 .and_then(Value::as_str)
                 .map(str::to_owned);
         }
-        Ok(result.is_some())
+        Ok(result)
     }
 
     async fn end(&mut self) {
@@ -252,6 +355,20 @@ pub(crate) async fn ask_with(
 }
 
 async fn exchange(session: &mut Session<'_>) -> Result<Asked, Asked> {
+    let Some(listing) = begin(session).await? else {
+        return Ok(Asked::Unclear);
+    };
+    Ok(if session.call("tools/list", listing).await? {
+        Asked::Open
+    } else {
+        Asked::Unclear
+    })
+}
+
+/// Starts the session: `server/discover`, else `initialize`. The parameters
+/// every later request of the session carries, or none when the server
+/// didn't answer either.
+async fn begin(session: &mut Session<'_>) -> Result<Option<Value>, Asked> {
     let client = json!({ "name": "sekisho", "version": env!("CARGO_PKG_VERSION") });
     // 2026-07-28 says who is asking in each request.
     let meta = json!({ "_meta": {
@@ -259,25 +376,116 @@ async fn exchange(session: &mut Session<'_>) -> Result<Asked, Asked> {
         "io.modelcontextprotocol/clientInfo": client,
         "io.modelcontextprotocol/clientCapabilities": {},
     } });
-    let mut listing = meta.clone();
-    if !session.call("server/discover", meta).await? {
-        session.version = None;
-        let params = json!({
-            "protocolVersion": BEFORE,
-            "capabilities": {},
-            "clientInfo": client,
-        });
-        if !session.call("initialize", params).await? {
-            return Ok(Asked::Unclear);
-        }
-        session.version = Some(BEFORE);
-        let notice = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-        session.post("notifications/initialized", notice).await?;
-        listing = json!({});
+    let listing = meta.clone();
+    if session.call("server/discover", meta).await? {
+        return Ok(Some(listing));
     }
-    Ok(if session.call("tools/list", listing).await? {
-        Asked::Open
-    } else {
-        Asked::Unclear
-    })
+    session.version = None;
+    let params = json!({
+        "protocolVersion": BEFORE,
+        "capabilities": {},
+        "clientInfo": client,
+    });
+    if !session.call("initialize", params).await? {
+        return Ok(None);
+    }
+    session.version = Some(BEFORE);
+    let notice = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    session.post("notifications/initialized", notice).await?;
+    Ok(Some(json!({})))
+}
+
+/// The most pages of `tools/list` a probe follows.
+pub const MAX_PAGES: usize = 20;
+
+/// The most tools a probe keeps. A server with more fails the probe.
+pub const MAX_TOOLS: usize = 2_000;
+
+/// Why a probe of a server's tools kept nothing.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ToolsError {
+    /// The server wants a sign-in; agents can't sign in, so it has no tools
+    /// for them.
+    #[error("the server asks for a sign-in")]
+    SignIn,
+    #[error("the server could not be asked for its tools")]
+    Unreachable,
+    #[error("more than {MAX_PAGES} pages of tools")]
+    TooManyPages,
+    #[error("more than {MAX_TOOLS} tools")]
+    TooManyTools,
+    #[error("a page of tools could not be read: {0}")]
+    Unreadable(String),
+}
+
+/// Every tool the server lists, page after page by `nextCursor`, asked
+/// without a person's credential (the entry's own fixed `headers` are the
+/// only ones sent). All or nothing: a server that is over the caps, a page
+/// that is not understood, a repeated name or any failure is an error and
+/// nothing is to be stored from it.
+pub async fn list_tools(
+    s: &McpState,
+    url: &Url,
+    allow_private: bool,
+    headers: HeaderMap,
+) -> Result<Vec<ToolDef>, ToolsError> {
+    let mut session = Session {
+        s,
+        url,
+        allow_private,
+        id: None,
+        version: Some(PROTOCOL),
+        credentials: headers,
+        instructions: None,
+    };
+    let listed = pages(&mut session).await;
+    session.end().await;
+    listed
+}
+
+async fn pages(session: &mut Session<'_>) -> Result<Vec<ToolDef>, ToolsError> {
+    let refused = |asked: Asked| match asked {
+        Asked::Refused(_) | Asked::Forbidden(_) => ToolsError::SignIn,
+        Asked::Open | Asked::Unclear => ToolsError::Unreachable,
+    };
+    let Some(first) = begin(session).await.map_err(refused)? else {
+        return Err(ToolsError::Unreachable);
+    };
+    let mut tools: Vec<ToolDef> = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..MAX_PAGES {
+        let mut params = first.clone();
+        if let Some(cursor) = &cursor {
+            params["cursor"] = Value::String(cursor.clone());
+        }
+        let result = session
+            .request("tools/list", params)
+            .await
+            .map_err(refused)?
+            .ok_or(ToolsError::Unreachable)?;
+        let page = result
+            .get("tools")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ToolsError::Unreadable("no list of tools".into()))?;
+        for tool in page {
+            let tool = ToolDef::from_json(tool).map_err(ToolsError::Unreadable)?;
+            if !names.insert(tool.name.clone()) {
+                return Err(ToolsError::Unreadable(format!(
+                    "{:?} is listed twice",
+                    tool.name
+                )));
+            }
+            tools.push(tool);
+            if tools.len() > MAX_TOOLS {
+                return Err(ToolsError::TooManyTools);
+            }
+        }
+        match result.get("nextCursor") {
+            None | Some(Value::Null) => return Ok(tools),
+            Some(Value::String(next)) if !next.is_empty() => cursor = Some(next.clone()),
+            Some(_) => return Err(ToolsError::Unreadable("a cursor that is no text".into())),
+        }
+    }
+    Err(ToolsError::TooManyPages)
 }

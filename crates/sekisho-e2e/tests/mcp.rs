@@ -1608,7 +1608,10 @@ async fn nothing_is_asked_of_a_server_before_the_person_approves() {
     .await;
     let env = environment(json!([format!("gated@{source}"), format!("open@{source}")])).await;
     let anna = person().await;
-    let servers = [gated.as_str(), open.as_str()];
+    // Only the server that needs a sign-in is counted: Sekisho itself asks one
+    // that needs none for its tool list, every few seconds in this stack, with
+    // no person's credential (D339), and that is not what a sign-in does.
+    let servers = [gated.as_str()];
     let start = heard(&servers).await;
 
     // The tool's browser, signed in, at the page that asks to approve it.

@@ -151,7 +151,7 @@ catalog entry says `instructions: keep`, and then in a limited form
 |---|---|---|
 | 403 | `forbidden` (`reason`: `bad_origin`) | An `Origin` header that isn't the gateway's own. Checked first; most tools send none |
 | 401 | `unauthorized` | As for a model request. `WWW-Authenticate` names the endpoint's metadata, with `error="invalid_token"` when a token was sent. The answer is the same whether or not the environment exists |
-| 403 | `forbidden` | As for a model request. A key whose limits make a list of tools past 64 KiB gets `reason` `limits_too_large` |
+| 403 | `forbidden` | As for a model request. A key whose limits make a list of tools past 64 KiB gets `reason` `limits_too_large`; an agent's key whose allowed tools (the read-only ones and its grants) pass it, `agent_tools_too_many` |
 | 404 | `not_found` | A method other than POST, GET or DELETE |
 | 503 | `unavailable` | Sekisho couldn't check the request; try again |
 

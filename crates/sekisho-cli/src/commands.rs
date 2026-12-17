@@ -8,6 +8,7 @@ mod agents;
 mod check;
 mod connections;
 mod env;
+mod grants;
 mod keys;
 mod run;
 mod status;
@@ -39,6 +40,10 @@ pub use agents::{
 pub use check::{CheckArgs, CheckOutput, check};
 pub use connections::{ConnectionRow, ConnectionsAction, connections, open_in_browser};
 pub use env::env_list;
+pub use grants::{
+    GrantRow, agent_grants_list, agent_grants_request, agent_grants_revoke, grants_decide,
+    grants_pending,
+};
 pub use keys::{KeyAction, LimitFlags, keys_act, keys_create, keys_create_with, keys_list};
 pub use run::run_tool;
 pub use status::{StatusArgs, StatusReport, status, status_report};

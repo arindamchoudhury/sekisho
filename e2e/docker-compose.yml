@@ -86,6 +86,9 @@ services:
       # Catalog sources, the registry, agent cards and GitHub are the mock,
       # over plain HTTP (plan 3).
       SEKISHO_E2E_PLAIN_HTTP: "1"
+      # Probes of MCP servers' tools (plan 5b, task 8) run every 5 s, not
+      # every 10 minutes, so that a test sees an agent's read-only default.
+      SEKISHO_E2E_TOOL_PROBE_SECONDS: "5"
       # Browsers (the tests) reach Sekisho and Dex on the published ports;
       # Sekisho reaches Dex on the private network.
       SEKISHO_PUBLIC_URL: http://127.0.0.1:18080

@@ -393,11 +393,32 @@ async fn decide_mcp(
         .mcp_reach(key.as_ref(), &env, payer.person, personal);
     let tools = tools_header(&reach);
     if tools.len() > MAX_TOOLS_HEADER {
+        // An agent's key reaches the read-only tools and its grants (D339)
+        // even with no limits of its own: say which it is, so nobody is sent
+        // to narrow limits the key does not have.
+        let agent = state.cache.user(&payer.person).and_then(|user| user.agent);
+        let key = payer
+            .key
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        if let Some(agent) = agent {
+            tracing::warn!(
+                target: "audit",
+                action = "key_limits.refused",
+                environment = %env,
+                key = %key,
+                agent = %agent,
+                limit = %MAX_TOOLS_HEADER,
+                "an agent's allowed tools (the read-only ones and its grants) are too many for the cap"
+            );
+            return Decision::Forbidden("agent_tools_too_many");
+        }
         tracing::warn!(
             target: "audit",
             action = "key_limits.refused",
             environment = %env,
-            key = %payer.key.as_ref().map(ToString::to_string).unwrap_or_default(),
+            key = %key,
             limit = %MAX_TOOLS_HEADER,
             "a key's limits make a list of tools past the cap"
         );
@@ -688,6 +709,9 @@ fn forbidden_message(reason: &str) -> &'static str {
         "no_access" => "you may not use this environment",
         "limits_too_large" => {
             "this key's limits make a list of tools past 64 KiB; make a key with narrower limits"
+        }
+        "agent_tools_too_many" => {
+            "this agent's allowed tools (the read-only ones and its grants) make a list past 64 KiB; revoke grants, or use a key whose limits name fewer tools"
         }
         _ => "unknown key",
     }

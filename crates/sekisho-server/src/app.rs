@@ -347,6 +347,28 @@ pub fn start_mcp_upkeep(state: &AppState, every: Duration) -> JoinHandle<()> {
     })
 }
 
+/// Probes the tools of the MCP servers that are due every `tick` (D339), in a
+/// task of its own: a server that hangs costs 30 s, which must not delay the
+/// checks and revocations of [`start_mcp_upkeep`].
+pub fn start_tool_probes(state: &AppState, tick: Duration) -> JoinHandle<()> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(tick);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            timer.tick().await;
+            let mut mcp = state.auth().connections.clone();
+            let own = &mcp.own;
+            mcp.own = Arc::new(OwnAddresses::resolve(own.urls.clone(), own.internal.clone()).await);
+            let every = time::Duration::try_from(state.catalog().tool_probe_every)
+                .unwrap_or(time::Duration::minutes(10));
+            if let Err(error) = sekisho_mcp::probe::probe_tools_due(&mcp, every).await {
+                tracing::error!(%error, "probing MCP servers' tools failed");
+            }
+        }
+    })
+}
+
 /// How often the signing key's age is checked (it rotates every 30 days).
 pub const KEY_ROTATION_CHECK: Duration = Duration::from_secs(60 * 60);
 /// How often key owners due their daily check are checked at Dex.

@@ -22,6 +22,7 @@ use crate::mcp::{
 use crate::notify::{ChangeKind, notify};
 use crate::sessions::ENDED_SESSIONS_KEPT;
 use crate::signing_keys;
+use crate::tool_grants::{ToolAccess, tool_access_in};
 use crate::users::{UserAccess, accesses, user_accesses};
 use crate::{Result, Store, StoreError};
 
@@ -110,6 +111,9 @@ pub struct AuthSnapshot {
     /// Who holds which level on each agent, by the agent's user ID (D335):
     /// the agents that have any grant, sorted by ID.
     pub agent_grants: Vec<(Uuid, Vec<AccessGrant>)>,
+    /// What the probes saw of MCP servers' tools and which agents hold
+    /// fresh grants (D339, D340).
+    pub tool_access: ToolAccess,
 }
 
 /// Expands to the key query up to its filter.
@@ -423,6 +427,7 @@ impl Store {
             .into_iter()
             .map(|(id, _, grants)| (id, grants))
             .collect();
+        let tool_access = tool_access_in(&mut tx).await?;
         let ended_sessions: Vec<Uuid> =
             sqlx::query_scalar("select id from sessions where ended_at >= $1 order by id")
                 .bind(now - ENDED_SESSIONS_KEPT)
@@ -475,6 +480,7 @@ impl Store {
             a2a_agents,
             connected,
             agent_grants,
+            tool_access,
         })
     }
 

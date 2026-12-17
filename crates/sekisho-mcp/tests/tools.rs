@@ -799,10 +799,34 @@ async fn agent_key_made_by(r: &Rig, maker: Uuid) -> (Subject, sekisho_core::name
     (caller, runners)
 }
 
+/// An admin approves `*` on the A2A entry `entry` for the agent `agent`: an
+/// agent's key calls nothing until one does (D339).
+async fn allow_a2a(r: &Rig, agent: &str, entry: &str) {
+    let name = sekisho_core::names::AgentName::parse(agent).unwrap();
+    let key = EntryKey {
+        kind: EntryKind::A2aAgent,
+        source: SourceName::parse("agents").unwrap(),
+        name: EntryName::parse(entry).unwrap(),
+    };
+    let now = OffsetDateTime::now_utc();
+    r.w.store
+        .request_grants(&name, &key, &["*".to_owned()], r.w.user, now)
+        .await
+        .unwrap();
+    r.w.store
+        .approve_grant(&name, &key, "*", r.w.user, true, now)
+        .await
+        .unwrap();
+    r.hooks.cache.reload(&r.w.store).await.unwrap();
+}
+
 #[tokio::test]
 async fn an_agents_key_call_ends_when_its_creator_loses_run() {
     let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
     let (key, runners) = agent_key_made_by(&r, r.w.user).await;
+    // It starts read-only: no agent to ask until one is approved.
+    assert!(!r.names(&key).await.contains(&"ask_weather".to_owned()));
+    allow_a2a(&r, "bot", "weather").await;
     // It works while the creator may run the agent.
     assert!(r.names(&key).await.contains(&"ask_weather".to_owned()));
     let (took, answer) = call_ended_by(&r, &key, async {
@@ -824,6 +848,7 @@ async fn an_agents_key_call_ends_when_its_creator_is_disabled() {
     // Someone else made the key, so the person the call belongs to stays.
     let maker = sekisho_testkit::people::person(&r.w.store, "maker@example.com", &["eng"]).await;
     let (key, _) = agent_key_made_by(&r, maker).await;
+    allow_a2a(&r, "bot", "weather").await;
     let (took, answer) = call_ended_by(&r, &key, async {
         r.w.store
             .set_disabled(&maker, true, OffsetDateTime::now_utc())
@@ -1019,6 +1044,20 @@ async fn an_agent_key_is_offered_and_can_call_no_linked_agent() {
     // The group the calling agent is in holds Call: an agent still cannot.
     r.call_access("forecaster", true, Grantee::Group("bots".into()))
         .await;
+    // An agent's key starts with no agent to ask; an approved `*` on one that
+    // is nobody's address offers it, and a linked one never.
+    assert!(r.names(&bot).await.is_empty());
+    // `legacy` is nobody's address but has no approved `*` yet: asking for it
+    // gets the answer for an agent that isn't there.
+    let ungranted = r
+        .call(&bot, "ask_legacy", json!({"message": "say:hi"}))
+        .await;
+    let nobody = r
+        .call(&bot, "ask_nobody", json!({"message": "say:hi"}))
+        .await;
+    assert!(is_error(&ungranted), "{}", text(&ungranted));
+    assert_eq!(blocks(&ungranted), blocks(&nobody));
+    allow_a2a(&r, "bot", "legacy").await;
     assert_eq!(r.names(&bot).await, ["ask_legacy", "agent_result"]);
     let hidden = r
         .call(&bot, "ask_weather", json!({"message": "say:hi"}))

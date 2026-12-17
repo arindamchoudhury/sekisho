@@ -96,6 +96,15 @@ pub struct Reachable<'a> {
     pub env_tools: Option<&'a [String]>,
 }
 
+/// One server an agent could use now: the same, with the tools its default
+/// and its approved, fresh grants give it there (D339, D340).
+#[derive(Clone, Copy, Debug)]
+pub struct AgentReachable<'a> {
+    pub server: Reachable<'a>,
+    /// `None` is none.
+    pub tools: Option<&'a BTreeSet<String>>,
+}
+
 /// What a caller reaches: `limits` is `None` for a session, which is never
 /// narrowed. A server whose effective tools come to none is left out.
 pub fn reach(limits: Option<&KeyLimits>, servers: &[Reachable<'_>]) -> Reach {
@@ -137,6 +146,42 @@ pub fn reach(limits: Option<&KeyLimits>, servers: &[Reachable<'_>]) -> Reach {
             }
         };
         reached.insert(server.target.to_owned(), tools);
+    }
+    Reach {
+        unlimited: false,
+        servers: reached,
+    }
+}
+
+/// What an agent reaches (D339): never unlimited. On each server only the
+/// tools in its own set, which the environment's allow-list and the key's
+/// limits only narrow, and none when it has no set.
+pub fn agent_reach(limits: Option<&KeyLimits>, servers: &[AgentReachable<'_>]) -> Reach {
+    let mut reached = BTreeMap::new();
+    for agent in servers {
+        let server = &agent.server;
+        if limits.is_some_and(|l| !l.allows_entry(server.entry)) {
+            continue;
+        }
+        let wanted = limits
+            .and_then(|l| l.tools.as_ref())
+            .and_then(|t| t.get(&server.entry));
+        let allowed: BTreeSet<String> = agent
+            .tools
+            .into_iter()
+            .flatten()
+            .filter(|tool| safe_tool_name(tool))
+            .filter(|tool| {
+                server
+                    .env_tools
+                    .is_none_or(|env| env.iter().any(|e| e == *tool))
+            })
+            .filter(|tool| wanted.is_none_or(|w| w.iter().any(|x| x == *tool)))
+            .cloned()
+            .collect();
+        if !allowed.is_empty() {
+            reached.insert(server.target.to_owned(), Tools::Only(allowed));
+        }
     }
     Reach {
         unlimited: false,

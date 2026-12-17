@@ -6,6 +6,7 @@ pub mod caller_token;
 pub mod catalog;
 pub mod client_address;
 pub mod formats;
+pub mod hidden_chars;
 pub mod key_limits;
 pub mod keys;
 pub mod mac;
@@ -18,6 +19,7 @@ pub mod secret;
 pub mod secret_box;
 pub mod session_token;
 pub mod subject_token;
+pub mod tool_defs;
 pub mod window;
 
 /// The header a coding tool names itself in on each model call (D227):

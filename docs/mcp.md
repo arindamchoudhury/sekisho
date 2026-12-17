@@ -768,6 +768,17 @@ Linear, Slack and Atlassian's servers haven't been tried either.
 
 The CLI's own rule is stricter: a loopback IP address and a port.
 
+## Agents and a server's tools
+
+Sekisho asks each MCP server that needs no sign-in for its tool list, about
+every 10 minutes, with no person's credential, and keeps a digest of each
+tool and whether its annotations say it is read-only. A key that an
+[agent](agents.md) owns reaches only those read-only tools until the entry's
+owner approves more, and a tool that says one thing and then another never
+rejoins the default. A person's key is not affected. The rules, the probe's
+limits and the audit events are in [What an agent may
+call](agents.md#what-an-agent-may-call).
+
 ## Settings
 
 Admins read and replace them with `GET` and `PUT /api/v1/mcp-settings`. A

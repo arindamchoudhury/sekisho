@@ -7,6 +7,7 @@
 //! store's validation fields. Money is an exact USD decimal string; times
 //! are RFC 3339.
 
+mod agent_grants;
 mod agent_keys;
 mod agents;
 mod budgets;
@@ -83,6 +84,19 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(
             "/api/v1/agents/{name}/keys/{id}/{action}",
             post(agent_keys::act),
+        )
+        .route(
+            "/api/v1/agents/{name}/grants",
+            get(agent_grants::list).post(agent_grants::request),
+        )
+        .route(
+            "/api/v1/agents/{name}/grants/{kind}/{source}/{entry}/{tool}",
+            delete(agent_grants::revoke),
+        )
+        .route("/api/v1/grants/pending", get(agent_grants::pending))
+        .route(
+            "/api/v1/grants/{agent}/{kind}/{source}/{entry}/{tool}/{action}",
+            post(agent_grants::decide),
         )
         .route("/api/v1/agents/{name}/budgets", post(agents::create_budget))
         .route(

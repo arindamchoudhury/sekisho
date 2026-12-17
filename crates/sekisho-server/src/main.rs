@@ -25,7 +25,7 @@ use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
 use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
 use sekisho_server::app::{
     AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, MCP_UPKEEP_EVERY, register_with_dex, service,
-    start_mcp_upkeep, start_publisher, start_sign_in_upkeep,
+    start_mcp_upkeep, start_publisher, start_sign_in_upkeep, start_tool_probes,
 };
 use sekisho_server::catalog::sync::start_scheduler;
 use sekisho_server::config::ServerConfig;
@@ -108,6 +108,12 @@ enum Command {
     Agents {
         #[command(subcommand)]
         command: AgentsCommand,
+    },
+    /// Requests for tools of servers and A2A agents that agents may not call
+    /// until the entry's owner (or an admin) approves them.
+    Grants {
+        #[command(subcommand)]
+        command: GrantsCommand,
     },
     /// Your accounts at environments' remote MCP servers: list them,
     /// connect one in your browser, or disconnect one.
@@ -388,6 +394,80 @@ enum AgentsCommand {
         #[command(subcommand)]
         command: AgentKeysCommand,
     },
+    /// The tools an agent may call beyond the read-only ones: for those who
+    /// Manage it.
+    Grants {
+        #[command(subcommand)]
+        command: AgentGrantsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentGrantsCommand {
+    /// Ask for tools of one server for an agent (for an A2A agent, `*`).
+    /// The entry's owner or an admin decides with `sekisho grants approve`.
+    Request {
+        /// The agent.
+        agent: String,
+        /// The entry: mcp-servers/<source>/<name> or a2a-agents/<source>/<name>.
+        entry: String,
+        /// The tools, as the server names them.
+        #[arg(required = true)]
+        tools: Vec<String>,
+    },
+    /// An agent's grants, in every state.
+    List {
+        /// The agent.
+        agent: String,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Take a grant away, in any state. Those who Manage the agent, the
+    /// entry's owner and admins may.
+    Revoke {
+        /// The agent.
+        agent: String,
+        /// The entry.
+        entry: String,
+        /// The tool (`*` for an A2A agent).
+        tool: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum GrantsCommand {
+    /// The requests waiting for you: on entries you own (all, for an admin).
+    Pending {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Let an agent call a tool. The grant holds for the definition that
+    /// is current when you approve; if the tool changes, it waits to be
+    /// approved again. Name the DIGEST that `grants pending` showed to
+    /// approve only the definition you read. You can't approve a request
+    /// you made, unless you are an admin.
+    Approve {
+        #[command(flatten)]
+        target: GrantTarget,
+        /// The digest `grants pending` showed: refused, with nothing
+        /// approved, if the tool is no longer the one you read.
+        #[arg(long)]
+        digest: Option<String>,
+    },
+    /// Refuse a request, or stop an approved grant working.
+    Refuse(GrantTarget),
+}
+
+#[derive(clap::Args)]
+struct GrantTarget {
+    /// The agent.
+    agent: String,
+    /// The entry: mcp-servers/<source>/<name> or a2a-agents/<source>/<name>.
+    entry: String,
+    /// The tool (`*` for an A2A agent).
+    tool: String,
 }
 
 #[derive(Subcommand)]
@@ -478,6 +558,7 @@ async fn main() -> ExitCode {
         } => run_here(async |ctx| commands::env_list(ctx, json).await).await,
         Command::Keys { command } => keys(command).await,
         Command::Agents { command } => agents(command).await,
+        Command::Grants { command } => grants(command).await,
         Command::Connections { command } => {
             let action = match command.unwrap_or(ConnectionsCommand::List {
                 env: None,
@@ -618,6 +699,29 @@ async fn keys(command: KeysCommand) -> Result<(), sekisho_cli::output::CliError>
     }
 }
 
+async fn grants(command: GrantsCommand) -> Result<(), sekisho_cli::output::CliError> {
+    let decide = |approve: bool, target: GrantTarget, digest: Option<String>| {
+        run_here(async move |ctx| {
+            commands::grants_decide(
+                ctx,
+                approve,
+                &target.agent,
+                &target.entry,
+                &target.tool,
+                digest.as_deref(),
+            )
+            .await
+        })
+    };
+    match command {
+        GrantsCommand::Pending { json } => {
+            run_here(async |ctx| commands::grants_pending(ctx, json).await).await
+        }
+        GrantsCommand::Approve { target, digest } => decide(true, target, digest).await,
+        GrantsCommand::Refuse(target) => decide(false, target, None).await,
+    }
+}
+
 async fn agents(command: AgentsCommand) -> Result<(), sekisho_cli::output::CliError> {
     let act = |action: KeyAction, target: AgentKeyTarget| {
         run_here(async move |ctx| {
@@ -635,6 +739,27 @@ async fn agents(command: AgentsCommand) -> Result<(), sekisho_cli::output::CliEr
         AgentsCommand::List { json } => {
             run_here(async |ctx| commands::agents_list(ctx, json).await).await
         }
+        AgentsCommand::Grants { command } => match command {
+            AgentGrantsCommand::Request {
+                agent,
+                entry,
+                tools,
+            } => {
+                run_here(async |ctx| {
+                    commands::agent_grants_request(ctx, &agent, &entry, &tools).await
+                })
+                .await
+            }
+            AgentGrantsCommand::List { agent, json } => {
+                run_here(async |ctx| commands::agent_grants_list(ctx, &agent, json).await).await
+            }
+            AgentGrantsCommand::Revoke { agent, entry, tool } => {
+                run_here(async |ctx| {
+                    commands::agent_grants_revoke(ctx, &agent, &entry, &tool).await
+                })
+                .await
+            }
+        },
         AgentsCommand::Keys { command } => match command {
             AgentKeysCommand::List { agent, json } => {
                 run_here(async |ctx| commands::agent_keys_list(ctx, &agent, json).await).await
@@ -709,6 +834,7 @@ async fn run_service(command: Command) -> ExitCode {
         | Command::Env { .. }
         | Command::Keys { .. }
         | Command::Agents { .. }
+        | Command::Grants { .. }
         | Command::Connections { .. }
         | Command::Use { .. }
         | Command::Uninstall { .. }
@@ -837,6 +963,12 @@ async fn serve() -> anyhow::Result<()> {
     register_with_dex(&state, Duration::from_secs(5));
     start_sign_in_upkeep(&state, KEY_ROTATION_CHECK, IDP_SWEEP_EVERY);
     start_mcp_upkeep(&state, MCP_UPKEEP_EVERY);
+    // The tick also decides when tool probes can run: short only when an
+    // end-to-end build asks for probes sooner than every 30 s.
+    start_tool_probes(
+        &state,
+        MCP_UPKEEP_EVERY.min(state.catalog().tool_probe_every),
+    );
     if state.catalog().allow_plain_http {
         tracing::warn!(
             "SEKISHO_E2E_PLAIN_HTTP is on: catalog sources, registries and agents may be \

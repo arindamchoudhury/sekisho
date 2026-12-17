@@ -3,7 +3,7 @@
 //! database round trip. Every replica keeps its own copy and refreshes it on
 //! change notifications from any replica.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
@@ -12,12 +12,13 @@ use sekisho_core::access::{Access, can_use, is_admin};
 use sekisho_core::agents::{AccessGrant, AgentLevel, creator_keeps_key, held};
 use sekisho_core::caller_token::CallerKind;
 use sekisho_core::formats::ProviderKind;
-use sekisho_core::key_limits::{KeyLimits, Reach, Reachable, reach};
+use sekisho_core::key_limits::{AgentReachable, KeyLimits, Reach, Reachable, agent_reach, reach};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{PublicKey, SessionClaims};
 use sekisho_store::{
     AuthSnapshot, ChangeKind, ConnectionKey, EnvAgent, EnvServer, ServerSignIn, Store, StoreError,
+    ToolAccess,
 };
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
@@ -107,6 +108,9 @@ struct Data {
     connected: HashSet<ConnectionKey>,
     /// Who holds which level on each agent, by the agent's user ID (D335).
     agent_grants: HashMap<Uuid, Vec<AccessGrant>>,
+    /// What the probes saw of MCP servers' tools and the agents' fresh
+    /// grants (D339, D340).
+    tools: ToolAccess,
     /// The reload this was read by ([`ReloadStart`]); 0 before the first.
     start: u64,
 }
@@ -281,6 +285,7 @@ impl AuthCache {
             a2a_agents: snapshot.a2a_agents,
             connected: snapshot.connected.into_iter().collect(),
             agent_grants: snapshot.agent_grants.into_iter().collect(),
+            tools: snapshot.tool_access,
             start,
         });
         {
@@ -338,13 +343,15 @@ impl AuthCache {
             .map(|(_, user)| user.clone())
     }
 
-    /// Whether `caller` may call the entry (D341): always when the entry
-    /// isn't a Sekisho agent's address, otherwise only a person who holds
-    /// Call on that agent (an admin, or a member of an admin group, holds
-    /// every level). An agent principal, meaning a key owned by an agent,
-    /// never may, whatever it or its groups were granted, and a caller the
-    /// cache doesn't know fails closed. The one judgment the route, the
-    /// card, the tools and a running call all use.
+    /// Whether `caller` may call the entry (D341): a person may when the
+    /// entry isn't a Sekisho agent's address, otherwise only a person who
+    /// holds Call on that agent (an admin, or a member of an admin group,
+    /// holds every level). An agent principal, meaning a key owned by an
+    /// agent, never may call a Sekisho agent, whatever it or its groups were
+    /// granted, and may call another A2A agent only with a grant that the
+    /// entry's owner or an admin approved for the revision in force (D340).
+    /// A caller the cache doesn't know fails closed. The one judgment the
+    /// route, the card, the tools and a running call all use.
     pub fn may_call(&self, caller: &Caller, entry: &EnvAgent) -> bool {
         // A key limited to some servers and agents reaches only those, a
         // limit that only narrows (D337). A key the cache doesn't know fails
@@ -356,15 +363,18 @@ impl AuthCache {
         {
             return false;
         }
-        let Some(linked) = entry.linked else {
-            return true;
-        };
         let Some(user) = self.user(&caller.user) else {
             return false;
         };
         if user.agent.is_some() {
-            return false;
+            // An agent calls another agent only with a grant that its owner
+            // or an admin approved for the revision in force (D340); an
+            // agent that is a Sekisho agent's address is never called by one.
+            return entry.linked.is_none() && self.data().tools.may_call(user.id, entry.entry_id);
         }
+        let Some(linked) = entry.linked else {
+            return true;
+        };
         let data = self.data();
         let grants = data
             .agent_grants
@@ -598,11 +608,36 @@ impl AuthCache {
         user: Uuid,
         personal: bool,
     ) -> Reach {
-        let usable =
-            self.usable_servers(env, user, personal, |s| Some((s.entry_id, s.tools.clone())));
+        let usable = self.usable_servers(env, user, personal, |s| {
+            Some((s.entry_id, s.tools.clone(), s.url.clone()))
+        });
+        // An agent (D339) reaches the read-only tools of the servers that
+        // were probed and the tools of its fresh grants, never everything. A
+        // user the cache doesn't know is treated as one: fail closed.
+        let agent = self.user(&user).is_none_or(|u| u.agent.is_some());
+        if agent {
+            let data = self.data();
+            let sets: Vec<BTreeSet<String>> = usable
+                .iter()
+                .map(|(_, (entry, _, url))| data.tools.tools_of(user, *entry, url))
+                .collect();
+            let servers: Vec<AgentReachable<'_>> = usable
+                .iter()
+                .zip(&sets)
+                .map(|((target, (entry, tools, _)), set)| AgentReachable {
+                    server: Reachable {
+                        target,
+                        entry: *entry,
+                        env_tools: tools.as_deref(),
+                    },
+                    tools: Some(set),
+                })
+                .collect();
+            return agent_reach(key.map(|k| &*k.limits), &servers);
+        }
         let servers: Vec<Reachable<'_>> = usable
             .iter()
-            .map(|(target, (entry, tools))| Reachable {
+            .map(|(target, (entry, tools, _))| Reachable {
                 target,
                 entry: *entry,
                 env_tools: tools.as_deref(),

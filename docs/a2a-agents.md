@@ -43,7 +43,9 @@ admin, or a person or group that was given Call. An entry that isn't any
 agent's address is called by anyone who may use an environment that lists it.
 Someone who may not call a linked agent gets the same 404 as for an agent that
 isn't there, on the route, on its card and in the tools, and the call is not
-started. A key that an agent owns never may call a linked agent. An admin who
+started. A key that an agent owns never may call a linked agent, and may call another
+only with an approved grant on `*` ([What an agent may
+call](agents.md#what-an-agent-may-call)). An admin who
 clears the link (or a Manager of the agent) makes the entry callable by anyone
 who can use its environments again ([the A2A link](agents.md#the-a2a-link)).
 

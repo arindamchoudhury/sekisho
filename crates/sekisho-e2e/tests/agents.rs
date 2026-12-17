@@ -353,6 +353,39 @@ async fn only_those_who_hold_call_can_call_an_agent_that_is_anothers_address() {
         assert_eq!((status, card), (nobody_status, nobody_card), "{who}");
     }
     assert!(w.calls(&w.echo.0).await.is_empty(), "nothing reached echo");
+    // An agent's key starts read-only (D339): it calls no A2A agent, not even
+    // one nobody's address, until the entry's owner approves `*` for it. Until
+    // then it gets the answer for an agent that isn't there, and no ask tool.
+    let before = w.calls(&w.plain.0).await.len();
+    let (status, body, content_type) = w.post("plain", &bot).await;
+    let (nobody_status, nobody_body, nobody_type) = w.post("nobody", &bot).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(
+        (status, body, content_type),
+        (nobody_status, nobody_body, nobody_type)
+    );
+    assert_eq!(
+        w.calls(&w.plain.0).await.len(),
+        before,
+        "nothing reached plain"
+    );
+    Tools::start(&w.env, &bot).await.listed(&[]).await;
+    let entry = format!("a2a-agents/{}/plain", w.source);
+    let (s, asked) = admin(
+        "POST",
+        &format!("/api/v1/agents/{name}/grants"),
+        Some(json!({ "entry": entry, "tools": ["*"] })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{asked}");
+    assert_eq!(w.post("plain", &bot).await.0, StatusCode::NOT_FOUND);
+    let (s, approved) = admin(
+        "POST",
+        &format!("/api/v1/grants/{name}/{entry}/*/approve"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{approved}");
     // The agent nobody's address is called by an agent's key, and told that
     // the caller is an agent: its kind, and the agent's own ID.
     until("the agent calls plain with the token", || async {

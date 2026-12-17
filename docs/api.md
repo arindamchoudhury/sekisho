@@ -110,6 +110,10 @@ Every error is JSON with an `error` code and a `message` for people:
 | `GET`, `POST /api/v1/agents/{name}/keys` | An agent's keys; make one (Run) | [Agents](agents.md#keys) |
 | `POST /api/v1/agents/{name}/keys/{id}/{suspend,resume,revoke,rotate}` | Change or rotate one of its keys (Run) | [Agents](agents.md#keys) |
 | `POST /api/v1/agents/{name}/budgets`, `DELETE …/budgets/{id}` | Budget an agent; delete its budget (Manage) | [Agents](agents.md#budgets) |
+| `GET`, `POST /api/v1/agents/{name}/grants` | The tools an agent has been asked for and granted beyond its read-only default; ask for some (Manage) | [What an agent may call](agents.md#what-an-agent-may-call) |
+| `DELETE /api/v1/agents/{name}/grants/{kind}/{source}/{entry}/{tool}` | Take a grant away (Manage, the entry's owner, or an admin) | [What an agent may call](agents.md#what-an-agent-may-call) |
+| `GET /api/v1/grants/pending` | The requests waiting for you, on entries you own (all, for an admin), each with the `digest` of the definition an approval would be for | [What an agent may call](agents.md#what-an-agent-may-call) |
+| `POST /api/v1/grants/{agent}/{kind}/{source}/{entry}/{tool}/{approve,refuse}` | Decide a request (the entry's owner, or an admin); an approval may name the `digest` it read, and is 409 if the tool has changed since | [What an agent may call](agents.md#what-an-agent-may-call) |
 | `GET`, `POST /api/v1/budgets` | List or add budgets | [Budgets](budgets-and-spend.md) |
 | `DELETE /api/v1/budgets/{id}` | Delete a budget | [Budgets](budgets-and-spend.md) |
 | `GET /api/v1/budgets/{id}/status` | Spend in the current window | [Budgets](budgets-and-spend.md#how-much-is-left) |

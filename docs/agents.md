@@ -51,6 +51,86 @@ who may use an environment that lists it.
 Losing Call ends a call that is running within about two seconds (the stream is
 cut, and `sekisho_ask_<agent>` says the agent is no longer available).
 
+## What an agent may call
+
+An agent's key starts **read-only**. Of the servers its environment lists, it
+reaches only the tools each server says are read-only, and of the A2A agents
+none: more has to be asked for and approved. A person's key in the same
+environment is not affected: it reaches what the environment and its own
+limits allow, as before.
+
+**How Sekisho knows what a tool does.** Every MCP server that needs no
+sign-in (`sign_in: none`) is probed: Sekisho asks it for `tools/list`, as
+a client with no person's credential, sending only the headers the catalog
+fixes for the server. It does so about every 10 minutes for each server, within about 30
+seconds of one being listed, and again within a minute when the server's
+URL changes (if that try fails, the next waits 2 minutes, then 4, then 8, up to
+the usual 10). The probes run on their own timer, not with the other upkeep, up to
+eight servers at once, and a server that fails or hangs holds up no other. It follows the server's pages (at most 20 pages,
+2,000 tools and 1 MiB a page) and stores, for each tool, a digest of its name,
+description, input schema and annotations, and whether it is read-only. A
+server that answers with a sign-in challenge, can't be reached, answers badly
+or lists a name twice stores nothing from that probe (a `tool_probe.failed`
+event says why), and what the last good probe saw still holds. A server whose
+tools were never probed, or that needs a person to sign in (so Sekisho can't
+ask it), gives an agent no tools.
+
+**Read-only is a default, not a promise.** A tool is read-only when its
+annotations say `readOnlyHint: true` and don't say `destructiveHint` true;
+a hint that isn't a boolean means not read-only. A server writes its own
+annotations, so they are only a hint, and Sekisho treats them so:
+
+- A tool that was **ever** seen not read-only never rejoins the default, even
+  if the server later says it is. It is reached only by a grant.
+- A tool the server lists for the first time as read-only is written to the
+  log as `tool.first_seen_read_only` (the server's entry and the tool),
+  for whoever watches what the default grows by.
+- The default counts only for the URL that was probed: a server that moved
+  gives agents nothing until it is probed again at its new address.
+
+**Asking for more.** Someone who holds Manage on the agent asks for tools of a
+server with `POST /agents/{name}/grants`; the request names tools the probe
+saw and the server lists now, which aren't read-only by default already. The
+**owner of the server's catalog entry, or an admin**, approves or refuses
+([Owners](catalogs.md#owners)). A person who asked for a tool can't approve
+it, unless they are an admin; and a person who owns no entry the request is
+about doesn't see it, can't decide it and gets the answer for a request that
+isn't there.
+
+An approval holds for the tool as the owner saw it: Sekisho stores the digest
+of the definition then. If the server changes the tool's description, schema
+or annotations, or stops listing it, the grant is **stale** (`stale: true`)
+and reaches nothing until the owner approves again, which stores the new
+digest. The owner can bind the approval to what they read: `grants pending` and
+`GET /grants/pending` show each request's `digest`, and an approval that names
+it (`{"digest": "<hex>"}`, or `sekisho grants approve --digest <hex>`) is
+refused with 409, approving nothing, if the tool has changed since. An approval that
+names no digest approves the definition that is current when it is made.
+Approving a grant that is approved and fresh changes nothing and writes nothing. A refused request can be asked for again; a grant is taken away at any
+time, in any state, by those who Manage the agent, the entry's owner and
+admins. A grant goes with its entry when the entry's source is deleted, and with
+the agent. A grant can't take an agent's key past what its environment and the
+key's own `limits` allow: those can only narrow.
+
+**A2A agents.** An agent's key may call an A2A entry that is no agent's address
+only with an approved grant on the tool `*`, asked for and approved the same
+way. It holds while the entry's revision is the one the owner approved: a sync
+that finds a new card makes it stale (written once as `tool_grant.stale` with the tool `*`). Without it, the route, the card and
+`sekisho_ask_<agent>` give an agent key the answer for an agent that doesn't
+exist, as they do for a person who may not call it. An agent never calls
+another Sekisho agent's address ([Call](#call)).
+
+**The limit on the list.** The tools an agent's key may call travel to the
+gateway in a header that holds at most 64 KiB. Approving a tool that would pass
+it is refused (422 on `tool`); if the probes make the default itself pass it,
+the agent's MCP requests are refused with `agent_tools_too_many` (403, saying the
+agent's allowed tools are past 64 KiB; the audit event `key_limits.refused` names the
+agent) until grants are revoked, the key's `limits` name fewer tools or the entries listed shrink. A person's key
+whose limits make a list that large gets `limits_too_large`. The list is never cut.
+
+Each request, approval, refusal, revocation and stale grant is an
+[audit event](#audit).
+
 ## The routes
 
 All under `/api/v1`, JSON, with a session token. "Level" means the caller's.
@@ -68,6 +148,11 @@ All under `/api/v1`, JSON, with a session token. "Level" means the caller's.
 | `POST /agents/{name}/keys` `{environment, name, expires_at?, limits?}` | run | Make a key; its token is in the answer, this once |
 | `POST /agents/{name}/keys/{id}/{suspend,resume,revoke}` | run | Change one of the agent's keys (204). A key an admin suspended is resumed only by an admin (409 for anyone else) |
 | `POST /agents/{name}/keys/{id}/rotate` `{name, expires_at?}` | run | Make a new key for the same environment, with its token in the answer, and end the old one within 24 hours |
+| `POST /agents/{name}/grants` `{entry, tools}` | manage | Ask for tools. `entry` is `mcp-servers/<source>/<name>` with the server's tool names, or `a2a-agents/<source>/<name>` with `["*"]`. A tool that isn't there, isn't seen yet, is read-only already or is `*` for a server is 422 on `tools`; an entry that isn't there is 422 on `entry`. Answers the grants, `requested`; asking again changes nothing, and a refused one is asked again |
+| `GET /agents/{name}/grants` | manage | Every grant of the agent, in every state: `{agent, entry, tool, state, requested_by, requested_by_email, requested_at, approved_by, approved_by_email, approved_at, stale, description, digest}`. `state` is `requested`, `approved` or `refused`; `description` is what the server said the tool does, with control characters and hidden ones (bidirectional overrides, zero-width and tag characters) replaced by spaces: written by the server, so never to be trusted; `digest` is the hex SHA-256 of the definition an approval would be for now |
+| `GET /grants/pending` | anyone signed in | The `requested` grants on entries you own, in the same shape as the grants of an agent; all of them for an admin. Nobody else sees any |
+| `POST /grants/{agent}/{entry}/{tool}/{approve,refuse}` `{digest?}` | the entry's owner, or an admin | Decide. `{entry}` is `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`, as three path segments. Approving stores the tool's current digest; with `digest` (64 hexadecimal digits, from the listing) it is 409, approving nothing, if the tool's digest is another, and 422 on `digest` if it is not a digest. Approving what is approved and fresh changes nothing; refusing also ends an approved grant. Someone who is neither the owner nor an admin gets 404, as for a grant that isn't there; the one who asked, 403 (an admin may approve their own) |
+| `DELETE /agents/{name}/grants/{entry}/{tool}` | manage, the entry's owner, or an admin | Take a grant away, in any state (204). Anyone else gets 404 |
 | `POST /agents/{name}/budgets` | manage | Add a budget on the agent |
 | `DELETE /agents/{name}/budgets/{id}` | manage | Delete one of the agent's budgets (any other budget is 404) |
 
@@ -150,6 +235,12 @@ may not use themselves, when a key of the agent is in one.
 
 ## Audit
 
+Each tool request (`tool_grant.requested`), approval (`tool_grant.approved`),
+refusal (`tool_grant.refused`), revocation (`tool_grant.revoked`), grant found
+stale (`tool_grant.stale`, for an MCP tool or an A2A agent's `*`, once when it goes stale), tool first seen read-only (`tool.first_seen_read_only`, which names the entry and the tool only)
+and failed probe (`tool_probe.failed`) is one too, naming the entry, and the agent and the tool where they apply and, for a decision, who made it; no event holds a header or a
+credential. A repeated request, an approval of a grant that is approved and fresh, and a revocation of one that is gone write nothing.
+
 Each grant, take, disable, enable, link change, description change, budget
 change, key suspend or resume, and each time an agent joins or leaves a group
 (`agent_group.joined`, `agent_group.left`, with the actor, the group and the
@@ -165,4 +256,6 @@ secret. Key creation, rotation and revocation are written by the store as
 
 ## On the command line
 
-`sekisho agents` acts as you; see [the CLI](cli.md#agents).
+`sekisho agents` acts as you; see [the CLI](cli.md#agents). Tool requests are
+`sekisho agents grants`, and an owner's decisions are
+[`sekisho grants`](cli.md#grants).

@@ -12,6 +12,20 @@
 //! - `broken` answers 500 and `hang` never answers, to a request that
 //!   passed the checks above.
 //!
+//! - `annotated` lists five tools with annotations: `echo` and `whoami` say
+//!   `readOnlyHint` and nothing else, `count` has none, `wipe` says both
+//!   `readOnlyHint` and `destructiveHint` (so it is not read-only) and `save`
+//!   says `readOnlyHint` false. `wipe` and `save` can be called; the request
+//!   log shows whether a call reached the server;
+//! - `many-<total>-<per page>` lists `total` read-only tools named `g0`,
+//!   `g1`, …, in pages of `per page` with a `nextCursor`; `big-page` lists
+//!   one whose description is over 1 MiB, and `duplicate` lists a tool named
+//!   `twice` twice, which a probe refuses.
+//!
+//! `POST /mcp-tools/{name}` with `{"tool": …, "description": …,
+//! "annotations": …}` changes how every `annotated` and `many` server of that
+//! name lists the tool from then on: a server that changes its mind.
+//!
 //! The tools: `whoami` (every request header), `echo`, `count` (per
 //! session), `slow` (progress every 5 s, `steps` times), `task` (an MCP task
 //! for a client that declares tasks) and `ask` (an elicitation, `mode`
@@ -33,7 +47,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock,
@@ -61,7 +75,12 @@ struct Servers {
     /// One `rmcp` service per path, so each keeps its own sessions.
     services: Arc<Mutex<HashMap<String, Service>>>,
     log: Arc<Mutex<HashMap<String, Vec<Value>>>>,
+    /// By server name, what a tool is listed as instead of what it was.
+    changes: Arc<Mutex<HashMap<String, Changes>>>,
 }
+
+/// What is changed about each tool's listing, by tool name.
+type Changes = Arc<Mutex<HashMap<String, Value>>>;
 
 /// The mock servers, their request log and their protected resource metadata
 /// (RFC 9728), checking tokens with `oauth`.
@@ -70,10 +89,12 @@ pub fn router(oauth: OAuth) -> Router {
         oauth,
         services: Arc::default(),
         log: Arc::default(),
+        changes: Arc::default(),
     };
     Router::new()
         .route("/mcp/{*path}", any(serve))
         .route("/mcp-requests/{name}", get(requests))
+        .route("/mcp-tools/{name}", post(change_tool))
         .route(
             "/.well-known/oauth-protected-resource/mcp/{*path}",
             get(resource_metadata),
@@ -84,6 +105,28 @@ pub fn router(oauth: OAuth) -> Router {
 async fn requests(State(servers): State<Servers>, Path(name): Path<String>) -> Json<Vec<Value>> {
     let log = servers.log.lock().unwrap();
     Json(log.get(&name).cloned().unwrap_or_default())
+}
+
+async fn change_tool(
+    State(servers): State<Servers>,
+    Path(name): Path<String>,
+    Json(change): Json<Value>,
+) -> StatusCode {
+    let Some(tool) = change["tool"].as_str() else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let changes = servers
+        .changes
+        .lock()
+        .unwrap()
+        .entry(name)
+        .or_default()
+        .clone();
+    changes
+        .lock()
+        .unwrap()
+        .insert(tool.to_owned(), change.clone());
+    StatusCode::NO_CONTENT
 }
 
 async fn resource_metadata(headers: HeaderMap, Path(path): Path<String>) -> Json<Value> {
@@ -174,7 +217,16 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
         .lock()
         .unwrap()
         .entry(path.clone())
-        .or_insert_with(|| service(Mock::new(&name, &modes)))
+        .or_insert_with(|| {
+            let changes = servers
+                .changes
+                .lock()
+                .unwrap()
+                .entry(name.clone())
+                .or_default()
+                .clone();
+            service(Mock::new(&name, &modes, changes))
+        })
         .clone();
     let response = service
         .handle(Request::from_parts(parts, Body::from(bytes)))
@@ -220,11 +272,17 @@ struct Mock {
     versions: Vec<ProtocolVersion>,
     fake_heading: bool,
     list_changed: bool,
+    annotated: bool,
+    /// Generated read-only tools: how many, and how many to a page.
+    many: Option<(usize, usize)>,
+    big_page: bool,
+    duplicate: bool,
+    changes: Changes,
     count: Arc<AtomicU64>,
 }
 
 impl Mock {
-    fn new(name: &str, modes: &[&str]) -> Self {
+    fn new(name: &str, modes: &[&str], changes: Changes) -> Self {
         let versions = if modes.contains(&"era-old") {
             vec![ProtocolVersion::V_2025_11_25]
         } else if modes.contains(&"era-new") {
@@ -237,6 +295,14 @@ impl Mock {
             versions,
             fake_heading: modes.contains(&"fake-heading"),
             list_changed: !modes.contains(&"no-list-changed"),
+            annotated: modes.contains(&"annotated"),
+            many: modes.iter().find_map(|m| {
+                let (total, per_page) = m.strip_prefix("many-")?.split_once('-')?;
+                Some((total.parse().ok()?, per_page.parse::<usize>().ok()?.max(1)))
+            }),
+            big_page: modes.contains(&"big-page"),
+            duplicate: modes.contains(&"duplicate"),
+            changes,
             count: Arc::default(),
         }
     }
@@ -322,9 +388,104 @@ impl ServerHandler for Mock {
 
     async fn list_tools(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let listed = |value: Value| -> Result<ListToolsResult, ErrorData> {
+            serde_json::from_value(value)
+                .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+        };
+        let definition =
+            |name: &str, description: String, properties: Value, annotations: Value| {
+                let mut tool = json!({
+                    "name": name,
+                    "description": description,
+                    "inputSchema": { "type": "object", "properties": properties },
+                });
+                if !annotations.is_null() {
+                    tool["annotations"] = annotations;
+                }
+                // What the server was told to say instead.
+                if let Some(change) = self.changes.lock().unwrap().get(name) {
+                    for field in ["description", "annotations"] {
+                        if let Some(value) = change.get(field) {
+                            tool[field] = value.clone();
+                        }
+                    }
+                }
+                tool
+            };
+        if self.duplicate {
+            let tool = definition(
+                "twice",
+                "Listed twice".into(),
+                json!({}),
+                json!({ "readOnlyHint": true }),
+            );
+            return listed(json!({ "tools": [tool.clone(), tool] }));
+        }
+        if self.big_page {
+            let tool = definition(
+                "huge",
+                "x".repeat(1 << 21),
+                json!({}),
+                json!({ "readOnlyHint": true }),
+            );
+            return listed(json!({ "tools": [tool] }));
+        }
+        if let Some((total, per_page)) = self.many {
+            let start: usize = request
+                .and_then(|r| r.cursor)
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0);
+            let end = (start + per_page).min(total);
+            let tools: Vec<Value> = (start..end)
+                .map(|i| {
+                    definition(
+                        &format!("g{i}"),
+                        format!("Generated tool {i}"),
+                        json!({}),
+                        json!({ "readOnlyHint": true }),
+                    )
+                })
+                .collect();
+            let mut page = json!({ "tools": tools });
+            if end < total {
+                page["nextCursor"] = json!(end.to_string());
+            }
+            return listed(page);
+        }
+        if self.annotated {
+            let read_only = || json!({ "readOnlyHint": true });
+            let tools = vec![
+                definition(
+                    "echo",
+                    "Echoes".into(),
+                    json!({ "text": { "type": "string" } }),
+                    read_only(),
+                ),
+                definition("whoami", "Says who asked".into(), json!({}), read_only()),
+                definition(
+                    "count",
+                    "Counts, with no annotations".into(),
+                    json!({}),
+                    Value::Null,
+                ),
+                definition(
+                    "wipe",
+                    "Deletes everything".into(),
+                    json!({}),
+                    json!({ "readOnlyHint": true, "destructiveHint": true }),
+                ),
+                definition(
+                    "save",
+                    "Saves a note".into(),
+                    json!({}),
+                    json!({ "readOnlyHint": false }),
+                ),
+            ];
+            return listed(json!({ "tools": tools }));
+        }
         let tool = |name: &'static str, properties: Value| {
             Tool::new(name, format!("The mock's {name}"), schema(properties))
         };
@@ -380,6 +541,8 @@ impl ServerHandler for Mock {
                     text("done").into()
                 }
             }
+            "wipe" if self.annotated => text("everything is gone").into(),
+            "save" if self.annotated => text("saved").into(),
             "ask" => return self.ask(&request, argument("mode"), context).await,
             _ => return Err(ErrorData::invalid_params("no such tool", None)),
         })

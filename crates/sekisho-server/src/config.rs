@@ -299,6 +299,26 @@ impl ServerConfig {
             }
             catalog.sync_every = every;
         }
+        if let Some(value) = var("SEKISHO_E2E_TOOL_PROBE_SECONDS") {
+            if !cfg!(feature = "e2e") {
+                return Err(invalid(
+                    "SEKISHO_E2E_TOOL_PROBE_SECONDS",
+                    "short probe intervals are only for the end-to-end tests, so only a build with the e2e feature can set them"
+                        .to_owned(),
+                ));
+            }
+            match value.parse::<u64>() {
+                Ok(n) if (5..=3600).contains(&n) => {
+                    catalog.tool_probe_every = Duration::from_secs(n);
+                }
+                _ => {
+                    return Err(invalid(
+                        "SEKISHO_E2E_TOOL_PROBE_SECONDS",
+                        "use 5 to 3600".to_owned(),
+                    ));
+                }
+            }
+        }
         catalog.allow_plain_http = match var("SEKISHO_E2E_PLAIN_HTTP").as_deref() {
             None | Some("0") => false,
             Some("1") if cfg!(feature = "e2e") => true,
@@ -586,6 +606,46 @@ mod tests {
             vars.insert("SEKISHO_E2E_ACCESS_TOKEN_SECONDS", bad);
             assert!(
                 error(&vars).contains("SEKISHO_E2E_ACCESS_TOKEN_SECONDS"),
+                "{bad}"
+            );
+        }
+    }
+
+    /// A short tool probe interval is for the end-to-end tests; a release
+    /// build keeps the ten minutes.
+    #[test]
+    #[cfg(not(feature = "e2e"))]
+    fn a_short_probe_interval_needs_an_e2e_build() {
+        let mut vars = required();
+        assert_eq!(
+            load(&vars).unwrap().settings.catalog.tool_probe_every,
+            Duration::from_secs(600)
+        );
+        vars.insert("SEKISHO_E2E_TOOL_PROBE_SECONDS", "5");
+        let message = error(&vars);
+        assert!(
+            message.contains("SEKISHO_E2E_TOOL_PROBE_SECONDS") && message.contains("e2e"),
+            "{message}"
+        );
+        assert!(!message.contains("  "), "{message}");
+    }
+
+    #[test]
+    #[cfg(feature = "e2e")]
+    fn an_e2e_build_can_shorten_the_probe_interval_within_5_to_3600_seconds() {
+        let mut vars = required();
+        for (value, seconds) in [("5", 5), ("30", 30), ("3600", 3600)] {
+            vars.insert("SEKISHO_E2E_TOOL_PROBE_SECONDS", value);
+            assert_eq!(
+                load(&vars).unwrap().settings.catalog.tool_probe_every,
+                Duration::from_secs(seconds),
+                "{value}"
+            );
+        }
+        for bad in ["0", "4", "3601", "soon", "-5", "5s"] {
+            vars.insert("SEKISHO_E2E_TOOL_PROBE_SECONDS", bad);
+            assert!(
+                error(&vars).contains("SEKISHO_E2E_TOOL_PROBE_SECONDS"),
                 "{bad}"
             );
         }

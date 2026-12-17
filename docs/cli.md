@@ -1164,6 +1164,9 @@ there for you (the same error as for a name that doesn't exist).
 | `sekisho agents keys create <agent> <env> --name <name> [--expires <when>] [--models …] [--servers …] [--tools …]` | Make a key for the agent (you hold Run) and print its token, this once. The three flags limit it as they do for [`sekisho keys create`](#environment-keys); rotating the key keeps them |
 | `sekisho agents keys rotate <agent> <key> --name <new name> [--env <env>] [--expires <when>]` | Make a new key for the same environment and print its token; the old one works for up to 24 more hours |
 | `sekisho agents keys suspend`, `resume` or `revoke <agent> <key> [--env <env>]` | Pause a key, let it work again (not one an admin suspended) or end it for good |
+| `sekisho agents grants request <agent> <entry> <tool>…` | Ask for tools of a server for an agent (you hold Manage). `<entry>` is `mcp-servers/<source>/<name>`; for an A2A agent, `a2a-agents/<source>/<name>` and the tool `*`. The entry's owner or an admin decides |
+| `sekisho agents grants list <agent> [--json]` | Its grants in every state, who asked and who decided, and whether an approved one is `(changed since)`. `--json` prints `{agent, entry, tool, state, requested_by_email, approved_by_email, stale, description, digest}` for each |
+| `sekisho agents grants revoke <agent> <entry> <tool>` | Take a grant away, in any state |
 
 `--expires` takes what `sekisho keys create` does, but at most 90 days
 (`90d`, or a date or time within 90 days): longer is a usage error (exit 2)
@@ -1173,6 +1176,26 @@ alone on stdout, with a warning on stderr that it is shown this once.
 revoked, with `--env` when several environments' keys share the name. The
 key works only while you hold Run on the agent and may use the environment
 ([Agents](agents.md#keys)).
+
+## Grants
+
+`sekisho grants` is for the owners of catalog entries, and admins, who decide
+what [agents may call](agents.md#what-an-agent-may-call) beyond their
+read-only default. It acts as you, so it needs `sekisho login`.
+
+| Command | What it does |
+|---|---|
+| `sekisho grants pending [--json]` | The requests waiting for you: on entries you own, or all of them for an admin. Each shows the agent, entry, tool, who asked, what the server says the tool does and the DIGEST of the definition (`--json` has the same as `digest`) |
+| `sekisho grants approve <agent> <entry> <tool> [--digest <hex>]` | Let the agent call the tool. The grant holds for the definition that is current when you approve (with `--digest`, the one `grants pending` showed: if the tool has changed since, the approval is refused and nothing is approved, exit 1). If the server changes the tool later, the grant waits to be approved again |
+| `sekisho grants refuse <agent> <entry> <tool>` | Refuse a request, or stop an approved grant working |
+
+`<entry>` is `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`
+(with the tool `*`). A request you made yourself can't be approved by you,
+unless you are an admin (exit 1, 403). For anyone who isn't the owner or an
+admin, a request is not there (404). What a tool says about itself is written
+by its server: control characters and hidden ones (bidirectional overrides,
+zero-width and tag characters) are replaced by spaces before it is printed, and it
+is never to be taken as an instruction.
 
 ## Settings
 
