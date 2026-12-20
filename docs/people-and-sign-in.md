@@ -87,6 +87,50 @@ So is any `audience`, `scope`, actor token or other `requested_token_type`.
 | `invalid_target` | `resource` is repeated, isn't an environment's MCP endpoint, or names one the person may not use. An environment that doesn't exist gets the same answer |
 | `invalid_scope` | `scope` was sent |
 
+### A token for an agent
+
+A person who holds Run on an agent can exchange the CLI's access token for a
+token to work as the agent in one environment (RFC 8693, with `agent` and
+`environment` instead of `resource`).
+[`sekisho token --as`](cli.md#working-as-an-agent-sekisho-token---as) does it for
+you:
+
+```bash
+curl -s -d client_id=sekisho-cli \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+  -d subject_token=$TOKEN \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+  -d agent=report-bot -d environment=team \
+  https://sekisho.example.com/oauth/token
+```
+
+The answer is the same shape as above, with no refresh token. The token is a
+JWT signed with ES384 whose header `typ` is `sekisho-delegated+jwt`, so no
+other verifier takes it, and these claims:
+
+| Claim | Value |
+|---|---|
+| `iss` | `SEKISHO_PUBLIC_URL` |
+| `aud` | the gateway's URL |
+| `sub` | the agent's user ID |
+| `act` | `{"sub": <the person's user ID>}` |
+| `sid` | the person's session |
+| `env` | the one environment it works in |
+| `iat`, `nbf`, `exp` | `exp` is an hour on, or when the person's access token ends, if sooner |
+| `jti` | unique to the token |
+
+Only Run counts, and the person and the agent must both be able to use the
+environment ([Acting as an agent](agents.md#acting-as-an-agent)). It is
+for the gateway's model and MCP routes alone: it is not accepted as a subject
+for another exchange, by Sekisho's API, on an A2A route or as a key. Issuing
+one is audited as `delegated_token.issued`, with the `jti`.
+Every refusal is the same `invalid_target` answer with the same words, so it
+tells nothing about which agents exist: you don't hold Run, the agent or
+environment isn't there, either may not use the environment, or the agent is
+disabled. `resource` can't be sent with `agent`. A subject token that is no
+longer valid, or a person who is disabled, is `invalid_request` as above.
+Ending the session ends the token within seconds, on every request.
+
 Each refresh asks the identity provider again, through Dex. Keys never
 refresh, so once a day Sekisho also asks again for each person who owns an
 active environment key. Dex v2.46.1 reports a provider's refusal as a

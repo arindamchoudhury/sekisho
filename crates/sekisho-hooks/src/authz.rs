@@ -60,8 +60,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::a2a::{A2aDenied, CallerSigner, MAX_BODY, admit};
-use crate::cache::{AuthCache, CachedEnvironment};
-use crate::credential::{Accept, Authenticated, Refusal, authenticate};
+use crate::cache::{AuthCache, CachedEnvironment, CachedUser};
+use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate};
 use crate::mcp_guard::Caller;
 use crate::ratelimit::Payer;
 
@@ -175,16 +175,21 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
     } else {
         Body::None
     };
+    let mut acting = None;
     let decision = decide(
         &state,
         &parts.method,
         parts.uri.path(),
         &parts.headers,
         &body,
+        &mut acting,
     )
     .await;
     if decision.status().is_success() {
         audit_use(&state, &decision);
+        if let Some(acting) = acting {
+            audit_acting(&acting);
+        }
     } else {
         tracing::debug!(path = parts.uri.path(), status = ?decision.status(), "request refused");
     }
@@ -217,6 +222,72 @@ fn audit_use(state: &HooksState, decision: &Decision) {
         environment = %env,
         "an agent key was used"
     );
+}
+
+/// Who acted as an agent (D342), for the audit trail.
+struct Acting {
+    agent: String,
+    person: Uuid,
+    session: Uuid,
+    jti: String,
+    environment: EnvName,
+}
+
+impl Acting {
+    fn new(
+        agent: &CachedUser,
+        person: &CachedUser,
+        (session, jti): (Uuid, String),
+        env: &EnvName,
+    ) -> Self {
+        Self {
+            agent: agent.agent.clone().unwrap_or_else(|| "unknown".to_owned()),
+            person: person.id,
+            session,
+            jti,
+            environment: env.clone(),
+        }
+    }
+}
+
+/// Records each use of a delegated token (D342): the agent, the person who
+/// acts as it, their session and the environment. Never the token.
+fn audit_acting(acting: &Acting) {
+    tracing::info!(
+        target: "audit",
+        action = "delegated_token.used",
+        agent = %acting.agent,
+        person = %acting.person,
+        session = %acting.session,
+        jti = %acting.jti,
+        environment = %acting.environment,
+        "a person acted as an agent"
+    );
+}
+
+/// The environment a delegated token may act in on this request, or the
+/// refusal (D342). The token is for one environment: a request for any other
+/// gets `wrong_environment` whether or not that one exists. In its own
+/// environment, every request asks again whether the person still holds Run
+/// and both may use it ([`AuthCache::delegation_refusal`], which keys use
+/// too), so a missing environment and one they may not use answer alike.
+fn delegated_environment(
+    state: &HooksState,
+    agent: &CachedUser,
+    person: &CachedUser,
+    token_env: &EnvName,
+    route: Option<&EnvName>,
+) -> Result<CachedEnvironment, &'static str> {
+    if route != Some(token_env) {
+        return Err("wrong_environment");
+    }
+    let Some(env) = state.cache.environment(token_env) else {
+        return Err("delegation_refused");
+    };
+    match state.cache.delegation_refusal(person, agent, &env) {
+        Some(reason) => Err(reason),
+        None => Ok(env),
+    }
 }
 
 /// The value of exactly one `Authorization` header.
@@ -311,6 +382,7 @@ async fn decide_mcp(
     env: EnvName,
     headers: &HeaderMap,
     body: &Body,
+    acting: &mut Option<Acting>,
 ) -> Decision {
     let gateway = &state.mcp.gateway_url;
     if !own_origin(headers, gateway) {
@@ -320,7 +392,15 @@ async fn decide_mcp(
     let authorization = single_authorization(headers);
     let resource = mcp_resource(gateway, &env);
     let accept = Accept::Resource(&resource);
-    let authenticated = authenticate(&state.cache, &state.store, authorization, now, accept).await;
+    let authenticated = authenticate(
+        &state.cache,
+        &state.store,
+        authorization,
+        now,
+        accept,
+        Delegation::Accepted,
+    )
+    .await;
     let (payer, credential, env, personal, key) = match authenticated {
         Authenticated::Refused(refused) => {
             return match refused_credential(refused) {
@@ -360,6 +440,30 @@ async fn decide_mcp(
             };
             let personal = key.personal_connections;
             (payer, credential, env.name, personal, Some(key))
+        }
+        Authenticated::Delegated {
+            agent,
+            person,
+            session,
+            environment,
+            jti,
+        } => {
+            let env = match delegated_environment(state, &agent, &person, &environment, Some(&env))
+            {
+                Ok(env) => env,
+                Err(reason) => return Decision::Forbidden(reason),
+            };
+            *acting = Some(Acting::new(&agent, &person, (session, jti), &env.name));
+            let payer = Payer {
+                person: agent.id,
+                key: None,
+            };
+            // No connected account is the agent's, whoever acts as it.
+            let credential = SubjectCredential::Delegated {
+                session,
+                person: person.id,
+            };
+            (payer, credential, env.name, false, None)
         }
         Authenticated::Session { user, session } => {
             // An environment that doesn't exist gets the answer one the person
@@ -513,13 +617,16 @@ async fn decide_a2a(
 ) -> Decision {
     let now = (state.clock)();
     // Tokens for Sekisho itself; an MCP endpoint's are bound to its URL and
-    // never pass `Accept::Sekisho`.
+    // never pass `Accept::Sekisho`. A delegated token is for the model and MCP
+    // routes alone (D342): here it is a token that is not valid, as it is
+    // everywhere else.
     let authenticated = authenticate(
         &state.cache,
         &state.store,
         single_authorization(headers),
         now,
         Accept::Sekisho,
+        Delegation::Refused,
     )
     .await;
     let (payer, env) = match authenticated {
@@ -542,6 +649,8 @@ async fn decide_a2a(
                 env.name,
             )
         }
+        // Never given: `Delegation::Refused` above. Answered the same way anyway.
+        Authenticated::Delegated { .. } => return refused_credential(Refusal::InvalidToken),
         Authenticated::Session { user, .. } => {
             // As on an MCP route: an environment that doesn't exist is one the
             // person may not use.
@@ -602,9 +711,12 @@ async fn decide(
     path: &str,
     headers: &HeaderMap,
     body: &Body,
+    acting: &mut Option<Acting>,
 ) -> Decision {
     match RouteKind::of(path) {
-        Some(RouteKind::Mcp(env)) => return decide_mcp(state, method, env, headers, body).await,
+        Some(RouteKind::Mcp(env)) => {
+            return decide_mcp(state, method, env, headers, body, acting).await;
+        }
         Some(RouteKind::A2a { env, agent, card }) => {
             return decide_a2a(state, method, (env, agent, card), headers, body).await;
         }
@@ -618,6 +730,7 @@ async fn decide(
         single_authorization(headers),
         now,
         Accept::Sekisho,
+        Delegation::Accepted,
     )
     .await;
     let (payer, env, limits) = match authenticated {
@@ -637,6 +750,26 @@ async fn decide(
                 key: Some(key.id),
             };
             (payer, env, Some(*key.limits))
+        }
+        Authenticated::Delegated {
+            agent,
+            person,
+            session,
+            environment,
+            jti,
+        } => {
+            let env =
+                match delegated_environment(state, &agent, &person, &environment, route.as_ref()) {
+                    Ok(env) => env,
+                    Err(reason) => return Decision::Forbidden(reason),
+                };
+            *acting = Some(Acting::new(&agent, &person, (session, jti), &env.name));
+            let payer = Payer {
+                person: agent.id,
+                key: None,
+            };
+            // No key, so no key limits: the agent's own rules apply.
+            (payer, env, None)
         }
         Authenticated::Session { user, .. } => {
             // As on an MCP route: an environment that doesn't exist, or none
@@ -702,7 +835,10 @@ fn forbidden_message(reason: &str) -> &'static str {
         "revoked" => "this key was revoked",
         "expired" => "this key has expired",
         "suspended" => "this key is suspended",
-        "wrong_environment" => "this key is not for this environment",
+        "wrong_environment" => "this key or token is not for this environment",
+        "delegation_refused" => {
+            "you may not act as this agent here: you need Run on the agent and use of the environment, and the agent must be enabled and able to use it"
+        }
         "invalid" => {
             "this key may not be used: its owner, or the person who made it, may not use this environment"
         }

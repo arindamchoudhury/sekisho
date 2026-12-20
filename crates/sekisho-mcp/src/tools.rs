@@ -203,6 +203,8 @@ impl Tools {
         let environment = self.mcp.store.get_environment(&subject.env).await?;
         let (key, session) = match &subject.credential {
             SubjectCredential::Session(_) => (None, true),
+            // An agent has no accounts to connect, whoever acts as it.
+            SubjectCredential::Delegated { .. } => (None, false),
             SubjectCredential::Key { id, .. } => (Some(id.clone()), false),
         };
         Ok(Who {
@@ -556,10 +558,11 @@ impl Tools {
         let access = "You no longer have access to this environment.";
         let environment = cache.environment(who.env());
         let user = cache.user(&who.caller.user);
-        match (environment, user) {
-            (Some(environment), Some(user))
-                if can_use(&user.access, &environment.access_groups) => {}
-            _ => return Some(access.to_owned()),
+        let (Some(environment), Some(agent)) = (environment, user) else {
+            return Some(access.to_owned());
+        };
+        if !can_use(&agent.access, &environment.access_groups) {
+            return Some(access.to_owned());
         }
         match &who.subject.credential {
             SubjectCredential::Session(id) if cache.session_ended(id) => {
@@ -578,6 +581,18 @@ impl Tools {
                 (!usable).then(|| "The key can no longer be used.".to_owned())
             }
             SubjectCredential::Session(_) => None,
+            // The session still lives and the person still holds Run (D342).
+            SubjectCredential::Delegated { session, person } => {
+                if cache.session_ended(session) {
+                    return Some("Your sign-in has ended.".to_owned());
+                }
+                let allowed = cache.user(person).is_some_and(|person| {
+                    cache
+                        .delegation_refusal(&person, &agent, &environment)
+                        .is_none()
+                });
+                (!allowed).then(|| "You may no longer act as this agent here.".to_owned())
+            }
         }
     }
 

@@ -4,6 +4,7 @@
 //! `env list` and `keys` run on a [`Context`], so tests can give them
 //! their own folders and store; they return what goes to stdout.
 
+mod act_as;
 mod agents;
 mod check;
 mod connections;
@@ -33,6 +34,7 @@ use crate::output::{CliError, note};
 use crate::server::Server;
 use crate::token::{self, Sources};
 
+pub use act_as::{ActAs, current_env, token_as};
 pub use agents::{
     AgentKeyRow, AgentRow, agent_keys_act, agent_keys_create, agent_keys_create_with,
     agent_keys_list, agent_keys_rotate, agents_list,

@@ -25,6 +25,8 @@ pub struct Harness {
     pub sb: SecretBox,
     pub dex: Arc<FakeDex>,
     pub state: AppState,
+    /// The cache the server decides with (shared with `state`).
+    pub cache: Arc<AuthCache>,
     /// The person's browser: no redirects followed, cookies by hand.
     pub browser: reqwest::Client,
 }
@@ -84,7 +86,13 @@ pub async fn server() -> Harness {
         .unwrap();
     cache.spawn_refresh((*store).clone());
     let dex = FakeDex::new();
-    let state = AppState::new((*store).clone(), sb.clone(), settings, cache, dex.clone());
+    let state = AppState::new(
+        (*store).clone(),
+        sb.clone(),
+        settings,
+        Arc::clone(&cache),
+        dex.clone(),
+    );
     register_with_dex(&state, Duration::from_millis(50));
     let served = state.clone();
     tokio::spawn(async move { axum::serve(listener, router(served)).await.unwrap() });
@@ -99,6 +107,7 @@ pub async fn server() -> Harness {
         sb,
         dex,
         state,
+        cache,
         browser: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()

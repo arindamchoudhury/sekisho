@@ -92,6 +92,25 @@ its newer Mantle endpoint (in agentgateway v1.8.1's catalog,
 gets agentgateway's own error for it rather than Sekisho's 400. An environment can offer the same kind of model from several
 providers.
 
+## Working as an agent
+
+A [delegated token](people-and-sign-in.md#a-token-for-an-agent) is taken on a
+model or MCP route of the one environment it names, as the agent
+([Acting as an agent](agents.md#acting-as-an-agent)). Other places, A2A
+routes among them, refuse it as an invalid token (401 `invalid_token`). The hooks judge it afresh on every request, so
+the changes below show on the next request.
+
+| Status | `reason` | When |
+|---|---|---|
+| 401 | `session_ended` | The person's session has ended, or they are disabled or gone |
+| 401 | `invalid_token` | The token isn't one Sekisho signed, is unsigned, or its agent no longer exists |
+| 401 | `token_expired` | An hour has passed: ask again |
+| 403 | `wrong_environment` | The route is another environment's |
+| 403 | `delegation_refused` | The person no longer holds Run on the agent, the person or the agent may no longer use the environment, or the agent is disabled |
+
+The request is then the agent's: the models it may use, the read-only default
+and grants for MCP tools, and its budgets. Spend is charged to the agent.
+
 ## When the gateway says no
 
 Sekisho answers its refusals as JSON, with an `error` code and a `message`
@@ -104,7 +123,7 @@ JSON.
 | Status | `error` | When |
 |---|---|---|
 | 401 | `unauthorized` | No `Authorization: Bearer` credential, or a session token that isn't valid (`reason`: `invalid_token`, `token_expired`, `session_ended`) |
-| 403 | `forbidden` | The key or person may not use this environment (`reason`: `unknown_key`, `wrong_environment` for a key, `revoked`, `expired`, `suspended`, `invalid` when the key's owner lost access (for an agent's key, also its creator), `no_access` for a session) |
+| 403 | `forbidden` | The key or person may not use this environment (`reason`: `unknown_key`, `wrong_environment` for a key, `revoked`, `expired`, `suspended`, `invalid` when the key's owner lost access (for an agent's key, also its creator), `no_access` for a session, `delegation_refused` for a [token for working as an agent](#working-as-an-agent)) |
 | 404 | `not_found` | Not a POST to a model endpoint |
 | 404 | `model_not_found` | The environment lists no model by that name, or the request names none. The answer is the same whether or not Sekisho has the model in another environment. A key limited to other models ([Narrower keys](environments-and-keys.md#narrower-keys)) gets "this key may not use model X" for one the environment does list |
 | 400 | `api_not_served` | The client's API can't reach the model; the message names the APIs that can |

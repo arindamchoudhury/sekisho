@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use sekisho_catalog::delivery::Delivery;
 
+use super::act_as::{ActAs, session_of};
 use super::home_dir;
+use crate::act_as;
 use crate::adapters::{self, Tool};
 use crate::config::{Config, Dirs, Vars};
 use crate::credentials::{MemoryStore, Store, open_store};
@@ -18,7 +20,7 @@ use crate::server::Server;
 use crate::token::{self, Sources};
 
 /// Runs `tool` with `args`: the tool's exit code.
-pub async fn run_tool(tool: Tool, args: &[String]) -> Result<i32, CliError> {
+pub async fn run_tool(tool: Tool, args: &[String], act: Option<&ActAs>) -> Result<i32, CliError> {
     let vars = Vars::from_process();
     let dirs = Dirs::from_vars(&vars)?;
     let folder = std::env::current_dir()
@@ -34,6 +36,31 @@ pub async fn run_tool(tool: Tool, args: &[String]) -> Result<i32, CliError> {
 
     let server = Server::new(Config::server(&vars, &dirs)?)?;
     let sources = Sources::from_vars(&vars);
+
+    // Acting as an agent (D342): whose rules, and in which environment. The
+    // run serves that environment alone: the token is for it only.
+    let acting = match act {
+        Some(a) => {
+            if sources.key.is_some() {
+                return Err(CliError::usage(
+                    "an environment key can't act as an agent: unset SEKISHO_KEY and sign in with `sekisho login`",
+                ));
+            }
+            let (agent, env) = act_as::names(&a.agent, a.env.as_deref().unwrap_or(&plan.env))?;
+            if !plan.envs.contains(&env) {
+                return Err(CliError::usage(format!(
+                    "\"{env}\" isn't installed for {tool} here (it has: {})",
+                    plan.envs.join(", ")
+                ))
+                .with_hint(format!("run `sekisho use {env} --target {tool}` first")));
+            }
+            Some((agent, env))
+        }
+        None => None,
+    };
+    let env = acting
+        .as_ref()
+        .map_or(plan.env.clone(), |(_, env)| env.clone());
     let opened = open_store();
     // With no keyring, the run signs in for its own lifetime and keeps the
     // tokens in memory (D195); the device flow, since a machine without a
@@ -69,14 +96,15 @@ pub async fn run_tool(tool: Tool, args: &[String]) -> Result<i32, CliError> {
 
     // What runs and where tokens go come from the server, never the lock.
     // (An environment key's secret is sent the same way as a token.)
-    let credential = crate::credentials::Credential::Session(tokens().await?);
+    let session = tokens().await?;
+    let credential = crate::credentials::Credential::Session(session.clone());
     let d: Delivery = server
         .get_json(
-            &format!("/api/v1/me/environments/{}/delivery", plan.env),
+            &format!("/api/v1/me/environments/{env}/delivery"),
             Some(&credential),
         )
         .await?;
-    if d.compute_revision() != d.revision || d.environment.as_str() != plan.env {
+    if d.compute_revision() != d.revision || d.environment.as_str() != env {
         return Err(CliError::new(
             Exit::Refused,
             "the server's delivery document doesn't match its revision",
@@ -86,13 +114,25 @@ pub async fn run_tool(tool: Tool, args: &[String]) -> Result<i32, CliError> {
         CliError::error(format!(
             "{} takes its models from \"{}\", which has none it can use",
             tool.title(),
-            plan.env
+            env
         ))
         .with_hint(format!(
             "ask an admin to add one, or run `sekisho use <env> --models --target {tool}` with another environment"
         ))
     })?;
-    let gateways = run::gateways(&d, &plan.envs)?;
+    let (served, tokens) = match acting {
+        Some((agent, env)) => {
+            // The person's own session token is what the exchange takes; a
+            // token that is already for an agent, or a key, is not.
+            session_of(crate::credentials::Credential::Session(session))?;
+            let delegated = act_as::token_fn(server.clone(), tokens, agent, env.clone());
+            // Asked now, so a refusal ends the run before the tool starts.
+            delegated().await?;
+            (vec![env], delegated)
+        }
+        None => (plan.envs.clone(), tokens),
+    };
+    let gateways = run::gateways(&d, &served)?;
     let proxy = run::start(gateways, tokens, spec.tool_header.then_some(tool)).await?;
     let code = run::run_child(&spec, args, &proxy).await;
     proxy.stop().await;

@@ -193,6 +193,54 @@ until a person who holds Run revokes it, or the creator gets Run back. Anyone
 holding Run can suspend, resume, revoke and rotate any of the agent's keys;
 rotating makes the new key in your name, so it works while you hold Run.
 
+## Acting as an agent
+
+A person who holds Run on an agent can work as it for a while, with no key:
+`sekisho token --as <agent>` and `sekisho run --as <agent>` ([CLI](cli.md#working-as-an-agent-sekisho-token---as)).
+The CLI's session token is [exchanged](people-and-sign-in.md#a-token-for-an-agent)
+for a delegated token for that agent in one environment. It lasts an hour at
+most, never past the person's session, and names both: the agent as `sub`, the
+person as `act.sub`.
+
+- **The agent's rules apply, never the person's wider ones.** The gateway
+  treats the request as the agent's: its environments, its models, its
+  [read-only default and grants](#what-an-agent-may-call), and the one tool
+  list that comes with them. A person who may do more than the agent gets no
+  more by acting as it.
+- **Only Run counts.** Call and Manage give no token. An admin holds Run on
+  every agent, so an admin gets one too.
+- **Both may use the environment.** The person and the agent must each be
+  able to use it, and the agent must be enabled.
+- **No agent is called through it.** A2A routes don't take a delegated token at
+  all (401 `invalid_token`, as for any token that isn't valid there): an agent
+  holds no Call, and a person who needs an A2A agent calls it as themselves.
+  An agent's own key still reaches an A2A entry that is not linked if the agent
+  has a `*` [grant](#what-an-agent-may-call).
+- **Checked on every request.** The gateway asks again whether the session
+  lives, the person still holds Run (through a group, or as an admin), the
+  person and the agent may still use the environment and the agent is enabled.
+  The next request after any of these changes is refused within seconds: 401
+  `session_ended` for a session that has ended or a person who is disabled,
+  403 `delegation_refused` for the rest, 403 `wrong_environment` for another
+  environment's route.
+- **Spend is the agent's.** The call is charged to the agent and counts against
+  the agent's own [budgets](#budgets), whether they cover all environments or
+  only this one, and the environment's; a person's budget doesn't see it. There
+  is no key, so no key limits apply.
+- **The audit log names both.** Issuing a token writes a
+  `delegated_token.issued` event, and each request a `delegated_token.used`
+  event, with the agent, the person, the session, the environment and the
+  token's `jti`, which ties each use to its issue. Never the token.
+- **Everyone acting as the agent is the agent.** People who act as it, and its
+  own keys, share its conversations and A2A contexts: they can read and
+  continue one another's `ask_*` tasks. Separate work is separate agents.
+- **No personal accounts.** An agent has none, so servers that need a
+  person's [connected account](mcp.md) refuse it, and `connect` is not offered.
+
+The token works on the model and MCP routes of its environment and nowhere
+else: Sekisho's `/api`, the A2A routes, the MCP endpoint's own token check and
+the A2A caller check all refuse it.
+
 ## Budgets
 
 `POST /agents/{name}/budgets` takes `{name, limit, window, environment?,

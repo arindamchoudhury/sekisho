@@ -113,6 +113,26 @@ revoked, or 30 days without a refresh), `token` forgets it and exits with
 4. Inside [`sekisho run`](#starting-a-tool-with-sekisho-run), `token`
 asks the run's proxy instead.
 
+### Working as an agent: `sekisho token --as`
+
+```bash
+sekisho token --as report-bot --env pay
+```
+
+prints a token for working as an [agent](agents.md#acting-as-an-agent) you
+hold Run on, with the same one-line output. It works for that agent in that
+environment alone, for up to an hour and never past your session, and the
+agent's rules apply to what it does, not yours. Without `--env` it means the
+only environment installed here (this folder's install, else your global
+one), or the one every tool takes its models from; with none or several, it
+asks for `--env` (exit 2). The token is made from your signed-in session, so
+an environment key (`SEKISHO_KEY`) can't ask for one (exit 4: not signed in),
+nor can a token that is already an agent's (exit 2). `sekisho run --as` with
+`SEKISHO_KEY` is exit 2. A refusal is one answer for every cause: you
+don't hold Run on the agent, you or the agent may not use the environment, the
+agent is disabled, or there is no such agent (exit 3, with the server's
+words); a session that has ended is exit 4.
+
 ## Signing out
 
 ```bash
@@ -896,6 +916,28 @@ run asks the proxy for a token, so it works without a keyring. Where no
 keyring answers, `sekisho run` signs you in with a device code for the
 run's lifetime and keeps the tokens in memory only. With `SEKISHO_KEY`
 set, the proxy sends the environment key instead.
+
+### Running as an agent: `sekisho run --as`
+
+```bash
+sekisho run --as report-bot gemini-cli
+sekisho run --as report-bot --env pay qwen-code -- -p "Summarize the open issues"
+```
+
+starts the tool as an [agent](agents.md#acting-as-an-agent) you hold Run on,
+without a key. The flags may come before or after the tool's name but not
+after `--`: what follows `--` is the tool's own. The run asks Sekisho for
+the agent's token (as `token --as` does, before the tool starts, so a refusal
+ends the run with the server's words) and the proxy sends it in place of your
+own. It is kept in the run's memory, never printed or written, and exchanged
+again a few minutes before it ends, so a run can outlast an hour while your
+session lives. `--env` names the environment (default: the one the tool takes
+its models from) and must be one installed for the tool; the run serves that
+environment alone. The delivery document, and so the models the tool is set
+up with, is yours. What the agent may then use is the agent's: a model it may
+not use is refused at the gateway. Inside the run, `sekisho token` and
+`sekisho mcp` use the agent's token too. When you lose Run on the agent, or
+your session ends, the tool's next request fails (403 or 401) within seconds.
 
 Ctrl+C reaches the tool from the terminal; the run waits for the tool to
 finish.

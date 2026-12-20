@@ -572,3 +572,63 @@ async fn a_full_cache_of_live_tokens_is_not_swept_on_every_insert() {
         Some(claims(exp))
     );
 }
+
+fn delegated_claims(exp: i64) -> sekisho_core::delegated_token::DelegatedClaims {
+    let at = OffsetDateTime::from_unix_timestamp(exp - 3600).unwrap();
+    sekisho_core::delegated_token::DelegatedClaims::new(
+        ISSUER,
+        ISSUER,
+        "0194c4f0-7b7e-7000-8000-000000000001",
+        "0194c4f0-7b7e-7000-8000-000000000002",
+        "0194c4f0-7b7e-7000-8000-000000000003",
+        "team",
+        at,
+        at + time::Duration::HOUR,
+    )
+}
+
+#[tokio::test]
+async fn a_full_cache_of_delegated_tokens_is_swept_like_the_others() {
+    let (store, sb) = sekisho_testkit::store().await;
+    let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
+    sekisho_testkit::people::session_token(&store, &sb, ISSUER, alice).await;
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
+    let kid = store
+        .published_keys(OffsetDateTime::now_utc())
+        .await
+        .unwrap()[0]
+        .kid
+        .clone();
+    let now = OffsetDateTime::now_utc();
+    let exp = (now + time::Duration::hours(1)).unix_timestamp();
+    let digest = |n: u32| {
+        let mut d = [0u8; 32];
+        d[..4].copy_from_slice(&n.to_be_bytes());
+        d
+    };
+    let limit = sekisho_hooks::cache::VERIFIED_TOKENS as u32;
+    for n in 0..limit {
+        cache.remember_delegated(digest(n), &kid, delegated_claims(exp), now);
+    }
+    assert_eq!(cache.remembered_delegated(), limit as usize);
+    assert_eq!(cache.token_sweeps(), 0, "nothing is swept until it is full");
+    // Twice the limit again, all live and all in one second: one sweep, not
+    // one per insert, and the size holds.
+    for n in limit..limit * 2 {
+        cache.remember_delegated(digest(n), &kid, delegated_claims(exp), now);
+    }
+    assert_eq!(cache.token_sweeps(), 1);
+    assert_eq!(cache.remembered_delegated(), limit as usize);
+    // A second later the next insert may sweep again, and drops what expired.
+    let later = now + time::Duration::seconds(2);
+    cache.remember_delegated(digest(limit * 2), &kid, delegated_claims(exp), later);
+    assert_eq!(cache.token_sweeps(), 2);
+    assert_eq!(cache.remembered_delegated(), limit as usize);
+    assert!(cache.verified_delegated(digest(limit * 2), later).is_some());
+    // What expired is swept from the whole cache, not only when read.
+    let end = OffsetDateTime::from_unix_timestamp(exp + 5).unwrap();
+    cache.remember_delegated(digest(limit * 3), &kid, delegated_claims(exp + 3600), end);
+    assert_eq!(cache.remembered_delegated(), 1);
+}

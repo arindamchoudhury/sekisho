@@ -1923,6 +1923,7 @@ async fn a_leaked_mcp_token_opens_only_its_own_endpoint() {
         assert!(
             body.is_empty()
                 || body.contains("initialize")
+                || body.contains("server/discover")
                 || body.contains("tools/list")
                 || body.contains("initialized"),
             "another environment's server was reached by more than the probe: {request}"

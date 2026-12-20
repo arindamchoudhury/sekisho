@@ -27,7 +27,10 @@ checks), never elsewhere on the API.
 A token made for one MCP endpoint, by a coding tool's
 [sign-in](mcp.md#signing-in) or by
 [exchanging](people-and-sign-in.md#a-token-for-one-mcp-endpoint) the CLI's,
-works only on that endpoint: the API answers it with 401.
+works only on that endpoint: the API answers it with 401. So does a
+[token for working as an agent](people-and-sign-in.md#a-token-for-an-agent)
+(the exchange with `agent` and `environment`): it is for the gateway's model
+and MCP routes alone.
 
 The person, or the key, is read from the database on every call, so
 disabling someone, removing their admin mark or revoking a key applies to

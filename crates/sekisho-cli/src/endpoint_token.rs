@@ -10,6 +10,7 @@
 use std::fmt;
 use std::path::Path;
 
+use sekisho_core::delegated_token;
 use serde::Deserialize;
 use time::OffsetDateTime;
 
@@ -67,6 +68,13 @@ pub async fn for_endpoint(
 ) -> Result<EndpointToken, CliError> {
     let access = match token::current(server, store, sources, lock).await? {
         Credential::Key(key) => return Ok(EndpointToken::new(key, None)),
+        // Inside `sekisho run --as` the proxy holds a delegated token. The
+        // endpoint takes it as it is, for the agent it is for (D342).
+        Credential::Session(access) if delegated_token::is_delegated(&access) => {
+            let ends = delegated_token::unverified_expiry(&access)
+                .and_then(|exp| OffsetDateTime::from_unix_timestamp(exp).ok());
+            return Ok(EndpointToken::new(access, ends));
+        }
         Credential::Session(access) => access,
     };
     let asked_at = OffsetDateTime::now_utc();

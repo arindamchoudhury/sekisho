@@ -14,7 +14,9 @@
 
 use std::cell::RefCell;
 
+use sekisho_core::delegated_token::{self, DelegatedClaims};
 use sekisho_core::keys::{KeyState, effective_state, hash_secret, parse_token, verify_secret};
+use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{
     AUDIENCE, SessionClaims, TokenError, looks_like_jwt, verify, verify_for_resource,
 };
@@ -33,6 +35,15 @@ pub enum Accept<'a> {
     Resource(&'a str),
 }
 
+/// Whether a route takes a delegated token (D342). Only the model and MCP
+/// routes do; on any other it is refused as a token that is not valid there,
+/// as every other verifier refuses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delegation {
+    Accepted,
+    Refused,
+}
+
 /// Who a request comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Authenticated {
@@ -45,6 +56,17 @@ pub enum Authenticated {
     Session {
         user: CachedUser,
         session: Uuid,
+    },
+    /// A person acting as an agent (D342): the agent is who the request is
+    /// for and who is charged; the person and their session are why it may
+    /// happen. Only for the environment the token names.
+    Delegated {
+        agent: CachedUser,
+        person: CachedUser,
+        session: Uuid,
+        environment: EnvName,
+        /// The token's `jti`, to tie each use to the issue in the audit trail.
+        jti: String,
     },
     Refused(Refusal),
 }
@@ -96,6 +118,7 @@ pub async fn authenticate(
     authorization: Option<&str>,
     now: OffsetDateTime,
     accept: Accept<'_>,
+    delegation: Delegation,
 ) -> Authenticated {
     let Some(token) = bearer(authorization) else {
         return Authenticated::Refused(Refusal::Malformed);
@@ -118,6 +141,12 @@ pub async fn authenticate(
     }
     if !looks_like_jwt(token) {
         return Authenticated::Refused(Refusal::Malformed);
+    }
+    if delegated_token::is_delegated(token) {
+        return match delegation {
+            Delegation::Accepted => delegated(cache, store, token, now).await,
+            Delegation::Refused => Authenticated::Refused(Refusal::InvalidToken),
+        };
     }
     let claims = match session_claims(cache, token, now, accept) {
         Ok(claims) => claims,
@@ -201,4 +230,91 @@ pub(crate) fn refusal(key: &CachedKey, now: OffsetDateTime) -> Option<&'static s
         KeyState::Expired => Some("expired"),
         KeyState::Suspended => Some("suspended"),
     }
+}
+
+/// A delegated token (D342): the signature and claims first, from the cache
+/// of tokens already checked if it was; then, on every request, that the
+/// person's session still lives and they are enabled, and that the agent is
+/// there. Whether the person still holds Run, and who may use the
+/// environment, is the route's to ask ([`AuthCache::delegation_refusal`]),
+/// since it also knows the environment.
+async fn delegated(
+    cache: &AuthCache,
+    store: &Store,
+    token: &str,
+    now: OffsetDateTime,
+) -> Authenticated {
+    let claims = match delegated_claims(cache, token, now) {
+        Ok(claims) => claims,
+        Err(TokenError::Expired) => return Authenticated::Refused(Refusal::TokenExpired),
+        Err(_) => return Authenticated::Refused(Refusal::InvalidToken),
+    };
+    let (Ok(agent), Ok(person), Ok(session), Ok(environment)) = (
+        Uuid::parse_str(&claims.sub),
+        Uuid::parse_str(&claims.act.sub),
+        Uuid::parse_str(&claims.sid),
+        EnvName::parse(&claims.env),
+    ) else {
+        return Authenticated::Refused(Refusal::InvalidToken);
+    };
+    if cache.session_ended(&session) {
+        return Authenticated::Refused(Refusal::SessionEnded);
+    }
+    let (person, agent) = match (
+        cache.user_or_load(store, &person).await,
+        cache.user_or_load(store, &agent).await,
+    ) {
+        (Ok(person), Ok(agent)) => (person, agent),
+        (Err(error), _) | (_, Err(error)) => {
+            tracing::warn!(%error, "reading a delegated token's parties failed");
+            return Authenticated::Refused(Refusal::Unavailable);
+        }
+    };
+    match (person, agent) {
+        // A disabled person's sessions have ended; the cache may not know yet.
+        (Some(person), _) if person.access.disabled => {
+            Authenticated::Refused(Refusal::SessionEnded)
+        }
+        (Some(person), Some(agent)) => Authenticated::Delegated {
+            agent,
+            person,
+            session,
+            environment,
+            jti: claims.jti,
+        },
+        // A person who isn't there ended their session; an agent that isn't
+        // is refused as any request for it is, by the route.
+        (None, _) => Authenticated::Refused(Refusal::SessionEnded),
+        (Some(_), None) => Authenticated::Refused(Refusal::InvalidToken),
+    }
+}
+
+/// The claims of a delegated token: from the cache of tokens already
+/// checked, or by checking its signature and claims in full (and remembering
+/// a token that passes, never past its `exp`).
+fn delegated_claims(
+    cache: &AuthCache,
+    token: &str,
+    now: OffsetDateTime,
+) -> Result<DelegatedClaims, TokenError> {
+    let digest = hash_secret(token);
+    if let Some(claims) = cache.verified_delegated(digest, now) {
+        return Ok(claims);
+    }
+    cache.count_token_verification();
+    let used = RefCell::new(None);
+    let key = |kid: &str| {
+        let key = cache.public_key(kid);
+        if key.is_some() {
+            *used.borrow_mut() = Some(kid.to_owned());
+        }
+        key
+    };
+    // The session's end is checked live on every request, not here.
+    let claims =
+        delegated_token::verify(token, key, cache.issuer(), cache.gateway_url(), now, None)?;
+    if let Some(kid) = used.take() {
+        cache.remember_delegated(digest, &kid, claims.clone(), now);
+    }
+    Ok(claims)
 }

@@ -49,7 +49,7 @@ use uuid::Uuid;
 
 use crate::a2a_guard::{A2aStream, Step as A2aStep};
 use crate::cache::AuthCache;
-use crate::credential::{Accept, Authenticated, Refusal, authenticate, refusal};
+use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate, refusal};
 use crate::drain::Drain;
 use crate::mcp_guard::{Caller, McpGuard, McpStream, Step};
 use crate::tally::{AnswerText, Tallies};
@@ -99,7 +99,17 @@ impl ExternalProcessor for StreamGuard {
 /// What the stream was let in with, once its headers were checked.
 enum Credential {
     Key(EnvKeyId),
-    Session { user: Uuid, session: Uuid },
+    Session {
+        user: Uuid,
+        session: Uuid,
+    },
+    /// A person acting as an agent (D342).
+    Delegated {
+        agent: Uuid,
+        person: Uuid,
+        session: Uuid,
+        environment: EnvName,
+    },
 }
 
 /// Why the stream may not go on, if it may not.
@@ -127,6 +137,25 @@ fn stopped(
             let ended =
                 cache.session_ended(session) || cache.user(user).is_none_or(|u| u.access.disabled);
             ended.then_some("session_ended")
+        }
+        // Each part is asked again as a new request asks it: the session,
+        // the person's Run and both parties' use of the environment.
+        Credential::Delegated {
+            agent,
+            person,
+            session,
+            environment,
+        } => {
+            let person = cache.user(person);
+            if cache.session_ended(session) || person.as_ref().is_none_or(|p| p.access.disabled) {
+                return Some("session_ended");
+            }
+            match (person, cache.user(agent), cache.environment(environment)) {
+                (Some(person), Some(agent), Some(env)) => {
+                    cache.delegation_refusal(&person, &agent, &env)
+                }
+                _ => Some("delegation_refused"),
+            }
         }
     }
 }
@@ -205,7 +234,22 @@ async fn guard(
                 .as_ref()
                 .map_or(Accept::Sekisho, |(_, resource)| Accept::Resource(resource));
             let authorization = authorization.as_deref();
-            let user = match authenticate(&cache, &store, authorization, clock(), accept).await {
+            // A delegated token is for the model and MCP routes alone (D342).
+            let delegation = if a2a_target.is_some() {
+                Delegation::Refused
+            } else {
+                Delegation::Accepted
+            };
+            let user = match authenticate(
+                &cache,
+                &store,
+                authorization,
+                clock(),
+                accept,
+                delegation,
+            )
+            .await
+            {
                 Authenticated::Key { key, owner } => {
                     caller_key = Some(key.id.clone());
                     if let Some((env, _)) = endpoint {
@@ -231,6 +275,28 @@ async fn guard(
                         session,
                     });
                     user.id
+                }
+                Authenticated::Delegated {
+                    agent,
+                    person,
+                    session,
+                    environment,
+                    ..
+                } => {
+                    if let Some((env, _)) = endpoint {
+                        let caller = Caller {
+                            user: agent.id,
+                            key: None,
+                        };
+                        mcp = Some(McpStream::new(env, caller, false));
+                    }
+                    credential = Some(Credential::Delegated {
+                        agent: agent.id,
+                        person: person.id,
+                        session,
+                        environment,
+                    });
+                    agent.id
                 }
                 Authenticated::Refused(refused) => {
                     let reason = match refused {

@@ -27,6 +27,12 @@ pub struct Subject {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubjectCredential {
     Session(Uuid),
+    /// A person acting as the agent that is the subject (D342): their
+    /// session and who they are. Holds no personal connections, ever.
+    Delegated {
+        session: Uuid,
+        person: Uuid,
+    },
     Key {
         id: EnvKeyId,
         personal_connections: bool,
@@ -57,6 +63,10 @@ struct Claims {
     /// A session's ID, or else a key's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sid: Option<Uuid>,
+    /// The person acting as the agent that is `sub` (D342), with `sid` their
+    /// session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    act: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<String>,
     /// Whether the key may use its owner's connections, as the hook saw it.
@@ -67,12 +77,16 @@ struct Claims {
 }
 
 pub fn issue(key: &SubjectKey, s: &Subject, now: OffsetDateTime) -> String {
-    let (sid, id, pc) = match &s.credential {
-        SubjectCredential::Session(sid) => (Some(*sid), None, None),
+    let (sid, act, id, pc) = match &s.credential {
+        SubjectCredential::Session(sid) => (Some(*sid), None, None, None),
+        SubjectCredential::Delegated { session, person } => {
+            (Some(*session), Some(*person), None, None)
+        }
         SubjectCredential::Key {
             id,
             personal_connections,
         } => (
+            None,
             None,
             Some(id.as_str().to_owned()),
             Some(*personal_connections),
@@ -83,6 +97,7 @@ pub fn issue(key: &SubjectKey, s: &Subject, now: OffsetDateTime) -> String {
         sub: s.user,
         env: s.env.as_str().to_owned(),
         sid,
+        act,
         key: id,
         pc,
         iat: now.unix_timestamp(),
@@ -112,9 +127,12 @@ pub fn verify(key: &SubjectKey, token: &str, now: OffsetDateTime) -> Option<Subj
     if claims.exp <= now.unix_timestamp() {
         return None;
     }
-    let credential = match (claims.sid, claims.key, claims.pc) {
-        (Some(sid), None, None) => SubjectCredential::Session(sid),
-        (None, Some(id), Some(personal_connections)) => SubjectCredential::Key {
+    let credential = match (claims.sid, claims.act, claims.key, claims.pc) {
+        (Some(sid), None, None, None) => SubjectCredential::Session(sid),
+        (Some(session), Some(person), None, None) => {
+            SubjectCredential::Delegated { session, person }
+        }
+        (None, None, Some(id), Some(personal_connections)) => SubjectCredential::Key {
             id: EnvKeyId::parse(&id)?,
             personal_connections,
         },
@@ -160,6 +178,10 @@ mod tests {
         let id = EnvKeyId::parse(crate::keys::generate_key().id.as_str()).unwrap();
         for credential in [
             SubjectCredential::Session(Uuid::from_u128(2)),
+            SubjectCredential::Delegated {
+                session: Uuid::from_u128(2),
+                person: Uuid::from_u128(3),
+            },
             SubjectCredential::Key {
                 id,
                 personal_connections: true,
@@ -177,7 +199,7 @@ mod tests {
             names.sort();
             for name in names {
                 assert!(
-                    ["aud", "env", "exp", "iat", "key", "pc", "sid", "sub"]
+                    ["act", "aud", "env", "exp", "iat", "key", "pc", "sid", "sub"]
                         .contains(&name.as_str()),
                     "{name}"
                 );

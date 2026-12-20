@@ -10,7 +10,7 @@ use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{SessionClaims, issue};
 use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
 use sekisho_hooks::cache::AuthCache;
-use sekisho_hooks::credential::{Accept, Authenticated, Refusal, authenticate};
+use sekisho_hooks::credential::{Accept, Authenticated, Delegation, Refusal, authenticate};
 use sekisho_store::EnvironmentSpec;
 use serde_json::Value;
 use time::Duration;
@@ -80,6 +80,7 @@ async fn at_endpoint(t: &T, token: &str, env: &str) -> Authenticated {
         Some(&format!("Bearer {token}")),
         t.now(),
         Accept::Resource(&resource(env)),
+        Delegation::Accepted,
     )
     .await
 }

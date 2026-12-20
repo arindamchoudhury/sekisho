@@ -5,6 +5,7 @@ pub mod agents;
 pub mod caller_token;
 pub mod catalog;
 pub mod client_address;
+pub mod delegated_token;
 pub mod formats;
 pub mod hidden_chars;
 pub mod key_limits;

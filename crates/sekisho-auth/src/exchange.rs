@@ -1,6 +1,8 @@
-//! The CLI's token exchange (RFC 8693, D281) at `POST /oauth/token`:
-//! `sekisho mcp` shows the CLI's access token and gets one for a single MCP
-//! endpoint, of the same session and expiring no later.
+//! The CLI's token exchange (RFC 8693, D281) at `POST /oauth/token`: for one
+//! MCP endpoint, `sekisho mcp` shows the CLI's access token and gets one for
+//! it, of the same session and expiring no later; and, with `agent` and
+//! `environment` (D342), a person who holds Run on an agent gets a delegated
+//! token to work as it.
 //!
 //! It is not Task 9's private exchange (`/oauth/exchange` on the services
 //! listener), and neither takes the other's tokens. Nothing is stored or
@@ -8,15 +10,23 @@
 //! once. The new token works while the session does: ending it ends them.
 //!
 //! `sekisho-cli` is a public client, so a stolen access token could be
-//! exchanged (RFC 8693 section 2.1). The result is always narrower and never
-//! lasts longer, so that gains a thief nothing.
+//! exchanged (RFC 8693 section 2.1). An endpoint token is narrower than what
+//! the thief holds and never lasts longer. A delegated token is not narrower
+//! in every way: it spends the agent's budgets, not the person's, so a thief
+//! who holds Run on an agent can work as it even when the person's own
+//! budget is used up. It reaches nothing the agent doesn't, lasts at most an
+//! hour and never past the session, and each issue and each use is audited
+//! with the person's name and the token's `jti`.
 
 use axum::http::StatusCode;
 use axum::response::Response;
+use sekisho_core::delegated_token::{DelegatedClaims, issue as issue_delegated};
+use sekisho_core::names::{AgentName, EnvName};
 use sekisho_core::routes::parse_mcp_resource;
 use sekisho_core::session_token::{SessionClaims, issue, verify};
 use sekisho_store::StoreError;
 use serde_json::json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::AuthState;
@@ -71,6 +81,11 @@ pub(crate) async fn redeem(state: &AuthState, params: &Params) -> Response {
             Some("the exchanged token has no scopes"),
         );
     }
+    // `agent` and `environment` ask for a delegated token (D342): a person
+    // works as an agent. Everything else here asks for one MCP endpoint's.
+    if params.get("agent").is_some() || params.get("environment").is_some() {
+        return redeem_delegated(state, params, subject).await;
+    }
     let resource = match params.resource() {
         Ok(Some(resource)) => resource,
         Ok(None) => return invalid_request("resource is missing: name one MCP endpoint"),
@@ -81,31 +96,10 @@ pub(crate) async fn redeem(state: &AuthState, params: &Params) -> Response {
     };
 
     let now = state.now();
-    // Only the CLI's own token for Sekisho: not an endpoint's, a caller
-    // token, a subject token or another client's.
-    let claims = match verify(
-        subject,
-        |kid| state.cache.public_key(kid),
-        &state.issuer(),
-        now,
-    ) {
-        Ok(claims) if claims.client_id == CLI => claims,
-        _ => return unusable(),
+    let (claims, user, _) = match live_subject(state, subject, now).await {
+        Ok(live) => live,
+        Err(refused) => return *refused,
     };
-    let (Ok(user), Ok(session)) = (claims.sub.parse::<Uuid>(), claims.sid.parse::<Uuid>()) else {
-        return unusable();
-    };
-    // As the store has them now, not the hooks' cache.
-    match state.store.session_live(&session, &user, now).await {
-        Ok(true) => {}
-        Ok(false) => return unusable(),
-        Err(e) => return server_error(&e),
-    }
-    match state.store.user(&user).await {
-        Ok(person) if person.disabled_at.is_none() => {}
-        Ok(_) | Err(StoreError::NotFound) => return unusable(),
-        Err(e) => return server_error(&e),
-    }
     match may_use(&state.store, user, &env).await {
         Ok(true) => {}
         Ok(false) => return not_this_target(),
@@ -132,6 +126,144 @@ pub(crate) async fn redeem(state: &AuthState, params: &Params) -> Response {
             "issued_token_type": ACCESS_TOKEN,
             "token_type": "Bearer",
             "expires_in": claims.exp - now.unix_timestamp(),
+        }),
+    )
+}
+
+/// The CLI's own session token for Sekisho, still good: not an endpoint's, a
+/// delegated, a caller or a subject token, nor another client's; its session
+/// open and its person enabled, as the store has them now rather than the
+/// hooks' cache. Gives the claims, the person, and the session.
+async fn live_subject(
+    state: &AuthState,
+    subject: &str,
+    now: OffsetDateTime,
+) -> Result<(SessionClaims, Uuid, Uuid), Box<Response>> {
+    let claims = match verify(
+        subject,
+        |kid| state.cache.public_key(kid),
+        &state.issuer(),
+        now,
+    ) {
+        Ok(claims) if claims.client_id == CLI => claims,
+        _ => return Err(Box::new(unusable())),
+    };
+    let (Ok(user), Ok(session)) = (claims.sub.parse::<Uuid>(), claims.sid.parse::<Uuid>()) else {
+        return Err(Box::new(unusable()));
+    };
+    match state.store.session_live(&session, &user, now).await {
+        Ok(true) => {}
+        Ok(false) => return Err(Box::new(unusable())),
+        Err(e) => return Err(Box::new(server_error(&e))),
+    }
+    match state.store.user(&user).await {
+        Ok(person) if person.disabled_at.is_none() => {}
+        Ok(_) | Err(StoreError::NotFound) => return Err(Box::new(unusable())),
+        Err(e) => return Err(Box::new(server_error(&e))),
+    }
+    Ok((claims, user, session))
+}
+
+/// Every reason a person may not act as an agent in an environment answers
+/// alike, and the same as for an agent that doesn't exist: a person with no
+/// Run on it, one with only Call, a disabled agent, an environment either may
+/// not use or that isn't there.
+fn not_this_agent() -> Response {
+    oauth_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_target",
+        Some(
+            "you can't act as that agent in that environment: you need Run on the agent and use of the environment",
+        ),
+    )
+}
+
+/// A delegated token (D342): the person's session token in, and out a token
+/// that lets them work as one agent in one environment for up to an hour,
+/// never past the token it came from. It names both, so the agent's spend and
+/// the person's part are both recorded. The agent's rules apply: the person's
+/// wider access is not carried over.
+async fn redeem_delegated(state: &AuthState, params: &Params, subject: &str) -> Response {
+    if params.get("resource").is_some() {
+        return invalid_request("name the agent and environment, not a resource");
+    }
+    let (Some(agent), Some(environment)) = (params.get("agent"), params.get("environment")) else {
+        return invalid_request("name both the agent and the environment");
+    };
+    let now = state.now();
+    let (claims, person, session) = match live_subject(state, subject, now).await {
+        Ok(live) => live,
+        Err(refused) => return *refused,
+    };
+    let (Ok(name), Ok(env)) = (AgentName::parse(agent), EnvName::parse(environment)) else {
+        return not_this_agent();
+    };
+    let agent = match state.store.agent(&name).await {
+        Ok(agent) => agent,
+        Err(StoreError::NotFound) => return not_this_agent(),
+        Err(e) => return server_error(&e),
+    };
+    // The one judgment every route makes on each request: Run on the agent,
+    // use of the environment by both, an agent that is not disabled.
+    let parties = (
+        state.cache.user_or_load(&state.store, &person).await,
+        state.cache.user_or_load(&state.store, &agent.id).await,
+    );
+    let (Some(person_user), Some(agent_user)) = (match parties {
+        (Ok(person), Ok(agent)) => (person, agent),
+        (Err(e), _) | (_, Err(e)) => return server_error(&e),
+    }) else {
+        return not_this_agent();
+    };
+    let Some(env) = state.cache.environment(&env) else {
+        return not_this_agent();
+    };
+    if state
+        .cache
+        .delegation_refusal(&person_user, &agent_user, &env)
+        .is_some()
+    {
+        return not_this_agent();
+    }
+
+    let key = match signing_key(state, now).await {
+        Ok(key) => key,
+        Err(no_key) => return no_key.answer(),
+    };
+    // Never past the session token it came from, which never outlives the
+    // session.
+    let session_ends =
+        OffsetDateTime::from_unix_timestamp(claims.exp).unwrap_or(now + time::Duration::HOUR);
+    let delegated = DelegatedClaims::new(
+        &state.issuer(),
+        state.cache.gateway_url(),
+        &agent.id.to_string(),
+        &person.to_string(),
+        &session.to_string(),
+        env.name.as_str(),
+        now,
+        session_ends,
+    );
+    // The start of a delegation on the record; each use is `delegated_token.used`
+    // at the hooks, with the same `jti`. Never the token.
+    tracing::info!(
+        target: "audit",
+        action = "delegated_token.issued",
+        agent = %name,
+        person = %person,
+        session = %session,
+        environment = %env.name,
+        jti = %delegated.jti,
+        expires_at = delegated.exp,
+        "a delegated token was issued"
+    );
+    no_store(
+        StatusCode::OK,
+        json!({
+            "access_token": issue_delegated(&key, &delegated),
+            "issued_token_type": ACCESS_TOKEN,
+            "token_type": "Bearer",
+            "expires_in": delegated.exp - now.unix_timestamp(),
         }),
     )
 }

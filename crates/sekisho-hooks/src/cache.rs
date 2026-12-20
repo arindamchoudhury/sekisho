@@ -11,6 +11,7 @@ use std::time::Duration;
 use sekisho_core::access::{Access, can_use, is_admin};
 use sekisho_core::agents::{AccessGrant, AgentLevel, creator_keeps_key, held};
 use sekisho_core::caller_token::CallerKind;
+use sekisho_core::delegated_token::DelegatedClaims;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::key_limits::{AgentReachable, KeyLimits, Reach, Reachable, agent_reach, reach};
 use sekisho_core::keys::EnvKeyId;
@@ -123,6 +124,12 @@ struct VerifiedToken {
     claims: SessionClaims,
 }
 
+/// A delegated token whose signature was checked (D342).
+struct VerifiedDelegated {
+    kid: String,
+    claims: DelegatedClaims,
+}
+
 /// When a reload began, from [`AuthCache::begin_reload`].
 #[derive(Debug)]
 pub struct ReloadStart(u64);
@@ -141,11 +148,16 @@ pub struct AuthCache {
     /// call is checked in `extAuthz` and again in `ext_proc`. Holds nothing
     /// about the session or the person, which stay live on every request.
     verified: Mutex<HashMap<[u8; 32], VerifiedToken>>,
+    /// The same for delegated tokens (D342): the signature and the claims'
+    /// time only, never past the token's `exp`.
+    verified_delegated: Mutex<HashMap<[u8; 32], VerifiedDelegated>>,
     /// How many tokens were verified in full, not found in `verified`.
     verifications: AtomicU64,
     /// When (Unix seconds) the verified tokens were last swept for expired
     /// ones, and how many sweeps there were.
     last_sweep: AtomicI64,
+    /// The same for the delegated tokens, which are swept on their own clock.
+    last_delegated_sweep: AtomicI64,
     sweeps: AtomicU64,
     /// `SEKISHO_PUBLIC_URL`, every session token's `iss`.
     issuer: String,
@@ -195,8 +207,10 @@ impl AuthCache {
             loaded: Mutex::new(HashMap::new()),
             reloads: AtomicU64::new(0),
             verified: Mutex::new(HashMap::new()),
+            verified_delegated: Mutex::new(HashMap::new()),
             verifications: AtomicU64::new(0),
             last_sweep: AtomicI64::new(i64::MIN),
+            last_delegated_sweep: AtomicI64::new(i64::MIN),
             sweeps: AtomicU64::new(0),
             issuer,
             gateway_url,
@@ -303,6 +317,10 @@ impl AuthCache {
         {
             let published = self.data();
             self.verified
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|_, token| published.public_keys.contains_key(&token.kid));
+            self.verified_delegated
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .retain(|_, token| published.public_keys.contains_key(&token.kid));
@@ -447,26 +465,49 @@ impl AuthCache {
         match (&owner.agent, key.creator) {
             (None, None) => None,
             (Some(_), Some(creator)) => {
-                let usable = self.user(&creator).is_some_and(|creator| {
-                    let data = self.data();
-                    let grants = data
-                        .agent_grants
-                        .get(&owner.id)
-                        .map_or(&[][..], Vec::as_slice);
-                    creator_keeps_key(
-                        grants,
-                        creator.id,
-                        creator.agent.is_some(),
-                        &creator.access,
-                        creator.admin_mark,
-                        &self.admin_groups,
-                        &env.access_groups,
-                    )
-                });
+                let usable = self
+                    .user(&creator)
+                    .is_some_and(|creator| self.may_run(owner.id, &creator, env));
                 (!usable).then_some("invalid")
             }
             _ => Some("invalid"),
         }
+    }
+
+    /// Whether `person` holds Run on the agent with this user ID and may use
+    /// `env`: the one judgment an agent's key and a delegated token (D342)
+    /// both depend on. An agent principal never holds Run on an agent, and an
+    /// admin (marked, or in one of the admin groups) holds it on every one.
+    fn may_run(&self, agent: Uuid, person: &CachedUser, env: &CachedEnvironment) -> bool {
+        let data = self.data();
+        let grants = data.agent_grants.get(&agent).map_or(&[][..], Vec::as_slice);
+        creator_keeps_key(
+            grants,
+            person.id,
+            person.agent.is_some(),
+            &person.access,
+            person.admin_mark,
+            &self.admin_groups,
+            &env.access_groups,
+        )
+    }
+
+    /// Why a person may not act as an agent in `env` now (D342), if they may
+    /// not: they must hold Run on the agent and use the environment, and the
+    /// agent must be an agent that may use it too (so not disabled). The one
+    /// reason, `delegation_refused`, for every part, so a refusal tells
+    /// nothing about which part failed. Shared by the exchange and every
+    /// route, so the two cannot disagree.
+    pub fn delegation_refusal(
+        &self,
+        person: &CachedUser,
+        agent: &CachedUser,
+        env: &CachedEnvironment,
+    ) -> Option<&'static str> {
+        let usable = agent.agent.is_some()
+            && can_use(&agent.access, &env.access_groups)
+            && self.may_run(agent.id, person, env);
+        (!usable).then_some("delegation_refused")
     }
 
     /// Whether the session ended within the last 65 minutes.
@@ -532,9 +573,82 @@ impl AuthCache {
         );
     }
 
+    /// The claims of a delegated token whose signature was checked, by the
+    /// SHA-256 of the token (D342): `None` if it wasn't, or it has expired
+    /// at `now`, or its key is no longer published. As for a session token,
+    /// everything else is checked again on each request.
+    pub fn verified_delegated(
+        &self,
+        sha256: [u8; 32],
+        now: OffsetDateTime,
+    ) -> Option<DelegatedClaims> {
+        let published = self.data();
+        let mut verified = self
+            .verified_delegated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let token = verified.get(&sha256)?;
+        if token.claims.exp <= now.unix_timestamp()
+            || !published.public_keys.contains_key(&token.kid)
+        {
+            verified.remove(&sha256);
+            return None;
+        }
+        Some(token.claims.clone())
+    }
+
+    /// Remembers that the signature of the delegated token with this SHA-256
+    /// was checked. Never past the token's own `exp`: nothing is kept for an
+    /// expired token, and a read after `exp` forgets it.
+    pub fn remember_delegated(
+        &self,
+        sha256: [u8; 32],
+        kid: &str,
+        claims: DelegatedClaims,
+        now: OffsetDateTime,
+    ) {
+        let now = now.unix_timestamp();
+        if claims.exp <= now || !self.data().public_keys.contains_key(kid) {
+            return;
+        }
+        let mut verified = self
+            .verified_delegated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // As for session tokens: at the limit, the expired go first, swept at
+        // most once a second, then an arbitrary one.
+        if verified.len() >= VERIFIED_TOKENS && !verified.contains_key(&sha256) {
+            if now.saturating_sub(self.last_delegated_sweep.load(Ordering::Relaxed)) >= 1 {
+                verified.retain(|_, token| token.claims.exp > now);
+                self.last_delegated_sweep.store(now, Ordering::Relaxed);
+                self.sweeps.fetch_add(1, Ordering::Relaxed);
+            }
+            if verified.len() >= VERIFIED_TOKENS
+                && let Some(evicted) = verified.keys().next().copied()
+            {
+                verified.remove(&evicted);
+            }
+        }
+        verified.insert(
+            sha256,
+            VerifiedDelegated {
+                kid: kid.to_owned(),
+                claims,
+            },
+        );
+    }
+
     /// How many session tokens are remembered.
     pub fn remembered_tokens(&self) -> usize {
         self.verified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// How many delegated tokens are remembered.
+    pub fn remembered_delegated(&self) -> usize {
+        self.verified_delegated
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .len()

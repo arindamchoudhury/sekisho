@@ -68,7 +68,7 @@ impl Builtin {
         );
         let key = match &subject.credential {
             SubjectCredential::Key { id, .. } => Some(id.clone()),
-            SubjectCredential::Session(_) => None,
+            SubjectCredential::Session(_) | SubjectCredential::Delegated { .. } => None,
         };
         let caller = Caller {
             user: subject.user,

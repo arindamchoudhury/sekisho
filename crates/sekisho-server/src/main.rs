@@ -83,7 +83,16 @@ enum Command {
     /// End this machine's session and forget its tokens.
     Logout,
     /// Print a fresh token on stdout, for coding tools' credential helpers.
-    Token,
+    /// With `--as`, print a token for working as an agent instead: for the
+    /// agents you hold Run on, for up to an hour, never past your session.
+    Token {
+        /// The agent to act as.
+        #[arg(long = "as", value_name = "AGENT")]
+        as_agent: Option<String>,
+        /// The environment (default: the one installed here).
+        #[arg(long, requires = "as_agent")]
+        env: Option<String>,
+    },
     /// Run the local bridge to an environment's MCP endpoint, which coding
     /// tools start as an MCP server over SSH and in CI (MCP on stdin and
     /// stdout; logs on stderr, more with SEKISHO_MCP_LOG=debug).
@@ -184,11 +193,18 @@ enum Command {
     /// Start a coding tool that takes its key from Sekisho through a proxy
     /// on this computer, such as gemini-cli or qwen-code.
     Run {
+        /// Work as this agent (you need Run on it), named before the tool: its token, never printed,
+        /// stands in for yours, and its rules apply.
+        #[arg(long = "as", value_name = "AGENT")]
+        as_agent: Option<String>,
+        /// With `--as`: the environment (default: the tool's model environment).
+        #[arg(long, requires = "as_agent")]
+        env: Option<String>,
         /// The tool.
         #[arg(value_parser = parse_tool)]
         tool: sekisho_cli::adapters::Tool,
         /// Passed to the tool; put them after `--`.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(last = true)]
         args: Vec<String>,
     },
 }
@@ -545,7 +561,17 @@ async fn main() -> ExitCode {
             no_browser,
         } => sekisho_cli::commands::login(server, device, no_browser).await,
         Command::Logout => sekisho_cli::commands::logout().await,
-        Command::Token => sekisho_cli::commands::token().await,
+        Command::Token {
+            as_agent: None,
+            env: _,
+        } => sekisho_cli::commands::token().await,
+        Command::Token {
+            as_agent: Some(agent),
+            env,
+        } => {
+            let act = commands::ActAs { agent, env };
+            run_here(async |ctx| commands::token_as(ctx, &act).await).await
+        }
         // Exits at once: stdin may still be read on a thread of its own.
         Command::Mcp { env, tool } => {
             let result = commands::mcp(&env, tool).await;
@@ -659,10 +685,18 @@ async fn main() -> ExitCode {
             run_here(async |ctx| commands::status(ctx, &args).await).await
         }
         // The tool's own exit code, which can be any i32 on Windows.
-        Command::Run { tool, args } => match commands::run_tool(tool, &args).await {
-            Ok(code) => std::process::exit(code),
-            Err(e) => Err(e),
-        },
+        Command::Run {
+            as_agent,
+            env,
+            tool,
+            args,
+        } => {
+            let act = as_agent.map(|agent| commands::ActAs { agent, env });
+            match commands::run_tool(tool, &args, act.as_ref()).await {
+                Ok(code) => std::process::exit(code),
+                Err(e) => Err(e),
+            }
+        }
         service => return run_service(service).await,
     };
     sekisho_cli::output::finish(result)
@@ -829,7 +863,7 @@ async fn run_service(command: Command) -> ExitCode {
         } => gateway_agent(server, config_path).await,
         Command::Login { .. }
         | Command::Logout
-        | Command::Token
+        | Command::Token { .. }
         | Command::Mcp { .. }
         | Command::Env { .. }
         | Command::Keys { .. }
@@ -1185,4 +1219,53 @@ async fn shutdown() {
         () = terminate => {},
     }
     tracing::info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(args: &[&str]) -> Result<(Option<String>, Vec<String>), clap::Error> {
+        let mut argv = vec!["sekisho", "run"];
+        argv.extend_from_slice(args);
+        match Cli::try_parse_from(argv)?.command {
+            Command::Run { as_agent, args, .. } => Ok((as_agent, args)),
+            _ => unreachable!("parsed `run`"),
+        }
+    }
+
+    #[test]
+    fn as_goes_before_the_tool_and_works_as_the_agent() {
+        let (agent, args) = run(&["--as", "report-bot", "gemini-cli", "--", "-p", "hi"]).unwrap();
+        assert_eq!(agent.as_deref(), Some("report-bot"));
+        assert_eq!(args, ["-p", "hi"]);
+    }
+
+    #[test]
+    fn as_after_the_tool_still_works_as_the_agent_not_as_the_person() {
+        // Without `last`, `--as` after the tool went to the tool as its own
+        // argument, and the tool started as the person: the opposite of what
+        // was asked.
+        let (agent, args) = run(&["gemini-cli", "--as", "report-bot"]).unwrap();
+        assert_eq!(agent.as_deref(), Some("report-bot"));
+        assert!(args.is_empty(), "{args:?}");
+        let (agent, args) = run(&["gemini-cli", "--as", "report-bot", "--env", "pay"]).unwrap();
+        assert_eq!((agent.as_deref(), args.len()), (Some("report-bot"), 0));
+    }
+
+    #[test]
+    fn the_tools_own_arguments_need_the_separator() {
+        // A tool argument with no `--` is refused, not guessed at.
+        let error = run(&["gemini-cli", "-p", "hi"]).expect_err("must be refused");
+        assert_eq!(error.exit_code(), 2);
+        let (_, args) = run(&["gemini-cli", "--", "-p", "hi"]).unwrap();
+        assert_eq!(args, ["-p", "hi"]);
+    }
+
+    #[test]
+    fn after_the_separator_everything_is_the_tools() {
+        let (agent, args) = run(&["gemini-cli", "--", "--as", "x", "--env", "y"]).unwrap();
+        assert_eq!(agent, None);
+        assert_eq!(args, ["--as", "x", "--env", "y"]);
+    }
 }

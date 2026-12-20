@@ -177,6 +177,9 @@ async fn may_still_call(
                 return Err(Refused::Grant);
             }
         }
+        // Acting as an agent (D342): no connected account is ever the
+        // agent's to use, whoever acts.
+        SubjectCredential::Delegated { .. } => return Err(Refused::Grant),
         // Whether it may use connections is read, not taken from the token.
         SubjectCredential::Key { id, .. } => {
             let allowed = mcp.store.find_key(id).await?.is_some_and(|(key, _)| {
