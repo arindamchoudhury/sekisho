@@ -966,7 +966,7 @@ every suite once, and bring the docs and status up to date.
 
   | Row | Proof |
   |---|---|
-  | 9.1 / D327 | tokens verify with ES384 JWKS fetched from `/.well-known/jwks.json`; an EdDSA token issued before the switch verifies until it expires; a token with `alg: none` or HS256 is refused |
+  | 9.1 / D327 | tokens verify with ES384 JWKS fetched from `/oauth/jwks`; an EdDSA token issued before the switch verifies until it expires; a token with `alg: none` or HS256 is refused |
   | D331 | the ClientHello recorder shows the hybrid group first with a key share (D344) |
   | 9.14 | an admin creates an agent, a group gives a person Run, they make a key, the agent calls a model and a read-only tool; remove the person from the group: the key stops within 5 s; offboard them: it is revoked and the answer names the other holders |
   | 9.14 / D300 | Call: a stranger gets 404 on the linked agent; a Call holder works; the agent's own model calls are charged to the agent |
