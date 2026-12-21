@@ -1,0 +1,424 @@
+commit c05ccfc2077edae03213522c80201e91c464f514
+Author: Arindam Choudhury <arindam@live.com>
+Date:   Mon Dec 21 15:12:46 2026 +0100
+
+    build: pin PostgreSQL 18 (D350)
+    
+    PostgreSQL moves from 19 to 18 everywhere (pins, e2e compose, Makefile,
+    test kit, tests, docs) because TimescaleDB 2.32 supports 16-18 only.
+    The test kit gains store_with_timescaledb() on
+    timescale/timescaledb:2.32.2-pg18-oss, pinned by digest (the newest 2.32
+    tag at least 14 days old), for the trace tests in Task 16.
+    
+    Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+diff --git a/.claude/CLAUDE.md b/.claude/CLAUDE.md
+index 18c785f..b71ed4b 100644
+--- a/.claude/CLAUDE.md
++++ b/.claude/CLAUDE.md
+@@ -89,7 +89,7 @@ still never part of the public documentation. Where they are:
+ | Environment variables | `SEKISHO_*` |
+ | HTTP headers | `x-sekisho-*` |
+ | Environment key tokens | `sek_<id>_<secret>`. Never `sk_`, which OpenAI and Stripe use |
+-| Money | Integer micro-USD; prices per 1,000,000 tokens. Budgets are entered and shown in a per-install display currency with an admin-set rate (plan 6); spend stays USD |
++| Money | Integer micro-USD; prices per 1,000,000 tokens. Budgets are entered and shown in a per-install display currency with an admin-set rate (plan 6b); spend stays USD |
+ | Line endings | LF, even where Git has `core.autocrlf=true`; `.gitattributes` sets `* text=auto eol=lf` |
+ 
+ ## Pins
+@@ -99,7 +99,8 @@ still never part of the public documentation. Where they are:
+ | Rust | 1.100.0, edition 2024; crate versions from plan 1's Tech Stack |
+ | New dependency versions | Must be at least 14 days old, indirect ones in `Cargo.lock` too. Cargo enforces it at resolution: `.cargo/config.toml` sets `registry.global-min-publish-age = "14 days"`. After any lockfile change, still run `bash .claude/skills/writing-sekisho-plans/pin-versions.sh --lock --since HEAD` and apply the pins it prints |
+ | agentgateway | `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2` by digest (`e2e/docker-compose.yml`): v1.8.1 plus our fixes (D310), from the fork's branch `sekisho/v1.8.1`. v1.8.1 was used before it was 14 days old for v1.8.0's MCP session fixes (D246, D288). Run with `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` |
+-| PostgreSQL | 19 |
++| PostgreSQL | 18 |
++| TimescaleDB | 2.32, Apache-2.0 features, optional, traces only (D349, D356) |
+ | Dex | v2.46.1, the sign-in layer behind Sekisho's own OAuth 2.1 server |
+ | Web UI | React + TypeScript; everything else Rust |
+ 
+diff --git a/Cargo.lock b/Cargo.lock
+index 00f0906..9d76207 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3812,6 +3812,7 @@ dependencies = [
+  "sekisho-store",
+  "serde_json",
+  "sha2 0.11.1",
++ "sqlx",
+  "testcontainers",
+  "time",
+  "tokio",
+diff --git a/Makefile b/Makefile
+index 7c824cd..bea8e86 100644
+--- a/Makefile
++++ b/Makefile
+@@ -94,7 +94,7 @@ lint:
+ test:
+ 	@$(LIB)
+ 	step "Workspace tests (log: $(LOGS)/workspace.log)"
+-	docker image inspect postgres:19 > /dev/null 2>&1 || docker pull postgres:19
++	docker image inspect postgres:18 > /dev/null 2>&1 || docker pull postgres:18
+ 	tests workspace '' cargo test --workspace --locked --no-fail-fast
+ 
+ unix:
+diff --git a/crates/sekisho-auth/tests/common/mod.rs b/crates/sekisho-auth/tests/common/mod.rs
+index 97aeb6f..7bfb401 100644
+--- a/crates/sekisho-auth/tests/common/mod.rs
++++ b/crates/sekisho-auth/tests/common/mod.rs
+@@ -75,7 +75,7 @@ pub async fn dex() -> TestDex {
+     dex_with(true).await
+ }
+ 
+-/// Starts PostgreSQL 19 and Dex on a network of their own, with or without
++/// Starts PostgreSQL 18 and Dex on a network of their own, with or without
+ /// `DEX_API_CONNECTORS_CRUD=true`. A Dex whose ports don't answer is
+ /// replaced, with its database and network ([`retry_unreachable`]).
+ pub async fn dex_with(connectors_crud: bool) -> TestDex {
+@@ -90,7 +90,7 @@ async fn start_dex(connectors_crud: bool) -> Result<TestDex, String> {
+     let (label, started) = leftovers::started_label();
+     // The entrypoint's temporary initdb server logs its ready line to stdout;
+     // only the real server logs it to stderr.
+-    let postgres = GenericImage::new("postgres", "19")
++    let postgres = GenericImage::new("postgres", "18")
+         .with_wait_for(WaitFor::message_on_stderr(
+             "database system is ready to accept connections",
+         ))
+@@ -102,7 +102,7 @@ async fn start_dex(connectors_crud: bool) -> Result<TestDex, String> {
+         .with_startup_timeout(Duration::from_secs(120))
+         .start()
+         .await
+-        .expect("start postgres:19 (is Docker running?)");
++        .expect("start postgres:18 (is Docker running?)");
+     let config = DEX_YAML.replace("DEX_DB_HOST", &db_host);
+     let mut request = GenericImage::new("ghcr.io/dexidp/dex", "v2.46.1")
+         .with_exposed_port(5556.tcp())
+diff --git a/crates/sekisho-store/tests/catalog.rs b/crates/sekisho-store/tests/catalog.rs
+index 4b9edbd..0a333aa 100644
+--- a/crates/sekisho-store/tests/catalog.rs
++++ b/crates/sekisho-store/tests/catalog.rs
+@@ -1,6 +1,6 @@
+ //! Catalogs in the store (plan 3, Task 5): sources, syncs, entries,
+ //! revisions, quarantine and registry credentials. Each test runs on its
+-//! own `postgres:19`.
++//! own `postgres:18`.
+ 
+ mod common;
+ 
+diff --git a/crates/sekisho-testkit/Cargo.toml b/crates/sekisho-testkit/Cargo.toml
+index dfe4a29..c70953f 100644
+--- a/crates/sekisho-testkit/Cargo.toml
++++ b/crates/sekisho-testkit/Cargo.toml
+@@ -26,6 +26,7 @@ sekisho-proto = { workspace = true }
+ sekisho-store = { workspace = true }
+ serde_json = { workspace = true }
+ sha2 = { workspace = true }
++sqlx = { workspace = true }
+ testcontainers = { workspace = true }
+ time = { workspace = true }
+ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+diff --git a/crates/sekisho-testkit/src/leftovers.rs b/crates/sekisho-testkit/src/leftovers.rs
+index f616e16..c0bf5c7 100644
+--- a/crates/sekisho-testkit/src/leftovers.rs
++++ b/crates/sekisho-testkit/src/leftovers.rs
+@@ -136,8 +136,8 @@ mod tests {
+         let (_, new) = started_label();
+         let old_label = format!("{STARTED_LABEL}={old}");
+         let new_label = format!("{STARTED_LABEL}={new}");
+-        let old_id = docker(&["create", "--label", &old_label, "postgres:19"]).await;
+-        let new_id = docker(&["create", "--label", &new_label, "postgres:19"]).await;
++        let old_id = docker(&["create", "--label", &old_label, "postgres:18"]).await;
++        let new_id = docker(&["create", "--label", &new_label, "postgres:18"]).await;
+ 
+         let removed = remove_leftovers().await;
+ 
+diff --git a/crates/sekisho-testkit/src/lib.rs b/crates/sekisho-testkit/src/lib.rs
+index fca2351..bb23ffc 100644
+--- a/crates/sekisho-testkit/src/lib.rs
++++ b/crates/sekisho-testkit/src/lib.rs
+@@ -1,7 +1,8 @@
+ //! Test support for Sekisho's crates.
+ //!
+-//! [`store`] gives a migrated `Store` on a throwaway PostgreSQL 19 container.
+-//! It needs Docker. [`people`] signs people in to it, and [`FakeDex`] stands
++//! [`store`] gives a migrated `Store` on a throwaway PostgreSQL 18 container,
++//! and [`store_with_timescaledb`] one on the TimescaleDB image.
++//! They need Docker. [`people`] signs people in to it, and [`FakeDex`] stands
+ //! in for Dex. [`git_http`], [`registry`] and [`agents`] stand in for the Git
+ //! hosts, container registries and A2A agents catalogs reach. [`mcp_server`],
+ //! [`upstream_oauth`] and [`stand_in_hooks`] stand in for MCP servers, their
+@@ -97,27 +98,77 @@ where
+     );
+ }
+ 
+-/// Starts `postgres:19`, migrates it, and returns the store with a test
++/// The TimescaleDB image [`store_with_timescaledb`] starts: the Apache-2.0
++/// build (`-oss`) on PostgreSQL 18, pinned by digest. Chosen on 2026-12-21 as
++/// the newest 2.32 patch release published at least 14 days earlier (2.32.2,
++/// pushed 2026-12-01; 2.32.3 is from 2026-12-10).
++pub const TIMESCALEDB_IMAGE: &str = "timescale/timescaledb:2.32.2-pg18-oss@sha256:4e2d8b924908e1c8f7a35278c1d80a95b2368c7d98202bffcf4d50f15b4806b5";
++
++/// Starts `postgres:18`, migrates it, and returns the store with a test
+ /// `SecretBox` keyed by [`TEST_ENCRYPTION_KEY`]. A container whose port
+-/// doesn't answer is replaced ([`retry_unreachable`]).
++/// doesn't answer is replaced ([`retry_unreachable`]). The server has no
++/// extensions.
+ pub async fn store() -> (TestStore, SecretBox) {
++    start_store(
++        "postgres:18",
++        "postgres",
++        "18",
++        &["postgres", "-c", "fsync=off"],
++        false,
++    )
++    .await
++}
++
++/// Like [`store`], on [`TIMESCALEDB_IMAGE`], with the extension preloaded,
++/// its telemetry off, and `CREATE EXTENSION timescaledb` run as the
++/// container's superuser before the migrations: the step an operator does
++/// once (D356). Only the trace tests need it.
++pub async fn store_with_timescaledb() -> (TestStore, SecretBox) {
++    let (name, tag) = TIMESCALEDB_IMAGE
++        .split_once(':')
++        .expect("an image with a tag");
++    start_store(
++        TIMESCALEDB_IMAGE,
++        name,
++        tag,
++        &[
++            "postgres",
++            "-c",
++            "shared_preload_libraries=timescaledb",
++            "-c",
++            "timescaledb.telemetry_level=off",
++            "-c",
++            "fsync=off",
++        ],
++        true,
++    )
++    .await
++}
++
++async fn start_store(
++    what: &str,
++    image: &str,
++    tag: &str,
++    command: &[&str],
++    with_timescaledb: bool,
++) -> (TestStore, SecretBox) {
+     leftovers::remove_leftovers_once().await;
+-    let (store, postgres, url) = retry_unreachable("postgres:19", CONTAINER_TRIES, || async {
++    let (store, postgres, url) = retry_unreachable(what, CONTAINER_TRIES, || async {
+         let (label, started) = leftovers::started_label();
+         // The entrypoint's temporary initdb server logs its ready line to
+         // stdout; only the real server logs it to stderr.
+-        let postgres = GenericImage::new("postgres", "19")
++        let postgres = GenericImage::new(image, tag)
+             .with_exposed_port(5432.tcp())
+             .with_wait_for(WaitFor::message_on_stderr(
+                 "database system is ready to accept connections",
+             ))
+             .with_label(label, started)
+             .with_env_var("POSTGRES_PASSWORD", "sekisho")
+-            .with_cmd(["postgres", "-c", "fsync=off"])
++            .with_cmd(command.iter().copied())
+             .with_startup_timeout(Duration::from_secs(120))
+             .start()
+             .await
+-            .expect("start postgres:19 (is Docker running?)");
++            .unwrap_or_else(|e| panic!("start {what} (is Docker running?): {e}"));
+         let port = postgres
+             .get_host_port_ipv4(5432)
+             .await
+@@ -138,6 +189,12 @@ pub async fn store() -> (TestStore, SecretBox) {
+         }
+     })
+     .await;
++    if with_timescaledb {
++        sqlx::query("create extension if not exists timescaledb")
++            .execute(store.pool())
++            .await
++            .expect("create extension timescaledb");
++    }
+     store.migrate().await.expect("migrate");
+     let secret_box = SecretBox::from_base64_key(TEST_ENCRYPTION_KEY).unwrap();
+     (
+diff --git a/crates/sekisho-testkit/tests/timescaledb.rs b/crates/sekisho-testkit/tests/timescaledb.rs
+new file mode 100644
+index 0000000..7daffcd
+--- /dev/null
++++ b/crates/sekisho-testkit/tests/timescaledb.rs
+@@ -0,0 +1,44 @@
++//! The two throwaway stores: the plain one has no extension, and the
++//! TimescaleDB one has the Apache-2.0 build, preloaded, with its telemetry
++//! off.
++
++use sekisho_testkit::{store, store_with_timescaledb};
++
++#[tokio::test]
++async fn timescaledb_store_has_the_extension() {
++    let (store, _) = store_with_timescaledb().await;
++
++    let version: String =
++        sqlx::query_scalar("select extversion from pg_extension where extname = 'timescaledb'")
++            .fetch_one(store.pool())
++            .await
++            .expect("the timescaledb extension is created");
++    assert!(version.starts_with("2.32."), "extension version {version}");
++
++    let telemetry: String = sqlx::query_scalar("show timescaledb.telemetry_level")
++        .fetch_one(store.pool())
++        .await
++        .unwrap();
++    assert_eq!(telemetry, "off");
++
++    let license: String = sqlx::query_scalar("show timescaledb.license")
++        .fetch_one(store.pool())
++        .await
++        .unwrap();
++    assert_eq!(
++        license, "apache",
++        "the -oss build allows only Apache-2.0 code"
++    );
++}
++
++#[tokio::test]
++async fn plain_store_has_no_extension() {
++    let (store, _) = store().await;
++
++    let rows: Vec<String> =
++        sqlx::query_scalar("select extname from pg_extension where extname = 'timescaledb'")
++            .fetch_all(store.pool())
++            .await
++            .unwrap();
++    assert!(rows.is_empty(), "plain postgres has {rows:?}");
++}
+diff --git a/docs/running.md b/docs/running.md
+index 9fd287a..8359064 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -10,7 +10,7 @@ route and a mock model), so copy its shape, not its secrets.
+ 
+ | Part | Version | Notes |
+ |---|---|---|
+-| PostgreSQL | 19 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. **Stop every old replica before the first new `serve`; this release can't be upgraded by a rolling update** (on Kubernetes, use `strategy: Recreate` or scale to zero first). The first new `serve` makes an ES384 signing key, which an older replica can't read. An old replica that is still running can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, and worse, every reload of its auth cache fails from then on (the log says `auth cache reload failed; keeping the previous data`), so it keeps serving what it knew at its last good load and never loads anything again until it is stopped. On it, a key revoked or suspended, a person offboarded or disabled and a session ended after that moment stay in effect as they were; it ignores what this release adds (a key's creator, a key's narrower limits, the agents' read-only default and their grants), and it doesn't know a key made after that moment at all. An old replica restarted after the key exists can't start. Going back to an older release once an ES384 key exists is not supported: the older version can't read the key and there is no down migration |
++| PostgreSQL | 18 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. A data directory made by PostgreSQL 19 can't be opened by 18, and PostgreSQL has no downgrade: nothing was released on 19, so only someone who kept a 19 volume is affected. Remove it (Compose: `docker compose down -v`), or dump it with 19's `pg_dump` and restore the dump into 18. **Stop every old replica before the first new `serve`; this release can't be upgraded by a rolling update** (on Kubernetes, use `strategy: Recreate` or scale to zero first). The first new `serve` makes an ES384 signing key, which an older replica can't read. An old replica that is still running can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, and worse, every reload of its auth cache fails from then on (the log says `auth cache reload failed; keeping the previous data`), so it keeps serving what it knew at its last good load and never loads anything again until it is stopped. On it, a key revoked or suspended, a person offboarded or disabled and a session ended after that moment stay in effect as they were; it ignores what this release adds (a key's creator, a key's narrower limits, the agents' read-only default and their grants), and it doesn't know a key made after that moment at all. An old replica restarted after the key exists can't start. Going back to an older release once an ES384 key exists is not supported: the older version can't read the key and there is no down migration |
+ | [Dex](https://github.com/dexidp/dex) | v2.46.1 | Run it with `DEX_API_CONNECTORS_CRUD=true`, or Sekisho can't manage identity providers. Its gRPC API must be on, and `enablePasswordDB: true` for local accounts. Use PostgreSQL storage: with Dex's in-memory storage, a local account's refresh hangs. Sekisho registers its own client with Dex (`sekisho`), so Dex's config needs none |
+ | [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 with three fixes | Use `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2`, built from [this branch](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1); it isn't an official agentgateway release. Its fixes: it doesn't miss a config written while it loads one, and an MCP server gets its own address in `Host`, and every TLS connection to a provider, MCP server or agent offers the hybrid post-quantum key exchange (X25519MLKEM768) first. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts. MCP sessions need `SESSION_KEY`, the same on every gateway. It also listens on port 3001 of its own loopback address, so nothing else beside it may use that port or be let onto that loopback |
+ | `git` | 2.37 or later | On the server, which runs it to read catalog sources; the image has it. 2.37 brought `http.curloptResolve`, which Sekisho uses to pin each Git host to the addresses it checked: an older `git` ignores it, so with one every sync fails, saying so |
+diff --git a/docs/testing-on-linux-by-hand.md b/docs/testing-on-linux-by-hand.md
+index 68454c8..d3a6805 100644
+--- a/docs/testing-on-linux-by-hand.md
++++ b/docs/testing-on-linux-by-hand.md
+@@ -28,7 +28,7 @@ the easiest. On Windows, use WSL 2 with Docker Desktop:
+ | Rust through `rustup` | 1.100.0, from `rust-toolchain.toml` | `rustup` installs it with clippy and rustfmt on the first `cargo` call |
+ | C compiler and linker | `build-essential` (gcc, make) | `ring` (TLS) compiles C |
+ | git | **2.37 or later** | Catalog syncs refuse older git, which ignores the address pin ([Running Sekisho](running.md)). Ubuntu 22.04's 2.34 is too old; 24.04 has 2.43, Debian 13 2.47 |
+-| Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:19` themselves; the end-to-end stack runs on Compose |
++| Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:18` themselves; the end-to-end stack runs on Compose |
+ | Memory | 8 GB or more | The end-to-end stack runs seven containers |
+ | Disk | about 15 GB free | `target/`, the images, PostgreSQL |
+ | Free ports on 127.0.0.1 | 18080, 3000, 3001, 5556, 18000 | The stack publishes Sekisho, two agentgateways, Dex and the mock there |
+@@ -84,11 +84,11 @@ and `run`.
+ 
+ ## Step 2: the workspace tests
+ 
+-Every test must pass. Database tests start their own `postgres:19`
++Every test must pass. Database tests start their own `postgres:18`
+ container each through Docker (testcontainers), so Docker must be running.
+ 
+ ```bash
+-docker pull postgres:19   # once, so the first suite doesn't time out pulling it
++docker pull postgres:18   # once, so the first suite doesn't time out pulling it
+ cargo test --workspace --locked --no-fail-fast 2>&1 | tee workspace-tests.log
+ grep 'test result' workspace-tests.log | awk '{p+=$4; f+=$6} END {print "passed", p, "failed", f}'
+ grep -E 'FAILED|panicked' workspace-tests.log
+@@ -171,7 +171,7 @@ Expected:
+ ## Step 5: the end-to-end suite
+ 
+ The suite must pass every test, once, on a fresh stack. The stack
+-runs agentgateway v1.8.1, Dex v2.46.1, PostgreSQL 19 and Sekisho, with a
++runs agentgateway v1.8.1, Dex v2.46.1, PostgreSQL 18 and Sekisho, with a
+ mock that serves the model APIs, Git, a registry, agent cards, GitHub, an
+ npm registry and a Python index, and the `tools` container, where
+ `tests/delivery.rs` runs each coding tool against the gateway. `tools-desk`
+@@ -249,9 +249,9 @@ Linux is proven when every check passes.
+ 
+ | Symptom | Likely cause | What to do |
+ |---|---|---|
+-| `start postgres:19 (is Docker running?)` in many database tests | Docker isn't running, or your user can't reach its socket | `docker run --rm hello-world` must work without `sudo`; add yourself to the `docker` group and log in again. Rootless Docker: export `DOCKER_HOST` to its socket |
+-| Database tests time out on the first run | `postgres:19` is still downloading | `docker pull postgres:19`, then run again |
+-| Many `postgres:19` (and `dex`) containers, running or stopped, in `docker ps --all` | A test run was stopped before its tests could remove their containers | The next test run removes those over two hours old. To remove them now, when no other test run is going: `docker rm --force --volumes $(docker ps --all --quiet --filter label=sekisho.test.started)` |
++| `start postgres:18 (is Docker running?)` in many database tests | Docker isn't running, or your user can't reach its socket | `docker run --rm hello-world` must work without `sudo`; add yourself to the `docker` group and log in again. Rootless Docker: export `DOCKER_HOST` to its socket |
++| Database tests time out on the first run | `postgres:18` is still downloading | `docker pull postgres:18`, then run again |
++| Many `postgres:18` (and `dex`) containers, running or stopped, in `docker ps --all` | A test run was stopped before its tests could remove their containers | The next test run removes those over two hours old. To remove them now, when no other test run is going: `docker rm --force --volumes $(docker ps --all --quiet --filter label=sekisho.test.started)` |
+ | Catalog sync tests fail with `git 2.37 or later is needed` | The host's git is older (Ubuntu 22.04 has 2.34) | Install a newer git (on Ubuntu, the `git-core` PPA), then run again |
+ | Catalog sync tests can't run `git http-backend` | git installed without its helpers | Install the distribution's full `git` package |
+ | A gateway agent timing test fails once (`… not seen within 2s`) | A loaded machine; its windows are 2 to 3 seconds | Run `cargo test -p sekisho-gateway --test agent` alone; it is a bug only if it fails there too |
+diff --git a/docs/testing-on-linux.md b/docs/testing-on-linux.md
+index 5a68db6..d062c99 100644
+--- a/docs/testing-on-linux.md
++++ b/docs/testing-on-linux.md
+@@ -9,7 +9,7 @@ stops at the first that fails:
+ | `make prereqs` | cargo, git 2.37 or later, Docker and Compose v2 are there |
+ | `make build` | The workspace and the release binaries build with the locked dependencies; `sekisho --help` lists `serve`, `migrate`, `admin-link`, `gateway-agent`, `login`, `logout`, `token`, `mcp`, `env`, `keys`, `connections`, `agents`, `grants`, `use`, `uninstall`, `status`, `check` and `run` |
+ | `make lint` | `cargo fmt --check` and `cargo clippy -D warnings` are clean |
+-| `make test` | Every workspace test passes (about 1,640); database tests start their own `postgres:19` through Docker |
++| `make test` | Every workspace test passes (about 1,640); database tests start their own `postgres:18` through Docker |
+ | `make unix` | What only Linux and other Unix systems exercise, [below](#what-make-unix-checks) |
+ | `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version` |
+ | `make e2e` | The end-to-end suite passes once (with `tests/delivery.rs` and `tests/tool_mcp.rs`, which run each coding tool in the stack's `tools` and `tools-desk` containers), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
+@@ -32,7 +32,7 @@ the easiest.
+ | Rust through `rustup` | 1.100.0, from `rust-toolchain.toml` | `rustup` installs it with clippy and rustfmt on the first `cargo` call |
+ | C compiler and linker | `build-essential` (gcc, make) | `ring` (TLS) compiles C |
+ | git | **2.37 or later** | Catalog syncs refuse older git, which ignores the address pin ([Running Sekisho](running.md)). Ubuntu 22.04's 2.34 is too old; 24.04 has 2.43, Debian 13 2.47 |
+-| Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:19` themselves; the end-to-end stack runs on Compose |
++| Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:18` themselves; the end-to-end stack runs on Compose |
+ | Memory | 8 GB or more | The end-to-end stack runs seven containers |
+ | Disk | about 15 GB free | `target/`, the images, PostgreSQL |
+ | Free ports on 127.0.0.1 | 18080, 3000, 3001, 5556, 18000 | The stack publishes Sekisho, two agentgateways, Dex and the mock there |
+@@ -99,8 +99,8 @@ stop timeout and log `shutting down`.
+ |---|---|---|
+ | `FAIL  Docker isn't reachable` | Docker isn't running, or your user can't reach its socket | `docker run --rm hello-world` must work without `sudo`; add yourself to the `docker` group and log in again. Rootless Docker: export `DOCKER_HOST` to its socket |
+ | `FAIL  git … is older than 2.37` | The host's git is older (Ubuntu 22.04 has 2.34) | Install a newer git (on Ubuntu, the `git-core` PPA), then run again |
+-| Database tests time out on the first run | `postgres:19` is still downloading | `docker pull postgres:19`, then run again |
+-| Many `postgres:19` (and `dex`) containers, running or stopped, in `docker ps --all` | A test run was stopped before its tests could remove their containers | The next test run removes those over two hours old. To remove them now, when no other test run is going: `docker rm --force --volumes $(docker ps --all --quiet --filter label=sekisho.test.started)` |
++| Database tests time out on the first run | `postgres:18` is still downloading | `docker pull postgres:18`, then run again |
++| Many `postgres:18` (and `dex`) containers, running or stopped, in `docker ps --all` | A test run was stopped before its tests could remove their containers | The next test run removes those over two hours old. To remove them now, when no other test run is going: `docker rm --force --volumes $(docker ps --all --quiet --filter label=sekisho.test.started)` |
+ | Catalog sync tests can't run `git http-backend` | git installed without its helpers | Install the distribution's full `git` package |
+ | A gateway agent timing test fails once (`… not seen within 2s`) | A loaded machine; its windows are 2 to 3 seconds | Run `cargo test -p sekisho-gateway --test agent` alone; it is a bug only if it fails there too |
+ | `docker compose up --wait` fails on a port | Something else holds 18080, 3000, 3001, 5556 or 18000 | Stop it, or run on another machine |
+diff --git a/docs/testing-on-wsl.md b/docs/testing-on-wsl.md
+index 46e40df..f79f656 100644
+--- a/docs/testing-on-wsl.md
++++ b/docs/testing-on-wsl.md
+@@ -144,7 +144,7 @@ by-hand steps' `*.log` files in `\\wsl$\Ubuntu-24.04\home\<user>\sekisho\`).
+ | `docker-credential-desktop.exe: exec format error` in a build | Windows' credential helper in `~/.docker/config.json` | Remove `credsStore`, as [above](#windows-credential-helper) |
+ | `docker` fails with `.../docker.exe: exec format error` | WSL integration is off, so `docker` is found on Windows' path, and the distribution can't run Windows programs | Turn on WSL integration, so `docker` is Docker Desktop's Linux client |
+ | An image build can't download crates: certificate errors | Antivirus or a proxy on Windows inspects TLS, and the build's containers don't trust its certificate | Exclude crates.io and static.crates.io from the inspection, or build on a machine without it |
+-| A few database tests fail, different ones each run, with `start postgres:19` and `pg_ctl: server did not start in time`, or `connect to test postgres: Db(PoolTimedOut)`; `dmesg` shows `Time jumped backwards` | Two services set the virtual machine's clock: WSL follows Windows' clock, and the distribution's `systemd-timesyncd` follows NTP. When Windows' clock is off, the clock jumps back and forth by that much every few tens of seconds, and PostgreSQL's startup check fails when it jumps back | Set Windows' clock right and keep it so (Settings → Time & language → Date & time → Set the time automatically, then Sync now), and leave the clock to WSL: `sudo systemctl disable --now systemd-timesyncd` in the distribution |
++| A few database tests fail, different ones each run, with `start postgres:18` and `pg_ctl: server did not start in time`, or `connect to test postgres: Db(PoolTimedOut)`; `dmesg` shows `Time jumped backwards` | Two services set the virtual machine's clock: WSL follows Windows' clock, and the distribution's `systemd-timesyncd` follows NTP. When Windows' clock is off, the clock jumps back and forth by that much every few tens of seconds, and PostgreSQL's startup check fails when it jumps back | Set Windows' clock right and keep it so (Settings → Time & language → Date & time → Set the time automatically, then Sync now), and leave the clock to WSL: `sudo systemctl disable --now systemd-timesyncd` in the distribution |
+ | Builds or containers get killed | The virtual machine is out of memory | Raise `memory` in `.wslconfig`; build with `CARGO_BUILD_JOBS=2 make check`; run one stack at a time |
+ | Builds are very slow | The checkout is under `/mnt/c` | Clone onto the distribution's own disk |
+ 
+diff --git a/e2e/docker-compose.yml b/e2e/docker-compose.yml
+index 1491f08..906b6ef 100644
+--- a/e2e/docker-compose.yml
++++ b/e2e/docker-compose.yml
+@@ -18,7 +18,7 @@ x-sekisho: &sekisho
+ 
+ services:
+   postgres:
+-    image: postgres:19
++    image: postgres:18
+     command: ["postgres", "-c", "fsync=off"]
+     environment:
+       POSTGRES_PASSWORD: sekisho
+@@ -29,7 +29,7 @@ services:
+ 
+   # Dex keeps its data in a database of its own on the same server.
+   dex-db:
+-    image: postgres:19
++    image: postgres:18
+     environment:
+       PGPASSWORD: sekisho
+     command:

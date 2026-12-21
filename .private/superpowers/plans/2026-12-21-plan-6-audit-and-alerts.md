@@ -291,27 +291,41 @@ lists the files; this task reverses it.
   newest 2.32.x at least 14 days old on the day (2.32.3 from 2026-12-24),
   pinned by digest in a `TIMESCALEDB_IMAGE` constant.
 
-- [ ] **Step 1: Write the failing tests** `timescaledb_store_has_the_extension`
+- [x] **Step 1: Write the failing tests** `timescaledb_store_has_the_extension`
   (`select extversion from pg_extension where extname = 'timescaledb'`
   starts with `2.32.`; `show timescaledb.telemetry_level` is `off`) and
   `plain_store_has_no_extension` (no row).
-- [ ] **Step 2: Run** `cargo test -p sekisho-testkit --test timescaledb`
+- [x] **Step 2: Run** `cargo test -p sekisho-testkit --test timescaledb`
   in WSL2. Expected: FAIL to compile (no `store_with_timescaledb`).
-- [ ] **Step 3: Re-pin** every file above; add `store_with_timescaledb`
+- [x] **Step 3: Re-pin** every file above; add `store_with_timescaledb`
   beside `store` (same retry, label and leftovers handling). Then `grep -rn
   -E "postgres:19|PostgreSQL 19|\"postgres\", \"19\"" --exclude-dir=target
   --exclude-dir=.private .` finds nothing.
-- [ ] **Step 4: Docs.** `running.md`: PostgreSQL 18. A data directory
+- [x] **Step 4: Docs.** `running.md`: PostgreSQL 18. A data directory
   made by PostgreSQL 19 can't be opened by 18 (no downgrade): dev and e2e
   stacks are thrown away with `down -v`, and nothing was released on 19,
   so only someone who kept a 19 volume is affected; they remove it, or
   dump it with 19's `pg_dump` and restore into 18. The three testing
   pages: `postgres:18` and its `docker pull`.
-- [ ] **Step 5: Run** `cargo test --workspace` in WSL2 (`docker pull
+- [x] **Step 5: Run** `cargo test --workspace` in WSL2 (`docker pull
   postgres:18` first), then e2e `people` and `scale` once on a fresh
   stack. Expected: PASS, the same counts as before.
-- [ ] **Step 6:** Ask, then commit `build: pin PostgreSQL 18 (D350)` with
+- [x] **Step 6:** Ask, then commit `build: pin PostgreSQL 18 (D350)` with
   this task's paths.
+
+**As built (2026-12-21, committed `c05ccfc`):** `store()` and
+`store_with_timescaledb()` share a private `start_store()`. The image is
+`timescale/timescaledb:2.32.2-pg18-oss@sha256:4e2d8b92...4806b5` (2.32.3 was
+11 days old, so 2.32.2, pushed 2026-12-01, is the newest allowed). Two
+differences from the plan: `sekisho-testkit` now depends on `sqlx` (one
+edge in `Cargo.lock`, no version change), and the image's own init scripts
+already create the extension in `template1` and the default database, so
+the helper's `create extension if not exists` changes nothing and
+`timescaledb_store_has_the_extension` would pass without it (Task 16 needs
+`drop extension` first, see there). The test file also checks
+`timescaledb.license` is `apache`. Opus review: 0 Critical, 0 Important.
+Open minors: the digest rides in testcontainers' tag field; `NO_TS_TUNE=true`
+would make containers behave the same on every host.
 
 ---
 
@@ -1276,6 +1290,11 @@ task closes those.
 ---
 
 ### Task 16: Traces in TimescaleDB (D349, D355, D356, D369)
+
+**Left by Task 1:** the image's init scripts already create the extension,
+so the test that `serve` refuses to start without it must `drop extension
+timescaledb` first (or use a database where it never existed); don't rely
+on `store_with_timescaledb()` alone for that case.
 
 **Files:**
 - Create: `crates/sekisho-store/migrations/0030_trace_spans.sql`,

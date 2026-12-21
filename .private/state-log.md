@@ -1110,3 +1110,18 @@ merges cleanly onto `sekisho/v1.8.1`. Plan 5b's first task cherry-picks
 it, tags `sekisho-v1.8.1-2` and pins it by digest; the e2e test stays.
 Clone fetched: agentgateway `origin/main` `4689b2f9`. No upstream issue
 needed.
+
+## 2026-12-21: plan 6 written, plan 5b closed out, plan 6 Task 1
+
+- Plan 5b Tasks 9 (`ccbcb80`) and 10 (`6fbce74`) committed; plan 5b is complete. The standards comparison of agents
+  (`.private/research/agents-standards-comparison.md`) found 0 High, 5 Medium, 12 Low gaps; M3 (refusals not
+  recorded) and M4 (sessions slide forever) were folded into plan 6 (`c6b8aad`).
+- Standing rule (user, 2026-12-21): planning always includes reading both ACH and Obot (inspiration, not a
+  template) and a separate Opus research pass on current industry standards.
+- Plan 6 written (17 tasks, D349–D369, audit 369/369) and plan 6b scoped (D367); planning artifacts `ae83ab6`.
+  The user decided: traces in TimescaleDB (D349), PostgreSQL pin moves to 18 because TimescaleDB 2.32.3 supports
+  16–18 only (D350), three retention classes (D351), conformant FOCUS 1.5 (D352), absolute 7-day sessions (D353).
+- Execution: subagent-driven. Task 1 (PostgreSQL 18, `store_with_timescaledb` on
+  `timescale/timescaledb:2.32.2-pg18-oss` by digest) committed as `c05ccfc`; Opus review clean; WSL2 workspace
+  1641 passed, e2e people 13/13 and scale 1/1. Task 2 (spike) dispatched, then stopped by the user before it
+  produced anything; restart it from `task-2-brief.md`.
