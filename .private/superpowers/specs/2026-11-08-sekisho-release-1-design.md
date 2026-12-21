@@ -424,7 +424,19 @@ migrations **(our call** on the libraries).
     so every replica knows it first; a retired key stays published for an
     hour and five minutes, until its last token has expired.
   - Refresh tokens rotate on every use and are stored hashed. A session ends
-    after 30 days without a refresh, as in ACH. A refresh token presented
+    after 30 days without a refresh, as in ACH, and **at the latest 7 days
+    after sign-in (decided, 2026-12-21, D353; M4 of the agents-standards
+    comparison):** an absolute lifetime, settable from 1 hour to 30 days,
+    fixed at sign-in and never moved by a refresh, so the idle limit is the
+    shorter of 30 days and the absolute end (SP 800-63B-4 §2.1.3, ASVS
+    7.3.2). It bounds MCP clients' refresh tokens and `--as` tokens too.
+    Dex's `expiry.refreshTokens.absoluteLifetime` must be at least as long,
+    and a Dex refusal means "sign in again". **How (our call, plan 6
+    2026-12-21, D366):** `sessions.absolute_expires_at`; sessions that
+    exist at the upgrade get `created_at` plus the limit, so some end at
+    once (the docs say so); an access token's expiry never passes it, so
+    the hooks enforce it on every request; a session reaching it is
+    recorded as `session.ended` with `absolute_limit`. A refresh token presented
     again after its rotation ends the session, unless it comes within 10 s
     (two processes refreshing at once), when it is only refused. A reused
     code ends the session it issued (RFC 6749 section 4.1.2), even one still
@@ -1197,7 +1209,14 @@ migrations **(our call** on the libraries).
   currency and moves its USD equivalent. Changing the display currency
   itself, and rounding, are settled in plan 6 **(our call)**. Fetching rates
   automatically, as an opt-in daily update, comes after release 1
-  (section 5).
+  (section 5). **Settled while writing plan 6 (our call, 2026-12-21,
+  D368; plan 6b builds it):** one exact stored rate "1 USD = r", with no
+  derived inverse; a budget's USD limit is the floor of its display
+  amount over the rate; shown amounts are rounded once, half up, to the
+  ISO 4217 minor unit, after summing in micro-USD (Council Regulation
+  1103/97's rule); converted figures are labelled with the rate and its
+  date; exports stay USD; a change of rate or currency is recorded with a
+  preview of the budgets it would push over.
 - **Self-hosted models (our call, 2026-11-13).** Budgets stay in USD in
   release 1. Open-weight models rented from a host are billed per token, so
   USD budgets cover them. A self-hosted model isn't, so an admin gives it a
@@ -1410,14 +1429,34 @@ migrations **(our call** on the libraries).
   - thresholds are 50%, 80% and 100% by default, editable per budget
     **(our call)**;
   - each alert is an HTTP POST of a small JSON body (budget, scope, spend,
-    limit, threshold, reset date) to webhook URLs the admin sets per install,
-    with optional extra URLs per environment **(our call)**;
-  - bodies are signed with HMAC-SHA256 under a per-install secret, and failed
-    deliveries are retried with backoff for up to an hour **(our call)**;
+    limit, threshold, reset date) to webhook endpoints the admin sets,
+    each for the whole install or one environment **(our call)**;
+  - **how they are sent (our call, plan 6 2026-12-21, D362; replaces a
+    per-install secret and retries "for up to an hour"):** by Standard
+    Webhooks: `webhook-id`, `webhook-timestamp` and a `webhook-signature`
+    `v1` HMAC-SHA256 under a 32-byte `whsec_` secret **per endpoint**,
+    with a 24-hour overlap when it is rotated; written to a PostgreSQL
+    outbox in the transaction of the charge or quarantine that caused it;
+    retried with backoff and jitter for about 24 hours; a redirect is a
+    failure, 410 disables the endpoint, `Retry-After` is honoured; a
+    delivery log without bodies; test and redeliver; sent only through
+    `sekisho-outbound` over `https://`, to private hosts only when an
+    admin allows it;
+  - **formats and repeats (our call, D363):** each endpoint has a
+    `format`, `standard` or `chat` (a body with a top-level `text` that
+    Slack's and Teams' workflow webhooks read); one alert per budget,
+    window and threshold, with a severity; a per-person budget's alert
+    names the person in a chat body only when the endpoint opts in;
   - alerts are recorded in the audit log and shown next to the budget.
 
-  Sekisho doesn't send email in release 1 (section 5); a chat tool's incoming
-  webhook can receive the alerts.
+  Sekisho doesn't send email in release 1 (section 5). A chat tool's
+  incoming webhook takes the alerts through the `chat` format (D363); it
+  could not take the signed JSON body as it was, which this text used to
+  say.
+- **Thresholds and alerts are built in plan 6, display currency and
+  FOCUS in plan 6b (our call, 2026-12-21, D367):** plan 6 (audit,
+  refusals, sessions, alerts and webhooks, export, traces) and plan 6b
+  (money and spend) split the old plan 6.
 - **Budgets on some models, and a warning before the end (decided,
   2026-12-07, D307).** A budget can name models: it then counts and
   refuses only requests for those, so capping the large models leaves
@@ -1445,7 +1484,12 @@ migrations **(our call** on the libraries).
   **(our call)**. FOCUS 1.5, due in December 2026, adds columns for the model,
   cache status and requester, which Sekisho already records. The export
   reports the recorded USD amounts (billing currency USD), and FinOps tools
-  convert them as they do cloud bills **(our call)**.
+  convert them as they do cloud bills **(our call)**. **Conformant
+  (decided, 2026-12-21, D352):** FOCUS 1.5 says BilledCost must be 0 when
+  the exporter doesn't invoice, and must not be estimated; Sekisho
+  doesn't invoice, so BilledCost and EffectiveCost are 0, the amounts are
+  in ListCost, ContractedCost and `x_` columns, and the docs say which
+  column to sum. Plan 6b builds it, reading plan 6's `model_calls`.
 
 ### 9.7 MCP servers
 
@@ -2555,10 +2599,71 @@ migrations **(our call** on the libraries).
 
 ### 9.11 Audit
 
-- agentgateway exports OpenTelemetry traces to Sekisho's OTLP receiver. Sekisho
-  adds attributes per request (user, environment, key, model, tokens, cost,
-  coding tool and its version, MCP server and MCP tool), using
-  agentgateway's CEL fields and `extAuthz`'s metadata.
+- **Where records come from (our call, plan 6 2026-12-21, D355; replaces
+  "agentgateway exports traces to Sekisho's OTLP receiver" as the source
+  of the audit):** Sekisho's own hooks write each record to PostgreSQL
+  where they already hold the fact: `extAuthz` for decisions, the
+  rate-limit charger for model calls, the MCP stream guard for the
+  server's status, `admit` for agent calls, the store and API for
+  account and admin events. They are the system of record. OTLP spans are
+  sampled, batched and dropped under load, so traces are enrichment only,
+  joined to records by request ID, and the receiver is off unless
+  configured.
+- **Traces in TimescaleDB (decided, 2026-12-21, D349):** Sekisho runs an
+  OTLP receiver and keeps agentgateway's request spans in a TimescaleDB
+  hypertable in its own PostgreSQL, chosen knowing TimescaleDB supports
+  PostgreSQL 16–18 only (hence D350, section 9.13). **How (our call,
+  D356):** Sekisho never runs `CREATE EXTENSION timescaledb`; the
+  operator installs and preloads it and `SEKISHO_TRACES=timescaledb`
+  turns traces on, `serve` refusing to start, saying why, when the
+  extension is missing. Only Apache-2.0 features (hypertables,
+  `drop_chunks`, `time_bucket`); Sekisho runs its own retention; the docs
+  state the edition, the Timescale License's service restriction and
+  `timescaledb.telemetry_level=off`. Traces are kept 30 days by default
+  (1–90, within the usage class). **The receiver (our call, D369):**
+  OTLP/gRPC on the hooks' gRPC listener and OTLP/HTTP `POST /v1/traces`
+  on the services listener (protobuf, gzip; JSON answered 415), a bearer
+  secret made like the services secrets and rendered as the tracing
+  policy's `backendAuth`, 8 MiB after decompression, only request spans
+  with allow-listed attributes kept, duplicates ignored, and the gateway
+  rendered with `randomSampling` and `parentNotSampled` true.
+- **How records are kept (our calls, plan 6 2026-12-21):**
+  - **D357:** typed columns; never a token, secret, prompt, answer or
+    tool argument; names copied into the row and no audit table has a
+    cascading foreign key; the client's address on security and account
+    records, not on model calls; exports use OpenTelemetry names
+    (semconv v1.46.0, GenAI v0.1.0, one mapping module), Sekisho's own
+    under `sekisho.*`, with `schema_version`; an OCSF 1.10 mapping is
+    documented; no CEF or ECS.
+  - **D358:** append-only: no API edits or deletes a record, a trigger
+    refuses `UPDATE` and `DELETE` on audit tables, retention only drops
+    whole monthly partitions; admin and account events commit in the
+    change's transaction; gateway-path records go through a bounded
+    writer whose losses are counted, recorded and alerted; no request
+    fails for audit in release 1.
+  - **D359:** every authentication and authorization refusal is recorded
+    with a closed reason code; identical refusals (reason, credential,
+    address, route) within 60 s on one replica collapse into one row
+    with a count, first and last time.
+  - **D360:** the log of the log: admin reads of others' records,
+    exports (with the file's SHA-256), replica starts and changes to the
+    log level, retention and legal hold are recorded. No hash chain and
+    no auditor role in release 1.
+  - **D364:** each model call is one `model_calls` row written by the
+    charger, unique on its request ID; the row and the budget charges
+    commit together and a repeated charge changes nothing. It keeps the
+    four token counts and spends apart (null when the provider gives
+    none), the coding tool, version, session, the raw User-Agent, the
+    credential's ID and the environment's labels as they were; daily
+    totals are kept apart (`spend_daily`).
+  - **D365:** an MCP tool call keeps the server's HTTP status, its
+    JSON-RPC error code and `isError` apart from what the client saw,
+    its outcome by OpenTelemetry's MCP rule; an agent call is recorded
+    once, by `admit` (D106), its status added when it ends.
+- **M3 (decided, 2026-12-21, D354):** refusals are recorded (failed key
+  use, `delegation_refused`, refused exchanges, refused gateway
+  requests), and the server's log level becomes a setting
+  (`SEKISHO_LOG`, and an admin setting at run time, recorded).
 - **What is recorded:**
   - model calls: who (a person, or an agent with its key's creator),
     environment, key, model, tokens, cost, status; input, output, cache
@@ -2593,8 +2698,22 @@ migrations **(our call** on the libraries).
 - Prompt and response contents are not recorded in release 1.
 - Admins browse and filter by user, environment, key, model, coding tool,
   server, tool and time, and export CSV or JSON. Users see their own
-  events.
-- Retention is configurable, 90 days by default **(our call)**.
+  events. **How (our call, plan 6 2026-12-21, D361):** `GET
+  /api/v1/audit/events` and `/api/v1/audit/calls` page by an opaque cursor
+  bound to its filter (100 a page, at most 1,000), newest first by
+  `(occurred_at, id)` for browsing, or oldest first by `(recorded_at,
+  id)` for a SIEM's pull, serving only rows recorded more than 5 s ago
+  (rows can be written late: the writer retries for 30 s, a stream lasts
+  up to an hour). The same routes stream NDJSON or CSV exports of at most
+  31 days, formula cells guarded. A person's query is limited to their own
+  records server-side.
+- **Retention (decided, 2026-12-21, D351; replaces "90 days by default",
+  our call):** three classes: security records (refusals, sign-in,
+  account and admin events) 365 days, usage records (model, MCP and agent
+  calls) 90 days, daily spend totals 400 days, each settable, plus a
+  legal hold that stops every deletion. Offboarding never deletes audit
+  records. PCI DSS 10.5.1 and SOC 2 expect 12 months for security
+  records.
 
 ### 9.12 Web UI
 
@@ -2610,8 +2729,12 @@ migrations **(our call** on the libraries).
     Manage;
   - budgets, spend, cache rebuilds, alerts and FOCUS export, each by
     coding tool too, and the coding tool versions in use (9.6, D230);
-  - audit;
-  - settings (sign-in methods, Git mode, gateway, alert webhooks).
+  - audit, with export and, when traces are on, a request's trace
+    (D361, D349);
+  - settings (sign-in methods and the session lifetime, Git mode,
+    gateway, alert webhooks with their delivery log, test and
+    redeliver, the log level, retention and legal hold; D351, D353,
+    D354, D362).
 - **User pages:**
   - my environments, with how to connect;
   - the catalog: browse what is published, with each entry's versions and
@@ -2620,7 +2743,7 @@ migrations **(our call** on the libraries).
   - my agents: those I may run, call or manage, with what each allows;
   - my spend and limits, by coding tool;
   - my MCP connections;
-  - my activity.
+  - my activity: my own audit records, including refusals (D361).
 
 ### 9.13 Deployment
 
@@ -2657,6 +2780,11 @@ migrations **(our call** on the libraries).
   the same way (`ACH_SHUTDOWN_TIMEOUT`); Obot leaves SIGTERM to leader
   election. Found by `make e2e`'s SIGTERM check: a gateway agent's 30 s
   long poll kept `serve` from stopping within Docker's 10 s.
+- **PostgreSQL 18 (decided, 2026-12-21, D350):** the pin moves from 19 to
+  18 for the whole project (tests, e2e, docs), so TimescaleDB 2.32 can
+  keep traces (D349, section 9.11). No migration needs 19; `uuidv7()`
+  needs 18. Everything but traces works on plain PostgreSQL 18 with no
+  extension.
 - **Releases:** Sekisho publishes a server image, CLI binaries for macOS, Linux
   and Windows, and checksums. Each Sekisho release names the agentgateway
   version it was tested with.
@@ -3956,6 +4084,26 @@ Each joins the later item it extends, so it shares that item's design work:
   9.14). An admin who wants Call to stay restricted gives Manage only to
   people they trust with the link.
 
+- While plan 6 was written (the owner, 2026-12-21; sections 9.1, 9.6,
+  9.11, 9.13; research `.private/research/plan-6-*.md`):
+  - Sekisho runs an OTLP receiver and stores agentgateway's traces in
+    TimescaleDB in the same PostgreSQL, knowing TimescaleDB supports
+    PostgreSQL 16–18 only today (D349).
+  - The PostgreSQL pin moves from 19 to 18 for the whole project, so
+    TimescaleDB 2.32 works (D350).
+  - Retention in three classes: security records 365 days, usage records
+    90 days, daily spend totals 400 days, plus a legal hold; offboarding
+    never deletes audit records. Replaces the 90-day our call (D351).
+  - The FOCUS 1.5 export is conformant: BilledCost and EffectiveCost are
+    0, the amounts are in ListCost, ContractedCost and `x_` columns, and
+    the docs say which column to sum (D352).
+  - Sessions get an absolute lifetime, 7 days by default (1 hour to 30
+    days), fixed at sign-in, bounding MCP clients' refresh tokens and
+    `--as` tokens; Dex's `absoluteLifetime` must be at least as long (M4,
+    D353).
+  - M3 is in plan 6: refusals are recorded, and the server's log level
+    becomes a setting (D354).
+
 **Our calls, open to change:**
 
 - Plan 5b's calls (2026-12-14; sections 9.14, 9.5, 9.1, 10): an agent is a
@@ -3990,6 +4138,30 @@ Each joins the later item it extends, so it shares that item's design work:
   when written unless the approver names the digest they read, and a
   requester can't approve their own request unless they are an admin.
 
+- Plan 6's calls (2026-12-21; sections 9.1, 9.6, 9.11, 9.12, 9.13): the
+  hooks write the audit's records to PostgreSQL and are its system of
+  record, OTLP traces only enrichment joined by request ID (D355);
+  Sekisho never creates the TimescaleDB extension, `SEKISHO_TRACES=timescaledb`
+  turns traces on, only Apache-2.0 features, traces kept 30 days (D356);
+  audit rows have typed columns, hold no secret, copy names, use
+  OpenTelemetry names in exports with `schema_version`, and an OCSF 1.10
+  mapping is documented (D357); audit is append-only, enforced by a
+  trigger, admin and account events commit with the change, and the
+  gateway path's writer counts and alerts its losses (D358); every
+  refusal is recorded with a closed reason, identical ones collapsing per
+  60 s per replica (D359); the log of the log, with no hash chain or
+  auditor role in release 1 (D360); a cursor API with a browse order and
+  a `recorded_at` pull order, and NDJSON and CSV exports (D361); alert
+  webhooks follow Standard Webhooks with a secret per endpoint, an
+  outbox and about 24 hours of retries (D362); a `chat` format, one alert
+  per budget, window and threshold, and persons named only by opt-in
+  (D363); one `model_calls` row per request, charged once (D364); an MCP
+  call's status is the server's, by OpenTelemetry's rule, and an agent
+  call is recorded once (D365); how the absolute session lifetime is
+  built (D366); plan 6 is split into plan 6 and plan 6b (D367); the
+  display currency's rate, rounding and labels (D368); the OTLP
+  receiver's listeners, secret, limits and sampling (D369).
+
 - An MCP server's answer, or one event of its stream, that grows past
   4 MiB before it ends is cut off with a 502 instead of passed unread; a
   line of a kept server's text that starts with `[` gets a space before
@@ -4012,7 +4184,8 @@ Each joins the later item it extends, so it shares that item's design work:
   alternative was building local accounts and each provider into Sekisho
   itself.
 - Git mode opens pull requests on GitHub first.
-- Session tokens last 1 hour; audit is kept 90 days.
+- Session tokens last 1 hour; audit is kept 90 days (replaced by the
+  owner's three retention classes, D351, 2026-12-21).
 - The config file, not xDS, in release 1, delivered by a gateway agent next to
   each agentgateway.
 - Each model maps to one provider in release 1; routing and fallbacks come in
@@ -4034,9 +4207,11 @@ Each joins the later item it extends, so it shares that item's design work:
     the source (catalog entries). Owners are kept in Sekisho, not read from
     Git. Offboarding won't complete until each owned item has a new owner.
   - Budget alerts fire at 50%, 80% and 100% by default and are sent to
-    per-install webhook URLs, plus optional ones per environment. They are
-    signed with HMAC-SHA256 and retried for up to an hour. They refuse
-    private addresses unless an admin allows the host.
+    webhook endpoints for the install or one environment. They are signed
+    with HMAC-SHA256 under a secret per endpoint and retried for about
+    24 hours, by Standard Webhooks (D362, which replaced the per-install
+    secret and the hour of retries, 2026-12-21). They refuse private
+    addresses unless an admin allows the host.
   - FOCUS export targets the latest ratified FOCUS version when plan 6 is
     written. Sekisho's dimensions travel as tags.
   - A quarantine keeps the entry listed, marked, in each environment, so
@@ -4132,7 +4307,8 @@ Each joins the later item it extends, so it shares that item's design work:
     keys rotate every 30 days and on demand, and a new key is published a
     minute before it signs;
   - refresh tokens rotate on every use; a session ends after 30 days
-    without a refresh; a rotated refresh token presented again ends the
+    without a refresh, and from plan 6 at the latest 7 days after sign-in
+    (the owner's D353, 2026-12-21); a rotated refresh token presented again ends the
     session, except within 10 s;
   - one Dex refresh token per user, shared by their sessions and replayed
     under a lock on a task the client can't cancel;

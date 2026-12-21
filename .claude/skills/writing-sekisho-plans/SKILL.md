@@ -42,7 +42,17 @@ Global Constraints, Review Focus, test-first tasks and self-review.
      [Obot](https://github.com/obot-platform/obot) do it, as `.claude/CLAUDE.md`
      rule 7 says (fetch first). Then design it on its merits: the standards
      that apply, security, simplicity. Say in the plan what each does, where
-     Sekisho does better or differently, and why.
+     Sekisho does better or differently, and why. Those two projects are
+     inspiration, not a template.
+   - **Industry standards (always, as its own research pass):** besides
+     ACH and Obot, research what the standards and best-practice documents
+     that apply to the plan's features require: the RFCs, NIST, OWASP
+     (ASVS, API Security, Non-Human Identities, LLM and Agentic lists),
+     OpenTelemetry, FOCUS, ISO and the like. Read the current text, note
+     the version and clause ids, and say in the plan where Sekisho follows,
+     differs from, or goes beyond each. Start it together with the ACH and
+     Obot read, as an Opus agent at high effort (the owner's rule), and
+     write the notes to `.private/research/`.
 3. Reuse plan 1's names rather than inventing parallel ones:
    - crates `sekisho-*`, binary `sekisho`, `SEKISHO_*` variables, `sek_`
      tokens;

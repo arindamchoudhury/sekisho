@@ -1,0 +1,1462 @@
+# Plan 6: Audit and Alerts — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **Who does what (the owner's rule, 2026-12-14):** every task below is
+> done by a **Sonnet 5.5 subagent at high effort** (`model: "sonnet"`,
+> `effort: "high"`). Research a task finds it needs is done by an **Opus
+> 5.5 subagent at high effort**. The orchestrator gives each task agent the
+> task's text, Global Constraints, Review Focus and the research notes it
+> names; checks the result in the code (never from the agent's report)
+> before ticking a box; and asks the user before every commit. Task agents
+> never commit.
+
+**Goal:** Sekisho records what happened (model, MCP and agent calls,
+every refusal, sign-in and account events, admin changes) in its own
+append-only PostgreSQL tables, lets admins and people read and export
+them, sends signed alerts for budgets and quarantine, gives sessions an
+absolute lifetime, and stores agentgateway's traces in TimescaleDB as
+optional detail. First, the whole project moves to PostgreSQL 18.
+
+**Architecture:**
+- **The hooks are the system of record (D355).** Each record is written
+  where Sekisho already holds the fact: `extAuthz` for decisions, the
+  rate-limit charger for model calls (one row per request, which also
+  charges the budgets, D364), the MCP stream guard for the server's real
+  status (D262), `admit` for agent calls (D106), and the store or API for
+  account and admin events, in the change's own transaction (D358).
+- **Three retention classes (D351)** map to tables: `audit_events`
+  (Security, 365 days), `model_calls` and `tool_calls` (Usage, 90 days),
+  `spend_daily` (Spend, 400 days). The high-volume tables are partitioned
+  by month, retention drops whole partitions, and a trigger refuses
+  `UPDATE` and `DELETE` on audit rows.
+- **Alerts go through an outbox (D362).** The charge or quarantine that
+  causes an alert writes its outbox row in the same transaction; one
+  replica delivers it with Standard Webhooks signatures through
+  `sekisho-outbound`.
+- **Traces are enrichment (D349, D355, D356).** An optional OTLP receiver
+  keeps agentgateway's request spans in a TimescaleDB hypertable, joined to
+  the records by request ID. Everything else works on plain PostgreSQL 18.
+
+**Tech Stack:** Rust 1.100 (edition 2024), axum, tonic 0.14.6, prost
+0.14.4, protox 0.10.0, sqlx and **PostgreSQL 18**, TimescaleDB 2.32 (the
+Apache-2.0 edition's features only, optional), agentgateway v1.8.1 (our
+fork `1.8.1-2`), Dex v2.46.1, the existing crates. New indirect crates
+only for gzip (`flate2` and its dependencies, through tonic's `gzip`
+feature).
+
+**Spec:** `.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md`
+sections 9.11, 9.6 (alerts), 9.1 (sessions), 9.12 (the audit and alert
+pages' API), 9.14 (agents in the audit) and 10, decisions D106, D177,
+D179, D226–D229, D262, D273–D277, D309, D342, D345 and D349–D369 (this
+plan's). Research for this plan, written 2026-12-21:
+`.private/research/plan-6-audit-ach-obot.md`,
+`plan-6-agentgateway-and-codebase.md`, `plan-6-standards.md`,
+`plan-6-timescaledb.md`; and `agents-standards-comparison.md` (M3, M4),
+`coding-tool-attribution.md`.
+
+**Split (D367, our call):** the plans index's row 6 was split in two.
+This plan is audit, refusals, sessions, alerts and webhooks, export and
+traces. **Plan 6b (money and spend)** owns the display currency, hard
+caps and their spike, tiered prices, the cache-rebuild report, the
+reports by coding tool and the versions-in-use page, catalog price gaps
+and `deprecated` models, budgets on models (D307), the FOCUS export and
+the spend CSV and JSON exports, and the carried model items (D298, D328,
+Mantle). It reads this plan's `model_calls` table and is written just
+before it starts. Every item of the old row has an owner in the spec
+coverage table at the end.
+
+---
+
+## How ACH, Obot and the standards do it, and what Sekisho does (rule 7)
+
+Read on 2026-12-21 after fetching both: ACH `7762b4b` (v1.4.3) and Obot
+`2b9c255a0`. Read, never run. Standards as read that day: OWASP ASVS 5.0
+(V7, V16), NIST SP 800-53 Rev. 5 (release 5.2.0), SP 800-63B-4, PCI DSS
+v4.0.1 (secondary sources), CIS v8.1, OpenTelemetry semconv v1.46.0 and
+`semantic-conventions-genai` v0.1.0 (Development), OTLP 1.12.0, OCSF 1.10,
+Standard Webhooks 1.0.0, FOCUS 1.5, ISO 4217 (2026-09-17 list), Council
+Regulation 1103/97. Details and clause ids are in the research notes.
+
+| Area | ACH | Obot | Standards | Sekisho, and why |
+|---|---|---|---|---|
+| Where records live | slog JSON on stdout, shipped to Loki; as reliable as log collection | PostgreSQL; admin events in the change's transaction; LLM and MCP audit batched and **dropped when the buffer is full** | AU-5, PCI 10.7.2: no silent loss; ASVS 16.4.2: protected from change | PostgreSQL, admin and account events in the change's transaction, gateway-path records through a bounded writer whose losses are counted, recorded and alerted; a trigger makes audit rows append-only (D358) |
+| What a record holds | Typed action and outcome, free-form `Extra`; no before/after | Bodies and headers redacted by name list; a legacy field once held a bearer token | ASVS 16.2.1, AU-3: who, what, when, where, outcome; never secrets | Typed columns only, nothing copied from headers or bodies, names copied into the row, before/after from the public view types (D357) |
+| Refusals | The forwarder's refusals write nothing | Recorded by HTTP status | ASVS 16.3.1–16.3.2, PCI 10.2.1.4: every failed attempt | Every refusal with a closed reason; identical ones within 60 s collapse into one row with a count (D359), so a burst stays visible without filling the table |
+| MCP status | Doesn't read `isError` | By HTTP status only, so a server's 401 inside a 200 counts as success | OTel MCP: `error.type` is the JSON-RPC code, else the HTTP status, else `tool_error` | The server's HTTP status, the JSON-RPC code and `isError` kept apart, the outcome derived by OTel's rule (D365, D262) |
+| Traces | A metrics relay only | Exports its own traces | OTLP 1.12.0 receiver rules | An optional OTLP receiver storing request spans in TimescaleDB, enrichment only (D349, D355, D356, D369) |
+| Browsing and export | No API (EE: offset cursor over Langfuse) | Offset plus `COUNT`; scheduled JSONL exports with an ID keyset | ASVS 16.2.4: machine-parseable; RFC 4180; OWASP CSV injection | Keyset cursors on `(occurred_at, id)` with a commit watermark; NDJSON and CSV streamed, formula cells guarded; OTel names with `schema_version`; an OCSF 1.10 mapping documented, no CEF or ECS (D357, D361) |
+| Reading the log | — | — | PCI 10.2.1.3, 10.2.1.6; CNIL 2021-122 | Admin reads of others' records, exports with SHA-256, replica starts, log-level, retention and legal-hold changes are recorded (D360) |
+| Retention | Loki per stream | 90 days by default, deleted in batches | CIS 8.10 ≥ 90 d; PCI 10.5.1 12 months; GDPR 5(1)(e) | Three classes, monthly partitions dropped whole, a legal hold; offboarding never deletes records (D351) |
+| Webhooks | None | None (its "webhooks" are MCP filters); its safe client honours `HTTPS_PROXY` unchecked | Standard Webhooks 1.0.0: per-endpoint secrets, retries over days, 410 disables; OWASP SSRF | Standard Webhooks `v1`, a secret per endpoint with rotation, an outbox, about 24 h of retries, `sekisho-outbound` only (D362); a `chat` format (D363) |
+| Sessions | Console sessions bounded; CLI and tool sessions slide forever | Local sessions 7 days fixed | SP 800-63B-4 §2.1.3 (AAL1 ≤ 30 d), ASVS 7.3.2, 10.4.8 | Absolute 7 days by default, fixed at sign-in, for every session including MCP clients' and `--as` (D353, D366) |
+| Log level | Fixed INFO | `LevelVar` and `--debug` | — | `SEKISHO_LOG` at start and an admin setting at run time, audited (D354) |
+
+Where Sekisho differs from both: no record is ever dropped silently, the
+MCP status is the server's, refusals are recorded and collapsed rather
+than rate-limited, and webhooks are signed per endpoint.
+
+## Decisions this plan records
+
+Written into the design (9.1, 9.6, 9.11, 9.12, 9.13, 10 and section 14)
+and `decisions.tsv` when this plan was written.
+
+| # | Decision |
+|---|---|
+| D349 | **(decided, 2026-12-21)** Sekisho runs an OTLP receiver and stores agentgateway's traces in TimescaleDB in the same PostgreSQL. Chosen knowing TimescaleDB supports PostgreSQL 16–18 only today |
+| D350 | **(decided, 2026-12-21)** The PostgreSQL pin moves from 19 to 18 for the whole project, so TimescaleDB 2.32 works |
+| D351 | **(decided, 2026-12-21)** Retention in three classes: security records 365 days, usage records 90 days, daily spend totals 400 days, plus a legal hold; offboarding never deletes audit records. Replaces the single 90-day our call |
+| D352 | **(decided, 2026-12-21)** The FOCUS 1.5 export is conformant: BilledCost and EffectiveCost are 0, amounts are in ListCost, ContractedCost and `x_` columns, and the docs say which column to sum (plan 6b builds it) |
+| D353 | **(decided, 2026-12-21)** Sessions get an absolute lifetime, 7 days by default (settable 1 hour to 30 days), fixed at sign-in and never moved by a refresh; the idle limit is the shorter of 30 days and the absolute end; it bounds MCP clients' refresh tokens and `--as` tokens; Dex's `absoluteLifetime` must be at least as long, and a Dex refusal means "sign in again" |
+| D354 | **(decided, 2026-12-21)** M3 is in plan 6: refusals are recorded, and the server's log level becomes a setting |
+| D355 | The hooks write the audit's records to PostgreSQL and are its system of record; OTLP traces are enrichment only, joined by request ID, best-effort (sampled, batched, never retried), and the receiver is off unless configured. Changes 9.11's first bullet |
+| D356 | Sekisho never runs `CREATE EXTENSION timescaledb`; the operator installs and preloads it, `SEKISHO_TRACES=timescaledb` turns traces on, and `serve` refuses to start, saying why, when the extension is missing. Only Apache-2.0 TimescaleDB features (hypertables, `drop_chunks`, `time_bucket`); Sekisho runs its own retention; the docs state the edition, the Timescale License's service restriction and `timescaledb.telemetry_level=off`. Traces are kept 30 days by default (1–90, within the Usage class) |
+| D357 | Audit rows have typed columns and never hold a token, secret, prompt, answer or tool argument; names are copied into the row and no audit table has a cascading foreign key; the client's address is kept on security and account records, not on model calls; exports use OpenTelemetry names (semconv v1.46.0, GenAI v0.1.0, one mapping module), Sekisho's own under `sekisho.*`, and carry `schema_version`; an OCSF 1.10 mapping is documented; no CEF or ECS |
+| D358 | Audit is append-only: no API edits or deletes it, a trigger refuses `UPDATE` and `DELETE` on audit tables, and retention only drops whole monthly partitions; admin and account events commit in the change's transaction; gateway-path records go through a bounded writer whose losses are counted, recorded and alerted; no request fails for audit in release 1 |
+| D359 | Every authentication and authorization refusal is recorded with a closed reason code (the codes the API and hooks return); identical refusals (reason, credential, address, route) within 60 s on one replica collapse into one row with a count, first and last time |
+| D360 | The log of the log: admin reads of others' records (`audit.viewed`), exports (`audit.exported`, with the file's SHA-256), replica starts (`audit.started`), and changes to the log level, retention and legal hold are recorded. No hash chain and no auditor role in release 1 (later) |
+| D361 | `GET /api/v1/audit/events` and `/api/v1/audit/calls` page by an opaque cursor bound to its filter, default 100 and at most 1,000 a page, in two orders: browsing, newest first by `(occurred_at, id)`; and pulling (`order=recorded`, for a SIEM), oldest first by `(recorded_at, id)`, serving only rows recorded more than 5 s ago and searching `occurred_at` from 2 hours before the cursor so partitions are pruned. Rows can be written late (the writer retries for 30 s, a stream lasts up to an hour), so a pull by `occurred_at` would skip them; the same routes stream NDJSON or CSV exports of at most 31 days, cells starting `=`, `+`, `-`, `@`, tab or CR prefixed with `'`. People read only their own records |
+| D362 | Alert webhooks follow Standard Webhooks: `webhook-id`, `webhook-timestamp`, `webhook-signature` `v1` HMAC-SHA256 with a 32-byte `whsec_` secret per endpoint and a 24-hour overlap on rotation (replaces the per-install secret); a PostgreSQL outbox written in the event's transaction; backoff with jitter for about 24 hours (replaces "up to an hour"); 3xx is a failure, 410 disables, `Retry-After` honoured; a delivery log without bodies; test and redeliver; sent only through `sekisho-outbound` over `https://`, private hosts only when an admin allows |
+| D363 | Each endpoint has a `format`: `standard` or `chat` (a body with a top-level `text`). Corrects 9.6's claim that a chat tool's incoming webhook can take the alerts as they were. One alert per budget, window and threshold, with a severity; a per-person budget alert names the person in a chat body only when the endpoint opts in |
+| D364 | Each model call is one `model_calls` row written by the charger, unique on its request ID: the row and the budget charges commit together and a repeated charge changes nothing (fixes the double count of `budgets.rs` `charge`). It keeps input, output, cache-read and cache-write counts and spend apart (null when the provider gives none), the coding tool, version, session, the raw User-Agent (256 characters), the credential's ID and the environment's labels as they were; `spend_daily` keeps the daily totals |
+| D365 | An MCP tool call's record keeps the HTTP status the server gave, its JSON-RPC error code and `isError` apart from what the client saw, and its outcome follows OTel's MCP rule; an agent call is recorded once, by `admit` (D106), its status added when it ends |
+| D366 | How the absolute lifetime is built: `sessions.absolute_expires_at`, existing sessions get `created_at` + the limit at the upgrade (some end at once, the docs say so); the hooks check it on every request; a session reaching it is recorded as `session.ended` with `absolute_limit` |
+| D367 | Plan 6 is split: plan 6 (audit, refusals, sessions, alerts and webhooks, export, traces) and plan 6b (money and spend) |
+| D368 | Display currency details (plan 6b builds them): one exact stored rate "1 USD = r", no derived inverse; a budget's USD limit is the floor of its display amount over the rate; shown amounts are rounded once, half up, to the ISO 4217 minor unit, after summing in micro-USD; converted figures are labelled with the rate and its date; exports stay USD; a rate or currency change is recorded with a preview of the budgets it would push over |
+| D369 | The OTLP receiver: OTLP/gRPC on the hooks' gRPC listener and OTLP/HTTP `POST /v1/traces` on the services listener (protobuf, gzip; JSON answered 415), a bearer secret made like the services secrets and rendered as the tracing policy's `backendAuth`, 8 MiB after decompression, only request spans with allow-listed attributes kept, duplicates ignored, and the gateway rendered with `randomSampling` and `parentNotSampled` true |
+
+## Global Constraints
+
+Values from the design, and rules for this plan. Every task includes them.
+
+- **Fail closed, always.** A credential, setting or record Sekisho can't
+  read refuses; it never widens. Audit is the exception that proves the
+  rule: a record that can't be written never lets a refused request
+  through, and never fails an allowed one in release 1 (D358).
+- **A Sekisho token never reaches a provider, an MCP server or an agent,**
+  and **no token, secret, prompt, answer, tool argument or cookie is ever
+  written to an audit row, a trace row, a webhook body or a log line**
+  (D357). Webhook secrets and URLs are sealed like provider keys.
+- **Pins: PostgreSQL 18** (from Task 1; D350), TimescaleDB 2.32 Apache
+  features only and optional (D356), agentgateway `1.8.1-2` by digest,
+  Dex v2.46.1, Rust 1.100.0.
+- **Everything except traces works on plain PostgreSQL 18 with no
+  extension.** The default test store has none; only the trace tests use
+  the TimescaleDB image.
+- **Money is integer micro-USD.** Spend stays USD in every record, export
+  and alert of this plan (the display currency is plan 6b's).
+- **Migrations 0001–0025 never change.** This plan adds 0026 (audit
+  tables), 0027 (model calls and daily spend), 0028 (session absolute
+  end), 0029 (webhooks and alerts), 0030 (trace spans).
+- **Names:** crates `sekisho-*`, variables `SEKISHO_*`, headers
+  `x-sekisho-*`, key tokens `sek_<id>_<secret>`. LF line endings.
+  Record field names follow `sekisho_core::semconv` (Task 3).
+- **Dependencies:** a new crate version must be at least 14 days old,
+  indirect ones too. After any change to `Cargo.lock`, run `bash
+  .claude/skills/writing-sekisho-plans/pin-versions.sh --lock --since
+  HEAD` and apply the pins it prints. Docker images follow the same 14-day
+  caution: TimescaleDB 2.32.3 (2026-12-10) is usable from 2026-12-24;
+  before that, the newest 2.32.x at least 14 days old.
+- **Test first. Test in WSL2** (the owner's rule): `rsync` the checkout to
+  `~/sekisho`, run there (`docs/testing-on-wsl.md`; `DOCKER_CONFIG` set to
+  a directory holding `{}`). Before each commit, `cargo test -p <crate>`
+  for the crates touched, `cargo fmt --check` and `cargo clippy
+  --workspace --all-targets -- -D warnings`. `cargo test --workspace` at
+  the end of Tasks 1, 4, 10, 13 and 16.
+- **Runs of e2e suites.** A task runs the suites it changes once, on a
+  fresh stack. A failure is investigated, not rerun until green; after a
+  fix, the suite that failed runs again. Only Task 17 runs every suite,
+  once. A timing test in doubt is repeated alone.
+- **agentgateway config** is checked with the `working-with-agentgateway`
+  skill's `validate.sh` (seed its schema cache from the clone, as
+  `CLAUDE.local.md` says).
+- **Docs in every task.** A task that changes what anyone can do or see
+  lists its `docs/` pages and updates them in the same commit, written from
+  the code as built, and corrects anything it made wrong elsewhere. A new
+  page is linked from `docs/README.md`, a new route from `docs/api.md`'s
+  routes table.
+- **Bookkeeping:** tick each box; add a line to
+  `.superpowers/sdd/2026-12-21-plan-6-audit-and-alerts/progress.md`;
+  after each task update the plans index and `CLAUDE.local.md`; update
+  `docs/` in the same task.
+- **Commit only after the user's yes,** on `main`, with the task's
+  **Files** and **Docs** paths only (`git commit -- <paths>`), never
+  `.private/`, `.superpowers/` or `CLAUDE.local.md` in a code commit, and
+  only after `git status --short` shows nothing else of yours staged. The
+  user pushes. Commit messages end with the session's attribution lines.
+- **A new decision** goes into the design's body and section 14 and into
+  `decisions.tsv`, then `auditing-sekisho-docs` runs. Mark "(decided)"
+  only what the user decided.
+- **Independent review at the end.** A reviewer with a fresh context, on
+  the most capable model (Opus), reviews the plan's whole commit range
+  before it is pushed: the code, and also `docs/` and the README against
+  the code as built (every claim the range touched is true; everything that
+  changed for anyone is documented and nothing is described the old way;
+  the "not yet proven end to end" list is honest; links resolve). Docs that
+  would lead to an insecure setup, a broken install or a wrong spend
+  figure are Important. Fix every Critical and Important finding.
+
+## Review Focus
+
+Failure modes the spec implies but doesn't name, most likely first. The
+task named owns each test.
+
+1. **A charge arrives twice** (a lost answer, a retried task, an estimate
+   then a late report). One `model_calls` row, budgets charged once, the
+   daily total counted once (Task 6).
+2. **A refusal storm** (a leaked key in a loop, a scanner without a
+   credential). Rows collapse to one per 60 s per (reason, credential,
+   address, route) with the true count; the hook's median stays under
+   5 ms; nothing is lost when the writer's queue fills, or the loss is
+   counted and alerted (Tasks 3, 5).
+3. **A month boundary or a stopped server.** A record at 23:59:59.999 on
+   the last day and one at 00:00 land in the right partitions; `serve`
+   started after a month with no partition makes it before writing; a
+   retention change shortening the window never drops a partition still
+   inside it or under legal hold (Tasks 3, 12).
+4. **A webhook receiver that redirects, hangs, answers 410 or resolves to
+   a private or metadata address,** or an admin rotates its secret
+   mid-retry. Redirects fail, 410 disables, private addresses are refused
+   unless allowed, both signatures are sent during the overlap, and the
+   `webhook-id` stays the same across retries (Task 14).
+5. **A session at its absolute end in the middle of work:** a refresh, an
+   MCP client's refresh, a `--as` exchange and a gateway request with a
+   token issued before the end all stop at the end, and Dex's own
+   `absoluteLifetime` refusal reads as "sign in again" (`invalid_grant`), never a 5xx (Task 11).
+6. **A person reading audit** asks for someone else's records by filter,
+   cursor or request ID, or reuses a cursor with another filter (Task 13).
+
+## File structure
+
+| Path | Responsibility |
+|---|---|
+| `crates/sekisho-core/src/audit.rs` (new) | `AuditEvent`, `Actor`, `Credential`, `Target`, `Outcome`, `REASONS` |
+| `crates/sekisho-core/src/semconv.rs` (new) | The one mapping from record fields to OpenTelemetry and `sekisho.*` names, `SCHEMA_VERSION` |
+| `crates/sekisho-core/src/coding_tool.rs` (new) | `ToolInfo`, `parse_tool` (D228, D229) |
+| `crates/sekisho-store/migrations/0026…0030` | Audit tables, model calls and daily spend, session end, webhooks, trace spans |
+| `crates/sekisho-store/src/audit/{mod,partitions,writer,query,retention}.rs` (new) | Records, partitions, the bounded writer, keyset queries, retention |
+| `crates/sekisho-store/src/{model_calls,webhooks,traces}.rs` (new), `budgets.rs`, `sessions.rs`, `mcp/connections.rs`, `consents.rs`, `keys.rs` | Store side |
+| `crates/sekisho-hooks/src/{authz,ratelimit,mcp_guard,a2a,extproc}.rs` | The gateway-path writers |
+| `crates/sekisho-gateway/src/render/{mod,mcp,a2a,tracing}.rs` | Headers to `extAuthz`, the tracing policy |
+| `crates/sekisho-auth/src/{tokens,consent,exchange,revalidate}.rs` | Sign-in, refresh, consent and exchange records; the absolute end |
+| `crates/sekisho-server/src/{main,app}.rs`, `src/log.rs` (new) | Log level, partition and retention loops, receiver wiring |
+| `crates/sekisho-server/src/api/{audit,audit_settings,webhooks}.rs` (new), every admin write route | Routes, admin-change records |
+| `crates/sekisho-server/src/alerts/{mod,deliver}.rs` (new) | Alert events and webhook delivery |
+| `crates/sekisho-server/src/otlp/{mod,grpc,http}.rs` (new), `crates/sekisho-proto/` | The receiver and the vendored OTLP protos |
+| `crates/sekisho-testkit/src/{lib,leftovers,main}.rs` | PostgreSQL 18, the TimescaleDB store, a webhook receiver in the mock |
+| `crates/sekisho-e2e/tests/{audit,alerts,traces,people}.rs` | End-to-end tests |
+| `docs/audit.md` (new), `docs/alerts.md` (new), `docs/{api,running,gateway,people-and-sign-in,budgets-and-spend,mcp,a2a-agents,agents,catalogs,testing-on-*,README}.md` | Public pages |
+
+---
+
+### Task 1: PostgreSQL 18 everywhere (D350)
+
+Every place that names PostgreSQL 19 moves to 18, and the test kit gains
+a store on the TimescaleDB image for Task 16.
+
+**Found while writing this plan (2026-12-21):** no migration or query
+needs PostgreSQL 19. Migrations 0001–0025 use `now()`, `length()`,
+`gen_random_uuid()`, `uuidv7()` (new in **18**, so it stays),
+`jsonb_typeof()`, `lower()`, `cardinality()` and `get_byte()`; a search of
+`crates/` for 19-only syntax (`GROUP BY ALL`, `IGNORE NULLS`, `ON CONFLICT
+DO SELECT`, `REPACK`, `array_sort`) and for 18's `RETURNING OLD/NEW` and
+`WITHOUT OVERLAPS` found nothing. Dex v2.46.1 ran on 18 before (design
+section 12, plan 2 Task 2). The 19 bump (2026-12-03, `.private/state-log.md`)
+lists the files; this task reverses it.
+
+**Files:**
+- Modify: `.claude/CLAUDE.md` (pins table: PostgreSQL 18, and a TimescaleDB
+  row "2.32, Apache-2.0 features, optional, traces only (D349, D356)"; the
+  Money row's "(plan 6)" becomes "(plan 6b)"), `e2e/docker-compose.yml`
+  (both `postgres:19` → `postgres:18`), `Makefile` (the `docker pull`),
+  `crates/sekisho-testkit/src/{lib,leftovers}.rs` (image, docs, the
+  leftovers test's two `docker create`), `crates/sekisho-auth/tests/common/mod.rs`
+  (Dex's database), `crates/sekisho-store/tests/catalog.rs` (doc line)
+- Test: `crates/sekisho-testkit/tests/timescaledb.rs` (new)
+- Docs: `docs/running.md` (PostgreSQL 18; what a PostgreSQL 19 data
+  directory needs, below), `docs/testing-on-linux.md`,
+  `docs/testing-on-linux-by-hand.md`, `docs/testing-on-wsl.md` (every
+  `postgres:19` and "PostgreSQL 19")
+- Not committed with the code: `CLAUDE.local.md` ("Database tests start
+  their own `postgres:19`" → 18)
+
+**Interfaces:**
+- Produces, in `sekisho_testkit`: `store()` starts `postgres:18` (no
+  extension, as every database test but the trace tests needs);
+  `store_with_timescaledb() -> (TestStore, SecretBox)` starts
+  `timescale/timescaledb:<v>-pg18-oss` with `-c
+  shared_preload_libraries=timescaledb -c timescaledb.telemetry_level=off
+  -c fsync=off`, runs `CREATE EXTENSION timescaledb` as the container's
+  superuser (the operator's step, D356), then migrates. `<v>` is the
+  newest 2.32.x at least 14 days old on the day (2.32.3 from 2026-12-24),
+  pinned by digest in a `TIMESCALEDB_IMAGE` constant.
+
+- [ ] **Step 1: Write the failing tests** `timescaledb_store_has_the_extension`
+  (`select extversion from pg_extension where extname = 'timescaledb'`
+  starts with `2.32.`; `show timescaledb.telemetry_level` is `off`) and
+  `plain_store_has_no_extension` (no row).
+- [ ] **Step 2: Run** `cargo test -p sekisho-testkit --test timescaledb`
+  in WSL2. Expected: FAIL to compile (no `store_with_timescaledb`).
+- [ ] **Step 3: Re-pin** every file above; add `store_with_timescaledb`
+  beside `store` (same retry, label and leftovers handling). Then `grep -rn
+  -E "postgres:19|PostgreSQL 19|\"postgres\", \"19\"" --exclude-dir=target
+  --exclude-dir=.private .` finds nothing.
+- [ ] **Step 4: Docs.** `running.md`: PostgreSQL 18. A data directory
+  made by PostgreSQL 19 can't be opened by 18 (no downgrade): dev and e2e
+  stacks are thrown away with `down -v`, and nothing was released on 19,
+  so only someone who kept a 19 volume is affected; they remove it, or
+  dump it with 19's `pg_dump` and restore into 18. The three testing
+  pages: `postgres:18` and its `docker pull`.
+- [ ] **Step 5: Run** `cargo test --workspace` in WSL2 (`docker pull
+  postgres:18` first), then e2e `people` and `scale` once on a fresh
+  stack. Expected: PASS, the same counts as before.
+- [ ] **Step 6:** Ask, then commit `build: pin PostgreSQL 18 (D350)` with
+  this task's paths.
+
+---
+
+### Task 2: Spike: request IDs, the hook's headers and the trace channel
+
+Three facts later tasks rely on can't be read from source with
+certainty. Prove them against the pinned gateway, in WSL2, before Task 4.
+No production code changes; the mock gains an OTLP sink. (The hard-cap
+spike of D284 moves to plan 6b with the hard caps.)
+
+**Files:**
+- Modify: `crates/sekisho-testkit/src/main.rs` (an OTLP/gRPC and
+  OTLP/HTTP sink in the mock: `:4317`, `POST :8000/v1/traces`, recording
+  request headers and each span's attributes; `GET /_otlp/received`)
+- Create: `crates/sekisho-e2e/tests/spike_plan6.rs` (kept as regression
+  checks for agentgateway bumps), `.private/research/spike-plan-6.md`
+  (the answers; committed apart from the code)
+- Modify: `.claude/skills/working-with-agentgateway/SKILL.md` (the facts
+  proven, in its table)
+- Docs: none (nothing anyone sees changes)
+
+**Questions, each with its exit criterion:**
+
+1. **Request ID.** Is `extproc.sekisho_request` set on the model route,
+   the MCP public route, the MCP inner route (D309) and the A2A routes,
+   readable in span `attributes` and rate-limit descriptors, and the same
+   on both MCP hops? Which hop's stream guard sees the server's real
+   status (D262)? *Exit:* a table of route × (present, same as the other
+   hop, sees the real status). If the inner route lacks it, Task 7 records
+   from the guard that has it and Task 16 joins MCP traces by the public
+   route only.
+2. **Headers to `extAuthz`.** With `includeRequestHeaders` adding
+   `user-agent`, `x-sekisho-tool`, `x-claude-code-session-id`,
+   `session-id`, `x-forwarded-for` and `traceparent`, and
+   `addRequestHeaders` `x-sekisho-peer` from `source.address`: does the
+   hook receive each; is a client's own `x-sekisho-peer` overwritten; does
+   a descriptor entry built from an absent header drop the charge (D228),
+   and which CEL form gives a default instead? *Exit:* the exact strings
+   Task 4 and Task 6 render, passing `validate.sh`.
+3. **Trace channel.** With `frontendPolicies.tracing` pointing at the
+   sink (`protocol: grpc`, then `http`), `policies.backendAuth.key` set,
+   `randomSampling: true`, `parentNotSampled: true` and `attributes:
+   {sekisho.request_id: extproc.sekisho_request}`: does the sink get the
+   `authorization` header, one request span per request (also when the
+   client sends `traceparent: 00-…-00`) carrying the attribute, with
+   child spans flushed beside it? Does `traceparent` reach the hooks, and
+   is its trace ID the span's? *Exit:* if `backendAuth` doesn't reach the
+   channel, stop and tell the owner before Task 16 (the fallback, the
+   deprecated `config.tracing.headers`, loses `parentNotSampled`).
+
+- [ ] **Step 1:** Write the sink and three `spike_*` tests asserting what
+  Tasks 4, 6, 7 and 16 assume; run them once on a fresh stack in WSL2.
+- [ ] **Step 2:** Write `spike-plan-6.md` with each answer, the rendered
+  config that worked and its `validate.sh` result. Correct this plan's
+  later tasks where an answer differs, and say so in the ledger.
+- [ ] **Step 3:** Ask, then commit `test(e2e): spike request IDs, hook
+  headers and the trace channel for plan 6` (sink, tests, skill table);
+  the note in its own `docs(plan)` commit.
+
+---
+
+### Task 3: The audit store and its writer (D357, D358, D359)
+
+**Files:**
+- Create: `crates/sekisho-core/src/{audit,semconv,coding_tool}.rs`
+  (`coding_tool` holds only the types here; Task 4 adds the logic),
+  `crates/sekisho-store/migrations/0026_audit.sql`,
+  `crates/sekisho-store/src/audit/{mod,partitions,writer}.rs`
+- Modify: `crates/sekisho-core/src/lib.rs`, `crates/sekisho-store/src/lib.rs`,
+  `crates/sekisho-server/src/app.rs` (start the writer; partitions at start
+  and daily; `audit.started`), `crates/sekisho-hooks/src/lib.rs`
+  (`HooksState` holds the writer)
+- Test: `crates/sekisho-core/tests/audit.rs`, `crates/sekisho-store/tests/audit.rs`
+- Docs: none; nothing can be read until Task 13.
+
+**Interfaces:**
+- Produces, in `sekisho_core::audit`: `enum Outcome { Success, Failure,
+  Unknown }`; `enum ActorKind { Person, Agent, Anonymous, System }`;
+  `struct Actor { kind, id: Option<Uuid>, name: Option<String>,
+  on_behalf_of: Option<(Uuid, String)> }` (the person in `act.sub`, or an
+  agent key's creator); `enum CredentialKind { Key, Session, Delegated,
+  Caller, McpToken }`; `struct Credential { kind, id: String }` (a key's
+  public `<id>`, a session ID or a `jti`; never a secret); `struct EnvRef
+  { id: Uuid, name: String }`; `struct Target { kind: &'static str, id:
+  Option<String>, name: Option<String> }`; `struct AuditEvent { name:
+  &'static str, outcome, reason: Option<&'static str>, occurred_at, actor,
+  credential: Option<Credential>, environment: Option<EnvRef>,
+  client_address: Option<IpAddr>, user_agent: Option<String>, tool:
+  Option<ToolInfo>, request_id: Option<String>, trace_id: Option<String>,
+  route: Option<&'static str>, target: Option<Target>, before:
+  Option<Value>, after: Option<Value>, details: Value }` with
+  `AuditEvent::new(name, outcome, actor, now)` and `with_*` setters;
+  `struct AuditContext { actor: Actor, client_address: Option<IpAddr>,
+  user_agent: Option<String>, request_id: Option<String> }` (built only
+  from a verified caller); `const EVENTS: &[&str]`, `const REASONS:
+  &[&str]` (closed lists; a name or reason not in them is a test failure).
+- Produces, in `sekisho_core::coding_tool`: `enum ToolName`, `struct
+  ToolInfo { name, version: Option<String>, session: Option<String> }`
+  (Task 4).
+- Produces, in `sekisho_core::semconv`: `const SCHEMA_VERSION: u16 = 1`,
+  `const SEMCONV: &str = "1.46.0"`, `const SEMCONV_GENAI: &str = "0.1.0"`,
+  `fn field_name(column: &str) -> &'static str`: `client_address` →
+  `client.address`, `user_agent` → `user_agent.original`, `tool_name`
+  (coding tool) → `user_agent.name`, `tool_version` → `user_agent.version`
+  (D229), `model` → `gen_ai.request.model`, `provider` →
+  `gen_ai.provider.name`, `input_tokens` → `gen_ai.usage.input_tokens`,
+  `output_tokens` → `gen_ai.usage.output_tokens`, `cache_read_tokens` →
+  `gen_ai.usage.cache_read.input_tokens`, `cache_write_tokens` →
+  `gen_ai.usage.cache_write.input_tokens`, `mcp_method` →
+  `mcp.method.name`, `mcp_tool` → `gen_ai.tool.name`, `agent_id` →
+  `gen_ai.agent.id`, `error_type` → `error.type`, `tool_session` →
+  `gen_ai.conversation.id`, `trace_id` → `trace_id`; costs →
+  `sekisho.cost.<part>_usd`; everything else `sekisho.<column>`. The only
+  place names live; exports carry `schema_version`.
+- Produces, in `sekisho_store::audit`: `async fn record(conn: &mut
+  PgConnection, event: &AuditEvent) -> Result<Uuid>` (inside a caller's
+  transaction); `Store::ensure_partitions(&self, now) -> Result<()>` (the
+  current month and two ahead for every partitioned audit table, `create
+  table if not exists … partition of …`, safe on several replicas);
+  `AuditWriter::start(store: Store, capacity: usize) -> (AuditWriter,
+  JoinHandle<()>)`; `submit(&self, AuditEvent)` (never blocks);
+  `submit_call(&self, ToolCall)` (Task 7); `lost(&self) -> u64`;
+  `flush(&self)` (async; tests and shutdown).
+- Migration `0026_audit.sql`: `audit_events` (Security class) and
+  `tool_calls` (Usage class, its columns as Task 7's `ToolCall`, created
+  here), `PARTITION BY RANGE (occurred_at)`, primary key `(occurred_at,
+  id)`, `id uuid DEFAULT uuidv7()`, `recorded_at timestamptz NOT NULL
+  DEFAULT clock_timestamp()`, `schema_version smallint NOT NULL`, the
+  columns of `AuditEvent` flattened (`actor_kind`, `actor_id`,
+  `actor_name`, `on_behalf_of_id`, `on_behalf_of_name`,
+  `credential_kind`, `credential_id`, `environment_id`,
+  `environment_name`, `client_address inet`, `user_agent text CHECK
+  (length(user_agent) <= 256)`, `tool_name`, `tool_version`,
+  `tool_session`, `request_id`, `trace_id`, `route`, `target_kind`,
+  `target_id`, `target_name`, `before jsonb`, `after jsonb`, `details jsonb
+  CHECK (pg_column_size(details) <= 8192)`, `count integer NOT NULL
+  DEFAULT 1`, `first_seen`, `last_seen`); **no foreign keys**; indexes
+  `(actor_id, occurred_at, id)`, `(on_behalf_of_id, occurred_at, id)`,
+  `(environment_id, occurred_at, id)`, `(credential_id, occurred_at,
+  id)`, `(request_id)`, `(recorded_at, id)`; function
+  `sekisho_audit_append_only()` raising `audit records are append-only`,
+  attached `BEFORE UPDATE OR DELETE FOR EACH ROW` to both tables (so to
+  every partition). No default partition.
+
+- [ ] **Step 1: Write the failing tests.** Core:
+  `every_event_and_reason_is_listed_once`,
+  `field_names_are_otel_where_otel_has_one` (the mapping above). Store:
+  `a_recorded_event_reads_back_whole`;
+  `audit_rows_refuse_update_and_delete` (both error with the trigger's
+  message, also on a partition directly);
+  `month_edges_land_in_the_right_partition` (23:59:59.999999 on the 31st
+  and 00:00 on the 1st, UTC); `ensure_partitions_is_idempotent_and_safe_
+  at_once` (two concurrent calls); `the_writer_collapses_identical_
+  refusals` (100 `access.refused` with the same reason, credential,
+  address and route within 60 s → one row, `count` 100, `first_seen` and
+  `last_seen` right; another address → a second row; a success is never
+  collapsed); `the_writer_never_blocks_and_counts_losses` (database
+  stopped: `submit` returns at once; after 30 s of failures a full queue
+  drops and `lost()` counts; when the database is back an
+  `audit.records_lost` event with the count is written);
+  `a_record_in_a_rolled_back_transaction_is_gone`.
+- [ ] **Step 2: Run** `cargo test -p sekisho-core -p sekisho-store --test
+  audit` in WSL2. Expected: FAIL to compile.
+- [ ] **Step 3: Implement.** The writer: a bounded `tokio::sync::mpsc`
+  queue (10,000), batches of up to 500 in one multi-row insert, retries
+  with backoff up to 30 s, then drops the batch and counts it. Collapsing
+  is per replica, keyed `(name, reason, credential id, client address,
+  route)`, flushed 60 s after `first_seen` or on `flush`. `serve` calls
+  `ensure_partitions` before it listens (refusing to start, with the
+  database's error, when the current month's partition can't be made) and
+  every 24 h; starts the writer; records `audit.started` (version,
+  replica ID); flushes within the existing SIGTERM drain.
+- [ ] **Step 4: Run** the tests. Expected: PASS. `cargo fmt --check`,
+  clippy.
+- [ ] **Step 5:** Ask, then commit `feat(audit): append-only audit tables
+  and a writer that never drops silently (D357, D358, D359)`.
+
+---
+
+### Task 4: What `extAuthz` sees: the coding tool, the User-Agent and the client's address (D227–D229, D277)
+
+**Files:**
+- Create: `crates/sekisho-hooks/src/context.rs`
+- Modify: `crates/sekisho-core/src/coding_tool.rs` (the logic),
+  `crates/sekisho-gateway/src/render/{mod,mcp,a2a}.rs`
+  (`includeRequestHeaders`, today `["authorization", "origin"]` at
+  `mod.rs:192`; `addRequestHeaders`; `metadata` `tool`, `tool_version`,
+  `session`; all in the strings Task 2 proved),
+  `crates/sekisho-hooks/src/{authz,a2a,mcp_guard}.rs` (answer
+  `x-sekisho-tool`, `x-sekisho-tool-version`, `x-sekisho-session` to the
+  gateway as metadata, never upstream), `crates/sekisho-hooks/src/lib.rs`
+  (`HooksState` holds the trusted proxies from `SEKISHO_TRUSTED_PROXIES`)
+- Test: `crates/sekisho-core/tests/coding_tool.rs`,
+  `crates/sekisho-hooks/tests/context.rs`,
+  `crates/sekisho-gateway/tests/render.rs` (snapshot), e2e `models` (one
+  test)
+- Docs: `docs/gateway.md` (which client headers reach Sekisho's hook and
+  are removed before the provider; the tool header never decides access,
+  budgets or prices), `docs/running.md` (`SEKISHO_TRUSTED_PROXIES` now
+  also applies to gateway routes)
+
+**Interfaces:**
+- Produces, in `sekisho_core::coding_tool`: `enum ToolName { ClaudeCode,
+  Codex, GeminiCli, QwenCode, Opencode, KiloCli, Pi, CopilotCli, Other,
+  Unknown }` (`as_str()`: plan 4's adapter names, `other`, `unknown`);
+  `fn parse_tool(tool_header: Option<&str>, user_agent: Option<&str>,
+  claude_session: Option<&str>, codex_session: Option<&str>) -> ToolInfo`
+  (D228: the version by that tool's User-Agent pattern in
+  `.private/research/coding-tool-attribution.md` section 3, at most 32
+  characters of `[0-9A-Za-z.+-]`, else none; the session only from Claude
+  Code's and Codex's headers, at most 128 printable ASCII); `fn
+  clean_user_agent(&str) -> String` (D229: 256 printable ASCII).
+- Produces, in `sekisho_hooks::context`: `struct RequestContext { tool:
+  ToolInfo, user_agent: Option<String>, client_address: Option<IpAddr>,
+  trace_id: Option<String>, route: &'static str }`; `fn
+  request_context(headers: &HeaderMap, trusted: &[IpNet], route:
+  &'static str) -> RequestContext` (peer from `x-sekisho-peer`, then
+  `sekisho_core::client_address::client_address` with
+  `x-forwarded-for`; the trace ID from a well-formed `traceparent`).
+
+- [ ] **Step 1: Write the failing tests.** `parse_tool`: each tool's
+  User-Agent from the note gives its version; Qwen Code's `claude-cli/…`
+  with `x-sekisho-tool: qwen-code` is Qwen Code; no header is `unknown`, a
+  foreign value `other`; a 40-character version is none; a session with a
+  newline is none. `clean_user_agent` cuts to 256 and drops control bytes.
+  `request_context`: a trusted proxy's `x-forwarded-for` is used, an
+  untrusted one isn't. Render snapshot: the three route kinds carry Task
+  2's headers and metadata.
+- [ ] **Step 2: Run** `cargo test -p sekisho-core -p sekisho-hooks -p
+  sekisho-gateway`. Expected: FAIL.
+- [ ] **Step 3: Implement**; run `validate.sh` on a rendered config.
+- [ ] **Step 4: e2e** `the_tool_header_reaches_the_hook_and_not_the_provider`
+  (the mock sees no `x-sekisho-*` header; a client's forged
+  `x-sekisho-peer` is overwritten; the hook saw `claude-code` and the
+  version). Run e2e `models` once. PASS.
+- [ ] **Step 5: Docs** as listed. `cargo test --workspace`. Ask, then
+  commit `feat(hooks): the coding tool, User-Agent and client address
+  reach the hooks (D227, D228, D229)`.
+
+---
+
+### Task 5: Every refusal recorded (M3; D354, D359)
+
+**Files:**
+- Modify: `crates/sekisho-hooks/src/{authz,a2a,mcp_guard,credential}.rs`
+  (the `debug!` at `authz.rs:194` and every other refusal path,
+  `key_limits.refused` at `authz.rs:510, 521`, the budget check failure at
+  `authz.rs:798`), `crates/sekisho-store/src/key_limits.rs` (its
+  `key_limits.refused` lines), `crates/sekisho-auth/src/{tokens,exchange,device}.rs`
+  (refused refresh, code reuse, refused exchange including
+  `delegation_refused`), `crates/sekisho-server/src/api/mod.rs` (the
+  caller extractor: a presented credential refused with 401, and every
+  403), `crates/sekisho-mcp/src/refusals.rs` (`warn_beyond`: a step-up
+  beyond a scope cap, D179)
+- Test: `crates/sekisho-hooks/tests/refusals.rs` (new),
+  `crates/sekisho-auth/tests/oauth.rs`,
+  `crates/sekisho-server/tests/api_refusals.rs` (new), e2e
+  `crates/sekisho-e2e/tests/audit.rs` (new)
+- Docs: `docs/audit.md` (new: what is recorded and why, the event and
+  reason lists, collapsing; linked from `docs/README.md`), `docs/gateway.md`
+  (refusals are recorded)
+
+**Interfaces:**
+- Consumes: `AuditWriter::submit`, `RequestContext`.
+- Produces: `fn refusal(event: &'static str, reason: &'static str, ctx:
+  &RequestContext, credential: Option<Credential>, actor: Actor,
+  environment: Option<EnvRef>, now) -> AuditEvent` in
+  `sekisho_hooks::authz`. Events: `auth.refused` (a credential that
+  didn't authenticate: unknown, revoked, expired or suspended key;
+  invalid, expired or ended token; a respelled key, D332),
+  `access.refused` (an authenticated caller refused: `wrong_environment`,
+  `no_access`, `model_not_allowed`, `key_limits`, `budget_exhausted`,
+  `server_quarantined`, `tool_not_granted`, `delegation_refused`, …),
+  `token.refresh_refused` (`session_expired`, `session_ended`,
+  `refresh_reused`, `idp_refused`), `token.exchange_refused`,
+  `mcp.scope_beyond_cap`. Reasons are the `error.code` strings the
+  answers already carry; each new one joins `REASONS`.
+- A request with no credential at all is `auth.refused` `no_credential`,
+  actor `anonymous`, collapsed by address and route. The claims of a token
+  that failed verification are never recorded as an identity: only its
+  `kid` in `details`, and the reason.
+
+- [ ] **Step 1: Write the failing tests:** one per path above (hooks: a
+  revoked key, an expired delegated token, `delegation_refused`,
+  `wrong_environment`, a model outside a key's limits, a respelled key;
+  auth: a reused refresh token, a refused exchange; API: a non-admin's
+  403), each asserting the row's event, reason, credential ID and actor,
+  and that **the presented secret appears nowhere in the row's text**.
+  `a_refusal_storm_is_one_row_with_a_count` (1,000 refused requests in 2 s
+  → one row, `count` 1,000). `refusals_keep_the_hook_fast`: the
+  `hooks_add_under_5ms_median` loop with every request refused, run alone
+  in WSL2.
+- [ ] **Step 2: Run** them. Expected: FAIL (no rows).
+- [ ] **Step 3: Implement.** Each refusal also logs at `info`, target
+  `audit`: event, reason, request ID; never a token.
+- [ ] **Step 4: Run** the tests and e2e `audit` once. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): record
+  every refusal with its reason (M3, D359)`.
+
+---
+
+### Task 6: Model calls: one row per request, which charges the budgets (D364)
+
+**Files:**
+- Create: `crates/sekisho-store/migrations/0027_model_calls.sql`,
+  `crates/sekisho-store/src/model_calls.rs`
+- Modify: `crates/sekisho-hooks/src/ratelimit.rs` (`charge_unreported`,
+  `report`, `estimate`, `charge_budgets` write through
+  `record_model_call`; the "spend not recorded" and "no price" warnings
+  become the row's `priced_by` and `estimated`),
+  `crates/sekisho-store/src/budgets.rs` (`charge` becomes a helper inside
+  the transaction and reports crossings), `crates/sekisho-hooks/src/cache.rs`
+  (an environment's labels, if not cached yet),
+  `crates/sekisho-gateway/src/render/mod.rs` (descriptor entries `tool`,
+  `tool_version`, `session`, `user_agent`, each with Task 2's default)
+- Test: `crates/sekisho-store/tests/model_calls.rs`,
+  `crates/sekisho-hooks/tests/ratelimit.rs`, e2e `spend`
+- Docs: `docs/budgets-and-spend.md` (a request is charged once even when
+  its report is repeated; what is kept per call; "no figure", never 0, for
+  providers without cache counts), `docs/audit.md` (model calls)
+
+**Interfaces:**
+- Produces, in `sekisho_store::model_calls`: `struct ModelCall {
+  request_id: String, occurred_at, actor: Actor, key_id: Option<String>,
+  environment: EnvRef, labels: Value, provider: String, model: String,
+  tokens: Tokens, spend: PartSpend, total: MicroUsd, priced_by: PricedBy,
+  estimated: bool, status: Option<u16>, tool: ToolInfo, user_agent:
+  Option<String>, trace_id: Option<String> }`; `struct Tokens { input:
+  u64, output: u64, cache_read: Option<u64>, cache_write: Option<u64> }`
+  (input without cache tokens, as `pricing.rs` already counts it); `struct
+  PartSpend` with the same four parts in `MicroUsd`; `enum PricedBy {
+  Admin, Catalog, Unpriced }`; `Store::record_model_call(&self, call:
+  &ModelCall, budgets: &[Uuid], now) -> Result<Charged>`; `struct Charged
+  { new: bool, crossings: Vec<Crossing> }`; `struct Crossing { budget:
+  Uuid, window_start, threshold_percent: u8, before: MicroUsd, after:
+  MicroUsd, limit: MicroUsd }` (Task 15 turns them into alerts in the
+  same transaction).
+- Migration `0027_model_calls.sql`: `model_call_ids (request_id text
+  PRIMARY KEY, occurred_at timestamptz NOT NULL)`, the uniqueness a
+  partitioned table can't hold alone; `model_calls` (Usage class,
+  partitioned by month, primary key `(occurred_at, id)`, the struct's
+  columns flattened, `user_agent` ≤ 256, no client address (D357), no
+  foreign keys, the append-only trigger, indexes `(actor_id, occurred_at,
+  id)`, `(on_behalf_of_id, …)`, `(environment_id, …)`, `(key_id, …)`,
+  `(model, …)`, `(tool_name, …)`, `(request_id)`, `(recorded_at, id)`);
+  `spend_daily` (Spend class: `day date`, payer, environment, key, model,
+  tool name, `labels_sha256`, `labels`, `calls`, the four counts and
+  spends, `total`; primary key on the first seven; not partitioned,
+  upserted, so not append-only).
+- `occurred_at` is the request's start as `record_start` saw it, else the
+  charge's time.
+
+- [ ] **Step 1: Write the failing tests:**
+  `a_repeated_charge_changes_nothing` (the same request ID twice → one
+  row, each budget charged once, `spend_daily.calls` 1, `new` false the
+  second time); `an_estimate_then_a_late_report_is_one_charge` (plan 1c's
+  rule, now held by the database across replicas);
+  `cache_counts_are_null_when_the_provider_gives_none`;
+  `labels_are_kept_as_they_were` (relabel the environment after the call);
+  `crossings_are_reported_once` (79 % → 81 % reports 80; 81 % → 82 %
+  reports none); `an_agent_key_call_names_the_agent_and_its_creator`;
+  `a_delegated_call_names_the_person`.
+- [ ] **Step 2: Run** them. Expected: FAIL to compile.
+- [ ] **Step 3: Implement.** One transaction: insert into `model_call_ids`
+  `ON CONFLICT DO NOTHING`; no row → return `new: false`; else insert the
+  call, upsert `spend_daily`, charge each budget (the existing upsert) and
+  collect crossings of 50, 80 and 100 % (Task 15 makes thresholds
+  settable). `ratelimit.rs`'s retries stay; they are now safe.
+- [ ] **Step 4: Run** the tests, `cargo test -p sekisho-hooks`, e2e
+  `spend` once. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(spend): one
+  model-call record per request, charged once (D364)`.
+
+---
+
+### Task 7: MCP tool calls and agent calls (D106, D262, D365)
+
+**Files:**
+- Modify: `crates/sekisho-store/src/audit/mod.rs` (`ToolCall` and its
+  insert into 0026's `tool_calls`), `crates/sekisho-hooks/src/mcp_guard.rs`
+  (`response_headers`, `response_body`: the guard Task 2 found sees the
+  server's status writes the record), `crates/sekisho-hooks/src/a2a.rs`
+  (`admit`, `a2a.rs:130`, writes the agent call once; the `a2a.call` log
+  line at 199 stays), `crates/sekisho-mcp/src/{tools,probe}.rs` (the end
+  of Sekisho's own client calls; `tool_probe.failed` becomes an event)
+- Test: `crates/sekisho-hooks/tests/{mcp_guard,a2a}.rs`, e2e `mcp`, `a2a`
+- Docs: `docs/audit.md` (MCP and agent calls; the status is the
+  server's), `docs/mcp.md`, `docs/a2a-agents.md` (calls are recorded, an
+  agent call once whether by route or tool)
+
+**Interfaces:**
+- Produces, in `sekisho_store::audit`: `struct ToolCall { kind:
+  CallKind, request_id: Option<String>, occurred_at, actor: Actor,
+  credential: Option<Credential>, environment: EnvRef, entry: Target,
+  method: String, tool_name: Option<String>, client_status: Option<u16>,
+  upstream_status: Option<u16>, jsonrpc_code: Option<i64>, tool_error:
+  bool, outcome: Outcome, error_type: Option<String>, duration_ms:
+  Option<u32>, a2a_task_id: Option<String>, grant_id: Option<Uuid>,
+  definition_sha256: Option<[u8; 32]>, tool: ToolInfo, user_agent:
+  Option<String> }`; `enum CallKind { Mcp, Agent }`; `fn
+  mcp_outcome(upstream_status: Option<u16>, jsonrpc_code: Option<i64>,
+  tool_error: bool) -> (Outcome, Option<String>)` (OTel's MCP rule:
+  `error.type` the JSON-RPC code, else the HTTP status when ≥ 400, else
+  `tool_error`).
+- MCP: each `tools/call` is recorded (with plan 5b's grant and definition
+  digest when an agent called); `initialize`, lists and pings are not.
+  A2A: one record per `message/send`, `message/stream` and `tasks/*`
+  call.
+- An agent call is written **only** by `admit` (D106). Rows are
+  append-only, so when the call ends after it was written, its status is
+  a second row, `agent.call_ended`, with the same request ID.
+
+- [ ] **Step 1: Write the failing tests:**
+  `a_servers_401_inside_a_200_is_recorded_as_the_servers` (D262:
+  `client_status` 200, `upstream_status` 401, outcome failure,
+  `error_type` `401`); `a_tool_error_is_tool_error`;
+  `a_jsonrpc_error_wins`; `one_record_per_tool_call_across_the_two_hops`
+  (D309); `an_agent_call_by_route_and_by_tool_is_one_record_each`;
+  `a_step_up_beyond_the_cap_is_recorded` (Task 5's event, end to end);
+  no row holds a tool argument or result (a marker string sent as an
+  argument is found nowhere).
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the tests and e2e `mcp` and `a2a` once. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): MCP tool
+  calls with the server's status, agent calls once (D365)`.
+
+---
+
+### Task 8: Account and sign-in events (D274, D275, D277)
+
+**Files:**
+- Modify: `crates/sekisho-auth/src/{consent,registration,tokens}.rs`
+  and the sign-in callback (approve and deny at `consent.rs:391, 408`;
+  registration at `registration.rs:152`; sign-in success and failure;
+  logout), `crates/sekisho-auth/src/exchange.rs` (`delegated_token.issued`
+  at `:250` becomes an event), `crates/sekisho-store/src/{consents,keys,sessions,offboarding}.rs`,
+  `crates/sekisho-store/src/mcp/{connections,servers}.rs` (`retire` at
+  `connections.rs:126` takes a reason and writes one
+  `account.disconnected` per row in its transaction; its callers
+  `forget_users`, `forget_entries_of_source`, `prune` and `servers.rs:488`
+  pass `offboarded`, `source_removed`, `no_environment`,
+  `client_removed`), `crates/sekisho-mcp/src/{flow,connections}.rs`,
+  `crates/sekisho-server/src/api/mod.rs` (an `AuditContext` extractor)
+- Test: `crates/sekisho-store/tests/account_events.rs` (new),
+  `crates/sekisho-auth/tests/oauth.rs`, e2e `people`, `mcp`
+- Docs: `docs/audit.md` (account and sign-in events),
+  `docs/people-and-sign-in.md`, `docs/mcp.md` (connections Sekisho ends
+  are recorded with the reason)
+
+**Interfaces:**
+- Consumes: `audit::record` inside the store's transactions (never the
+  queue, D358); `AuditContext`.
+- Store functions that write these events gain a trailing `ctx:
+  &AuditContext`. The server builds it in an extractor from the verified
+  caller and `client_address` (D277), never from a client-asserted field.
+- Produces events: `auth.succeeded`, `auth.failed`, `session.ended`
+  (`logout`, `offboarded`, `admin`, `idle`; Task 11 adds
+  `absolute_limit`), `token.delegated_issued`, `account.client_approved`,
+  `account.client_denied`, `account.client_registered`,
+  `account.connected`, `account.connect_refused`, `account.disconnected`
+  (`by_person`, `offboarded`, `source_removed`, `no_environment`,
+  `client_removed`, `cap_narrowed`, `server_moved`), `key.created` with
+  `details.personal_connections` (D249). Each holds what D275 lists: the
+  person, time, environment, outcome, client address and User-Agent; an
+  approval adds the client's name and ID, how it registered and its
+  redirect; a connection the server, its URL and the scopes; a key its ID
+  and name.
+
+- [ ] **Step 1: Write the failing tests:** each event from its path, in
+  the same transaction (`a_rolled_back_connection_leaves_no_record`);
+  `offboarding_records_each_disconnection_with_its_reason`; an approval
+  refused because someone else opened the link is recorded with the known
+  person; no token, code, `state` or PKCE verifier in any row.
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the tests, e2e `people` and `mcp` once. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): account
+  and sign-in events in the change's transaction (D274, D275)`.
+
+---
+
+### Task 9: Admin changes, part 1: people, groups, keys, agents, budgets and sign-in setup (D357, D358, D345)
+
+Every admin write is one record, committed in the change's transaction,
+with the target's state before and after taken from the **public view
+types** the API already returns (so a sealed secret can't leak into
+`before` or `after`). This task also turns plan 5b's 28 `tracing` lines
+with `target: "audit"` (D345) into records.
+
+**Found while writing this plan (2026-12-21):** the `target: "audit"`
+lines are in `sekisho-hooks/src/authz.rs` (5), `a2a.rs` (1),
+`sekisho-auth/src/exchange.rs` (1), `sekisho-mcp/src/probe.rs` (1),
+`sekisho-server/src/api/{agents,agent_keys,groups}.rs` (7) and
+`sekisho-store/src/{agent_keys,key_limits,tool_grants}.rs` (13). Two of
+them are per request, `agent_key.used` (`authz.rs:218`) and
+`delegated_token.used` (`authz.rs:258`): they do **not** become rows of
+their own, since every model, MCP and agent call already names its
+credential and the person behind an agent (Tasks 6, 7); they stay as
+`debug` log lines. `key_limits.refused` is Task 5's. The rest are this
+task's, or Task 7's (`tool_probe.failed`) and Task 8's
+(`delegated_token.issued`).
+
+**Files:**
+- Create: `crates/sekisho-store/src/audit/change.rs`
+- Modify: `crates/sekisho-store/src/{users,groups,keys,key_limits,agents,agent_keys,tool_grants,budgets,offboarding}.rs`
+  and the sign-in connector store functions (each write takes `ctx:
+  &AuditContext` and records inside its transaction),
+  `crates/sekisho-server/src/api/{users,groups,local_accounts,keys,me,agents,agent_keys,agent_grants,budgets,connectors,signing_keys}.rs`
+  (pass the context; remove the `target: "audit"` lines)
+- Test: `crates/sekisho-store/tests/admin_changes.rs` (new),
+  `crates/sekisho-server/tests/audit_coverage.rs` (new)
+- Docs: `docs/audit.md` (admin changes: the events, what `before` and
+  `after` hold), `docs/agents.md` (agent events are records now, not log
+  lines), `docs/people-and-sign-in.md` and `docs/environments-and-keys.md`
+  (changes to people, groups, keys and budgets are recorded)
+
+**Interfaces:**
+- Produces, in `sekisho_store::audit::change`: `async fn record_change<T:
+  Serialize>(conn: &mut PgConnection, ctx: &AuditContext, event: &'static
+  str, target: Target, before: Option<&T>, after: Option<&T>, now) ->
+  Result<()>`. `before` and `after` are the view types (`UserView`,
+  `GroupView`, `KeyView`, `AgentView`, `BudgetView`, `ConnectorView`, …)
+  serialized; a field the view leaves out is never recorded. Events are
+  `<thing>.<created|updated|deleted|...>`: `user.updated`,
+  `user.disabled`, `user.enabled`, `user.admin_granted`,
+  `user.admin_revoked`, `user.offboarded`, `group.created`,
+  `group.updated`, `group.deleted`, `group.members_changed`,
+  `local_account.created`, `local_account.password_reset`,
+  `key.created`, `key.revoked`, `key.rotated`, `key.limits_changed`,
+  `agent.created`, `agent.updated`, `agent.disabled`, `agent.enabled`,
+  `agent.linked`, `agent.deleted`, `agent_key.created`,
+  `agent_key.revoked`, `agent_key.rotated`, `agent_budget.created`,
+  `agent_budget.deleted`, `tool_grant.requested`, `tool_grant.approved`,
+  `tool_grant.refused`, `tool_grant.revoked`, `tool_grant.stale`,
+  `tool.first_seen_read_only`, `budget.created`, `budget.updated`,
+  `budget.deleted`, `connector.created`, `connector.updated`,
+  `connector.deleted`, `signing_key.rotated`. Each joins `EVENTS`.
+- A password, a key's secret, a client secret or a setup link's token is
+  never in a view, so never in a row; a password reset records that it
+  happened and by whom.
+
+- [ ] **Step 1: Write the failing tests.** Store: one test per event
+  family asserting the row, its `before`/`after` and that a rolled-back
+  change leaves no row. `no_secret_reaches_an_admin_record`: create a
+  local account, a key, a connector with a client secret, rotate a
+  signing key; the secrets' text appears in no audit row.
+  `audit_coverage.rs`: reads `api/mod.rs` with `include_str!`, lists every
+  route with `post`, `put`, `patch` or `delete`, and checks each against a
+  table `AUDITED` in `api/mod.rs` mapping it to its event(s) or to a
+  reason it writes none (`/api/v1/check/references` reads only); a route
+  missing from the table fails. In Task 9 the table lists this task's
+  routes and marks Task 10's `pending(10)`; Task 10 removes every
+  `pending`. A second check: no `target: "audit"` is left in `crates/`
+  outside tests, except the two `debug` lines above.
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement.** The API handlers already call one store
+  function per change; give each the `AuditContext` and record inside its
+  transaction. Where a handler makes two store calls for one change, move
+  them into one transaction first (say which in the ledger).
+- [ ] **Step 4: Run** the tests, `cargo test -p sekisho-store -p
+  sekisho-server`, e2e `people` once. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): admin
+  changes to people, keys, agents, budgets and sign-in, with before and
+  after`.
+
+---
+
+### Task 10: Admin changes, part 2: providers, models, environments, catalogs, quarantine and settings (D177, D358)
+
+**Files:**
+- Modify: `crates/sekisho-store/src/{providers,models,environments,catalog/*,mcp/*,install}.rs`,
+  `crates/sekisho-server/src/api/{providers,models,environments,catalog_sources,catalog_entries,package_registries,registry_credentials,mcp_settings,obot_vmcps,git_mode,delivery,gateway}.rs`,
+  `crates/sekisho-server/src/app.rs` (the one-time quarantine backfill)
+- Test: `crates/sekisho-store/tests/admin_changes.rs`,
+  `crates/sekisho-server/tests/audit_coverage.rs` (no `pending` left)
+- Docs: `docs/audit.md`, `docs/catalogs.md` (each quarantine and lifting
+  is recorded, D177; a sync's changes are one record; a Git-mode apply is
+  recorded with the commit it applied), `docs/providers-and-models.md`
+  and `docs/environments-and-keys.md` (changes are recorded; a provider
+  key's replacement is recorded, never the key)
+
+**Interfaces:**
+- Consumes: `record_change`.
+- Events: `provider.created`, `provider.updated`, `provider.deleted`,
+  `provider.key_replaced` (never the key), `model.created`,
+  `model.updated`, `model.deleted`, `model.prices_changed`,
+  `environment.created`, `environment.updated`, `environment.deleted`,
+  `environment.access_changed`, `catalog_source.created`,
+  `catalog_source.updated`, `catalog_source.deleted`,
+  `catalog_source.synced` (counts of entries added, changed and removed;
+  the commit or digest), `catalog.entry_quarantined`,
+  `catalog.entry_quarantine_lifted` (who, why, the entry's name and
+  revision), `registry_credential.*`, `package_registry.*`,
+  `mcp_settings.updated`, `git_mode.applied` (the commit), `setting.changed`
+  (`install_settings` writes, with the setting's name and old and new
+  value unless the setting is secret, then only that it changed).
+- **Quarantine backfill (D177):** `catalog_quarantines` (migration 0009)
+  holds the history plan 3 kept, and cascades when its entry is deleted.
+  On the first start after this task, one transaction copies each of its
+  rows into `audit_events` as `catalog.entry_quarantined` (and
+  `_lifted` where it was lifted) with `details.backfilled = true` and the
+  original time, then writes `install_settings` `audit_quarantine_backfilled`;
+  a second replica finds the marker and does nothing.
+
+- [ ] **Step 1: Write the failing tests:** each event family as in Task 9;
+  `a_sync_is_one_record_with_counts`;
+  `deleting_an_entry_keeps_its_quarantine_records` (the cascade on
+  `catalog_quarantines` no longer loses history);
+  `the_backfill_runs_once_across_replicas`; `audit_coverage` with no
+  `pending`.
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** `cargo test --workspace` in WSL2 and e2e `catalogs`
+  once. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): admin
+  changes to providers, models, environments and catalogs; quarantine
+  history kept (D177)`.
+
+---
+
+### Task 11: Sessions end at an absolute limit (M4; D353, D366)
+
+**Found while writing this plan (2026-12-21):**
+- `crates/sekisho-store/src/sessions.rs:27` sets `SESSION_IDLE` to 30
+  days; `rotate` (`:114`) moves `idle_expires_at` to `now + SESSION_IDLE`
+  on every refresh, so a session used weekly never ends. MCP clients'
+  sessions are rows in the same table (`create_session_for`, `:258`,
+  with `resource`), so one change covers them.
+- The access token's `exp` is `now + access_lifetime`
+  (`sekisho-auth/src/tokens.rs:194`); a delegated token takes its
+  subject token's `exp` (`exchange.rs:120`) and the exchange checks
+  `session_live` (`exchange.rs:154`). So capping the access token's
+  `exp` at the absolute end, and checking it in `begin_refresh` and
+  `session_live`, bounds every token, `--as` included.
+- **Correction to the research note:** `plan-6-standards.md` says a
+  refresh Dex refuses at its `absoluteLifetime` surfaces as 503. In
+  `sekisho-auth/src/dex.rs:292`, `token_error` maps every HTTP 400 from
+  Dex to `DexError::Refused`, which Sekisho answers as `invalid_grant`
+  (sign in again). Dex answers an expired refresh token with 400
+  `invalid_request` "Refresh token expired", so it should be
+  `invalid_grant`. Not proven: Step 1 has a test that does.
+- `e2e/dex.yaml` sets `expiry.refreshTokens.reuseInterval: 30s` and no
+  `absoluteLifetime`.
+
+**Files:**
+- Create: `crates/sekisho-store/migrations/0028_session_absolute_end.sql`
+- Modify: `crates/sekisho-store/src/sessions.rs` (`absolute_expires_at`;
+  `create_session_for` sets it; `rotate` sets the idle end to the
+  earlier of `now + SESSION_IDLE` and `absolute_expires_at`;
+  `begin_refresh` ends a session past it with `absolute_limit`;
+  `session_live` and `purge_sign_in_records` read it),
+  `crates/sekisho-store/src/install.rs` (the setting
+  `session_absolute_lifetime`, default 7 days, 1 hour to 30 days),
+  `crates/sekisho-auth/src/tokens.rs` (the access token's `exp` is never
+  past the absolute end; the refresh answer's `refresh_token_expires_in`
+  is not sent, as before), `crates/sekisho-auth/src/dex.rs` (a refusal
+  says `idp_refused` in the record), `crates/sekisho-server/src/api/`
+  (the setting under `GET/PUT /api/v1/sign-in-settings`, admin only,
+  recorded as `setting.changed`), `e2e/dex.yaml`
+  (`expiry.refreshTokens.absoluteLifetime: 720h`, `validIfNotUsedFor:
+  720h`), the Helm or compose examples that render Dex's config, if any
+- Test: `crates/sekisho-store/tests/sessions.rs`,
+  `crates/sekisho-auth/tests/oauth.rs`, e2e `people`
+- Docs: `docs/people-and-sign-in.md` (sessions end 7 days after sign-in
+  by default, whatever their use; how to change it; Dex's
+  `absoluteLifetime` must be at least as long, and what happens if it
+  isn't; MCP clients and `--as` follow the same end), `docs/running.md`
+  (upgrading: existing sessions older than the limit end at once, so
+  people sign in again), `docs/api.md` (the route)
+
+**Interfaces:**
+- Migration `0028`: `alter table sessions add column absolute_expires_at
+  timestamptz`; `update sessions set absolute_expires_at = created_at +
+  interval '7 days'`; `alter … set not null`. Sessions already older
+  than 7 days end on their next use (D366; the docs say so).
+- `Store::session_absolute_lifetime(&self) -> Result<Duration>`;
+  `Store::set_session_absolute_lifetime(&self, Duration, ctx, now)`
+  (refuses outside 1 h–30 d). A change applies to new sessions only.
+
+- [ ] **Step 1: Write the failing tests:**
+  `refreshing_never_moves_the_absolute_end` (refresh daily for 8 days →
+  refused on day 7 with `invalid_grant`, a `session.ended`
+  `absolute_limit` record and a `token.refresh_refused` record);
+  `the_idle_end_never_passes_the_absolute_end`;
+  `an_access_token_never_outlives_its_session` (issued 2 minutes before
+  the end, `exp` is the end); `an_mcp_clients_session_has_the_same_end`;
+  `an_exchange_after_the_end_is_refused`; `existing_sessions_get_an_end_
+  at_the_upgrade` (a migration test with rows made before 0028);
+  `the_setting_is_bounded_and_recorded`; in `sekisho-auth`, against the
+  test Dex with `absoluteLifetime: 1m`: `a_dex_refusal_at_its_absolute_
+  lifetime_is_invalid_grant` (this proves or corrects the claim above;
+  record the result in the ledger).
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the tests and e2e `people` once. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(auth): sessions
+  end at an absolute limit, 7 days by default (M4, D353, D366)`.
+
+---
+
+### Task 12: The log level, retention and legal hold (D351, D354, D360)
+
+**Found while writing this plan (2026-12-21):**
+`crates/sekisho-server/src/main.rs:850-852` fixes the log level with
+`with_max_level(Level::INFO)`; nothing can raise or lower it.
+
+**Files:**
+- Create: `crates/sekisho-server/src/log.rs`,
+  `crates/sekisho-store/src/audit/retention.rs`,
+  `crates/sekisho-server/src/api/audit_settings.rs`
+- Modify: `crates/sekisho-server/src/main.rs` (`log::init`),
+  `crates/sekisho-server/src/app.rs` (the retention loop, daily, with a
+  PostgreSQL advisory lock so one replica runs it), `Cargo.toml` and
+  `crates/sekisho-server/Cargo.toml` (`tracing-subscriber`'s
+  `env-filter` feature; then `pin-versions.sh --lock --since HEAD`),
+  `crates/sekisho-store/src/notify.rs` (`ChangeKind::AuditSettings`, so
+  every replica applies a new level), `crates/sekisho-store/src/install.rs`
+- Test: `crates/sekisho-server/tests/log.rs`,
+  `crates/sekisho-store/tests/retention.rs`
+- Docs: `docs/running.md` (`SEKISHO_LOG`; the setting; what each level
+  logs, and that no level logs a token or body), `docs/audit.md`
+  (retention classes, legal hold, how to keep records longer by
+  exporting them), `docs/api.md`
+
+**Interfaces:**
+- `log::init(env: Option<&str>) -> LogHandle`: an `EnvFilter` from
+  `SEKISHO_LOG` (default `info`), behind `tracing_subscriber::reload`;
+  `LogHandle::set(&self, filter: &str) -> Result<(), LogError>` (an
+  invalid filter is refused, the old one kept).
+- `GET /api/v1/audit-settings` and `PUT` (admin only): `{ log_level,
+  retention: { security_days, usage_days, spend_days, traces_days },
+  legal_hold: { on, reason, since } }`. Bounds: security 365–3,650 days
+  (default 365), usage 30–730 (90), spend 400–3,650 (400), traces 1–90
+  and at most usage (30). Each change is recorded as `audit.log_level_changed`,
+  `audit.retention_changed` (old and new) or `audit.legal_hold_changed`
+  (the reason is required to turn it on), in the change's transaction.
+- `Store::apply_retention(&self, now) -> Result<RetentionReport>`: for
+  each partitioned table, `DETACH PARTITION … CONCURRENTLY` then `DROP`
+  each monthly partition whose **whole range** ends before `now` minus
+  its class's days, plus one month of margin; never while the legal hold
+  is on; `spend_daily` rows by `day`; records `audit.retention_applied`
+  with the partitions dropped. Sessions' and sign-in records' purge
+  (`purge_sign_in_records`) is unchanged.
+- Offboarding never deletes audit, model-call or tool-call rows (D351);
+  names stay as copied.
+
+- [ ] **Step 1: Write the failing tests:** `SEKISHO_LOG=debug` logs a
+  `debug!`; `set("warn")` hides `info` and is recorded; an invalid filter
+  is refused; `retention_drops_only_whole_old_months` (a partition with
+  one row inside the window survives); `shortening_retention_waits_
+  for_the_margin`; `legal_hold_stops_every_drop`;
+  `offboarding_keeps_the_persons_records`; `two_replicas_apply_
+  retention_once` (advisory lock); a setting outside its bounds is
+  refused.
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the tests, clippy, fmt. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): the log
+  level as a setting, retention classes and legal hold (D351, D354)`.
+
+---
+
+### Task 13: Reading and exporting audit (D360, D361)
+
+**Files:**
+- Create: `crates/sekisho-store/src/audit/query.rs`,
+  `crates/sekisho-server/src/api/audit.rs`,
+  `crates/sekisho-cli/src/commands/audit.rs` (`sekisho audit events`,
+  `sekisho audit calls`, `--export ndjson|csv --from --to -o <file>`)
+- Modify: `crates/sekisho-server/src/api/mod.rs` (routes; the coverage
+  table marks them read-only), `crates/sekisho-store/src/audit/writer.rs`
+  (`audit.viewed` collapses like refusals, keyed by admin and filter)
+- Test: `crates/sekisho-store/tests/audit_query.rs`,
+  `crates/sekisho-server/tests/audit_api.rs`, e2e `audit`
+- Docs: `docs/audit.md` (reading, paging, pulling into a SIEM with
+  `order=recorded`, export formats, field names and `schema_version`, the
+  OCSF 1.10 mapping table), `docs/api.md`, `docs/cli.md`
+
+**Interfaces:**
+- `GET /api/v1/audit/events` and `GET /api/v1/audit/calls` (`kind=model|
+  mcp|agent`; model calls from `model_calls`, the others from
+  `tool_calls`). Filters: `from`, `to` (RFC 3339; default the last 24 h
+  browsing, required for export), `actor`, `on_behalf_of`, `environment`,
+  `credential`, `event` (prefix, `key.`), `outcome`, `reason`,
+  `request_id`, `tool`, `model`; `limit` (default 100, at most 1,000);
+  `cursor`; `order=occurred` (default, newest first) or `recorded`
+  (oldest first, D361). Answer `{ "records": [...], "next_cursor": … }`,
+  field names from `semconv`, plus `schema_version`.
+- Export: the same routes with `Accept: application/x-ndjson` or
+  `text/csv`, or `format=`; at most 31 days per request; streamed in
+  `recorded` order; CSV by RFC 4180 with the formula guard (a cell
+  starting `=`, `+`, `-`, `@`, tab or CR gets a leading `'`); when the
+  stream ends, one `audit.exported` record with the filter, row count and
+  the SHA-256 of the bytes sent (`complete: false` when the client went
+  away).
+- The cursor: base64url of `{order, occurred_at|recorded_at, id,
+  filter_sha256}`; another filter, order or a malformed cursor is 400
+  `invalid_cursor`. `order=recorded` serves rows with `recorded_at < now()
+  - 5 s` and searches `occurred_at >= cursor time - 2 h` (pruning; the
+  writer's 30 s and a one-hour stream fit in it).
+- Who reads what: an admin reads all and each read of another person's
+  records writes `audit.viewed`; anyone else reads only rows where they
+  are the actor or `on_behalf_of`, the filter forced server-side; naming
+  another person is 403 and recorded. `GET /api/v1/audit/calls/{request_id}`
+  returns that request's call and events under the same rule.
+
+- [ ] **Step 1: Write the failing tests:** `paging_never_skips_or_repeats`
+  (5,000 rows with equal timestamps, pages of 1,000 → every row once);
+  `a_late_row_is_pulled` (a row whose `occurred_at` is 20 minutes old,
+  recorded now, appears in the next `order=recorded` page);
+  `a_cursor_with_another_filter_is_refused`;
+  `a_person_sees_only_their_records` (by filter, cursor, request ID);
+  `an_admin_read_of_others_is_recorded_once_a_minute`;
+  `csv_cells_are_guarded` (a key named `=HYPERLINK(...)`);
+  `the_export_hash_matches_the_bytes`; `an_export_over_31_days_is_refused`;
+  `exports_use_otel_names_and_schema_version`.
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement**, the CLI too.
+- [ ] **Step 4: Run** `cargo test --workspace` and e2e `audit` once. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): read,
+  page and export audit records (D360, D361)`.
+
+---
+
+### Task 14: Webhooks (D362, D363)
+
+**Found while writing this plan (2026-12-21):**
+`crates/sekisho-store/src/address.rs` `classify` (`:247`) refuses
+metadata, unspecified and link-local addresses and treats loopback,
+RFC 1918, 100.64.0.0/10 and fc00::/7 as private. It does not cover
+0.0.0.0/8 beyond `0.0.0.0`, 192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4,
+255.255.255.255, multicast, NAT64 `64:ff9b::/96` or 6to4 `2002::/16`
+(an IPv4 address inside them is not checked as one). Webhooks are the
+first destination an admin types that Sekisho calls on its own, so this
+task closes those.
+
+**Files:**
+- Create: `crates/sekisho-store/migrations/0029_webhooks_and_alerts.sql`,
+  `crates/sekisho-store/src/webhooks.rs`,
+  `crates/sekisho-server/src/alerts/{mod,deliver,sign}.rs`,
+  `crates/sekisho-server/src/api/webhooks.rs`
+- Modify: `crates/sekisho-store/src/address.rs` (the ranges above;
+  NAT64 and 6to4 judged by their embedded IPv4),
+  `crates/sekisho-outbound/src/lib.rs` (callers may pass a deadline under
+  30 s), `crates/sekisho-server/src/app.rs` (the delivery loop),
+  `crates/sekisho-testkit/src/main.rs` (a webhook receiver in the mock:
+  records requests; answers by path with 200, 302, 410, 429 with
+  `Retry-After`, 500, or hangs)
+- Test: `crates/sekisho-server/tests/{webhooks,webhook_sign}.rs`,
+  `crates/sekisho-store/tests/address.rs`, e2e `alerts` (new)
+- Docs: `docs/alerts.md` (new: endpoints, the `standard` and `chat`
+  formats, verifying a signature with the Standard Webhooks libraries,
+  rotation, retries, 410, the delivery log, private receivers; linked
+  from `docs/README.md`), `docs/api.md`
+
+**Interfaces:**
+- Migration `0029`: `webhook_endpoints (id uuid, name, url_sealed bytea,
+  url_host text, secret_sealed bytea, previous_secret_sealed bytea,
+  previous_secret_until timestamptz, format text CHECK (format in
+  ('standard','chat')), events text[], environment_id uuid NULL,
+  include_person_names bool DEFAULT false, allow_private bool DEFAULT
+  false, disabled_at, disabled_reason, created_at, created_by)`;
+  `webhook_outbox (id uuid, event_type, payload jsonb, created_at)`;
+  `webhook_deliveries (id uuid, endpoint_id, outbox_id, webhook_id text,
+  attempt smallint, next_attempt_at, status smallint NULL, error text
+  NULL, duration_ms, delivered_at)`, unique `(endpoint_id, outbox_id)`
+  per delivery chain; `alter table budgets add column thresholds
+  smallint[] NOT NULL DEFAULT '{50,80,100}'` (each 1–100, sorted);
+  `alerts_sent (budget_id, window_start, threshold, sent_at, primary key
+  the first three)`. URLs and secrets are sealed with the install's
+  `SecretBox`, as provider keys are; `url_host` is kept for display.
+- Routes (admin only): `GET/POST /api/v1/webhooks`, `GET/PATCH/DELETE
+  /api/v1/webhooks/{id}`, `POST /api/v1/webhooks/{id}/rotate-secret`
+  (the new secret shown once; the old one signs too for 24 h), `POST
+  /api/v1/webhooks/{id}/test` (`webhook.test`), `GET
+  /api/v1/webhooks/{id}/deliveries`, `POST
+  /api/v1/webhooks/{id}/deliveries/{delivery}/redeliver`. Each write is
+  an admin record (Task 9's rule); the URL's host only, never its path or
+  query, is recorded.
+- `sign(secrets: &[&[u8]], id: &str, ts: i64, body: &[u8]) -> String`:
+  `v1,<base64(HMAC-SHA256(secret, "{id}.{ts}.{body}"))>`, one per secret,
+  space-separated. Secrets are `whsec_` + base64 of 32 random bytes.
+- Body, `standard`: `{ "type": …, "timestamp": …, "data": {…} }`;
+  `chat`: `{ "text": "<one line>" }` plus the same `type` and `data`
+  (D363; Slack and Teams workflow webhooks read `text`; whether each
+  ignores the other keys is checked in Step 4 against their docs and
+  noted in `docs/alerts.md`).
+- Delivery: one replica at a time per row (`FOR UPDATE SKIP LOCKED`),
+  `https://` only unless `allow_private`; `sekisho-outbound` with a 15 s
+  deadline, no redirects; the schedule 0, 5 s, 5 min, 30 min, 2 h, 5 h,
+  8 h, 8 h with ±10 % jitter (about 24 h); 2xx is delivered; 3xx and
+  other 4xx and 5xx retry; 410 disables the endpoint
+  (`webhook.disabled`, recorded); `Retry-After` on 429 and 503 is
+  honoured up to the next scheduled attempt's double; `webhook-id` is the
+  outbox row's ID on every attempt; the log keeps status, duration and a
+  one-line error, never a body.
+
+- [ ] **Step 1: Write the failing tests:** signatures match the Standard
+  Webhooks spec's published test vector; during rotation both
+  signatures are sent and after 24 h one; `a_redirect_is_a_failure`;
+  `410_disables`; `retry_after_is_honoured`; `the_webhook_id_is_stable_
+  across_retries`; `private_and_metadata_hosts_are_refused_unless_
+  allowed` (metadata never); the new address ranges, NAT64 and 6to4 with
+  a private IPv4 inside; `two_replicas_deliver_once`; `no_body_in_the_
+  delivery_log`; the URL's path and query appear in no audit row.
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the tests and e2e `alerts` once (the test event
+  reaches the mock's receiver, signed). Check Slack's and Teams' current
+  docs on extra keys; write what they say in `docs/alerts.md`. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(alerts): signed
+  webhooks with an outbox, retries and rotation (D362, D363)`.
+
+---
+
+### Task 15: Alerts for budgets, quarantine and lost audit records (D362, D363, D177)
+
+**Files:**
+- Modify: `crates/sekisho-store/src/model_calls.rs` (crossings become
+  outbox rows and `alerts_sent` rows in the charge's transaction),
+  `crates/sekisho-store/src/budgets.rs` (`thresholds` read and set),
+  `crates/sekisho-server/src/api/budgets.rs` (`thresholds` in the budget's
+  body; validation), the quarantine store functions (outbox rows in their
+  transaction), `crates/sekisho-store/src/audit/writer.rs` (on counted
+  losses, one `audit.write_failed` alert per 10 minutes),
+  `crates/sekisho-server/src/alerts/mod.rs` (the event types, severity,
+  the `chat` line for each)
+- Test: `crates/sekisho-store/tests/alerts.rs`, e2e `alerts`
+- Docs: `docs/alerts.md` (each alert, its `data` fields and severity),
+  `docs/budgets-and-spend.md` (thresholds; an alert per budget, window and
+  threshold once; per-person budgets name the person only for endpoints
+  that opt in), `docs/catalogs.md` (quarantine alerts)
+
+**Interfaces:**
+- Event types: `budget.threshold_crossed` (`info` under 80 %, `warning`
+  from 80 %), `budget.exhausted` (100 %, `critical`),
+  `catalog.entry_quarantined`, `catalog.entry_quarantine_lifted`
+  (`warning`), `audit.write_failed` (`critical`, the count lost),
+  `webhook.test`. `data` carries IDs and names already in the records
+  (budget, window, threshold, spent and limit in micro-USD and as USD
+  text, environment, the payer's kind; the person's name only for an
+  endpoint with `include_person_names`).
+- An endpoint receives an alert when its `events` include the type (empty
+  means all) and, if it names an environment, the alert is about it.
+- `alerts_sent` makes an alert once per (budget, window, threshold), even
+  when two replicas see the crossing.
+
+- [ ] **Step 1: Write the failing tests:**
+  `a_crossing_sends_one_alert_across_replicas`;
+  `a_rolled_back_charge_sends_nothing`; `a_jump_past_two_thresholds_
+  sends_both`; `a_new_window_alerts_again`; `thresholds_are_validated`;
+  `a_quarantine_and_its_lifting_alert`; `a_per_person_budget_names_the_
+  person_only_when_opted_in`; `lost_records_alert_at_most_every_10_
+  minutes`.
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the tests and e2e `alerts` and `spend` once. PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(alerts): budget,
+  quarantine and lost-record alerts, sent once`.
+
+---
+
+### Task 16: Traces in TimescaleDB (D349, D355, D356, D369)
+
+**Files:**
+- Create: `crates/sekisho-store/migrations/0030_trace_spans.sql`,
+  `crates/sekisho-store/src/traces.rs`,
+  `crates/sekisho-server/src/otlp/{mod,grpc,http}.rs`,
+  `crates/sekisho-gateway/src/render/tracing.rs`,
+  `crates/sekisho-proto/proto/opentelemetry/proto/{collector/trace/v1/trace_service,trace/v1/trace,common/v1/common,resource/v1/resource}.proto`
+  (vendored from `opentelemetry-proto` v1.12.0, with its licence note)
+- Modify: `crates/sekisho-proto/build.rs`, `crates/sekisho-server/src/config.rs`
+  (`SEKISHO_TRACES` = `off` (default) or `timescaledb`;
+  `SEKISHO_TRACES_SECRET` or a generated one like the services secret),
+  `crates/sekisho-server/src/app.rs` (the receiver on the hooks' gRPC
+  listener and the services listener; the trace retention in Task 12's
+  loop), `crates/sekisho-gateway/src/render/mod.rs`
+  (`frontendPolicies.tracing` when traces are on, in the form Task 2
+  proved), `Cargo.toml` (tonic's `gzip` feature; `pin-versions.sh`),
+  `e2e/docker-compose.yml` (the Sekisho database on
+  `timescale/timescaledb:<v>-pg18-oss` by digest, preloaded, telemetry
+  off, an init script creating the extension; `SEKISHO_TRACES=timescaledb`)
+- Test: `crates/sekisho-store/tests/traces.rs` (on
+  `store_with_timescaledb`), `crates/sekisho-server/tests/otlp.rs`, e2e
+  `traces` (new)
+- Docs: `docs/running.md` (turning traces on: the operator installs
+  TimescaleDB, Apache-2.0 edition features only, preloads it, sets
+  `timescaledb.telemetry_level=off` and runs `CREATE EXTENSION`; the
+  Timescale License's restriction on offering it as a service and why
+  Sekisho uses none of those features; managed PostgreSQL offers that
+  lack it; traces are optional and everything else works without them),
+  `docs/audit.md` (traces are detail, sampled and best-effort; the
+  records are the system of record; joining by request ID), `docs/api.md`
+
+**Interfaces:**
+- Migration `0030`: `trace_spans (start_time timestamptz, trace_id
+  bytea, span_id bytea, parent_span_id bytea NULL, request_id text NULL,
+  name text, kind smallint, end_time, status_code smallint, attributes
+  jsonb CHECK (pg_column_size(attributes) <= 16384), received_at, primary
+  key (start_time, trace_id, span_id))`, index `(request_id,
+  start_time)`. A plain table: no extension is needed to migrate.
+- At start with `SEKISHO_TRACES=timescaledb`, `serve` checks
+  `pg_extension` for `timescaledb` (else refuses to start: "traces need
+  TimescaleDB installed and preloaded; see docs/running.md") and runs
+  `select create_hypertable('trace_spans', by_range('start_time',
+  interval '1 day'), if_not_exists => true, migrate_data => true)`.
+  Retention: `drop_chunks('trace_spans', older_than => now() - <traces
+  days>)`, skipped under legal hold.
+- Receiver: OTLP/gRPC `TraceService/Export` on `SEKISHO_HOOKS_GRPC_LISTEN`
+  (`:9081`) and OTLP/HTTP `POST /v1/traces` on `SEKISHO_SERVICES_LISTEN`
+  (`:9082`), protobuf, gzip, 8 MiB after decompression; JSON answered
+  415; a missing or wrong bearer 401 (recorded as `auth.refused`, collapsed).
+  Only spans with `sekisho.request_id` or the request span's name are
+  kept; attributes from an allow-list (OTel HTTP, GenAI and MCP names;
+  never `gen_ai.input.messages`, `gen_ai.output.messages`,
+  `gen_ai.tool.call.arguments` or a header); duplicates ignored (`on
+  conflict do nothing`); partial success reported as OTLP says. With
+  traces off, both answer 404.
+- Render: `frontendPolicies.tracing` with the receiver as host,
+  `randomSampling: true`, `parentNotSampled: true`, the
+  `sekisho.request_id` attribute and `backendAuth` with the secret.
+- `GET /api/v1/audit/calls/{request_id}/trace` returns the request's
+  spans under Task 13's reading rule; 404 when traces are off.
+
+- [ ] **Step 1: Write the failing tests:** store: the hypertable is made
+  once, also on two replicas at once; `drop_chunks` honours retention and
+  legal hold; `serve` refuses to start with traces on and no extension.
+  Receiver: a gzip protobuf export is stored; a prompt in
+  `gen_ai.input.messages` is dropped; a duplicate is ignored; 8 MiB + 1 is
+  refused; JSON is 415; a wrong bearer is 401 and recorded. e2e `traces`:
+  a model call's trace is joined to its `model_calls` row by request ID.
+- [ ] **Step 2: Run** them in WSL2. Expected: FAIL.
+- [ ] **Step 3: Implement**; run `validate.sh` on the rendered config.
+- [ ] **Step 4: Run** `cargo test --workspace` and e2e `traces` once.
+  PASS.
+- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(traces): an
+  OTLP receiver keeping request spans in TimescaleDB (D349, D356, D369)`.
+
+---
+
+### Task 17: Acceptance
+
+- [ ] **Step 1: The design's tests for 9.11 and 9.6 as they stand
+  after this plan,** each an e2e test in `audit`, `alerts`, `traces`,
+  `people` (one run, fresh stack, WSL2):
+  - a model call, an MCP tool call (with a server's 401 inside a 200), an
+    agent call by route and by tool, a refused request of each kind and a
+    step-up beyond a cap each leave the record 9.11 describes, with the
+    coding tool, the client address and no secret;
+  - an admin change, an account event and a sign-in each leave a record
+    with before and after where 9.11 says;
+  - a person reads only their own records; an admin's export of 31 days
+    is NDJSON and CSV with the right SHA-256 in `audit.exported`;
+  - a budget crossing 80 % and 100 % sends one signed alert each to a
+    `standard` endpoint and a `chat` endpoint; a quarantine alerts;
+  - a session refreshed daily ends on day 7 (with a short limit set);
+  - traces on: a request's spans are joined to its record.
+- [ ] **Step 2: The full pass.** Every e2e suite once on a fresh stack,
+  `cargo test --workspace`, clippy and fmt, in WSL2. A timing test in
+  doubt is repeated alone, and `hooks_add_under_5ms_median` is reported
+  with refusals on (Task 5).
+- [ ] **Step 3: `make check`** without the e2e target (Step 2 ran it).
+- [ ] **Step 4: Docs.** README: audit, alerts, traces and sessions
+  described as they now work, linking `docs/audit.md` and
+  `docs/alerts.md`; `docs/README.md` lists both; the "not yet proven end
+  to end" list is honest; `docs/budgets-and-spend.md`'s Codex 402 note is
+  corrected (it retries five times; known open item).
+- [ ] **Step 5: The design's risks.** For each risk 9.11 and 9.6 name,
+  and those below, write in the ledger whether it is answered and by
+  which test. Then run `auditing-sekisho-docs` and fix what it reports.
+- [ ] **Step 6: Independent review** (below). Fix every Critical and
+  Important finding; ask, then commit.
+
+---
+
+## Spec coverage
+
+Every item of the plans index's old row 6, and where it is built.
+
+| Item | Where |
+|---|---|
+| OTLP receiver | Task 16 (D349, D355, D369) |
+| Recorded events, filters, export, retention | Tasks 3, 5–10 (events), 13 (filters, export), 12 (retention, D351) |
+| MCP tool calls (who, environment, server, tool, status) | Task 7 |
+| Calls to agents, once (D106) | Task 7 |
+| Their refusals with the reason | Task 5 |
+| A step-up beyond a scope cap (D179) | Task 5, end to end in Task 7 |
+| Account events (D274, D275), the client address (D277) | Task 8; Task 4 for gateway routes |
+| A server's 401 inside a 200 recorded as the server's (D262) | Task 7 |
+| Signed alert webhooks for budgets and quarantine | Tasks 14, 15 |
+| Quarantine audit events from `catalog_quarantines` (D177) | Task 10 (backfill), Task 15 (alerts) |
+| Spend export in FOCUS with labels as they were (D352) | Labels kept per call: Task 6. FOCUS, CSV and JSON spend exports: **plan 6b** |
+| Budget-status caching if needed | **Plan 6b** (measured there; plan 6 adds one insert per call, measured in Task 6) |
+| Display currency (D368) | **Plan 6b** |
+| Models the catalog doesn't price; `deprecated` models | **Plan 6b** |
+| Agents named with their key's creator | Tasks 6, 7 (`on_behalf_of`) |
+| Budgets on agents | Built in plan 5b (D347); alerts in Task 15 |
+| Cache-rebuild report (D180): counts and spend kept apart | Kept: Task 6. The report: **plan 6b** |
+| Mantle `reaches` (plan 1d minor 1) | **Plan 6b** |
+| A built-in model with no prices charged nothing | **Plan 6b** |
+| Gemini 4 cache ratios (D328) | **Plan 6b** |
+| Hard caps and tiered prices (D284–D287), their spike | **Plan 6b** |
+| The coding tool behind each call (D226–D229) | Task 4 (header, version, session, User-Agent), Task 6 (recorded) |
+| Spend, cache rebuilds and refusals by tool; tool versions in use (D230) | Recorded: Tasks 5, 6, 7. Reports and the page: **plan 6b** |
+| Hosts that refuse `stream_options` (D298, D299) | **Plan 6b** |
+| Budgets on some models (D307) | **Plan 6b** (its alert text extends Task 15's) |
+| M3: refusals recorded; the log level a setting (D354) | Tasks 5, 12 |
+| M4: sessions' absolute lifetime (D353, D366) | Task 11 |
+| PostgreSQL 18 (D350) | Task 1 |
+| Retention classes and legal hold (D351) | Task 12 |
+| The log of the log (D360) | Tasks 3 (`audit.started`), 12, 13 |
+| Design 9.12's audit and alert pages | Their API: Tasks 13, 14. The web pages: plan 7 (UI) |
+
+## Self-review
+
+- **Spec coverage:** every item above has a task or plan 6b; nothing of
+  row 6 is left without an owner.
+- **Placeholders:** none; `<v>` for the TimescaleDB image is fixed by a
+  rule (the newest 2.32.x at least 14 days old, by digest), and Task 2's
+  answers may change render strings, which the task says.
+- **Type consistency:** `AuditEvent`, `AuditContext`, `ToolInfo`,
+  `RequestContext`, `ModelCall`, `Charged`, `Crossing`, `ToolCall` and
+  `record_change` are defined once (Tasks 3, 4, 6, 7, 9) and used with the
+  same names later.
+- **Corrections to the research made here:** Dex's absolute-lifetime
+  refusal is likely `invalid_grant`, not 503 (Task 11 tests it); D361
+  pulls by `recorded_at`, not `occurred_at`, because rows arrive late; the
+  outbound address checks miss several ranges (Task 14).
+- **Risks the owner should know:** Tasks 9 and 10 touch about 50 write
+  routes; existing sessions older than 7 days end at the upgrade;
+  collapsing is per replica; a database superuser can still drop
+  partitions (no hash chain in release 1, D360).
+
+## Independent review
+
+When Task 17's Step 5 passes, a reviewer with a fresh context on Opus
+reviews the whole commit range of this plan: the code against this plan
+and the design (9.1, 9.6, 9.11, 9.12, section 14's D349–D369), and
+`docs/` and the README against the code as built. It looks hardest at:
+a secret, token, prompt or URL path in any record, trace, log line or
+webhook body; a refusal not recorded; a charge counted twice; an audit row
+that can be changed; a person reading another's records; the webhook
+client reaching a private or metadata address; a session or token that
+outlives its absolute end; and docs that would lead to an insecure setup
+(TimescaleDB's licence and telemetry, webhook verification). Critical and
+Important findings are fixed before the user pushes; minors go to the
+ledger.

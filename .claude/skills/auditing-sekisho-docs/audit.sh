@@ -45,6 +45,7 @@ declare -A F=(
   [plan4]=.private/superpowers/plans/2026-11-19-plan-4-delivery-cli.md
   [plan5]=.private/superpowers/plans/2026-12-01-plan-5-mcp-and-a2a.md
   [plan5b]=.private/superpowers/plans/2026-12-14-plan-5b-agents-and-narrower-keys.md
+  [plan6]=.private/superpowers/plans/2026-12-21-plan-6-audit-and-alerts.md
   [plans]=.private/superpowers/plans/README.md
   [comparison]=.private/comparison.md
   [inventory]=.private/research/feature-inventory.md
