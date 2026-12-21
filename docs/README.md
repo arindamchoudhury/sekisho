@@ -38,6 +38,28 @@ any of the eight tools (none of them speaks 2026-07-28; the tasks were
 tried with a test client, and by hand with Claude Code's terminal app); and
 3,000 environments with servers and agents in each (300 were, and 3,000
 with models only).
+[Agents](agents.md) and [narrower keys](environments-and-keys.md#narrower-keys)
+are proven end to end against the gateway: who may Run and Call an agent, an
+agent's key following its creator through a group and offboarding, an agent
+starting read-only and growing by an owner's approval, a key limited to some
+models, servers and tools, acting as an agent with `--as`, and tokens signed
+with ES384 (a forged one refused). Not proven end to end: a provider
+*negotiating* the hybrid post-quantum key exchange (a test sees the gateway
+offer it first, but the mock doesn't speak it and no real provider was
+tried); MCP tasks on a server limited to some tools (proven by a render
+test only); an EdDSA token from before the upgrade verifying through the
+gateway (proven inside Sekisho only, since a fresh stack has no EdDSA key),
+and an upgrade with old and new replicas running together (not supported and
+unsafe: an old replica that is left running can't read the new ES384 key, so
+its auth cache stops reloading and it keeps honouring revoked keys, offboarded
+people and ended sessions as of its last good load; stop every old replica
+before the first new `serve`, [Running Sekisho](running.md)); a delegated
+token being exchanged again a few minutes before its hour ends (no test waits
+that hour); the audit events, which are
+written to the server's log and checked inside Sekisho's tests, never read
+back through a running stack, and have no stored, queryable record yet; and
+exchanging a Kubernetes service account's token for an agent's, which doesn't
+exist yet.
 The end-to-end tests send every request through agentgateway to a mock
 provider that speaks each API (Anthropic Messages, Chat Completions,
 Responses, Gemini, Bedrock Converse and Azure's paths), and check what

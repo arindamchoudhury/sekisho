@@ -13,8 +13,9 @@ to see each one, or have no `make`. They cover, in order:
 4. the Docker images;
 5. the end-to-end suite once, then the scale test once.
 
-Plan on about an hour on a 4-core machine, most of it the first build and
-the images. Record each result in the [checklist](#results).
+Plan on about 20 minutes for Steps 1 to 4 on a 4-core machine, most of it
+the first build and the images, and about two hours for Step 5. Record each result in the
+[checklist](#results).
 
 ## Prerequisites
 
@@ -93,7 +94,7 @@ grep 'test result' workspace-tests.log | awk '{p+=$4; f+=$6} END {print "passed"
 grep -E 'FAILED|panicked' workspace-tests.log
 ```
 
-Expected: about 614 passed and 0 failed, and the last `grep` prints
+Expected: about 1,640 passed and 0 failed, and the last `grep` prints
 nothing. `--no-fail-fast` keeps going after a failing suite, so one failure
 doesn't hide others. The run takes 5 to 10 minutes; most of it is starting
 PostgreSQL containers. The end-to-end tests are marked `#[ignore]` and run
@@ -193,10 +194,11 @@ cargo test -p sekisho-e2e --locked --test scale -- --ignored --nocapture 2>&1 | 
 ```
 
 Expected: `up` ends with every service healthy or, for `migrate` and
-`dex-db`, exited after their one job. The run shows 77 passed and 0
+`dex-db`, exited after their one job. The run shows 245 passed and 0
 failed (more once tests are added), and the scale test 1 passed. The run
-takes 6 to 10 minutes; the Git mode test alone waits up to 150 s for a
-merged change, and the coding tools' tests take about 3 minutes.
+takes about two hours: `tests/tool_mcp.rs` (99 tests) about 70 minutes,
+`tests/delivery.rs` about 7 minutes, and the Git mode test alone waits up to
+150 s for a merged change.
 
 The scale test runs once, last, because it leaves 300 environments in the
 stack. With them, each agentgateway config load takes about half a second,

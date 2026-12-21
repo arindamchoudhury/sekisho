@@ -7,15 +7,16 @@ stops at the first that fails:
 | Target | What it proves |
 |---|---|
 | `make prereqs` | cargo, git 2.37 or later, Docker and Compose v2 are there |
-| `make build` | The workspace and the release binaries build with the locked dependencies; `sekisho --help` lists `serve`, `migrate`, `admin-link`, `gateway-agent`, `login`, `logout`, `token`, `env`, `keys`, `use`, `uninstall` and `run` |
+| `make build` | The workspace and the release binaries build with the locked dependencies; `sekisho --help` lists `serve`, `migrate`, `admin-link`, `gateway-agent`, `login`, `logout`, `token`, `mcp`, `env`, `keys`, `connections`, `agents`, `grants`, `use`, `uninstall`, `status`, `check` and `run` |
 | `make lint` | `cargo fmt --check` and `cargo clippy -D warnings` are clean |
-| `make test` | Every workspace test passes (about 614); database tests start their own `postgres:19` through Docker |
+| `make test` | Every workspace test passes (about 1,640); database tests start their own `postgres:19` through Docker |
 | `make unix` | What only Linux and other Unix systems exercise, [below](#what-make-unix-checks) |
 | `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version` |
 | `make e2e` | The end-to-end suite passes once (with `tests/delivery.rs` and `tests/tool_mcp.rs`, which run each coding tool in the stack's `tools` and `tools-desk` containers), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
 
-Each target also runs on its own. Plan on about an hour on a 4-core
-machine for `make check`, most of it the first build and the images.
+Each target also runs on its own. Plan on about 20 minutes for every target but `make e2e`, which takes about
+two hours: the coding tools' MCP sign-in tests (`tests/tool_mcp.rs`) alone
+take about 70 minutes.
 [Testing on Linux by hand](testing-on-linux-by-hand.md) gives the same
 checks as commands to run one at a time. On Windows, run them in WSL 2:
 [Testing on WSL 2](testing-on-wsl.md) sets it up.

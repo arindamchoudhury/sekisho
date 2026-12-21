@@ -44,7 +44,7 @@ endef
 .PHONY: help check prereqs build lint test unix images e2e e2e-down
 
 help:
-	@echo 'make check      everything below, in order (about an hour the first time)'
+	@echo 'make check      everything below, in order (about two and a half hours the first time)'
 	echo 'make prereqs    cargo, git 2.37 or later, Docker and Compose v2'
 	echo 'make build      the workspace, the release binaries, sekisho --help'
 	echo 'make lint       cargo fmt --check and clippy -D warnings'
@@ -79,10 +79,10 @@ build:
 	cargo build --workspace --locked --all-targets
 	cargo build --release --locked -p sekisho-server -p sekisho-testkit --bins
 	help=$$(./target/release/sekisho --help)
-	for command in serve migrate admin-link gateway-agent login logout token mcp env keys connections use uninstall status check run; do
+	for command in serve migrate admin-link gateway-agent login logout token mcp env keys connections agents grants use uninstall status check run; do
 	  grep -qw -- "$$command" <<< "$$help" || fail "sekisho --help doesn't list $$command"
 	done
-	ok 'build; sekisho --help lists serve, migrate, admin-link, gateway-agent, login, logout, token, mcp, env, keys, connections, use, uninstall, status, check and run'
+	ok 'build; sekisho --help lists serve, migrate, admin-link, gateway-agent, login, logout, token, mcp, env, keys, connections, agents, grants, use, uninstall, status, check and run'
 
 lint:
 	@$(LIB)

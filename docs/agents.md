@@ -109,7 +109,9 @@ names no digest approves the definition that is current when it is made.
 Approving a grant that is approved and fresh changes nothing and writes nothing. A refused request can be asked for again; a grant is taken away at any
 time, in any state, by those who Manage the agent, the entry's owner and
 admins. A grant goes with its entry when the entry's source is deleted, and with
-the agent. A grant can't take an agent's key past what its environment and the
+the agent. Offboarding the person who approved a grant does not end it: the
+approval was the entry owner's decision about that definition, and it holds
+until someone revokes it or the definition changes. A grant can't take an agent's key past what its environment and the
 key's own `limits` allow: those can only narrow.
 
 **A2A agents.** An agent's key may call an A2A entry that is no agent's address

@@ -56,7 +56,15 @@ and what they carried.
 > its own ([A2A agents](docs/a2a-agents.md)): the gateway serves the reviewed
 > card, passes calls with the agent's own credential and keeps each person's
 > tasks theirs; tools that speak only MCP ask agents through the endpoint,
-> and long calls survive. All of it is tested end to end against mock MCP
+> and long calls survive. **Agents:** an agent is a service account with keys
+> of its own, which work only while the person who made them may still run
+> the agent, and are revoked when that person leaves; people and groups are
+> given Run, Call and Manage on it, its spend is its own, and a person who
+> holds Run can work as it for an hour with `sekisho run --as`. An agent
+> starts read-only: of an environment's MCP servers it reaches the tools
+> they say are read-only, and anything more waits for the owner of the
+> entry. A key can also be limited to some of its environment's models,
+> servers and tools. All of it is tested end to end against mock MCP
 > servers and agents, **not yet against a real third-party server** such as
 > GitHub ([the check to run by hand](docs/mcp.md#trying-it-with-a-real-server-github)).
 > The web UI comes next.
