@@ -26,6 +26,7 @@ sekisho-proto = { workspace = true }
 sekisho-store = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+sqlx = { workspace = true }
 testcontainers = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }

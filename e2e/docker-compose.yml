@@ -18,7 +18,7 @@ x-sekisho: &sekisho
 
 services:
   postgres:
-    image: postgres:19
+    image: postgres:18
     command: ["postgres", "-c", "fsync=off"]
     environment:
       POSTGRES_PASSWORD: sekisho
@@ -29,7 +29,7 @@ services:
 
   # Dex keeps its data in a database of its own on the same server.
   dex-db:
-    image: postgres:19
+    image: postgres:18
     environment:
       PGPASSWORD: sekisho
     command:

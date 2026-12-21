@@ -28,7 +28,7 @@ the easiest. On Windows, use WSL 2 with Docker Desktop:
 | Rust through `rustup` | 1.100.0, from `rust-toolchain.toml` | `rustup` installs it with clippy and rustfmt on the first `cargo` call |
 | C compiler and linker | `build-essential` (gcc, make) | `ring` (TLS) compiles C |
 | git | **2.37 or later** | Catalog syncs refuse older git, which ignores the address pin ([Running Sekisho](running.md)). Ubuntu 22.04's 2.34 is too old; 24.04 has 2.43, Debian 13 2.47 |
-| Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:19` themselves; the end-to-end stack runs on Compose |
+| Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:18` themselves; the end-to-end stack runs on Compose |
 | Memory | 8 GB or more | The end-to-end stack runs seven containers |
 | Disk | about 15 GB free | `target/`, the images, PostgreSQL |
 | Free ports on 127.0.0.1 | 18080, 3000, 3001, 5556, 18000 | The stack publishes Sekisho, two agentgateways, Dex and the mock there |
@@ -84,11 +84,11 @@ and `run`.
 
 ## Step 2: the workspace tests
 
-Every test must pass. Database tests start their own `postgres:19`
+Every test must pass. Database tests start their own `postgres:18`
 container each through Docker (testcontainers), so Docker must be running.
 
 ```bash
-docker pull postgres:19   # once, so the first suite doesn't time out pulling it
+docker pull postgres:18   # once, so the first suite doesn't time out pulling it
 cargo test --workspace --locked --no-fail-fast 2>&1 | tee workspace-tests.log
 grep 'test result' workspace-tests.log | awk '{p+=$4; f+=$6} END {print "passed", p, "failed", f}'
 grep -E 'FAILED|panicked' workspace-tests.log
@@ -171,7 +171,7 @@ Expected:
 ## Step 5: the end-to-end suite
 
 The suite must pass every test, once, on a fresh stack. The stack
-runs agentgateway v1.8.1, Dex v2.46.1, PostgreSQL 19 and Sekisho, with a
+runs agentgateway v1.8.1, Dex v2.46.1, PostgreSQL 18 and Sekisho, with a
 mock that serves the model APIs, Git, a registry, agent cards, GitHub, an
 npm registry and a Python index, and the `tools` container, where
 `tests/delivery.rs` runs each coding tool against the gateway. `tools-desk`
@@ -249,9 +249,9 @@ Linux is proven when every check passes.
 
 | Symptom | Likely cause | What to do |
 |---|---|---|
-| `start postgres:19 (is Docker running?)` in many database tests | Docker isn't running, or your user can't reach its socket | `docker run --rm hello-world` must work without `sudo`; add yourself to the `docker` group and log in again. Rootless Docker: export `DOCKER_HOST` to its socket |
-| Database tests time out on the first run | `postgres:19` is still downloading | `docker pull postgres:19`, then run again |
-| Many `postgres:19` (and `dex`) containers, running or stopped, in `docker ps --all` | A test run was stopped before its tests could remove their containers | The next test run removes those over two hours old. To remove them now, when no other test run is going: `docker rm --force --volumes $(docker ps --all --quiet --filter label=sekisho.test.started)` |
+| `start postgres:18 (is Docker running?)` in many database tests | Docker isn't running, or your user can't reach its socket | `docker run --rm hello-world` must work without `sudo`; add yourself to the `docker` group and log in again. Rootless Docker: export `DOCKER_HOST` to its socket |
+| Database tests time out on the first run | `postgres:18` is still downloading | `docker pull postgres:18`, then run again |
+| Many `postgres:18` (and `dex`) containers, running or stopped, in `docker ps --all` | A test run was stopped before its tests could remove their containers | The next test run removes those over two hours old. To remove them now, when no other test run is going: `docker rm --force --volumes $(docker ps --all --quiet --filter label=sekisho.test.started)` |
 | Catalog sync tests fail with `git 2.37 or later is needed` | The host's git is older (Ubuntu 22.04 has 2.34) | Install a newer git (on Ubuntu, the `git-core` PPA), then run again |
 | Catalog sync tests can't run `git http-backend` | git installed without its helpers | Install the distribution's full `git` package |
 | A gateway agent timing test fails once (`… not seen within 2s`) | A loaded machine; its windows are 2 to 3 seconds | Run `cargo test -p sekisho-gateway --test agent` alone; it is a bug only if it fails there too |

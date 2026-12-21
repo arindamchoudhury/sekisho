@@ -1,7 +1,8 @@
 //! Test support for Sekisho's crates.
 //!
-//! [`store`] gives a migrated `Store` on a throwaway PostgreSQL 19 container.
-//! It needs Docker. [`people`] signs people in to it, and [`FakeDex`] stands
+//! [`store`] gives a migrated `Store` on a throwaway PostgreSQL 18 container,
+//! and [`store_with_timescaledb`] one on the TimescaleDB image.
+//! They need Docker. [`people`] signs people in to it, and [`FakeDex`] stands
 //! in for Dex. [`git_http`], [`registry`] and [`agents`] stand in for the Git
 //! hosts, container registries and A2A agents catalogs reach. [`mcp_server`],
 //! [`upstream_oauth`] and [`stand_in_hooks`] stand in for MCP servers, their
@@ -97,27 +98,77 @@ where
     );
 }
 
-/// Starts `postgres:19`, migrates it, and returns the store with a test
+/// The TimescaleDB image [`store_with_timescaledb`] starts: the Apache-2.0
+/// build (`-oss`) on PostgreSQL 18, pinned by digest. Chosen on 2026-12-21 as
+/// the newest 2.32 patch release published at least 14 days earlier (2.32.2,
+/// pushed 2026-12-01; 2.32.3 is from 2026-12-10).
+pub const TIMESCALEDB_IMAGE: &str = "timescale/timescaledb:2.32.2-pg18-oss@sha256:4e2d8b924908e1c8f7a35278c1d80a95b2368c7d98202bffcf4d50f15b4806b5";
+
+/// Starts `postgres:18`, migrates it, and returns the store with a test
 /// `SecretBox` keyed by [`TEST_ENCRYPTION_KEY`]. A container whose port
-/// doesn't answer is replaced ([`retry_unreachable`]).
+/// doesn't answer is replaced ([`retry_unreachable`]). The server has no
+/// extensions.
 pub async fn store() -> (TestStore, SecretBox) {
+    start_store(
+        "postgres:18",
+        "postgres",
+        "18",
+        &["postgres", "-c", "fsync=off"],
+        false,
+    )
+    .await
+}
+
+/// Like [`store`], on [`TIMESCALEDB_IMAGE`], with the extension preloaded,
+/// its telemetry off, and `CREATE EXTENSION timescaledb` run as the
+/// container's superuser before the migrations: the step an operator does
+/// once (D356). Only the trace tests need it.
+pub async fn store_with_timescaledb() -> (TestStore, SecretBox) {
+    let (name, tag) = TIMESCALEDB_IMAGE
+        .split_once(':')
+        .expect("an image with a tag");
+    start_store(
+        TIMESCALEDB_IMAGE,
+        name,
+        tag,
+        &[
+            "postgres",
+            "-c",
+            "shared_preload_libraries=timescaledb",
+            "-c",
+            "timescaledb.telemetry_level=off",
+            "-c",
+            "fsync=off",
+        ],
+        true,
+    )
+    .await
+}
+
+async fn start_store(
+    what: &str,
+    image: &str,
+    tag: &str,
+    command: &[&str],
+    with_timescaledb: bool,
+) -> (TestStore, SecretBox) {
     leftovers::remove_leftovers_once().await;
-    let (store, postgres, url) = retry_unreachable("postgres:19", CONTAINER_TRIES, || async {
+    let (store, postgres, url) = retry_unreachable(what, CONTAINER_TRIES, || async {
         let (label, started) = leftovers::started_label();
         // The entrypoint's temporary initdb server logs its ready line to
         // stdout; only the real server logs it to stderr.
-        let postgres = GenericImage::new("postgres", "19")
+        let postgres = GenericImage::new(image, tag)
             .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stderr(
                 "database system is ready to accept connections",
             ))
             .with_label(label, started)
             .with_env_var("POSTGRES_PASSWORD", "sekisho")
-            .with_cmd(["postgres", "-c", "fsync=off"])
+            .with_cmd(command.iter().copied())
             .with_startup_timeout(Duration::from_secs(120))
             .start()
             .await
-            .expect("start postgres:19 (is Docker running?)");
+            .unwrap_or_else(|e| panic!("start {what} (is Docker running?): {e}"));
         let port = postgres
             .get_host_port_ipv4(5432)
             .await
@@ -138,6 +189,12 @@ pub async fn store() -> (TestStore, SecretBox) {
         }
     })
     .await;
+    if with_timescaledb {
+        sqlx::query("create extension if not exists timescaledb")
+            .execute(store.pool())
+            .await
+            .expect("create extension timescaledb");
+    }
     store.migrate().await.expect("migrate");
     let secret_box = SecretBox::from_base64_key(TEST_ENCRYPTION_KEY).unwrap();
     (

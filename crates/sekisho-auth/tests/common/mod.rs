@@ -75,7 +75,7 @@ pub async fn dex() -> TestDex {
     dex_with(true).await
 }
 
-/// Starts PostgreSQL 19 and Dex on a network of their own, with or without
+/// Starts PostgreSQL 18 and Dex on a network of their own, with or without
 /// `DEX_API_CONNECTORS_CRUD=true`. A Dex whose ports don't answer is
 /// replaced, with its database and network ([`retry_unreachable`]).
 pub async fn dex_with(connectors_crud: bool) -> TestDex {
@@ -90,7 +90,7 @@ async fn start_dex(connectors_crud: bool) -> Result<TestDex, String> {
     let (label, started) = leftovers::started_label();
     // The entrypoint's temporary initdb server logs its ready line to stdout;
     // only the real server logs it to stderr.
-    let postgres = GenericImage::new("postgres", "19")
+    let postgres = GenericImage::new("postgres", "18")
         .with_wait_for(WaitFor::message_on_stderr(
             "database system is ready to accept connections",
         ))
@@ -102,7 +102,7 @@ async fn start_dex(connectors_crud: bool) -> Result<TestDex, String> {
         .with_startup_timeout(Duration::from_secs(120))
         .start()
         .await
-        .expect("start postgres:19 (is Docker running?)");
+        .expect("start postgres:18 (is Docker running?)");
     let config = DEX_YAML.replace("DEX_DB_HOST", &db_host);
     let mut request = GenericImage::new("ghcr.io/dexidp/dex", "v2.46.1")
         .with_exposed_port(5556.tcp())

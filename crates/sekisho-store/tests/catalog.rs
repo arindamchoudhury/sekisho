@@ -1,6 +1,6 @@
 //! Catalogs in the store (plan 3, Task 5): sources, syncs, entries,
 //! revisions, quarantine and registry credentials. Each test runs on its
-//! own `postgres:19`.
+//! own `postgres:18`.
 
 mod common;
 

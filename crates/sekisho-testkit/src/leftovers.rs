@@ -136,8 +136,8 @@ mod tests {
         let (_, new) = started_label();
         let old_label = format!("{STARTED_LABEL}={old}");
         let new_label = format!("{STARTED_LABEL}={new}");
-        let old_id = docker(&["create", "--label", &old_label, "postgres:19"]).await;
-        let new_id = docker(&["create", "--label", &new_label, "postgres:19"]).await;
+        let old_id = docker(&["create", "--label", &old_label, "postgres:18"]).await;
+        let new_id = docker(&["create", "--label", &new_label, "postgres:18"]).await;
 
         let removed = remove_leftovers().await;
 
