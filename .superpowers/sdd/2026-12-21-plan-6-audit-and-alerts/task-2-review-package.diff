@@ -1,0 +1,2127 @@
+diff --git a/.claude/skills/working-with-agentgateway/SKILL.md b/.claude/skills/working-with-agentgateway/SKILL.md
+index bf704c2..b7d5081 100644
+--- a/.claude/skills/working-with-agentgateway/SKILL.md
++++ b/.claude/skills/working-with-agentgateway/SKILL.md
+@@ -106,6 +106,9 @@ field on purpose to prove the check bites.
+ | Docker DNS | v1.7.0 kept a restarted upstream's old IP (503) until agentgateway restarted (#2810); v1.8.1 re-resolves after `dns.maxTtl` (above) |
+ | `backendAuth.jwtSign` | Fixed claims only. Per-user tokens need token exchange to Sekisho |
+ | Session tokens and `jwtAuth` | Sekisho's session tokens (ES384 JWTs) are checked by its `extAuthz` hook, against the keys it publishes, with the session and the person read live; `jwtAuth` stays off on model routes. In v1.7.0 `jwtAuth`'s `optional` mode refuses a `sek_` key sent in the same header, `permissive` adds no check, and by default it removes the token from the request, so the stream hook couldn't read it. Measured end to end in one run: hooks with a session token add about what they add with a key (medians 8.2 ms without hooks and 11.1 ms with a session token; 8.0 ms and 10.6 ms with a key) |
++| `transformations.request.set` order | Entries are evaluated in key order, and a later one sees the earlier ones' effects. `x-sekisho-env` (read from `request.path`) must come before the `:path` rewrite: with the keys sorted (`:path` first) every model call answered 404 "Model not found". A renderer that builds the map with `serde_json` must enable `preserve_order`, else the keys are sorted and `:path` runs first |
++| Rate-limit descriptor entries | An entry whose expression fails (an absent header, `request.headers["x"]` for a removed header, an unmapped `extauthz.x`) drops its whole descriptor silently, so the charge is lost. Forms that give a value: `default(request.headers["x"], "")`, `"x" in request.headers ? request.headers["x"] : ""`, `default(extauthz.tool, "unknown")`, `default(request.headers["x-forwarded-for"], source.address)`. A header removed by the route's transformation is gone by then: read the hook's answer through `extauthz.*` instead |
++| Tracing channel | `frontendPolicies.tracing` with `host`, `protocol` (`grpc` or `http`; tested with `path: /v1/traces` on both), `policies.backendAuth.key` (sent as `authorization: Bearer <key>` on both), `randomSampling: true`, `parentNotSampled: true` (a request with `traceparent …-00` is still traced; hooks then see `-01`) and `attributes` (CEL: `extproc.*` and `extauthz.*` work) gives one request span per request. Hooks' `traceparent` carries the span's trace ID; a new span ID. The exporter sends uncompressed protobuf and batches for about 5 s. Child spans that end before the request span flush with it (`ExtAuthz`, `Llm`, `Http`, `Mcp`); `ExtProc` and the end-of-request `RateLimit` spans are mostly missing (one run exported the guard's span for about 1 request in 6). Unrouted requests also get a span (`unknown`, no route). An unknown field under `tracing` fails `validate.sh` |
+ | Overhead | Hooks add about 1.3 ms per request; with `ai.tokenize` on, hooks and prompt counting together add about 2.5–3 ms (medians 8.7–12.0 ms without, 11.4–15.0 ms with, over four runs in Docker Desktop) |
+ 
+ ## Proven MCP behaviour (v1.8.1)
+@@ -128,6 +131,8 @@ Run against mock servers and stand-in hooks, on both MCP protocols
+ | `directResponse` | Its `headers.content-type` isn't sent; set it with `responseHeaderModifier`. `extAuthz` runs before it |
+ | `mcpAuthorization` | Rules hide and refuse tools, prompts, resources and tasks; refused calls never reach the server |
+ | Fail closed | With `failureMode: deny` and `failClosed`, stopped hooks give 403 or 500 on MCP routes while a fail-open `llm:` block keeps serving |
++| Request IDs on MCP | `extproc.sekisho_request` exists only on a route that runs an `ext_proc` guard that sets it. On the two-hop MCP layout that is the public hop only (it also sees the server's real status, e.g. 401); the inner hop has no ID. Both hops are one trace: the inner span has the public span's trace ID and the public hop's outbound `Http` span as parent, and is named after the MCP method. A route that answers with `directResponse` (the A2A card) has no guard and so no ID |
++| Headers to `extAuthz` on MCP and A2A | `includeRequestHeaders` delivers `user-agent`, `x-claude-code-session-id`, `session-id`, `x-forwarded-for`, `traceparent` and custom headers as on the model route. `addRequestHeaders` `x-sekisho-peer: source.address` gives the connection IP (no port) and overwrites a client's copy for the hook only: the client's copy still goes upstream and into descriptors unless the route's `transformations.request.remove` names it |
+ 
+ ## Answers to the design's MCP risks (plan 5, task 17)
+ 
+diff --git a/Cargo.lock b/Cargo.lock
+index 9d76207..88403ce 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3802,7 +3802,9 @@ dependencies = [
+  "axum",
+  "base64 0.23.1",
+  "crc",
++ "prost",
+  "prost-types",
++ "protox",
+  "reqwest",
+  "rmcp",
+  "rustls",
+@@ -3818,6 +3820,8 @@ dependencies = [
+  "tokio",
+  "tokio-stream",
+  "tonic",
++ "tonic-prost",
++ "tonic-prost-build",
+  "url",
+  "uuid",
+ ]
+diff --git a/crates/sekisho-e2e/Cargo.toml b/crates/sekisho-e2e/Cargo.toml
+index 212898e..c9273d9 100644
+--- a/crates/sekisho-e2e/Cargo.toml
++++ b/crates/sekisho-e2e/Cargo.toml
+@@ -13,7 +13,10 @@ base64 = { workspace = true }
+ reqwest = { workspace = true, features = ["form", "json"] }
+ # `sekisho mcp` driven over its stdin and stdout (Task 15b).
+ rmcp = { workspace = true, features = ["client", "transport-async-rw"] }
+-serde_json = { workspace = true }
++# Keeps a config's keys in the order written: a transformation's `set` runs in
++# order, and the path rewrite must come after the environment is read from it
++# (`tests/spike_plan6.rs`).
++serde_json = { workspace = true, features = ["preserve_order"] }
+ sha2 = { workspace = true }
+ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+ url = { workspace = true }
+diff --git a/crates/sekisho-testkit/Cargo.toml b/crates/sekisho-testkit/Cargo.toml
+index c70953f..acb8a90 100644
+--- a/crates/sekisho-testkit/Cargo.toml
++++ b/crates/sekisho-testkit/Cargo.toml
+@@ -18,6 +18,7 @@ axum = { workspace = true }
+ base64 = { workspace = true }
+ crc = { workspace = true }
+ sekisho-auth = { workspace = true }
++prost = { workspace = true }
+ prost-types = { workspace = true }
+ reqwest = { workspace = true }
+ rmcp = { workspace = true, features = ["base64", "elicitation", "server", "transport-streamable-http-server"] }
+@@ -32,9 +33,15 @@ time = { workspace = true }
+ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+ tokio-stream = { workspace = true }
+ tonic = { workspace = true }
++tonic-prost = { workspace = true }
+ url = { workspace = true }
+ uuid = { workspace = true }
+ 
++[build-dependencies]
++# The OTLP sink's types (`proto/`), compiled without `protoc`.
++protox = { workspace = true }
++tonic-prost-build = { workspace = true }
++
+ [dev-dependencies]
+ # The parser's tests build a ClientHello with rustls' client (ring, as in the
+ # rest of Sekisho).
+diff --git a/crates/sekisho-testkit/src/lib.rs b/crates/sekisho-testkit/src/lib.rs
+index bb23ffc..293375c 100644
+--- a/crates/sekisho-testkit/src/lib.rs
++++ b/crates/sekisho-testkit/src/lib.rs
+@@ -17,6 +17,7 @@ pub mod git_http;
+ pub mod github;
+ pub mod leftovers;
+ pub mod mcp_server;
++pub mod otlp;
+ pub mod packages;
+ pub mod people;
+ pub mod registry;
+diff --git a/crates/sekisho-testkit/src/main.rs b/crates/sekisho-testkit/src/main.rs
+index a6286e3..eda5e78 100644
+--- a/crates/sekisho-testkit/src/main.rs
++++ b/crates/sekisho-testkit/src/main.rs
+@@ -84,6 +84,11 @@
+ //! the connection: it never finishes a handshake. `GET /_tls/hellos` lists
+ //! the last 100 ([`tls_hello`]).
+ //!
++//! An OTLP trace sink (plan 6, task 2): OTLP/gRPC on `MOCK_OTLP_GRPC_LISTEN`
++//! (default `0.0.0.0:4317`) and OTLP/HTTP at `POST /v1/traces`. `GET
++//! /_otlp/received` lists each export with its headers and every span's
++//! attributes, and `DELETE /_otlp/received` empties the list ([`otlp`]).
++//!
+ //! Every other path answers 200 `{"mock": "unrouted"}`, so a request that
+ //! should never have reached the provider is visible. Every request except
+ //! `/_…` and `/healthz` is recorded: `GET /_requests` lists them (method, raw
+@@ -114,8 +119,8 @@ use axum::{Json, Router};
+ use sekisho_testkit::git_http::{self, Repo};
+ use sekisho_testkit::stand_in_hooks::{self, Hooks};
+ use sekisho_testkit::{
+-    a2a_agent, agents, caller, eventstream, github, mcp_server, packages, registry, tls_hello,
+-    upstream_oauth,
++    a2a_agent, agents, caller, eventstream, github, mcp_server, otlp, packages, registry,
++    tls_hello, upstream_oauth,
+ };
+ use serde_json::{Value, json};
+ use tokio::sync::mpsc;
+@@ -135,6 +140,8 @@ async fn main() {
+         .await
+         .unwrap_or_else(|e| panic!("cannot listen on {tls_addr}: {e}"));
+     tokio::spawn(tls_hello::serve(tls_listener, hellos.clone()));
++    let sink = otlp::Sink::default();
++    otlp_grpc_from_env(&sink);
+     let oauth = upstream_oauth::OAuth::default();
+     let catalog = Catalog::new();
+     let (github_router, _) = github::router(catalog.root.clone());
+@@ -172,6 +179,7 @@ async fn main() {
+         .merge(mcp_server::router(oauth.clone()))
+         .merge(a2a_agent::router())
+         .merge(tls_hello::router(hellos))
++        .merge(sink.router())
+         .merge(upstream_oauth::router(oauth))
+         .fallback(unrouted)
+         .layer(middleware::from_fn_with_state(seen, record));
+@@ -186,6 +194,26 @@ async fn main() {
+     axum::serve(listener, app).await.expect("serve");
+ }
+ 
++/// Serves the OTLP/gRPC sink. A port that can't be bound is reported and
++/// left out: the mock's other work doesn't depend on it.
++fn otlp_grpc_from_env(sink: &otlp::Sink) {
++    let addr = std::env::var("MOCK_OTLP_GRPC_LISTEN").unwrap_or_else(|_| "0.0.0.0:4317".into());
++    let Ok(addr) = addr.parse::<std::net::SocketAddr>() else {
++        eprintln!("no OTLP/gRPC sink: {addr} is not an address");
++        return;
++    };
++    let service = sink.grpc_service();
++    tokio::spawn(async move {
++        if let Err(e) = tonic::transport::Server::builder()
++            .add_service(service)
++            .serve(addr)
++            .await
++        {
++            eprintln!("no OTLP/gRPC sink on {addr}: {e}");
++        }
++    });
++}
++
+ /// Serves the stand-in hooks when both of their addresses are set.
+ async fn stand_in_hooks_from_env() {
+     let (Ok(http), Ok(grpc)) = (
+@@ -203,6 +231,7 @@ async fn stand_in_hooks_from_env() {
+     let grpc = grpc.parse().expect("MOCK_HOOKS_GRPC is an address");
+     tokio::spawn(async move {
+         tonic::transport::Server::builder()
++            .add_service(stand_in_hooks::rate_limit_service(hooks.clone()))
+             .add_service(stand_in_hooks::ext_proc_service(hooks))
+             .serve(grpc)
+             .await
+@@ -250,6 +279,7 @@ async fn record(State(seen): State<Seen>, req: Request, next: Next) -> Response
+         "/mcp/",
+         "/mcp-requests/",
+         "/mcp-tools/",
++        "/v1/traces",
+         "/upstream-oauth/",
+         "/.well-known/",
+     ]
+diff --git a/crates/sekisho-testkit/src/stand_in_hooks.rs b/crates/sekisho-testkit/src/stand_in_hooks.rs
+index 4112577..9907616 100644
+--- a/crates/sekisho-testkit/src/stand_in_hooks.rs
++++ b/crates/sekisho-testkit/src/stand_in_hooks.rs
+@@ -16,9 +16,16 @@
+ //! `requestBody`, `responseHeaders`, `responseBody`), `setHeaders`,
+ //! `removeHeaders`, `sessionPrefix` (added to `mcp-session-id` on the way to
+ //! the client and taken off on the way back), `replaceBody`, `metadata`, or
+-//! `immediate` with `status`, `headers` and `body`.
++//! `immediate` with `status`, `headers` and `body`. A `metadata` value may
++//! hold `{n}`, which becomes the count of the answers given with metadata so
++//! far, so each request gets an ID of its own.
++//!
++//! The rate-limit service (`RateLimitService`, on the `ext_proc` port) answers
++//! every call `OK` and records it under `rls`: the domain and each
++//! descriptor's entries and `hits_addend` (plan 6, task 2).
+ 
+ use std::collections::BTreeMap;
++use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex};
+ 
+ use axum::body::Bytes;
+@@ -40,6 +47,11 @@ use sekisho_proto::ext_proc::{
+     HttpHeaders, ImmediateResponse, ProcessingRequest, ProcessingResponse, StreamedBodyResponse,
+     TrailersResponse,
+ };
++use sekisho_proto::ratelimit::rate_limit_response::Code;
++use sekisho_proto::ratelimit::rate_limit_service_server::{
++    RateLimitService, RateLimitServiceServer,
++};
++use sekisho_proto::ratelimit::{RateLimitRequest, RateLimitResponse};
+ use serde_json::{Value, json};
+ use tokio::sync::mpsc;
+ use tokio_stream::StreamExt;
+@@ -122,7 +134,7 @@ fn pairs(value: &Value) -> impl Iterator<Item = (&String, &str)> {
+ pub fn http_router(hooks: Hooks) -> Router {
+     Router::new()
+         .route("/_script/{which}", post(script))
+-        .route("/_seen", get(seen))
++        .route("/_seen", get(seen).delete(clear_seen))
+         .route("/oauth/exchange", post(exchange))
+         .fallback(authz)
+         .with_state(hooks)
+@@ -141,6 +153,12 @@ async fn seen(State(hooks): State<Hooks>) -> Json<Value> {
+     Json(json!(hooks.0.lock().unwrap().seen))
+ }
+ 
++/// Forgets what was seen (the scripts stay).
++async fn clear_seen(State(hooks): State<Hooks>) -> StatusCode {
++    hooks.0.lock().unwrap().seen.clear();
++    StatusCode::NO_CONTENT
++}
++
+ fn text_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+     headers
+         .iter()
+@@ -392,14 +410,60 @@ fn headers_response(mutation: Option<HeaderMutation>) -> HeadersResponse {
+     }
+ }
+ 
++/// How many answers have carried metadata, for `{n}` in a value.
++static METADATA_ANSWERS: AtomicU64 = AtomicU64::new(0);
++
+ fn metadata(value: &Value) -> Option<prost_types::Struct> {
++    pairs(value).next()?;
++    let n = METADATA_ANSWERS.fetch_add(1, Ordering::SeqCst) + 1;
+     let fields: BTreeMap<String, prost_types::Value> = pairs(value)
+         .map(|(k, v)| {
+-            let kind = Some(Kind::StringValue(v.to_owned()));
++            let kind = Some(Kind::StringValue(v.replace("{n}", &n.to_string())));
+             (k.clone(), prost_types::Value { kind })
+         })
+         .collect();
+-    (!fields.is_empty()).then_some(prost_types::Struct { fields })
++    Some(prost_types::Struct { fields })
++}
++
++/// The rate-limit service: answers `OK` and records each call.
++pub fn rate_limit_service(hooks: Hooks) -> RateLimitServiceServer<Limiter> {
++    RateLimitServiceServer::new(Limiter(hooks))
++}
++
++pub struct Limiter(Hooks);
++
++#[tonic::async_trait]
++impl RateLimitService for Limiter {
++    async fn should_rate_limit(
++        &self,
++        request: tonic::Request<RateLimitRequest>,
++    ) -> Result<tonic::Response<RateLimitResponse>, Status> {
++        let request = request.into_inner();
++        let descriptors: Vec<Value> = request
++            .descriptors
++            .iter()
++            .map(|d| {
++                let entries: Vec<Value> = d
++                    .entries
++                    .iter()
++                    .map(|e| json!({ "key": e.key, "value": e.value }))
++                    .collect();
++                json!({ "entries": entries, "hits_addend": d.hits_addend })
++            })
++            .collect();
++        self.0.record(
++            "rls",
++            json!({
++                "domain": request.domain,
++                "hits_addend": request.hits_addend,
++                "descriptors": descriptors,
++            }),
++        );
++        Ok(tonic::Response::new(RateLimitResponse {
++            overall_code: Code::Ok as i32,
++            ..Default::default()
++        }))
++    }
+ }
+ 
+ fn answer(
+diff --git a/e2e/docker-compose.yml b/e2e/docker-compose.yml
+index 906b6ef..f549f26 100644
+--- a/e2e/docker-compose.yml
++++ b/e2e/docker-compose.yml
+@@ -179,6 +179,34 @@ services:
+     <<: *sekisho
+     entrypoint: ["sekisho-mock-model"]
+ 
++  # The spike of plan 6, task 2 (`tests/spike_plan6.rs`): a gateway of its own
++  # that the test configures, with stand-in hooks, an MCP server, an A2A
++  # agent, a model and the OTLP sink all in one mock. Off unless the test (or
++  # `--profile spike`) asks for them, so nothing else in the stack changes.
++  spike-mock:
++    <<: *sekisho
++    profiles: ["spike"]
++    entrypoint: ["sekisho-mock-model"]
++    environment:
++      MOCK_HOOKS_HTTP: 0.0.0.0:9080
++      MOCK_HOOKS_GRPC: 0.0.0.0:9081
++    volumes:
++      - spikecfg:/config
++    ports:
++      - "127.0.0.1:18100:8000"
++      - "127.0.0.1:18101:9080"
++
++  agentgateway-spike:
++    <<: *agentgateway
++    profiles: ["spike"]
++    command: ["-f", "/config/spike.yaml"]
++    volumes:
++      - spikecfg:/config:ro
++    ports:
++      - "127.0.0.1:3002:3000"
++    depends_on:
++      - spike-mock
++
+   # The eight coding tools with the sekisho binary (plan 4), idle until a
+   # test runs one with `docker compose exec`.
+   tools:
+@@ -208,3 +236,4 @@ services:
+ 
+ volumes:
+   agwcfg:
++  spikecfg:
+diff --git a/crates/sekisho-e2e/tests/spike_plan6.rs b/crates/sekisho-e2e/tests/spike_plan6.rs
+new file mode 100644
+index 0000000..d7b087a
+--- /dev/null
++++ b/crates/sekisho-e2e/tests/spike_plan6.rs
+@@ -0,0 +1,1382 @@
++//! The spike of plan 6, task 2: request IDs, the headers `extAuthz` is shown
++//! and the trace channel, against the pinned agentgateway. Kept as regression
++//! checks for a bump of the gateway; each asserts what the gateway does, with a
++//! comment where that differs from what plan 6 assumed. The note is
++//! `.private/research/spike-plan-6.md`.
++//!
++//! The stack's own gateway runs Sekisho's hooks, which don't show what they
++//! were sent, so these tests use a gateway of their own (`agentgateway-spike`,
++//! behind the compose profile `spike`) beside one mock that is the stand-in
++//! hooks, a model, MCP servers, an A2A agent and the OTLP sink. Its config is
++//! the production shapes of `render/{mod,mcp,a2a}.rs`, written by hand below.
++//! Only the `spike-mock` and `agentgateway-spike` containers are used: the
++//! rest of the stack may be down.
++//!
++//! ```text
++//! cargo test -p sekisho-e2e --test spike_plan6 -- --ignored --test-threads=1
++//! ```
++
++use std::io::Write as _;
++use std::process::{Command, Stdio};
++use std::time::Duration;
++
++use reqwest::StatusCode;
++use sekisho_e2e::{compose, http, mcp_answer};
++use serde_json::{Value, json};
++use tokio::time::{Instant, sleep};
++
++/// The mock (model, MCP servers, A2A agent, OTLP sink) and the stand-in hooks'
++/// controls, as the test reaches them, and the spike gateway.
++const MOCK: &str = "http://127.0.0.1:18100";
++const HOOKS: &str = "http://127.0.0.1:18101";
++const GATEWAY: &str = "http://127.0.0.1:3002";
++/// The same, as the spike gateway reaches them.
++const AUTHZ: &str = "spike-mock:9080";
++const GRPC: &str = "spike-mock:9081";
++const COMPOSE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
++const OLD: &str = "2025-11-25";
++/// A made-up key for the trace channel's `backendAuth`; test only.
++const OTLP_KEY: &str = "spike-otlp-key-0123";
++
++// ------------------------------------------------------------------ the stack
++
++/// The spike's containers, up for the test and removed at its end.
++struct Spike;
++
++fn docker(args: &[&str]) -> bool {
++    Command::new("docker")
++        .args(["compose", "-f", COMPOSE, "--profile", "spike"])
++        .args(args)
++        .status()
++        .is_ok_and(|s| s.success())
++}
++
++impl Spike {
++    async fn start() -> Self {
++        docker(&["rm", "-sf", "agentgateway-spike", "spike-mock"]);
++        compose(&[
++            "--profile",
++            "spike",
++            "up",
++            "-d",
++            "--no-build",
++            "--force-recreate",
++            "spike-mock",
++        ]);
++        let start = Instant::now();
++        while http()
++            .get(format!("{MOCK}/_otlp/received"))
++            .send()
++            .await
++            .is_err()
++        {
++            assert!(
++                start.elapsed() < Duration::from_secs(30),
++                "the mock is down"
++            );
++            sleep(Duration::from_millis(200)).await;
++        }
++        Spike
++    }
++
++    /// Writes `config` where the gateway reads it, starts the gateway on it
++    /// (again, if it ran) and waits until it answers. The config is also kept
++    /// in the temp directory as `spike-plan6-<name>.json` for `validate.sh`.
++    async fn apply(&self, name: &str, config: &Value) {
++        // As Sekisho's renderer does: the gateway expands `$NAME`, so a
++        // literal `$` is written `$$`.
++        let text = serde_json::to_string_pretty(config)
++            .unwrap()
++            .replace('$', "$$");
++        let kept = std::env::temp_dir().join(format!("spike-plan6-{name}.json"));
++        std::fs::write(&kept, &text).unwrap();
++        println!("config {name}: {}", kept.display());
++        let mut child = Command::new("docker")
++            .args(["compose", "-f", COMPOSE, "--profile", "spike", "exec", "-T"])
++            .args(["spike-mock", "sh", "-c"])
++            .arg("cat > /config/spike.yaml.tmp && mv /config/spike.yaml.tmp /config/spike.yaml")
++            .stdin(Stdio::piped())
++            .spawn()
++            .expect("docker");
++        child
++            .stdin
++            .take()
++            .unwrap()
++            .write_all(text.as_bytes())
++            .unwrap();
++        assert!(child.wait().unwrap().success(), "writing the config");
++        compose(&[
++            "--profile",
++            "spike",
++            "up",
++            "-d",
++            "--no-build",
++            "--force-recreate",
++            "agentgateway-spike",
++        ]);
++        let start = Instant::now();
++        while http().get(format!("{GATEWAY}/")).send().await.is_err() {
++            assert!(
++                start.elapsed() < Duration::from_secs(40),
++                "the gateway is down: {}",
++                logs()
++            );
++            sleep(Duration::from_millis(300)).await;
++        }
++        sleep(Duration::from_millis(500)).await;
++    }
++
++    /// Forgets what the hooks and the sink have received.
++    async fn forget(&self) {
++        for url in [format!("{HOOKS}/_seen"), format!("{MOCK}/_otlp/received")] {
++            http().delete(url).send().await.unwrap();
++        }
++    }
++}
++
++fn logs() -> String {
++    let out = Command::new("docker")
++        .args(["compose", "-f", COMPOSE, "--profile", "spike"])
++        .args([
++            "logs",
++            "--no-log-prefix",
++            "--tail",
++            "40",
++            "agentgateway-spike",
++        ])
++        .output();
++    out.map(|o| {
++        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
++    })
++    .unwrap_or_default()
++}
++
++impl Drop for Spike {
++    fn drop(&mut self) {
++        if std::thread::panicking() {
++            eprintln!("--- the spike gateway's log ---\n{}", logs());
++        }
++        // `SPIKE_KEEP=1` leaves the containers up, to look at them by hand.
++        if std::env::var_os("SPIKE_KEEP").is_none() {
++            docker(&["rm", "-sf", "agentgateway-spike", "spike-mock"]);
++        }
++    }
++}
++
++async fn script(which: &str, rules: Value) {
++    let status = http()
++        .post(format!("{HOOKS}/_script/{which}"))
++        .json(&rules)
++        .send()
++        .await
++        .unwrap()
++        .status();
++    assert_eq!(status, StatusCode::NO_CONTENT);
++}
++
++async fn seen(which: &str) -> Vec<Value> {
++    let all: Value = http()
++        .get(format!("{HOOKS}/_seen"))
++        .send()
++        .await
++        .unwrap()
++        .json()
++        .await
++        .unwrap();
++    all[which].as_array().cloned().unwrap_or_default()
++}
++
++/// The hooks' records of one kind once `enough` is true of them, or what they
++/// hold after 15 s: a record can be written after the client has its answer
++/// (the rate-limit call at the end of a request, for one).
++async fn seen_when(which: &str, enough: impl Fn(&[Value]) -> bool) -> Vec<Value> {
++    let start = Instant::now();
++    loop {
++        let found = seen(which).await;
++        if enough(&found) || start.elapsed() > Duration::from_secs(15) {
++            return found;
++        }
++        sleep(Duration::from_millis(200)).await;
++    }
++}
++
++/// What the hooks answer: a person and key, the MCP servers and tools the
++/// person may use, and the coding tool, as Sekisho's hooks would.
++fn hook_answer() -> Value {
++    json!([{ "headers": {
++        "x-sekisho-key": "key-1",
++        "x-sekisho-person": "person-1",
++        "x-sekisho-caller": "caller-1",
++        "x-sekisho-subject": "subject-1",
++        "x-sekisho-mcp": ",open,locked,",
++        "x-sekisho-mcp-tools": ",*,",
++        "x-sekisho-tool": "claude-code",
++    } }])
++}
++
++/// The stream guard gives each request an ID of its own.
++fn guard_gives_ids() -> Value {
++    json!([{ "phase": "requestHeaders", "metadata": { "sekisho_request": "req-{n}" } }])
++}
++
++// -------------------------------------------------------------- the OTLP sink
++
++/// One span as the sink recorded it, with the transport and the headers of the
++/// export that carried it.
++#[derive(Clone, Debug)]
++struct Span {
++    transport: String,
++    export_headers: Value,
++    span: Value,
++}
++
++impl Span {
++    fn attr(&self, name: &str) -> Option<&Value> {
++        self.span["attributes"].get(name)
++    }
++}
++
++async fn spans() -> Vec<Span> {
++    let records: Vec<Value> = http()
++        .get(format!("{MOCK}/_otlp/received"))
++        .send()
++        .await
++        .unwrap()
++        .json()
++        .await
++        .unwrap();
++    let mut spans = Vec::new();
++    for record in records {
++        for batch in record["batches"].as_array().into_iter().flatten() {
++            for span in batch["spans"].as_array().into_iter().flatten() {
++                spans.push(Span {
++                    transport: record["transport"].as_str().unwrap_or_default().into(),
++                    export_headers: record["headers"].clone(),
++                    span: span.clone(),
++                });
++            }
++        }
++    }
++    spans
++}
++
++/// The spans the sink holds once `enough` is true of them, or what it holds
++/// after 40 s (the exporter batches for about 5 s).
++async fn spans_when(enough: impl Fn(&[Span]) -> bool) -> Vec<Span> {
++    let start = Instant::now();
++    loop {
++        let found = spans().await;
++        if enough(&found) || start.elapsed() > Duration::from_secs(40) {
++            return found;
++        }
++        sleep(Duration::from_millis(500)).await;
++    }
++}
++
++fn show(spans: &[Span]) {
++    for s in spans {
++        println!(
++            "SPAN {} {} trace={} id={} parent={} attrs={}",
++            s.transport,
++            s.span["name"],
++            s.span["trace_id"],
++            s.span["span_id"],
++            s.span["parent_span_id"],
++            s.span["attributes"]
++        );
++    }
++}
++
++// ------------------------------------------------------------- the gateway config
++
++/// What the model route's `extAuthz` is shown beyond `authorization` and
++/// `origin`, for the spike (D227 tool, session IDs, address, trace).
++const SHOWN: [&str; 6] = [
++    "user-agent",
++    "x-sekisho-tool",
++    "x-claude-code-session-id",
++    "session-id",
++    "x-forwarded-for",
++    "traceparent",
++];
++
++fn include(base: &[&str]) -> Vec<String> {
++    base.iter()
++        .chain(SHOWN.iter())
++        .map(|name| (*name).to_owned())
++        .collect()
++}
++
++const MODEL_ROUTE_RULE: &str = concat!(
++    "request.method == 'POST'",
++    " && request.path.matches('^/env/[a-z0-9-]{1,63}/(anthropic/v1/messages(/count_tokens)?",
++    "|openai/v1/(chat/completions|responses)",
++    "|gemini/v1(alpha|beta)?/models/[A-Za-z0-9._-]+:(generateContent|streamGenerateContent|countTokens))$')",
++    " && request.pathAndQuery.matches('^[^?]*([?]beta=true|[?]alt=sse)?$')",
++);
++
++/// What `addRequestHeaders` adds on every route that asks `extAuthz`: the
++/// address the connection came from, which no client can set (D229).
++fn peer() -> Value {
++    json!({ "x-sekisho-peer": "source.address" })
++}
++
++/// Probes of what a rate-limit descriptor entry can be built from: each is a
++/// descriptor of its own, so that the ones that can't be evaluated are seen to
++/// be left out.
++const PROBES: [(&str, &str); 18] = [
++    ("p_ua", "request.headers[\"user-agent\"]"),
++    ("p_tool_header", "request.headers[\"x-sekisho-tool\"]"),
++    ("p_session", "request.headers[\"x-claude-code-session-id\"]"),
++    ("p_sid", "request.headers[\"session-id\"]"),
++    ("p_xff", "request.headers[\"x-forwarded-for\"]"),
++    ("p_traceparent", "request.headers[\"traceparent\"]"),
++    ("p_absent", "request.headers[\"x-spike-absent\"]"),
++    (
++        "p_absent_default",
++        "default(request.headers[\"x-spike-absent\"], \"\")",
++    ),
++    (
++        "p_absent_unknown",
++        "default(request.headers[\"x-spike-absent\"], \"unknown\")",
++    ),
++    (
++        "p_absent_in",
++        "\"x-spike-absent\" in request.headers ? request.headers[\"x-spike-absent\"] : \"\"",
++    ),
++    ("p_source", "source.address"),
++    ("p_peer_header", "request.headers[\"x-sekisho-peer\"]"),
++    ("p_authz_tool", "extauthz.tool"),
++    (
++        "p_authz_tool_default",
++        "default(extauthz.tool, \"unknown\")",
++    ),
++    ("p_authz_absent", "extauthz.nothing"),
++    ("p_authz_absent_default", "default(extauthz.nothing, \"\")"),
++    (
++        "p_xff_or_source",
++        "default(request.headers[\"x-forwarded-for\"], source.address)",
++    ),
++    ("p_request_id", "extproc.sekisho_request"),
++];
++
++fn llm_policies(probes: bool) -> Value {
++    let descriptor = |measure: &str, cost: Option<&str>| {
++        let mut d = json!({
++            "type": "tokens",
++            "entries": [
++                { "key": "env", "value": "metadata.sekisho_env" },
++                { "key": "key", "value": "extauthz.key" },
++                { "key": "person", "value": "extauthz.person" },
++                { "key": "secret", "value": "\"spike-secret\"" },
++                { "key": "model", "value": "llm.requestModel" },
++                { "key": "request", "value": "default(extproc.sekisho_request, \"\")" },
++                { "key": "measure", "value": format!("\"{measure}\"") },
++            ],
++        });
++        if let Some(cost) = cost {
++            d["cost"] = json!(cost);
++        }
++        d
++    };
++    let mut descriptors = vec![
++        descriptor("input", Some("llm.inputTokens")),
++        descriptor("cache_read", Some("llm.cachedInputTokens")),
++        descriptor("cache_write", Some("llm.cacheCreationInputTokens")),
++        descriptor("output", Some("llm.outputTokens")),
++        descriptor("catalog", Some("int(llm.cost.total * 1000000.0 + 0.5)")),
++        descriptor("prompt", None),
++    ];
++    if probes {
++        for (key, expression) in PROBES {
++            descriptors.push(json!({
++                "type": "tokens",
++                "entries": [{ "key": key, "value": expression }],
++            }));
++        }
++    }
++    let mut add = json!({
++        "x-sekisho-env": "request.path.split(\"/\")[2]",
++        "x-sekisho-model": "llm.requestModel",
++    });
++    add["x-sekisho-peer"] = peer()["x-sekisho-peer"].clone();
++    json!({
++        "extAuthz": {
++            "host": AUTHZ,
++            "protocol": { "http": {
++                "addRequestHeaders": add,
++                "metadata": {
++                    "key": "response.headers[\"x-sekisho-key\"]",
++                    "person": "response.headers[\"x-sekisho-person\"]",
++                    "tool": "response.headers[\"x-sekisho-tool\"]",
++                },
++            } },
++            "includeRequestHeaders": include(&["authorization", "origin"]),
++            "failureMode": "deny",
++        },
++        "authorization": { "rules": [{ "require": MODEL_ROUTE_RULE }] },
++        "remoteRateLimit": {
++            "host": GRPC,
++            "domain": "sekisho",
++            "failureMode": "failClosed",
++            "descriptors": descriptors,
++        },
++        "extProc": {
++            "host": GRPC,
++            "failureMode": "failClosed",
++            "processingOptions": {
++                "requestBodyMode": "none",
++                "responseBodyMode": "fullDuplexStreamed",
++            },
++        },
++        "transformations": { "request": {
++            "set": {
++                "x-sekisho-env": "request.path.split(\"/\")[2]",
++                ":path": "request.pathAndQuery.regexReplace(\"^/env/[a-z0-9-]+/(anthropic|openai|gemini)/\", \"/env/\")",
++            },
++            "remove": ["authorization", "x-api-key", "api-key", "x-goog-api-key",
++                       "x-sekisho-model", "x-sekisho-tool"],
++            "metadata": { "sekisho_env": "request.path.split(\"/\")[2]" },
++        } },
++    })
++}
++
++fn llm_block(probes: bool) -> Value {
++    json!({
++        "gateways": "sekisho",
++        "pathPrefix": "/env",
++        "policies": llm_policies(probes),
++        "providers": [{
++            "name": "mock",
++            "provider": { "custom": {
++                "providerOverride": "mock",
++                "formats": [{ "type": "completions" }],
++            } },
++            "params": { "baseUrl": "http://spike-mock:8000/v1", "tokenize": true },
++            "defaults": { "auth": { "key": "mock-provider-key" } },
++        }],
++        "models": [{
++            "id": "spike/mock-model",
++            "name": "mock-model",
++            "provider": { "reference": "mock" },
++            "matches": [{ "headers": [{ "name": "x-sekisho-env", "value": { "exact": "spike" } }] }],
++            "requestHeaders": { "remove": ["x-sekisho-env"] },
++        }],
++    })
++}
++
++fn mcp_routes() -> Vec<Value> {
++    let removed = [
++        "authorization",
++        "x-api-key",
++        "api-key",
++        "x-goog-api-key",
++        "cookie",
++        "proxy-authorization",
++        "x-sekisho-env",
++        "x-sekisho-person",
++        "x-sekisho-key",
++        "x-sekisho-model",
++        "x-sekisho-tool",
++    ];
++    let mut add = json!({ "x-sekisho-env": "\"spike\"" });
++    add["x-sekisho-peer"] = peer()["x-sekisho-peer"].clone();
++    let public = json!({
++        "name": "mcp-spike",
++        "gateways": "sekisho",
++        "matches": [{ "path": { "exact": "/env/spike/mcp" } }],
++        "policies": {
++            "extAuthz": {
++                "host": AUTHZ,
++                "protocol": { "http": {
++                    "addRequestHeaders": add,
++                    "metadata": {
++                        "subject": "response.headers[\"x-sekisho-subject\"]",
++                        "mcp": "response.headers[\"x-sekisho-mcp\"]",
++                        "tools": "default(response.headers[\"x-sekisho-mcp-tools\"], \"\")",
++                        "instructions": "default(response.headers[\"x-sekisho-instructions\"], \"\")",
++                    },
++                } },
++                "includeRequestHeaders": include(&[
++                    "authorization", "mcp-session-id", "mcp-protocol-version", "origin",
++                    "mcp-method", "mcp-name",
++                ]),
++                "includeRequestBody": { "maxRequestBytes": 32768, "allowPartialMessage": true },
++                "failureMode": "deny",
++            },
++            "extProc": {
++                "host": GRPC,
++                "failureMode": "failClosed",
++                "processingOptions": {
++                    "requestBodyMode": "buffered",
++                    "responseBodyMode": "fullDuplexStreamed",
++                },
++            },
++            "transformations": { "request": {
++                "remove": removed,
++                "set": {
++                    "x-sekisho-subject": "extauthz.subject",
++                    "x-sekisho-mcp": "extauthz.mcp",
++                    "x-sekisho-instructions": "extauthz.instructions",
++                    "x-sekisho-mcp-tools": "extauthz.tools",
++                },
++            } },
++        },
++        "backends": [{
++            "host": "127.0.0.1:3001",
++            "policies": { "http": { "version": "HTTP/1.1" } },
++        }],
++    });
++    let target = |name: &str, path: &str| {
++        json!({
++            "name": name,
++            "mcp": { "host": format!("http://spike-mock:8000/mcp/{path}") },
++            "condition": format!("(\",\" + request.headers[\"x-sekisho-mcp\"] + \",\").contains(\",{name},\")"),
++            "policies": { "requestHeaderModifier": { "remove": [
++                "x-sekisho-subject", "x-sekisho-mcp", "x-sekisho-instructions", "x-sekisho-mcp-tools",
++            ] } },
++        })
++    };
++    let inner = json!({
++        "name": "mcp-spike-inner",
++        "gateways": "inner",
++        "matches": [{ "path": { "exact": "/env/spike/mcp" } }],
++        "policies": {
++            "timeout": { "backendRequestTimeout": "300s" },
++            "mcpAuthorization": { "rules": ["true"] },
++        },
++        "backends": [{ "mcp": {
++            "targets": [target("open", "open"), target("locked", "locked/auth-calls")],
++            "prefixMode": "always",
++            "failureMode": "failOpen",
++            "sseKeepAlive": "1s",
++            "statefulMode": "stateful",
++        } }],
++    });
++    vec![public, inner]
++}
++
++fn a2a_routes() -> Vec<Value> {
++    let metadata = json!({
++        "key": "response.headers[\"x-sekisho-key\"]",
++        "person": "response.headers[\"x-sekisho-person\"]",
++        "caller": "response.headers[\"x-sekisho-caller\"]",
++    });
++    let authz = |body: bool| {
++        let mut authz = json!({
++            "host": AUTHZ,
++            "protocol": { "http": { "addRequestHeaders": peer(), "metadata": metadata } },
++            "includeRequestHeaders": include(&["authorization", "origin"]),
++            "failureMode": "deny",
++        });
++        if body {
++            authz["includeRequestBody"] = json!({ "maxRequestBytes": 262144 });
++        }
++        authz
++    };
++    let call = json!({
++        "name": "a2a.spike.x",
++        "gateways": "sekisho",
++        "matches": [{ "path": { "exact": "/env/spike/a2a/x" }, "method": "POST" }],
++        "policies": {
++            "extAuthz": authz(true),
++            "authorization": { "rules": [{
++                "require": "request.method == 'POST' && has(extauthz.person)",
++            }] },
++            "extProc": {
++                "host": GRPC,
++                "failureMode": "failClosed",
++                "processingOptions": {
++                    "requestBodyMode": "none",
++                    "responseBodyMode": "fullDuplexStreamed",
++                },
++            },
++            "a2a": {},
++            "transformations": { "request": {
++                "remove": ["authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie",
++                           "proxy-authorization", "x-sekisho-env", "x-sekisho-person",
++                           "x-sekisho-key", "x-sekisho-model", "x-sekisho-tool"],
++                "set": { "accept-encoding": "'identity'", "x-sekisho-caller": "extauthz.caller" },
++            } },
++            "urlRewrite": {
++                "authority": { "full": "spike-mock:8000" },
++                "path": { "full": "/a2a/x" },
++            },
++        },
++        "backends": [{ "host": "spike-mock:8000" }],
++    });
++    let card = json!({
++        "name": "a2a.spike.x.card",
++        "gateways": "sekisho",
++        "matches": [{
++            "path": { "exact": "/env/spike/a2a/x/.well-known/agent-card.json" },
++            "method": "GET",
++        }],
++        "policies": {
++            "extAuthz": authz(false),
++            "authorization": { "rules": [{
++                "require": "request.method == 'GET' && has(extauthz.person)",
++            }] },
++            "directResponse": { "status": 200, "body": "{\"name\":\"x\"}" },
++            "responseHeaderModifier": { "set": { "content-type": "application/json" } },
++        },
++    });
++    vec![call, card]
++}
++
++/// The spike's whole config: the model route, both MCP hops and the A2A
++/// routes, with `tracing` (the `frontendPolicies.tracing` block) if any.
++fn config(tracing: Option<Value>, probes: bool) -> Value {
++    let mut routes = mcp_routes();
++    routes.extend(a2a_routes());
++    let mut config = json!({
++        "config": { "dns": { "maxTtl": "5s" } },
++        "gateways": {
++            "sekisho": { "port": 3000 },
++            "inner": { "port": 3001, "bindAddress": "127.0.0.1" },
++        },
++        "llm": llm_block(probes),
++        "routes": routes,
++    });
++    if let Some(tracing) = tracing {
++        config["frontendPolicies"] = json!({ "tracing": tracing });
++    }
++    config
++}
++
++/// The trace channel as plan 6 means to configure it: the sink over `protocol`,
++/// with a key, every request traced (also one the client asked not to be) and
++/// the hook's request ID on the span.
++fn tracing(protocol: &str) -> Value {
++    let host = match protocol {
++        "grpc" => "spike-mock:4317",
++        _ => "spike-mock:8000",
++    };
++    json!({
++        "host": host,
++        "protocol": protocol,
++        "path": "/v1/traces",
++        "policies": { "backendAuth": { "key": OTLP_KEY } },
++        "randomSampling": true,
++        "parentNotSampled": true,
++        "attributes": {
++            "sekisho.request_id": "extproc.sekisho_request",
++            // What `extAuthz` answered, to see where that is readable too.
++            "sekisho.authz_person": "extauthz.person",
++            "sekisho.authz_subject": "extauthz.subject",
++        },
++    })
++}
++
++// ----------------------------------------------------------------- the calls
++
++/// A model call through the spike gateway.
++async fn model_call(extra: &[(&str, &str)]) -> StatusCode {
++    let mut request = http()
++        .post(format!("{GATEWAY}/env/spike/openai/v1/chat/completions"))
++        .bearer_auth("sek_spike_secret")
++        .json(&json!({ "model": "mock-model", "messages": [{ "role": "user", "content": "hi" }] }));
++    for (name, value) in extra {
++        request = request.header(*name, *value);
++    }
++    request.send().await.unwrap().status()
++}
++
++/// One MCP session on the spike gateway.
++struct Mcp {
++    session: Option<String>,
++    extra: Vec<(String, String)>,
++}
++
++impl Mcp {
++    fn new(extra: &[(&str, &str)]) -> Self {
++        Self {
++            session: None,
++            extra: extra
++                .iter()
++                .map(|(a, b)| ((*a).into(), (*b).into()))
++                .collect(),
++        }
++    }
++
++    async fn post(&mut self, method: &str, params: Value, id: i64) -> (StatusCode, Value) {
++        let mut message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
++        if id > 0 {
++            message["id"] = id.into();
++        }
++        let mut request = http()
++            .post(format!("{GATEWAY}/env/spike/mcp"))
++            .bearer_auth("sek_spike_secret")
++            .header("accept", "application/json, text/event-stream")
++            .header("mcp-protocol-version", OLD)
++            .header("mcp-method", method)
++            .json(&message);
++        if let Some(session) = &self.session {
++            request = request.header("mcp-session-id", session);
++        }
++        for (name, value) in &self.extra {
++            request = request.header(name, value);
++        }
++        let response = request.send().await.expect("the gateway answers");
++        let status = response.status();
++        if let Some(session) = response.headers().get("mcp-session-id") {
++            self.session = Some(session.to_str().unwrap().to_owned());
++        }
++        let body = if id > 0 {
++            mcp_answer(response, id).await
++        } else {
++            Value::Null
++        };
++        (status, body)
++    }
++
++    async fn initialize(&mut self) -> (StatusCode, Value) {
++        let params = json!({
++            "protocolVersion": OLD, "capabilities": {},
++            "clientInfo": { "name": "spike", "version": "1" }
++        });
++        let answer = self.post("initialize", params, 1).await;
++        self.post("notifications/initialized", json!({}), 0).await;
++        answer
++    }
++
++    async fn call(&mut self, tool: &str, text: &str) -> (StatusCode, Value) {
++        let params = json!({ "name": tool, "arguments": { "text": text } });
++        self.post("tools/call", params, 2).await
++    }
++}
++
++async fn a2a_call(text: &str, extra: &[(&str, &str)]) -> (StatusCode, Value) {
++    let mut request = http()
++        .post(format!("{GATEWAY}/env/spike/a2a/x"))
++        .bearer_auth("sek_spike_secret")
++        .json(&json!({
++            "jsonrpc": "2.0", "id": 1, "method": "SendMessage",
++            "params": { "message": { "role": "ROLE_USER", "messageId": "m1",
++                "parts": [{ "text": text }] } }
++        }));
++    for (name, value) in extra {
++        request = request.header(*name, *value);
++    }
++    let response = request.send().await.unwrap();
++    let status = response.status();
++    let text = response.text().await.unwrap();
++    (
++        status,
++        serde_json::from_str(&text).unwrap_or(Value::String(text)),
++    )
++}
++
++async fn a2a_card() -> StatusCode {
++    http()
++        .get(format!(
++            "{GATEWAY}/env/spike/a2a/x/.well-known/agent-card.json"
++        ))
++        .bearer_auth("sek_spike_secret")
++        .send()
++        .await
++        .unwrap()
++        .status()
++}
++
++// ---------------------------------------------------------------- helpers
++
++/// The request spans (the first span of a request in this gateway, with no
++/// parent in it) of `route`, as the gateway names it: `<namespace>/<route>`.
++fn on_route<'a>(spans: &'a [Span], route: &str) -> Vec<&'a Span> {
++    spans
++        .iter()
++        .filter(|s| s.attr("route").and_then(Value::as_str) == Some(route))
++        .collect()
++}
++
++/// Whether the sink holds a child of `parent`, in its trace, of this kind
++/// (`ExtAuthz`, `Llm`, ...).
++fn has_child(all: &[Span], parent: &Span, kind: &str) -> bool {
++    all.iter().any(|c| {
++        c.span["trace_id"] == parent.span["trace_id"]
++            && c.span["span_id"] != parent.span["span_id"]
++            && c.attr("agentgateway.outbound.subtype")
++                .and_then(Value::as_str)
++                == Some(kind)
++    })
++}
++
++/// The request ID the span carries, if it does.
++fn request_id(span: &Span) -> Option<&str> {
++    span.attr("sekisho.request_id").and_then(Value::as_str)
++}
++
++fn status_of(span: &Span) -> Option<u64> {
++    span.attr("http.response.status_code")
++        .and_then(Value::as_u64)
++}
++
++fn trace_of(traceparent: &str) -> &str {
++    traceparent.split('-').nth(1).unwrap_or_default()
++}
++
++const MODEL_ROUTE: &str = "internal/llm:request";
++const MCP_PUBLIC: &str = "default/mcp-spike";
++const MCP_INNER: &str = "default/mcp-spike-inner";
++const A2A_CALL: &str = "default/a2a.spike.x";
++const A2A_CARD: &str = "default/a2a.spike.x.card";
++
++// -------------------------------------------------------------------- Q1
++
++/// Question 1: is `extproc.sekisho_request` set on each route, readable in
++/// span attributes and in rate-limit descriptors, and the same on both MCP
++/// hops? The stand-in guard gives every request it sees an ID, as Sekisho's
++/// stream hook does on the model route (and as tasks 7 and 16 make it do on
++/// the others).
++///
++/// What differs from the plan: the ID exists only where `extProc` runs. The
++/// inner MCP route has no `extProc` (D309), so its span has no ID, and nor has
++/// the card route. The two MCP hops are one trace instead: the inner request's
++/// span is a child of the public hop's backend span, so a join is by trace ID.
++#[tokio::test]
++#[ignore = "needs the e2e image and agentgateway; see the module docs"]
++async fn spike_request_ids() {
++    let spike = Spike::start().await;
++    spike
++        .apply("ids", &config(Some(tracing("grpc")), true))
++        .await;
++    script("ext-authz", hook_answer()).await;
++    script("ext-proc", guard_gives_ids()).await;
++    spike.forget().await;
++
++    assert_eq!(model_call(&[]).await, StatusCode::OK);
++    // The call at the request's end is made after the client has its answer.
++    let rls = seen_when("rls", |r| r.len() >= 2).await;
++
++    let mut mcp = Mcp::new(&[]);
++    assert_eq!(mcp.initialize().await.0, StatusCode::OK);
++    assert_eq!(mcp.post("tools/list", json!({}), 2).await.0, StatusCode::OK);
++    assert_eq!(mcp.call("open_echo", "hello").await.0, StatusCode::OK);
++    // The server refuses a `tools/call` (401, D262).
++    assert_eq!(
++        mcp.call("locked_echo", "hello").await.0,
++        StatusCode::UNAUTHORIZED
++    );
++
++    assert_eq!(a2a_call("done:hi", &[]).await.0, StatusCode::OK);
++    assert_eq!(a2a_card().await, StatusCode::OK);
++    let guard = seen_when("extProc", |g| {
++        g.iter().any(|r| {
++            r["phase"] == "responseHeaders"
++                && r["path"] == "/env/spike/mcp"
++                && r["headers"][":status"] == "401"
++        })
++    })
++    .await;
++
++    // 1 model, 5 MCP (initialize, initialized, list, two calls), 1 A2A call,
++    // 1 card.
++    let found = spans_when(|s| {
++        on_route(s, MODEL_ROUTE).len() == 1
++            && on_route(s, MCP_PUBLIC).len() == 5
++            && on_route(s, MCP_INNER).len() == 5
++            && on_route(s, A2A_CALL).len() == 1
++            && on_route(s, A2A_CARD).len() == 1
++    })
++    .await;
++    show(&found);
++
++    // The model route: in the span and in every charge descriptor (the ones
++    // that name the environment) of both calls to the rate-limit service, the
++    // one at the request's start and the one at its end. The probe
++    // descriptors, of one entry each, don't carry it.
++    let model = on_route(&found, MODEL_ROUTE);
++    assert_eq!(model.len(), 1, "one request span per request");
++    let id = request_id(model[0]).expect("the model route's span has the ID");
++    assert!(id.starts_with("req-"), "{id}");
++    assert_eq!(
++        rls.len(),
++        2,
++        "the rate-limit service is called at the start and at the end"
++    );
++    for call in &rls {
++        let mut charges = 0;
++        for descriptor in call["descriptors"].as_array().unwrap() {
++            let entries = descriptor["entries"].as_array().unwrap();
++            if entries.iter().any(|e| e["key"] == "env") {
++                charges += 1;
++                let carried: Vec<&Value> = entries
++                    .iter()
++                    .filter(|e| e["key"] == "request")
++                    .map(|e| &e["value"])
++                    .collect();
++                assert_eq!(carried, [&json!(id)], "{descriptor}");
++            }
++        }
++        assert!(charges >= 1, "{call}");
++    }
++
++    // The public MCP hop: an ID on each of the five requests. The stand-in
++    // guard numbers each guard stream, so five distinct IDs show that each
++    // request had a stream of its own, not that the gateway makes IDs.
++    let public = on_route(&found, MCP_PUBLIC);
++    let mut ids: Vec<&str> = public
++        .iter()
++        .map(|s| request_id(s).expect("the public hop's span has the ID"))
++        .collect();
++    ids.sort_unstable();
++    ids.dedup();
++    assert_eq!(ids.len(), 5, "{ids:?}");
++
++    // The inner hop has no `extProc`, so no ID (this differs from a plan that
++    // takes it from either hop), but it is in the public hop's trace, as a
++    // child of the public hop's backend span.
++    let inner = on_route(&found, MCP_INNER);
++    for span in &inner {
++        assert_eq!(request_id(span), None, "the inner route has no guard");
++        let hop = public
++            .iter()
++            .find(|p| p.span["trace_id"] == span.span["trace_id"])
++            .expect("the same trace ID on both hops");
++        let backend = found
++            .iter()
++            .find(|c| c.span["span_id"] == span.span["parent_span_id"])
++            .expect("the inner span's parent is in the sink");
++        assert_eq!(backend.span["trace_id"], hop.span["trace_id"]);
++        assert_eq!(backend.span["parent_span_id"], hop.span["span_id"]);
++        assert_eq!(
++            backend.attr("agentgateway.outbound.subtype"),
++            Some(&json!("Http"))
++        );
++    }
++
++    // Which hop sees the server's real status: the server's 401 is the inner
++    // request's status, and the public hop (the only one with a guard) sees it
++    // too, in the response headers its `ext_proc` is sent.
++    let refused: Vec<&&Span> = public
++        .iter()
++        .filter(|s| status_of(s) == Some(401))
++        .collect();
++    assert_eq!(refused.len(), 1);
++    assert_eq!(
++        inner.iter().filter(|s| status_of(s) == Some(401)).count(),
++        1
++    );
++    assert!(
++        guard.iter().any(|r| r["phase"] == "responseHeaders"
++            && r["path"] == "/env/spike/mcp"
++            && r["headers"][":status"] == "401"),
++        "the public hop's guard is sent the server's 401"
++    );
++
++    // The A2A call route has it, the card route (no `extProc`) has none.
++    let call = on_route(&found, A2A_CALL);
++    assert!(request_id(call[0]).is_some());
++    assert_eq!(request_id(on_route(&found, A2A_CARD)[0]), None);
++
++    // What `extAuthz` answered is a span attribute wherever `extAuthz` ran,
++    // the card route and the public MCP hop included, and nowhere else: the
++    // inner hop is a request of its own that `extAuthz` never saw. So an ID
++    // that `extAuthz` made (as metadata) would reach the card route's span,
++    // which the guard's can't.
++    fn person(span: &Span) -> Option<&str> {
++        span.attr("sekisho.authz_person").and_then(Value::as_str)
++    }
++    for route in [MODEL_ROUTE, A2A_CALL, A2A_CARD] {
++        for span in on_route(&found, route) {
++            assert_eq!(person(span), Some("person-1"), "{route}");
++        }
++    }
++    // The MCP hop's hook answers a subject, not a person.
++    for span in on_route(&found, MCP_PUBLIC) {
++        assert_eq!(
++            span.attr("sekisho.authz_subject").and_then(Value::as_str),
++            Some("subject-1")
++        );
++    }
++    for span in &inner {
++        assert_eq!(person(span), None);
++    }
++}
++
++// -------------------------------------------------------------------- Q2
++
++/// What a coding tool sends, and a forged address.
++const CLIENT: [(&str, &str); 7] = [
++    ("user-agent", "spike-agent/1.0"),
++    ("x-sekisho-tool", "claude-code"),
++    ("x-claude-code-session-id", "sess-123"),
++    ("session-id", "sid-9"),
++    ("x-forwarded-for", "203.0.113.9"),
++    (
++        "traceparent",
++        "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
++    ),
++    ("x-sekisho-peer", "forged"),
++];
++
++fn last_by_path(records: &[Value], path: &str) -> Value {
++    records
++        .iter()
++        .rev()
++        .find(|r| r["path"] == path)
++        .cloned()
++        .unwrap_or(Value::Null)
++}
++
++/// The one-entry probe descriptors of a call to the rate-limit service: key
++/// to value, for the ones the gateway built.
++fn probes_of(call: &Value) -> Vec<(String, String)> {
++    call["descriptors"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|d| d["entries"].as_array().unwrap().len() == 1)
++        .map(|d| {
++            (
++                d["entries"][0]["key"].as_str().unwrap().to_owned(),
++                d["entries"][0]["value"].as_str().unwrap().to_owned(),
++            )
++        })
++        .collect()
++}
++
++async fn upstream_headers(url: String) -> Value {
++    let all: Vec<Value> = http().get(url).send().await.unwrap().json().await.unwrap();
++    all.last().map_or(Value::Null, |r| r["headers"].clone())
++}
++
++/// Question 2: which headers the hook is shown, and what a descriptor entry
++/// can be built from.
++///
++/// What differs from the plan: `x-sekisho-peer` from `addRequestHeaders` is
++/// sent to the hook only and replaces the client's copy there, but the
++/// client's copy is still on the request that goes on (to `ext_proc`, to the
++/// provider, MCP server or agent, and into descriptors), so the transformation
++/// must remove it. A descriptor built from an absent header is left out
++/// silently (D228); `default(<expression>, "")` and `"name" in
++/// request.headers ? ... : ...` both give a value instead. `x-sekisho-tool`,
++/// which the transformation removes, is absent in descriptors too, so a charge
++/// reads the tool from the hook's answer (`extauthz.tool`).
++#[tokio::test]
++#[ignore = "needs the e2e image and agentgateway; see the module docs"]
++async fn spike_hook_headers() {
++    let spike = Spike::start().await;
++    spike.apply("headers", &config(None, true)).await;
++    script("ext-authz", hook_answer()).await;
++    script("ext-proc", guard_gives_ids()).await;
++    spike.forget().await;
++
++    // Every header, on each kind of route.
++    assert_eq!(model_call(&CLIENT).await, StatusCode::OK);
++    let mut mcp = Mcp::new(&CLIENT);
++    mcp.initialize().await;
++    assert_eq!(mcp.call("open_echo", "hello").await.0, StatusCode::OK);
++    assert_eq!(a2a_call("done:hi", &CLIENT).await.0, StatusCode::OK);
++
++    let authz = seen("authz").await;
++    for path in [
++        "/env/spike/openai/v1/chat/completions",
++        "/env/spike/mcp",
++        "/env/spike/a2a/x",
++    ] {
++        let shown = &last_by_path(&authz, path)["headers"];
++        for (name, sent) in CLIENT {
++            match name {
++                // Overwritten by the gateway's own, for the hook only.
++                "x-sekisho-peer" => {
++                    let peer = shown[name].as_str().expect("the hook is shown the peer");
++                    assert!(peer.parse::<std::net::IpAddr>().is_ok(), "{path}: {peer}");
++                }
++                // The client's trace and a span of the gateway's.
++                "traceparent" => assert_eq!(
++                    trace_of(shown[name].as_str().unwrap()),
++                    trace_of(sent),
++                    "{path}"
++                ),
++                _ => assert_eq!(shown[name], sent, "{path}: {name}"),
++            }
++        }
++        // The hook is shown no header it didn't ask for.
++        assert!(shown.get("cookie").is_none());
++    }
++
++    // The client's copy of the peer header goes on to the upstream: the
++    // transformation has to remove it (tasks 4 and 6).
++    let model = upstream_headers(format!("{MOCK}/_requests")).await;
++    let mcp_up = upstream_headers(format!("{MOCK}/mcp-requests/open")).await;
++    let a2a_up = upstream_headers(format!("{MOCK}/a2a-requests/x")).await;
++    for (what, headers) in [("model", &model), ("mcp", &mcp_up), ("a2a", &a2a_up)] {
++        assert_eq!(headers["x-sekisho-peer"], "forged", "{what}");
++        // The tool header is removed on every route, as it is today.
++        assert!(headers.get("x-sekisho-tool").is_none(), "{what}");
++    }
++
++    // And to the stream guard, in the request-headers phase of each route.
++    let guard = seen("extProc").await;
++    for path in [
++        "/env/spike/openai/v1/chat/completions",
++        "/env/spike/mcp",
++        "/env/spike/a2a/x",
++    ] {
++        let phase = guard
++            .iter()
++            .rev()
++            .find(|r| r["phase"] == "requestHeaders" && r["path"] == path)
++            .unwrap_or_else(|| panic!("the guard saw no request on {path}"));
++        assert_eq!(phase["headers"]["x-sekisho-peer"], "forged", "{path}");
++    }
++
++    // Descriptors on the request's first call to the rate-limit service
++    // (made at the request's start, before the client has any answer).
++    let rls = seen("rls").await;
++    let probes = probes_of(&rls[0]);
++    let value = |key: &str| {
++        probes
++            .iter()
++            .find(|(k, _)| k == key)
++            .map(|(_, v)| v.as_str())
++    };
++    assert_eq!(value("p_ua"), Some("spike-agent/1.0"));
++    assert_eq!(value("p_session"), Some("sess-123"));
++    assert_eq!(value("p_sid"), Some("sid-9"));
++    assert_eq!(value("p_xff"), Some("203.0.113.9"));
++    assert_eq!(
++        trace_of(value("p_traceparent").unwrap()),
++        trace_of(CLIENT[5].1)
++    );
++    assert_eq!(value("p_xff_or_source"), Some("203.0.113.9"));
++    // The address of the connection, no port.
++    assert!(
++        value("p_source")
++            .unwrap()
++            .parse::<std::net::IpAddr>()
++            .is_ok()
++    );
++    // From the hook's answer, not from the header the transformation removed.
++    assert_eq!(value("p_authz_tool"), Some("claude-code"));
++    assert_eq!(value("p_authz_tool_default"), Some("claude-code"));
++    assert_eq!(
++        value("p_tool_header"),
++        None,
++        "removed before descriptors are built"
++    );
++    // The client's forged copy is what a descriptor sees of the peer header.
++    assert_eq!(value("p_peer_header"), Some("forged"));
++    // An entry that can't be evaluated leaves its descriptor out (D228); a
++    // default doesn't.
++    assert_eq!(value("p_absent"), None);
++    assert_eq!(value("p_authz_absent"), None);
++    assert_eq!(value("p_absent_default"), Some(""));
++    assert_eq!(value("p_absent_unknown"), Some("unknown"));
++    assert_eq!(value("p_absent_in"), Some(""));
++    assert_eq!(value("p_authz_absent_default"), Some(""));
++
++    // A client that sends none of them: the hook is shown none, and the
++    // defaults still give values.
++    spike.forget().await;
++    assert_eq!(model_call(&[]).await, StatusCode::OK);
++    let authz = seen("authz").await;
++    let shown = &last_by_path(&authz, "/env/spike/openai/v1/chat/completions")["headers"];
++    for name in [
++        "user-agent",
++        "x-sekisho-tool",
++        "x-claude-code-session-id",
++        "session-id",
++        "x-forwarded-for",
++    ] {
++        assert!(shown.get(name).is_none(), "{name}");
++    }
++    let probes = probes_of(&seen("rls").await[0]);
++    let value = |key: &str| {
++        probes
++            .iter()
++            .find(|(k, _)| k == key)
++            .map(|(_, v)| v.as_str())
++    };
++    assert_eq!(value("p_ua"), None);
++    assert_eq!(value("p_session"), None);
++    assert_eq!(value("p_xff"), None);
++    assert_eq!(value("p_xff_or_source"), value("p_source"));
++    assert_eq!(value("p_absent_default"), Some(""));
++}
++
++// -------------------------------------------------------------------- Q3
++
++const SAMPLED: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
++const UNSAMPLED: &str = "00-1bf7651916cd43dd8448eb211c80319d-c7ad6b7169203331-00";
++
++/// Question 3: the trace channel, over gRPC and over HTTP, with the key set
++/// in `policies.backendAuth`, every request sampled, also one the client
++/// asked not to be traced, and the ID on the span.
++///
++/// What it shows: `backendAuth.key` reaches the channel as `authorization:
++/// Bearer <key>` on both protocols. Each request has one request span (parent
++/// the client's own span, when it sent a `traceparent`), carrying the ID, with
++/// the child spans that end before it (`ExtAuthz`, the call out) flushed beside
++/// it; the ones that end after it (`ExtProc`, the rate-limit call at the end)
++/// are mostly missing. The hooks are sent the request's trace ID, with a
++/// span ID of their own and the sampled flag set, whatever the client sent.
++#[tokio::test]
++#[ignore = "needs the e2e image and agentgateway; see the module docs"]
++async fn spike_trace_channel() {
++    let spike = Spike::start().await;
++    script("ext-authz", hook_answer()).await;
++    script("ext-proc", guard_gives_ids()).await;
++    for protocol in ["grpc", "http"] {
++        spike
++            .apply(protocol, &config(Some(tracing(protocol)), false))
++            .await;
++        spike.forget().await;
++        for extra in [
++            vec![],
++            vec![("traceparent", SAMPLED)],
++            vec![("traceparent", UNSAMPLED)],
++        ] {
++            assert_eq!(model_call(&extra).await, StatusCode::OK);
++        }
++        let mut mcp = Mcp::new(&[]);
++        mcp.initialize().await;
++        assert_eq!(mcp.call("open_echo", "hello").await.0, StatusCode::OK);
++
++        // Wait for the request spans and for the children that end before
++        // them: they can go out in a later batch than their request's span.
++        let found = spans_when(|s| {
++            on_route(s, MODEL_ROUTE).len() == 3
++                && on_route(s, MCP_PUBLIC).len() == 3
++                && on_route(s, MCP_INNER).len() == 3
++                && on_route(s, MODEL_ROUTE)
++                    .iter()
++                    .all(|r| ["ExtAuthz", "Llm"].iter().all(|k| has_child(s, r, k)))
++        })
++        .await;
++        println!("== {protocol}");
++        show(&found);
++
++        // The key, on every export, over either protocol.
++        assert!(!found.is_empty());
++        let transports: Vec<&str> = found.iter().map(|s| s.transport.as_str()).collect();
++        assert!(transports.iter().all(|t| *t == protocol), "{transports:?}");
++        for span in &found {
++            assert_eq!(
++                span.export_headers["authorization"],
++                format!("Bearer {OTLP_KEY}"),
++                "{protocol}"
++            );
++            // Uncompressed: the exporter sets no encoding by default.
++            for name in ["content-encoding", "grpc-encoding"] {
++                assert!(
++                    span.export_headers.get(name).is_none(),
++                    "{protocol}: {name}"
++                );
++            }
++        }
++
++        // One request span for each request, with the ID, also when the
++        // client asked for no tracing.
++        let model = on_route(&found, MODEL_ROUTE);
++        assert_eq!(model.len(), 3, "{protocol}");
++        for span in &model {
++            assert!(request_id(span).is_some(), "{protocol}");
++        }
++        // With no `traceparent` the gateway starts a trace of its own.
++        let own: Vec<&&Span> = model
++            .iter()
++            .filter(|s| {
++                s.span["trace_id"] != trace_of(SAMPLED) && s.span["trace_id"] != trace_of(UNSAMPLED)
++            })
++            .collect();
++        assert_eq!(own.len(), 1, "{protocol}");
++        assert_eq!(own[0].span["parent_span_id"], "");
++        let by_trace = |traceparent: &str| {
++            model
++                .iter()
++                .find(|s| s.span["trace_id"] == trace_of(traceparent))
++                .unwrap_or_else(|| panic!("no span in the trace of {traceparent}"))
++        };
++        // The client's span is the parent.
++        assert_eq!(by_trace(SAMPLED).span["parent_span_id"], "b7ad6b7169203331");
++        assert_eq!(
++            by_trace(UNSAMPLED).span["parent_span_id"],
++            "c7ad6b7169203331"
++        );
++
++        // The hooks are sent the span's trace, as a sampled one.
++        let authz = seen("authz").await;
++        let models: Vec<&Value> = authz
++            .iter()
++            .filter(|r| r["path"] == "/env/spike/openai/v1/chat/completions")
++            .collect();
++        assert_eq!(models.len(), 3);
++        // Matched to the spans by trace ID, not by position: the exporter
++        // doesn't promise request order. The three requests have three
++        // traces, so each span has exactly one record of each hook.
++        let span_traces: Vec<&str> = model
++            .iter()
++            .map(|s| s.span["trace_id"].as_str().unwrap())
++            .collect();
++        let mut sent_traces: Vec<&str> = Vec::new();
++        for record in &models {
++            let sent = record["headers"]["traceparent"].as_str().unwrap();
++            assert!(
++                span_traces.contains(&trace_of(sent)),
++                "{sent} is in none of the request spans' traces"
++            );
++            assert!(sent.ends_with("-01"), "{sent}");
++            sent_traces.push(trace_of(sent));
++        }
++        sent_traces.sort_unstable();
++        sent_traces.dedup();
++        assert_eq!(sent_traces.len(), 3, "{protocol}: one trace per request");
++        let guard = seen("extProc").await;
++        let guard_requests: Vec<&Value> = guard
++            .iter()
++            .filter(|r| {
++                r["phase"] == "requestHeaders"
++                    && r["path"] == "/env/spike/openai/v1/chat/completions"
++            })
++            .collect();
++        assert_eq!(guard_requests.len(), 3, "{protocol}");
++        for record in guard_requests {
++            let sent = record["headers"]["traceparent"].as_str().unwrap();
++            assert!(
++                sent_traces.contains(&trace_of(sent)),
++                "{sent}: the guard is sent a trace the hook wasn't"
++            );
++        }
++
++        // The children are flushed beside each request span.
++        for span in &model {
++            let children: Vec<&Span> = found
++                .iter()
++                .filter(|c| {
++                    c.span["trace_id"] == span.span["trace_id"]
++                        && c.span["span_id"] != span.span["span_id"]
++                })
++                .collect();
++            let kinds: Vec<&str> = children
++                .iter()
++                .filter_map(|c| {
++                    c.attr("agentgateway.outbound.subtype")
++                        .and_then(Value::as_str)
++                })
++                .collect();
++            // Only the children that end before the request's span does are
++            // sure to be there (the hook's check, the call to the provider).
++            // The stream guard's span and the rate-limit call at the end of
++            // the request end after it and are exported only some of the
++            // time: no task may count on them (one run exported the guard's
++            // span for one request in six).
++            for kind in ["ExtAuthz", "Llm"] {
++                assert!(kinds.contains(&kind), "{protocol}: {kinds:?}");
++            }
++        }
++
++        // MCP: the public hop's request span has the ID, and the inner hop is
++        // in its trace.
++        for span in on_route(&found, MCP_PUBLIC) {
++            assert!(request_id(span).is_some());
++            assert!(
++                on_route(&found, MCP_INNER)
++                    .iter()
++                    .any(|i| i.span["trace_id"] == span.span["trace_id"])
++            );
++        }
++    }
++}
+diff --git a/crates/sekisho-testkit/build.rs b/crates/sekisho-testkit/build.rs
+new file mode 100644
+index 0000000..c0dd5e9
+--- /dev/null
++++ b/crates/sekisho-testkit/build.rs
+@@ -0,0 +1,17 @@
++//! Generates the OTLP trace receiver's types from `proto/`, a subset of
++//! opentelemetry-proto v1.12.0 (see the files), for the mock's OTLP sink.
++//!
++//! `protox` compiles the protos in Rust, so no `protoc` is needed.
++
++fn main() -> Result<(), Box<dyn std::error::Error>> {
++    println!("cargo:rerun-if-changed=proto");
++    let descriptors = protox::compile(
++        ["opentelemetry/proto/collector/trace/v1/trace_service.proto"],
++        ["proto"],
++    )?;
++    tonic_prost_build::configure()
++        .build_server(true)
++        .build_client(false)
++        .compile_fds(descriptors)?;
++    Ok(())
++}
+diff --git a/crates/sekisho-testkit/src/otlp.rs b/crates/sekisho-testkit/src/otlp.rs
+new file mode 100644
+index 0000000..0bb37fe
+--- /dev/null
++++ b/crates/sekisho-testkit/src/otlp.rs
+@@ -0,0 +1,192 @@
++//! An OTLP trace sink, to see what agentgateway exports (plan 6, task 2):
++//! OTLP/gRPC (`TraceService/Export`, served by [`Sink::grpc_service`]) and
++//! OTLP/HTTP (`POST /v1/traces`, protobuf), the same way.
++//!
++//! Each export is kept whole as it arrived: its transport, the request's
++//! headers (so a test sees whether the `authorization` of the tracing
++//! policy's `backendAuth` came), the resource's attributes and each span's
++//! name, IDs, kind, status and attributes. `GET /_otlp/received` lists them,
++//! oldest first, and `DELETE /_otlp/received` empties the list.
++
++use std::sync::{Arc, Mutex};
++
++use axum::Router;
++use axum::body::Bytes;
++use axum::extract::State;
++use axum::http::{HeaderMap, StatusCode, header};
++use axum::response::{IntoResponse, Response};
++use axum::routing::get;
++use prost::Message;
++use serde_json::{Map, Value, json};
++use tonic::{Request, Status};
++
++/// The generated types, nested by package as they expect.
++#[allow(clippy::all, clippy::pedantic, missing_docs)]
++pub mod proto {
++    pub mod opentelemetry {
++        pub mod proto {
++            pub mod common {
++                pub mod v1 {
++                    tonic::include_proto!("opentelemetry.proto.common.v1");
++                }
++            }
++            pub mod resource {
++                pub mod v1 {
++                    tonic::include_proto!("opentelemetry.proto.resource.v1");
++                }
++            }
++            pub mod trace {
++                pub mod v1 {
++                    tonic::include_proto!("opentelemetry.proto.trace.v1");
++                }
++            }
++            pub mod collector {
++                pub mod trace {
++                    pub mod v1 {
++                        tonic::include_proto!("opentelemetry.proto.collector.trace.v1");
++                    }
++                }
++            }
++        }
++    }
++}
++
++use proto::opentelemetry::proto::collector::trace::v1::trace_service_server::{
++    TraceService, TraceServiceServer,
++};
++use proto::opentelemetry::proto::collector::trace::v1::{
++    ExportTraceServiceRequest, ExportTraceServiceResponse,
++};
++use proto::opentelemetry::proto::common::v1::{AnyValue, KeyValue, any_value};
++
++/// What was exported, oldest first.
++#[derive(Clone, Default)]
++pub struct Sink(Arc<Mutex<Vec<Value>>>);
++
++impl Sink {
++    /// The routes: the HTTP export and the list of what was received.
++    pub fn router(&self) -> Router {
++        Router::new()
++            .route("/v1/traces", axum::routing::post(export_http))
++            .route("/_otlp/received", get(received).delete(clear))
++            .with_state(self.clone())
++    }
++
++    /// The gRPC service, for a tonic server on `:4317`.
++    pub fn grpc_service(&self) -> TraceServiceServer<Grpc> {
++        TraceServiceServer::new(Grpc(self.clone()))
++    }
++
++    fn record(&self, transport: &str, headers: &HeaderMap, request: &ExportTraceServiceRequest) {
++        let headers: Map<String, Value> = headers
++            .iter()
++            .map(|(k, v)| {
++                (
++                    k.to_string(),
++                    json!(String::from_utf8_lossy(v.as_bytes()).into_owned()),
++                )
++            })
++            .collect();
++        let batches: Vec<Value> = request
++            .resource_spans
++            .iter()
++            .map(|resource| {
++                let attributes = resource
++                    .resource
++                    .as_ref()
++                    .map(|r| attributes(&r.attributes))
++                    .unwrap_or_default();
++                let spans: Vec<Value> = resource
++                    .scope_spans
++                    .iter()
++                    .flat_map(|scope| &scope.spans)
++                    .map(|span| {
++                        json!({
++                            "name": span.name,
++                            "trace_id": hex(&span.trace_id),
++                            "span_id": hex(&span.span_id),
++                            "parent_span_id": hex(&span.parent_span_id),
++                            "kind": span.kind,
++                            "start_unix_nano": span.start_time_unix_nano,
++                            "end_unix_nano": span.end_time_unix_nano,
++                            "status_code": span.status.as_ref().map(|s| s.code),
++                            "status_message": span.status.as_ref().map(|s| s.message.clone()),
++                            "flags": span.flags,
++                            "attributes": attributes_of(&span.attributes),
++                        })
++                    })
++                    .collect();
++                json!({ "resource": attributes, "spans": spans })
++            })
++            .collect();
++        self.0.lock().unwrap().push(json!({
++            "transport": transport,
++            "headers": headers,
++            "batches": batches,
++        }));
++    }
++}
++
++fn attributes(list: &[KeyValue]) -> Map<String, Value> {
++    list.iter()
++        .map(|kv| (kv.key.clone(), kv.value.as_ref().map_or(Value::Null, value)))
++        .collect()
++}
++
++fn attributes_of(list: &[KeyValue]) -> Value {
++    Value::Object(attributes(list))
++}
++
++fn value(v: &AnyValue) -> Value {
++    match &v.value {
++        Some(any_value::Value::StringValue(s)) => json!(s),
++        Some(any_value::Value::BoolValue(b)) => json!(b),
++        Some(any_value::Value::IntValue(i)) => json!(i),
++        Some(any_value::Value::DoubleValue(d)) => json!(d),
++        Some(any_value::Value::ArrayValue(a)) => Value::Array(a.values.iter().map(value).collect()),
++        Some(any_value::Value::KvlistValue(l)) => Value::Object(attributes(&l.values)),
++        Some(any_value::Value::BytesValue(b)) => json!(hex(b)),
++        None => Value::Null,
++    }
++}
++
++fn hex(bytes: &[u8]) -> String {
++    bytes.iter().map(|b| format!("{b:02x}")).collect()
++}
++
++async fn received(State(sink): State<Sink>) -> axum::Json<Vec<Value>> {
++    axum::Json(sink.0.lock().unwrap().clone())
++}
++
++async fn clear(State(sink): State<Sink>) -> StatusCode {
++    sink.0.lock().unwrap().clear();
++    StatusCode::NO_CONTENT
++}
++
++async fn export_http(State(sink): State<Sink>, headers: HeaderMap, body: Bytes) -> Response {
++    match ExportTraceServiceRequest::decode(body) {
++        Ok(request) => {
++            sink.record("http", &headers, &request);
++            (
++                [(header::CONTENT_TYPE, "application/x-protobuf")],
++                ExportTraceServiceResponse::default().encode_to_vec(),
++            )
++                .into_response()
++        }
++        Err(e) => (StatusCode::BAD_REQUEST, format!("not OTLP protobuf: {e}")).into_response(),
++    }
++}
++
++pub struct Grpc(Sink);
++
++#[tonic::async_trait]
++impl TraceService for Grpc {
++    async fn export(
++        &self,
++        request: Request<ExportTraceServiceRequest>,
++    ) -> Result<tonic::Response<ExportTraceServiceResponse>, Status> {
++        let headers = request.metadata().clone().into_headers();
++        self.0.record("grpc", &headers, request.get_ref());
++        Ok(tonic::Response::new(ExportTraceServiceResponse::default()))
++    }
++}
+diff --git a/crates/sekisho-testkit/proto/opentelemetry/proto/collector/trace/v1/trace_service.proto b/crates/sekisho-testkit/proto/opentelemetry/proto/collector/trace/v1/trace_service.proto
+new file mode 100644
+index 0000000..59ba5e5
+--- /dev/null
++++ b/crates/sekisho-testkit/proto/opentelemetry/proto/collector/trace/v1/trace_service.proto
+@@ -0,0 +1,24 @@
++// OpenTelemetry's trace_service.proto (opentelemetry-proto v1.12.0).
++
++syntax = "proto3";
++
++package opentelemetry.proto.collector.trace.v1;
++
++import "opentelemetry/proto/trace/v1/trace.proto";
++
++service TraceService {
++  rpc Export(ExportTraceServiceRequest) returns (ExportTraceServiceResponse) {}
++}
++
++message ExportTraceServiceRequest {
++  repeated opentelemetry.proto.trace.v1.ResourceSpans resource_spans = 1;
++}
++
++message ExportTraceServiceResponse {
++  ExportTracePartialSuccess partial_success = 1;
++}
++
++message ExportTracePartialSuccess {
++  int64 rejected_spans = 1;
++  string error_message = 2;
++}
+diff --git a/crates/sekisho-testkit/proto/opentelemetry/proto/common/v1/common.proto b/crates/sekisho-testkit/proto/opentelemetry/proto/common/v1/common.proto
+new file mode 100644
+index 0000000..314c0a6
+--- /dev/null
++++ b/crates/sekisho-testkit/proto/opentelemetry/proto/common/v1/common.proto
+@@ -0,0 +1,39 @@
++// A subset of OpenTelemetry's common.proto (opentelemetry-proto v1.12.0, the
++// field numbers unchanged), enough to read the spans agentgateway exports.
++// Fields left out are skipped when a message is decoded.
++
++syntax = "proto3";
++
++package opentelemetry.proto.common.v1;
++
++message AnyValue {
++  oneof value {
++    string string_value = 1;
++    bool bool_value = 2;
++    int64 int_value = 3;
++    double double_value = 4;
++    ArrayValue array_value = 5;
++    KeyValueList kvlist_value = 6;
++    bytes bytes_value = 7;
++  }
++}
++
++message ArrayValue {
++  repeated AnyValue values = 1;
++}
++
++message KeyValueList {
++  repeated KeyValue values = 1;
++}
++
++message KeyValue {
++  string key = 1;
++  AnyValue value = 2;
++}
++
++message InstrumentationScope {
++  string name = 1;
++  string version = 2;
++  repeated KeyValue attributes = 3;
++  uint32 dropped_attributes_count = 4;
++}
+diff --git a/crates/sekisho-testkit/proto/opentelemetry/proto/resource/v1/resource.proto b/crates/sekisho-testkit/proto/opentelemetry/proto/resource/v1/resource.proto
+new file mode 100644
+index 0000000..4460257
+--- /dev/null
++++ b/crates/sekisho-testkit/proto/opentelemetry/proto/resource/v1/resource.proto
+@@ -0,0 +1,12 @@
++// A subset of OpenTelemetry's resource.proto (opentelemetry-proto v1.12.0).
++
++syntax = "proto3";
++
++package opentelemetry.proto.resource.v1;
++
++import "opentelemetry/proto/common/v1/common.proto";
++
++message Resource {
++  repeated opentelemetry.proto.common.v1.KeyValue attributes = 1;
++  uint32 dropped_attributes_count = 2;
++}
+diff --git a/crates/sekisho-testkit/proto/opentelemetry/proto/trace/v1/trace.proto b/crates/sekisho-testkit/proto/opentelemetry/proto/trace/v1/trace.proto
+new file mode 100644
+index 0000000..da64536
+--- /dev/null
++++ b/crates/sekisho-testkit/proto/opentelemetry/proto/trace/v1/trace.proto
+@@ -0,0 +1,67 @@
++// A subset of OpenTelemetry's trace.proto (opentelemetry-proto v1.12.0, the
++// field numbers unchanged): spans, without their links.
++
++syntax = "proto3";
++
++package opentelemetry.proto.trace.v1;
++
++import "opentelemetry/proto/common/v1/common.proto";
++import "opentelemetry/proto/resource/v1/resource.proto";
++
++message ResourceSpans {
++  opentelemetry.proto.resource.v1.Resource resource = 1;
++  repeated ScopeSpans scope_spans = 2;
++  string schema_url = 3;
++}
++
++message ScopeSpans {
++  opentelemetry.proto.common.v1.InstrumentationScope scope = 1;
++  repeated Span spans = 2;
++  string schema_url = 3;
++}
++
++message Span {
++  bytes trace_id = 1;
++  bytes span_id = 2;
++  string trace_state = 3;
++  bytes parent_span_id = 4;
++  string name = 5;
++
++  enum SpanKind {
++    SPAN_KIND_UNSPECIFIED = 0;
++    SPAN_KIND_INTERNAL = 1;
++    SPAN_KIND_SERVER = 2;
++    SPAN_KIND_CLIENT = 3;
++    SPAN_KIND_PRODUCER = 4;
++    SPAN_KIND_CONSUMER = 5;
++  }
++  SpanKind kind = 6;
++
++  fixed64 start_time_unix_nano = 7;
++  fixed64 end_time_unix_nano = 8;
++  repeated opentelemetry.proto.common.v1.KeyValue attributes = 9;
++  uint32 dropped_attributes_count = 10;
++
++  message Event {
++    fixed64 time_unix_nano = 1;
++    string name = 2;
++    repeated opentelemetry.proto.common.v1.KeyValue attributes = 3;
++    uint32 dropped_attributes_count = 4;
++  }
++  repeated Event events = 11;
++  uint32 dropped_events_count = 12;
++
++  Status status = 15;
++  fixed32 flags = 16;
++}
++
++message Status {
++  string message = 2;
++
++  enum StatusCode {
++    STATUS_CODE_UNSET = 0;
++    STATUS_CODE_OK = 1;
++    STATUS_CODE_ERROR = 2;
++  }
++  StatusCode code = 3;
++}

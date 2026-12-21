@@ -376,14 +376,27 @@ spike of D284 moves to plan 6b with the hard caps.)
    channel, stop and tell the owner before Task 16 (the fallback, the
    deprecated `config.tracing.headers`, loses `parentNotSampled`).
 
-- [ ] **Step 1:** Write the sink and three `spike_*` tests asserting what
+- [x] **Step 1:** Write the sink and three `spike_*` tests asserting what
   Tasks 4, 6, 7 and 16 assume; run them once on a fresh stack in WSL2.
-- [ ] **Step 2:** Write `spike-plan-6.md` with each answer, the rendered
+- [x] **Step 2:** Write `spike-plan-6.md` with each answer, the rendered
   config that worked and its `validate.sh` result. Correct this plan's
   later tasks where an answer differs, and say so in the ledger.
 - [ ] **Step 3:** Ask, then commit `test(e2e): spike request IDs, hook
   headers and the trace channel for plan 6` (sink, tests, skill table);
   the note in its own `docs(plan)` commit.
+
+**As built (2026-12-21):** the sink and a rate-limit stand-in are in
+`sekisho-testkit` (`src/otlp.rs`, `build.rs`, `proto/`, `stand_in_hooks.rs`),
+not only in `main.rs`; the spike's services (`spike-mock`,
+`agentgateway-spike`) sit under compose profile `spike`, so the default stack
+is unchanged, but `make e2e` runs the three `spike_*` tests with everything
+else (about 40 s, two extra containers). e2e's `serde_json` enables
+`preserve_order` (a `set` map applies in key order). The answers, the config
+that worked and the strings Tasks 4 and 6 render are in
+`.private/research/spike-plan-6.md`; the corrections they caused are the
+"Left by Task 2" paragraphs under Tasks 4, 6, 7 and 16. Opus review: 0
+Critical, 1 Important (two timing races in the tests, fixed by polling and
+by matching on trace ID), minors fixed (claims now asserted or reworded).
 
 ---
 
@@ -507,6 +520,26 @@ spike of D284 moves to plan 6b with the hard caps.)
 
 ### Task 4: What `extAuthz` sees: the coding tool, the User-Agent and the client's address (D227–D229, D277)
 
+**Left by Task 2 (`.private/research/spike-plan-6.md`):** the hook gets
+all six headers on the model, MCP public and A2A call routes, and
+`x-sekisho-peer` from `source.address` (the connection IP, no port)
+overwrites a client's copy **for the hook only**: a forged copy still
+reaches ext_proc, the provider, the MCP server and the A2A agent, and
+descriptors read it. So add `x-sekisho-peer` to the transformation
+`remove` lists of the model, MCP public and A2A call routes, and make the
+e2e test send a forged `x-sekisho-peer` and assert the hook is shown the
+real address and the provider, the MCP server and the agent receive none.
+The strings that passed `validate.sh`: `addRequestHeaders`
+`{"x-sekisho-env": "request.path.split(\"/\")[2]", "x-sekisho-model":
+"llm.requestModel", "x-sekisho-peer": "source.address"}`; `metadata`
+`{key: response.headers["x-sekisho-key"], person:
+response.headers["x-sekisho-person"], tool:
+response.headers["x-sekisho-tool"]}`; `includeRequestHeaders`
+`["authorization","origin","user-agent","x-sekisho-tool",
+"x-claude-code-session-id","session-id","x-forwarded-for","traceparent"]`.
+In `transformations.request.set` keys apply in order: `x-sekisho-env`
+must come before `:path` (keep the map ordered where it is built).
+
 **Files:**
 - Create: `crates/sekisho-hooks/src/context.rs`
 - Modify: `crates/sekisho-core/src/coding_tool.rs` (the logic),
@@ -629,6 +662,13 @@ spike of D284 moves to plan 6b with the hard caps.)
 
 ### Task 6: Model calls: one row per request, which charges the budgets (D364)
 
+**Left by Task 2:** "Task 2's default" means every new descriptor entry is
+written `default(<expr>, "")` (`user_agent`, `session`, `tool_version`) and
+`tool` as `default(extauthz.tool, "unknown")`, fed by the hook's `metadata`
+mapping. `request.headers["x-sekisho-tool"]` can't be used: the existing
+transformation removes it before descriptors are built. Without a default
+the descriptor, and its charge, is silently dropped (D228).
+
 **Files:**
 - Create: `crates/sekisho-store/migrations/0027_model_calls.sql`,
   `crates/sekisho-store/src/model_calls.rs`
@@ -702,6 +742,17 @@ spike of D284 moves to plan 6b with the hard caps.)
 ---
 
 ### Task 7: MCP tool calls and agent calls (D106, D262, D365)
+
+**Left by Task 2:** the request ID `extproc.sekisho_request` exists only
+where an ext_proc guard sets it, and today only the model route's does.
+The MCP inner hop has no guard and no ID; the A2A card route has none
+(a direct response). The MCP record is written by the **public** hop's
+guard, the only place that sees the server's real status (401 shows in its
+response phase). That guard and the A2A call guard must be taught to set
+`sekisho_request`. A2A `admit` runs in extAuthz, before any ext_proc ID
+exists: either extAuthz makes the ID and returns it as metadata (readable
+as `extauthz.*` in spans and descriptors), or the guard writes the record.
+The inner hop and the card route write nothing.
 
 **Files:**
 - Modify: `crates/sekisho-store/src/audit/mod.rs` (`ToolCall` and its
@@ -1295,6 +1346,15 @@ task closes those.
 so the test that `serve` refuses to start without it must `drop extension
 timescaledb` first (or use a database where it never existed); don't rely
 on `store_with_timescaledb()` alone for that case.
+
+**Left by Task 2:** join MCP traces by the public request span (or its
+trace ID): inner spans carry no `sekisho.request_id` and are named after
+the MCP method. Don't depend on `ExtProc` or end-of-request `RateLimit`
+child spans (exported for about 1 request in 6 in one run). The exporter sends
+uncompressed protobuf in batches of about 5 s: accept both gzip and
+uncompressed, and wait for the batch before joining. Requests that match
+no route also produce an `unknown` span: ignore them. `backendAuth.key`
+arrives as `authorization: Bearer <key>` on gRPC and HTTP.
 
 **Files:**
 - Create: `crates/sekisho-store/migrations/0030_trace_spans.sql`,

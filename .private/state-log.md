@@ -1125,3 +1125,4 @@ needed.
   `timescale/timescaledb:2.32.2-pg18-oss` by digest) committed as `c05ccfc`; Opus review clean; WSL2 workspace
   1641 passed, e2e people 13/13 and scale 1/1. Task 2 (spike) dispatched, then stopped by the user before it
   produced anything; restart it from `task-2-brief.md`.
+- Plan 6 Task 2 (spike) built 2026-12-21: `backendAuth` reaches the trace channel; the request ID is set only where an ext_proc guard runs (model route today; MCP public hop and A2A call need it, the MCP inner hop and A2A card never have one); the forged `x-sekisho-peer` is overwritten for the hook only (Task 4 removes it on the model, MCP public and A2A call routes). Opus review 0 Critical, 1 Important (test races) fixed. Corrections filed under Tasks 4, 6, 7, 16 of the plan. Commit pending the user's yes.
