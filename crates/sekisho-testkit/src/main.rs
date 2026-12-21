@@ -84,6 +84,11 @@
 //! the connection: it never finishes a handshake. `GET /_tls/hellos` lists
 //! the last 100 ([`tls_hello`]).
 //!
+//! An OTLP trace sink (plan 6, task 2): OTLP/gRPC on `MOCK_OTLP_GRPC_LISTEN`
+//! (default `0.0.0.0:4317`) and OTLP/HTTP at `POST /v1/traces`. `GET
+//! /_otlp/received` lists each export with its headers and every span's
+//! attributes, and `DELETE /_otlp/received` empties the list ([`otlp`]).
+//!
 //! Every other path answers 200 `{"mock": "unrouted"}`, so a request that
 //! should never have reached the provider is visible. Every request except
 //! `/_…` and `/healthz` is recorded: `GET /_requests` lists them (method, raw
@@ -114,8 +119,8 @@ use axum::{Json, Router};
 use sekisho_testkit::git_http::{self, Repo};
 use sekisho_testkit::stand_in_hooks::{self, Hooks};
 use sekisho_testkit::{
-    a2a_agent, agents, caller, eventstream, github, mcp_server, packages, registry, tls_hello,
-    upstream_oauth,
+    a2a_agent, agents, caller, eventstream, github, mcp_server, otlp, packages, registry,
+    tls_hello, upstream_oauth,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -135,6 +140,8 @@ async fn main() {
         .await
         .unwrap_or_else(|e| panic!("cannot listen on {tls_addr}: {e}"));
     tokio::spawn(tls_hello::serve(tls_listener, hellos.clone()));
+    let sink = otlp::Sink::default();
+    otlp_grpc_from_env(&sink);
     let oauth = upstream_oauth::OAuth::default();
     let catalog = Catalog::new();
     let (github_router, _) = github::router(catalog.root.clone());
@@ -172,6 +179,7 @@ async fn main() {
         .merge(mcp_server::router(oauth.clone()))
         .merge(a2a_agent::router())
         .merge(tls_hello::router(hellos))
+        .merge(sink.router())
         .merge(upstream_oauth::router(oauth))
         .fallback(unrouted)
         .layer(middleware::from_fn_with_state(seen, record));
@@ -184,6 +192,26 @@ async fn main() {
         });
     println!("sekisho-mock-model listening on {addr}");
     axum::serve(listener, app).await.expect("serve");
+}
+
+/// Serves the OTLP/gRPC sink. A port that can't be bound is reported and
+/// left out: the mock's other work doesn't depend on it.
+fn otlp_grpc_from_env(sink: &otlp::Sink) {
+    let addr = std::env::var("MOCK_OTLP_GRPC_LISTEN").unwrap_or_else(|_| "0.0.0.0:4317".into());
+    let Ok(addr) = addr.parse::<std::net::SocketAddr>() else {
+        eprintln!("no OTLP/gRPC sink: {addr} is not an address");
+        return;
+    };
+    let service = sink.grpc_service();
+    tokio::spawn(async move {
+        if let Err(e) = tonic::transport::Server::builder()
+            .add_service(service)
+            .serve(addr)
+            .await
+        {
+            eprintln!("no OTLP/gRPC sink on {addr}: {e}");
+        }
+    });
 }
 
 /// Serves the stand-in hooks when both of their addresses are set.
@@ -203,6 +231,7 @@ async fn stand_in_hooks_from_env() {
     let grpc = grpc.parse().expect("MOCK_HOOKS_GRPC is an address");
     tokio::spawn(async move {
         tonic::transport::Server::builder()
+            .add_service(stand_in_hooks::rate_limit_service(hooks.clone()))
             .add_service(stand_in_hooks::ext_proc_service(hooks))
             .serve(grpc)
             .await
@@ -250,6 +279,7 @@ async fn record(State(seen): State<Seen>, req: Request, next: Next) -> Response 
         "/mcp/",
         "/mcp-requests/",
         "/mcp-tools/",
+        "/v1/traces",
         "/upstream-oauth/",
         "/.well-known/",
     ]

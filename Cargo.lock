@@ -3802,7 +3802,9 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "crc",
+ "prost",
  "prost-types",
+ "protox",
  "reqwest",
  "rmcp",
  "rustls",
@@ -3818,6 +3820,8 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
  "url",
  "uuid",
 ]

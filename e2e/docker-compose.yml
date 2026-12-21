@@ -179,6 +179,34 @@ services:
     <<: *sekisho
     entrypoint: ["sekisho-mock-model"]
 
+  # The spike of plan 6, task 2 (`tests/spike_plan6.rs`): a gateway of its own
+  # that the test configures, with stand-in hooks, an MCP server, an A2A
+  # agent, a model and the OTLP sink all in one mock. Off unless the test (or
+  # `--profile spike`) asks for them, so nothing else in the stack changes.
+  spike-mock:
+    <<: *sekisho
+    profiles: ["spike"]
+    entrypoint: ["sekisho-mock-model"]
+    environment:
+      MOCK_HOOKS_HTTP: 0.0.0.0:9080
+      MOCK_HOOKS_GRPC: 0.0.0.0:9081
+    volumes:
+      - spikecfg:/config
+    ports:
+      - "127.0.0.1:18100:8000"
+      - "127.0.0.1:18101:9080"
+
+  agentgateway-spike:
+    <<: *agentgateway
+    profiles: ["spike"]
+    command: ["-f", "/config/spike.yaml"]
+    volumes:
+      - spikecfg:/config:ro
+    ports:
+      - "127.0.0.1:3002:3000"
+    depends_on:
+      - spike-mock
+
   # The eight coding tools with the sekisho binary (plan 4), idle until a
   # test runs one with `docker compose exec`.
   tools:
@@ -208,3 +236,4 @@ services:
 
 volumes:
   agwcfg:
+  spikecfg:

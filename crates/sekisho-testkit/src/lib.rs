@@ -17,6 +17,7 @@ pub mod git_http;
 pub mod github;
 pub mod leftovers;
 pub mod mcp_server;
+pub mod otlp;
 pub mod packages;
 pub mod people;
 pub mod registry;

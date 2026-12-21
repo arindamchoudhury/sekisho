@@ -16,9 +16,16 @@
 //! `requestBody`, `responseHeaders`, `responseBody`), `setHeaders`,
 //! `removeHeaders`, `sessionPrefix` (added to `mcp-session-id` on the way to
 //! the client and taken off on the way back), `replaceBody`, `metadata`, or
-//! `immediate` with `status`, `headers` and `body`.
+//! `immediate` with `status`, `headers` and `body`. A `metadata` value may
+//! hold `{n}`, which becomes the count of the answers given with metadata so
+//! far, so each request gets an ID of its own.
+//!
+//! The rate-limit service (`RateLimitService`, on the `ext_proc` port) answers
+//! every call `OK` and records it under `rls`: the domain and each
+//! descriptor's entries and `hits_addend` (plan 6, task 2).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
@@ -40,6 +47,11 @@ use sekisho_proto::ext_proc::{
     HttpHeaders, ImmediateResponse, ProcessingRequest, ProcessingResponse, StreamedBodyResponse,
     TrailersResponse,
 };
+use sekisho_proto::ratelimit::rate_limit_response::Code;
+use sekisho_proto::ratelimit::rate_limit_service_server::{
+    RateLimitService, RateLimitServiceServer,
+};
+use sekisho_proto::ratelimit::{RateLimitRequest, RateLimitResponse};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
@@ -122,7 +134,7 @@ fn pairs(value: &Value) -> impl Iterator<Item = (&String, &str)> {
 pub fn http_router(hooks: Hooks) -> Router {
     Router::new()
         .route("/_script/{which}", post(script))
-        .route("/_seen", get(seen))
+        .route("/_seen", get(seen).delete(clear_seen))
         .route("/oauth/exchange", post(exchange))
         .fallback(authz)
         .with_state(hooks)
@@ -139,6 +151,12 @@ async fn script(
 
 async fn seen(State(hooks): State<Hooks>) -> Json<Value> {
     Json(json!(hooks.0.lock().unwrap().seen))
+}
+
+/// Forgets what was seen (the scripts stay).
+async fn clear_seen(State(hooks): State<Hooks>) -> StatusCode {
+    hooks.0.lock().unwrap().seen.clear();
+    StatusCode::NO_CONTENT
 }
 
 fn text_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
@@ -392,14 +410,60 @@ fn headers_response(mutation: Option<HeaderMutation>) -> HeadersResponse {
     }
 }
 
+/// How many answers have carried metadata, for `{n}` in a value.
+static METADATA_ANSWERS: AtomicU64 = AtomicU64::new(0);
+
 fn metadata(value: &Value) -> Option<prost_types::Struct> {
+    pairs(value).next()?;
+    let n = METADATA_ANSWERS.fetch_add(1, Ordering::SeqCst) + 1;
     let fields: BTreeMap<String, prost_types::Value> = pairs(value)
         .map(|(k, v)| {
-            let kind = Some(Kind::StringValue(v.to_owned()));
+            let kind = Some(Kind::StringValue(v.replace("{n}", &n.to_string())));
             (k.clone(), prost_types::Value { kind })
         })
         .collect();
-    (!fields.is_empty()).then_some(prost_types::Struct { fields })
+    Some(prost_types::Struct { fields })
+}
+
+/// The rate-limit service: answers `OK` and records each call.
+pub fn rate_limit_service(hooks: Hooks) -> RateLimitServiceServer<Limiter> {
+    RateLimitServiceServer::new(Limiter(hooks))
+}
+
+pub struct Limiter(Hooks);
+
+#[tonic::async_trait]
+impl RateLimitService for Limiter {
+    async fn should_rate_limit(
+        &self,
+        request: tonic::Request<RateLimitRequest>,
+    ) -> Result<tonic::Response<RateLimitResponse>, Status> {
+        let request = request.into_inner();
+        let descriptors: Vec<Value> = request
+            .descriptors
+            .iter()
+            .map(|d| {
+                let entries: Vec<Value> = d
+                    .entries
+                    .iter()
+                    .map(|e| json!({ "key": e.key, "value": e.value }))
+                    .collect();
+                json!({ "entries": entries, "hits_addend": d.hits_addend })
+            })
+            .collect();
+        self.0.record(
+            "rls",
+            json!({
+                "domain": request.domain,
+                "hits_addend": request.hits_addend,
+                "descriptors": descriptors,
+            }),
+        );
+        Ok(tonic::Response::new(RateLimitResponse {
+            overall_code: Code::Ok as i32,
+            ..Default::default()
+        }))
+    }
 }
 
 fn answer(

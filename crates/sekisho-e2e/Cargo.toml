@@ -13,7 +13,10 @@ base64 = { workspace = true }
 reqwest = { workspace = true, features = ["form", "json"] }
 # `sekisho mcp` driven over its stdin and stdout (Task 15b).
 rmcp = { workspace = true, features = ["client", "transport-async-rw"] }
-serde_json = { workspace = true }
+# Keeps a config's keys in the order written: a transformation's `set` runs in
+# order, and the path rewrite must come after the environment is read from it
+# (`tests/spike_plan6.rs`).
+serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 url = { workspace = true }
