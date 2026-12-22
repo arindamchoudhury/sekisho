@@ -381,11 +381,11 @@ spike of D284 moves to plan 6b with the hard caps.)
 - [x] **Step 2:** Write `spike-plan-6.md` with each answer, the rendered
   config that worked and its `validate.sh` result. Correct this plan's
   later tasks where an answer differs, and say so in the ledger.
-- [ ] **Step 3:** Ask, then commit `test(e2e): spike request IDs, hook
+- [x] **Step 3:** Ask, then commit `test(e2e): spike request IDs, hook
   headers and the trace channel for plan 6` (sink, tests, skill table);
   the note in its own `docs(plan)` commit.
 
-**As built (2026-12-21):** the sink and a rate-limit stand-in are in
+**As built (2026-12-21, committed `8b0bad5` and notes `1c36540`):** the sink and a rate-limit stand-in are in
 `sekisho-testkit` (`src/otlp.rs`, `build.rs`, `proto/`, `stand_in_hooks.rs`),
 not only in `main.rs`; the spike's services (`spike-mock`,
 `agentgateway-spike`) sit under compose profile `spike`, so the default stack
@@ -483,7 +483,7 @@ by matching on trace ID), minors fixed (claims now asserted or reworded).
   attached `BEFORE UPDATE OR DELETE FOR EACH ROW` to both tables (so to
   every partition). No default partition.
 
-- [ ] **Step 1: Write the failing tests.** Core:
+- [x] **Step 1: Write the failing tests.** Core:
   `every_event_and_reason_is_listed_once`,
   `field_names_are_otel_where_otel_has_one` (the mapping above). Store:
   `a_recorded_event_reads_back_whole`;
@@ -500,9 +500,9 @@ by matching on trace ID), minors fixed (claims now asserted or reworded).
   drops and `lost()` counts; when the database is back an
   `audit.records_lost` event with the count is written);
   `a_record_in_a_rolled_back_transaction_is_gone`.
-- [ ] **Step 2: Run** `cargo test -p sekisho-core -p sekisho-store --test
+- [x] **Step 2: Run** `cargo test -p sekisho-core -p sekisho-store --test
   audit` in WSL2. Expected: FAIL to compile.
-- [ ] **Step 3: Implement.** The writer: a bounded `tokio::sync::mpsc`
+- [x] **Step 3: Implement.** The writer: a bounded `tokio::sync::mpsc`
   queue (10,000), batches of up to 500 in one multi-row insert, retries
   with backoff up to 30 s, then drops the batch and counts it. Collapsing
   is per replica, keyed `(name, reason, credential id, client address,
@@ -511,10 +511,38 @@ by matching on trace ID), minors fixed (claims now asserted or reworded).
   database's error, when the current month's partition can't be made) and
   every 24 h; starts the writer; records `audit.started` (version,
   replica ID); flushes within the existing SIGTERM drain.
-- [ ] **Step 4: Run** the tests. Expected: PASS. `cargo fmt --check`,
+- [x] **Step 4: Run** the tests. Expected: PASS. `cargo fmt --check`,
   clippy.
 - [ ] **Step 5:** Ask, then commit `feat(audit): append-only audit tables
   and a writer that never drops silently (D357, D358, D359)`.
+
+**As built (2026-12-22):** the writer, `record`, `ensure_partitions` and
+`ensure_partition_for(OffsetDateTime)` (for Task 10's backfill) are in
+`crates/sekisho-store/src/audit/{mod,partitions,writer}.rs`; start-up is in
+`serve()` in `main.rs` (not `app.rs`), and the audit flush at stop runs
+inside the existing drain budget, so a stop is still grace + 8 s
+(`docs/running.md` says so). Differences from the plan, all reviewed:
+`Store::migrate()` also ends with `ensure_partitions`, so test and e2e
+databases accept records at once; ids are made by the client (`now_v7`)
+and inserted `on conflict (occurred_at, id) do nothing`, so a retry after a
+timeout can't duplicate a row (a pending `audit.records_lost` report is
+retried unchanged until confirmed); a `BEFORE TRUNCATE` statement trigger
+sits beside the row trigger on every table and partition; partitions are
+made with `create table ... (like ...)` then `attach partition` under an
+advisory lock; free strings are cut at the setters (User-Agent 256 chars,
+credential and request ids 128), and the collapse map is bounded (10,000
+groups, a warning once a minute when saturated). `submit_call` waits for
+Task 7. `EVENTS` holds about 95 names, `REASONS` the closed reason list
+(some names are the implementer's reading of Tasks 9 and 10:
+`registry_credential.*`, `package_registry.*`; alert types are left out).
+`cost_<part>` columns export as `sekisho.cost.<part>_usd`. Opus review: 0
+Critical, 3 Important (long User-Agent aborting a caller's transaction,
+duplicate rows on retry, stop time vs docs), 9 minors; re-review of the
+fixes: 0 Critical, 0 Important, 3 minors, fixed (second fix round). WSL2:
+core audit 5/5, store audit 18/18, workspace 1666 passed, e2e `people`
+13/13 with an `audit.started` row per replica. The disk filled up mid-run
+(2026-12-22) and was freed by deleting Windows `target/debug` and a Docker
+prune; nothing of the work was lost.
 
 ---
 
@@ -668,6 +696,13 @@ written `default(<expr>, "")` (`user_agent`, `session`, `tool_version`) and
 mapping. `request.headers["x-sekisho-tool"]` can't be used: the existing
 transformation removes it before descriptors are built. Without a default
 the descriptor, and its charge, is silently dropped (D228).
+
+**Left by Task 3:** add `model_calls` to `PARTITIONED` in
+`crates/sekisho-store/src/audit/mod.rs` (the list `ensure_partitions` and
+`ensure_partition_for` walk), and use `record_*`-style client-side ids
+(`now_v7`, `on conflict (occurred_at, id) do nothing`) as Task 3's writer
+does, so a retry can't double a charge row. Cost columns are named
+`cost_<part>`, exported as `sekisho.cost.<part>_usd`.
 
 **Files:**
 - Create: `crates/sekisho-store/migrations/0027_model_calls.sql`,
@@ -947,6 +982,10 @@ task's, or Task 7's (`tool_probe.failed`) and Task 8's
 
 ### Task 10: Admin changes, part 2: providers, models, environments, catalogs, quarantine and settings (D177, D358)
 
+**Left by Task 3:** the quarantine history is copied at its original
+times, in months that may have no partition: call
+`Store::ensure_partition_for(month_start)` for each month first.
+
 **Files:**
 - Modify: `crates/sekisho-store/src/{providers,models,environments,catalog/*,mcp/*,install}.rs`,
   `crates/sekisho-server/src/api/{providers,models,environments,catalog_sources,catalog_entries,package_registries,registry_credentials,mcp_settings,obot_vmcps,git_mode,delivery,gateway}.rs`,
@@ -1141,6 +1180,14 @@ task's, or Task 7's (`tool_probe.failed`) and Task 8's
 ---
 
 ### Task 13: Reading and exporting audit (D360, D361)
+
+**Left by Task 3:** `audit.viewed` needs its own collapse key (the writer
+collapses by `(name, reason, credential id, client address, route)`; reads of
+different filters must not collapse into one row). `semconv::own` leaks one
+`&'static str` per distinct column name it is given: never pass it a name a
+client supplied; map from the fixed column list only. When roles are
+documented (plan 8), say that `serve` must own the audit tables, because it
+creates the partitions.
 
 **Files:**
 - Create: `crates/sekisho-store/src/audit/query.rs`,

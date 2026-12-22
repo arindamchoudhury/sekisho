@@ -1,0 +1,3431 @@
+diff --git a/crates/sekisho-core/src/lib.rs b/crates/sekisho-core/src/lib.rs
+index e42f4a5..e5213df 100644
+--- a/crates/sekisho-core/src/lib.rs
++++ b/crates/sekisho-core/src/lib.rs
+@@ -2,9 +2,11 @@
+ 
+ pub mod access;
+ pub mod agents;
++pub mod audit;
+ pub mod caller_token;
+ pub mod catalog;
+ pub mod client_address;
++pub mod coding_tool;
+ pub mod delegated_token;
+ pub mod formats;
+ pub mod hidden_chars;
+@@ -18,6 +20,7 @@ pub mod pricing;
+ pub mod routes;
+ pub mod secret;
+ pub mod secret_box;
++pub mod semconv;
+ pub mod session_token;
+ pub mod subject_token;
+ pub mod tool_defs;
+diff --git a/crates/sekisho-hooks/src/authz.rs b/crates/sekisho-hooks/src/authz.rs
+index 9a9ccc4..4cdd2dd 100644
+--- a/crates/sekisho-hooks/src/authz.rs
++++ b/crates/sekisho-hooks/src/authz.rs
+@@ -52,6 +52,7 @@ use sekisho_core::key_limits::{KeyLimits, MAX_TOOLS_HEADER, tools_header};
+ use sekisho_core::names::{EntryName, EnvName};
+ use sekisho_core::routes::{RouteKind, mcp_resource, resource_metadata_url};
+ use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
++use sekisho_store::audit::AuditWriter;
+ use sekisho_store::{BudgetStatus, Store, StoreError};
+ use serde_json::json;
+ use time::OffsetDateTime;
+@@ -81,6 +82,8 @@ pub struct HooksState {
+     pub clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
+     pub mcp: McpAuthz,
+     pub a2a: A2aAuthz,
++    /// Where the hooks' audit records go (D358): a queue that never waits.
++    pub audit: AuditWriter,
+ }
+ 
+ /// What checking an A2A route needs beyond the rest.
+diff --git a/crates/sekisho-hooks/tests/a2a.rs b/crates/sekisho-hooks/tests/a2a.rs
+index e4d92ce..2e3cf6a 100644
+--- a/crates/sekisho-hooks/tests/a2a.rs
++++ b/crates/sekisho-hooks/tests/a2a.rs
+@@ -269,6 +269,7 @@ async fn rig_with(admin_groups: &[&str]) -> Rig {
+         a2a: A2aAuthz {
+             signer: CallerSigner::new(secret_box.clone()),
+         },
++        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+     };
+     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+     let addr = listener.local_addr().unwrap();
+diff --git a/crates/sekisho-hooks/tests/agent_keys.rs b/crates/sekisho-hooks/tests/agent_keys.rs
+index c513b2e..8479950 100644
+--- a/crates/sekisho-hooks/tests/agent_keys.rs
++++ b/crates/sekisho-hooks/tests/agent_keys.rs
+@@ -175,6 +175,7 @@ fn state(store: &Store, secret_box: &SecretBox, cache: &Arc<AuthCache>) -> axum:
+         a2a: A2aAuthz {
+             signer: CallerSigner::new(secret_box.clone()),
+         },
++        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+     })
+ }
+ 
+diff --git a/crates/sekisho-hooks/tests/authz.rs b/crates/sekisho-hooks/tests/authz.rs
+index 23f4dc3..3bdca91 100644
+--- a/crates/sekisho-hooks/tests/authz.rs
++++ b/crates/sekisho-hooks/tests/authz.rs
+@@ -214,6 +214,7 @@ async fn hook_without_refresh() -> Hook {
+         a2a: A2aAuthz {
+             signer: CallerSigner::new(secret_box.clone()),
+         },
++        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+     };
+     let routes = router(state);
+     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+diff --git a/crates/sekisho-hooks/tests/delegated.rs b/crates/sekisho-hooks/tests/delegated.rs
+index 1d7bb10..33f301d 100644
+--- a/crates/sekisho-hooks/tests/delegated.rs
++++ b/crates/sekisho-hooks/tests/delegated.rs
+@@ -260,6 +260,7 @@ fn routes(store: &Store, secret_box: &SecretBox, cache: &Arc<AuthCache>) -> axum
+         a2a: A2aAuthz {
+             signer: CallerSigner::new(secret_box.clone()),
+         },
++        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+     })
+ }
+ 
+diff --git a/crates/sekisho-hooks/tests/limits.rs b/crates/sekisho-hooks/tests/limits.rs
+index 9513418..465c676 100644
+--- a/crates/sekisho-hooks/tests/limits.rs
++++ b/crates/sekisho-hooks/tests/limits.rs
+@@ -328,6 +328,7 @@ async fn world() -> World {
+         a2a: A2aAuthz {
+             signer: CallerSigner::new(secret_box.clone()),
+         },
++        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+     });
+     let w = World {
+         store,
+diff --git a/crates/sekisho-hooks/tests/readonly.rs b/crates/sekisho-hooks/tests/readonly.rs
+index b3c6fab..2dc939e 100644
+--- a/crates/sekisho-hooks/tests/readonly.rs
++++ b/crates/sekisho-hooks/tests/readonly.rs
+@@ -519,6 +519,7 @@ async fn world() -> World {
+         a2a: A2aAuthz {
+             signer: CallerSigner::new(secret_box.clone()),
+         },
++        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+     });
+     let mut w = World {
+         store,
+diff --git a/crates/sekisho-mcp/tests/common/world.rs b/crates/sekisho-mcp/tests/common/world.rs
+index 835f5c6..2ff4215 100644
+--- a/crates/sekisho-mcp/tests/common/world.rs
++++ b/crates/sekisho-mcp/tests/common/world.rs
+@@ -272,6 +272,7 @@ impl World {
+             a2a: A2aAuthz {
+                 signer: CallerSigner::new(self.sb.clone()),
+             },
++            audit: sekisho_store::audit::AuditWriter::start((*self.store).clone(), 1_000).0,
+         }
+     }
+ 
+diff --git a/crates/sekisho-server/Cargo.toml b/crates/sekisho-server/Cargo.toml
+index c35bab1..831c7f9 100644
+--- a/crates/sekisho-server/Cargo.toml
++++ b/crates/sekisho-server/Cargo.toml
+@@ -49,7 +49,7 @@ tonic = { workspace = true }
+ tracing = { workspace = true }
+ tracing-subscriber = { workspace = true }
+ url = { workspace = true }
+-uuid = { workspace = true, features = ["serde"] }
++uuid = { workspace = true, features = ["serde", "v4"] }
+ 
+ [dev-dependencies]
+ reqwest = { workspace = true, features = ["form", "json"] }
+diff --git a/crates/sekisho-server/src/app.rs b/crates/sekisho-server/src/app.rs
+index d69ed6a..e3d4090 100644
+--- a/crates/sekisho-server/src/app.rs
++++ b/crates/sekisho-server/src/app.rs
+@@ -347,6 +347,31 @@ pub fn start_mcp_upkeep(state: &AppState, every: Duration) -> JoinHandle<()> {
+     })
+ }
+ 
++/// How often the audit tables get their next months' partitions (D357). The
++/// store makes the current month and two ahead, so a day is far inside the
++/// margin.
++pub const PARTITION_UPKEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
++
++/// Keeps the audit tables' partitions ahead of the calendar, in a task of its
++/// own. A failure is logged and tried again at the next tick.
++pub fn start_partition_upkeep(store: sekisho_store::Store, every: Duration) -> JoinHandle<()> {
++    tokio::spawn(async move {
++        let mut timer = tokio::time::interval(every);
++        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
++        // The start-up already made them.
++        timer.tick().await;
++        loop {
++            timer.tick().await;
++            if let Err(error) = store
++                .ensure_partitions(time::OffsetDateTime::now_utc())
++                .await
++            {
++                tracing::error!(%error, "making the audit partitions failed");
++            }
++        }
++    })
++}
++
+ /// Probes the tools of the MCP servers that are due every `tick` (D339), in a
+ /// task of its own: a server that hangs costs 30 s, which must not delay the
+ /// checks and revocations of [`start_mcp_upkeep`].
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index bb52dce..db6cde8 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -24,11 +24,13 @@ use sekisho_outbound::install_crypto;
+ use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
+ use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
+ use sekisho_server::app::{
+-    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, MCP_UPKEEP_EVERY, register_with_dex, service,
+-    start_mcp_upkeep, start_publisher, start_sign_in_upkeep, start_tool_probes,
++    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, MCP_UPKEEP_EVERY, PARTITION_UPKEEP_EVERY,
++    register_with_dex, service, start_mcp_upkeep, start_partition_upkeep, start_publisher,
++    start_sign_in_upkeep, start_tool_probes,
+ };
+ use sekisho_server::catalog::sync::start_scheduler;
+ use sekisho_server::config::ServerConfig;
++use sekisho_store::audit::{AuditWriter, QUEUE_CAPACITY};
+ use sekisho_store::{Store, StoreOptions};
+ use time::OffsetDateTime;
+ use tokio::net::TcpStream;
+@@ -898,6 +900,15 @@ async fn serve() -> anyhow::Result<()> {
+     // An A2A agent at Sekisho's own address has no interface (D265).
+     let store = store.with_own_addresses(sekisho_server::app::own_addresses(&config.settings));
+ 
++    // The audit tables take no record without this month's partition: refuse
++    // to start with the database's error rather than lose records later.
++    store
++        .ensure_partitions(OffsetDateTime::now_utc())
++        .await
++        .context("making the audit partitions")?;
++    start_partition_upkeep(store.clone(), PARTITION_UPKEEP_EVERY);
++    let (audit, audit_task) = AuditWriter::start(store.clone(), QUEUE_CAPACITY);
++
+     // A key signs from the start, before any replica answers a sign-in.
+     store
+         .rotate_signing_key(&config.secret_box, OffsetDateTime::now_utc(), false)
+@@ -937,6 +948,7 @@ async fn serve() -> anyhow::Result<()> {
+         a2a: A2aAuthz {
+             signer: CallerSigner::new(config.secret_box.clone()),
+         },
++        audit: audit.clone(),
+     };
+     // What each stream relayed, for the estimate when one ends early: the
+     // stream hook tallies, the rate-limit service reads.
+@@ -1041,6 +1053,19 @@ async fn serve() -> anyhow::Result<()> {
+         "listening"
+     );
+ 
++    audit.submit(
++        sekisho_core::audit::AuditEvent::new(
++            "audit.started",
++            sekisho_core::audit::Outcome::Success,
++            sekisho_core::audit::Actor::system(),
++            OffsetDateTime::now_utc(),
++        )
++        .with_details(serde_json::json!({
++            "version": env!("CARGO_PKG_VERSION"),
++            "replica_id": uuid::Uuid::new_v4().to_string(),
++        })),
++    );
++
+     // One signal stops every server, and ends waiting long polls.
+     let stopping = state.clone();
+     tokio::spawn(async move {
+@@ -1089,10 +1114,30 @@ async fn serve() -> anyhow::Result<()> {
+     // their answers, and those that finish report their usage here. Only
+     // then do they stop.
+     let grace = config.shutdown_grace;
++    let audit_at_stop = audit.clone();
+     let drained = async move {
+         stopped.stopped().await;
++        // Streams, their charges and the audit records they leave all fit in
++        // this one budget, so a stop is no longer than before the audit log.
++        let budget_ends = tokio::time::Instant::now() + grace + DRAIN_ENDING + CHARGE_WAIT;
+         tracing::info!(?grace, "waiting for running streams");
+         let left = drain.run(grace, CHARGE_WAIT).await;
++        // Whatever the drain left of the budget, at most AUDIT_FLUSH_MAX, goes
++        // to the audit records still queued: a database that is away must not
++        // hold the stop.
++        let flush_for = budget_ends
++            .saturating_duration_since(tokio::time::Instant::now())
++            .min(AUDIT_FLUSH_MAX);
++        if tokio::time::timeout(flush_for, audit_at_stop.flush())
++            .await
++            .is_err()
++        {
++            tracing::warn!(
++                pending = audit_at_stop.pending(),
++                lost = audit_at_stop.lost(),
++                "audit records were still queued when the stop ran out of time"
++            );
++        }
+         if left.streams_ended > 0 {
+             tracing::warn!(
+                 streams = left.streams_ended,
+@@ -1116,6 +1161,17 @@ async fn serve() -> anyhow::Result<()> {
+         async { services.await.context("services listener") },
+         async { grpc.await.context("rate-limit and ext_proc hooks") },
+     )?;
++    // The drain flushed the audit records; this is only what came after it.
++    // Count what the end of the task discards, so the log says so.
++    let discarded = audit.pending();
++    audit_task.abort();
++    if discarded > 0 {
++        tracing::warn!(
++            discarded,
++            lost = audit.lost(),
++            "audit records were discarded at the stop"
++        );
++    }
+     Ok(())
+ }
+ 
+@@ -1124,6 +1180,14 @@ async fn serve() -> anyhow::Result<()> {
+ /// after [`TALLY_WAIT`].
+ const CHARGE_WAIT: Duration = TALLY_WAIT.saturating_add(Duration::from_secs(2));
+ 
++/// What the drain allows ended streams to answer before they are cut
++/// (`sekisho_hooks::drain`'s own constant, 1 s): part of the stop's budget.
++const DRAIN_ENDING: Duration = Duration::from_secs(1);
++
++/// The most a stop gives the audit records still queued, if the drain left
++/// that much of its budget.
++const AUDIT_FLUSH_MAX: Duration = Duration::from_secs(10);
++
+ fn no_delay(tcp: &TcpStream) {
+     if let Err(error) = tcp.set_nodelay(true) {
+         tracing::warn!(%error, "could not set TCP_NODELAY");
+diff --git a/crates/sekisho-store/Cargo.toml b/crates/sekisho-store/Cargo.toml
+index e06a216..d7716c7 100644
+--- a/crates/sekisho-store/Cargo.toml
++++ b/crates/sekisho-store/Cargo.toml
+@@ -29,8 +29,8 @@ tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+ tokio-stream = { workspace = true }
+ tracing = { workspace = true }
+ url = { workspace = true }
+-uuid = { workspace = true }
++uuid = { workspace = true, features = ["v7"] }
+ 
+ [dev-dependencies]
+ sekisho-testkit = { workspace = true }
+-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
++tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index 507b016..57e07b3 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -6,6 +6,7 @@
+ pub mod address;
+ mod agent_keys;
+ mod agents;
++pub mod audit;
+ mod budgets;
+ mod catalog;
+ mod consents;
+@@ -161,6 +162,11 @@ impl Store {
+         mcp::prune(&mut tx).await?;
+         tx.commit().await?;
+         self.prune_a2a_ids(time::OffsetDateTime::now_utc()).await?;
++        // The audit tables take no record without a monthly partition (they
++        // have no default one), so a database that was just migrated gets the
++        // current months'.
++        self.ensure_partitions(time::OffsetDateTime::now_utc())
++            .await?;
+         Ok(())
+     }
+ 
+diff --git a/docs/running.md b/docs/running.md
+index 8359064..08c4de7 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -59,7 +59,9 @@ only) or Ctrl-C, and logs `shutting down`:
+    are refused with 503: the tool keeps what it already got. Each is
+    charged an [estimate](budgets-and-spend.md#how-a-request-is-charged).
+ 4. Sekisho waits up to 7 seconds for spend still being recorded, then
+-   exits.
++   writes the audit records still queued, for at most 10 seconds and
++   never past the time below, and exits. A database that is away doesn't
++   hold the stop: the records not written are logged.
+ 
+ So a stop takes at most the grace plus about 8 seconds: 28 seconds by
+ default, inside Kubernetes' default 30-second termination grace. If your
+diff --git a/crates/sekisho-core/src/audit.rs b/crates/sekisho-core/src/audit.rs
+new file mode 100644
+index 0000000..fd93df7
+--- /dev/null
++++ b/crates/sekisho-core/src/audit.rs
+@@ -0,0 +1,552 @@
++//! What an audit record holds (plan 6; D357, D358, D359): who did what,
++//! to what, from where, with which outcome. Typed fields only: a token, a
++//! secret, a prompt, an answer or a tool's arguments has no field, so none
++//! can be recorded by mistake.
++//!
++//! Names are kept apart from the words that describe them: an event's name
++//! comes from [`EVENTS`] and a reason from [`REASONS`], both closed lists, so
++//! what a SIEM filters on never drifts. `AuditEvent::new` and
++//! [`AuditEvent::with_reason`] refuse a name that isn't listed in debug and
++//! test builds.
++
++use std::net::IpAddr;
++
++use serde_json::Value;
++use time::OffsetDateTime;
++use uuid::Uuid;
++
++use crate::coding_tool::ToolInfo;
++
++/// How it ended.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Outcome {
++    Success,
++    Failure,
++    /// Not known when the record was written (a call still running).
++    Unknown,
++}
++
++impl Outcome {
++    pub fn as_str(self) -> &'static str {
++        match self {
++            Outcome::Success => "success",
++            Outcome::Failure => "failure",
++            Outcome::Unknown => "unknown",
++        }
++    }
++}
++
++/// Who acts.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ActorKind {
++    Person,
++    Agent,
++    /// Nobody who authenticated: a request without a credential, or one
++    /// whose credential didn't verify.
++    Anonymous,
++    /// Sekisho itself: a start, a retention run, a sync.
++    System,
++}
++
++impl ActorKind {
++    pub fn as_str(self) -> &'static str {
++        match self {
++            ActorKind::Person => "person",
++            ActorKind::Agent => "agent",
++            ActorKind::Anonymous => "anonymous",
++            ActorKind::System => "system",
++        }
++    }
++}
++
++/// Who acted, with names as they were: a record outlives the person or the
++/// agent it names (D357).
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Actor {
++    pub kind: ActorKind,
++    pub id: Option<Uuid>,
++    pub name: Option<String>,
++    /// The person behind an agent: the one in a delegated token's `act.sub`,
++    /// or the creator of an agent key.
++    pub on_behalf_of: Option<(Uuid, String)>,
++}
++
++impl Actor {
++    pub fn person(id: Uuid, name: impl Into<String>) -> Self {
++        Self {
++            kind: ActorKind::Person,
++            id: Some(id),
++            name: Some(cut_owned(name.into(), NAME_MAX)),
++            on_behalf_of: None,
++        }
++    }
++
++    pub fn agent(id: Uuid, name: impl Into<String>, on_behalf_of: Option<(Uuid, String)>) -> Self {
++        Self {
++            kind: ActorKind::Agent,
++            id: Some(id),
++            name: Some(cut_owned(name.into(), NAME_MAX)),
++            on_behalf_of: on_behalf_of.map(|(id, name)| (id, cut_owned(name, NAME_MAX))),
++        }
++    }
++
++    pub fn anonymous() -> Self {
++        Self {
++            kind: ActorKind::Anonymous,
++            id: None,
++            name: None,
++            on_behalf_of: None,
++        }
++    }
++
++    pub fn system() -> Self {
++        Self {
++            kind: ActorKind::System,
++            id: None,
++            name: None,
++            on_behalf_of: None,
++        }
++    }
++}
++
++/// What kind of credential a request presented.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum CredentialKind {
++    /// An environment key (`sek_<id>_<secret>`).
++    Key,
++    /// A session token.
++    Session,
++    /// A delegated token (a person acting as an agent, D342).
++    Delegated,
++    /// The caller token Sekisho gives an agent (D341).
++    Caller,
++    /// A token for one MCP endpoint (D252).
++    McpToken,
++}
++
++impl CredentialKind {
++    pub fn as_str(self) -> &'static str {
++        match self {
++            CredentialKind::Key => "key",
++            CredentialKind::Session => "session",
++            CredentialKind::Delegated => "delegated",
++            CredentialKind::Caller => "caller",
++            CredentialKind::McpToken => "mcp_token",
++        }
++    }
++}
++
++/// Which credential, by a public identifier: a key's `<id>`, a session's ID
++/// or a token's `jti`. Never a secret, and never a token (D357).
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Credential {
++    pub kind: CredentialKind,
++    pub id: String,
++}
++
++/// An environment, by its ID and its name when it happened.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct EnvRef {
++    pub id: Uuid,
++    pub name: String,
++}
++
++/// What an event is about: a key, a group, an entry.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Target {
++    pub kind: &'static str,
++    pub id: Option<String>,
++    pub name: Option<String>,
++}
++
++/// The longest User-Agent kept, in characters (D229).
++pub const USER_AGENT_MAX: usize = 256;
++
++/// The longest identifier a client can make us hold (a credential's public
++/// id, a request ID, a trace ID, a tool's version or session), in characters.
++pub const ID_MAX: usize = 128;
++
++/// The longest name or free label kept, in characters.
++pub const NAME_MAX: usize = 256;
++
++/// `text` cut to at most `max` characters, on a character boundary. The
++/// table's checks count characters, so a longer value would be refused by
++/// the database and, in a change's transaction, abort it.
++pub fn cut(text: &str, max: usize) -> &str {
++    match text.char_indices().nth(max) {
++        Some((end, _)) => &text[..end],
++        None => text,
++    }
++}
++
++fn cut_owned(text: String, max: usize) -> String {
++    if text.chars().nth(max).is_none() {
++        return text;
++    }
++    cut(&text, max).to_owned()
++}
++
++/// One audit record.
++#[derive(Clone, Debug, PartialEq)]
++pub struct AuditEvent {
++    /// From [`EVENTS`].
++    pub name: &'static str,
++    pub outcome: Outcome,
++    /// From [`REASONS`].
++    pub reason: Option<&'static str>,
++    /// When it happened, which decides the monthly partition it lands in.
++    pub occurred_at: OffsetDateTime,
++    pub actor: Actor,
++    pub credential: Option<Credential>,
++    pub environment: Option<EnvRef>,
++    pub client_address: Option<IpAddr>,
++    pub user_agent: Option<String>,
++    pub tool: Option<ToolInfo>,
++    pub request_id: Option<String>,
++    pub trace_id: Option<String>,
++    pub route: Option<&'static str>,
++    pub target: Option<Target>,
++    /// The target's public view before and after an admin change.
++    pub before: Option<Value>,
++    pub after: Option<Value>,
++    /// Small extras (at most 8 KiB): counts, versions, a filter. Never a
++    /// secret.
++    pub details: Value,
++}
++
++impl AuditEvent {
++    pub fn new(name: &'static str, outcome: Outcome, actor: Actor, now: OffsetDateTime) -> Self {
++        debug_assert!(EVENTS.contains(&name), "{name} is not a listed audit event");
++        Self {
++            name,
++            outcome,
++            reason: None,
++            occurred_at: now,
++            actor,
++            credential: None,
++            environment: None,
++            client_address: None,
++            user_agent: None,
++            tool: None,
++            request_id: None,
++            trace_id: None,
++            route: None,
++            target: None,
++            before: None,
++            after: None,
++            details: Value::Object(Default::default()),
++        }
++    }
++
++    pub fn with_reason(mut self, reason: &'static str) -> Self {
++        debug_assert!(
++            REASONS.contains(&reason),
++            "{reason} is not a listed audit reason"
++        );
++        self.reason = Some(reason);
++        self
++    }
++
++    /// The credential, its public id cut to [`ID_MAX`] characters.
++    pub fn with_credential(mut self, credential: Credential) -> Self {
++        self.credential = Some(Credential {
++            kind: credential.kind,
++            id: cut_owned(credential.id, ID_MAX),
++        });
++        self
++    }
++
++    pub fn with_environment(mut self, environment: EnvRef) -> Self {
++        self.environment = Some(EnvRef {
++            id: environment.id,
++            name: cut_owned(environment.name, NAME_MAX),
++        });
++        self
++    }
++
++    pub fn with_client_address(mut self, address: IpAddr) -> Self {
++        self.client_address = Some(address);
++        self
++    }
++
++    /// The client's own User-Agent, cut to [`USER_AGENT_MAX`] characters.
++    pub fn with_user_agent(mut self, user_agent: &str) -> Self {
++        self.user_agent = Some(cut(user_agent, USER_AGENT_MAX).to_owned());
++        self
++    }
++
++    pub fn with_tool(mut self, tool: ToolInfo) -> Self {
++        self.tool = Some(ToolInfo {
++            name: tool.name,
++            version: tool.version.map(|v| cut_owned(v, ID_MAX)),
++            session: tool.session.map(|s| cut_owned(s, ID_MAX)),
++        });
++        self
++    }
++
++    /// The request ID, cut to [`ID_MAX`] characters.
++    pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
++        self.request_id = Some(cut_owned(request_id.into(), ID_MAX));
++        self
++    }
++
++    /// The trace ID, cut to [`ID_MAX`] characters.
++    pub fn with_trace_id(mut self, trace_id: impl Into<String>) -> Self {
++        self.trace_id = Some(cut_owned(trace_id.into(), ID_MAX));
++        self
++    }
++
++    pub fn with_route(mut self, route: &'static str) -> Self {
++        self.route = Some(route);
++        self
++    }
++
++    pub fn with_target(mut self, target: Target) -> Self {
++        self.target = Some(Target {
++            kind: target.kind,
++            id: target.id.map(|id| cut_owned(id, NAME_MAX)),
++            name: target.name.map(|name| cut_owned(name, NAME_MAX)),
++        });
++        self
++    }
++
++    pub fn with_before(mut self, before: Value) -> Self {
++        self.before = Some(before);
++        self
++    }
++
++    pub fn with_after(mut self, after: Value) -> Self {
++        self.after = Some(after);
++        self
++    }
++
++    pub fn with_details(mut self, details: Value) -> Self {
++        self.details = details;
++        self
++    }
++
++    /// The client's address, User-Agent and request ID, from the context of a
++    /// verified caller.
++    pub fn with_context(mut self, context: &AuditContext) -> Self {
++        self.client_address = context.client_address;
++        self.user_agent = context
++            .user_agent
++            .as_deref()
++            .map(|ua| cut(ua, USER_AGENT_MAX).to_owned());
++        self.request_id = context
++            .request_id
++            .as_deref()
++            .map(|id| cut(id, ID_MAX).to_owned());
++        self
++    }
++
++    /// Whether the writer may fold this event into an identical one that came
++    /// moments before (D359): a refusal, never a success.
++    pub fn collapses(&self) -> bool {
++        self.outcome != Outcome::Success && COLLAPSING.contains(&self.name)
++    }
++}
++
++/// Who is acting on a request, for what the store records in the change's own
++/// transaction (D358). Built only from a verified caller and the connection's
++/// own address (D277), never from a field the client wrote.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct AuditContext {
++    pub actor: Actor,
++    pub client_address: Option<IpAddr>,
++    pub user_agent: Option<String>,
++    pub request_id: Option<String>,
++}
++
++impl AuditContext {
++    /// An event by this actor, from this address.
++    pub fn event(&self, name: &'static str, outcome: Outcome, now: OffsetDateTime) -> AuditEvent {
++        AuditEvent::new(name, outcome, self.actor.clone(), now).with_context(self)
++    }
++}
++
++/// The events whose repeats within one minute are one row with a count
++/// (D359): refusals. A burst of them (a leaked key in a loop, a scanner)
++/// stays visible without filling the table.
++pub const COLLAPSING: &[&str] = &[
++    "auth.refused",
++    "access.refused",
++    "token.refresh_refused",
++    "token.exchange_refused",
++    "mcp.scope_beyond_cap",
++];
++
++/// Every event name, closed. A new one is added here with the code that
++/// writes it, and `docs/audit.md` lists it.
++pub const EVENTS: &[&str] = &[
++    // The log of the log (D360), and the log's own failures (D358).
++    "audit.started",
++    "audit.records_lost",
++    "audit.viewed",
++    "audit.exported",
++    "audit.log_level_changed",
++    "audit.retention_changed",
++    "audit.retention_applied",
++    "audit.legal_hold_changed",
++    // Refusals (D354, D359).
++    "auth.refused",
++    "access.refused",
++    "token.refresh_refused",
++    "token.exchange_refused",
++    "mcp.scope_beyond_cap",
++    // Sign-in, sessions and tokens (D274, D275).
++    "auth.succeeded",
++    "auth.failed",
++    "session.ended",
++    "token.delegated_issued",
++    // MCP clients and connected accounts (D274, D275).
++    "account.client_registered",
++    "account.client_approved",
++    "account.client_denied",
++    "account.connected",
++    "account.connect_refused",
++    "account.disconnected",
++    // Calls and probes (D106, D365).
++    "agent.call_ended",
++    "tool_probe.failed",
++    // People, groups and local accounts.
++    "user.updated",
++    "user.disabled",
++    "user.enabled",
++    "user.admin_granted",
++    "user.admin_revoked",
++    "user.offboarded",
++    "group.created",
++    "group.updated",
++    "group.deleted",
++    "group.members_changed",
++    "local_account.created",
++    "local_account.password_reset",
++    // Keys, agents, grants and budgets.
++    "key.created",
++    "key.revoked",
++    "key.rotated",
++    "key.limits_changed",
++    "agent.created",
++    "agent.updated",
++    "agent.disabled",
++    "agent.enabled",
++    "agent.linked",
++    "agent.deleted",
++    "agent_key.created",
++    "agent_key.revoked",
++    "agent_key.rotated",
++    "agent_budget.created",
++    "agent_budget.deleted",
++    "tool_grant.requested",
++    "tool_grant.approved",
++    "tool_grant.refused",
++    "tool_grant.revoked",
++    "tool_grant.stale",
++    "tool.first_seen_read_only",
++    "budget.created",
++    "budget.updated",
++    "budget.deleted",
++    // Sign-in setup and signing keys.
++    "connector.created",
++    "connector.updated",
++    "connector.deleted",
++    "signing_key.rotated",
++    // Providers, models, environments and catalogs (D177).
++    "provider.created",
++    "provider.updated",
++    "provider.deleted",
++    "provider.key_replaced",
++    "model.created",
++    "model.updated",
++    "model.deleted",
++    "model.prices_changed",
++    "environment.created",
++    "environment.updated",
++    "environment.deleted",
++    "environment.access_changed",
++    "catalog_source.created",
++    "catalog_source.updated",
++    "catalog_source.deleted",
++    "catalog_source.synced",
++    "catalog.entry_quarantined",
++    "catalog.entry_quarantine_lifted",
++    "registry_credential.created",
++    "registry_credential.updated",
++    "registry_credential.deleted",
++    "package_registry.created",
++    "package_registry.updated",
++    "package_registry.deleted",
++    "mcp_settings.updated",
++    "git_mode.applied",
++    "setting.changed",
++    // Webhooks (D362).
++    "webhook.disabled",
++];
++
++/// Every reason code, closed: the `reason` the API and the hooks answer with
++/// where they answer with one, and the reasons a session or an account ends
++/// (D359). A new one is added here with the code that writes it.
++pub const REASONS: &[&str] = &[
++    // A credential that didn't authenticate.
++    "no_credential",
++    "malformed_credential",
++    "unknown_key",
++    "revoked",
++    "expired",
++    "suspended",
++    "invalid",
++    "invalid_token",
++    "token_expired",
++    "session_ended",
++    "unavailable",
++    // An authenticated caller refused.
++    "wrong_environment",
++    "no_access",
++    "not_admin",
++    "model_not_allowed",
++    "model_not_found",
++    "api_not_served",
++    "key_limits",
++    "limits_too_large",
++    "agent_tools_too_many",
++    "budget_exhausted",
++    "server_quarantined",
++    "tool_not_granted",
++    "delegation_refused",
++    "bad_origin",
++    "scope_beyond_cap",
++    "wrong_person",
++    // A request Sekisho wouldn't pass on to an agent (A2A).
++    "not_json",
++    "batch",
++    "duplicate_key",
++    "respelled_key",
++    "method_not_allowed",
++    "push_notifications",
++    "list_tasks",
++    "too_large",
++    // A refused refresh or exchange (OAuth 2.1, RFC 8693).
++    "session_expired",
++    "refresh_reused",
++    "idp_refused",
++    "invalid_request",
++    "invalid_grant",
++    "invalid_target",
++    // A refused sign-in.
++    "invalid_credentials",
++    "user_disabled",
++    // Why a session ended.
++    "logout",
++    "offboarded",
++    "admin",
++    "idle",
++    "absolute_limit",
++    // Why Sekisho or a person ended a connected account.
++    "by_person",
++    "source_removed",
++    "no_environment",
++    "client_removed",
++    "cap_narrowed",
++    "server_moved",
++];
+diff --git a/crates/sekisho-core/src/coding_tool.rs b/crates/sekisho-core/src/coding_tool.rs
+new file mode 100644
+index 0000000..b5360e1
+--- /dev/null
++++ b/crates/sekisho-core/src/coding_tool.rs
+@@ -0,0 +1,61 @@
++//! The coding tool a request came from (D226–D229): its name, version and
++//! session, as the hooks read them. Here only the types; reading them from a
++//! request's headers is plan 6, Task 4.
++
++/// A coding tool, by the adapter names of `sekisho use` (plan 4). `Other` is
++/// a tool header with a value Sekisho doesn't know, `Unknown` is no header.
++/// The client wrote it, so it is for reports only (D228).
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++pub enum ToolName {
++    ClaudeCode,
++    Codex,
++    GeminiCli,
++    QwenCode,
++    Opencode,
++    KiloCli,
++    Pi,
++    CopilotCli,
++    Other,
++    Unknown,
++}
++
++impl ToolName {
++    pub const ALL: [ToolName; 10] = [
++        ToolName::ClaudeCode,
++        ToolName::Codex,
++        ToolName::GeminiCli,
++        ToolName::QwenCode,
++        ToolName::Opencode,
++        ToolName::KiloCli,
++        ToolName::Pi,
++        ToolName::CopilotCli,
++        ToolName::Other,
++        ToolName::Unknown,
++    ];
++
++    /// The adapter's name, `other` or `unknown`.
++    pub fn as_str(self) -> &'static str {
++        match self {
++            ToolName::ClaudeCode => "claude-code",
++            ToolName::Codex => "codex",
++            ToolName::GeminiCli => "gemini-cli",
++            ToolName::QwenCode => "qwen-code",
++            ToolName::Opencode => "opencode",
++            ToolName::KiloCli => "kilo-cli",
++            ToolName::Pi => "pi",
++            ToolName::CopilotCli => "copilot-cli",
++            ToolName::Other => "other",
++            ToolName::Unknown => "unknown",
++        }
++    }
++}
++
++/// What a request says about the tool that made it.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ToolInfo {
++    pub name: ToolName,
++    /// Read from that tool's User-Agent, at most 32 characters.
++    pub version: Option<String>,
++    /// The tool's own session ID, where it sends one, at most 128 characters.
++    pub session: Option<String>,
++}
+diff --git a/crates/sekisho-core/src/semconv.rs b/crates/sekisho-core/src/semconv.rs
+new file mode 100644
+index 0000000..fb95ca2
+--- /dev/null
++++ b/crates/sekisho-core/src/semconv.rs
+@@ -0,0 +1,76 @@
++//! The one place a record's column becomes a field name in an export or an
++//! answer (D357): OpenTelemetry's where it has one, Sekisho's own under
++//! `sekisho.` where it hasn't. Exports carry [`SCHEMA_VERSION`], so a reader
++//! knows which mapping it holds.
++//!
++//! OpenTelemetry names are the ones of semantic conventions
++//! [`SEMCONV`] and of the GenAI conventions [`SEMCONV_GENAI`]. Several are in
++//! Development there, which is why the version is written down with them.
++
++use std::collections::HashMap;
++use std::sync::{Mutex, OnceLock};
++
++/// The version of this mapping and of the record's columns, written to each
++/// row and each export. Raise it when a field's name or meaning changes.
++pub const SCHEMA_VERSION: u16 = 1;
++
++/// OpenTelemetry semantic conventions the names below come from.
++pub const SEMCONV: &str = "1.46.0";
++
++/// OpenTelemetry's `semantic-conventions-genai` release (Development).
++pub const SEMCONV_GENAI: &str = "0.1.0";
++
++/// The field name of a stored column.
++///
++/// - `client_address` is `client.address` and `user_agent` is
++///   `user_agent.original`; the coding tool's `tool_name` and `tool_version`
++///   are `user_agent.name` and `user_agent.version` (D229).
++/// - The GenAI columns: `model`, `provider`, the four token counts,
++///   `mcp_tool` (`gen_ai.tool.name`), `agent_id` and `tool_session`
++///   (`gen_ai.conversation.id`).
++/// - `mcp_method` is `mcp.method.name` and `error_type` is `error.type`.
++/// - A cost column `cost_<part>` is `sekisho.cost.<part>_usd`: spend is kept
++///   in micro-USD and exported in USD.
++/// - Everything else is `sekisho.<column>`.
++pub fn field_name(column: &str) -> &'static str {
++    match column {
++        "client_address" => "client.address",
++        "user_agent" => "user_agent.original",
++        "tool_name" => "user_agent.name",
++        "tool_version" => "user_agent.version",
++        "model" => "gen_ai.request.model",
++        "provider" => "gen_ai.provider.name",
++        "input_tokens" => "gen_ai.usage.input_tokens",
++        "output_tokens" => "gen_ai.usage.output_tokens",
++        "cache_read_tokens" => "gen_ai.usage.cache_read.input_tokens",
++        "cache_write_tokens" => "gen_ai.usage.cache_write.input_tokens",
++        "mcp_method" => "mcp.method.name",
++        "mcp_tool" => "gen_ai.tool.name",
++        "agent_id" => "gen_ai.agent.id",
++        "error_type" => "error.type",
++        "tool_session" => "gen_ai.conversation.id",
++        "trace_id" => "trace_id",
++        other => own(other),
++    }
++}
++
++/// `sekisho.<column>` or `sekisho.cost.<part>_usd`, made once for each column
++/// there is. The columns are a fixed set (the audit tables'), so what is kept
++/// here never grows past it.
++fn own(column: &str) -> &'static str {
++    static NAMES: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
++    let mut names = NAMES
++        .get_or_init(Mutex::default)
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner());
++    if let Some(name) = names.get(column) {
++        return name;
++    }
++    let name = match column.strip_prefix("cost_") {
++        Some(part) => format!("sekisho.cost.{part}_usd"),
++        None => format!("sekisho.{column}"),
++    };
++    let name: &'static str = Box::leak(name.into_boxed_str());
++    names.insert(column.to_owned(), name);
++    name
++}
+diff --git a/crates/sekisho-core/tests/audit.rs b/crates/sekisho-core/tests/audit.rs
+new file mode 100644
+index 0000000..71aa193
+--- /dev/null
++++ b/crates/sekisho-core/tests/audit.rs
+@@ -0,0 +1,201 @@
++//! The audit record's closed lists and the one place its field names live
++//! (plan 6, Task 3; D357, D359).
++
++use std::collections::HashSet;
++
++use sekisho_core::audit::{
++    Actor, ActorKind, AuditEvent, COLLAPSING, Credential, CredentialKind, EVENTS, Outcome, REASONS,
++};
++use sekisho_core::semconv::{SCHEMA_VERSION, SEMCONV, SEMCONV_GENAI, field_name};
++use time::OffsetDateTime;
++
++/// `a.b` or `a.b.c`: lowercase words of letters, digits and underscores,
++/// joined by dots, each starting with a letter.
++fn dotted_lowercase(name: &str) -> bool {
++    let words: Vec<&str> = name.split('.').collect();
++    words.len() >= 2
++        && words.iter().all(|word| {
++            word.chars().next().is_some_and(|c| c.is_ascii_lowercase())
++                && word
++                    .chars()
++                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
++        })
++}
++
++fn snake_case(reason: &str) -> bool {
++    reason
++        .chars()
++        .next()
++        .is_some_and(|c| c.is_ascii_lowercase())
++        && reason
++            .chars()
++            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
++}
++
++#[test]
++fn every_event_and_reason_is_listed_once() {
++    let mut seen = HashSet::new();
++    for name in EVENTS {
++        assert!(seen.insert(*name), "event {name} is listed twice");
++        assert!(
++            dotted_lowercase(name),
++            "event {name} is not dotted lowercase"
++        );
++        assert!(name.len() <= 64, "event {name} is longer than its column");
++    }
++    let mut seen = HashSet::new();
++    for reason in REASONS {
++        assert!(seen.insert(*reason), "reason {reason} is listed twice");
++        assert!(
++            snake_case(reason),
++            "reason {reason} is not lowercase snake_case"
++        );
++        assert!(
++            reason.len() <= 64,
++            "reason {reason} is longer than its column"
++        );
++    }
++    // What the collapsing rule names must be an event.
++    for name in COLLAPSING {
++        assert!(
++            EVENTS.contains(name),
++            "{name} collapses but is not an event"
++        );
++    }
++    // The events later tasks of the plan write by name.
++    for name in [
++        "access.refused",
++        "auth.refused",
++        "audit.started",
++        "audit.records_lost",
++        "token.delegated_issued",
++        "key.created",
++    ] {
++        assert!(EVENTS.contains(&name), "{name} is missing");
++    }
++    for reason in ["wrong_environment", "delegation_refused", "no_credential"] {
++        assert!(REASONS.contains(&reason), "{reason} is missing");
++    }
++}
++
++#[test]
++fn an_event_is_built_from_a_listed_name_and_keeps_a_cut_user_agent() {
++    let now = OffsetDateTime::now_utc();
++    let event = AuditEvent::new("auth.refused", Outcome::Failure, Actor::anonymous(), now)
++        .with_reason("no_credential")
++        .with_credential(Credential {
++            kind: CredentialKind::Key,
++            id: "abc123".into(),
++        })
++        .with_user_agent(&"x".repeat(1000));
++    assert_eq!(event.name, "auth.refused");
++    assert_eq!(event.actor.kind, ActorKind::Anonymous);
++    assert_eq!(event.reason, Some("no_credential"));
++    assert_eq!(event.user_agent.as_deref().map(str::len), Some(256));
++    assert_eq!(event.occurred_at, now);
++    assert!(event.collapses(), "a refusal collapses");
++    let success = AuditEvent::new("auth.succeeded", Outcome::Success, Actor::anonymous(), now);
++    assert!(!success.collapses(), "a success never does");
++}
++
++#[test]
++#[cfg(debug_assertions)]
++#[should_panic(expected = "not a listed audit event")]
++fn an_unlisted_event_name_is_refused_in_tests() {
++    let _ = AuditEvent::new(
++        "made.up",
++        Outcome::Unknown,
++        Actor::system(),
++        OffsetDateTime::now_utc(),
++    );
++}
++
++#[test]
++fn field_names_are_otel_where_otel_has_one() {
++    assert_eq!(SCHEMA_VERSION, 1);
++    assert_eq!(SEMCONV, "1.46.0");
++    assert_eq!(SEMCONV_GENAI, "0.1.0");
++    for (column, name) in [
++        ("client_address", "client.address"),
++        ("user_agent", "user_agent.original"),
++        ("tool_name", "user_agent.name"),
++        ("tool_version", "user_agent.version"),
++        ("model", "gen_ai.request.model"),
++        ("provider", "gen_ai.provider.name"),
++        ("input_tokens", "gen_ai.usage.input_tokens"),
++        ("output_tokens", "gen_ai.usage.output_tokens"),
++        ("cache_read_tokens", "gen_ai.usage.cache_read.input_tokens"),
++        (
++            "cache_write_tokens",
++            "gen_ai.usage.cache_write.input_tokens",
++        ),
++        ("mcp_method", "mcp.method.name"),
++        ("mcp_tool", "gen_ai.tool.name"),
++        ("agent_id", "gen_ai.agent.id"),
++        ("error_type", "error.type"),
++        ("tool_session", "gen_ai.conversation.id"),
++        ("trace_id", "trace_id"),
++        // Sekisho's own, under `sekisho.`.
++        ("actor_id", "sekisho.actor_id"),
++        ("request_id", "sekisho.request_id"),
++        ("on_behalf_of_id", "sekisho.on_behalf_of_id"),
++        // Costs: `cost_<part>` is `sekisho.cost.<part>_usd`.
++        ("cost_input", "sekisho.cost.input_usd"),
++        ("cost_cache_write", "sekisho.cost.cache_write_usd"),
++        ("cost_total", "sekisho.cost.total_usd"),
++    ] {
++        assert_eq!(field_name(column), name, "column {column}");
++    }
++}
++
++/// What a client writes is cut where the record takes it (fix round 1): a
++/// header of any length can neither break the table's checks nor fill the
++/// writer's memory.
++#[test]
++fn what_a_client_writes_is_cut_where_the_record_takes_it() {
++    use sekisho_core::audit::{AuditContext, Target};
++    let now = OffsetDateTime::now_utc();
++    let long = "é".repeat(5000);
++    let context = AuditContext {
++        actor: Actor::anonymous(),
++        client_address: None,
++        user_agent: Some(long.clone()),
++        request_id: Some(long.clone()),
++    };
++    let event = context.event("auth.refused", Outcome::Failure, now);
++    assert_eq!(
++        event.user_agent.as_deref().map(|s| s.chars().count()),
++        Some(256)
++    );
++    assert_eq!(
++        event.request_id.as_deref().map(|s| s.chars().count()),
++        Some(128)
++    );
++
++    let event = AuditEvent::new("auth.refused", Outcome::Failure, Actor::anonymous(), now)
++        .with_credential(Credential {
++            kind: CredentialKind::Key,
++            id: long.clone(),
++        })
++        .with_request_id(long.clone())
++        .with_trace_id(long.clone())
++        .with_target(Target {
++            kind: "key",
++            id: Some(long.clone()),
++            name: Some(long),
++        });
++    let chars = |s: Option<&str>| s.map(|s| s.chars().count());
++    assert_eq!(
++        chars(event.credential.as_ref().map(|c| c.id.as_str())),
++        Some(128)
++    );
++    assert_eq!(chars(event.request_id.as_deref()), Some(128));
++    assert_eq!(chars(event.trace_id.as_deref()), Some(128));
++    let target = event.target.as_ref().unwrap();
++    assert_eq!(chars(target.id.as_deref()), Some(256));
++    assert_eq!(chars(target.name.as_deref()), Some(256));
++    // A short value is kept whole.
++    let short = AuditEvent::new("auth.refused", Outcome::Failure, Actor::anonymous(), now)
++        .with_request_id("req-1");
++    assert_eq!(short.request_id.as_deref(), Some("req-1"));
++}
+diff --git a/crates/sekisho-store/migrations/0026_audit.sql b/crates/sekisho-store/migrations/0026_audit.sql
+new file mode 100644
+index 0000000..f7ba73b
+--- /dev/null
++++ b/crates/sekisho-store/migrations/0026_audit.sql
+@@ -0,0 +1,155 @@
++-- Sekisho plan 6: the audit store (D351, D357, D358, D359).
++--
++-- Two tables, each partitioned by month on the time a thing happened:
++--   audit_events  Security class (365 days): refusals, sign-in and account
++--                 events, admin changes, the log of the log.
++--   tool_calls    Usage class (90 days): MCP tool calls and agent calls.
++-- `model_calls` and `spend_daily` follow in 0027.
++--
++-- No foreign keys, ever: a record names a person, an environment or a key
++-- as it was, by copy, and outlives what it names (D357). Offboarding and
++-- every delete elsewhere leave these tables alone.
++--
++-- Append-only (D358): a trigger refuses UPDATE and DELETE, and another
++-- TRUNCATE. Retention drops whole monthly partitions (DETACH and DROP do not
++-- fire these triggers), which is the only way a record leaves. A row-level
++-- trigger on a partitioned table is cloned onto every partition, also those
++-- attached later by `ensure_partitions`; a statement-level one (TRUNCATE) is
++-- not, so `ensure_partitions` creates it on each partition too. There is no
++-- default partition: a record for a month without one fails to insert, which
++-- the writer counts as lost and reports rather than hiding it in a catch-all.
++--
++-- The monthly partitions themselves are made by the server (`serve` and
++-- `migrate` call `ensure_partitions`: the current month and two ahead).
++
++CREATE FUNCTION sekisho_audit_append_only() RETURNS trigger
++LANGUAGE plpgsql AS $$
++BEGIN
++    RAISE EXCEPTION 'audit records are append-only';
++END;
++$$;
++
++CREATE TABLE audit_events (
++    id                uuid        NOT NULL DEFAULT uuidv7(),
++    -- When it happened, UTC. Decides the partition.
++    occurred_at       timestamptz NOT NULL,
++    -- When this row was written. A row can be written late (the writer
++    -- retries for 30 s), so a SIEM pulls by (recorded_at, id).
++    recorded_at       timestamptz NOT NULL DEFAULT clock_timestamp(),
++    schema_version    smallint    NOT NULL,
++    -- A name from `sekisho_core::audit::EVENTS`, such as `access.refused`.
++    event             text        NOT NULL CHECK (length(event) BETWEEN 1 AND 64),
++    outcome           text        NOT NULL CHECK (outcome IN ('success', 'failure', 'unknown')),
++    -- A code from `sekisho_core::audit::REASONS`.
++    reason            text        CHECK (length(reason) <= 64),
++    actor_kind        text        NOT NULL CHECK (actor_kind IN ('person', 'agent', 'anonymous', 'system')),
++    actor_id          uuid,
++    actor_name        text,
++    -- The person in `act.sub`, or an agent key's creator.
++    on_behalf_of_id   uuid,
++    on_behalf_of_name text,
++    credential_kind   text        CHECK (credential_kind IN ('key', 'session', 'delegated', 'caller', 'mcp_token')),
++    -- A key's public id, a session's id or a token's jti: never a secret.
++    credential_id     text,
++    environment_id    uuid,
++    environment_name  text,
++    client_address    inet,
++    user_agent        text        CHECK (length(user_agent) <= 256),
++    -- The coding tool, as the hooks read it (D228).
++    tool_name         text,
++    tool_version      text,
++    tool_session      text,
++    request_id        text,
++    trace_id          text,
++    route             text,
++    target_kind       text,
++    target_id         text,
++    target_name       text,
++    -- The target's public view before and after an admin change.
++    before            jsonb,
++    after             jsonb,
++    details           jsonb       NOT NULL DEFAULT '{}'::jsonb
++                                  CHECK (pg_column_size(details) <= 8192),
++    -- Identical refusals within 60 s on one replica are one row (D359).
++    count             integer     NOT NULL DEFAULT 1 CHECK (count >= 1),
++    first_seen        timestamptz NOT NULL,
++    last_seen         timestamptz NOT NULL,
++    PRIMARY KEY (occurred_at, id)
++) PARTITION BY RANGE (occurred_at);
++
++CREATE INDEX audit_events_actor ON audit_events (actor_id, occurred_at, id);
++CREATE INDEX audit_events_on_behalf_of ON audit_events (on_behalf_of_id, occurred_at, id);
++CREATE INDEX audit_events_environment ON audit_events (environment_id, occurred_at, id);
++CREATE INDEX audit_events_credential ON audit_events (credential_id, occurred_at, id);
++CREATE INDEX audit_events_request ON audit_events (request_id);
++CREATE INDEX audit_events_recorded ON audit_events (recorded_at, id);
++
++CREATE TRIGGER audit_events_append_only
++    BEFORE UPDATE OR DELETE ON audit_events
++    FOR EACH ROW EXECUTE FUNCTION sekisho_audit_append_only();
++CREATE TRIGGER audit_events_no_truncate
++    BEFORE TRUNCATE ON audit_events
++    FOR EACH STATEMENT EXECUTE FUNCTION sekisho_audit_append_only();
++
++-- One row per MCP tool call or agent call (plan 6, Task 7 writes them).
++-- Column names follow `sekisho_core::semconv`: `mcp_method` and `mcp_tool`
++-- are OpenTelemetry's `mcp.method.name` and `gen_ai.tool.name`; `tool_name`,
++-- `tool_version` and `tool_session` are the coding tool, as in audit_events.
++-- No client address (D357).
++CREATE TABLE tool_calls (
++    id                uuid        NOT NULL DEFAULT uuidv7(),
++    occurred_at       timestamptz NOT NULL,
++    recorded_at       timestamptz NOT NULL DEFAULT clock_timestamp(),
++    schema_version    smallint    NOT NULL,
++    kind              text        NOT NULL CHECK (kind IN ('mcp', 'agent')),
++    request_id        text,
++    actor_kind        text        NOT NULL CHECK (actor_kind IN ('person', 'agent', 'anonymous', 'system')),
++    actor_id          uuid,
++    actor_name        text,
++    on_behalf_of_id   uuid,
++    on_behalf_of_name text,
++    credential_kind   text        CHECK (credential_kind IN ('key', 'session', 'delegated', 'caller', 'mcp_token')),
++    credential_id     text,
++    environment_id    uuid        NOT NULL,
++    environment_name  text        NOT NULL,
++    -- The catalog entry called: the server or the agent.
++    target_kind       text,
++    target_id         text,
++    target_name       text,
++    -- The MCP method (`tools/call`) or the A2A method (`message/send`).
++    mcp_method        text,
++    a2a_method        text,
++    -- The MCP tool called.
++    mcp_tool          text,
++    -- What the client was told, and what the server said (D262, D365).
++    client_status     smallint,
++    upstream_status   smallint,
++    jsonrpc_code      bigint,
++    tool_error        boolean     NOT NULL DEFAULT false,
++    outcome           text        NOT NULL CHECK (outcome IN ('success', 'failure', 'unknown')),
++    error_type        text,
++    duration_ms       integer,
++    a2a_task_id       text,
++    grant_id          uuid,
++    definition_sha256 bytea       CHECK (length(definition_sha256) = 32),
++    tool_name         text,
++    tool_version      text,
++    tool_session      text,
++    user_agent        text        CHECK (length(user_agent) <= 256),
++    trace_id          text,
++    PRIMARY KEY (occurred_at, id)
++) PARTITION BY RANGE (occurred_at);
++
++CREATE INDEX tool_calls_actor ON tool_calls (actor_id, occurred_at, id);
++CREATE INDEX tool_calls_on_behalf_of ON tool_calls (on_behalf_of_id, occurred_at, id);
++CREATE INDEX tool_calls_environment ON tool_calls (environment_id, occurred_at, id);
++CREATE INDEX tool_calls_credential ON tool_calls (credential_id, occurred_at, id);
++CREATE INDEX tool_calls_request ON tool_calls (request_id);
++CREATE INDEX tool_calls_recorded ON tool_calls (recorded_at, id);
++
++CREATE TRIGGER tool_calls_append_only
++    BEFORE UPDATE OR DELETE ON tool_calls
++    FOR EACH ROW EXECUTE FUNCTION sekisho_audit_append_only();
++CREATE TRIGGER tool_calls_no_truncate
++    BEFORE TRUNCATE ON tool_calls
++    FOR EACH STATEMENT EXECUTE FUNCTION sekisho_audit_append_only();
+diff --git a/crates/sekisho-store/src/audit/mod.rs b/crates/sekisho-store/src/audit/mod.rs
+new file mode 100644
+index 0000000..78e2a4e
+--- /dev/null
++++ b/crates/sekisho-store/src/audit/mod.rs
+@@ -0,0 +1,161 @@
++//! The audit store (plan 6; D357, D358, D359): append-only tables, monthly
++//! partitions and a writer for the gateway path's records.
++//!
++//! Two ways a record gets in, and the difference matters:
++//!
++//! - [`record`] writes inside the caller's transaction: an admin change or an
++//!   account event commits, or is rolled back, with the change itself
++//!   (D358). It never goes through the queue.
++//! - [`AuditWriter`] takes the records of the hooks, which have no
++//!   transaction to share and must not wait for the database: a bounded
++//!   queue, batches, retries for 30 s, and a count of what was lost, itself
++//!   recorded once the database is back.
++//!
++//! Nothing here updates or deletes a row. The tables refuse it (migration
++//! 0026), and retention drops whole monthly partitions.
++
++mod partitions;
++mod writer;
++
++use sekisho_core::audit::{AuditEvent, USER_AGENT_MAX, cut};
++use sekisho_core::semconv::SCHEMA_VERSION;
++use sqlx::{PgConnection, Postgres, QueryBuilder};
++use time::OffsetDateTime;
++use uuid::Uuid;
++
++pub use writer::{AuditWriter, QUEUE_CAPACITY, WriterOptions};
++
++use crate::Result;
++
++/// The largest `details`, as JSON text. The column holds 8 KiB, which JSON
++/// text of about half the size stays under.
++const DETAILS_MAX_BYTES: usize = 4096;
++
++/// What goes into one row of `audit_events`: an event, and how many identical
++/// ones it stands for (D359).
++pub(crate) struct Row<'a> {
++    /// Made here, not by the database, so that a batch written twice (a try
++    /// that timed out after the server had committed it) leaves one row.
++    pub id: Uuid,
++    pub event: &'a AuditEvent,
++    pub count: i32,
++    pub first_seen: OffsetDateTime,
++    pub last_seen: OffsetDateTime,
++}
++
++impl<'a> Row<'a> {
++    pub fn single_with_id(id: Uuid, event: &'a AuditEvent) -> Self {
++        Self {
++            id,
++            event,
++            count: 1,
++            first_seen: event.occurred_at,
++            last_seen: event.occurred_at,
++        }
++    }
++}
++
++/// Writes `event` on `conn`, inside whatever transaction it is in, and
++/// returns its ID. A rolled-back transaction leaves no record.
++pub async fn record(conn: &mut PgConnection, event: &AuditEvent) -> Result<Uuid> {
++    let id = Uuid::now_v7();
++    record_with_id(conn, id, event).await?;
++    Ok(id)
++}
++
++/// [`record`] under an ID the caller chose. A record already there under the
++/// same ID (and time) is left as it is, so a write that is tried again
++/// leaves one row.
++pub async fn record_with_id(conn: &mut PgConnection, id: Uuid, event: &AuditEvent) -> Result<()> {
++    insert_rows(conn, &[Row::single_with_id(id, event)]).await
++}
++
++/// One row standing for `count` identical events, as the writer writes a
++/// collapsed refusal. For tests of the writer's retries.
++#[doc(hidden)]
++pub async fn record_collapsed_with_id(
++    conn: &mut PgConnection,
++    id: Uuid,
++    event: &AuditEvent,
++    count: i32,
++    first_seen: OffsetDateTime,
++    last_seen: OffsetDateTime,
++) -> Result<()> {
++    let row = Row {
++        id,
++        event,
++        count,
++        first_seen,
++        last_seen,
++    };
++    insert_rows(conn, &[row]).await
++}
++
++/// One multi-row insert into `audit_events`. At most a few thousand rows:
++/// PostgreSQL takes 65,535 parameters in one statement and a row uses 32.
++/// A row whose ID and time are already there is skipped.
++pub(crate) async fn insert_rows(conn: &mut PgConnection, rows: &[Row<'_>]) -> Result<()> {
++    let mut query = QueryBuilder::<Postgres>::new(
++        "insert into audit_events (id, occurred_at, schema_version, event, outcome, reason, \
++         actor_kind, actor_id, actor_name, on_behalf_of_id, on_behalf_of_name, \
++         credential_kind, credential_id, environment_id, environment_name, client_address, \
++         user_agent, tool_name, tool_version, tool_session, request_id, trace_id, route, \
++         target_kind, target_id, target_name, before, after, details, count, first_seen, \
++         last_seen) ",
++    );
++    query.push_values(rows, |mut b, row| {
++        let e = row.event;
++        let actor = &e.actor;
++        b.push_bind(row.id)
++            .push_bind(e.occurred_at)
++            .push_bind(i16::try_from(SCHEMA_VERSION).unwrap_or(i16::MAX))
++            .push_bind(e.name)
++            .push_bind(e.outcome.as_str())
++            .push_bind(e.reason)
++            .push_bind(actor.kind.as_str())
++            .push_bind(actor.id)
++            .push_bind(actor.name.as_deref())
++            .push_bind(actor.on_behalf_of.as_ref().map(|(id, _)| *id))
++            .push_bind(actor.on_behalf_of.as_ref().map(|(_, name)| name.as_str()))
++            .push_bind(e.credential.as_ref().map(|c| c.kind.as_str()))
++            .push_bind(e.credential.as_ref().map(|c| c.id.as_str()))
++            .push_bind(e.environment.as_ref().map(|env| env.id))
++            .push_bind(e.environment.as_ref().map(|env| env.name.as_str()))
++            .push_bind(e.client_address.map(|a| a.to_string()))
++            .push_unseparated("::inet")
++            // Cut again: the field is public, and a longer value would break the
++            // table's check and, in a change's transaction, abort it.
++            .push_bind(e.user_agent.as_deref().map(|ua| cut(ua, USER_AGENT_MAX)))
++            .push_bind(e.tool.as_ref().map(|t| t.name.as_str()))
++            .push_bind(e.tool.as_ref().and_then(|t| t.version.as_deref()))
++            .push_bind(e.tool.as_ref().and_then(|t| t.session.as_deref()))
++            .push_bind(e.request_id.as_deref())
++            .push_bind(e.trace_id.as_deref())
++            .push_bind(e.route)
++            .push_bind(e.target.as_ref().map(|t| t.kind))
++            .push_bind(e.target.as_ref().and_then(|t| t.id.as_deref()))
++            .push_bind(e.target.as_ref().and_then(|t| t.name.as_deref()))
++            .push_bind(e.before.as_ref().map(ToString::to_string))
++            .push_unseparated("::jsonb")
++            .push_bind(e.after.as_ref().map(ToString::to_string))
++            .push_unseparated("::jsonb")
++            .push_bind(details(e))
++            .push_unseparated("::jsonb")
++            .push_bind(row.count)
++            .push_bind(row.first_seen)
++            .push_bind(row.last_seen);
++    });
++    query.push(" on conflict (occurred_at, id) do nothing");
++    query.build().execute(&mut *conn).await?;
++    Ok(())
++}
++
++/// `details` as JSON text, or a note that it was too big: a record is never
++/// refused, and then lost, for one field.
++fn details(event: &AuditEvent) -> String {
++    let text = event.details.to_string();
++    if text.len() <= DETAILS_MAX_BYTES {
++        return text;
++    }
++    serde_json::json!({ "details_dropped": true, "bytes": text.len() }).to_string()
++}
+diff --git a/crates/sekisho-store/src/audit/partitions.rs b/crates/sekisho-store/src/audit/partitions.rs
+new file mode 100644
+index 0000000..852a44e
+--- /dev/null
++++ b/crates/sekisho-store/src/audit/partitions.rs
+@@ -0,0 +1,162 @@
++//! Monthly partitions of the audit tables.
++//!
++//! A table is partitioned by range on `occurred_at`, one partition a month in
++//! UTC, and has no default partition: a record whose month has none fails to
++//! insert instead of landing in a catch-all that retention could never drop.
++//! So the server makes the current month's partition and two ahead before it
++//! listens and then every day, and `migrate` does the same.
++//!
++//! A partition is made as a table of its own (`CREATE TABLE ... (LIKE parent
++//! INCLUDING ALL)`) and then attached. `CREATE TABLE ... PARTITION OF` takes
++//! ACCESS EXCLUSIVE on the parent and holds every insert behind it for as
++//! long as it waits for a lock; `ATTACH PARTITION` takes only SHARE UPDATE
++//! EXCLUSIVE on the parent, which inserts don't conflict with.
++
++use time::{Date, Month, OffsetDateTime, UtcOffset};
++
++use crate::{Result, Store};
++
++/// The tables partitioned by month, as `ensure_partitions` knows them. Task 6
++/// adds `model_calls`.
++pub(crate) const PARTITIONED: &[&str] = &["audit_events", "tool_calls"];
++
++/// How many months are made ahead of the current one.
++const MONTHS_AHEAD: u8 = 2;
++
++/// `pg_advisory_xact_lock` key that serialises partition creation across
++/// replicas: `CREATE TABLE IF NOT EXISTS` alone can still fail with a
++/// duplicate key in the catalog when two sessions create the same table at
++/// once.
++const PARTITION_LOCK: i64 = 0x5e4b_a0d1;
++
++impl Store {
++    /// Makes the partitions of the month of `now` and the two after it, for
++    /// every partitioned audit table, where they don't exist yet. Safe to
++    /// call at once on several replicas, and often: a partition that exists is
++    /// found without a lock.
++    pub async fn ensure_partitions(&self, now: OffsetDateTime) -> Result<()> {
++        let mut month = month_start(now);
++        for _ in 0..=MONTHS_AHEAD {
++            self.ensure_month(month).await?;
++            month = next_month(month);
++        }
++        Ok(())
++    }
++
++    /// Makes the partitions of the one UTC month `at` falls in, for every
++    /// partitioned audit table, where they don't exist yet: for a record that
++    /// is written at a time in the past, such as a backfill. The same lock and
++    /// code as [`ensure_partitions`](Self::ensure_partitions).
++    pub async fn ensure_partition_for(&self, at: OffsetDateTime) -> Result<()> {
++        self.ensure_month(month_start(at)).await
++    }
++
++    async fn ensure_month(&self, month: Date) -> Result<()> {
++        let next = next_month(month);
++        for table in PARTITIONED {
++            self.ensure_partition(table, month, next).await?;
++        }
++        Ok(())
++    }
++
++    async fn ensure_partition(&self, table: &str, from: Date, to: Date) -> Result<()> {
++        let name = partition_name(table, from);
++        if self.partition_exists(&name).await? {
++            return Ok(());
++        }
++        // The names and dates are made here, never read from a request.
++        let statements = [
++            format!("create table {name} (like {table} including all)"),
++            // A TRUNCATE straight on a partition fires no trigger of the
++            // parent's, and a statement trigger isn't cloned from it.
++            format!(
++                "create trigger {name}_no_truncate before truncate on {name} \
++                 for each statement execute function sekisho_audit_append_only()"
++            ),
++            // Attaching clones the parent's row triggers, the append-only one.
++            format!(
++                "alter table {table} attach partition {name} \
++                 for values from ('{from} 00:00:00+00') to ('{to} 00:00:00+00')"
++            ),
++        ];
++        let mut tx = self.pool.begin().await?;
++        sqlx::query("select pg_advisory_xact_lock($1)")
++            .bind(PARTITION_LOCK)
++            .execute(&mut *tx)
++            .await?;
++        // Another replica may have made it while this one waited. The catalog
++        // is read, not `to_regclass`, which can answer from a name cache that
++        // predates the wait.
++        let made: bool = sqlx::query_scalar(
++            "select exists (select 1 from pg_class where relname = $1 \
++             and relnamespace = current_schema()::regnamespace)",
++        )
++        .bind(&name)
++        .fetch_one(&mut *tx)
++        .await?;
++        if made {
++            return Ok(());
++        }
++        for statement in statements {
++            sqlx::query(sqlx::AssertSqlSafe(statement))
++                .execute(&mut *tx)
++                .await?;
++        }
++        tx.commit().await?;
++        Ok(())
++    }
++
++    async fn partition_exists(&self, name: &str) -> Result<bool> {
++        Ok(sqlx::query_scalar("select to_regclass($1) is not null")
++            .bind(name)
++            .fetch_one(&self.pool)
++            .await?)
++    }
++}
++
++/// `audit_events_y2026m12`.
++pub(crate) fn partition_name(table: &str, month: Date) -> String {
++    format!("{table}_y{}m{:02}", month.year(), u8::from(month.month()))
++}
++
++/// The first day of the UTC month `at` falls in.
++fn month_start(at: OffsetDateTime) -> Date {
++    let at = at.to_offset(UtcOffset::UTC);
++    Date::from_calendar_date(at.year(), at.month(), 1).expect("the first of a month exists")
++}
++
++fn next_month(month: Date) -> Date {
++    let (year, next) = match month.month() {
++        Month::December => (month.year() + 1, Month::January),
++        other => (month.year(), other.next()),
++    };
++    Date::from_calendar_date(year, next, 1).expect("the first of a month exists")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn months_roll_over_the_year() {
++        let at = time::OffsetDateTime::from_unix_timestamp(1_798_761_599).unwrap(); // 2026-12-31 23:59:59 UTC
++        let december = month_start(at);
++        assert_eq!(
++            partition_name("audit_events", december),
++            "audit_events_y2026m12"
++        );
++        assert_eq!(
++            partition_name("audit_events", next_month(december)),
++            "audit_events_y2027m01"
++        );
++    }
++
++    #[test]
++    fn a_month_starts_in_utc_whatever_the_offset() {
++        // 2027-01-01 01:00 in +02:00 is still December 31 in UTC.
++        let at = OffsetDateTime::from_unix_timestamp(1_798_761_600 - 3600)
++            .unwrap()
++            .to_offset(UtcOffset::from_hms(2, 0, 0).unwrap());
++        assert_eq!(month_start(at).month(), Month::December);
++    }
++}
+diff --git a/crates/sekisho-store/src/audit/writer.rs b/crates/sekisho-store/src/audit/writer.rs
+new file mode 100644
+index 0000000..3a02565
+--- /dev/null
++++ b/crates/sekisho-store/src/audit/writer.rs
+@@ -0,0 +1,640 @@
++//! The writer for the gateway path's audit records (D358, D359).
++//!
++//! The hooks decide a request in microseconds and must not wait for the
++//! database, so `submit` only puts a record on a bounded queue and returns.
++//! One task takes them off in batches and writes each batch with one
++//! multi-row insert.
++//!
++//! **Nothing is dropped silently.** When the database doesn't answer, a batch
++//! is tried again with backoff for up to 30 s; then it is dropped and counted.
++//! When the queue is full (the writer is stuck on such a batch), the record
++//! that doesn't fit is dropped and counted. [`AuditWriter::lost`] is the
++//! count, and once the database answers again an `audit.records_lost` record
++//! with the number lost since the last one is written (the alert on it is
++//! Task 15's). A record that can never be inserted, such as one for a month
++//! with no partition, is dropped alone and counted, not with its batch.
++//!
++//! **Refusals collapse (D359).** The first refusal of a kind (event, reason,
++//! credential, client address, route) is held and the identical ones that
++//! follow within 60 s are counted into it; the group is written as one row
++//! with `count`, `first_seen` and `last_seen` when the minute ends, or at
++//! once on [`AuditWriter::flush`]. The groups are per replica and in memory:
++//! what a crash loses is at most a minute of already-counted repeats of
++//! refusals a replica had already begun to hold, and a stop flushes them.
++//!
++//! No request ever fails for audit in release 1 (D358).
++
++use std::collections::HashMap;
++use std::net::IpAddr;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::time::Duration;
++
++use sekisho_core::audit::{Actor, AuditEvent, ID_MAX, Outcome, cut};
++use time::OffsetDateTime;
++use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
++use tokio::sync::{mpsc, oneshot};
++use tokio::task::{AbortHandle, JoinHandle};
++use tokio::time::Instant;
++use uuid::Uuid;
++
++use super::{Row, insert_rows};
++use crate::{Store, StoreError};
++
++/// How many records the queue holds, which is what `serve` asks for.
++pub const QUEUE_CAPACITY: usize = 10_000;
++
++/// How the writer batches, retries and collapses. The defaults are the
++/// design's (D358, D359); only tests change them.
++#[derive(Clone, Debug)]
++pub struct WriterOptions {
++    /// The most rows in one insert.
++    pub batch: usize,
++    /// How long a batch is tried again before it is dropped and counted.
++    pub retry_for: Duration,
++    /// How long one try may take, the wait for a connection included: a
++    /// database that is stopped, or paused, answers nothing.
++    pub attempt_timeout: Duration,
++    /// How long identical refusals are folded into one row.
++    pub collapse_window: Duration,
++    /// How many groups are held at most; past it a refusal is written alone.
++    pub max_groups: usize,
++    /// How often the loss is reported again, when reporting it failed.
++    pub report_every: Duration,
++}
++
++impl Default for WriterOptions {
++    fn default() -> Self {
++        Self {
++            batch: 500,
++            retry_for: Duration::from_secs(30),
++            attempt_timeout: Duration::from_secs(10),
++            collapse_window: Duration::from_secs(60),
++            max_groups: 10_000,
++            report_every: Duration::from_secs(5),
++        }
++    }
++}
++
++/// How often the warning that collapsing is saturated is written.
++const SATURATED_WARNING_EVERY: Duration = Duration::from_secs(60);
++
++/// The first wait between tries, doubled up to [`BACKOFF_MAX`].
++const BACKOFF_START: Duration = Duration::from_millis(100);
++const BACKOFF_MAX: Duration = Duration::from_secs(5);
++
++enum Message {
++    Event(Box<AuditEvent>),
++    /// Write everything held, then answer.
++    Flush(oneshot::Sender<()>),
++}
++
++#[derive(Default)]
++struct Counters {
++    /// Records that found the queue full.
++    queue_full: AtomicU64,
++    /// Records of batches that couldn't be written, and those submitted after
++    /// the writer's task ended.
++    write_failed: AtomicU64,
++    /// What the task holds that isn't written yet: groups and ready rows.
++    held: AtomicU64,
++}
++
++/// Ends the writer's task when the watcher task that holds this is dropped,
++/// which happens when the handle given out is aborted or the watcher ends: a
++/// plain `JoinHandle` inside the watcher would only detach the task.
++struct AbortOnDrop(AbortHandle);
++
++impl Drop for AbortOnDrop {
++    fn drop(&mut self) {
++        self.0.abort();
++    }
++}
++
++/// A handle on the writer. Cheap to clone; the task ends, after writing what
++/// it holds, when the last clone is dropped.
++#[derive(Clone)]
++pub struct AuditWriter {
++    tx: mpsc::Sender<Message>,
++    counters: Arc<Counters>,
++}
++
++impl AuditWriter {
++    /// Starts the writer with a queue of `capacity` records
++    /// ([`QUEUE_CAPACITY`] in the server).
++    pub fn start(store: Store, capacity: usize) -> (Self, JoinHandle<()>) {
++        Self::start_with(store, capacity, WriterOptions::default())
++    }
++
++    pub fn start_with(
++        store: Store,
++        capacity: usize,
++        options: WriterOptions,
++    ) -> (Self, JoinHandle<()>) {
++        let (tx, rx) = mpsc::channel(capacity.max(1));
++        let counters = Arc::new(Counters::default());
++        let inner = tokio::spawn(
++            Task {
++                store,
++                options,
++                counters: Arc::clone(&counters),
++                groups: HashMap::new(),
++                ready: Vec::new(),
++                acks: Vec::new(),
++                reported: (0, 0),
++                report_due: None,
++                saturated_logged: None,
++                report: None,
++            }
++            .run(rx),
++        );
++        // Watched, so that a panic is logged where someone looks and later
++        // records are counted as lost, not as a full queue.
++        let abort = AbortOnDrop(inner.abort_handle());
++        let task = tokio::spawn(async move {
++            let _abort = abort;
++            if let Err(error) = inner.await
++                && error.is_panic()
++            {
++                tracing::error!(
++                    "the audit writer panicked: records are no longer written, and \
++                     are counted as lost"
++                );
++            }
++        });
++        (Self { tx, counters }, task)
++    }
++
++    /// Queues `event`. Never waits: with the queue full, the record is
++    /// dropped and counted in [`lost`](Self::lost).
++    pub fn submit(&self, event: AuditEvent) {
++        match self.tx.try_send(Message::Event(Box::new(event))) {
++            Ok(()) => {}
++            Err(TrySendError::Closed(_)) => {
++                // The task is gone: nothing will ever write this.
++                let before = self.counters.write_failed.fetch_add(1, Ordering::Relaxed);
++                if before.is_multiple_of(1000) {
++                    tracing::error!(
++                        dropped = before + 1,
++                        "the audit writer has stopped; records are being dropped and counted"
++                    );
++                }
++            }
++            Err(TrySendError::Full(_)) => {
++                let before = self.counters.queue_full.fetch_add(1, Ordering::Relaxed);
++                // The first, and then every thousandth, so a stuck database
++                // doesn't write a line per record on top of it.
++                if before.is_multiple_of(1000) {
++                    tracing::warn!(
++                        dropped = before + 1,
++                        "the audit queue is full; records are being dropped and counted"
++                    );
++                }
++            }
++        }
++    }
++
++    /// How many records were dropped, since this writer started: the queue
++    /// was full, or the database stayed away past the retries.
++    pub fn lost(&self) -> u64 {
++        self.counters.queue_full.load(Ordering::Relaxed)
++            + self.counters.write_failed.load(Ordering::Relaxed)
++    }
++
++    /// How many records are queued or held and not yet written: what a stop
++    /// that doesn't wait would discard.
++    pub fn pending(&self) -> u64 {
++        let queued = self.tx.max_capacity() - self.tx.capacity();
++        queued as u64 + self.counters.held.load(Ordering::Relaxed)
++    }
++
++    /// Writes everything queued before this call, and every group of
++    /// collapsed refusals, then reports any loss. Waits, for as long as the
++    /// retries last, when the database is away: callers that mustn't wait
++    /// (a stop) bound it with a timeout.
++    pub async fn flush(&self) {
++        let (ack, done) = oneshot::channel();
++        if self.tx.send(Message::Flush(ack)).await.is_ok() {
++            let _ = done.await;
++        }
++    }
++}
++
++/// What the writer holds for one row.
++struct Held {
++    /// Chosen when the event is taken, and kept through every try: a try that
++    /// timed out but committed is not written twice.
++    id: Uuid,
++    event: AuditEvent,
++    count: i32,
++    first_seen: OffsetDateTime,
++    last_seen: OffsetDateTime,
++}
++
++impl Held {
++    fn single(event: AuditEvent) -> Self {
++        Self {
++            id: Uuid::now_v7(),
++            count: 1,
++            first_seen: event.occurred_at,
++            last_seen: event.occurred_at,
++            event,
++        }
++    }
++
++    fn row(&self) -> Row<'_> {
++        Row {
++            id: self.id,
++            event: &self.event,
++            count: self.count,
++            first_seen: self.first_seen,
++            last_seen: self.last_seen,
++        }
++    }
++}
++
++/// What makes two refusals one (D359).
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct Key {
++    name: &'static str,
++    reason: Option<&'static str>,
++    credential: Option<String>,
++    address: Option<IpAddr>,
++    route: Option<&'static str>,
++}
++
++impl Key {
++    fn of(event: &AuditEvent) -> Self {
++        Self {
++            name: event.name,
++            reason: event.reason,
++            credential: event
++                .credential
++                .as_ref()
++                .map(|c| cut(&c.id, ID_MAX).to_owned()),
++            address: event.client_address,
++            route: event.route,
++        }
++    }
++}
++
++struct Group {
++    held: Held,
++    /// When it is written, whatever else comes.
++    deadline: Instant,
++}
++
++/// What a round of writing came to.
++#[derive(PartialEq, Eq)]
++enum Wrote {
++    /// There was nothing to write.
++    Nothing,
++    All,
++    /// A batch was given up.
++    GaveUp,
++}
++
++enum Failure {
++    /// The database is away, slow or busy: try again.
++    Transient(String),
++    /// This data can't be inserted, however often it is tried.
++    Permanent(String),
++}
++
++struct Task {
++    store: Store,
++    options: WriterOptions,
++    counters: Arc<Counters>,
++    groups: HashMap<Key, Group>,
++    /// Rows to write now.
++    ready: Vec<Held>,
++    /// Flushes to answer once everything is written.
++    acks: Vec<oneshot::Sender<()>>,
++    /// What `audit.records_lost` has reported so far (queue full, write
++    /// failed).
++    reported: (u64, u64),
++    /// When a failed report is tried again.
++    report_due: Option<Instant>,
++    /// When the warning that collapsing is saturated was last written.
++    saturated_logged: Option<Instant>,
++    /// The report being tried, with the counts it covers. Kept, unchanged,
++    /// until the database confirms it (see `report_lost`).
++    report: Option<((u64, u64), Held)>,
++}
++
++impl Task {
++    async fn run(mut self, mut rx: mpsc::Receiver<Message>) {
++        loop {
++            let mut closed = false;
++            let wake = self.next_wake();
++            tokio::select! {
++                message = rx.recv() => match message {
++                    Some(message) => {
++                        self.take(message);
++                        // Whatever else is already queued, up to a batch.
++                        while self.ready.len() < self.options.batch && self.acks.is_empty() {
++                            match rx.try_recv() {
++                                Ok(message) => self.take(message),
++                                Err(TryRecvError::Empty) => break,
++                                Err(TryRecvError::Disconnected) => {
++                                    closed = true;
++                                    break;
++                                }
++                            }
++                        }
++                    }
++                    None => closed = true,
++                },
++                () = sleep_until(wake), if wake.is_some() => {}
++            }
++            let everything = closed || !self.acks.is_empty();
++            if everything {
++                self.release_all();
++            } else {
++                self.release_due(Instant::now());
++            }
++            self.counters.held.store(
++                (self.groups.len() + self.ready.len()) as u64,
++                Ordering::Relaxed,
++            );
++            let wrote = self.write_ready().await;
++            self.counters
++                .held
++                .store(self.groups.len() as u64, Ordering::Relaxed);
++            if wrote == Wrote::GaveUp && self.report_due.is_none() {
++                // Even if nothing more is submitted, the loss is reported once
++                // the database answers again.
++                self.report_due = Some(Instant::now() + self.options.report_every);
++            }
++            let report_due = self.report_due.is_some_and(|at| at <= Instant::now());
++            if everything || report_due || (wrote == Wrote::All && self.unreported()) {
++                // A flush or a stop waits for the report; the rest tries once.
++                self.report_lost(everything).await;
++            }
++            for ack in self.acks.drain(..) {
++                let _ = ack.send(());
++            }
++            if closed {
++                break;
++            }
++        }
++    }
++
++    fn take(&mut self, message: Message) {
++        match message {
++            Message::Flush(ack) => self.acks.push(ack),
++            Message::Event(event) => self.add(*event),
++        }
++    }
++
++    /// Holds a refusal in its group, or readies any other record.
++    fn add(&mut self, event: AuditEvent) {
++        if !event.collapses() {
++            self.ready.push(Held::single(event));
++            return;
++        }
++        let key = Key::of(&event);
++        if let Some(group) = self.groups.get_mut(&key) {
++            let held = &mut group.held;
++            held.count = held.count.saturating_add(1);
++            held.first_seen = held.first_seen.min(event.occurred_at);
++            held.last_seen = held.last_seen.max(event.occurred_at);
++        } else if self.groups.len() >= self.options.max_groups {
++            let now = Instant::now();
++            if self
++                .saturated_logged
++                .is_none_or(|at| now.duration_since(at) >= SATURATED_WARNING_EVERY)
++            {
++                self.saturated_logged = Some(now);
++                tracing::warn!(
++                    groups = self.groups.len(),
++                    "audit collapsing is saturated: refusals of kinds not yet held are \
++                     written one row each"
++                );
++            }
++            self.ready.push(Held::single(event));
++        } else {
++            let deadline = Instant::now() + self.options.collapse_window;
++            self.groups.insert(
++                key,
++                Group {
++                    held: Held::single(event),
++                    deadline,
++                },
++            );
++        }
++    }
++
++    /// Every group whose minute is over is ready to be written.
++    fn release_due(&mut self, now: Instant) {
++        let due: Vec<Key> = self
++            .groups
++            .iter()
++            .filter(|(_, group)| group.deadline <= now)
++            .map(|(key, _)| key.clone())
++            .collect();
++        for key in due {
++            if let Some(group) = self.groups.remove(&key) {
++                self.ready.push(group.held);
++            }
++        }
++    }
++
++    fn release_all(&mut self) {
++        let mut held: Vec<Held> = self.groups.drain().map(|(_, group)| group.held).collect();
++        held.sort_by_key(|held| held.first_seen);
++        self.ready.extend(held);
++    }
++
++    /// When the loop must wake without a message: a group's end, or the next
++    /// try at reporting a loss.
++    fn next_wake(&self) -> Option<Instant> {
++        self.groups
++            .values()
++            .map(|group| group.deadline)
++            .chain(self.report_due)
++            .min()
++    }
++
++    fn unreported(&self) -> bool {
++        self.counters.queue_full.load(Ordering::Relaxed) > self.reported.0
++            || self.counters.write_failed.load(Ordering::Relaxed) > self.reported.1
++    }
++
++    /// Writes the ready rows in batches, and whether the database took them.
++    async fn write_ready(&mut self) -> Wrote {
++        let rows = std::mem::take(&mut self.ready);
++        if rows.is_empty() {
++            return Wrote::Nothing;
++        }
++        let mut healthy = true;
++        for chunk in rows.chunks(self.options.batch.max(1)) {
++            if !healthy {
++                // The database was away for a whole retry window: the rest of
++                // the round doesn't wait for its own.
++                self.lose(chunk.len(), "the database is away");
++                continue;
++            }
++            match self.write_chunk(chunk).await {
++                Ok(()) => {}
++                Err(Failure::Transient(error)) => {
++                    healthy = false;
++                    self.lose(chunk.len(), &error);
++                }
++                Err(Failure::Permanent(error)) => {
++                    // One bad row must not take its batch with it: each alone.
++                    tracing::warn!(
++                        error,
++                        "an audit batch can't be inserted; writing each alone"
++                    );
++                    for row in chunk {
++                        if !healthy {
++                            self.lose(1, "the database is away");
++                            continue;
++                        }
++                        match self.write_chunk(std::slice::from_ref(row)).await {
++                            Ok(()) => {}
++                            Err(Failure::Transient(error)) => {
++                                healthy = false;
++                                self.lose(1, &error);
++                            }
++                            Err(Failure::Permanent(error)) => self.lose(1, &error),
++                        }
++                    }
++                }
++            }
++        }
++        if healthy { Wrote::All } else { Wrote::GaveUp }
++    }
++
++    /// One batch, tried again with backoff while the failures are transient.
++    async fn write_chunk(&self, chunk: &[Held]) -> Result<(), Failure> {
++        let started = Instant::now();
++        let mut wait = BACKOFF_START;
++        loop {
++            match self.attempt(chunk).await {
++                Ok(()) => return Ok(()),
++                Err(failure @ Failure::Permanent(_)) => return Err(failure),
++                Err(Failure::Transient(error)) => {
++                    let left = self.options.retry_for.saturating_sub(started.elapsed());
++                    if left.is_zero() {
++                        return Err(Failure::Transient(error));
++                    }
++                    tokio::time::sleep(wait.min(left)).await;
++                    wait = (wait * 2).min(BACKOFF_MAX);
++                }
++            }
++        }
++    }
++
++    /// One try, bounded in time.
++    async fn attempt(&self, chunk: &[Held]) -> Result<(), Failure> {
++        let work = async {
++            let mut conn = self.store.pool.acquire().await?;
++            let rows: Vec<Row<'_>> = chunk.iter().map(Held::row).collect();
++            insert_rows(&mut conn, &rows).await?;
++            Ok::<(), StoreError>(())
++        };
++        match tokio::time::timeout(self.options.attempt_timeout, work).await {
++            Ok(Ok(())) => Ok(()),
++            Ok(Err(error)) => Err(classify(error)),
++            Err(_) => Err(Failure::Transient("timed out".to_owned())),
++        }
++    }
++
++    fn lose(&self, rows: usize, error: &str) {
++        self.counters
++            .write_failed
++            .fetch_add(rows as u64, Ordering::Relaxed);
++        tracing::error!(
++            rows,
++            error,
++            "audit records were lost: the database didn't take them"
++        );
++    }
++
++    /// Writes `audit.records_lost` for what was lost since the last one, once
++    /// the database takes it. With `patient` it is tried again for as long as
++    /// a batch is; otherwise once. When it fails, the next try is
++    /// `report_every` later.
++    async fn report_lost(&mut self, patient: bool) {
++        // A report still pending is tried again as it was, with the same ID,
++        // time and counts, until the database confirms it: a try that timed
++        // out may have been committed, and a new row for the same losses
++        // would count them twice. Only then is what was lost since reported.
++        if self.report.is_none() {
++            let queue_full = self.counters.queue_full.load(Ordering::Relaxed);
++            let write_failed = self.counters.write_failed.load(Ordering::Relaxed);
++            let (full, failed) = (
++                queue_full.saturating_sub(self.reported.0),
++                write_failed.saturating_sub(self.reported.1),
++            );
++            if full + failed == 0 {
++                self.report_due = None;
++                return;
++            }
++            let event = AuditEvent::new(
++                "audit.records_lost",
++                Outcome::Failure,
++                Actor::system(),
++                OffsetDateTime::now_utc(),
++            )
++            .with_details(serde_json::json!({
++                "lost": full + failed,
++                "queue_full": full,
++                "write_failed": failed,
++            }));
++            self.report = Some(((queue_full, write_failed), Held::single(event)));
++        }
++        let Some((counts, held)) = self.report.take() else {
++            return;
++        };
++        let one = std::slice::from_ref(&held);
++        let written = if patient {
++            self.write_chunk(one).await
++        } else {
++            self.attempt(one).await
++        };
++        match written {
++            Ok(()) => {
++                self.reported = counts;
++                // What was lost while it was pending is the next report.
++                self.report_due = self.unreported().then(Instant::now);
++            }
++            Err(Failure::Transient(error) | Failure::Permanent(error)) => {
++                tracing::warn!(error, "couldn't record the lost audit records yet");
++                self.report = Some((counts, held));
++                self.report_due = Some(Instant::now() + self.options.report_every);
++            }
++        }
++    }
++}
++
++async fn sleep_until(at: Option<Instant>) {
++    match at {
++        Some(at) => tokio::time::sleep_until(at).await,
++        None => std::future::pending().await,
++    }
++}
++
++/// Whether trying again could help. SQLSTATE classes 22 (data), 23
++/// (integrity, which a missing partition is) and 42 (a missing table or
++/// column) are the data's or the schema's, not the database's absence.
++fn classify(error: StoreError) -> Failure {
++    match error {
++        StoreError::Db(sqlx::Error::Database(db)) => {
++            let permanent = db
++                .code()
++                .is_some_and(|code| ["22", "23", "42"].iter().any(|c| code.starts_with(c)));
++            // The message only: a check violation's detail holds the row.
++            let message = db.message().to_owned();
++            if permanent {
++                Failure::Permanent(message)
++            } else {
++                Failure::Transient(message)
++            }
++        }
++        StoreError::Db(sqlx::Error::Encode(error)) => Failure::Permanent(error.to_string()),
++        other => Failure::Transient(other.to_string()),
++    }
++}
+diff --git a/crates/sekisho-store/tests/audit.rs b/crates/sekisho-store/tests/audit.rs
+new file mode 100644
+index 0000000..e9a461f
+--- /dev/null
++++ b/crates/sekisho-store/tests/audit.rs
+@@ -0,0 +1,1009 @@
++//! The audit store: append-only tables, monthly partitions and the writer
++//! (plan 6, Task 3; D357, D358, D359).
++
++mod common;
++
++use std::net::SocketAddr;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::time::{Duration, Instant};
++
++use sekisho_core::audit::{Actor, AuditEvent, Credential, CredentialKind, EnvRef, Outcome, Target};
++use sekisho_core::coding_tool::{ToolInfo, ToolName};
++use sekisho_core::semconv::{SCHEMA_VERSION, field_name};
++use sekisho_store::audit::{self, AuditWriter, WriterOptions};
++use sekisho_store::{Store, StoreOptions};
++use serde_json::json;
++use sqlx::Row;
++use time::{Date, Month, OffsetDateTime};
++use tokio::io::AsyncWriteExt;
++use tokio::net::{TcpListener, TcpStream};
++use uuid::Uuid;
++
++fn utc(year: i32, month: Month, day: u8, h: u8, m: u8, s: u8, micro: u32) -> OffsetDateTime {
++    Date::from_calendar_date(year, month, day)
++        .unwrap()
++        .with_hms_micro(h, m, s, micro)
++        .unwrap()
++        .assume_utc()
++}
++
++/// A time with whole microseconds, as PostgreSQL keeps them.
++fn now() -> OffsetDateTime {
++    let now = OffsetDateTime::now_utc();
++    now.replace_nanosecond(now.nanosecond() / 1000 * 1000)
++        .unwrap()
++}
++
++fn refusal(address: &str, at: OffsetDateTime) -> AuditEvent {
++    AuditEvent::new("access.refused", Outcome::Failure, Actor::anonymous(), at)
++        .with_reason("wrong_environment")
++        .with_credential(Credential {
++            kind: CredentialKind::Key,
++            id: "k1".into(),
++        })
++        .with_client_address(address.parse().unwrap())
++        .with_route("model")
++}
++
++async fn count(store: &Store, event: &str) -> i64 {
++    sqlx::query_scalar("select count(*) from audit_events where event = $1")
++        .bind(event)
++        .fetch_one(store.pool())
++        .await
++        .unwrap()
++}
++
++#[tokio::test]
++async fn a_recorded_event_reads_back_whole() {
++    let (store, _) = common::store().await;
++    let at = now();
++    store.ensure_partitions(at).await.unwrap();
++    let (agent, creator, env) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
++    let event = AuditEvent::new(
++        "key.created",
++        Outcome::Success,
++        Actor {
++            kind: sekisho_core::audit::ActorKind::Agent,
++            id: Some(agent),
++            name: Some("report-bot".into()),
++            on_behalf_of: Some((creator, "Ada".into())),
++        },
++        at,
++    )
++    .with_credential(Credential {
++        kind: CredentialKind::Session,
++        id: "sess-1".into(),
++    })
++    .with_environment(EnvRef {
++        id: env,
++        name: "prod".into(),
++    })
++    .with_client_address("203.0.113.9".parse().unwrap())
++    .with_user_agent("claude-cli/2.1.0 (external, cli)")
++    .with_tool(ToolInfo {
++        name: ToolName::ClaudeCode,
++        version: Some("2.1.0".into()),
++        session: Some("s-1".into()),
++    })
++    .with_request_id("req-1")
++    .with_trace_id("4bf92f3577b34da6a3ce929d0e0e4736")
++    .with_route("model")
++    .with_target(Target {
++        kind: "key",
++        id: Some("abc".into()),
++        name: Some("laptop".into()),
++    })
++    .with_before(json!({"name": "old"}))
++    .with_after(json!({"name": "new"}))
++    .with_details(json!({"personal_connections": true}));
++
++    let mut conn = store.pool().acquire().await.unwrap();
++    let id = audit::record(&mut conn, &event).await.unwrap();
++    drop(conn);
++
++    let row = sqlx::query(
++        "select id, occurred_at, recorded_at, schema_version, event, outcome, reason, \
++         actor_kind, actor_id, actor_name, on_behalf_of_id, on_behalf_of_name, \
++         credential_kind, credential_id, environment_id, environment_name, \
++         host(client_address) as address, user_agent, tool_name, tool_version, tool_session, \
++         request_id, trace_id, route, target_kind, target_id, target_name, \
++         before::text as before, after::text as after, details::text as details, \
++         count, first_seen, last_seen from audit_events where id = $1",
++    )
++    .bind(id)
++    .fetch_one(store.pool())
++    .await
++    .unwrap();
++    let text = |column: &str| row.get::<Option<String>, _>(column);
++    assert_eq!(row.get::<OffsetDateTime, _>("occurred_at"), at);
++    assert!(row.get::<OffsetDateTime, _>("recorded_at") >= at);
++    assert_eq!(
++        i32::from(row.get::<i16, _>("schema_version")),
++        i32::from(SCHEMA_VERSION)
++    );
++    assert_eq!(text("event").as_deref(), Some("key.created"));
++    assert_eq!(text("outcome").as_deref(), Some("success"));
++    assert_eq!(text("reason"), None);
++    assert_eq!(text("actor_kind").as_deref(), Some("agent"));
++    assert_eq!(row.get::<Option<Uuid>, _>("actor_id"), Some(agent));
++    assert_eq!(text("actor_name").as_deref(), Some("report-bot"));
++    assert_eq!(row.get::<Option<Uuid>, _>("on_behalf_of_id"), Some(creator));
++    assert_eq!(text("on_behalf_of_name").as_deref(), Some("Ada"));
++    assert_eq!(text("credential_kind").as_deref(), Some("session"));
++    assert_eq!(text("credential_id").as_deref(), Some("sess-1"));
++    assert_eq!(row.get::<Option<Uuid>, _>("environment_id"), Some(env));
++    assert_eq!(text("environment_name").as_deref(), Some("prod"));
++    assert_eq!(text("address").as_deref(), Some("203.0.113.9"));
++    assert_eq!(
++        text("user_agent").as_deref(),
++        Some("claude-cli/2.1.0 (external, cli)")
++    );
++    assert_eq!(text("tool_name").as_deref(), Some("claude-code"));
++    assert_eq!(text("tool_version").as_deref(), Some("2.1.0"));
++    assert_eq!(text("tool_session").as_deref(), Some("s-1"));
++    assert_eq!(text("request_id").as_deref(), Some("req-1"));
++    assert_eq!(
++        text("trace_id").as_deref(),
++        Some("4bf92f3577b34da6a3ce929d0e0e4736")
++    );
++    assert_eq!(text("route").as_deref(), Some("model"));
++    assert_eq!(text("target_kind").as_deref(), Some("key"));
++    assert_eq!(text("target_id").as_deref(), Some("abc"));
++    assert_eq!(text("target_name").as_deref(), Some("laptop"));
++    let json = |column: &str| -> serde_json::Value {
++        serde_json::from_str(&text(column).unwrap()).unwrap()
++    };
++    assert_eq!(json("before"), json!({"name": "old"}));
++    assert_eq!(json("after"), json!({"name": "new"}));
++    assert_eq!(json("details"), json!({"personal_connections": true}));
++    assert_eq!(row.get::<i32, _>("count"), 1);
++    assert_eq!(row.get::<OffsetDateTime, _>("first_seen"), at);
++    assert_eq!(row.get::<OffsetDateTime, _>("last_seen"), at);
++
++    // The id is a version 7 UUID, the one `record` bound.
++    assert_eq!(id.get_version_num(), 7);
++}
++
++#[tokio::test]
++async fn audit_rows_refuse_update_and_delete() {
++    let (store, _) = common::store().await;
++    let at = now();
++    store.ensure_partitions(at).await.unwrap();
++    // A partition made later gets the trigger too.
++    let later = utc(2031, Month::March, 10, 12, 0, 0, 0);
++    store.ensure_partitions(later).await.unwrap();
++    let mut conn = store.pool().acquire().await.unwrap();
++    for when in [at, utc(2031, Month::March, 11, 0, 0, 0, 0)] {
++        let event = AuditEvent::new("auth.succeeded", Outcome::Success, Actor::system(), when);
++        audit::record(&mut conn, &event).await.unwrap();
++    }
++    drop(conn);
++    let partitions: Vec<String> = sqlx::query_scalar(
++        "select c.relname::text from pg_inherits i join pg_class c on c.oid = i.inhrelid \
++         where i.inhparent = 'audit_events'::regclass and c.relname like '%_y2031m03'",
++    )
++    .fetch_all(store.pool())
++    .await
++    .unwrap();
++    assert_eq!(partitions, ["audit_events_y2031m03"]);
++
++    for statement in [
++        "update audit_events set reason = 'x'",
++        "delete from audit_events",
++        // Straight on a partition, around the parent.
++        "update audit_events_y2031m03 set reason = 'x'",
++        "delete from audit_events_y2031m03",
++    ] {
++        let error = sqlx::query(statement)
++            .execute(store.pool())
++            .await
++            .expect_err(statement);
++        assert!(
++            error.to_string().contains("audit records are append-only"),
++            "{statement}: {error}"
++        );
++    }
++    // Neither the rows nor the count changed.
++    assert_eq!(count(&store, "auth.succeeded").await, 2);
++    // The same for the tool calls' table, on a partition made at migration.
++    let error = sqlx::query("delete from tool_calls")
++        .execute(store.pool())
++        .await;
++    // No row to delete is no error; a row is refused (Task 7 writes them).
++    assert!(error.is_ok());
++    sqlx::query(
++        "insert into tool_calls (occurred_at, schema_version, kind, actor_kind, \
++         environment_id, environment_name, outcome) \
++         values ($1, 1, 'mcp', 'person', $2, 'prod', 'success')",
++    )
++    .bind(at)
++    .bind(Uuid::from_u128(9))
++    .execute(store.pool())
++    .await
++    .unwrap();
++    let error = sqlx::query("update tool_calls set outcome = 'failure'")
++        .execute(store.pool())
++        .await
++        .expect_err("update");
++    assert!(error.to_string().contains("audit records are append-only"));
++}
++
++#[tokio::test]
++async fn month_edges_land_in_the_right_partition() {
++    let (store, _) = common::store().await;
++    store
++        .ensure_partitions(utc(2026, Month::December, 15, 9, 0, 0, 0))
++        .await
++        .unwrap();
++    let last = utc(2026, Month::December, 31, 23, 59, 59, 999_999);
++    let first = utc(2027, Month::January, 1, 0, 0, 0, 0);
++    let mut conn = store.pool().acquire().await.unwrap();
++    for at in [last, first] {
++        let event = AuditEvent::new("auth.succeeded", Outcome::Success, Actor::system(), at);
++        audit::record(&mut conn, &event).await.unwrap();
++    }
++    drop(conn);
++    let rows: Vec<(OffsetDateTime, String)> = sqlx::query_as(
++        "select occurred_at, tableoid::regclass::text from audit_events \
++         where event = 'auth.succeeded' order by occurred_at",
++    )
++    .fetch_all(store.pool())
++    .await
++    .unwrap();
++    assert_eq!(
++        rows,
++        [
++            (last, "audit_events_y2026m12".to_owned()),
++            (first, "audit_events_y2027m01".to_owned()),
++        ]
++    );
++    // A month with no partition has no catch-all: the insert fails.
++    let mut conn = store.pool().acquire().await.unwrap();
++    let event = AuditEvent::new(
++        "auth.succeeded",
++        Outcome::Success,
++        Actor::system(),
++        utc(2026, Month::March, 3, 0, 0, 0, 0),
++    );
++    assert!(audit::record(&mut conn, &event).await.is_err());
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn ensure_partitions_is_idempotent_and_safe_at_once() {
++    let (store, _) = common::store().await;
++    let at = utc(2030, Month::May, 20, 8, 0, 0, 0);
++    let tasks: Vec<_> = (0..4)
++        .map(|_| {
++            let store = store.clone();
++            tokio::spawn(async move { store.ensure_partitions(at).await })
++        })
++        .collect();
++    for task in tasks {
++        task.await.unwrap().unwrap();
++    }
++    store.ensure_partitions(at).await.unwrap();
++    // The month and two ahead, for each partitioned table.
++    let names: Vec<String> = sqlx::query_scalar(
++        "select c.relname::text from pg_inherits i join pg_class c on c.oid = i.inhrelid \
++         where c.relname ~ '_y2030m0[5-9]$' order by 1",
++    )
++    .fetch_all(store.pool())
++    .await
++    .unwrap();
++    assert_eq!(
++        names,
++        [
++            "audit_events_y2030m05",
++            "audit_events_y2030m06",
++            "audit_events_y2030m07",
++            "tool_calls_y2030m05",
++            "tool_calls_y2030m06",
++            "tool_calls_y2030m07",
++        ]
++    );
++    // A migrated database already holds the current month's.
++    let this_month: i64 = sqlx::query_scalar(
++        "select count(*) from pg_inherits i join pg_class c on c.oid = i.inhrelid \
++         where i.inhparent = 'audit_events'::regclass and c.relname = $1",
++    )
++    .bind(format!(
++        "audit_events_y{}m{:02}",
++        OffsetDateTime::now_utc().year(),
++        u8::from(OffsetDateTime::now_utc().month())
++    ))
++    .fetch_one(store.pool())
++    .await
++    .unwrap();
++    assert_eq!(this_month, 1);
++}
++
++#[tokio::test]
++async fn the_writer_collapses_identical_refusals() {
++    let (store, _) = common::store().await;
++    let base = now();
++    store.ensure_partitions(base).await.unwrap();
++    let (writer, handle) = AuditWriter::start(store.clone(), 10_000);
++    let started = Instant::now();
++    for i in 0..100 {
++        writer.submit(refusal(
++            "198.51.100.7",
++            base + time::Duration::milliseconds(i),
++        ));
++    }
++    // Another address is another row.
++    writer.submit(refusal("198.51.100.8", base));
++    // A success is never collapsed.
++    for _ in 0..3 {
++        writer.submit(
++            AuditEvent::new("auth.succeeded", Outcome::Success, Actor::system(), base)
++                .with_credential(Credential {
++                    kind: CredentialKind::Key,
++                    id: "k1".into(),
++                })
++                .with_client_address("198.51.100.7".parse().unwrap())
++                .with_route("model"),
++        );
++    }
++    assert!(
++        started.elapsed() < Duration::from_millis(500),
++        "submit never waits"
++    );
++    writer.flush().await;
++
++    let rows = sqlx::query(
++        "select host(client_address) as address, count, first_seen, last_seen, occurred_at \
++         from audit_events where event = 'access.refused' order by client_address",
++    )
++    .fetch_all(store.pool())
++    .await
++    .unwrap();
++    assert_eq!(rows.len(), 2, "one row for each address");
++    assert_eq!(
++        rows[0].get::<Option<String>, _>("address").as_deref(),
++        Some("198.51.100.7")
++    );
++    assert_eq!(rows[0].get::<i32, _>("count"), 100);
++    assert_eq!(rows[0].get::<OffsetDateTime, _>("first_seen"), base);
++    assert_eq!(
++        rows[0].get::<OffsetDateTime, _>("last_seen"),
++        base + time::Duration::milliseconds(99)
++    );
++    assert_eq!(rows[0].get::<OffsetDateTime, _>("occurred_at"), base);
++    assert_eq!(rows[1].get::<i32, _>("count"), 1);
++    assert_eq!(count(&store, "auth.succeeded").await, 3);
++    let singles: i64 = sqlx::query_scalar(
++        "select count(*) from audit_events where event = 'auth.succeeded' and count = 1",
++    )
++    .fetch_one(store.pool())
++    .await
++    .unwrap();
++    assert_eq!(singles, 3);
++
++    // After a flush the same refusal starts a new row.
++    writer.submit(refusal("198.51.100.7", base));
++    writer.flush().await;
++    assert_eq!(count(&store, "access.refused").await, 3);
++    assert_eq!(writer.lost(), 0);
++    drop(writer);
++    handle.await.unwrap();
++}
++
++/// A collapsed group is written 60 s after it began without a flush; the
++/// window is short here.
++#[tokio::test]
++async fn a_collapsed_group_is_written_when_its_window_ends() {
++    let (store, _) = common::store().await;
++    let base = now();
++    store.ensure_partitions(base).await.unwrap();
++    let options = WriterOptions {
++        collapse_window: Duration::from_millis(300),
++        ..WriterOptions::default()
++    };
++    let (writer, handle) = AuditWriter::start_with(store.clone(), 100, options);
++    for _ in 0..5 {
++        writer.submit(refusal("198.51.100.7", base));
++    }
++    assert_eq!(count(&store, "access.refused").await, 0, "held back");
++    let deadline = Instant::now() + Duration::from_secs(10);
++    while count(&store, "access.refused").await == 0 {
++        assert!(Instant::now() < deadline, "the group was never written");
++        tokio::time::sleep(Duration::from_millis(50)).await;
++    }
++    let n: i32 =
++        sqlx::query_scalar("select count from audit_events where event = 'access.refused'")
++            .fetch_one(store.pool())
++            .await
++            .unwrap();
++    assert_eq!(n, 5);
++    drop(writer);
++    handle.await.unwrap();
++}
++
++/// Passes connections to the database until told to stop, so a test can take
++/// the database away and bring it back at the same address.
++struct Proxy {
++    address: SocketAddr,
++    up: Arc<AtomicBool>,
++    cut: Arc<tokio::sync::Notify>,
++}
++
++impl Proxy {
++    async fn start(target: SocketAddr) -> Self {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let address = listener.local_addr().unwrap();
++        let up = Arc::new(AtomicBool::new(true));
++        let cut = Arc::new(tokio::sync::Notify::new());
++        let (up2, cut2) = (up.clone(), cut.clone());
++        tokio::spawn(async move {
++            loop {
++                let Ok((mut client, _)) = listener.accept().await else {
++                    return;
++                };
++                if !up2.load(Ordering::SeqCst) {
++                    let _ = client.shutdown().await;
++                    continue;
++                }
++                let cut = cut2.clone();
++                tokio::spawn(async move {
++                    let Ok(mut server) = TcpStream::connect(target).await else {
++                        return;
++                    };
++                    tokio::select! {
++                        _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
++                        () = cut.notified() => {}
++                    }
++                });
++            }
++        });
++        Self { address, up, cut }
++    }
++
++    fn down(&self) {
++        self.up.store(false, Ordering::SeqCst);
++        self.cut.notify_waiters();
++    }
++
++    fn up(&self) {
++        self.up.store(true, Ordering::SeqCst);
++    }
++}
++
++/// A store that reaches `db` through a proxy that can be cut.
++async fn through_proxy(db: &common::TestStore) -> (Proxy, Store) {
++    let target: SocketAddr = db
++        .database_url()
++        .split('@')
++        .nth(1)
++        .and_then(|rest| rest.split('/').next())
++        .unwrap()
++        .parse()
++        .unwrap();
++    let proxy = Proxy::start(target).await;
++    let url = format!("postgres://postgres:sekisho@{}/postgres", proxy.address);
++    let store = Store::connect(&url, StoreOptions::default()).await.unwrap();
++    (proxy, store)
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn the_writer_never_blocks_and_counts_losses() {
++    let (db, _) = common::store().await;
++    let (proxy, store) = through_proxy(&db).await;
++    let base = now();
++    store.ensure_partitions(base).await.unwrap();
++
++    // The 30 s of a real writer's retries, shortened to 2 s.
++    let options = WriterOptions {
++        batch: 5,
++        retry_for: Duration::from_secs(2),
++        attempt_timeout: Duration::from_millis(500),
++        ..WriterOptions::default()
++    };
++    let (writer, handle) = AuditWriter::start_with(store.clone(), 10, options);
++    proxy.down();
++
++    let submitted: u32 = 60;
++    let started = Instant::now();
++    for i in 0..submitted {
++        writer.submit(
++            AuditEvent::new("auth.succeeded", Outcome::Success, Actor::system(), base)
++                .with_request_id(format!("req-{i}")),
++        );
++    }
++    assert!(
++        started.elapsed() < Duration::from_millis(250),
++        "submit returned at once with the database gone: {:?}",
++        started.elapsed()
++    );
++    // The queue holds 10 and the writer one batch of 5: the rest is lost, and
++    // counted.
++    assert!(
++        writer.lost() >= u64::from(submitted - 10 - 5),
++        "lost {}",
++        writer.lost()
++    );
++
++    // Past the retry window the stuck batch is dropped too.
++    tokio::time::sleep(Duration::from_millis(3500)).await;
++    let lost_while_down = writer.lost();
++    assert!(lost_while_down >= u64::from(submitted - 10 - 5) + 5);
++
++    proxy.up();
++    writer.flush().await;
++    assert!(writer.lost() >= lost_while_down, "the count never falls");
++
++    // Everything is accounted for: written or counted.
++    let written = count(&db, "auth.succeeded").await;
++    assert_eq!(
++        u64::try_from(written).unwrap() + writer.lost(),
++        u64::from(submitted)
++    );
++    // And the loss is on record, once the database was back.
++    let reported: i64 = sqlx::query_scalar(
++        "select coalesce(sum((details->>'lost')::bigint), 0)::bigint \
++         from audit_events where event = 'audit.records_lost'",
++    )
++    .fetch_one(db.pool())
++    .await
++    .unwrap();
++    assert_eq!(u64::try_from(reported).unwrap(), writer.lost());
++    let outcome: String = sqlx::query_scalar(
++        "select outcome from audit_events where event = 'audit.records_lost' limit 1",
++    )
++    .fetch_one(db.pool())
++    .await
++    .unwrap();
++    assert_eq!(outcome, "failure");
++    drop(writer);
++    handle.await.unwrap();
++}
++
++#[tokio::test]
++async fn a_record_in_a_rolled_back_transaction_is_gone() {
++    let (store, _) = common::store().await;
++    let at = now();
++    store.ensure_partitions(at).await.unwrap();
++    let event = AuditEvent::new("key.created", Outcome::Success, Actor::system(), at);
++
++    let mut tx = store.pool().begin().await.unwrap();
++    audit::record(&mut tx, &event).await.unwrap();
++    tx.rollback().await.unwrap();
++    assert_eq!(count(&store, "key.created").await, 0);
++
++    let mut tx = store.pool().begin().await.unwrap();
++    audit::record(&mut tx, &event).await.unwrap();
++    tx.commit().await.unwrap();
++    assert_eq!(count(&store, "key.created").await, 1);
++}
++
++/// Every column of the audit tables has a field name in the one mapping
++/// module, so an export never invents one.
++#[tokio::test]
++async fn every_audit_column_has_a_field_name() {
++    let (store, _) = common::store().await;
++    let columns: Vec<String> = sqlx::query_scalar(
++        "select distinct column_name::text from information_schema.columns \
++         where table_schema = 'public' and table_name in ('audit_events', 'tool_calls') \
++         order by 1",
++    )
++    .fetch_all(store.pool())
++    .await
++    .unwrap();
++    assert!(columns.len() > 40);
++    for column in &columns {
++        let name = field_name(column);
++        assert!(!name.is_empty() && !name.contains(' '), "{column}: {name}");
++    }
++    assert_eq!(field_name("client_address"), "client.address");
++}
++
++/// The stored length of every user agent in the table, in characters.
++async fn user_agent_lengths(store: &Store) -> Vec<i32> {
++    sqlx::query_scalar(
++        "select length(user_agent) from audit_events where user_agent is not null order by 1",
++    )
++    .fetch_all(store.pool())
++    .await
++    .unwrap()
++}
++
++/// A User-Agent of any length neither aborts the transaction of an admin
++/// change nor gets a refusal dropped (fix round 1, Important 1).
++#[tokio::test]
++async fn a_very_long_user_agent_is_cut_and_never_refused() {
++    let (store, _) = common::store().await;
++    let at = now();
++    store.ensure_partitions(at).await.unwrap();
++    let long = "é".repeat(5000);
++
++    // Through the context, inside a change's own transaction, which commits.
++    let context = sekisho_core::audit::AuditContext {
++        actor: Actor::system(),
++        client_address: None,
++        user_agent: Some(long.clone()),
++        request_id: None,
++    };
++    let mut tx = store.pool().begin().await.unwrap();
++    audit::record(&mut tx, &context.event("key.created", Outcome::Success, at))
++        .await
++        .unwrap();
++    // And an event whose public field was set around the setter.
++    let mut raw = AuditEvent::new("key.revoked", Outcome::Success, Actor::system(), at);
++    raw.user_agent = Some(long.clone());
++    audit::record(&mut tx, &raw).await.unwrap();
++    tx.commit().await.unwrap();
++    assert_eq!(user_agent_lengths(&store).await, [256, 256]);
++
++    // Through the writer.
++    let (writer, handle) = AuditWriter::start(store.clone(), 100);
++    let mut raw = refusal("198.51.100.7", at);
++    raw.user_agent = Some(long);
++    writer.submit(raw);
++    writer.flush().await;
++    assert_eq!(writer.lost(), 0, "the record was not dropped");
++    assert_eq!(count(&store, "access.refused").await, 1);
++    assert_eq!(user_agent_lengths(&store).await, [256, 256, 256]);
++    drop(writer);
++    handle.await.unwrap();
++}
++
++/// TRUNCATE fires no row trigger, so it has its own (fix round 1, Minor 1).
++#[tokio::test]
++async fn truncate_is_refused_like_update_and_delete() {
++    let (store, _) = common::store().await;
++    let at = now();
++    store.ensure_partitions(at).await.unwrap();
++    let later = utc(2031, Month::March, 10, 12, 0, 0, 0);
++    store.ensure_partitions(later).await.unwrap();
++    let mut conn = store.pool().acquire().await.unwrap();
++    let event = AuditEvent::new("auth.succeeded", Outcome::Success, Actor::system(), later);
++    audit::record(&mut conn, &event).await.unwrap();
++    drop(conn);
++    for statement in [
++        "truncate audit_events",
++        "truncate audit_events_y2031m03",
++        "truncate tool_calls",
++        "truncate tool_calls_y2031m03",
++        "truncate audit_events, tool_calls",
++    ] {
++        let error = sqlx::query(statement)
++            .execute(store.pool())
++            .await
++            .expect_err(statement);
++        assert!(
++            error.to_string().contains("audit records are append-only"),
++            "{statement}: {error}"
++        );
++    }
++    assert_eq!(count(&store, "auth.succeeded").await, 1);
++}
++
++/// After a give-up a replica with nothing more to write still reports the
++/// loss once the database is back (fix round 1, Minor 2).
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_quiet_replica_reports_its_loss_when_the_database_returns() {
++    let (db, _) = common::store().await;
++    let (proxy, store) = through_proxy(&db).await;
++    let base = now();
++    store.ensure_partitions(base).await.unwrap();
++    let options = WriterOptions {
++        batch: 5,
++        retry_for: Duration::from_millis(600),
++        attempt_timeout: Duration::from_millis(300),
++        report_every: Duration::from_millis(200),
++        ..WriterOptions::default()
++    };
++    let (writer, handle) = AuditWriter::start_with(store.clone(), 10, options);
++    proxy.down();
++    for i in 0..3 {
++        writer.submit(
++            AuditEvent::new("auth.succeeded", Outcome::Success, Actor::system(), base)
++                .with_request_id(format!("req-{i}")),
++        );
++    }
++    tokio::time::sleep(Duration::from_millis(2000)).await;
++    assert_eq!(writer.lost(), 3, "the batch was given up");
++
++    // The database is back; nothing is submitted, nothing is flushed.
++    proxy.up();
++    let deadline = Instant::now() + Duration::from_secs(10);
++    while count(&db, "audit.records_lost").await == 0 {
++        assert!(Instant::now() < deadline, "the loss was never reported");
++        tokio::time::sleep(Duration::from_millis(100)).await;
++    }
++    let lost: i64 = sqlx::query_scalar(
++        "select coalesce(sum((details->>'lost')::bigint), 0)::bigint \
++         from audit_events where event = 'audit.records_lost'",
++    )
++    .fetch_one(db.pool())
++    .await
++    .unwrap();
++    assert_eq!(lost, 3);
++    drop(writer);
++    handle.await.unwrap();
++}
++
++/// With the database away, one give-up ends the round: the chunks after it
++/// don't each wait out their own retries (fix round 1, Minor 5).
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_pass_with_the_database_away_does_not_wait_for_every_chunk() {
++    let (db, _) = common::store().await;
++    let (proxy, store) = through_proxy(&db).await;
++    let base = now();
++    store.ensure_partitions(base).await.unwrap();
++    let options = WriterOptions {
++        batch: 2,
++        retry_for: Duration::from_millis(1500),
++        attempt_timeout: Duration::from_millis(300),
++        ..WriterOptions::default()
++    };
++    let (writer, handle) = AuditWriter::start_with(store.clone(), 100, options);
++    proxy.down();
++    // Six groups, so three chunks, held until the flush.
++    for i in 0..6 {
++        writer.submit(refusal(&format!("198.51.100.{i}"), base));
++    }
++    let started = Instant::now();
++    writer.flush().await;
++    let took = started.elapsed();
++    assert_eq!(writer.lost(), 6);
++    // One round of retries and one for the report, not four.
++    assert!(
++        took < Duration::from_millis(4200),
++        "the flush took {took:?}"
++    );
++    drop(writer);
++    handle.abort();
++}
++
++/// Past the cap on groups a refusal is written on its own, and none is lost.
++#[tokio::test]
++async fn refusals_past_the_group_cap_are_written_alone() {
++    let (store, _) = common::store().await;
++    let base = now();
++    store.ensure_partitions(base).await.unwrap();
++    let options = WriterOptions {
++        max_groups: 2,
++        ..WriterOptions::default()
++    };
++    let (writer, handle) = AuditWriter::start_with(store.clone(), 100, options);
++    for i in 0..5 {
++        writer.submit(refusal(&format!("198.51.100.{i}"), base));
++    }
++    writer.submit(refusal("198.51.100.0", base));
++    writer.flush().await;
++    assert_eq!(writer.lost(), 0);
++    let total: i64 = sqlx::query_scalar(
++        "select sum(count)::bigint from audit_events where event = 'access.refused'",
++    )
++    .fetch_one(store.pool())
++    .await
++    .unwrap();
++    assert_eq!(total, 6, "every refusal is counted in some row");
++    assert_eq!(count(&store, "access.refused").await, 5);
++    drop(writer);
++    handle.await.unwrap();
++}
++
++/// A record written twice under one id is one row: a try that timed out after
++/// the server committed it, then tried again (fix round 1, Important 2).
++#[tokio::test]
++async fn a_record_written_twice_under_one_id_is_one_row() {
++    let (store, _) = common::store().await;
++    let at = now();
++    store.ensure_partitions(at).await.unwrap();
++    let mut conn = store.pool().acquire().await.unwrap();
++
++    let event = AuditEvent::new("key.created", Outcome::Success, Actor::system(), at);
++    let id = Uuid::now_v7();
++    audit::record_with_id(&mut conn, id, &event).await.unwrap();
++    audit::record_with_id(&mut conn, id, &event).await.unwrap();
++    assert_eq!(count(&store, "key.created").await, 1);
++
++    // A collapsed row keeps its count, not twice it.
++    let refused = refusal("198.51.100.7", at);
++    let id = Uuid::now_v7();
++    for _ in 0..2 {
++        audit::record_collapsed_with_id(
++            &mut conn,
++            id,
++            &refused,
++            5,
++            at,
++            at + time::Duration::seconds(3),
++        )
++        .await
++        .unwrap();
++    }
++    let counts: Vec<i32> =
++        sqlx::query_scalar("select count from audit_events where event = 'access.refused'")
++            .fetch_all(store.pool())
++            .await
++            .unwrap();
++    assert_eq!(counts, [5]);
++
++    // The loss report, tried again, is not counted twice.
++    let lost = AuditEvent::new("audit.records_lost", Outcome::Failure, Actor::system(), at)
++        .with_details(json!({"lost": 7, "queue_full": 7, "write_failed": 0}));
++    let id = Uuid::now_v7();
++    for _ in 0..2 {
++        audit::record_with_id(&mut conn, id, &lost).await.unwrap();
++    }
++    let sum: i64 = sqlx::query_scalar(
++        "select coalesce(sum((details->>'lost')::bigint), 0)::bigint \
++         from audit_events where event = 'audit.records_lost'",
++    )
++    .fetch_one(store.pool())
++    .await
++    .unwrap();
++    assert_eq!(sum, 7);
++
++    // Two records with different ids are two rows, as ever.
++    audit::record(&mut conn, &event).await.unwrap();
++    audit::record(&mut conn, &event).await.unwrap();
++    assert_eq!(count(&store, "key.created").await, 3);
++}
++
++/// A past month for a backfill, and a month that already has rows (fix round
++/// 1, Minor 7).
++#[tokio::test]
++async fn one_month_can_be_made_for_a_backfill() {
++    let (store, _) = common::store().await;
++    let past = utc(2025, Month::March, 14, 10, 0, 0, 0);
++    let event = AuditEvent::new(
++        "catalog.entry_quarantined",
++        Outcome::Success,
++        Actor::system(),
++        past,
++    );
++    let mut conn = store.pool().acquire().await.unwrap();
++    assert!(
++        audit::record(&mut conn, &event).await.is_err(),
++        "no partition yet"
++    );
++
++    store.ensure_partition_for(past).await.unwrap();
++    // Exactly the one month, for each table.
++    let names: Vec<String> = sqlx::query_scalar(
++        "select c.relname::text from pg_inherits i join pg_class c on c.oid = i.inhrelid \
++         where c.relname like '%_y2025m%' and c.relkind = 'r' order by 1",
++    )
++    .fetch_all(store.pool())
++    .await
++    .unwrap();
++    assert_eq!(names, ["audit_events_y2025m03", "tool_calls_y2025m03"]);
++    let mut conn = store.pool().acquire().await.unwrap();
++    audit::record(&mut conn, &event).await.unwrap();
++    drop(conn);
++
++    // Again, with a row in it: nothing changes, nothing is lost.
++    store.ensure_partition_for(past).await.unwrap();
++    assert_eq!(count(&store, "catalog.entry_quarantined").await, 1);
++    // The partition has both triggers, as any other.
++    for statement in [
++        "delete from audit_events_y2025m03",
++        "truncate audit_events_y2025m03",
++    ] {
++        let error = sqlx::query(statement)
++            .execute(store.pool())
++            .await
++            .expect_err(statement);
++        assert!(error.to_string().contains("append-only"), "{error}");
++    }
++}
++
++/// A writer whose task has ended counts what it is given as lost, and says
++/// what a stop would discard (fix round 1, Minor 3).
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_stopped_writer_counts_what_it_is_given_and_pending_is_known() {
++    let (db, _) = common::store().await;
++    let (proxy, store) = through_proxy(&db).await;
++    let base = now();
++    store.ensure_partitions(base).await.unwrap();
++    let options = WriterOptions {
++        retry_for: Duration::from_secs(30),
++        attempt_timeout: Duration::from_millis(300),
++        ..WriterOptions::default()
++    };
++    let (writer, handle) = AuditWriter::start_with(store.clone(), 100, options);
++    proxy.down();
++    // Two held groups and some rows that can't be written.
++    writer.submit(refusal("198.51.100.1", base));
++    writer.submit(refusal("198.51.100.2", base));
++    for _ in 0..3 {
++        writer.submit(AuditEvent::new(
++            "auth.succeeded",
++            Outcome::Success,
++            Actor::system(),
++            base,
++        ));
++    }
++    tokio::time::sleep(Duration::from_millis(500)).await;
++    assert_eq!(writer.pending(), 5, "held, not written, not lost");
++    assert_eq!(writer.lost(), 0);
++
++    handle.abort();
++    let _ = handle.await;
++    tokio::time::sleep(Duration::from_millis(100)).await;
++    for _ in 0..4 {
++        writer.submit(AuditEvent::new(
++            "auth.succeeded",
++            Outcome::Success,
++            Actor::system(),
++            base,
++        ));
++    }
++    assert_eq!(writer.lost(), 4, "counted, though the queue isn't full");
++}
++
++/// A loss report whose try timed out after the server had committed it must
++/// not be counted again when the counts have risen since (fix round 2): the
++/// pending report is retried as it was, and the rest goes in a new row.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_loss_report_that_committed_late_is_not_counted_twice() {
++    let (db, _) = common::store().await;
++    let (proxy, store) = through_proxy(&db).await;
++    let base = now();
++    store.ensure_partitions(base).await.unwrap();
++    // The server commits a loss report 1.5 s after it was sent, so the
++    // writer's try (0.3 s) gives up on a row that is then written.
++    for statement in [
++        "create function slow_report() returns trigger language plpgsql as \
++         $$ begin perform pg_sleep(1.5); return null; end $$",
++        "create trigger slow_report after insert on audit_events for each row \
++         when (new.event = 'audit.records_lost') execute function slow_report()",
++    ] {
++        sqlx::query(statement).execute(db.pool()).await.unwrap();
++    }
++    let options = WriterOptions {
++        batch: 5,
++        retry_for: Duration::from_millis(600),
++        attempt_timeout: Duration::from_millis(300),
++        report_every: Duration::from_millis(1500),
++        ..WriterOptions::default()
++    };
++    let (writer, handle) = AuditWriter::start_with(store.clone(), 10, options);
++
++    // Three records are given up while the database is away.
++    proxy.down();
++    for i in 0..3 {
++        writer.submit(
++            AuditEvent::new("auth.succeeded", Outcome::Success, Actor::system(), base)
++                .with_request_id(format!("req-{i}")),
++        );
++    }
++    tokio::time::sleep(Duration::from_millis(1200)).await;
++    assert_eq!(writer.lost(), 3);
++    proxy.up();
++
++    // The first report is tried at about 2.2 s and times out. While it is
++    // pending, one more record is lost: its month has no partition.
++    tokio::time::sleep(Duration::from_millis(1500)).await;
++    writer.submit(AuditEvent::new(
++        "auth.succeeded",
++        Outcome::Success,
++        Actor::system(),
++        utc(2020, Month::January, 5, 0, 0, 0, 0),
++    ));
++
++    let reported = || async {
++        sqlx::query_scalar::<_, i64>(
++            "select coalesce(sum((details->>'lost')::bigint), 0)::bigint \
++             from audit_events where event = 'audit.records_lost'",
++        )
++        .fetch_one(db.pool())
++        .await
++        .unwrap()
++    };
++    let deadline = Instant::now() + Duration::from_secs(20);
++    while reported().await < 4 {
++        assert!(Instant::now() < deadline, "the loss was never reported");
++        tokio::time::sleep(Duration::from_millis(100)).await;
++    }
++    // Let anything in flight commit, then count.
++    tokio::time::sleep(Duration::from_secs(4)).await;
++    assert_eq!(writer.lost(), 4);
++    assert_eq!(reported().await, 4, "each loss is reported once");
++    drop(writer);
++    handle.abort();
++}
