@@ -717,6 +717,14 @@ mapping. `request.headers["x-sekisho-tool"]` can't be used: the existing
 transformation removes it before descriptors are built. Without a default
 the descriptor, and its charge, is silently dropped (D228).
 
+**Left by Task 4:** the `user_agent` entry must not read
+`request.headers["user-agent"]`: a client that sends two `User-Agent`
+lines makes it a list, which `default` keeps, the descriptor is dropped
+and the request isn't charged. Read the hook's cleaned value through
+`extauthz.*` (as `tool_version` and `session` do), or at least
+`default(request.headers.join()["user-agent"], "")`, and test that a
+request with two `User-Agent` lines is charged.
+
 **Left by Task 3:** add `model_calls` to `PARTITIONED` in
 `crates/sekisho-store/src/audit/mod.rs` (the list `ensure_partitions` and
 `ensure_partition_for` walk), and use `record_*`-style client-side ids

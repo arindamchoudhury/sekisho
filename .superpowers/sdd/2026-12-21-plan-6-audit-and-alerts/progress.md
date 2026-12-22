@@ -43,3 +43,4 @@ Before Task 1: TimescaleDB 2.32.3 (2026-12-10) is under 14 days old until 2026-1
 - Task 4: minor (deferred): flaky plan 5b test `a_verified_token_is_not_verified_twice` (its forgery replaces the last character with `x`, a no-op about 1 run in 64).
 - Task 4: complete, review clean; waiting for the user's yes to commit.
 - Task 4 committed as 3a9d2d4 (code), notes in the commit after it, 2026-12-22; pins checked (no new package).
+- Review of the two unreviewed doc sentences (claude-opus-5-6): 2 Important (a listed proxy must append or replace X-Forwarded-For; docs point operators at the e2e compose file, which trusts every private range), 1 Important outside them (skill and Task 6: a client header read with request.headers[..] in a charge descriptor is a list when sent twice, so the charge is dropped). Fixed by the orchestrator, plus the config error example; committed as 2e3cae4.
