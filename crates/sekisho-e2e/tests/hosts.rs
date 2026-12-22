@@ -686,6 +686,54 @@ async fn providers_never_see_the_tool_header() {
     assert!(r["headers"].get("x-sekisho-tool").is_none(), "{r}");
 }
 
+/// Plan 6: the hook reads the coding tool and the client's address, and no
+/// client copy of a header name Sekisho uses reaches the provider. The test
+/// sends every one of them; an `x-sekisho-*` header by another name is the
+/// client's own and goes on.
+#[tokio::test]
+#[ignore]
+async fn the_tool_header_reaches_the_hook_and_not_the_provider() {
+    ensure_hosts().await;
+    let (env, _, token, budget) = cloud_env("tool-hook", &[QWEN], "openai").await;
+    let version = unique("9.8");
+    let mut request = chat(&env, &token, QWEN, 1)
+        .header("x-sekisho-tool", "claude-code")
+        .header(
+            "user-agent",
+            format!("claude-cli/{version} (external, cli)"),
+        )
+        .header("x-claude-code-session-id", "e2e-session");
+    // With the tool above, the peer, its version and the session.
+    for (name, value) in FORGED_CONTEXT {
+        request = request.header(name, value);
+    }
+    for name in [
+        "x-sekisho-env",
+        "x-sekisho-model",
+        "x-sekisho-key",
+        "x-sekisho-person",
+        "x-sekisho-subject",
+        "x-sekisho-caller",
+        "x-sekisho-mcp",
+        "x-sekisho-instructions",
+        "x-sekisho-mcp-tools",
+    ] {
+        request = request.header(name, "forged");
+    }
+    let before = mock_requests().await.len();
+    ok(request).await;
+    wait_charged(&budget, cost(1, 2, 1)).await;
+    let r = the_request_since(before).await;
+    let headers = r["headers"].as_object().unwrap();
+    assert!(
+        headers.keys().all(|name| !name.starts_with("x-sekisho-")),
+        "{r}"
+    );
+    // The client's own headers still go on.
+    assert_eq!(headers["x-claude-code-session-id"], "e2e-session", "{r}");
+    hook_saw_claude_code(&version, "model").await;
+}
+
 /// A provider at an `https://` address of the mock's TLS recorder, which
 /// reads each ClientHello and closes the connection.
 const TLS_KEY: &str = "e2e-tls-host-key";

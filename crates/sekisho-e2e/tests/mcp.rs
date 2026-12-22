@@ -599,9 +599,20 @@ async fn each_person_reaches_servers_with_their_own_credential() {
         let (status, page) = person.connect(&env, "github").await;
         assert_eq!(status, StatusCode::OK, "{page}");
         person.connect_header(&env, "pat", value).await;
-        let mcp = session_with(&env, &key, &["github", "open", "pat"]).await;
+        let mut mcp = session_with(&env, &key, &["github", "open", "pat"]).await;
+        // Claude Code behind a proxy, with copies of what only the gateway
+        // may say (plan 6): none reaches a server, and the hook is shown the
+        // address the proxy's line names.
+        let version = unique("9.8");
+        let user_agent = format!("claude-cli/{version} (external, cli)");
+        mcp.extra = vec![
+            ("x-sekisho-tool", "claude-code"),
+            ("user-agent", Box::leak(user_agent.into_boxed_str())),
+        ];
+        mcp.extra.extend(FORGED_CONTEXT);
 
         let headers = mcp.whoami("github").await;
+        hook_saw_claude_code(&version, "mcp").await;
         let token = headers["authorization"].as_str().unwrap().to_owned();
         assert!(token.starts_with("Bearer at-"), "{token}");
         sent.push(token);

@@ -405,7 +405,12 @@ fn client_headers_never_choose_the_environment() {
     let env_from_path = "request.path.split(\"/\")[2]";
     assert_eq!(
         p["extAuthz"]["protocol"]["http"]["addRequestHeaders"],
-        json!({ "x-sekisho-env": env_from_path, "x-sekisho-model": "llm.requestModel" })
+        json!({
+            "x-sekisho-env": env_from_path,
+            "x-sekisho-model": "llm.requestModel",
+            "x-sekisho-peer": "source.address",
+            "x-forwarded-for": "request.headers.join()[\"x-forwarded-for\"]",
+        })
     );
     let request = &p["transformations"]["request"];
     assert_eq!(
@@ -416,7 +421,13 @@ fn client_headers_never_choose_the_environment() {
         })
     );
     assert_eq!(request["metadata"], json!({ "sekisho_env": env_from_path }));
-    let all = p.to_string();
+    // Nothing reads a client header but the hook's copy of `X-Forwarded-For`.
+    let mut rest = p.clone();
+    rest["extAuthz"]["protocol"]["http"]["addRequestHeaders"]
+        .as_object_mut()
+        .unwrap()
+        .remove("x-forwarded-for");
+    let all = rest.to_string();
     assert!(!all.contains("request.headers"), "{all}");
 }
 
@@ -475,10 +486,9 @@ fn only_two_queries_pass_the_rule() {
 #[test]
 fn client_credentials_are_removed_before_the_provider() {
     let doc = rendered(&fixtures::every_kind());
-    // And a client's own `x-sekisho-model`: the gateway sets it only on the
-    // hook's request, so any copy that would reach the provider is the
-    // client's. (`x-sekisho-env` is set here and removed by each model
-    // entry, after the router matched on it.)
+    // And every header name Sekisho uses, so a client says nothing to the
+    // provider with them. (`x-sekisho-env` is set here and removed by each
+    // model entry, after the router matched on it.)
     assert_eq!(
         policies(&doc)["transformations"]["request"]["remove"],
         json!([
@@ -487,7 +497,17 @@ fn client_credentials_are_removed_before_the_provider() {
             "api-key",
             "x-goog-api-key",
             "x-sekisho-model",
-            "x-sekisho-tool"
+            "x-sekisho-key",
+            "x-sekisho-person",
+            "x-sekisho-tool",
+            "x-sekisho-tool-version",
+            "x-sekisho-session",
+            "x-sekisho-peer",
+            "x-sekisho-subject",
+            "x-sekisho-caller",
+            "x-sekisho-mcp",
+            "x-sekisho-instructions",
+            "x-sekisho-mcp-tools"
         ])
     );
 }
@@ -1083,11 +1103,28 @@ fn spend_is_charged_to_the_key_extauthz_verified() {
         json!({
             "key": "response.headers[\"x-sekisho-key\"]",
             "person": "response.headers[\"x-sekisho-person\"]",
+            "tool": "response.headers[\"x-sekisho-tool\"]",
+            "tool_version": "default(response.headers[\"x-sekisho-tool-version\"], \"\")",
+            "session": "default(response.headers[\"x-sekisho-session\"], \"\")",
         })
     );
     assert_eq!(
         p["extAuthz"]["includeRequestHeaders"],
-        json!(["authorization", "origin"])
+        json!([
+            "authorization",
+            "origin",
+            "user-agent",
+            "x-sekisho-tool",
+            "x-claude-code-session-id",
+            "session-id",
+            "traceparent"
+        ])
+    );
+    // Every line of `X-Forwarded-For` reaches the hook: `includeRequestHeaders`
+    // copies a header's first line only.
+    assert_eq!(
+        p["extAuthz"]["protocol"]["http"]["addRequestHeaders"]["x-forwarded-for"],
+        "request.headers.join()[\"x-forwarded-for\"]"
     );
     // The charge secret lets the charging hook refuse descriptors that
     // didn't come from this install's agentgateway.

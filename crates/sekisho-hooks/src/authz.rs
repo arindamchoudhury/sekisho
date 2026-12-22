@@ -37,6 +37,11 @@
 //! agent that isn't there, isn't called, or has no interface is one 404 (see
 //! [`crate::a2a`]). The route is a POST whose body is checked here; the card
 //! is a GET.
+//!
+//! The hook also reads what the request says about its client
+//! ([`crate::context`]): every allowed answer names the coding tool, and its
+//! version and session when the request gives them, for the gateway's
+//! metadata (D228). No check reads them.
 
 use std::sync::Arc;
 
@@ -46,12 +51,15 @@ use axum::http::header::{AUTHORIZATION, ORIGIN, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use ipnet::IpNet;
 use sekisho_core::access::can_use;
+use sekisho_core::coding_tool::ToolInfo;
 use sekisho_core::formats::{ClientApi, ProviderKind, reaches};
 use sekisho_core::key_limits::{KeyLimits, MAX_TOOLS_HEADER, tools_header};
 use sekisho_core::names::{EntryName, EnvName};
 use sekisho_core::routes::{RouteKind, mcp_resource, resource_metadata_url};
 use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
+use sekisho_core::{SESSION_HEADER, TOOL_HEADER, TOOL_VERSION_HEADER};
 use sekisho_store::audit::AuditWriter;
 use sekisho_store::{BudgetStatus, Store, StoreError};
 use serde_json::json;
@@ -62,6 +70,7 @@ use uuid::Uuid;
 
 use crate::a2a::{A2aDenied, CallerSigner, MAX_BODY, admit};
 use crate::cache::{AuthCache, CachedEnvironment, CachedUser};
+use crate::context::{LOG_TARGET, request_context};
 use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate};
 use crate::mcp_guard::Caller;
 use crate::ratelimit::Payer;
@@ -84,6 +93,9 @@ pub struct HooksState {
     pub a2a: A2aAuthz,
     /// Where the hooks' audit records go (D358): a queue that never waits.
     pub audit: AuditWriter,
+    /// The proxies whose `X-Forwarded-For` names a client's address
+    /// (`SEKISHO_TRUSTED_PROXIES`, D277).
+    pub trusted_proxies: Arc<[IpNet]>,
 }
 
 /// What checking an A2A route needs beyond the rest.
@@ -165,9 +177,28 @@ enum Body {
 
 async fn check(State(state): State<HooksState>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
+    let route = RouteKind::of(parts.uri.path());
+    let context = request_context(
+        &parts.headers,
+        &state.trusted_proxies,
+        match route {
+            Some(RouteKind::Mcp(_)) => "mcp",
+            Some(RouteKind::A2a { card: false, .. }) => "a2a",
+            Some(RouteKind::A2a { card: true, .. }) => "a2a_card",
+            Some(RouteKind::Model) | None => "model",
+        },
+    );
+    tracing::debug!(
+        target: LOG_TARGET,
+        tool = context.tool.name.as_str(),
+        version = context.tool.version.as_deref(),
+        client = context.client_address.map(tracing::field::display),
+        route = context.route,
+        "request context"
+    );
     let wants_body = parts.method == Method::POST
         && matches!(
-            RouteKind::of(parts.uri.path()),
+            route,
             Some(RouteKind::A2a { card: false, .. } | RouteKind::Mcp(_))
         );
     let body = if wants_body {
@@ -196,7 +227,23 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
     } else {
         tracing::debug!(path = parts.uri.path(), status = ?decision.status(), "request refused");
     }
-    decision.into_response()
+    let mut response = decision.into_response();
+    if response.status().is_success() {
+        tool_headers(response.headers_mut(), &context.tool);
+    }
+    response
+}
+
+/// What the hook read about the coding tool, for the gateway's metadata
+/// (D228): the tool always, its version and session when it gave them.
+fn tool_headers(headers: &mut HeaderMap, tool: &ToolInfo) {
+    set(headers, TOOL_HEADER, tool.name.as_str());
+    if let Some(version) = &tool.version {
+        set(headers, TOOL_VERSION_HEADER, version);
+    }
+    if let Some(session) = &tool.session {
+        set(headers, SESSION_HEADER, session);
+    }
 }
 
 /// Records each use of an agent's key (D336, D345): which agent, which key,

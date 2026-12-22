@@ -7,7 +7,7 @@ use sekisho_store::{EntryKey, EnvServer, ScopeCap, ServerSignIn};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const REMOVED: [&str; 11] = [
+const REMOVED: [&str; 15] = [
     "authorization",
     "x-api-key",
     "api-key",
@@ -15,10 +15,14 @@ const REMOVED: [&str; 11] = [
     "cookie",
     "proxy-authorization",
     "x-sekisho-env",
-    "x-sekisho-person",
-    "x-sekisho-key",
     "x-sekisho-model",
+    "x-sekisho-key",
+    "x-sekisho-person",
     "x-sekisho-tool",
+    "x-sekisho-tool-version",
+    "x-sekisho-session",
+    "x-sekisho-peer",
+    "x-sekisho-caller",
 ];
 
 fn server(target: &str, url: &str, sign_in: ServerSignIn) -> EnvServer {
@@ -206,7 +210,11 @@ fn an_environment_has_a_public_and_an_inner_route() {
         json!({
             "host": "sekisho:9080",
             "protocol": { "http": {
-                "addRequestHeaders": { "x-sekisho-env": "\"team\"" },
+                "addRequestHeaders": {
+                    "x-sekisho-env": "\"team\"",
+                    "x-sekisho-peer": "source.address",
+                    "x-forwarded-for": "request.headers.join()[\"x-forwarded-for\"]",
+                },
                 "metadata": {
                     "subject": "response.headers[\"x-sekisho-subject\"]",
                     "mcp": "response.headers[\"x-sekisho-mcp\"]",
@@ -214,11 +222,15 @@ fn an_environment_has_a_public_and_an_inner_route() {
                     "instructions": "default(response.headers[\"x-sekisho-instructions\"], \"\")",
                     // Likewise: the hook sends it with every allowed answer.
                     "tools": "default(response.headers[\"x-sekisho-mcp-tools\"], \"\")",
+                    "tool": "response.headers[\"x-sekisho-tool\"]",
+                    "tool_version": "default(response.headers[\"x-sekisho-tool-version\"], \"\")",
+                    "session": "default(response.headers[\"x-sekisho-session\"], \"\")",
                 },
             } },
             "includeRequestHeaders": [
                 "authorization", "mcp-session-id", "mcp-protocol-version",
-                "origin", "mcp-method", "mcp-name",
+                "origin", "mcp-method", "mcp-name", "user-agent", "x-sekisho-tool",
+                "x-claude-code-session-id", "session-id", "traceparent",
             ],
             // The hook reads the method to tell `initialize` (D297); a
             // longer body is cut, not refused.

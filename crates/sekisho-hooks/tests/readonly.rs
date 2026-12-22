@@ -520,6 +520,7 @@ async fn world() -> World {
             signer: CallerSigner::new(secret_box.clone()),
         },
         audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+        trusted_proxies: Vec::new().into(),
     });
     let mut w = World {
         store,

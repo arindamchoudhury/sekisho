@@ -215,6 +215,7 @@ async fn hook_without_refresh() -> Hook {
             signer: CallerSigner::new(secret_box.clone()),
         },
         audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+        trusted_proxies: Vec::new().into(),
     };
     let routes = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2022,4 +2023,48 @@ async fn a_cached_token_serves_only_the_audience_it_was_verified_for() {
     // Nor another environment's endpoint's.
     let r = mcp(&app, "POST", "/env/ml-team/mcp", Some(&bearer(&bound)), &[]).await;
     assert_eq!((r.status, reason(&r)), (401, "invalid_token"), "{}", r.text);
+}
+
+/// D228: an allowed request's answer says which coding tool made it, for
+/// the charges. The client wrote it, so it decides nothing.
+#[tokio::test]
+async fn an_allowed_request_names_the_coding_tool() {
+    let app = hook().await;
+    let key = bearer(&app.token);
+    let claude = [
+        ("x-sekisho-tool", "claude-code"),
+        ("user-agent", "claude-cli/2.1.341 (external, cli)"),
+        ("x-claude-code-session-id", "s-1"),
+    ];
+    let model = |extra: &[(&'static str, &'static str)]| {
+        let mut all = vec![("x-sekisho-env", "data-team"), ("x-sekisho-model", MODEL)];
+        all.extend_from_slice(extra);
+        all
+    };
+    // The model and MCP routes answer alike (the A2A routes are in
+    // `a2a.rs`).
+    for (path, extra) in [(PATH, model(&claude)), (MCP, claude.to_vec())] {
+        let r = mcp(&app, "POST", path, Some(&key), &extra).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.text);
+        assert_eq!(header(&r, "x-sekisho-tool"), "claude-code", "{path}");
+        assert_eq!(header(&r, "x-sekisho-tool-version"), "2.1.341", "{path}");
+        assert_eq!(header(&r, "x-sekisho-session"), "s-1", "{path}");
+    }
+    // Nothing said, and a client's own copies of the answer's names say
+    // nothing: `unknown`, and neither of the others.
+    let forged = [
+        ("x-sekisho-tool-version", "9.9"),
+        ("x-sekisho-session", "forged"),
+    ];
+    for extra in [model(&[]), model(&forged)] {
+        let r = mcp(&app, "POST", PATH, Some(&key), &extra).await;
+        assert_eq!(header(&r, "x-sekisho-tool"), "unknown");
+        assert!(r.headers.get("x-sekisho-tool-version").is_none());
+        assert!(r.headers.get("x-sekisho-session").is_none());
+    }
+    // A refusal names none.
+    let bad = bearer("sek_nothing_nothing");
+    let r = mcp(&app, "POST", PATH, Some(&bad), &model(&claude)).await;
+    assert_ne!(r.status, 200);
+    assert!(r.headers.get("x-sekisho-tool").is_none());
 }

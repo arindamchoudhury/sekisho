@@ -270,6 +270,7 @@ async fn rig_with(admin_groups: &[&str]) -> Rig {
             signer: CallerSigner::new(secret_box.clone()),
         },
         audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+        trusted_proxies: Vec::new().into(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -409,6 +410,34 @@ async fn a_request_that_may_go_on_is_let_through_without_a_caller_token() {
     assert_eq!(caller_token_of(&reply), None);
     assert_eq!(reply.headers["x-sekisho-env"], "data-team");
     assert_eq!(reply.headers["x-sekisho-person"], rig.ana.to_string());
+    // Said nothing about a tool (D228).
+    assert_eq!(reply.headers["x-sekisho-tool"], "unknown");
+    assert!(reply.headers.get("x-sekisho-tool-version").is_none());
+}
+
+/// D228: an A2A call's and card's answers name the coding tool too.
+#[tokio::test]
+async fn an_a2a_request_names_the_coding_tool() {
+    let rig = rig().await;
+    let card = "/env/data-team/a2a/weather/.well-known/agent-card.json";
+    for (method, path) in [("POST", "/env/data-team/a2a/weather"), ("GET", card)] {
+        let response = rig
+            .http
+            .request(method.parse().unwrap(), format!("{}{path}", rig.base))
+            .bearer_auth(&rig.ana_token)
+            .header("x-sekisho-tool", "codex")
+            .header("user-agent", "codex_cli_rs/0.145.0 (linux)")
+            .header("session-id", "s-9")
+            .body(send_message(1, None, None).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        let headers = response.headers();
+        assert_eq!(headers["x-sekisho-tool"], "codex", "{path}");
+        assert_eq!(headers["x-sekisho-tool-version"], "0.145.0", "{path}");
+        assert_eq!(headers["x-sekisho-session"], "s-9", "{path}");
+    }
 }
 
 #[tokio::test]

@@ -97,6 +97,9 @@ services:
       SEKISHO_DEX_GRPC: dex:5557
       # The gateway as the host and the coding tools in `tools` reach it.
       SEKISHO_GATEWAY_URL: http://127.0.0.1:3000
+      # The gateway's peer counts as a proxy, so a test can add the
+      # `X-Forwarded-For` line one before the gateway would (plan 6).
+      SEKISHO_TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
       # Empty unless a test recreates `sekisho` to try the hooks that may
       # fail open (`an_mcp_endpoint_stays_closed_when_the_hooks_may_fail_open`).
       SEKISHO_HOOKS_FAIL_OPEN: ${SEKISHO_E2E_FAIL_OPEN:-}

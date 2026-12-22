@@ -25,11 +25,18 @@ curl -s https://gateway.example.com/env/data-team/anthropic/v1/messages \
 The credential must be in `Authorization: Bearer`. agentgateway removes
 `Authorization`, `x-api-key`, `api-key` and `x-goog-api-key` before the
 provider, so a Sekisho token never reaches a provider, and a provider key a
-tool sends is never used. It also removes Sekisho's own `x-sekisho-env` and
-`x-sekisho-model` headers, so a client can't choose an environment or a
-model with them, and they never reach a provider. The same goes for
-`x-sekisho-tool`, which names the coding tool that made the call
-([below](#which-coding-tool-made-a-call)).
+tool sends is never used.
+
+A client's copy of a header of Sekisho's own never reaches a provider, MCP
+server or agent either, and it can't choose an environment, a model or a
+caller with one. Those headers are `x-sekisho-env`, `x-sekisho-model`,
+`x-sekisho-key`, `x-sekisho-person`, `x-sekisho-subject`,
+`x-sekisho-caller`, `x-sekisho-mcp`, `x-sekisho-mcp-tools`,
+`x-sekisho-instructions`, `x-sekisho-tool`, `x-sekisho-tool-version`,
+`x-sekisho-session` and `x-sekisho-peer`. Sekisho and agentgateway use them
+between themselves, but for `x-sekisho-tool`, which names the coding tool
+that made the call ([below](#which-coding-tool-made-a-call)). An
+`x-sekisho-*` header by any other name isn't Sekisho's, and goes on.
 
 [`sekisho use`](cli.md#installing-an-environment) writes these settings
 for Claude Code, Gemini CLI and Qwen Code. Claude Code asks `sekisho
@@ -55,7 +62,27 @@ Anthropic's.
 
 The header is the client's own, so it never decides access, budgets or
 prices: any client can send any value. agentgateway removes it before
-the provider, so no provider sees it. Sekisho doesn't record it yet.
+the provider, MCP server or agent, so none of them sees it.
+
+Sekisho's `authz` hook reads it on every model, MCP and A2A request, with
+a few other things agentgateway shows it:
+
+| Read from | What Sekisho takes |
+|---|---|
+| `x-sekisho-tool` | the tool: one of the eight names, `other` for any other value, `unknown` without the header |
+| `User-Agent` | the tool's version, where the value starts with that tool's own form (such as `claude-cli/<version>`, or Codex's `codex_exec/<version>`, `codex-tui/<version>` or `codex_cli_rs/<version>`; none for Pi or Copilot CLI), and the User-Agent itself, its first 256 printable ASCII characters |
+| `x-claude-code-session-id` (Claude Code), `session-id` (Codex) | the tool's session ID, at most 128 printable ASCII characters |
+| `traceparent` | the trace ID, if the header is well formed |
+| `x-sekisho-peer`, `X-Forwarded-For` | the client's address. agentgateway sets `x-sekisho-peer` to the address connected to it, over any copy the client sent. `X-Forwarded-For` counts only when that address is a proxy listed in [`SEKISHO_TRUSTED_PROXIES`](running.md#settings) |
+
+Sekisho is shown every `X-Forwarded-For` line of a request, so a proxy may
+add to the client's line or send one of its own. If any line isn't UTF-8,
+Sekisho is shown none of them and takes the address connected to
+agentgateway. Of any other header in the table that a client sends twice, it
+is shown the first line alone.
+
+All of these but `x-sekisho-peer` are the client's own words too. Sekisho
+doesn't record any of them yet.
 
 ## Model requests
 
@@ -183,7 +210,8 @@ whose URL names the gateway's own computer.
 
 A server gets the headers its catalog entry fixes and, if it signs people
 in, the person's own token or header, and its own address in `Host`. It never gets the client's Sekisho
-key or token, cookies or `x-sekisho-*` headers.
+key or token, cookies or a
+[header of Sekisho's own](#calling-a-model) that the client sent.
 
 Connecting or disconnecting an account ends the sessions it affects: the
 next request gets 404, and the client starts a new session. Quarantining a

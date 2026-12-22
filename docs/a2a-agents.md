@@ -189,9 +189,9 @@ name no IDs and pass.
 
 The call goes to the agent's own host and path, with the `Host` it is
 addressed by. These are removed first: `Authorization`, `x-api-key`,
-`api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization` and every
-`x-sekisho-*` header the caller sent. The agent never sees the caller's key or
-session.
+`api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization` and any
+[header of Sekisho's own](gateway.md#calling-a-model) the caller sent. The
+agent never sees the caller's key or session.
 
 Then two things are added, if they apply:
 

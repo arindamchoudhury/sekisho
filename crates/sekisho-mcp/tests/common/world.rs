@@ -273,6 +273,7 @@ impl World {
                 signer: CallerSigner::new(self.sb.clone()),
             },
             audit: sekisho_store::audit::AuditWriter::start((*self.store).clone(), 1_000).0,
+            trusted_proxies: Vec::new().into(),
         }
     }
 

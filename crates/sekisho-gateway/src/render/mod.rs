@@ -18,6 +18,7 @@ use sekisho_core::formats::{AzureResourceType, HostApi, ProviderKind};
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::ModelName;
 use sekisho_core::pricing::Measure;
+use sekisho_core::{PEER_HEADER, SESSION_HEADER, TOOL_HEADER, TOOL_VERSION_HEADER};
 use sekisho_store::address::read_saved_base_url;
 use sekisho_store::{ProviderCredential, ProviderOptions};
 use serde_json::{Map, Value, json};
@@ -76,6 +77,37 @@ const PATH_REWRITE: &str =
 /// credential is added after the transformation removes them.
 const CLIENT_CREDENTIAL_HEADERS: [&str; 4] =
     ["authorization", "x-api-key", "api-key", "x-goog-api-key"];
+/// The gateway's own peer, told to the hook as [`PEER_HEADER`] (D277).
+const PEER_ADDRESS: &str = "source.address";
+/// The client's headers the hook reads about who is asking, on every route
+/// with a hook (D228, D229). The hook gets `X-Forwarded-For` too, through
+/// [`with_client_address`].
+const CLIENT_CONTEXT_HEADERS: [&str; 5] = [
+    "user-agent",
+    TOOL_HEADER,
+    "x-claude-code-session-id",
+    "session-id",
+    "traceparent",
+];
+/// Every header name Sekisho uses. No upstream gets a client's copy of one:
+/// see [`removed_headers`].
+const SEKISHO_HEADERS: [&str; 13] = [
+    ENV_HEADER,
+    MODEL_HEADER,
+    "x-sekisho-key",
+    "x-sekisho-person",
+    // The coding tool's name is the client's to send (D227), but the hook
+    // has read it by the time the request goes on.
+    TOOL_HEADER,
+    TOOL_VERSION_HEADER,
+    SESSION_HEADER,
+    PEER_HEADER,
+    mcp::SUBJECT,
+    a2a::CALLER,
+    mcp::SERVERS,
+    mcp::INSTRUCTIONS,
+    mcp::TOOLS,
+];
 
 /// The longest agentgateway keeps a DNS answer, whatever its TTL.
 pub const DNS_MAX_TTL: &str = "5s";
@@ -176,20 +208,21 @@ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
             "host": hooks.authz_http,
             "protocol": { "http": {
                 // Overwrite any client copy: the environment from the path,
-                // the model from the body or the Gemini path.
-                "addRequestHeaders": {
+                // the model from the body or the Gemini path, and the
+                // connection's address.
+                "addRequestHeaders": with_client_address(json!({
                     ENV_HEADER: ENV_FROM_PATH,
                     MODEL_HEADER: "llm.requestModel",
-                },
+                })),
                 // Exposes the key id the hook verified (`none` for a
                 // session) as `extauthz.key`, and the person it names as
-                // `extauthz.person`.
-                "metadata": {
+                // `extauthz.person`; and the coding tool it read.
+                "metadata": with_tool_metadata(json!({
                     "key": "response.headers[\"x-sekisho-key\"]",
                     "person": "response.headers[\"x-sekisho-person\"]",
-                },
+                })),
             } },
-            "includeRequestHeaders": ["authorization", "origin"],
+            "includeRequestHeaders": hook_headers(&["authorization", "origin"]),
             "failureMode": if options.fail_open_authz { "allow" } else { "deny" },
         },
         "authorization": { "rules": [{ "require": MODEL_ROUTE_RULE }] },
@@ -209,16 +242,60 @@ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
         },
         "transformations": { "request": {
             "set": { ENV_HEADER: ENV_FROM_PATH, ":path": PATH_REWRITE },
-            // The client's credentials, a client's own copy of the model
-            // header, which the gateway sets only on the hook's request, and
-            // the coding tool's name, which `extAuthz` has seen (D227).
-            "remove": CLIENT_CREDENTIAL_HEADERS
-                .iter()
-                .chain([&MODEL_HEADER, &sekisho_core::TOOL_HEADER])
-                .collect::<Vec<_>>(),
+            "remove": removed_headers(&[], &[ENV_HEADER]),
             "metadata": { ENV_METADATA: ENV_FROM_PATH },
         } },
     })
+}
+
+/// What `extAuthz` sends the hook of the client's request: the route's
+/// `own` headers and [`CLIENT_CONTEXT_HEADERS`].
+fn hook_headers<'a>(own: &[&'a str]) -> Vec<&'a str> {
+    own.iter().chain(&CLIENT_CONTEXT_HEADERS).copied().collect()
+}
+
+/// What the gateway itself tells the hook about the connection, added to a
+/// route's `own` `addRequestHeaders`: its peer (D277), and every
+/// `X-Forwarded-For` line the request came with. `includeRequestHeaders`
+/// copies only a header's first line, which is the client's own when a proxy
+/// adds another. With no such header, or a line that isn't UTF-8, the
+/// expression fails and the hook gets none.
+fn with_client_address(mut own: Value) -> Value {
+    own[PEER_HEADER] = json!(PEER_ADDRESS);
+    own["x-forwarded-for"] = json!("request.headers.join()[\"x-forwarded-for\"]");
+    own
+}
+
+/// What a route that forwards a request takes off it: the client's
+/// credentials, the route's `others`, and every header of Sekisho's but those
+/// in `sets`. The route sets those itself, over the client's copy, and
+/// agentgateway removes after it sets.
+fn removed_headers(others: &[&'static str], sets: &[&str]) -> Vec<&'static str> {
+    CLIENT_CREDENTIAL_HEADERS
+        .into_iter()
+        .chain(others.iter().copied())
+        .chain(
+            SEKISHO_HEADERS
+                .into_iter()
+                .filter(|header| !sets.contains(header)),
+        )
+        .collect()
+}
+
+/// A header of the hook's answer, as `metadata` reads it.
+fn from_hook(header: &str) -> String {
+    format!("response.headers[{}]", cel_string(header))
+}
+
+/// `extAuthz`'s `metadata`: the route's `own` entries and the coding tool
+/// the hook read, as `extauthz.tool`, `tool_version` and `session` (D228).
+/// The hook answers the tool on every allowed request, and the others only
+/// when the client gave them, so those two default to empty.
+fn with_tool_metadata(mut own: Value) -> Value {
+    own["tool"] = json!(from_hook(TOOL_HEADER));
+    own["tool_version"] = json!(format!("default({}, \"\")", from_hook(TOOL_VERSION_HEADER)));
+    own["session"] = json!(format!("default({}, \"\")", from_hook(SESSION_HEADER)));
+    own
 }
 
 /// One descriptor per [`Measure`], all with the same entries. agentgateway

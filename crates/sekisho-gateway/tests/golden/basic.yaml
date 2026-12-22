@@ -26,12 +26,22 @@ llm:
           addRequestHeaders:
             x-sekisho-env: request.path.split("/")[2]
             x-sekisho-model: llm.requestModel
+            x-sekisho-peer: source.address
+            x-forwarded-for: request.headers.join()["x-forwarded-for"]
           metadata:
             key: response.headers["x-sekisho-key"]
             person: response.headers["x-sekisho-person"]
+            tool: response.headers["x-sekisho-tool"]
+            tool_version: default(response.headers["x-sekisho-tool-version"], "")
+            session: default(response.headers["x-sekisho-session"], "")
       includeRequestHeaders:
       - authorization
       - origin
+      - user-agent
+      - x-sekisho-tool
+      - x-claude-code-session-id
+      - session-id
+      - traceparent
       failureMode: deny
     authorization:
       rules:
@@ -159,7 +169,17 @@ llm:
         - api-key
         - x-goog-api-key
         - x-sekisho-model
+        - x-sekisho-key
+        - x-sekisho-person
         - x-sekisho-tool
+        - x-sekisho-tool-version
+        - x-sekisho-session
+        - x-sekisho-peer
+        - x-sekisho-subject
+        - x-sekisho-caller
+        - x-sekisho-mcp
+        - x-sekisho-instructions
+        - x-sekisho-mcp-tools
         metadata:
           sekisho_env: request.path.split("/")[2]
   providers:

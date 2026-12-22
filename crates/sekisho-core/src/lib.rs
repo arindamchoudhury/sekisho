@@ -32,3 +32,12 @@ pub mod window;
 /// (`claude-code`, `gemini-cli`, …). It is the client's own, so it is for
 /// reports only (D228), and the gateway removes it before the provider.
 pub const TOOL_HEADER: &str = "x-sekisho-tool";
+
+/// The headers the gateway and the `extAuthz` hook share (plan 6). The
+/// gateway adds [`PEER_HEADER`], its own peer's address (D277), to the hook
+/// request. The hook answers [`TOOL_HEADER`], [`TOOL_VERSION_HEADER`] and
+/// [`SESSION_HEADER`] to the gateway's metadata (D228). A client's own copy
+/// of any of them never goes upstream.
+pub const PEER_HEADER: &str = "x-sekisho-peer";
+pub const TOOL_VERSION_HEADER: &str = "x-sekisho-tool-version";
+pub const SESSION_HEADER: &str = "x-sekisho-session";

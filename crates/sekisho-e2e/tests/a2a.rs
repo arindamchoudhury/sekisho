@@ -305,8 +305,27 @@ async fn a_call_and_a_stream_work_on_each_version_and_nothing_of_sekishos_reache
     let (_, key) = ana.key(&w.env).await;
     for agent in &w.agents {
         w.ready(agent, &key).await;
-        let (s, sent) = w.post(agent, &key, &rpc(agent.send(), text("hi"))).await;
+        // Claude Code behind a proxy, with copies of what only the gateway
+        // may say (plan 6): the agent gets none, and the hook is shown the
+        // address the proxy's line names.
+        let version = unique("9.8");
+        let mut request = http()
+            .post(w.target(agent))
+            .bearer_auth(&key)
+            .header("x-sekisho-tool", "claude-code")
+            .header(
+                "user-agent",
+                format!("claude-cli/{version} (external, cli)"),
+            )
+            .json(&rpc(agent.send(), text("hi")));
+        for (name, value) in FORGED_CONTEXT {
+            request = request.header(name, value);
+        }
+        let response = request.send().await.unwrap();
+        let s = response.status();
+        let sent: Value = response.json().await.unwrap_or(Value::Null);
         assert_eq!(s, StatusCode::OK, "{sent}");
+        hook_saw_claude_code(&version, "a2a").await;
         let task = match agent.version {
             Version::V10 => sent["result"]["task"].clone(),
             Version::V03 => sent["result"].clone(),

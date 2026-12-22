@@ -9,7 +9,7 @@ use sekisho_gateway::{
 };
 use serde_json::{Value, json};
 
-const REMOVED: [&str; 15] = [
+const REMOVED: [&str; 18] = [
     "authorization",
     "x-api-key",
     "api-key",
@@ -17,10 +17,13 @@ const REMOVED: [&str; 15] = [
     "cookie",
     "proxy-authorization",
     "x-sekisho-env",
-    "x-sekisho-person",
-    "x-sekisho-key",
     "x-sekisho-model",
+    "x-sekisho-key",
+    "x-sekisho-person",
     "x-sekisho-tool",
+    "x-sekisho-tool-version",
+    "x-sekisho-session",
+    "x-sekisho-peer",
     "x-sekisho-subject",
     "x-sekisho-mcp",
     "x-sekisho-instructions",
@@ -256,15 +259,10 @@ fn the_clients_credentials_and_sekisho_headers_never_reach_the_agent() {
         .iter()
         .map(|h| h.as_str().unwrap())
         .collect();
-    for header in REMOVED {
-        assert!(
-            removed.contains(&header),
-            "{header} is not removed: {removed:?}"
-        );
-    }
-    // The caller header is set from the hook's answer, not removed: a set that
+    // Every header name Sekisho uses but the caller token's, which is set from
+    // the hook's answer: agentgateway removes after it sets, and a set that
     // fails (the hook sent no token) leaves no header either.
-    assert!(!removed.contains(&"x-sekisho-caller"));
+    assert_eq!(removed, REMOVED);
     assert_eq!(
         call["policies"]["transformations"]["request"]["set"],
         json!({ "accept-encoding": "'identity'", "x-sekisho-caller": "extauthz.caller" })
@@ -394,4 +392,51 @@ fn an_agent_that_cant_be_given_to_the_gateway_has_neither_route() {
         names(&doc),
         ["a2a.data-team.fine", "a2a.data-team.fine.card"]
     );
+}
+
+/// Plan 6: the call's and the card's hook read the same things about the
+/// client as the model route's, and answers them for the charges (D228).
+#[test]
+fn the_hook_reads_the_coding_tool_on_both_routes() {
+    let doc = rendered(one());
+    for name in ["a2a.data-team.weather", "a2a.data-team.weather.card"] {
+        let authz = &route(&doc, name)["policies"]["extAuthz"];
+        let http = &authz["protocol"]["http"];
+        assert_eq!(
+            http["addRequestHeaders"],
+            json!({
+                "x-sekisho-peer": "source.address",
+                "x-forwarded-for": "request.headers.join()[\"x-forwarded-for\"]",
+            }),
+            "{name}"
+        );
+        assert_eq!(
+            authz["includeRequestHeaders"],
+            json!([
+                "authorization",
+                "origin",
+                "user-agent",
+                "x-sekisho-tool",
+                "x-claude-code-session-id",
+                "session-id",
+                "traceparent"
+            ]),
+            "{name}"
+        );
+        let metadata = &http["metadata"];
+        assert_eq!(
+            metadata["tool"], "response.headers[\"x-sekisho-tool\"]",
+            "{name}"
+        );
+        for (key, header) in [
+            ("tool_version", "x-sekisho-tool-version"),
+            ("session", "x-sekisho-session"),
+        ] {
+            assert_eq!(
+                metadata[key],
+                format!("default(response.headers[\"{header}\"], \"\")"),
+                "{name}"
+            );
+        }
+    }
 }

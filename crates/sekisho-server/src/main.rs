@@ -36,6 +36,9 @@ use time::OffsetDateTime;
 use tokio::net::TcpStream;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::TcpListenerStream;
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 #[derive(Parser)]
 #[command(name = "sekisho", version, about = "Control plane for coding agents")]
@@ -848,10 +851,23 @@ async fn agents(command: AgentsCommand) -> Result<(), sekisho_cli::output::CliEr
     }
 }
 
-async fn run_service(command: Command) -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
+/// Logs at `info`. The e2e build also shows the hook's `debug` line about
+/// each request's client, which its tests read.
+fn init_logs() {
+    let levels = Targets::new().with_default(tracing::Level::INFO);
+    #[cfg(feature = "e2e")]
+    let levels = levels.with_target(sekisho_hooks::context::LOG_TARGET, tracing::Level::DEBUG);
+    // The filter is the whole subscriber's, not the output layer's: a
+    // per-layer filter (`with_filter`) lost some of the hook's lines in the
+    // e2e stack.
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(levels)
         .init();
+}
+
+async fn run_service(command: Command) -> ExitCode {
+    init_logs();
     // rustls' crypto for what Sekisho fetches itself: ring, not aws-lc-rs
     // (D178).
     install_crypto();
@@ -949,6 +965,7 @@ async fn serve() -> anyhow::Result<()> {
             signer: CallerSigner::new(config.secret_box.clone()),
         },
         audit: audit.clone(),
+        trusted_proxies: config.settings.trusted_proxies.clone().into(),
     };
     // What each stream relayed, for the estimate when one ends early: the
     // stream hook tallies, the rate-limit service reads.

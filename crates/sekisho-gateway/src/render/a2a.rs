@@ -16,12 +16,15 @@
 use sekisho_a2a::rules::MAX_BODY;
 use serde_json::{Map, Value, json};
 
-use super::mcp::{INSTRUCTIONS, SERVERS, SUBJECT, TOOLS, refusal};
-use super::{CLIENT_CREDENTIAL_HEADERS, ENV_HEADER, GATEWAY, MODEL_HEADER, Upstream, cel_string};
+use super::mcp::refusal;
+use super::{
+    GATEWAY, Upstream, cel_string, hook_headers, removed_headers, with_client_address,
+    with_tool_metadata,
+};
 use crate::{A2aAgentRoute, A2aRoute, GatewaySnapshot};
 
 /// The header that tells the agent who is calling (D266).
-const CALLER: &str = "x-sekisho-caller";
+pub(super) const CALLER: &str = "x-sekisho-caller";
 
 /// Nothing when no environment has an agent.
 pub(super) fn routes(snapshot: &GatewaySnapshot) -> Vec<Value> {
@@ -100,8 +103,11 @@ fn metadata() -> Value {
 fn authz(snapshot: &GatewaySnapshot, body: bool) -> Value {
     let mut authz = json!({
         "host": snapshot.hooks.authz_http,
-        "protocol": { "http": { "metadata": metadata() } },
-        "includeRequestHeaders": ["authorization", "origin"],
+        "protocol": { "http": {
+            "addRequestHeaders": with_client_address(json!({})),
+            "metadata": with_tool_metadata(metadata()),
+        } },
+        "includeRequestHeaders": hook_headers(&["authorization", "origin"]),
         "failureMode": "deny",
     });
     if body {
@@ -116,23 +122,7 @@ fn call_route(
     agent: &A2aAgentRoute,
     upstream: &Upstream,
 ) -> Value {
-    let removed: Vec<&str> = CLIENT_CREDENTIAL_HEADERS
-        .into_iter()
-        .chain([
-            "cookie",
-            "proxy-authorization",
-            ENV_HEADER,
-            "x-sekisho-person",
-            "x-sekisho-key",
-            MODEL_HEADER,
-            sekisho_core::TOOL_HEADER,
-            // The inner MCP route's, which an agent has no use for.
-            SUBJECT,
-            SERVERS,
-            INSTRUCTIONS,
-            TOOLS,
-        ])
-        .collect();
+    let removed = removed_headers(&["cookie", "proxy-authorization"], &[CALLER]);
     let mut set = Map::new();
     // The guard reads each answer to record its task IDs, which it can't in
     // a compressed one: ask the agent for none, whatever the client asked.

@@ -9,7 +9,10 @@ use sekisho_store::{EnvServer, ServerSignIn};
 use serde_json::{Map, Value, json};
 use url::{Host, Url};
 
-use super::{CLIENT_CREDENTIAL_HEADERS, ENV_HEADER, GATEWAY as PUBLIC, MODEL_HEADER, cel_string};
+use super::{
+    ENV_HEADER, GATEWAY as PUBLIC, cel_string, from_hook, hook_headers, removed_headers,
+    with_client_address, with_tool_metadata,
+};
 use crate::{GatewaySnapshot, McpRoute};
 
 /// The gateway only the public routes reach.
@@ -130,22 +133,14 @@ fn path_match(environment: &McpRoute) -> Value {
 
 /// Checks the request with Sekisho, which never fails open here (D293),
 /// removes the client's credentials and passes the answer to the inner route.
-/// The tools header is not in the removed list: agentgateway removes after it
-/// sets, so listing it would delete the hook's answer. The `set` below
-/// overwrites whatever the client sent under that name.
+/// The headers the `set` below writes are not in the removed list:
+/// agentgateway removes after it sets, so listing one would delete the hook's
+/// answer. The `set` overwrites whatever the client sent under those names.
 fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
-    let removed: Vec<&str> = CLIENT_CREDENTIAL_HEADERS
-        .into_iter()
-        .chain([
-            "cookie",
-            "proxy-authorization",
-            ENV_HEADER,
-            "x-sekisho-person",
-            "x-sekisho-key",
-            MODEL_HEADER,
-            sekisho_core::TOOL_HEADER,
-        ])
-        .collect();
+    let removed = removed_headers(
+        &["cookie", "proxy-authorization"],
+        &[SUBJECT, SERVERS, INSTRUCTIONS, TOOLS],
+    );
     json!({
         "name": format!("mcp-{}", environment.env),
         "gateways": PUBLIC,
@@ -154,26 +149,26 @@ fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
             "extAuthz": {
                 "host": snapshot.hooks.authz_http,
                 "protocol": { "http": {
-                    "addRequestHeaders": {
+                    "addRequestHeaders": with_client_address(json!({
                         ENV_HEADER: cel_string(environment.env.as_str()),
-                    },
-                    "metadata": {
+                    })),
+                    "metadata": with_tool_metadata(json!({
                         "subject": from_hook(SUBJECT),
                         "mcp": from_hook(SERVERS),
                         // Absent when the hook sends none: no tool at all.
                         "tools": format!("default({}, \"\")", from_hook(TOOLS)),
                         // Absent when the hook sends none.
                         "instructions": format!("default({}, \"\")", from_hook(INSTRUCTIONS)),
-                    },
+                    })),
                 } },
-                "includeRequestHeaders": [
+                "includeRequestHeaders": hook_headers(&[
                     "authorization",
                     "mcp-session-id",
                     "mcp-protocol-version",
                     "origin",
                     "mcp-method",
                     "mcp-name",
-                ],
+                ]),
                 // The hook reads the method to tell `initialize` (D297); a
                 // longer body is cut, not refused.
                 "includeRequestBody": {
@@ -214,10 +209,6 @@ fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
             "policies": { "http": { "version": "HTTP/1.1" } },
         }],
     })
-}
-
-fn from_hook(header: &str) -> String {
-    format!("response.headers[{}]", cel_string(header))
 }
 
 fn request_header(header: &str) -> String {

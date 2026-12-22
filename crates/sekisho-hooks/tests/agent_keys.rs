@@ -176,6 +176,7 @@ fn state(store: &Store, secret_box: &SecretBox, cache: &Arc<AuthCache>) -> axum:
             signer: CallerSigner::new(secret_box.clone()),
         },
         audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+        trusted_proxies: Vec::new().into(),
     })
 }
 

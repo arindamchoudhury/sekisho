@@ -862,3 +862,82 @@ pub async fn mcp_answer(mut response: reqwest::Response, id: i64) -> Value {
     }
     Value::String(seen)
 }
+
+// --- What the hook read about a client (plan 6) ---
+
+/// An address a test claims as the connection's own, in `x-sekisho-peer`.
+pub const FORGED_PEER: &str = "6.6.6.6";
+
+/// The `X-Forwarded-For` line a proxy before the gateway would add after the
+/// client's own. The stack trusts the gateway's peer
+/// (`SEKISHO_TRUSTED_PROXIES`), so this is the address the hook should read.
+pub const FORWARDED_ADDRESS: &str = "203.0.113.9";
+
+/// What a test sends to show that a client's own words don't say who it is
+/// connected from, or what the hook answered: forged `x-sekisho-*` headers,
+/// and an `X-Forwarded-For` line of its own before the proxy's.
+pub const FORGED_CONTEXT: [(&str, &str); 5] = [
+    ("x-sekisho-peer", FORGED_PEER),
+    ("x-sekisho-tool-version", "forged"),
+    ("x-sekisho-session", "forged"),
+    ("x-forwarded-for", "7.7.7.7"),
+    ("x-forwarded-for", FORWARDED_ADDRESS),
+];
+
+/// Waits until the hook has logged a request on `route` by Claude Code at
+/// `version` (`sekisho_hooks::context`, at debug, which only the e2e build
+/// shows), and checks that the client address it read is
+/// [`FORWARDED_ADDRESS`], for a request that sent [`FORGED_CONTEXT`]. That
+/// shows the hook got every `X-Forwarded-For` line, not the first alone, and
+/// started from the gateway's own peer, not the forged one.
+pub async fn hook_saw_claude_code(version: &str, route: &str) {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/docker-compose.yml");
+    let wanted = [
+        format!("version=\"{version}\""),
+        format!("route=\"{route}\""),
+        "tool=\"claude-code\"".to_owned(),
+    ];
+    let start = Instant::now();
+    let line = loop {
+        let out = Command::new("docker")
+            .arg("compose")
+            .arg("-f")
+            .arg(&file)
+            .args(["logs", "--no-color", "--no-log-prefix", "sekisho"])
+            .output()
+            .expect("docker");
+        assert!(out.status.success(), "docker compose logs: {out:?}");
+        // The server colours its field names.
+        let found = plain(&String::from_utf8_lossy(&out.stdout))
+            .lines()
+            .find(|line| wanted.iter().all(|part| line.contains(part.as_str())))
+            .map(str::to_owned);
+        if let Some(line) = found {
+            break line;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the hook logged no {route} request of Claude Code {version}"
+        );
+        sleep(Duration::from_millis(200)).await;
+    };
+    let client = line
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("client="))
+        .unwrap_or_else(|| panic!("no client address: {line}"));
+    assert_eq!(client, FORWARDED_ADDRESS, "{line}");
+}
+
+/// `text` without its ANSI colour sequences.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            chars.by_ref().find(|c| *c == 'm');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
