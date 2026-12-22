@@ -1132,3 +1132,9 @@ needed.
   first `X-Forwarded-For` line reached the hook; Codex's current User-Agents unread), fixed in one round;
   re-review clean. WSL2: workspace 1682 passed, e2e hosts 21, mcp 30, a2a 18. Found, pre-existing: agentgateway's
   access log records `?key=sek_...` (now a step of Task 5). Committed as `3a9d2d4`.
+- Plan 6 Task 5 (every refusal recorded; D354, D359) built 2026-12-22 by a Sonnet 5.6 agent, with the access-log
+  `?key=` leak fixed. Opus 5.6 review: 3 Important (a collapsed row could name the wrong person; docs claimed every
+  refusal was recorded; `tool_not_granted` and `server_quarantined` never recorded), fixed or ruled in one round;
+  re-review clean. D359 amended (our call): the actor joins the collapse key; audit 369/369. `tool_not_granted`
+  moved to Task 7, sign-in and consent page refusals to Task 8; `server_quarantined` stays unrecorded. WSL2: fmt
+  and clippy clean, store, hooks, auth, server, gateway and mcp 1102 passed, e2e audit 2/2. Committed as `da1b7d8`.

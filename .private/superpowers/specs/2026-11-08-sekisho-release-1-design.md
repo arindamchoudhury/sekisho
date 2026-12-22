@@ -2642,9 +2642,11 @@ migrations **(our call** on the libraries).
     writer whose losses are counted, recorded and alerted; no request
     fails for audit in release 1.
   - **D359:** every authentication and authorization refusal is recorded
-    with a closed reason code; identical refusals (reason, credential,
-    address, route) within 60 s on one replica collapse into one row
-    with a count, first and last time.
+    with a closed reason code; identical refusals (actor, reason,
+    credential, address, route) within 60 s on one replica collapse into
+    one row with a count, first and last time. The actor was added on
+    2026-12-22: without it one row could name a person for another
+    person's refusals.
   - **D360:** the log of the log: admin reads of others' records,
     exports (with the file's SHA-256), replica starts and changes to the
     log level, retention and legal hold are recorded. No hash chain and
@@ -4149,7 +4151,9 @@ Each joins the later item it extends, so it shares that item's design work:
   trigger, admin and account events commit with the change, and the
   gateway path's writer counts and alerts its losses (D358); every
   refusal is recorded with a closed reason, identical ones collapsing per
-  60 s per replica (D359); the log of the log, with no hash chain or
+  60 s per replica, only where the actor is the same too, so a row
+  never names one person for another's refusals (D359, amended
+  2026-12-22); the log of the log, with no hash chain or
   auditor role in release 1 (D360); a cursor API with a browse order and
   a `recorded_at` pull order, and NDJSON and CSV exports (D361); alert
   webhooks follow Standard Webhooks with a secret per endpoint, an
