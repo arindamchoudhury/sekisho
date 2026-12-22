@@ -1,0 +1,1337 @@
+# Fix round 1 diff: Task 4 (tree ec9154547bff3820ab45117215bf5a64d61d6faf to 5cb54775bf3b20dfe6152e3fd988dabc9c21468c)
+ .private/research/coding-tool-attribution.md   |  2 +-
+ crates/sekisho-core/src/coding_tool.rs         |  3 +-
+ crates/sekisho-core/tests/coding_tool.rs       | 15 ++++++
+ crates/sekisho-e2e/src/lib.rs                  | 31 +++++++-----
+ crates/sekisho-e2e/tests/a2a.rs                |  5 +-
+ crates/sekisho-e2e/tests/hosts.rs              | 24 ++++++++--
+ crates/sekisho-e2e/tests/mcp.rs                |  6 +--
+ crates/sekisho-gateway/src/render/a2a.rs       | 31 +++---------
+ crates/sekisho-gateway/src/render/mcp.rs       | 32 +++++--------
+ crates/sekisho-gateway/src/render/mod.rs       | 66 +++++++++++++++++++-------
+ crates/sekisho-gateway/tests/golden/basic.yaml |  9 +++-
+ crates/sekisho-gateway/tests/render.rs         | 32 ++++++++++---
+ crates/sekisho-gateway/tests/render_a2a.rs     | 21 ++++----
+ crates/sekisho-gateway/tests/render_mcp.rs     | 10 ++--
+ crates/sekisho-hooks/src/context.rs            | 16 +++++--
+ crates/sekisho-hooks/tests/context.rs          | 12 +++++
+ docs/a2a-agents.md                             |  6 +--
+ docs/gateway.md                                | 30 ++++++++----
+ e2e/docker-compose.yml                         |  3 ++
+ 19 files changed, 224 insertions(+), 130 deletions(-)
+diff --git a/.private/research/coding-tool-attribution.md b/.private/research/coding-tool-attribution.md
+index 8cd2a27..c5b2673 100644
+--- a/.private/research/coding-tool-attribution.md
++++ b/.private/research/coding-tool-attribution.md
+@@ -63,21 +63,21 @@ it can add.
+   label; clients can add `x-litellm-tags` and
+   `x-litellm-spend-logs-metadata`.
+ 
+ All three trust the User-Agent. Section 3 shows why that misattributes.
+ 
+ ## 3. What each tool sends
+ 
+ | Tool | User-Agent to a custom base URL | Session and other headers | Can `use` add a header? |
+ |---|---|---|---|
+ | Claude Code | `claude-cli/<version> (external, cli)` | `x-claude-code-session-id`, `x-claude-code-agent-id`, `x-claude-code-parent-agent-id` by default; with `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1` (off for custom base URLs), `x-claude-code-request-class` (`main`, `subagent`, `workflow`, `compaction`, `auxiliary`), `x-claude-code-compaction`, `x-claude-code-prompt-id` and others; every value printable ASCII, never prompt text | Yes: `ANTHROPIC_CUSTOM_HEADERS` in the settings' `env` |
+-| Codex | `codex_cli_rs/<version> (<os> <os version>; <arch>) <terminal>` (`login/src/auth/default_client.rs`) | `originator`, `session-id` (`codex-api/src/requests/headers.rs`), `x-client-request-id` | Yes: `http_headers` on the model provider |
++| Codex | `<originator>/<version> (<os> <os version>; <arch>) <terminal>`, where the originator is `codex_exec` under `codex exec` (`set_default_originator` in `exec/src/lib.rs`), `codex-tui` in the TUI (its client name), and `codex_cli_rs` only before anything sets another (`login/src/auth/default_client.rs`). `codex exec` 0.169.0 sent `codex_exec/0.169.0` to a local listener (2026-12-22); the TUI's was not captured | `originator`, `session-id` (`codex-api/src/requests/headers.rs`), `x-client-request-id` | Yes: `http_headers` on the model provider |
+ | Gemini CLI | `GeminiCLI/<version>/<model> (<platform>; <arch>; <surface>)` (`contentGenerator.ts`) | — | Yes: `GEMINI_CLI_CUSTOM_HEADERS`, set by `sekisho run` |
+ | Qwen Code | **`claude-cli/<Qwen's version> (external, cli)` and `x-app: cli`** for any base URL not under `anthropic.com`, on purpose, "to satisfy proxy Team rules that restrict usage by client identity" (`anthropicContentGenerator.ts`); its own `QwenCode` agent only towards Anthropic | — | Yes: `generationConfig.customHeaders` |
+ | OpenCode | `opencode/<channel>/<version>/<app>` where it sets one (`app.ts`); otherwise its AI SDK's (not checked) | — | Yes: provider `headers` |
+ | Kilo CLI | `kilo/<version>` on its OpenAI path; otherwise as OpenCode | — | Yes: provider `headers` |
+ | Pi | its SDK's; `claude-cli/<version>` and `x-app: cli` only with a Claude subscription OAuth token, never with a Sekisho key | — | Yes: `headers` in `models.json` |
+ | Copilot CLI | not documented | — | No custom headers (Cloudflare's docs: "cannot send custom request headers"); plan 4 starts it through `sekisho run`, whose proxy can add one |
+ 
+ What follows:
+ 
+ - **A User-Agent alone misattributes.** Through Sekisho's gateway, Qwen
+diff --git a/crates/sekisho-core/src/coding_tool.rs b/crates/sekisho-core/src/coding_tool.rs
+index 81ccae6..bc106a6 100644
+--- a/crates/sekisho-core/src/coding_tool.rs
++++ b/crates/sekisho-core/src/coding_tool.rs
+@@ -80,21 +80,22 @@ impl ToolName {
+ 
+     /// The version in the product token (up to the first space) of this
+     /// tool's User-Agent, by the tool's own pattern. A User-Agent alone
+     /// names no tool: Qwen Code says `claude-cli`.
+     fn version_in(self, user_agent: &str) -> Option<&str> {
+         let product = user_agent.split(' ').next()?;
+         let parts: Vec<&str> = product.split('/').collect();
+         match (self, parts.as_slice()) {
+             (ToolName::ClaudeCode | ToolName::QwenCode, ["claude-cli", version])
+             | (ToolName::QwenCode, ["QwenCode", version])
+-            | (ToolName::Codex, ["codex_cli_rs", version])
++            // `codex exec`, the TUI, and the name Codex starts with (D228).
++            | (ToolName::Codex, ["codex_cli_rs" | "codex_exec" | "codex-tui", version])
+             | (ToolName::GeminiCli, ["GeminiCLI", version, ..])
+             | (ToolName::Opencode, ["opencode", _, version, _])
+             | (ToolName::KiloCli, ["kilo", version])
+             // Kilo CLI is OpenCode's fork and sends its form elsewhere.
+             | (ToolName::KiloCli, ["kilo" | "opencode", _, version, _]) => Some(version),
+             _ => None,
+         }
+     }
+ }
+ 
+diff --git a/crates/sekisho-core/tests/coding_tool.rs b/crates/sekisho-core/tests/coding_tool.rs
+index c1e88ce..922b333 100644
+--- a/crates/sekisho-core/tests/coding_tool.rs
++++ b/crates/sekisho-core/tests/coding_tool.rs
+@@ -15,20 +15,33 @@ fn each_tool_gives_its_version_from_its_own_user_agent() {
+             "claude-cli/2.1.341 (external, cli)",
+             ToolName::ClaudeCode,
+             Some("2.1.341"),
+         ),
+         (
+             "codex",
+             "codex_cli_rs/0.145.0 (Ubuntu 24.04; x86_64) xterm-256color",
+             ToolName::Codex,
+             Some("0.145.0"),
+         ),
++        // `codex exec` and the TUI name themselves instead.
++        (
++            "codex",
++            "codex_exec/0.169.0 (Debian 13.0.0; x86_64) unknown (codex_exec; 0.169.0)",
++            ToolName::Codex,
++            Some("0.169.0"),
++        ),
++        (
++            "codex",
++            "codex-tui/0.169.0 (Ubuntu 24.04; x86_64) xterm-256color",
++            ToolName::Codex,
++            Some("0.169.0"),
++        ),
+         (
+             "gemini-cli",
+             "GeminiCLI/0.52.0/gemini-2.5-pro (linux; x64; terminal)",
+             ToolName::GeminiCli,
+             Some("0.52.0"),
+         ),
+         // Qwen Code says it is Claude Code's CLI to a custom base URL, and
+         // gives its own version there.
+         (
+             "qwen-code",
+@@ -67,20 +80,22 @@ fn each_tool_gives_its_version_from_its_own_user_agent() {
+             "{tool}: {user_agent}"
+         );
+     }
+ }
+ 
+ #[test]
+ fn a_user_agent_of_another_tool_gives_no_version() {
+     for (tool, user_agent) in [
+         ("codex", "claude-cli/2.1.341 (external, cli)"),
+         ("claude-code", "codex_cli_rs/0.145.0 (x)"),
++        ("claude-code", "codex_exec/0.169.0 (x)"),
++        ("codex", "codex_other/0.169.0"),
+         // The AI SDK's own, where OpenCode sets none.
+         ("opencode", "ai-sdk/openai-compatible/1.0.0"),
+         ("opencode", "opencode/1.3.0"),
+         ("gemini-cli", "GeminiCLI"),
+         ("claude-code", "claude-cli/ (external, cli)"),
+         ("claude-code", "x claude-cli/2.1.341"),
+     ] {
+         let info = parse(tool, user_agent);
+         assert_eq!(info.version, None, "{tool}: {user_agent}");
+     }
+diff --git a/crates/sekisho-e2e/src/lib.rs b/crates/sekisho-e2e/src/lib.rs
+index 30c09b2..f1df591 100644
+--- a/crates/sekisho-e2e/src/lib.rs
++++ b/crates/sekisho-e2e/src/lib.rs
+@@ -861,32 +861,42 @@ pub async fn mcp_answer(mut response: reqwest::Response, id: i64) -> Value {
+         }
+     }
+     Value::String(seen)
+ }
+ 
+ // --- What the hook read about a client (plan 6) ---
+ 
+ /// An address a test claims as the connection's own, in `x-sekisho-peer`.
+ pub const FORGED_PEER: &str = "6.6.6.6";
+ 
+-/// What a test sends to show that nothing of the client's own says who it is
+-/// connected from, or what the hook answered.
+-pub const FORGED_CONTEXT: [(&str, &str); 3] = [
++/// The `X-Forwarded-For` line a proxy before the gateway would add after the
++/// client's own. The stack trusts the gateway's peer
++/// (`SEKISHO_TRUSTED_PROXIES`), so this is the address the hook should read.
++pub const FORWARDED_ADDRESS: &str = "203.0.113.9";
++
++/// What a test sends to show that a client's own words don't say who it is
++/// connected from, or what the hook answered: forged `x-sekisho-*` headers,
++/// and an `X-Forwarded-For` line of its own before the proxy's.
++pub const FORGED_CONTEXT: [(&str, &str); 5] = [
+     ("x-sekisho-peer", FORGED_PEER),
+     ("x-sekisho-tool-version", "forged"),
+     ("x-sekisho-session", "forged"),
++    ("x-forwarded-for", "7.7.7.7"),
++    ("x-forwarded-for", FORWARDED_ADDRESS),
+ ];
+ 
+ /// Waits until the hook has logged a request on `route` by Claude Code at
+ /// `version` (`sekisho_hooks::context`, at debug, which only the e2e build
+-/// shows), and checks that the client address it read is the gateway's own
+-/// peer, on the stack's private network, and not the forged one.
++/// shows), and checks that the client address it read is
++/// [`FORWARDED_ADDRESS`], for a request that sent [`FORGED_CONTEXT`]. That
++/// shows the hook got every `X-Forwarded-For` line, not the first alone, and
++/// started from the gateway's own peer, not the forged one.
+ pub async fn hook_saw_claude_code(version: &str, route: &str) {
+     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/docker-compose.yml");
+     let wanted = [
+         format!("version=\"{version}\""),
+         format!("route=\"{route}\""),
+         "tool=\"claude-code\"".to_owned(),
+     ];
+     let start = Instant::now();
+     let line = loop {
+         let out = Command::new("docker")
+@@ -904,30 +914,25 @@ pub async fn hook_saw_claude_code(version: &str, route: &str) {
+             .map(str::to_owned);
+         if let Some(line) = found {
+             break line;
+         }
+         assert!(
+             start.elapsed() < Duration::from_secs(10),
+             "the hook logged no {route} request of Claude Code {version}"
+         );
+         sleep(Duration::from_millis(200)).await;
+     };
+-    let client: std::net::Ipv4Addr = line
++    let client = line
+         .split_whitespace()
+         .find_map(|word| word.strip_prefix("client="))
+-        .unwrap_or_else(|| panic!("no client address: {line}"))
+-        .parse()
+-        .unwrap_or_else(|e| panic!("{e}: {line}"));
+-    assert!(
+-        client.is_private() || client.is_loopback(),
+-        "not the gateway's peer: {line}"
+-    );
++        .unwrap_or_else(|| panic!("no client address: {line}"));
++    assert_eq!(client, FORWARDED_ADDRESS, "{line}");
+ }
+ 
+ /// `text` without its ANSI colour sequences.
+ fn plain(text: &str) -> String {
+     let mut out = String::with_capacity(text.len());
+     let mut chars = text.chars();
+     while let Some(c) = chars.next() {
+         if c == '\u{1b}' {
+             chars.by_ref().find(|c| *c == 'm');
+         } else {
+diff --git a/crates/sekisho-e2e/tests/a2a.rs b/crates/sekisho-e2e/tests/a2a.rs
+index 4ac73f1..9dacf82 100644
+--- a/crates/sekisho-e2e/tests/a2a.rs
++++ b/crates/sekisho-e2e/tests/a2a.rs
+@@ -298,22 +298,23 @@ fn header<'a>(entry: &'a Value, name: &str) -> Option<&'a str> {
+ async fn a_call_and_a_stream_work_on_each_version_and_nothing_of_sekishos_reaches_the_agent() {
+     let w = world(&[
+         ("modern", Version::V10, false),
+         ("legacy", Version::V03, false),
+     ])
+     .await;
+     let ana = person().await;
+     let (_, key) = ana.key(&w.env).await;
+     for agent in &w.agents {
+         w.ready(agent, &key).await;
+-        // Claude Code, with copies of what only the gateway may say (plan 6):
+-        // the agent gets none, and the hook is shown the real address.
++        // Claude Code behind a proxy, with copies of what only the gateway
++        // may say (plan 6): the agent gets none, and the hook is shown the
++        // address the proxy's line names.
+         let version = unique("9.8");
+         let mut request = http()
+             .post(w.target(agent))
+             .bearer_auth(&key)
+             .header("x-sekisho-tool", "claude-code")
+             .header(
+                 "user-agent",
+                 format!("claude-cli/{version} (external, cli)"),
+             )
+             .json(&rpc(agent.send(), text("hi")));
+diff --git a/crates/sekisho-e2e/tests/hosts.rs b/crates/sekisho-e2e/tests/hosts.rs
+index b1d8a63..4435bb4 100644
+--- a/crates/sekisho-e2e/tests/hosts.rs
++++ b/crates/sekisho-e2e/tests/hosts.rs
+@@ -679,40 +679,54 @@ async fn providers_never_see_the_tool_header() {
+     ensure_hosts().await;
+     let (env, _, token, budget) = cloud_env("tool-header", &[QWEN], "openai").await;
+     let before = mock_requests().await.len();
+     ok(chat(&env, &token, QWEN, 1).header("x-sekisho-tool", "qwen-code")).await;
+     wait_charged(&budget, cost(1, 2, 1)).await;
+     let r = the_request_since(before).await;
+     assert_bearer(&r, "/v1/chat/completions", CHAT_HOST_KEY);
+     assert!(r["headers"].get("x-sekisho-tool").is_none(), "{r}");
+ }
+ 
+-/// Plan 6: the hook reads the coding tool and the client's address. No
+-/// `x-sekisho-*` header the client sent, forged or not, reaches the
+-/// provider, and a forged `x-sekisho-peer` isn't what the hook is shown.
++/// Plan 6: the hook reads the coding tool and the client's address, and no
++/// client copy of a header name Sekisho uses reaches the provider. The test
++/// sends every one of them; an `x-sekisho-*` header by another name is the
++/// client's own and goes on.
+ #[tokio::test]
+ #[ignore]
+ async fn the_tool_header_reaches_the_hook_and_not_the_provider() {
+     ensure_hosts().await;
+     let (env, _, token, budget) = cloud_env("tool-hook", &[QWEN], "openai").await;
+     let version = unique("9.8");
+     let mut request = chat(&env, &token, QWEN, 1)
+         .header("x-sekisho-tool", "claude-code")
+         .header(
+             "user-agent",
+             format!("claude-cli/{version} (external, cli)"),
+         )
+-        .header("x-claude-code-session-id", "e2e-session")
+-        .header("x-forwarded-for", "7.7.7.7");
++        .header("x-claude-code-session-id", "e2e-session");
++    // With the tool above, the peer, its version and the session.
+     for (name, value) in FORGED_CONTEXT {
+         request = request.header(name, value);
+     }
++    for name in [
++        "x-sekisho-env",
++        "x-sekisho-model",
++        "x-sekisho-key",
++        "x-sekisho-person",
++        "x-sekisho-subject",
++        "x-sekisho-caller",
++        "x-sekisho-mcp",
++        "x-sekisho-instructions",
++        "x-sekisho-mcp-tools",
++    ] {
++        request = request.header(name, "forged");
++    }
+     let before = mock_requests().await.len();
+     ok(request).await;
+     wait_charged(&budget, cost(1, 2, 1)).await;
+     let r = the_request_since(before).await;
+     let headers = r["headers"].as_object().unwrap();
+     assert!(
+         headers.keys().all(|name| !name.starts_with("x-sekisho-")),
+         "{r}"
+     );
+     // The client's own headers still go on.
+diff --git a/crates/sekisho-e2e/tests/mcp.rs b/crates/sekisho-e2e/tests/mcp.rs
+index 7b2399f..8d432cb 100644
+--- a/crates/sekisho-e2e/tests/mcp.rs
++++ b/crates/sekisho-e2e/tests/mcp.rs
+@@ -593,23 +593,23 @@ async fn each_person_reaches_servers_with_their_own_credential() {
+     let (anna, ben) = (person().await, person().await);
+     let mut sent = Vec::new();
+     for (person, value) in [(&anna, "anna-secret"), (&ben, "ben-secret")] {
+         let key = person.key(&env).await;
+         // Before connecting, only the server that needs no account.
+         session_with(&env, &key, &["open"]).await;
+         let (status, page) = person.connect(&env, "github").await;
+         assert_eq!(status, StatusCode::OK, "{page}");
+         person.connect_header(&env, "pat", value).await;
+         let mut mcp = session_with(&env, &key, &["github", "open", "pat"]).await;
+-        // Claude Code, with copies of what only the gateway may say
+-        // (plan 6): none reaches a server, and the hook is shown the real
+-        // address.
++        // Claude Code behind a proxy, with copies of what only the gateway
++        // may say (plan 6): none reaches a server, and the hook is shown the
++        // address the proxy's line names.
+         let version = unique("9.8");
+         let user_agent = format!("claude-cli/{version} (external, cli)");
+         mcp.extra = vec![
+             ("x-sekisho-tool", "claude-code"),
+             ("user-agent", Box::leak(user_agent.into_boxed_str())),
+         ];
+         mcp.extra.extend(FORGED_CONTEXT);
+ 
+         let headers = mcp.whoami("github").await;
+         hook_saw_claude_code(&version, "mcp").await;
+diff --git a/crates/sekisho-gateway/src/render/a2a.rs b/crates/sekisho-gateway/src/render/a2a.rs
+index e06a9d2..d1a30bd 100644
+--- a/crates/sekisho-gateway/src/render/a2a.rs
++++ b/crates/sekisho-gateway/src/render/a2a.rs
+@@ -7,32 +7,31 @@
+ //! asks for and whose tasks it names, and a larger body is answered 413 by the
+ //! gateway itself. The route's `ext_proc` reads each answer to record the task
+ //! and context IDs it names before releasing it. The client's credentials
+ //! never reach the agent; the admin's credential for it, if any, is added at
+ //! the backend, after they are removed.
+ //!
+ //! The card route answers with the card Sekisho serves, as static text,
+ //! behind the same `extAuthz`: nothing of the agent's own card is passed on.
+ 
+ use sekisho_a2a::rules::MAX_BODY;
+-use sekisho_core::PEER_HEADER;
+ use serde_json::{Map, Value, json};
+ 
+-use super::mcp::{INSTRUCTIONS, SERVERS, SUBJECT, TOOLS, refusal};
++use super::mcp::refusal;
+ use super::{
+-    CLIENT_CLAIM_HEADERS, CLIENT_CREDENTIAL_HEADERS, ENV_HEADER, GATEWAY, MODEL_HEADER,
+-    PEER_ADDRESS, Upstream, cel_string, hook_headers, with_tool_metadata,
++    GATEWAY, Upstream, cel_string, hook_headers, removed_headers, with_client_address,
++    with_tool_metadata,
+ };
+ use crate::{A2aAgentRoute, A2aRoute, GatewaySnapshot};
+ 
+ /// The header that tells the agent who is calling (D266).
+-const CALLER: &str = "x-sekisho-caller";
++pub(super) const CALLER: &str = "x-sekisho-caller";
+ 
+ /// Nothing when no environment has an agent.
+ pub(super) fn routes(snapshot: &GatewaySnapshot) -> Vec<Value> {
+     let mut environments: Vec<&A2aRoute> = snapshot.a2a.iter().collect();
+     environments.sort_by(|a, b| a.env.as_str().cmp(b.env.as_str()));
+     let mut routes = Vec::new();
+     for environment in environments {
+         let mut agents: Vec<&A2aAgentRoute> = environment.agents.iter().collect();
+         agents.sort_by(|a, b| a.target.cmp(&b.target));
+         for agent in agents {
+@@ -98,57 +97,39 @@ fn metadata() -> Value {
+         "caller": format!("response.headers[{}]", cel_string(CALLER)),
+     })
+ }
+ 
+ /// Checks the request with Sekisho, which never fails open here (D293): the
+ /// hook's answer must have named a person.
+ fn authz(snapshot: &GatewaySnapshot, body: bool) -> Value {
+     let mut authz = json!({
+         "host": snapshot.hooks.authz_http,
+         "protocol": { "http": {
+-            "addRequestHeaders": { PEER_HEADER: PEER_ADDRESS },
++            "addRequestHeaders": with_client_address(json!({})),
+             "metadata": with_tool_metadata(metadata()),
+         } },
+         "includeRequestHeaders": hook_headers(&["authorization", "origin"]),
+         "failureMode": "deny",
+     });
+     if body {
+         authz["includeRequestBody"] = json!({ "maxRequestBytes": MAX_BODY });
+     }
+     authz
+ }
+ 
+ fn call_route(
+     snapshot: &GatewaySnapshot,
+     environment: &A2aRoute,
+     agent: &A2aAgentRoute,
+     upstream: &Upstream,
+ ) -> Value {
+-    let removed: Vec<&str> = CLIENT_CREDENTIAL_HEADERS
+-        .into_iter()
+-        .chain([
+-            "cookie",
+-            "proxy-authorization",
+-            ENV_HEADER,
+-            "x-sekisho-person",
+-            "x-sekisho-key",
+-            MODEL_HEADER,
+-        ])
+-        .chain(CLIENT_CLAIM_HEADERS)
+-        .chain([
+-            // The inner MCP route's, which an agent has no use for.
+-            SUBJECT,
+-            SERVERS,
+-            INSTRUCTIONS,
+-            TOOLS,
+-        ])
+-        .collect();
++    let removed = removed_headers(&["cookie", "proxy-authorization"], &[CALLER]);
+     let mut set = Map::new();
+     // The guard reads each answer to record its task IDs, which it can't in
+     // a compressed one: ask the agent for none, whatever the client asked.
+     set.insert("accept-encoding".into(), json!("'identity'"));
+     // The token the hooks signed for this call, whatever the client sent. When
+     // the hooks sent none, the expression fails and the gateway removes the
+     // header (a `set` that fails never leaves the client's copy), so an agent
+     // that isn't told who calls, or isn't yet, never sees one.
+     set.insert(CALLER.into(), json!("extauthz.caller"));
+     let mut transformation = Map::new();
+diff --git a/crates/sekisho-gateway/src/render/mcp.rs b/crates/sekisho-gateway/src/render/mcp.rs
+index b6c1eb7..67a0df3 100644
+--- a/crates/sekisho-gateway/src/render/mcp.rs
++++ b/crates/sekisho-gateway/src/render/mcp.rs
+@@ -1,25 +1,24 @@
+ //! Each environment's MCP endpoint: two routes (D309), because a policy
+ //! that changes headers can't run on the route that has the MCP backend, and
+ //! one route for every endpoint's protected resource metadata.
+ 
+ use std::net::Ipv6Addr;
+ 
+-use sekisho_core::PEER_HEADER;
+ use sekisho_core::routes::{mcp_resource, resource_metadata_url};
+ use sekisho_store::{EnvServer, ServerSignIn};
+ use serde_json::{Map, Value, json};
+ use url::{Host, Url};
+ 
+ use super::{
+-    CLIENT_CLAIM_HEADERS, CLIENT_CREDENTIAL_HEADERS, ENV_HEADER, GATEWAY as PUBLIC, MODEL_HEADER,
+-    PEER_ADDRESS, cel_string, from_hook, hook_headers, with_tool_metadata,
++    ENV_HEADER, GATEWAY as PUBLIC, cel_string, from_hook, hook_headers, removed_headers,
++    with_client_address, with_tool_metadata,
+ };
+ use crate::{GatewaySnapshot, McpRoute};
+ 
+ /// The gateway only the public routes reach.
+ pub(super) const GATEWAY: &str = "inner";
+ const PORT: u16 = 3001;
+ const LOOPBACK: &str = "127.0.0.1";
+ /// How much of a request the hook is shown, to read its method from.
+ const REQUEST_BODY: u32 = 32_768;
+ 
+@@ -127,48 +126,39 @@ fn local_v6(ip: Ipv6Addr) -> bool {
+     let ip = ip.to_canonical();
+     ip.is_loopback() || ip.is_unspecified()
+ }
+ 
+ fn path_match(environment: &McpRoute) -> Value {
+     json!([{ "path": { "exact": format!("/env/{}/mcp", environment.env) } }])
+ }
+ 
+ /// Checks the request with Sekisho, which never fails open here (D293),
+ /// removes the client's credentials and passes the answer to the inner route.
+-/// The tools header is not in the removed list: agentgateway removes after it
+-/// sets, so listing it would delete the hook's answer. The `set` below
+-/// overwrites whatever the client sent under that name.
++/// The headers the `set` below writes are not in the removed list:
++/// agentgateway removes after it sets, so listing one would delete the hook's
++/// answer. The `set` overwrites whatever the client sent under those names.
+ fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
+-    let removed: Vec<&str> = CLIENT_CREDENTIAL_HEADERS
+-        .into_iter()
+-        .chain([
+-            "cookie",
+-            "proxy-authorization",
+-            ENV_HEADER,
+-            "x-sekisho-person",
+-            "x-sekisho-key",
+-            MODEL_HEADER,
+-        ])
+-        .chain(CLIENT_CLAIM_HEADERS)
+-        .collect();
++    let removed = removed_headers(
++        &["cookie", "proxy-authorization"],
++        &[SUBJECT, SERVERS, INSTRUCTIONS, TOOLS],
++    );
+     json!({
+         "name": format!("mcp-{}", environment.env),
+         "gateways": PUBLIC,
+         "matches": path_match(environment),
+         "policies": {
+             "extAuthz": {
+                 "host": snapshot.hooks.authz_http,
+                 "protocol": { "http": {
+-                    "addRequestHeaders": {
++                    "addRequestHeaders": with_client_address(json!({
+                         ENV_HEADER: cel_string(environment.env.as_str()),
+-                        PEER_HEADER: PEER_ADDRESS,
+-                    },
++                    })),
+                     "metadata": with_tool_metadata(json!({
+                         "subject": from_hook(SUBJECT),
+                         "mcp": from_hook(SERVERS),
+                         // Absent when the hook sends none: no tool at all.
+                         "tools": format!("default({}, \"\")", from_hook(TOOLS)),
+                         // Absent when the hook sends none.
+                         "instructions": format!("default({}, \"\")", from_hook(INSTRUCTIONS)),
+                     })),
+                 } },
+                 "includeRequestHeaders": hook_headers(&[
+diff --git a/crates/sekisho-gateway/src/render/mod.rs b/crates/sekisho-gateway/src/render/mod.rs
+index 73da159..fdb84f9 100644
+--- a/crates/sekisho-gateway/src/render/mod.rs
++++ b/crates/sekisho-gateway/src/render/mod.rs
+@@ -73,37 +73,47 @@ const ENV_FROM_PATH: &str = "request.path.split(\"/\")[2]";
+ /// the block's prefix, which the model router strips. Keeps the query.
+ const PATH_REWRITE: &str =
+     "request.pathAndQuery.regexReplace(\"^/env/[a-z0-9-]+/(anthropic|openai|gemini)/\", \"/env/\")";
+ /// Headers a client might carry its Sekisho token in. The provider's
+ /// credential is added after the transformation removes them.
+ const CLIENT_CREDENTIAL_HEADERS: [&str; 4] =
+     ["authorization", "x-api-key", "api-key", "x-goog-api-key"];
+ /// The gateway's own peer, told to the hook as [`PEER_HEADER`] (D277).
+ const PEER_ADDRESS: &str = "source.address";
+ /// The client's headers the hook reads about who is asking, on every route
+-/// with a hook (D228, D229, D277).
+-const CLIENT_CONTEXT_HEADERS: [&str; 6] = [
++/// with a hook (D228, D229). The hook gets `X-Forwarded-For` too, through
++/// [`with_client_address`].
++const CLIENT_CONTEXT_HEADERS: [&str; 5] = [
+     "user-agent",
+     TOOL_HEADER,
+     "x-claude-code-session-id",
+     "session-id",
+-    "x-forwarded-for",
+     "traceparent",
+ ];
+-/// Sekisho's headers about the client that no upstream gets, whoever wrote
+-/// them: the coding tool's name, which the hook has read by then (D227), and
+-/// the names the gateway and the hook alone use.
+-const CLIENT_CLAIM_HEADERS: [&str; 4] = [
++/// Every header name Sekisho uses. No upstream gets a client's copy of one:
++/// see [`removed_headers`].
++const SEKISHO_HEADERS: [&str; 13] = [
++    ENV_HEADER,
++    MODEL_HEADER,
++    "x-sekisho-key",
++    "x-sekisho-person",
++    // The coding tool's name is the client's to send (D227), but the hook
++    // has read it by the time the request goes on.
+     TOOL_HEADER,
+     TOOL_VERSION_HEADER,
+     SESSION_HEADER,
+     PEER_HEADER,
++    mcp::SUBJECT,
++    a2a::CALLER,
++    mcp::SERVERS,
++    mcp::INSTRUCTIONS,
++    mcp::TOOLS,
+ ];
+ 
+ /// The longest agentgateway keeps a DNS answer, whatever its TTL.
+ pub const DNS_MAX_TTL: &str = "5s";
+ 
+ /// The YAML agentgateway reads. Deterministic: providers sorted by name,
+ /// model entries by environment name (each environment's models in its own
+ /// order), catalog entries by key and model.
+ pub fn render(snapshot: &GatewaySnapshot, options: &RenderOptions) -> String {
+     // agentgateway refuses the whole file if one base URL doesn't parse, so
+@@ -193,25 +203,24 @@ pub fn render(snapshot: &GatewaySnapshot, options: &RenderOptions) -> String {
+ /// (cutting streams on revocation), then the transformation.
+ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
+     let hooks = &snapshot.hooks;
+     json!({
+         "extAuthz": {
+             "host": hooks.authz_http,
+             "protocol": { "http": {
+                 // Overwrite any client copy: the environment from the path,
+                 // the model from the body or the Gemini path, and the
+                 // connection's address.
+-                "addRequestHeaders": {
++                "addRequestHeaders": with_client_address(json!({
+                     ENV_HEADER: ENV_FROM_PATH,
+                     MODEL_HEADER: "llm.requestModel",
+-                    PEER_HEADER: PEER_ADDRESS,
+-                },
++                })),
+                 // Exposes the key id the hook verified (`none` for a
+                 // session) as `extauthz.key`, and the person it names as
+                 // `extauthz.person`; and the coding tool it read.
+                 "metadata": with_tool_metadata(json!({
+                     "key": "response.headers[\"x-sekisho-key\"]",
+                     "person": "response.headers[\"x-sekisho-person\"]",
+                 })),
+             } },
+             "includeRequestHeaders": hook_headers(&["authorization", "origin"]),
+             "failureMode": if options.fail_open_authz { "allow" } else { "deny" },
+@@ -226,39 +235,60 @@ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
+         "extProc": {
+             "host": hooks.grpc,
+             "failureMode": if options.fail_open_extproc { "failOpen" } else { "failClosed" },
+             "processingOptions": {
+                 "requestBodyMode": "none",
+                 "responseBodyMode": "fullDuplexStreamed",
+             },
+         },
+         "transformations": { "request": {
+             "set": { ENV_HEADER: ENV_FROM_PATH, ":path": PATH_REWRITE },
+-            // The client's credentials, a client's own copy of the model
+-            // header, which the gateway sets only on the hook's request, and
+-            // of what the hook reads and answers about the client.
+-            "remove": CLIENT_CREDENTIAL_HEADERS
+-                .iter()
+-                .chain([&MODEL_HEADER])
+-                .chain(&CLIENT_CLAIM_HEADERS)
+-                .collect::<Vec<_>>(),
++            "remove": removed_headers(&[], &[ENV_HEADER]),
+             "metadata": { ENV_METADATA: ENV_FROM_PATH },
+         } },
+     })
+ }
+ 
+ /// What `extAuthz` sends the hook of the client's request: the route's
+ /// `own` headers and [`CLIENT_CONTEXT_HEADERS`].
+ fn hook_headers<'a>(own: &[&'a str]) -> Vec<&'a str> {
+     own.iter().chain(&CLIENT_CONTEXT_HEADERS).copied().collect()
+ }
+ 
++/// What the gateway itself tells the hook about the connection, added to a
++/// route's `own` `addRequestHeaders`: its peer (D277), and every
++/// `X-Forwarded-For` line the request came with. `includeRequestHeaders`
++/// copies only a header's first line, which is the client's own when a proxy
++/// adds another. With no such header, or a line that isn't UTF-8, the
++/// expression fails and the hook gets none.
++fn with_client_address(mut own: Value) -> Value {
++    own[PEER_HEADER] = json!(PEER_ADDRESS);
++    own["x-forwarded-for"] = json!("request.headers.join()[\"x-forwarded-for\"]");
++    own
++}
++
++/// What a route that forwards a request takes off it: the client's
++/// credentials, the route's `others`, and every header of Sekisho's but those
++/// in `sets`. The route sets those itself, over the client's copy, and
++/// agentgateway removes after it sets.
++fn removed_headers(others: &[&'static str], sets: &[&str]) -> Vec<&'static str> {
++    CLIENT_CREDENTIAL_HEADERS
++        .into_iter()
++        .chain(others.iter().copied())
++        .chain(
++            SEKISHO_HEADERS
++                .into_iter()
++                .filter(|header| !sets.contains(header)),
++        )
++        .collect()
++}
++
+ /// A header of the hook's answer, as `metadata` reads it.
+ fn from_hook(header: &str) -> String {
+     format!("response.headers[{}]", cel_string(header))
+ }
+ 
+ /// `extAuthz`'s `metadata`: the route's `own` entries and the coding tool
+ /// the hook read, as `extauthz.tool`, `tool_version` and `session` (D228).
+ /// The hook answers the tool on every allowed request, and the others only
+ /// when the client gave them, so those two default to empty.
+ fn with_tool_metadata(mut own: Value) -> Value {
+diff --git a/crates/sekisho-gateway/tests/golden/basic.yaml b/crates/sekisho-gateway/tests/golden/basic.yaml
+index f83c24a..62342d4 100644
+--- a/crates/sekisho-gateway/tests/golden/basic.yaml
++++ b/crates/sekisho-gateway/tests/golden/basic.yaml
+@@ -20,34 +20,34 @@ llm:
+   pathPrefix: /env
+   policies:
+     extAuthz:
+       host: sekisho:9080
+       protocol:
+         http:
+           addRequestHeaders:
+             x-sekisho-env: request.path.split("/")[2]
+             x-sekisho-model: llm.requestModel
+             x-sekisho-peer: source.address
++            x-forwarded-for: request.headers.join()["x-forwarded-for"]
+           metadata:
+             key: response.headers["x-sekisho-key"]
+             person: response.headers["x-sekisho-person"]
+             tool: response.headers["x-sekisho-tool"]
+             tool_version: default(response.headers["x-sekisho-tool-version"], "")
+             session: default(response.headers["x-sekisho-session"], "")
+       includeRequestHeaders:
+       - authorization
+       - origin
+       - user-agent
+       - x-sekisho-tool
+       - x-claude-code-session-id
+       - session-id
+-      - x-forwarded-for
+       - traceparent
+       failureMode: deny
+     authorization:
+       rules:
+       - require: request.method == 'POST' && request.path.matches('^/env/[a-z0-9-]{1,63}/(anthropic/v1/messages(/count_tokens)?|openai/v1/(chat/completions|responses)|gemini/v1(alpha|beta)?/models/[A-Za-z0-9._-]+:(generateContent|streamGenerateContent|countTokens))$$') && request.pathAndQuery.matches('^[^?]*([?]beta=true|[?]alt=sse)?$$')
+     remoteRateLimit:
+       host: sekisho:9081
+       domain: sekisho
+       failureMode: failClosed
+       descriptors:
+@@ -162,24 +162,31 @@ llm:
+       request:
+         set:
+           x-sekisho-env: request.path.split("/")[2]
+           :path: request.pathAndQuery.regexReplace("^/env/[a-z0-9-]+/(anthropic|openai|gemini)/", "/env/")
+         remove:
+         - authorization
+         - x-api-key
+         - api-key
+         - x-goog-api-key
+         - x-sekisho-model
++        - x-sekisho-key
++        - x-sekisho-person
+         - x-sekisho-tool
+         - x-sekisho-tool-version
+         - x-sekisho-session
+         - x-sekisho-peer
++        - x-sekisho-subject
++        - x-sekisho-caller
++        - x-sekisho-mcp
++        - x-sekisho-instructions
++        - x-sekisho-mcp-tools
+         metadata:
+           sekisho_env: request.path.split("/")[2]
+   providers:
+   - name: anthropic
+     provider: anthropic
+     params:
+       tokenize: true
+     defaults:
+       auth:
+         key: anthropic-key
+diff --git a/crates/sekisho-gateway/tests/render.rs b/crates/sekisho-gateway/tests/render.rs
+index da10765..aafe8fa 100644
+--- a/crates/sekisho-gateway/tests/render.rs
++++ b/crates/sekisho-gateway/tests/render.rs
+@@ -402,32 +402,39 @@ fn model_entries_match_their_environment() {
+ fn client_headers_never_choose_the_environment() {
+     let doc = rendered(&fixtures::basic());
+     let p = policies(&doc);
+     let env_from_path = "request.path.split(\"/\")[2]";
+     assert_eq!(
+         p["extAuthz"]["protocol"]["http"]["addRequestHeaders"],
+         json!({
+             "x-sekisho-env": env_from_path,
+             "x-sekisho-model": "llm.requestModel",
+             "x-sekisho-peer": "source.address",
++            "x-forwarded-for": "request.headers.join()[\"x-forwarded-for\"]",
+         })
+     );
+     let request = &p["transformations"]["request"];
+     assert_eq!(
+         request["set"],
+         json!({
+             "x-sekisho-env": env_from_path,
+             ":path": "request.pathAndQuery.regexReplace(\"^/env/[a-z0-9-]+/(anthropic|openai|gemini)/\", \"/env/\")",
+         })
+     );
+     assert_eq!(request["metadata"], json!({ "sekisho_env": env_from_path }));
+-    let all = p.to_string();
++    // Nothing reads a client header but the hook's copy of `X-Forwarded-For`.
++    let mut rest = p.clone();
++    rest["extAuthz"]["protocol"]["http"]["addRequestHeaders"]
++        .as_object_mut()
++        .unwrap()
++        .remove("x-forwarded-for");
++    let all = rest.to_string();
+     assert!(!all.contains("request.headers"), "{all}");
+ }
+ 
+ /// A model entry removes `x-sekisho-env` before the provider, and a
+ /// descriptor whose entry can't be evaluated is dropped silently, so the
+ /// environment comes from the transformation's metadata.
+ #[test]
+ fn charges_read_the_environment_from_metadata() {
+     let doc = rendered(&fixtures::basic());
+     let descriptors = policies(&doc)["remoteRateLimit"]["descriptors"]
+@@ -472,36 +479,42 @@ fn only_two_queries_pass_the_rule() {
+     );
+     assert!(MODEL_ROUTE_RULE.contains("request.method == 'POST'"));
+     assert!(MODEL_ROUTE_RULE.contains("([?]beta=true|[?]alt=sse)?$"));
+ }
+ 
+ /// Every header a client might carry its Sekisho token in, `Authorization`
+ /// included; the provider's credential is added after the transformation.
+ #[test]
+ fn client_credentials_are_removed_before_the_provider() {
+     let doc = rendered(&fixtures::every_kind());
+-    // And a client's own `x-sekisho-model`: the gateway sets it only on the
+-    // hook's request, so any copy that would reach the provider is the
+-    // client's. (`x-sekisho-env` is set here and removed by each model
+-    // entry, after the router matched on it.)
++    // And every header name Sekisho uses, so a client says nothing to the
++    // provider with them. (`x-sekisho-env` is set here and removed by each
++    // model entry, after the router matched on it.)
+     assert_eq!(
+         policies(&doc)["transformations"]["request"]["remove"],
+         json!([
+             "authorization",
+             "x-api-key",
+             "api-key",
+             "x-goog-api-key",
+             "x-sekisho-model",
++            "x-sekisho-key",
++            "x-sekisho-person",
+             "x-sekisho-tool",
+             "x-sekisho-tool-version",
+             "x-sekisho-session",
+-            "x-sekisho-peer"
++            "x-sekisho-peer",
++            "x-sekisho-subject",
++            "x-sekisho-caller",
++            "x-sekisho-mcp",
++            "x-sekisho-instructions",
++            "x-sekisho-mcp-tools"
+         ])
+     );
+ }
+ 
+ /// D227: the coding tool's `x-sekisho-tool` is the client's own, for
+ /// reports only. agentgateway runs `extAuthz` before the transformation,
+ /// so plan 6's hook can read it, and the transformation removes it, so no
+ /// provider sees it. The gateway never sets it.
+ #[test]
+ fn the_tool_header_never_reaches_the_provider() {
+@@ -1097,24 +1110,29 @@ fn spend_is_charged_to_the_key_extauthz_verified() {
+     );
+     assert_eq!(
+         p["extAuthz"]["includeRequestHeaders"],
+         json!([
+             "authorization",
+             "origin",
+             "user-agent",
+             "x-sekisho-tool",
+             "x-claude-code-session-id",
+             "session-id",
+-            "x-forwarded-for",
+             "traceparent"
+         ])
+     );
++    // Every line of `X-Forwarded-For` reaches the hook: `includeRequestHeaders`
++    // copies a header's first line only.
++    assert_eq!(
++        p["extAuthz"]["protocol"]["http"]["addRequestHeaders"]["x-forwarded-for"],
++        "request.headers.join()[\"x-forwarded-for\"]"
++    );
+     // The charge secret lets the charging hook refuse descriptors that
+     // didn't come from this install's agentgateway.
+     assert_eq!(
+         p["remoteRateLimit"]["descriptors"][0]["entries"],
+         json!([
+             { "key": "env", "value": "metadata.sekisho_env" },
+             { "key": "key", "value": "extauthz.key" },
+             { "key": "person", "value": "extauthz.person" },
+             { "key": "secret", "value": "\"test-charge-secret\"" },
+             { "key": "model", "value": "llm.requestModel" },
+diff --git a/crates/sekisho-gateway/tests/render_a2a.rs b/crates/sekisho-gateway/tests/render_a2a.rs
+index fdfe569..c3a47f6 100644
+--- a/crates/sekisho-gateway/tests/render_a2a.rs
++++ b/crates/sekisho-gateway/tests/render_a2a.rs
+@@ -10,23 +10,23 @@ use sekisho_gateway::{
+ use serde_json::{Value, json};
+ 
+ const REMOVED: [&str; 18] = [
+     "authorization",
+     "x-api-key",
+     "api-key",
+     "x-goog-api-key",
+     "cookie",
+     "proxy-authorization",
+     "x-sekisho-env",
+-    "x-sekisho-person",
+-    "x-sekisho-key",
+     "x-sekisho-model",
++    "x-sekisho-key",
++    "x-sekisho-person",
+     "x-sekisho-tool",
+     "x-sekisho-tool-version",
+     "x-sekisho-session",
+     "x-sekisho-peer",
+     "x-sekisho-subject",
+     "x-sekisho-mcp",
+     "x-sekisho-instructions",
+     "x-sekisho-mcp-tools",
+ ];
+ 
+@@ -252,29 +252,24 @@ fn the_hook_reads_the_body_up_to_the_limit_and_never_fails_open() {
+ #[test]
+ fn the_clients_credentials_and_sekisho_headers_never_reach_the_agent() {
+     let doc = rendered(one());
+     let call = route(&doc, "a2a.data-team.weather");
+     let removed: Vec<&str> = call["policies"]["transformations"]["request"]["remove"]
+         .as_array()
+         .unwrap()
+         .iter()
+         .map(|h| h.as_str().unwrap())
+         .collect();
+-    for header in REMOVED {
+-        assert!(
+-            removed.contains(&header),
+-            "{header} is not removed: {removed:?}"
+-        );
+-    }
+-    // The caller header is set from the hook's answer, not removed: a set that
++    // Every header name Sekisho uses but the caller token's, which is set from
++    // the hook's answer: agentgateway removes after it sets, and a set that
+     // fails (the hook sent no token) leaves no header either.
+-    assert!(!removed.contains(&"x-sekisho-caller"));
++    assert_eq!(removed, REMOVED);
+     assert_eq!(
+         call["policies"]["transformations"]["request"]["set"],
+         json!({ "accept-encoding": "'identity'", "x-sekisho-caller": "extauthz.caller" })
+     );
+ }
+ 
+ #[test]
+ fn every_call_route_passes_the_caller_token_the_hooks_send_and_none_otherwise() {
+     // The render doesn't depend on whether an agent is linked or told who
+     // calls (D341): a link made a moment ago needs no new config, because the
+@@ -402,33 +397,35 @@ fn an_agent_that_cant_be_given_to_the_gateway_has_neither_route() {
+ /// Plan 6: the call's and the card's hook read the same things about the
+ /// client as the model route's, and answers them for the charges (D228).
+ #[test]
+ fn the_hook_reads_the_coding_tool_on_both_routes() {
+     let doc = rendered(one());
+     for name in ["a2a.data-team.weather", "a2a.data-team.weather.card"] {
+         let authz = &route(&doc, name)["policies"]["extAuthz"];
+         let http = &authz["protocol"]["http"];
+         assert_eq!(
+             http["addRequestHeaders"],
+-            json!({ "x-sekisho-peer": "source.address" }),
++            json!({
++                "x-sekisho-peer": "source.address",
++                "x-forwarded-for": "request.headers.join()[\"x-forwarded-for\"]",
++            }),
+             "{name}"
+         );
+         assert_eq!(
+             authz["includeRequestHeaders"],
+             json!([
+                 "authorization",
+                 "origin",
+                 "user-agent",
+                 "x-sekisho-tool",
+                 "x-claude-code-session-id",
+                 "session-id",
+-                "x-forwarded-for",
+                 "traceparent"
+             ]),
+             "{name}"
+         );
+         let metadata = &http["metadata"];
+         assert_eq!(
+             metadata["tool"], "response.headers[\"x-sekisho-tool\"]",
+             "{name}"
+         );
+         for (key, header) in [
+diff --git a/crates/sekisho-gateway/tests/render_mcp.rs b/crates/sekisho-gateway/tests/render_mcp.rs
+index 8835352..7a70f88 100644
+--- a/crates/sekisho-gateway/tests/render_mcp.rs
++++ b/crates/sekisho-gateway/tests/render_mcp.rs
+@@ -1,34 +1,35 @@
+ //! The MCP routes (D309): two per environment, and the metadata route.
+ 
+ use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+ use sekisho_core::names::EnvName;
+ use sekisho_gateway::{GatewaySnapshot, HookTargets, McpRoute, RenderOptions, render, validate};
+ use sekisho_store::{EntryKey, EnvServer, ScopeCap, ServerSignIn};
+ use serde_json::{Value, json};
+ use uuid::Uuid;
+ 
+-const REMOVED: [&str; 14] = [
++const REMOVED: [&str; 15] = [
+     "authorization",
+     "x-api-key",
+     "api-key",
+     "x-goog-api-key",
+     "cookie",
+     "proxy-authorization",
+     "x-sekisho-env",
+-    "x-sekisho-person",
+-    "x-sekisho-key",
+     "x-sekisho-model",
++    "x-sekisho-key",
++    "x-sekisho-person",
+     "x-sekisho-tool",
+     "x-sekisho-tool-version",
+     "x-sekisho-session",
+     "x-sekisho-peer",
++    "x-sekisho-caller",
+ ];
+ 
+ fn server(target: &str, url: &str, sign_in: ServerSignIn) -> EnvServer {
+     EnvServer {
+         target: target.into(),
+         entry: EntryKey {
+             kind: EntryKind::McpServer,
+             source: SourceName::parse("tools").unwrap(),
+             name: EntryName::parse(target).unwrap(),
+         },
+@@ -205,37 +206,38 @@ fn an_environment_has_a_public_and_an_inner_route() {
+         json!([{ "host": "127.0.0.1:3001", "policies": { "http": { "version": "HTTP/1.1" } } }])
+     );
+     assert_eq!(
+         public["policies"]["extAuthz"],
+         json!({
+             "host": "sekisho:9080",
+             "protocol": { "http": {
+                 "addRequestHeaders": {
+                     "x-sekisho-env": "\"team\"",
+                     "x-sekisho-peer": "source.address",
++                    "x-forwarded-for": "request.headers.join()[\"x-forwarded-for\"]",
+                 },
+                 "metadata": {
+                     "subject": "response.headers[\"x-sekisho-subject\"]",
+                     "mcp": "response.headers[\"x-sekisho-mcp\"]",
+                     // The hook may send none, which must not be an error.
+                     "instructions": "default(response.headers[\"x-sekisho-instructions\"], \"\")",
+                     // Likewise: the hook sends it with every allowed answer.
+                     "tools": "default(response.headers[\"x-sekisho-mcp-tools\"], \"\")",
+                     "tool": "response.headers[\"x-sekisho-tool\"]",
+                     "tool_version": "default(response.headers[\"x-sekisho-tool-version\"], \"\")",
+                     "session": "default(response.headers[\"x-sekisho-session\"], \"\")",
+                 },
+             } },
+             "includeRequestHeaders": [
+                 "authorization", "mcp-session-id", "mcp-protocol-version",
+                 "origin", "mcp-method", "mcp-name", "user-agent", "x-sekisho-tool",
+-                "x-claude-code-session-id", "session-id", "x-forwarded-for", "traceparent",
++                "x-claude-code-session-id", "session-id", "traceparent",
+             ],
+             // The hook reads the method to tell `initialize` (D297); a
+             // longer body is cut, not refused.
+             "includeRequestBody": { "maxRequestBytes": 32768, "allowPartialMessage": true },
+             "failureMode": "deny",
+         })
+     );
+     assert_eq!(
+         public["policies"]["transformations"]["request"]["set"],
+         json!({
+diff --git a/crates/sekisho-hooks/src/context.rs b/crates/sekisho-hooks/src/context.rs
+index fb8b72c..807ef97 100644
+--- a/crates/sekisho-hooks/src/context.rs
++++ b/crates/sekisho-hooks/src/context.rs
+@@ -29,22 +29,25 @@ pub struct RequestContext {
+     pub user_agent: Option<String>,
+     /// The connection's address, or the one a trusted proxy names.
+     pub client_address: Option<IpAddr>,
+     /// The trace's ID, from `traceparent`.
+     pub trace_id: Option<String>,
+     /// The route's kind: `model`, `mcp`, `a2a` or `a2a_card`.
+     pub route: &'static str,
+ }
+ 
+ /// Reads `headers`, the hook request's. `trusted` are the proxies whose
+-/// `X-Forwarded-For` counts (`SEKISHO_TRUSTED_PROXIES`). A header sent twice
+-/// says nothing, but for `X-Forwarded-For`, which each proxy may add to.
++/// `X-Forwarded-For` counts (`SEKISHO_TRUSTED_PROXIES`). Of a header the
++/// client sent twice the gateway passes on the first line alone, and that is
++/// what is read; `X-Forwarded-For`, which each proxy may add to, it passes on
++/// with all its lines, joined by commas. A header that does hold two lines
++/// here is not read, and a tool header then gives `other`.
+ pub fn request_context(
+     headers: &HeaderMap,
+     trusted: &[IpNet],
+     route: &'static str,
+ ) -> RequestContext {
+     let user_agent = bytes(headers, "user-agent").map(String::from_utf8_lossy);
+     // A tool header sent twice is a value Sekisho doesn't know.
+     let tool_header = headers
+         .contains_key(TOOL_HEADER)
+         .then(|| text(headers, TOOL_HEADER).unwrap_or(""));
+@@ -77,26 +80,29 @@ fn bytes<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a [u8]> {
+ 
+ /// The value of exactly one header named `name`, if it is text.
+ fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+     std::str::from_utf8(bytes(headers, name)?).ok()
+ }
+ 
+ /// The client's address: the gateway's peer, or what a trusted proxy before
+ /// it names (D277).
+ fn address(headers: &HeaderMap, trusted: &[IpNet]) -> Option<IpAddr> {
+     let peer: IpAddr = text(headers, PEER_HEADER)?.parse().ok()?;
+-    let forwarded: Vec<&str> = headers
++    // The gateway joins a request's lines into one value, so a byte that
++    // isn't text must spoil its own entry alone. Read from the right, that
++    // entry then ends the search, as a bad address does.
++    let lines: Vec<_> = headers
+         .get_all("x-forwarded-for")
+         .iter()
+-        // A line that isn't text ends the search, as a bad address does.
+-        .map(|value| value.to_str().unwrap_or("?"))
++        .map(|value| String::from_utf8_lossy(value.as_bytes()))
+         .collect();
++    let forwarded: Vec<&str> = lines.iter().map(AsRef::as_ref).collect();
+     Some(client_address(peer, &forwarded, trusted))
+ }
+ 
+ /// The trace ID of a well-formed W3C `traceparent`:
+ /// `version-traceid-parentid-flags`, in lowercase hex, neither ID all zeros.
+ /// Version `00` has nothing after the flags; a later one may.
+ fn trace_id(value: &str) -> Option<&str> {
+     let hex = |part: &str, len: usize| {
+         part.len() == len
+             && part
+diff --git a/crates/sekisho-hooks/tests/context.rs b/crates/sekisho-hooks/tests/context.rs
+index d9e9483..7f1b26a 100644
+--- a/crates/sekisho-hooks/tests/context.rs
++++ b/crates/sekisho-hooks/tests/context.rs
+@@ -115,20 +115,32 @@ fn the_peer_is_the_gateways_connection_and_a_trusted_proxys_word_counts() {
+         ("x-forwarded-for", "203.0.113.9"),
+     ];
+     assert_eq!(address(&client, proxies), ip("198.51.100.7"));
+     // Each proxy may add a line of its own.
+     let lines = [
+         ("x-sekisho-peer", "10.0.0.1"),
+         ("x-forwarded-for", "203.0.113.9"),
+         ("x-forwarded-for", "10.0.0.2"),
+     ];
+     assert_eq!(address(&lines, proxies), ip("203.0.113.9"));
++    // The gateway joins the lines into one: what a client wrote before the
++    // proxy's address doesn't hide it, ASCII or not.
++    let mut joined = headers(&[("x-sekisho-peer", "10.0.0.1")]);
++    joined.append(
++        "x-forwarded-for",
++        HeaderValue::from_bytes("caf\u{e9},203.0.113.9".as_bytes()).unwrap(),
++    );
++    let trusted: Vec<IpNet> = vec!["10.0.0.0/8".parse().unwrap()];
++    assert_eq!(
++        request_context(&joined, &trusted, "model").client_address,
++        ip("203.0.113.9")
++    );
+     // A line that isn't text ends the search where it was.
+     let mut headers = headers(&[("x-sekisho-peer", "10.0.0.1")]);
+     headers.append(
+         "x-forwarded-for",
+         HeaderValue::from_bytes(b"203.0.113.9").unwrap(),
+     );
+     headers.append("x-forwarded-for", HeaderValue::from_bytes(b"\xff").unwrap());
+     let trusted: Vec<IpNet> = vec!["10.0.0.0/8".parse().unwrap()];
+     assert_eq!(
+         request_context(&headers, &trusted, "model").client_address,
+diff --git a/docs/a2a-agents.md b/docs/a2a-agents.md
+index 33b1186..16eaad0 100644
+--- a/docs/a2a-agents.md
++++ b/docs/a2a-agents.md
+@@ -182,23 +182,23 @@ asks the agent for an uncompressed answer. If one comes compressed anyway
+ (`Content-Encoding` other than `identity`), or says it is JSON and isn't, it
+ couldn't be read, so the caller gets 502 (`encoded_answer` or
+ `unreadable_answer`) and the agent should be looked at. An event of a stream
+ whose data isn't JSON, and an answer of another type such as `text/plain`,
+ name no IDs and pass.
+ 
+ ## What the agent receives
+ 
+ The call goes to the agent's own host and path, with the `Host` it is
+ addressed by. These are removed first: `Authorization`, `x-api-key`,
+-`api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization` and every
+-`x-sekisho-*` header the caller sent. The agent never sees the caller's key or
+-session.
++`api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization` and any
++[header of Sekisho's own](gateway.md#calling-a-model) the caller sent. The
++agent never sees the caller's key or session.
+ 
+ Then two things are added, if they apply:
+ 
+ - the **admin's credential** for the agent, if there is one (below);
+ - the **caller token** in `x-sekisho-caller`, if the agent's entry says
+   `caller_identity: true` **or the entry is a Sekisho agent's address**: a
+   linked agent gets it on every call, from the moment it is linked (the
+   gateway's route always passes on the token Sekisho signs, and Sekisho signs
+   one for every call to such an agent, so linking needs no new gateway
+   configuration).
+diff --git a/docs/gateway.md b/docs/gateway.md
+index 4657835..0761e42 100644
+--- a/docs/gateway.md
++++ b/docs/gateway.md
+@@ -18,27 +18,32 @@ curl -s https://gateway.example.com/env/data-team/openai/v1/chat/completions \
+ 
+ curl -s https://gateway.example.com/env/data-team/anthropic/v1/messages \
+   -H "Authorization: Bearer $SEKISHO_KEY" -H 'content-type: application/json' \
+   -H 'anthropic-version: 2023-06-01' \
+   -d '{"model": "claude-sonnet-4-5", "max_tokens": 256, "messages": [{"role": "user", "content": "Hello"}]}'
+ ```
+ 
+ The credential must be in `Authorization: Bearer`. agentgateway removes
+ `Authorization`, `x-api-key`, `api-key` and `x-goog-api-key` before the
+ provider, so a Sekisho token never reaches a provider, and a provider key a
+-tool sends is never used. It also removes Sekisho's own `x-sekisho-env` and
+-`x-sekisho-model` headers, so a client can't choose an environment or a
+-model with them, and they never reach a provider. The same goes for
+-`x-sekisho-tool`, which names the coding tool that made the call
+-([below](#which-coding-tool-made-a-call)), and for
+-`x-sekisho-tool-version`, `x-sekisho-session` and `x-sekisho-peer`, which
+-Sekisho and agentgateway use to pass on what they know about the client.
++tool sends is never used.
++
++A client's copy of a header of Sekisho's own never reaches a provider, MCP
++server or agent either, and it can't choose an environment, a model or a
++caller with one. Those headers are `x-sekisho-env`, `x-sekisho-model`,
++`x-sekisho-key`, `x-sekisho-person`, `x-sekisho-subject`,
++`x-sekisho-caller`, `x-sekisho-mcp`, `x-sekisho-mcp-tools`,
++`x-sekisho-instructions`, `x-sekisho-tool`, `x-sekisho-tool-version`,
++`x-sekisho-session` and `x-sekisho-peer`. Sekisho and agentgateway use them
++between themselves, but for `x-sekisho-tool`, which names the coding tool
++that made the call ([below](#which-coding-tool-made-a-call)). An
++`x-sekisho-*` header by any other name isn't Sekisho's, and goes on.
+ 
+ [`sekisho use`](cli.md#installing-an-environment) writes these settings
+ for Claude Code, Gemini CLI and Qwen Code. Claude Code asks `sekisho
+ token` for its key and sends it as a bearer token. Gemini CLI and Qwen
+ Code send theirs as `x-goog-api-key` or to any URL they're given, so
+ [`sekisho run`](cli.md#starting-a-tool-with-sekisho-run) starts them
+ behind a proxy on the developer's computer, which sends the token as
+ `Authorization: Bearer`. A tool set up by hand must send its token as
+ `Authorization: Bearer`, which not every tool does by default.
+ 
+@@ -58,25 +63,31 @@ Anthropic's.
+ The header is the client's own, so it never decides access, budgets or
+ prices: any client can send any value. agentgateway removes it before
+ the provider, MCP server or agent, so none of them sees it.
+ 
+ Sekisho's `authz` hook reads it on every model, MCP and A2A request, with
+ a few other things agentgateway shows it:
+ 
+ | Read from | What Sekisho takes |
+ |---|---|
+ | `x-sekisho-tool` | the tool: one of the eight names, `other` for any other value, `unknown` without the header |
+-| `User-Agent` | the tool's version, where the value starts with that tool's own form (such as `claude-cli/<version>` or `codex_cli_rs/<version>`; none for Pi or Copilot CLI), and the User-Agent itself, its first 256 printable ASCII characters |
++| `User-Agent` | the tool's version, where the value starts with that tool's own form (such as `claude-cli/<version>`, or Codex's `codex_exec/<version>`, `codex-tui/<version>` or `codex_cli_rs/<version>`; none for Pi or Copilot CLI), and the User-Agent itself, its first 256 printable ASCII characters |
+ | `x-claude-code-session-id` (Claude Code), `session-id` (Codex) | the tool's session ID, at most 128 printable ASCII characters |
+ | `traceparent` | the trace ID, if the header is well formed |
+ | `x-sekisho-peer`, `X-Forwarded-For` | the client's address. agentgateway sets `x-sekisho-peer` to the address connected to it, over any copy the client sent. `X-Forwarded-For` counts only when that address is a proxy listed in [`SEKISHO_TRUSTED_PROXIES`](running.md#settings) |
+ 
++Sekisho is shown every `X-Forwarded-For` line of a request, so a proxy may
++add to the client's line or send one of its own. If any line isn't UTF-8,
++Sekisho is shown none of them and takes the address connected to
++agentgateway. Of any other header in the table that a client sends twice, it
++is shown the first line alone.
++
+ All of these but `x-sekisho-peer` are the client's own words too. Sekisho
+ doesn't record any of them yet.
+ 
+ ## Model requests
+ 
+ A model route takes a POST to one of these endpoints, with no query but
+ `?beta=true` or `?alt=sse`:
+ 
+ - `/env/<name>/anthropic/v1/messages`, and `…/messages/count_tokens`;
+ - `/env/<name>/openai/v1/chat/completions` and `/env/<name>/openai/v1/responses`;
+@@ -192,21 +203,22 @@ catalog entry says `instructions: keep`, and then in a limited form
+ 
+ An allowed request can use the environment's servers that need no sign-in,
+ and those the person has connected
+ ([MCP servers](mcp.md#connecting-your-accounts)). A key uses its owner's
+ connected accounts only if it was created to. Quarantined servers, and ones
+ Sekisho hasn't checked yet or can't sign in to, are left out, as are ones
+ whose URL names the gateway's own computer.
+ 
+ A server gets the headers its catalog entry fixes and, if it signs people
+ in, the person's own token or header, and its own address in `Host`. It never gets the client's Sekisho
+-key or token, cookies or `x-sekisho-*` headers.
++key or token, cookies or a
++[header of Sekisho's own](#calling-a-model) that the client sent.
+ 
+ Connecting or disconnecting an account ends the sessions it affects: the
+ next request gets 404, and the client starts a new session. Quarantining a
+ server takes effect within 5 seconds, in running sessions too.
+ 
+ ### Whose a session is
+ 
+ The `Mcp-Session-Id` a client is given is agentgateway's, with a proof of
+ whose it is added after a `~`. A request has to bring a session made for the
+ same person and the same environment, or it gets 404, the answer for a
+diff --git a/e2e/docker-compose.yml b/e2e/docker-compose.yml
+index f549f26..d246ad3 100644
+--- a/e2e/docker-compose.yml
++++ b/e2e/docker-compose.yml
+@@ -90,20 +90,23 @@ services:
+       # every 10 minutes, so that a test sees an agent's read-only default.
+       SEKISHO_E2E_TOOL_PROBE_SECONDS: "5"
+       # Browsers (the tests) reach Sekisho and Dex on the published ports;
+       # Sekisho reaches Dex on the private network.
+       SEKISHO_PUBLIC_URL: http://127.0.0.1:18080
+       SEKISHO_DEX_ISSUER: http://127.0.0.1:5556/dex
+       SEKISHO_DEX_URL: http://dex:5556
+       SEKISHO_DEX_GRPC: dex:5557
+       # The gateway as the host and the coding tools in `tools` reach it.
+       SEKISHO_GATEWAY_URL: http://127.0.0.1:3000
++      # The gateway's peer counts as a proxy, so a test can add the
++      # `X-Forwarded-For` line one before the gateway would (plan 6).
++      SEKISHO_TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+       # Empty unless a test recreates `sekisho` to try the hooks that may
+       # fail open (`an_mcp_endpoint_stays_closed_when_the_hooks_may_fail_open`).
+       SEKISHO_HOOKS_FAIL_OPEN: ${SEKISHO_E2E_FAIL_OPEN:-}
+     ports:
+       - "127.0.0.1:18080:8080"
+     depends_on:
+       migrate:
+         condition: service_completed_successfully
+       dex:
+         condition: service_healthy

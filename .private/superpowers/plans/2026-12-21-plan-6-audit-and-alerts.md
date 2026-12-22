@@ -3,9 +3,10 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
 > **Who does what (the owner's rule, 2026-12-14):** every task below is
-> done by a **Sonnet 5.5 subagent at high effort** (`model: "sonnet"`,
+> done by a **Sonnet 5.6 subagent at high effort** (`model: "sonnet"`,
 > `effort: "high"`). Research a task finds it needs is done by an **Opus
-> 5.5 subagent at high effort**. The orchestrator gives each task agent the
+> 5.6 subagent at high effort**. (The owner moved both to 5.6 on
+> 2026-12-22; Tasks 1-3 ran on 5.5.) The orchestrator gives each task agent the
 > task's text, Global Constraints, Review Focus and the research notes it
 > names; checks the result in the code (never from the agent's report)
 > before ticking a box; and asks the user before every commit. Task agents
@@ -513,10 +514,10 @@ by matching on trace ID), minors fixed (claims now asserted or reworded).
   replica ID); flushes within the existing SIGTERM drain.
 - [x] **Step 4: Run** the tests. Expected: PASS. `cargo fmt --check`,
   clippy.
-- [ ] **Step 5:** Ask, then commit `feat(audit): append-only audit tables
+- [x] **Step 5:** Ask, then commit `feat(audit): append-only audit tables
   and a writer that never drops silently (D357, D358, D359)`.
 
-**As built (2026-12-22):** the writer, `record`, `ensure_partitions` and
+**As built (2026-12-22, committed `5d14969`, notes `b3c690e`):** the writer, `record`, `ensure_partitions` and
 `ensure_partition_for(OffsetDateTime)` (for Task 10's backfill) are in
 `crates/sekisho-store/src/audit/{mod,partitions,writer}.rs`; start-up is in
 `serve()` in `main.rs` (not `app.rs`), and the audit flush at stop runs
@@ -607,7 +608,7 @@ must come before `:path` (keep the map ordered where it is built).
   `sekisho_core::client_address::client_address` with
   `x-forwarded-for`; the trace ID from a well-formed `traceparent`).
 
-- [ ] **Step 1: Write the failing tests.** `parse_tool`: each tool's
+- [x] **Step 1: Write the failing tests.** `parse_tool`: each tool's
   User-Agent from the note gives its version; Qwen Code's `claude-cli/…`
   with `x-sekisho-tool: qwen-code` is Qwen Code; no header is `unknown`, a
   foreign value `other`; a 40-character version is none; a session with a
@@ -615,20 +616,39 @@ must come before `:path` (keep the map ordered where it is built).
   `request_context`: a trusted proxy's `x-forwarded-for` is used, an
   untrusted one isn't. Render snapshot: the three route kinds carry Task
   2's headers and metadata.
-- [ ] **Step 2: Run** `cargo test -p sekisho-core -p sekisho-hooks -p
+- [x] **Step 2: Run** `cargo test -p sekisho-core -p sekisho-hooks -p
   sekisho-gateway`. Expected: FAIL.
-- [ ] **Step 3: Implement**; run `validate.sh` on a rendered config.
-- [ ] **Step 4: e2e** `the_tool_header_reaches_the_hook_and_not_the_provider`
+- [x] **Step 3: Implement**; run `validate.sh` on a rendered config.
+- [x] **Step 4: e2e** `the_tool_header_reaches_the_hook_and_not_the_provider`
   (the mock sees no `x-sekisho-*` header; a client's forged
   `x-sekisho-peer` is overwritten; the hook saw `claude-code` and the
   version). Run e2e `models` once. PASS.
-- [ ] **Step 5: Docs** as listed. `cargo test --workspace`. Ask, then
+- [x] **Step 5: Docs** as listed. `cargo test --workspace`. Ask, then
   commit `feat(hooks): the coding tool, User-Agent and client address
   reach the hooks (D227, D228, D229)`.
+
+**As built (2026-12-22, committed `3a9d2d4`):** as planned, with these
+changes. The client address needs `addRequestHeaders`
+`x-forwarded-for: request.headers.join()["x-forwarded-for"]`:
+`includeRequestHeaders` passes a header's first line only. `codex` versions
+are read from `codex_cli_rs/`, `codex_exec/` and `codex-tui/`. Every
+forwarding route removes all of Sekisho's header names (one list in
+`render/mod.rs`). The hook logs one `debug` line per request (tool, version,
+address, route), shown only by the e2e build. There is no `models` suite:
+`hosts`, `mcp` and `a2a` ran. Opus review 2 Important, fixed in one round.
 
 ---
 
 ### Task 5: Every refusal recorded (M3; D354, D359)
+
+**Left by Task 4:** agentgateway's access log writes each request's path
+and query (`http.path`), so a key sent as `?key=sek_...` is logged in full
+although Sekisho refuses it. That exists today and breaks D357's rule that
+no token is written to a log line. As a step of this task, render
+`frontendPolicies.accessLog` to drop or replace `http.path` (a field named
+in `add` replaces the built-in one, `telemetry/log.rs`; check whether
+`request.path` at log time is the original or the rewritten path), with an
+e2e check that the gateway's log holds no key.
 
 **Files:**
 - Modify: `crates/sekisho-hooks/src/{authz,a2a,mcp_guard,credential}.rs`
@@ -777,6 +797,11 @@ does, so a retry can't double a charge row. Cost columns are named
 ---
 
 ### Task 7: MCP tool calls and agent calls (D106, D262, D365)
+
+**Left by Task 4:** agentgateway logs an `error` for every A2A call whose
+hook answer has no `x-sekisho-caller` (the `caller` metadata has no
+default). Candidate: `default(response.headers["x-sekisho-caller"], null)`;
+check that the agent is then sent no header at all.
 
 **Left by Task 2:** the request ID `extproc.sekisho_request` exists only
 where an ext_proc guard sets it, and today only the model route's does.
@@ -1388,6 +1413,9 @@ task closes those.
 ---
 
 ### Task 16: Traces in TimescaleDB (D349, D355, D356, D369)
+
+**Left by Task 4:** agentgateway's outbound call spans carry path and query
+too: strip the query before a span is stored.
 
 **Left by Task 1:** the image's init scripts already create the extension,
 so the test that `serve` refuses to start without it must `drop extension
