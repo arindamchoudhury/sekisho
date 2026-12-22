@@ -2,9 +2,11 @@
 
 pub mod access;
 pub mod agents;
+pub mod audit;
 pub mod caller_token;
 pub mod catalog;
 pub mod client_address;
+pub mod coding_tool;
 pub mod delegated_token;
 pub mod formats;
 pub mod hidden_chars;
@@ -18,6 +20,7 @@ pub mod pricing;
 pub mod routes;
 pub mod secret;
 pub mod secret_box;
+pub mod semconv;
 pub mod session_token;
 pub mod subject_token;
 pub mod tool_defs;

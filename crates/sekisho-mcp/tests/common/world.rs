@@ -272,6 +272,7 @@ impl World {
             a2a: A2aAuthz {
                 signer: CallerSigner::new(self.sb.clone()),
             },
+            audit: sekisho_store::audit::AuditWriter::start((*self.store).clone(), 1_000).0,
         }
     }
 

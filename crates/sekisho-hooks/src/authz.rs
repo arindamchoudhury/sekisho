@@ -52,6 +52,7 @@ use sekisho_core::key_limits::{KeyLimits, MAX_TOOLS_HEADER, tools_header};
 use sekisho_core::names::{EntryName, EnvName};
 use sekisho_core::routes::{RouteKind, mcp_resource, resource_metadata_url};
 use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
+use sekisho_store::audit::AuditWriter;
 use sekisho_store::{BudgetStatus, Store, StoreError};
 use serde_json::json;
 use time::OffsetDateTime;
@@ -81,6 +82,8 @@ pub struct HooksState {
     pub clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
     pub mcp: McpAuthz,
     pub a2a: A2aAuthz,
+    /// Where the hooks' audit records go (D358): a queue that never waits.
+    pub audit: AuditWriter,
 }
 
 /// What checking an A2A route needs beyond the rest.

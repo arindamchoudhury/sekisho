@@ -328,6 +328,7 @@ async fn world() -> World {
         a2a: A2aAuthz {
             signer: CallerSigner::new(secret_box.clone()),
         },
+        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
     });
     let w = World {
         store,

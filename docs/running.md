@@ -59,7 +59,9 @@ only) or Ctrl-C, and logs `shutting down`:
    are refused with 503: the tool keeps what it already got. Each is
    charged an [estimate](budgets-and-spend.md#how-a-request-is-charged).
 4. Sekisho waits up to 7 seconds for spend still being recorded, then
-   exits.
+   writes the audit records still queued, for at most 10 seconds and
+   never past the time below, and exits. A database that is away doesn't
+   hold the stop: the records not written are logged.
 
 So a stop takes at most the grace plus about 8 seconds: 28 seconds by
 default, inside Kubernetes' default 30-second termination grace. If your

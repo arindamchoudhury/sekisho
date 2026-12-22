@@ -6,6 +6,7 @@
 pub mod address;
 mod agent_keys;
 mod agents;
+pub mod audit;
 mod budgets;
 mod catalog;
 mod consents;
@@ -161,6 +162,11 @@ impl Store {
         mcp::prune(&mut tx).await?;
         tx.commit().await?;
         self.prune_a2a_ids(time::OffsetDateTime::now_utc()).await?;
+        // The audit tables take no record without a monthly partition (they
+        // have no default one), so a database that was just migrated gets the
+        // current months'.
+        self.ensure_partitions(time::OffsetDateTime::now_utc())
+            .await?;
         Ok(())
     }
 

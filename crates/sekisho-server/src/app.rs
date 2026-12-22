@@ -347,6 +347,31 @@ pub fn start_mcp_upkeep(state: &AppState, every: Duration) -> JoinHandle<()> {
     })
 }
 
+/// How often the audit tables get their next months' partitions (D357). The
+/// store makes the current month and two ahead, so a day is far inside the
+/// margin.
+pub const PARTITION_UPKEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Keeps the audit tables' partitions ahead of the calendar, in a task of its
+/// own. A failure is logged and tried again at the next tick.
+pub fn start_partition_upkeep(store: sekisho_store::Store, every: Duration) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(every);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The start-up already made them.
+        timer.tick().await;
+        loop {
+            timer.tick().await;
+            if let Err(error) = store
+                .ensure_partitions(time::OffsetDateTime::now_utc())
+                .await
+            {
+                tracing::error!(%error, "making the audit partitions failed");
+            }
+        }
+    })
+}
+
 /// Probes the tools of the MCP servers that are due every `tick` (D339), in a
 /// task of its own: a server that hangs costs 30 s, which must not delay the
 /// checks and revocations of [`start_mcp_upkeep`].

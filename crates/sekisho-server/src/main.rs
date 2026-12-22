@@ -24,11 +24,13 @@ use sekisho_outbound::install_crypto;
 use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
 use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
 use sekisho_server::app::{
-    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, MCP_UPKEEP_EVERY, register_with_dex, service,
-    start_mcp_upkeep, start_publisher, start_sign_in_upkeep, start_tool_probes,
+    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, MCP_UPKEEP_EVERY, PARTITION_UPKEEP_EVERY,
+    register_with_dex, service, start_mcp_upkeep, start_partition_upkeep, start_publisher,
+    start_sign_in_upkeep, start_tool_probes,
 };
 use sekisho_server::catalog::sync::start_scheduler;
 use sekisho_server::config::ServerConfig;
+use sekisho_store::audit::{AuditWriter, QUEUE_CAPACITY};
 use sekisho_store::{Store, StoreOptions};
 use time::OffsetDateTime;
 use tokio::net::TcpStream;
@@ -898,6 +900,15 @@ async fn serve() -> anyhow::Result<()> {
     // An A2A agent at Sekisho's own address has no interface (D265).
     let store = store.with_own_addresses(sekisho_server::app::own_addresses(&config.settings));
 
+    // The audit tables take no record without this month's partition: refuse
+    // to start with the database's error rather than lose records later.
+    store
+        .ensure_partitions(OffsetDateTime::now_utc())
+        .await
+        .context("making the audit partitions")?;
+    start_partition_upkeep(store.clone(), PARTITION_UPKEEP_EVERY);
+    let (audit, audit_task) = AuditWriter::start(store.clone(), QUEUE_CAPACITY);
+
     // A key signs from the start, before any replica answers a sign-in.
     store
         .rotate_signing_key(&config.secret_box, OffsetDateTime::now_utc(), false)
@@ -937,6 +948,7 @@ async fn serve() -> anyhow::Result<()> {
         a2a: A2aAuthz {
             signer: CallerSigner::new(config.secret_box.clone()),
         },
+        audit: audit.clone(),
     };
     // What each stream relayed, for the estimate when one ends early: the
     // stream hook tallies, the rate-limit service reads.
@@ -1041,6 +1053,19 @@ async fn serve() -> anyhow::Result<()> {
         "listening"
     );
 
+    audit.submit(
+        sekisho_core::audit::AuditEvent::new(
+            "audit.started",
+            sekisho_core::audit::Outcome::Success,
+            sekisho_core::audit::Actor::system(),
+            OffsetDateTime::now_utc(),
+        )
+        .with_details(serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "replica_id": uuid::Uuid::new_v4().to_string(),
+        })),
+    );
+
     // One signal stops every server, and ends waiting long polls.
     let stopping = state.clone();
     tokio::spawn(async move {
@@ -1089,10 +1114,30 @@ async fn serve() -> anyhow::Result<()> {
     // their answers, and those that finish report their usage here. Only
     // then do they stop.
     let grace = config.shutdown_grace;
+    let audit_at_stop = audit.clone();
     let drained = async move {
         stopped.stopped().await;
+        // Streams, their charges and the audit records they leave all fit in
+        // this one budget, so a stop is no longer than before the audit log.
+        let budget_ends = tokio::time::Instant::now() + grace + DRAIN_ENDING + CHARGE_WAIT;
         tracing::info!(?grace, "waiting for running streams");
         let left = drain.run(grace, CHARGE_WAIT).await;
+        // Whatever the drain left of the budget, at most AUDIT_FLUSH_MAX, goes
+        // to the audit records still queued: a database that is away must not
+        // hold the stop.
+        let flush_for = budget_ends
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(AUDIT_FLUSH_MAX);
+        if tokio::time::timeout(flush_for, audit_at_stop.flush())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                pending = audit_at_stop.pending(),
+                lost = audit_at_stop.lost(),
+                "audit records were still queued when the stop ran out of time"
+            );
+        }
         if left.streams_ended > 0 {
             tracing::warn!(
                 streams = left.streams_ended,
@@ -1116,6 +1161,17 @@ async fn serve() -> anyhow::Result<()> {
         async { services.await.context("services listener") },
         async { grpc.await.context("rate-limit and ext_proc hooks") },
     )?;
+    // The drain flushed the audit records; this is only what came after it.
+    // Count what the end of the task discards, so the log says so.
+    let discarded = audit.pending();
+    audit_task.abort();
+    if discarded > 0 {
+        tracing::warn!(
+            discarded,
+            lost = audit.lost(),
+            "audit records were discarded at the stop"
+        );
+    }
     Ok(())
 }
 
@@ -1123,6 +1179,14 @@ async fn serve() -> anyhow::Result<()> {
 /// recorded: a stream ended at the grace's end is charged its estimate
 /// after [`TALLY_WAIT`].
 const CHARGE_WAIT: Duration = TALLY_WAIT.saturating_add(Duration::from_secs(2));
+
+/// What the drain allows ended streams to answer before they are cut
+/// (`sekisho_hooks::drain`'s own constant, 1 s): part of the stop's budget.
+const DRAIN_ENDING: Duration = Duration::from_secs(1);
+
+/// The most a stop gives the audit records still queued, if the drain left
+/// that much of its budget.
+const AUDIT_FLUSH_MAX: Duration = Duration::from_secs(10);
 
 fn no_delay(tcp: &TcpStream) {
     if let Err(error) = tcp.set_nodelay(true) {

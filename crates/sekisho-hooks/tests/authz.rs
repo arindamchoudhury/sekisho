@@ -214,6 +214,7 @@ async fn hook_without_refresh() -> Hook {
         a2a: A2aAuthz {
             signer: CallerSigner::new(secret_box.clone()),
         },
+        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
     };
     let routes = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

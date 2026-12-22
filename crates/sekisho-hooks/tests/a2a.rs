@@ -269,6 +269,7 @@ async fn rig_with(admin_groups: &[&str]) -> Rig {
         a2a: A2aAuthz {
             signer: CallerSigner::new(secret_box.clone()),
         },
+        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
