@@ -718,6 +718,10 @@ async fn the_header_a_key_could_make_is_capped_at_64_kib() {
     const { assert!(65_533 <= MAX_TOOLS_HEADER && 1 + 517 * 127 > MAX_TOOLS_HEADER) };
     w.make("just-under", &limits(516)).await.unwrap();
     let err = w.make("just-over", &limits(517)).await.unwrap_err();
+    assert!(matches!(
+        &err,
+        StoreError::Validation(fields) if fields[0].code == Some("key_limits")
+    ));
     assert_eq!(fields(err), ["limits.tools"]);
     // Refused, never cut: no key was made, and it was audited.
     let keys = w.store.list_keys(&env()).await.unwrap();
@@ -813,6 +817,8 @@ async fn a_save_that_adds_a_server_past_a_keys_cap_is_refused() {
             .unwrap_err(),
     );
     assert_eq!(refused.field, "mcp_servers");
+    // The server records the refusal by this (D359).
+    assert_eq!(refused.code, Some("key_limits"));
     assert!(
         refused.message.contains("64 KiB") && refused.message.contains("1 key of team"),
         "{}",
@@ -878,6 +884,8 @@ async fn a_save_that_drops_a_tool_list_past_a_keys_cap_is_refused() {
             .unwrap_err(),
     );
     assert_eq!(refused.field, "mcp_servers");
+    // The server records the refusal by this (D359).
+    assert_eq!(refused.code, Some("key_limits"));
     assert!(
         refused.message.contains("1 key of team"),
         "{}",

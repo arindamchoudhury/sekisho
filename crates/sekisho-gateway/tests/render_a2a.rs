@@ -440,3 +440,22 @@ fn the_hook_reads_the_coding_tool_on_both_routes() {
         }
     }
 }
+
+/// The call route rewrites the path, so it keeps the client's, without its
+/// query, for the access log.
+#[test]
+fn a_call_route_keeps_the_clients_path_for_the_access_log() {
+    let doc = rendered(one());
+    let call = routes(&doc)
+        .into_iter()
+        .find(|r| r["policies"]["urlRewrite"].is_object())
+        .expect("a call route");
+    assert_eq!(
+        call["policies"]["transformations"]["request"]["metadata"],
+        json!({ "sekisho_path": "request.path" })
+    );
+    assert_eq!(
+        doc["frontendPolicies"]["accessLog"]["add"]["http.path"],
+        "default(metadata.sekisho_path, request.path)"
+    );
+}

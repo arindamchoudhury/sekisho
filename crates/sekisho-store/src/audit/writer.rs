@@ -15,7 +15,7 @@
 //! with no partition, is dropped alone and counted, not with its batch.
 //!
 //! **Refusals collapse (D359).** The first refusal of a kind (event, reason,
-//! credential, client address, route) is held and the identical ones that
+//! actor, credential, client address, route) is held and the identical ones that
 //! follow within 60 s are counted into it; the group is written as one row
 //! with `count`, `first_seen` and `last_seen` when the minute ends, or at
 //! once on [`AuditWriter::flush`]. The groups are per replica and in memory:
@@ -194,6 +194,20 @@ impl AuditWriter {
         }
     }
 
+    /// [`submit`](Self::submit)s a refusal (D354), with its line in the log:
+    /// at `info`, target `audit`, the event, the reason and the request ID
+    /// where there is one, and nothing else of the request.
+    pub fn refused(&self, event: AuditEvent) {
+        tracing::info!(
+            target: "audit",
+            action = event.name,
+            reason = event.reason,
+            request_id = event.request_id.as_deref(),
+            "a request was refused"
+        );
+        self.submit(event);
+    }
+
     /// How many records were dropped, since this writer started: the queue
     /// was full, or the database stayed away past the retries.
     pub fn lost(&self) -> u64 {
@@ -261,6 +275,9 @@ struct Key {
     credential: Option<String>,
     address: Option<IpAddr>,
     route: Option<&'static str>,
+    /// Who the record names. Some refusals name a person and show no
+    /// credential: without this, one person's record would count another's.
+    actor: (&'static str, Option<Uuid>),
 }
 
 impl Key {
@@ -274,6 +291,7 @@ impl Key {
                 .map(|c| cut(&c.id, ID_MAX).to_owned()),
             address: event.client_address,
             route: event.route,
+            actor: (event.actor.kind.as_str(), event.actor.id),
         }
     }
 }

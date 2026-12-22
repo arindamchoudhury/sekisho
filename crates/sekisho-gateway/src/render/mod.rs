@@ -66,6 +66,10 @@ const MODEL_HEADER: &str = "x-sekisho-model";
 /// The environment as request metadata, which the charges read: the model
 /// entry removes the header before the rate-limit descriptors are built.
 const ENV_METADATA: &str = "sekisho_env";
+/// The client's path, without its query, on a route that rewrites it: what
+/// [`access_log`] writes.
+const PATH_METADATA: &str = "sekisho_path";
+const CLIENT_PATH: &str = "request.path";
 /// The environment: the path's second segment (`/env/<name>/…`), which the
 /// authorization rule limits to `[a-z0-9-]`.
 const ENV_FROM_PATH: &str = "request.path.split(\"/\")[2]";
@@ -165,6 +169,10 @@ pub fn render(snapshot: &GatewaySnapshot, options: &RenderOptions) -> String {
     }
     doc.insert("config".into(), Value::Object(config));
     doc.insert("gateways".into(), json!({ GATEWAY: { "port": PORT } }));
+    doc.insert(
+        "frontendPolicies".into(),
+        json!({ "accessLog": access_log() }),
+    );
     let provider_blocks: Vec<Value> = providers.iter().map(|p| provider_block(p)).collect();
     let model_entries: Vec<Value> = models.iter().map(|m| model_entry(m)).collect();
     doc.insert(
@@ -195,6 +203,17 @@ pub fn render(snapshot: &GatewaySnapshot, options: &RenderOptions) -> String {
     // its own environment before reading it, so a value from a catalog or an
     // admin could otherwise read its secrets. `$$` is a literal `$`.
     yaml.replace('$', "$$")
+}
+
+/// agentgateway's access log writes a request's path and query as the client
+/// sent them, and a client may put its key in the query (`?key=`, as the
+/// Gemini API allows), so `http.path` is replaced by the path alone. Where a
+/// route rewrites the path, the client's is kept in the request's metadata;
+/// elsewhere `request.path` still is the client's.
+fn access_log() -> Value {
+    json!({ "add": {
+        "http.path": format!("default(metadata.{PATH_METADATA}, {CLIENT_PATH})"),
+    } })
 }
 
 /// The policies every model route shares, in the order agentgateway runs
@@ -243,7 +262,7 @@ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
         "transformations": { "request": {
             "set": { ENV_HEADER: ENV_FROM_PATH, ":path": PATH_REWRITE },
             "remove": removed_headers(&[], &[ENV_HEADER]),
-            "metadata": { ENV_METADATA: ENV_FROM_PATH },
+            "metadata": { ENV_METADATA: ENV_FROM_PATH, PATH_METADATA: CLIENT_PATH },
         } },
     })
 }

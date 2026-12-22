@@ -46,7 +46,9 @@ use serde::{Deserialize, Deserializer};
 use serde_json::json;
 
 use crate::app::AppState;
-use crate::auth::{require_admin, require_gateway, require_person_or_key, require_user};
+use crate::auth::{
+    RefusedFor, require_admin, require_gateway, require_person_or_key, require_user,
+};
 
 pub(crate) fn router(state: AppState) -> Router {
     let me = Router::new()
@@ -343,6 +345,13 @@ impl IntoResponse for ApiError {
                 .collect();
         }
         let mut response = (status, Json(body)).into_response();
+        // A write refused for what it would let a key do is recorded by the
+        // check in front of the handler (D359); the answer is as it was.
+        if let ApiError::Validation(fields) = &self
+            && let Some(code) = fields.iter().find_map(|f| f.code)
+        {
+            response.extensions_mut().insert(RefusedFor(code));
+        }
         if status == StatusCode::UNAUTHORIZED {
             // RFC 6750 section 3.
             response.headers_mut().insert(
@@ -415,4 +424,29 @@ pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    /// The store's coded refusal of a write is marked for the record; the
+    /// code is not part of the answer.
+    #[tokio::test]
+    async fn a_coded_validation_is_marked_for_the_record() {
+        let field = |code| FieldError {
+            field: "mcp_servers".into(),
+            message: "too many tools".into(),
+            code,
+        };
+        let coded = ApiError::Validation(vec![field(Some("key_limits"))]).into_response();
+        assert_eq!(
+            coded.extensions().get::<RefusedFor>().map(|r| r.0),
+            Some("key_limits")
+        );
+        let plain = ApiError::Validation(vec![field(None)]).into_response();
+        assert!(plain.extensions().get::<RefusedFor>().is_none());
+        let body = axum::body::to_bytes(coded.into_body(), 4096).await.unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains("key_limits"));
+    }
 }

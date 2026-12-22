@@ -124,10 +124,10 @@ another Sekisho agent's address ([Call](#call)).
 
 **The limit on the list.** The tools an agent's key may call travel to the
 gateway in a header that holds at most 64 KiB. Approving a tool that would pass
-it is refused (422 on `tool`); if the probes make the default itself pass it,
+it is refused (422 on `tool`, and recorded); if the probes make the default itself pass it,
 the agent's MCP requests are refused with `agent_tools_too_many` (403, saying the
-agent's allowed tools are past 64 KiB; the audit event `key_limits.refused` names the
-agent) until grants are revoked, the key's `limits` name fewer tools or the entries listed shrink. A person's key
+agent's allowed tools are past 64 KiB; the `key_limits.refused` line in the server's log names the
+agent, and the refusal is [recorded](audit.md)) until grants are revoked, the key's `limits` name fewer tools or the entries listed shrink. A person's key
 whose limits make a list that large gets `limits_too_large`. The list is never cut.
 
 Each request, approval, refusal, revocation and stale grant is an

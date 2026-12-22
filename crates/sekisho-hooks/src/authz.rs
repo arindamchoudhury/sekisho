@@ -53,6 +53,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ipnet::IpNet;
 use sekisho_core::access::can_use;
+use sekisho_core::audit::{Actor, AuditEvent, Credential, CredentialKind, EnvRef, Outcome};
 use sekisho_core::coding_tool::ToolInfo;
 use sekisho_core::formats::{ClientApi, ProviderKind, reaches};
 use sekisho_core::key_limits::{KeyLimits, MAX_TOOLS_HEADER, tools_header};
@@ -70,8 +71,8 @@ use uuid::Uuid;
 
 use crate::a2a::{A2aDenied, CallerSigner, MAX_BODY, admit};
 use crate::cache::{AuthCache, CachedEnvironment, CachedUser};
-use crate::context::{LOG_TARGET, request_context};
-use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate};
+use crate::context::{LOG_TARGET, RequestContext, request_context};
+use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate, presented};
 use crate::mcp_guard::Caller;
 use crate::ratelimit::Payer;
 
@@ -210,6 +211,7 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
         Body::None
     };
     let mut acting = None;
+    let mut who = Who::default();
     let decision = decide(
         &state,
         &parts.method,
@@ -217,6 +219,7 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
         &parts.headers,
         &body,
         &mut acting,
+        &mut who,
     )
     .await;
     if decision.status().is_success() {
@@ -226,12 +229,241 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
         }
     } else {
         tracing::debug!(path = parts.uri.path(), status = ?decision.status(), "request refused");
+        record_refusal(&state, (route, &parts.headers), &context, &decision, who);
     }
     let mut response = decision.into_response();
     if response.status().is_success() {
         tool_headers(response.headers_mut(), &context.tool);
     }
     response
+}
+
+/// What a request showed of who sent it, for the record of its refusal.
+#[derive(Clone, Default)]
+pub(crate) struct Who {
+    actor: Option<Actor>,
+    credential: Option<Credential>,
+    /// Of a token that failed verification: its `kid`, which names nobody.
+    kid: Option<String>,
+}
+
+impl Who {
+    /// Who `authenticated` came from: `authorization` is the header it was
+    /// read from, with the same `now` and `accept`.
+    pub(crate) fn of(
+        cache: &AuthCache,
+        authenticated: &Authenticated,
+        authorization: Option<&str>,
+        now: OffsetDateTime,
+        accept: Accept<'_>,
+    ) -> Self {
+        let (actor, kind, id) = match authenticated {
+            Authenticated::Key { key, owner } => (
+                actor(cache, owner, key.creator),
+                CredentialKind::Key,
+                key.id.to_string(),
+            ),
+            Authenticated::Session { user, session } => (
+                actor(cache, user, None),
+                CredentialKind::Session,
+                session.to_string(),
+            ),
+            Authenticated::Delegated {
+                agent, person, jti, ..
+            } => (
+                actor(cache, agent, Some(person.id)),
+                CredentialKind::Delegated,
+                jti.clone(),
+            ),
+            // What a credential that didn't authenticate still shows.
+            Authenticated::Refused(refused) => {
+                let shown = presented(cache, authorization, *refused, now, accept);
+                return Self {
+                    actor: shown
+                        .user
+                        .and_then(|id| cache.user(&id))
+                        .map(|user| self::actor(cache, &user, shown.on_behalf_of)),
+                    credential: shown.credential,
+                    kid: shown.kid,
+                };
+            }
+        };
+        Self {
+            actor: Some(actor),
+            credential: Some(Credential { kind, id }),
+            kid: None,
+        }
+    }
+}
+
+/// `user` as a record names them: an agent with the person behind it, its
+/// key's creator or whoever acts as it, where there is one.
+fn actor(cache: &AuthCache, user: &CachedUser, behind: Option<Uuid>) -> Actor {
+    if user.agent.is_none() {
+        return Actor::person(user.id, user.name.clone());
+    }
+    let behind = behind
+        .and_then(|id| cache.user(&id))
+        .map(|person| (person.id, person.name));
+    Actor::agent(user.id, user.name.clone(), behind)
+}
+
+/// The record of a refusal (D354, D359): the event and why, with what the
+/// request said of itself. It has no request ID, since `extAuthz` answers
+/// before anything gives the request one.
+pub fn refusal(
+    event: &'static str,
+    reason: &'static str,
+    ctx: &RequestContext,
+    credential: Option<Credential>,
+    actor: Actor,
+    environment: Option<EnvRef>,
+    now: OffsetDateTime,
+) -> AuditEvent {
+    let mut record = AuditEvent::new(event, Outcome::Failure, actor, now)
+        .with_reason(reason)
+        .with_tool(ctx.tool.clone())
+        .with_route(ctx.route);
+    if let Some(address) = ctx.client_address {
+        record = record.with_client_address(address);
+    }
+    if let Some(user_agent) = &ctx.user_agent {
+        record = record.with_user_agent(user_agent);
+    }
+    if let Some(trace_id) = &ctx.trace_id {
+        record = record.with_trace_id(trace_id.clone());
+    }
+    if let Some(credential) = credential {
+        record = record.with_credential(credential);
+    }
+    if let Some(environment) = environment {
+        record = record.with_environment(environment);
+    }
+    record
+}
+
+/// Records why `decision` refused the request. The environment is the one the
+/// request asked for, and only if there is one by that name: any other name
+/// is the client's own words, as is a model's, which is never recorded.
+fn record_refusal(
+    state: &HooksState,
+    (route, headers): (Option<RouteKind>, &HeaderMap),
+    context: &RequestContext,
+    decision: &Decision,
+    who: Who,
+) {
+    let sent = headers.contains_key(AUTHORIZATION);
+    let Some((event, reason)) = decision.audit(sent, who.actor.is_some()) else {
+        return;
+    };
+    let environment = match route {
+        Some(RouteKind::Mcp(env) | RouteKind::A2a { env, .. }) => Some(env),
+        Some(RouteKind::Model) | None => route_environment(headers),
+    }
+    .and_then(|env| state.cache.environment(&env))
+    .map(|env| EnvRef {
+        id: env.id,
+        name: env.name.to_string(),
+    });
+    let mut record = refusal(
+        event,
+        reason,
+        context,
+        who.credential,
+        who.actor.unwrap_or_else(Actor::anonymous),
+        environment,
+        (state.clock)(),
+    );
+    if let Some(kid) = who.kid {
+        record = record.with_details(json!({ "kid": kid }));
+    }
+    if let Decision::BudgetExhausted(status) = decision {
+        record = record.with_details(json!({ "budget": status.budget.name }));
+    }
+    state.audit.refused(record);
+}
+
+/// Records that the stream guard refused a request, or cut off its answer,
+/// after `extAuthz` had let it in: `headers` are the request's and `route`
+/// its kind. `ext_proc` is told no peer address, so none is recorded.
+pub(crate) fn record_stream_refusal(
+    audit: &AuditWriter,
+    reason: &'static str,
+    context: &RequestContext,
+    who: Who,
+    environment: Option<EnvRef>,
+    request: Option<String>,
+    now: OffsetDateTime,
+) {
+    let event = match reason {
+        "unknown_key" | "revoked" | "expired" | "suspended" | "invalid" | "invalid_token"
+        | "token_expired" | "session_ended" | "unavailable" => "auth.refused",
+        _ => "access.refused",
+    };
+    let mut record = refusal(
+        event,
+        reason,
+        context,
+        who.credential,
+        who.actor.unwrap_or_else(Actor::anonymous),
+        environment,
+        now,
+    );
+    if let Some(request) = request {
+        record = record.with_request_id(request);
+    }
+    if let Some(kid) = who.kid {
+        record = record.with_details(json!({ "kid": kid }));
+    }
+    audit.refused(record);
+}
+
+impl Decision {
+    /// The event and reason a refusal is recorded as (D354); `None` for an
+    /// allowed request. `sent` is whether the request had an `Authorization`
+    /// header, `identified` whether it proved who sent it.
+    fn audit(&self, sent: bool, identified: bool) -> Option<(&'static str, &'static str)> {
+        const AUTH: &str = "auth.refused";
+        const ACCESS: &str = "access.refused";
+        Some(match self {
+            Decision::Allow { .. } | Decision::AllowMcp { .. } | Decision::AllowA2a { .. } => {
+                return None;
+            }
+            Decision::Unauthorized(reason) | Decision::McpUnauthorized { reason, .. } => (
+                AUTH,
+                match reason {
+                    Some(reason) => reason,
+                    None if sent => "malformed_credential",
+                    None => "no_credential",
+                },
+            ),
+            // The credential itself doesn't authenticate.
+            Decision::Forbidden(
+                reason @ ("unknown_key" | "revoked" | "expired" | "suspended" | "invalid"),
+            ) => (AUTH, reason),
+            Decision::Forbidden(reason) => (ACCESS, reason),
+            Decision::BadOrigin => (ACCESS, "bad_origin"),
+            Decision::NotFound => (ACCESS, "not_found"),
+            Decision::ModelNotFound(_) => (ACCESS, "model_not_found"),
+            Decision::ModelNotAllowed(_) => (ACCESS, "model_not_allowed"),
+            Decision::ApiNotServed { .. } => (ACCESS, "api_not_served"),
+            Decision::BudgetExhausted(_) => (ACCESS, "budget_exhausted"),
+            // Before anyone is known, it is the credential that couldn't be
+            // checked.
+            Decision::Unavailable if identified => (ACCESS, "unavailable"),
+            Decision::Unavailable => (AUTH, "unavailable"),
+            Decision::A2a(denied) => match denied {
+                A2aDenied::NotFound | A2aDenied::UnknownTask(_) => (ACCESS, "not_found"),
+                A2aDenied::Refused(refused) => match refused.reason() {
+                    // A key spelled another way (D332).
+                    "respelled_key" => (AUTH, "respelled_key"),
+                    reason => (ACCESS, reason),
+                },
+                A2aDenied::TooLarge => (ACCESS, "too_large"),
+                A2aDenied::Unavailable => (ACCESS, "unavailable"),
+            },
+        })
+    }
 }
 
 /// What the hook read about the coding tool, for the gateway's metadata
@@ -433,6 +665,7 @@ async fn decide_mcp(
     headers: &HeaderMap,
     body: &Body,
     acting: &mut Option<Acting>,
+    who: &mut Who,
 ) -> Decision {
     let gateway = &state.mcp.gateway_url;
     if !own_origin(headers, gateway) {
@@ -451,6 +684,7 @@ async fn decide_mcp(
         Delegation::Accepted,
     )
     .await;
+    *who = Who::of(&state.cache, &authenticated, authorization, now, accept);
     let (payer, credential, env, personal, key) = match authenticated {
         Authenticated::Refused(refused) => {
             return match refused_credential(refused) {
@@ -664,8 +898,10 @@ async fn decide_a2a(
     (env, agent, card): (EnvName, EntryName, bool),
     headers: &HeaderMap,
     body: &Body,
+    who: &mut Who,
 ) -> Decision {
     let now = (state.clock)();
+    let authorization = single_authorization(headers);
     // Tokens for Sekisho itself; an MCP endpoint's are bound to its URL and
     // never pass `Accept::Sekisho`. A delegated token is for the model and MCP
     // routes alone (D342): here it is a token that is not valid, as it is
@@ -673,12 +909,19 @@ async fn decide_a2a(
     let authenticated = authenticate(
         &state.cache,
         &state.store,
-        single_authorization(headers),
+        authorization,
         now,
         Accept::Sekisho,
         Delegation::Refused,
     )
     .await;
+    *who = Who::of(
+        &state.cache,
+        &authenticated,
+        authorization,
+        now,
+        Accept::Sekisho,
+    );
     let (payer, env) = match authenticated {
         Authenticated::Refused(refused) => return refused_credential(refused),
         Authenticated::Key { key, owner } => {
@@ -762,27 +1005,36 @@ async fn decide(
     headers: &HeaderMap,
     body: &Body,
     acting: &mut Option<Acting>,
+    who: &mut Who,
 ) -> Decision {
     match RouteKind::of(path) {
         Some(RouteKind::Mcp(env)) => {
-            return decide_mcp(state, method, env, headers, body, acting).await;
+            return decide_mcp(state, method, env, headers, body, acting, who).await;
         }
         Some(RouteKind::A2a { env, agent, card }) => {
-            return decide_a2a(state, method, (env, agent, card), headers, body).await;
+            return decide_a2a(state, method, (env, agent, card), headers, body, who).await;
         }
         Some(RouteKind::Model) | None => {}
     }
     let now = (state.clock)();
     let route = route_environment(headers);
+    let authorization = single_authorization(headers);
     let authenticated = authenticate(
         &state.cache,
         &state.store,
-        single_authorization(headers),
+        authorization,
         now,
         Accept::Sekisho,
         Delegation::Accepted,
     )
     .await;
+    *who = Who::of(
+        &state.cache,
+        &authenticated,
+        authorization,
+        now,
+        Accept::Sekisho,
+    );
     let (payer, env, limits) = match authenticated {
         Authenticated::Refused(refused) => return refused_credential(refused),
         Authenticated::Key { key, owner } => {

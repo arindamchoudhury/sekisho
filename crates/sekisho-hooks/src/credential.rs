@@ -14,11 +14,13 @@
 
 use std::cell::RefCell;
 
+use sekisho_core::audit::{Credential, CredentialKind};
 use sekisho_core::delegated_token::{self, DelegatedClaims};
 use sekisho_core::keys::{KeyState, effective_state, hash_secret, parse_token, verify_secret};
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{
-    AUDIENCE, SessionClaims, TokenError, looks_like_jwt, verify, verify_for_resource,
+    AUDIENCE, SessionClaims, TokenError, looks_like_jwt, unverified_kid, verify,
+    verify_for_resource,
 };
 use sekisho_store::Store;
 use time::OffsetDateTime;
@@ -168,6 +170,73 @@ pub async fn authenticate(
             Authenticated::Refused(Refusal::Unavailable)
         }
     }
+}
+
+/// What a refused credential still shows about who sent it, for the record
+/// of the refusal (D357). Only what Sekisho vouches for is an identity: a key
+/// it issued, or the claims of a token whose signature was checked. Of any
+/// other token only the `kid` is kept, and it names nobody.
+#[derive(Debug, Default)]
+pub(crate) struct Presented {
+    /// The user a verified token is for.
+    pub user: Option<Uuid>,
+    /// The person acting, in a delegated token.
+    pub on_behalf_of: Option<Uuid>,
+    /// The key or token, by its public ID.
+    pub credential: Option<Credential>,
+    pub kid: Option<String>,
+}
+
+/// What `authorization`, which [`authenticate`] refused as `refused` with the
+/// same `accept`, shows.
+pub(crate) fn presented(
+    cache: &AuthCache,
+    authorization: Option<&str>,
+    refused: Refusal,
+    now: OffsetDateTime,
+    accept: Accept<'_>,
+) -> Presented {
+    let mut shown = Presented::default();
+    let Some(token) = bearer(authorization) else {
+        return shown;
+    };
+    match refused {
+        // A wrong secret for a key Sekisho has. An ID it never issued is the
+        // sender's own words: kept, it would make each guess its own record.
+        Refusal::UnknownKey => {
+            shown.credential = parse_token(token)
+                .filter(|(id, _)| cache.key(id).is_some())
+                .map(|(id, _)| Credential {
+                    kind: CredentialKind::Key,
+                    id: id.to_string(),
+                });
+        }
+        // The token verified before its session or user was found wanting.
+        Refusal::SessionEnded if delegated_token::is_delegated(token) => {
+            if let Ok(claims) = delegated_claims(cache, token, now) {
+                shown.user = Uuid::parse_str(&claims.sub).ok();
+                shown.on_behalf_of = Uuid::parse_str(&claims.act.sub).ok();
+                shown.credential = Some(Credential {
+                    kind: CredentialKind::Delegated,
+                    id: claims.jti,
+                });
+            }
+        }
+        Refusal::SessionEnded => {
+            if let Ok(claims) = session_claims(cache, token, now, accept) {
+                shown.user = Uuid::parse_str(&claims.sub).ok();
+                shown.credential = Some(Credential {
+                    kind: CredentialKind::Session,
+                    id: claims.sid,
+                });
+            }
+        }
+        Refusal::InvalidToken | Refusal::TokenExpired => {
+            shown.kid = unverified_kid(token);
+        }
+        Refusal::Malformed | Refusal::Unavailable => {}
+    }
+    shown
 }
 
 /// The claims of a session token that `accept` takes: from the cache of

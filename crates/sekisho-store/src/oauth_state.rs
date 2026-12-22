@@ -413,6 +413,18 @@ impl Store {
         Ok(None)
     }
 
+    /// Whose code this was and the session it issued, if it has been used:
+    /// for the record of its refusal. Changes nothing.
+    pub async fn used_code(&self, code: &str) -> Result<Option<(Uuid, Option<Uuid>)>> {
+        Ok(sqlx::query_as(
+            "select user_id, session_id from auth_codes \
+             where code_sha256 = $1 and used_at is not null",
+        )
+        .bind(&hash_secret(code)[..])
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     /// Records the session a code issued. `false` if the code came back
     /// meanwhile: the session has then ended (`code_reused`).
     pub async fn record_code_session(

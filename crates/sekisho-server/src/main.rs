@@ -1007,6 +1007,7 @@ async fn serve() -> anyhow::Result<()> {
         config.settings,
         Arc::clone(&cache),
         Arc::new(dex),
+        audit.clone(),
     );
     let guard = StreamGuard {
         cache,
@@ -1018,6 +1019,7 @@ async fn serve() -> anyhow::Result<()> {
             refusals: Arc::new(state.auth().connections.clone()),
         },
         drain: drain.clone(),
+        audit: audit.clone(),
     };
     start_publisher(&state)
         .await

@@ -8,7 +8,7 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sekisho_core::routes::parse_mcp_resource;
 use sekisho_core::session_token::{
@@ -29,6 +29,7 @@ use crate::consent::may_use;
 use crate::device;
 use crate::exchange;
 use crate::oauth::{Params, s256};
+use crate::refusals::{ACCESS_REFUSED, AUTH_REFUSED, REFRESH_REFUSED, Refusals};
 use crate::revalidate::{Revalidation, record, revalidate_session};
 
 /// An RFC 6749 error answer.
@@ -237,15 +238,20 @@ pub(crate) async fn client_of(state: &AuthState, params: &Params) -> Result<Clie
 pub(crate) async fn token(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
     let params = match form(&headers, &body) {
         Ok(params) => params,
         Err(why) => return invalid_request(&why),
     };
+    let refusals = Refusals::new(&state, &headers, &extensions);
     let client = match client_of(&state, &params).await {
         Ok(client) => client,
-        Err(refusal) => return *refusal,
+        Err(refusal) => {
+            refusals.unknown_client(refusal.status()).await;
+            return *refusal;
+        }
     };
     let client = &client;
     let Some(grant_type) = params.get("grant_type") else {
@@ -258,18 +264,26 @@ pub(crate) async fn token(
         return oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type", None);
     }
     if !client.allows(grant_type) {
+        refusals
+            .record(ACCESS_REFUSED, "unauthorized_client", None, None)
+            .await;
         return oauth_error(StatusCode::BAD_REQUEST, "unauthorized_client", None);
     }
     match grant_type {
-        AUTHORIZATION_CODE => redeem_code(&state, client, &params).await,
-        DEVICE_CODE => device::redeem(&state, client, &params).await,
-        TOKEN_EXCHANGE => exchange::redeem(&state, &params).await,
-        _ => refresh(&state, client, &params).await,
+        AUTHORIZATION_CODE => redeem_code(&state, &refusals, client, &params).await,
+        DEVICE_CODE => device::redeem(&state, &refusals, client, &params).await,
+        TOKEN_EXCHANGE => exchange::redeem(&state, &refusals, &params).await,
+        _ => refresh(&state, &refusals, client, &params).await,
     }
 }
 
 /// An authorisation code for a new session.
-async fn redeem_code(state: &AuthState, client: &Client, params: &Params) -> Response {
+async fn redeem_code(
+    state: &AuthState,
+    refusals: &Refusals<'_>,
+    client: &Client,
+    params: &Params,
+) -> Response {
     let (Some(code), Some(redirect_uri), Some(verifier)) = (
         params.get("code"),
         params.get("redirect_uri"),
@@ -281,23 +295,48 @@ async fn redeem_code(state: &AuthState, client: &Client, params: &Params) -> Res
     // Taking the code uses it up, whatever follows.
     let grant = match state.store.take_code(code, now).await {
         Ok(Some(grant)) => grant,
-        Ok(None) => return invalid_grant(),
+        Ok(None) => {
+            // A code used before has ended its session; say whose it was.
+            let used = state.store.used_code(code).await.ok().flatten();
+            let (user, session) = used.map_or((None, None), |(u, s)| (Some(u), s));
+            refusals
+                .record(AUTH_REFUSED, "invalid_grant", user, session)
+                .await;
+            return invalid_grant();
+        }
         Err(e) => return server_error(&e),
     };
+    let user = Some(grant.user);
     if !grant_holds(&grant, &client.id, redirect_uri, verifier) {
+        refusals
+            .record(AUTH_REFUSED, "invalid_grant", user, None)
+            .await;
         return invalid_grant();
     }
     if !same_resource(params, grant.resource.as_deref()) {
+        refusals
+            .record(ACCESS_REFUSED, "invalid_target", user, None)
+            .await;
         return invalid_target();
     }
     match state.store.user(&grant.user).await {
-        Ok(user) if user.disabled_at.is_none() => {}
-        Ok(_) | Err(StoreError::NotFound) => return invalid_grant(),
+        Ok(found) if found.disabled_at.is_none() => {}
+        Ok(_) | Err(StoreError::NotFound) => {
+            refusals
+                .record(AUTH_REFUSED, "user_disabled", user, None)
+                .await;
+            return invalid_grant();
+        }
         Err(e) => return server_error(&e),
     }
     match still_allowed(state, grant.user, grant.resource.as_deref()).await {
         Ok(true) => {}
-        Ok(false) => return invalid_grant(),
+        Ok(false) => {
+            refusals
+                .record(ACCESS_REFUSED, "no_access", user, None)
+                .await;
+            return invalid_grant();
+        }
         Err(e) => return server_error(&e),
     }
     let key = match signing_key(state, now).await {
@@ -316,6 +355,9 @@ async fn redeem_code(state: &AuthState, client: &Client, params: &Params) -> Res
         Ok(true) => {}
         Ok(false) => {
             warn!(user = %grant.user, "an authorisation code came back while it was redeemed: its session has ended");
+            refusals
+                .record(AUTH_REFUSED, "invalid_grant", user, Some(session.id))
+                .await;
             return invalid_grant();
         }
         Err(e) => return server_error(&e),
@@ -326,7 +368,12 @@ async fn redeem_code(state: &AuthState, client: &Client, params: &Params) -> Res
 
 /// A refresh token for a new access token: the person is re-checked at Dex
 /// and the refresh token rotates.
-async fn refresh(state: &AuthState, client: &Client, params: &Params) -> Response {
+async fn refresh(
+    state: &AuthState,
+    refusals: &Refusals<'_>,
+    client: &Client,
+    params: &Params,
+) -> Response {
     let Some(presented) = params.get("refresh_token") else {
         return invalid_request("refresh_token is missing");
     };
@@ -337,6 +384,7 @@ async fn refresh(state: &AuthState, client: &Client, params: &Params) -> Respons
     {
         Ok(RefreshCheck::Live(lock)) => lock,
         Ok(RefreshCheck::ReusedInGrace) => {
+            refused_refresh(state, refusals, presented, "refresh_reused").await;
             return oauth_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_grant",
@@ -345,18 +393,32 @@ async fn refresh(state: &AuthState, client: &Client, params: &Params) -> Respons
         }
         Ok(RefreshCheck::Reused) => {
             info!("a rotated refresh token came back: its session has ended");
+            refused_refresh(state, refusals, presented, "refresh_reused").await;
             return invalid_grant();
         }
-        Ok(
-            RefreshCheck::Unknown
-            | RefreshCheck::OtherClient
-            | RefreshCheck::Ended
-            | RefreshCheck::Idle,
-        ) => return invalid_grant(),
+        Ok(RefreshCheck::Ended) => {
+            refused_refresh(state, refusals, presented, "session_ended").await;
+            return invalid_grant();
+        }
+        Ok(RefreshCheck::Idle) => {
+            refused_refresh(state, refusals, presented, "session_expired").await;
+            return invalid_grant();
+        }
+        Ok(RefreshCheck::Unknown | RefreshCheck::OtherClient) => {
+            refused_refresh(state, refusals, presented, "invalid_grant").await;
+            return invalid_grant();
+        }
         Err(e) => return server_error(&e),
+    };
+    let (user, held) = (lock.session().user_id, lock.session().id);
+    let refused = async |reason: &'static str| {
+        refusals
+            .record(REFRESH_REFUSED, reason, Some(user), Some(held))
+            .await;
     };
     // Dropping the lock rotates nothing.
     if !same_resource(params, lock.session().resource.as_deref()) {
+        refused("invalid_target").await;
         return invalid_target();
     }
     if let Err(no_key) = signing_key(state, state.now()).await {
@@ -364,8 +426,16 @@ async fn refresh(state: &AuthState, client: &Client, params: &Params) -> Respons
     }
     let (mut lock, identity) = match revalidate_session(state, lock).await {
         Ok(confirmed) => confirmed,
-        Err(Revalidation::Refused | Revalidation::Disabled) => return invalid_grant(),
+        Err(Revalidation::Refused) => {
+            refused("idp_refused").await;
+            return invalid_grant();
+        }
+        Err(Revalidation::Disabled) => {
+            refused("user_disabled").await;
+            return invalid_grant();
+        }
         Err(Revalidation::Unreachable | Revalidation::Unavailable) => {
+            refused("unavailable").await;
             return unavailable("the identity provider can't be asked right now; try again");
         }
         Err(Revalidation::Internal) => {
@@ -391,16 +461,45 @@ async fn refresh(state: &AuthState, client: &Client, params: &Params) -> Respons
     // this session ended.
     match record(state, session.user_id, identity).await {
         Ok(()) => {}
-        Err(Revalidation::Refused | Revalidation::Disabled) => return invalid_grant(),
+        Err(Revalidation::Refused) => {
+            refused("idp_refused").await;
+            return invalid_grant();
+        }
+        Err(Revalidation::Disabled) => {
+            refused("user_disabled").await;
+            return invalid_grant();
+        }
         Err(_) => return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", None),
     }
     // After `record`, so the groups Dex just confirmed are the ones checked.
     match still_allowed(state, session.user_id, session.resource.as_deref()).await {
         Ok(true) => {}
-        Ok(false) => return invalid_grant(),
+        Ok(false) => {
+            refused("no_access").await;
+            return invalid_grant();
+        }
         Err(e) => return server_error(&e),
     }
     tokens(state, &key, &session, &refresh_token, now)
+}
+
+/// Records a refresh token refused before its session was locked, naming the
+/// session it belongs to where Sekisho knows it.
+async fn refused_refresh(
+    state: &AuthState,
+    refusals: &Refusals<'_>,
+    presented: &str,
+    reason: &'static str,
+) {
+    let session = state.store.refresh_session(presented).await.ok().flatten();
+    refusals
+        .record(
+            REFRESH_REFUSED,
+            reason,
+            session.as_ref().map(|s| s.user_id),
+            session.as_ref().map(|s| s.id),
+        )
+        .await;
 }
 
 /// `POST /oauth/revoke` (RFC 7009): a refresh token or an access token ends

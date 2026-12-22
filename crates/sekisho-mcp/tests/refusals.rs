@@ -9,6 +9,7 @@ use sekisho_catalog::model::{McpServerSpec, SignIn};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_hooks::mcp_guard::{Caller, ToolMessage, UpstreamRefusals};
 use sekisho_mcp::{Upstream, upstream_token};
+use sekisho_store::audit::AuditWriter;
 use sekisho_store::{ConnectionInfo, ServerSignIn, ServerState};
 use serde_json::json;
 use time::OffsetDateTime;
@@ -400,4 +401,33 @@ async fn a_server_asking_for_a_web_page_gets_a_link_only_where_signing_in_helps(
     let message = w.state.url_elicitation(&person(&w), &env(), "notes").await;
     assert_eq!(message.connect_url, None);
     assert!(message.text.contains("notes"), "{}", message.text);
+}
+
+#[tokio::test]
+async fn a_scope_beyond_the_cap_is_recorded() {
+    let path = "/mcp/notes/auth-oauth/scope-admin";
+    let w = world(vec![("notes", path.into(), &read_only)], true).await;
+    w.connect("notes").await;
+    let audit = AuditWriter::start((*w.store).clone(), 100).0;
+    let state = w.state.clone().with_audit(audit.clone());
+
+    let header = more_scope(&w, path, "read secret-scope-name");
+    state
+        .refused(&person(&w), &env(), "notes", 403, Some(&header))
+        .await;
+    audit.flush().await;
+
+    let rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.event, "mcp.scope_beyond_cap");
+    assert_eq!(row.reason.as_deref(), Some("scope_beyond_cap"));
+    assert_eq!(row.actor_kind, "person");
+    assert_eq!(row.actor_id, Some(w.user));
+    assert_eq!(row.actor_name.as_deref(), Some("ada@example.com"));
+    assert_eq!(row.credential_id, None);
+    assert_eq!(row.environment_name.as_deref(), Some("dev"));
+    assert_eq!(row.route.as_deref(), Some("mcp"));
+    // Nothing the server said is kept.
+    assert!(!row.text.contains("secret-scope-name"), "{}", row.text);
 }

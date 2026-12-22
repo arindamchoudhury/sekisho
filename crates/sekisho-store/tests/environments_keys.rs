@@ -957,7 +957,7 @@ fn messages(err: StoreError) -> Vec<(String, String)> {
     match err {
         StoreError::Validation(f) => f
             .into_iter()
-            .map(|FieldError { field, message }| (field, message))
+            .map(|FieldError { field, message, .. }| (field, message))
             .collect(),
         other => panic!("expected Validation, got {other:?}"),
     }

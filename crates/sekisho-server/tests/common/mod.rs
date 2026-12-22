@@ -35,6 +35,7 @@ pub struct TestApp {
     pub sb: SecretBox,
     pub dex: Arc<FakeDex>,
     pub state: AppState,
+    pub audit: sekisho_store::audit::AuditWriter,
     /// An admin in the group `eng`, which `put_env` gives environments: the
     /// owner of the tests' environments, and the caller of `admin`.
     pub owner: Uuid,
@@ -107,7 +108,15 @@ pub async fn app_with_settings(dex: Arc<FakeDex>, settings: Settings) -> TestApp
         .await
         .unwrap();
     cache.spawn_refresh((*store).clone());
-    let state = AppState::new((*store).clone(), sb.clone(), settings, cache, dex.clone());
+    let audit = sekisho_store::audit::AuditWriter::start((*store).clone(), 1_000).0;
+    let state = AppState::new(
+        (*store).clone(),
+        sb.clone(),
+        settings,
+        cache,
+        dex.clone(),
+        audit.clone(),
+    );
     start_publisher(&state).await.unwrap();
     register_with_dex(&state, Duration::from_millis(100));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -124,12 +133,19 @@ pub async fn app_with_settings(dex: Arc<FakeDex>, settings: Settings) -> TestApp
         sb,
         dex,
         state,
+        audit,
         owner,
         token,
     }
 }
 
 impl TestApp {
+    /// The audit records written so far.
+    pub async fn audit_rows(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
+        self.audit.flush().await;
+        sekisho_testkit::audit::rows(self.store.pool()).await
+    }
+
     pub async fn call(
         &self,
         method: &str,

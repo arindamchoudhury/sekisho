@@ -517,6 +517,10 @@ pub const REASONS: &[&str] = &[
     "bad_origin",
     "scope_beyond_cap",
     "wrong_person",
+    // What was asked for isn't there for this caller.
+    "not_found",
+    // A level the caller doesn't hold (the admin API).
+    "forbidden",
     // A request Sekisho wouldn't pass on to an agent (A2A).
     "not_json",
     "batch",
@@ -533,6 +537,8 @@ pub const REASONS: &[&str] = &[
     "invalid_request",
     "invalid_grant",
     "invalid_target",
+    "invalid_client",
+    "unauthorized_client",
     // A refused sign-in.
     "invalid_credentials",
     "user_disabled",

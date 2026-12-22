@@ -971,3 +971,193 @@ async fn a_session_started_before_the_switch_keeps_working() {
     assert_eq!(t.claims(&mid.access).await.sid, sid);
     assert_eq!(t.claims(&next.access).await.sid, sid);
 }
+
+/// A refresh token presented again is recorded with its session and person,
+/// and then the ended session is (D359). No token is in any row.
+#[tokio::test]
+async fn a_reused_refresh_token_is_recorded() {
+    let t = setup().await;
+    let first = t.session(ada()).await;
+    let ada_id = t.user_of(&first.access).await;
+    let session = t.claims(&first.access).await.sid;
+    let next = t.refreshed(&first.refresh).await;
+    t.advance(Duration::seconds(11));
+    for token in [&first.refresh, &next.refresh] {
+        assert_eq!(
+            t.refresh(token).await.oauth_error(),
+            (400, "invalid_grant".to_owned())
+        );
+    }
+
+    let rows = t.audit_rows().await;
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| (r.event.as_str(), r.reason.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("token.refresh_refused", "refresh_reused"),
+            ("token.refresh_refused", "session_ended"),
+        ]
+    );
+    for row in rows {
+        assert_eq!(row.outcome, "failure");
+        assert_eq!(row.actor_kind, "person");
+        assert_eq!(row.actor_id, Some(ada_id));
+        assert_eq!(row.actor_name.as_deref(), Some("ada@example.com"));
+        assert_eq!(row.credential_kind.as_deref(), Some("session"));
+        assert_eq!(row.credential_id.as_deref(), Some(session.as_str()));
+        assert_eq!(row.route.as_deref(), Some("oauth"));
+        for token in [&first.refresh, &next.refresh, &first.access, &next.access] {
+            assert!(!row.text.contains(token.as_str()), "{}", row.text);
+        }
+    }
+}
+
+/// A resource that names no MCP endpoint, or two of them, is refused before
+/// the subject token is read: the record names nobody.
+#[tokio::test]
+async fn an_exchange_for_no_endpoint_is_recorded() {
+    let t = setup().await;
+    let cli = t.session(ada()).await;
+    let one = format!("{ISSUER}/env/nowhere-4711/mcp");
+    let elsewhere = "https://elsewhere.example.com/nowhere-4712";
+    for resources in [vec![elsewhere], vec![one.as_str(), one.as_str()]] {
+        let mut form = vec![
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            ),
+            ("client_id", CLI),
+            ("subject_token", cli.access.as_str()),
+            (
+                "subject_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+        ];
+        form.extend(resources.iter().map(|resource| ("resource", *resource)));
+        let reply = t.post_form("/oauth/token", &form).await;
+        assert_eq!(reply.oauth_error(), (400, "invalid_target".to_owned()));
+    }
+    let rows = t.audit_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let row = &rows[0];
+    assert_eq!(row.event, "token.exchange_refused");
+    assert_eq!(row.reason.as_deref(), Some("invalid_target"));
+    assert_eq!(row.count, 2);
+    assert_eq!(row.actor_kind, "anonymous");
+    assert_eq!(row.credential_id, None);
+    for hidden in [cli.access.as_str(), "4711", "4712"] {
+        assert!(!row.text.contains(hidden), "{}", row.text);
+    }
+}
+
+/// A refused token exchange is recorded with who asked and why.
+#[tokio::test]
+async fn a_refused_exchange_is_recorded() {
+    let t = setup().await;
+    let cli = t.session(ada()).await;
+    let ada_id = t.user_of(&cli.access).await;
+    let session = t.claims(&cli.access).await.sid;
+    let resource = format!("{ISSUER}/env/nowhere-4711/mcp");
+    let reply = t
+        .post_form(
+            "/oauth/token",
+            &[
+                (
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:token-exchange",
+                ),
+                ("client_id", CLI),
+                ("subject_token", &cli.access),
+                (
+                    "subject_token_type",
+                    "urn:ietf:params:oauth:token-type:access_token",
+                ),
+                ("resource", &resource),
+            ],
+        )
+        .await;
+    assert_eq!(reply.oauth_error(), (400, "invalid_target".to_owned()));
+
+    let rows = t.audit_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let row = &rows[0];
+    assert_eq!(row.event, "token.exchange_refused");
+    assert_eq!(row.reason.as_deref(), Some("no_access"));
+    assert_eq!(row.actor_id, Some(ada_id));
+    assert_eq!(row.credential_id.as_deref(), Some(session.as_str()));
+    for hidden in [cli.access.as_str(), "4711"] {
+        assert!(!row.text.contains(hidden), "{}", row.text);
+    }
+}
+
+#[tokio::test]
+async fn a_code_used_twice_is_recorded() {
+    let t = setup().await;
+    let (code, verifier) = t.code(ada()).await;
+    let first = t.redeem(&code, &verifier).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    assert_eq!(
+        t.redeem(&code, &verifier).await.oauth_error(),
+        (400, "invalid_grant".to_owned())
+    );
+
+    let rows = t.audit_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let row = &rows[0];
+    assert_eq!(row.event, "auth.refused");
+    assert_eq!(row.reason.as_deref(), Some("invalid_grant"));
+    assert_eq!(row.actor_name.as_deref(), Some("ada@example.com"));
+    assert_eq!(row.credential_kind.as_deref(), Some("session"));
+    assert!(row.credential_id.is_some());
+    for hidden in [&code, &verifier] {
+        assert!(!row.text.contains(hidden.as_str()), "{}", row.text);
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_client_and_a_bad_device_code_are_recorded() {
+    let t = setup().await;
+    let unknown = t
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", "nosuch-4711"),
+                ("refresh_token", "guess-4711"),
+            ],
+        )
+        .await;
+    assert_eq!(unknown.oauth_error(), (401, "invalid_client".to_owned()));
+    let device = t
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("client_id", CLI),
+                ("device_code", "guess-4711"),
+            ],
+        )
+        .await;
+    assert_eq!(device.oauth_error(), (400, "invalid_grant".to_owned()));
+
+    let rows = t.audit_rows().await;
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| (r.event.as_str(), r.reason.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("auth.refused", "invalid_client"),
+            ("auth.refused", "invalid_grant"),
+        ]
+    );
+    for row in &rows {
+        assert_eq!(row.actor_kind, "anonymous");
+        assert_eq!(row.credential_id, None);
+        assert!(!row.text.contains("4711"), "{}", row.text);
+    }
+}

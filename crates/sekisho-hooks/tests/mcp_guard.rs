@@ -106,6 +106,7 @@ struct World {
     key: EnvKeyId,
     subject_key: SubjectKey,
     stub: Arc<Stub>,
+    audit: sekisho_store::audit::AuditWriter,
 }
 
 fn remote(name: &str) -> FoundEntry {
@@ -210,9 +211,11 @@ async fn world() -> World {
     cache.spawn_refresh(store.clone());
     let subject_key = SubjectKey::new([9; 32]);
     let stub = Arc::new(Stub::default());
+    let audit = sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0;
     let guard = StreamGuard {
         cache: Arc::clone(&cache),
         store: store.clone(),
+        audit: audit.clone(),
         clock: Arc::new(OffsetDateTime::now_utc),
         tallies: Tallies::new(),
         drain: Drain::new(),
@@ -240,6 +243,7 @@ async fn world() -> World {
         key: key.id,
         subject_key,
         stub,
+        audit,
     }
 }
 
@@ -574,6 +578,14 @@ async fn anyone_else_using_a_session_id_gets_not_found() {
     let reply = immediate(&next(&mut out).await.unwrap());
     assert_eq!(reply.status, 404);
     assert!(next(&mut out).await.is_none(), "the guard ends the stream");
+    w.audit.flush().await;
+    let rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].event, "access.refused");
+    assert_eq!(rows[0].reason.as_deref(), Some("wrong_person"));
+    assert_eq!(rows[0].actor_id, Some(ben));
+    assert_eq!(rows[0].route.as_deref(), Some("mcp"));
+    assert!(!rows[0].text.contains("sess-1"), "{}", rows[0].text);
 }
 
 #[tokio::test]
@@ -597,6 +609,26 @@ async fn an_unbound_a_wrong_or_a_repeated_session_id_gets_not_found() {
         let reply = immediate(&next(&mut out).await.unwrap());
         assert_eq!(reply.status, 404, "{extra:?}");
     }
+}
+
+#[tokio::test]
+async fn a_repeated_session_id_is_recorded() {
+    let w = world().await;
+    let auth = key_auth(&w);
+    let bound = bind(&w.subject_key, &env(), w.alice, "sess-1");
+    let extra = [("mcp-session-id", &*bound), ("mcp-session-id", &*bound)];
+    let (_tx, mut out) = open(&w, request_headers("DELETE", &auth, &extra)).await;
+    let reply = immediate(&next(&mut out).await.unwrap());
+    assert_eq!(reply.status, 404);
+    assert!(next(&mut out).await.is_none(), "the guard ends the stream");
+    w.audit.flush().await;
+    let rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].event, "access.refused");
+    assert_eq!(rows[0].reason.as_deref(), Some("invalid_request"));
+    assert_eq!(rows[0].actor_id, Some(w.alice));
+    assert_eq!(rows[0].route.as_deref(), Some("mcp"));
+    assert!(!rows[0].text.contains("sess-1"), "{}", rows[0].text);
 }
 
 #[tokio::test]

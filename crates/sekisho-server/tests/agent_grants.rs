@@ -11,6 +11,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::{EntryKey, FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord, ToolDef};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -575,4 +576,91 @@ async fn a_description_in_a_grant_has_no_control_or_hidden_characters() {
         .by(&w.owen.1, "GET", "/api/v1/grants/pending", None)
         .await;
     assert_eq!(pending.body[0]["description"], "wipe [31m all  the  things");
+}
+
+/// An approval refused because a key's tool list would pass the header cap is
+/// an API write refused for the key's limits: it is recorded (D354, D359).
+#[tokio::test]
+async fn an_approval_past_a_keys_limits_is_recorded() {
+    let w = world().await;
+    w.app.provider_and_model().await;
+    let name = AgentName::parse("bot").unwrap();
+    let env = EnvName::parse("team").unwrap();
+    let bots = GroupName::parse("bots").unwrap();
+    w.app.store.create_group(&bots).await.unwrap();
+    let bot = w.app.store.agent(&name).await.unwrap();
+    w.app.store.add_member(&bots, &bot.id).await.unwrap();
+    let put = w
+        .app
+        .admin(
+            "PUT",
+            "/api/v1/environments/team",
+            Some(json!({
+                "models": ["mock-model"],
+                "access_groups": ["github/eng", "bots"],
+                "owner": w.app.owner,
+                "mcp_servers": ["alpha@tools"],
+            })),
+        )
+        .await;
+    assert_eq!(put.status, 200, "{}", put.text);
+    let now = OffsetDateTime::now_utc();
+    w.app
+        .store
+        .create_agent_key(
+            &name,
+            &env,
+            w.ada.0,
+            "bot-key",
+            now + time::Duration::days(30),
+        )
+        .await
+        .unwrap();
+    // 580 read-only tools of 100 characters are about 62 KiB of header; the
+    // writers approved one by one take the rest.
+    let long = |i: usize| format!("{i:0>100}");
+    let mut tools: Vec<ToolDef> = (0..580).map(|i| tool(&long(i), true, 1)).collect();
+    let writers: Vec<String> = (1000..1060).map(long).collect();
+    tools.extend(writers.iter().map(|n| tool(n, false, 1)));
+    w.probe(&tools).await;
+    let alpha = EntryKey {
+        kind: EntryKind::McpServer,
+        source: SourceName::parse("tools").unwrap(),
+        name: EntryName::parse("alpha").unwrap(),
+    };
+    w.app
+        .store
+        .request_grants(&name, &alpha, &writers, w.ada.0, now)
+        .await
+        .unwrap();
+    let mut refused = None;
+    for writer in &writers {
+        let approved = w
+            .app
+            .store
+            .approve_grant(&name, &alpha, writer, w.owen.0, false, now)
+            .await;
+        if approved.is_err() {
+            refused = Some(writer);
+            break;
+        }
+    }
+    let writer = refused.expect("one approval is past the cap");
+    assert!(w.app.audit_rows().await.is_empty());
+
+    let reply = w.decide(&w.owen.1, writer, "approve").await;
+    assert_eq!(reply.status, 422, "{}", reply.text);
+    assert_eq!(fields(&reply), ["tool"]);
+    let rows = w.app.audit_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let row = &rows[0];
+    assert_eq!(row.event, "access.refused");
+    assert_eq!(row.reason.as_deref(), Some("key_limits"));
+    assert_eq!(row.actor_kind, "person");
+    assert_eq!(row.actor_id, Some(w.owen.0));
+    assert_eq!(row.actor_name.as_deref(), Some("owen@example.com"));
+    assert_eq!(row.credential_kind.as_deref(), Some("session"));
+    assert!(row.credential_id.is_some());
+    assert_eq!(row.route.as_deref(), Some("api"));
+    assert!(!row.text.contains(w.owen.1.as_str()), "{}", row.text);
 }

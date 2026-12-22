@@ -389,6 +389,49 @@ async fn the_writer_collapses_identical_refusals() {
     handle.await.unwrap();
 }
 
+/// Some refusals name a person and show no credential (a code redeemed for a
+/// disabled person, say): two people at one address stay apart, while
+/// refusals that name nobody are still one record (D359).
+#[tokio::test]
+async fn a_collapsed_record_names_only_its_own_person() {
+    let (store, _) = common::store().await;
+    let base = now();
+    store.ensure_partitions(base).await.unwrap();
+    let (writer, handle) = AuditWriter::start(store.clone(), 10_000);
+    let refused = |actor: Actor| {
+        AuditEvent::new("access.refused", Outcome::Failure, actor, base)
+            .with_reason("user_disabled")
+            .with_client_address("198.51.100.7".parse().unwrap())
+            .with_route("oauth")
+    };
+    let (ada, bob) = (Uuid::now_v7(), Uuid::now_v7());
+    for _ in 0..3 {
+        writer.submit(refused(Actor::person(ada, "ada")));
+        writer.submit(refused(Actor::person(bob, "bob")));
+        writer.submit(refused(Actor::anonymous()));
+        writer.submit(refused(Actor::anonymous()));
+    }
+    writer.flush().await;
+
+    let rows: Vec<(String, Option<Uuid>, Option<String>, i32)> = sqlx::query_as(
+        "select actor_kind, actor_id, actor_name, count from audit_events \
+         where event = 'access.refused' order by actor_kind, actor_name",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("anonymous".into(), None, None, 6),
+            ("person".into(), Some(ada), Some("ada".into()), 3),
+            ("person".into(), Some(bob), Some("bob".into()), 3),
+        ]
+    );
+    drop(writer);
+    handle.await.unwrap();
+}
+
 /// A collapsed group is written 60 s after it began without a flush; the
 /// window is short here.
 #[tokio::test]

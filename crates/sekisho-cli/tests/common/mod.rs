@@ -92,6 +92,7 @@ pub async fn server() -> Harness {
         settings,
         Arc::clone(&cache),
         dex.clone(),
+        sekisho_store::audit::AuditWriter::start((*store).clone(), 1_000).0,
     );
     register_with_dex(&state, Duration::from_millis(50));
     let served = state.clone();

@@ -343,6 +343,21 @@ impl Store {
         Ok(RefreshCheck::Reused)
     }
 
+    /// The session a refresh token belongs to, whether it is the current one
+    /// or the one before: for the record of its refusal. Changes nothing.
+    pub async fn refresh_session(&self, presented: &str) -> Result<Option<Session>> {
+        let sha = hash_secret(presented);
+        let row = sqlx::query(concat!(
+            "select ",
+            session_columns!(),
+            " from sessions where refresh_sha256 = $1 or previous_refresh_sha256 = $1 limit 1"
+        ))
+        .bind(&sha[..])
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| from_row(&row)).transpose()
+    }
+
     /// RFC 7009: ends the session whose current refresh token this is, if it
     /// was issued to `client_id`. `false` for anything else.
     pub async fn end_session_by_refresh(

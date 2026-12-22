@@ -438,6 +438,20 @@ pub fn unverified_audience(token: &str) -> Option<String> {
     claims.get("aud")?.as_str().map(str::to_owned)
 }
 
+/// The `kid` a token's header names, **unchecked**: all that the record of a
+/// token that failed verification keeps of it (plan 6). The sender chose it,
+/// so only printable ASCII is kept (PostgreSQL refuses a NUL in JSON), cut
+/// to [`ID_MAX`](crate::audit::ID_MAX) characters.
+pub fn unverified_kid(token: &str) -> Option<String> {
+    let kid = jsonwebtoken::decode_header(token).ok()?.kid?;
+    let kid: String = kid
+        .chars()
+        .filter(char::is_ascii_graphic)
+        .take(crate::audit::ID_MAX)
+        .collect();
+    (!kid.is_empty()).then_some(kid)
+}
+
 /// Whether `s` is shaped like a JWT: three non-empty base64url parts, the
 /// first starting `eyJ` (a JSON object). Tells session tokens from
 /// environment keys before any check.

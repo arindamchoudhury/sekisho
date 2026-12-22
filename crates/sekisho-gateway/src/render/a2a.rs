@@ -18,8 +18,8 @@ use serde_json::{Map, Value, json};
 
 use super::mcp::refusal;
 use super::{
-    GATEWAY, Upstream, cel_string, hook_headers, removed_headers, with_client_address,
-    with_tool_metadata,
+    CLIENT_PATH, GATEWAY, PATH_METADATA, Upstream, cel_string, hook_headers, removed_headers,
+    with_client_address, with_tool_metadata,
 };
 use crate::{A2aAgentRoute, A2aRoute, GatewaySnapshot};
 
@@ -135,6 +135,8 @@ fn call_route(
     let mut transformation = Map::new();
     transformation.insert("remove".into(), json!(removed));
     transformation.insert("set".into(), Value::Object(set));
+    // Read before `urlRewrite` replaces the path, for the access log.
+    transformation.insert("metadata".into(), json!({ PATH_METADATA: CLIENT_PATH }));
     let mut backend = Map::new();
     backend.insert("host".into(), json!(upstream.host_port));
     let mut policies = Map::new();

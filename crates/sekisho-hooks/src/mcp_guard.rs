@@ -444,6 +444,8 @@ pub(crate) struct McpStream {
     /// The servers the environment listed when a GET stream began.
     began_with: Vec<String>,
     body: Body,
+    /// Why the guard itself refused the caller, for the record of it.
+    refused: Option<&'static str>,
 }
 
 impl McpStream {
@@ -457,7 +459,13 @@ impl McpStream {
             call: None,
             began_with: Vec::new(),
             body: Body::Pass,
+            refused: None,
         }
+    }
+
+    /// Why the guard refused the caller, once.
+    pub(crate) fn take_refused(&mut self) -> Option<&'static str> {
+        self.refused.take()
     }
 
     /// Why the stream may not go on, if a server it needs is gone: one it
@@ -510,10 +518,17 @@ impl McpStream {
             [] => {}
             [bound] => match unbind(&guard.subject_key, &self.env, self.caller.user, bound) {
                 Some(id) => set.push(("mcp-session-id", id.to_owned())),
-                None => return Step::Last(not_found()),
+                None => {
+                    // The session is someone else's, or no session of ours.
+                    self.refused = Some("wrong_person");
+                    return Step::Last(not_found());
+                }
             },
             // Two of them: refuse rather than guess.
-            _ => return Step::Last(not_found()),
+            _ => {
+                self.refused = Some("invalid_request");
+                return Step::Last(not_found());
+            }
         }
         if self.http_method == "POST" {
             // The body may be changed, which the length would then give away.

@@ -869,10 +869,10 @@ impl Store {
         // (D338). A check goes this far so it answers as the save would.
         let over = crate::key_limits::over_cap(&mut tx, &[id]).await?;
         if !over.is_empty() {
-            return Err(StoreError::Validation(vec![FieldError::new(
-                "mcp_servers",
-                crate::key_limits::refused(&over),
-            )]));
+            return Err(StoreError::Validation(vec![
+                FieldError::new("mcp_servers", crate::key_limits::refused(&over))
+                    .coded("key_limits"),
+            ]));
         }
         if matches!(mode, Save::Check) {
             // Dropped, the transaction rolls back: nothing was written.

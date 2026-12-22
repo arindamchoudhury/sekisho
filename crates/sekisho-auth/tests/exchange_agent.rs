@@ -451,3 +451,21 @@ async fn issuing_a_delegated_token_is_audited_and_a_refusal_is_not() {
     assert_eq!(event["expires_at"], claims.exp.to_string());
     assert!(!event.values().any(|v| v.contains(&token)), "{event:?}");
 }
+
+#[tokio::test]
+async fn a_refused_delegation_is_recorded() {
+    let w = world().await;
+    let refused = exchange(&w.t, &ask(&w.cli.access, "no-such-bot", "dev")).await;
+    assert_refused(&refused, "invalid_target");
+
+    let rows = w.t.audit_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let row = &rows[0];
+    assert_eq!(row.event, "token.exchange_refused");
+    assert_eq!(row.reason.as_deref(), Some("delegation_refused"));
+    assert_eq!(row.actor_id, Some(w.ada));
+    assert_eq!(row.credential_kind.as_deref(), Some("session"));
+    for hidden in [w.cli.access.as_str(), "no-such-bot"] {
+        assert!(!row.text.contains(hidden), "{}", row.text);
+    }
+}

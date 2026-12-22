@@ -910,9 +910,11 @@ async fn auth_snapshot_lists_people() {
     assert!(user(bob.id).access.disabled);
     assert!(user(carol.id).admin_mark);
     assert_eq!(snap.users.len(), 3);
+    let data_team = store.get_environment(&env("data-team")).await.unwrap().id;
     assert_eq!(
         snap.environments,
         [EnvAccess {
+            id: data_team,
             name: env("data-team"),
             access_groups: vec!["data".into()],
             owner: Some(ada.id),

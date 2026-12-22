@@ -20,6 +20,7 @@ mod exchange;
 pub mod local;
 mod oauth;
 pub mod pages;
+pub mod refusals;
 mod registration;
 pub mod revalidate;
 pub mod sweep;
@@ -33,6 +34,7 @@ use ipnet::IpNet;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_hooks::cache::AuthCache;
 use sekisho_store::Store;
+use sekisho_store::audit::AuditWriter;
 use time::OffsetDateTime;
 use url::Url;
 
@@ -64,6 +66,8 @@ pub struct AuthState {
     pub connections: sekisho_mcp::McpState,
     /// The servers a person can connect while approving an MCP client.
     pub consent_servers: Arc<dyn consent::ConsentServers>,
+    /// Where refusals are recorded (D354).
+    pub audit: AuditWriter,
 }
 
 /// One per replica: metadata documents, registration's limits and the

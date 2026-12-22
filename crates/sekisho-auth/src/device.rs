@@ -10,7 +10,7 @@
 
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::Response;
 use sekisho_core::keys::{hash_secret, random_secret, verify_secret};
 use sekisho_store::{DEVICE_CODE_LIFETIME, Device, DevicePoll, StoreError};
@@ -21,6 +21,7 @@ use crate::AuthState;
 use crate::clients::{self, Client, DEVICE_CODE};
 use crate::oauth::{DexAnswer, Params, finish_sign_in, to_dex};
 use crate::pages::{self, escape};
+use crate::refusals::{ACCESS_REFUSED, AUTH_REFUSED, Refusals};
 use crate::tokens::client_of;
 use crate::tokens::{
     form as form_params, invalid_grant, invalid_request, invalid_target, no_store, oauth_error,
@@ -61,17 +62,25 @@ fn unknown_code(state: &AuthState) -> Response {
 pub(crate) async fn device_authorization(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
     let params = match form_params(&headers, &body) {
         Ok(params) => params,
         Err(why) => return invalid_request(&why),
     };
+    let refusals = Refusals::new(&state, &headers, &extensions);
     let client = match client_of(&state, &params).await {
         Ok(client) => client,
-        Err(refusal) => return *refusal,
+        Err(refusal) => {
+            refusals.unknown_client(refusal.status()).await;
+            return *refusal;
+        }
     };
     if !client.allows(DEVICE_CODE) {
+        refusals
+            .record(ACCESS_REFUSED, "unauthorized_client", None, None)
+            .await;
         return oauth_error(StatusCode::BAD_REQUEST, "unauthorized_client", None);
     }
     // Only the CLI has this flow, and its tokens are for no one resource.
@@ -346,7 +355,12 @@ pub(crate) async fn finish(
 }
 
 /// The token endpoint's device grant (RFC 8628 section 3.4).
-pub(crate) async fn redeem(state: &AuthState, client: &Client, params: &Params) -> Response {
+pub(crate) async fn redeem(
+    state: &AuthState,
+    refusals: &Refusals<'_>,
+    client: &Client,
+    params: &Params,
+) -> Response {
     let Some(device_code) = params.get("device_code") else {
         return invalid_request("device_code is missing");
     };
@@ -371,14 +385,25 @@ pub(crate) async fn redeem(state: &AuthState, client: &Client, params: &Params) 
             return oauth_error(StatusCode::BAD_REQUEST, "access_denied", None);
         }
         Ok(DevicePoll::Expired) => {
+            refusals.record(AUTH_REFUSED, "expired", None, None).await;
             return oauth_error(StatusCode::BAD_REQUEST, "expired_token", None);
         }
-        Ok(DevicePoll::Unknown) => return invalid_grant(),
+        Ok(DevicePoll::Unknown) => {
+            refusals
+                .record(AUTH_REFUSED, "invalid_grant", None, None)
+                .await;
+            return invalid_grant();
+        }
         Err(e) => return server_error(&e),
     };
     match state.store.user(&user).await {
         Ok(found) if found.disabled_at.is_none() => {}
-        Ok(_) | Err(StoreError::NotFound) => return invalid_grant(),
+        Ok(_) | Err(StoreError::NotFound) => {
+            refusals
+                .record(AUTH_REFUSED, "user_disabled", Some(user), None)
+                .await;
+            return invalid_grant();
+        }
         Err(e) => return server_error(&e),
     }
     let (session, refresh_token) = match state.store.create_session(user, &client.id, now).await {

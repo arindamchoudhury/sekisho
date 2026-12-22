@@ -172,6 +172,13 @@ and agent routes alike.
 Once a request passes Sekisho's checks, any error comes from agentgateway
 or the provider, as agentgateway relays it.
 
+Sekisho [records](audit.md) the requests it refuses, on this route and on
+the MCP and agent routes, with the reason and without any credential. What
+agentgateway refuses by itself
+[isn't recorded](audit.md#what-isnt-recorded), nor are some other refusals.
+agentgateway's access log writes each request's path without its query, so
+a key put in `?key=` isn't logged there.
+
 If Sekisho's hooks can't be reached, agentgateway refuses requests, unless
 an operator chose otherwise ([`SEKISHO_HOOKS_FAIL_OPEN`](running.md#settings)).
 That setting never applies to MCP or A2A requests: there the check is also

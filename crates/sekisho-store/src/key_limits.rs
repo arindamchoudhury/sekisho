@@ -384,13 +384,16 @@ pub(crate) async fn resolve(
                 limit = %MAX_TOOLS_HEADER,
                 "a key's limits would make a list of tools past the cap"
             );
-            return Err(StoreError::Validation(vec![FieldError::new(
-                "limits.tools",
-                format!(
-                    "the lists name more than the {} KiB a key's tools may take",
-                    MAX_TOOLS_HEADER / 1024
-                ),
-            )]));
+            return Err(StoreError::Validation(vec![
+                FieldError::new(
+                    "limits.tools",
+                    format!(
+                        "the lists name more than the {} KiB a key's tools may take",
+                        MAX_TOOLS_HEADER / 1024
+                    ),
+                )
+                .coded("key_limits"),
+            ]));
         }
     }
     Ok(limits)

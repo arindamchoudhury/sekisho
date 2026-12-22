@@ -895,13 +895,17 @@ impl Store {
         if let Some((environment, size)) = longest_header(&mut tx, agent_id, &access).await?
             && size > MAX_TOOLS_HEADER
         {
-            return Err(invalid(
-                "tool",
-                format!(
-                    "this would make the tool list of a key of this agent in {environment} {size} \
-                     bytes, past the {MAX_TOOLS_HEADER} allowed; narrow the key's tools first"
-                ),
-            ));
+            return Err(StoreError::Validation(vec![
+                FieldError::new(
+                    "tool",
+                    format!(
+                        "this would make the tool list of a key of this agent in {environment} \
+                         {size} bytes, past the {MAX_TOOLS_HEADER} allowed; narrow the key's \
+                         tools first"
+                    ),
+                )
+                .coded("key_limits"),
+            ]));
         }
         let grant = read_grant(&mut tx, agent_id, entry_id, tool).await?;
         notify(&mut tx, ChangeKind::Agents).await?;

@@ -127,7 +127,8 @@ one is audited as `delegated_token.issued`, with the `jti`.
 Every refusal is the same `invalid_target` answer with the same words, so it
 tells nothing about which agents exist: you don't hold Run, the agent or
 environment isn't there, either may not use the environment, or the agent is
-disabled. `resource` can't be sent with `agent`. A subject token that is no
+disabled. Sekisho [records](audit.md) the refusal.
+`resource` can't be sent with `agent`. A subject token that is no
 longer valid, or a person who is disabled, is `invalid_request` as above.
 Ending the session ends the token within seconds, on every request.
 

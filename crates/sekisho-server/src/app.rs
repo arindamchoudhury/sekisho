@@ -24,6 +24,7 @@ use sekisho_gateway::{HookTargets, RenderOptions, build_snapshot, render, valida
 use sekisho_hooks::cache::AuthCache;
 use sekisho_mcp::McpState;
 use sekisho_outbound::{Outbound, OwnAddresses};
+use sekisho_store::audit::AuditWriter;
 use sekisho_store::{ChangeKind, Store, StoreError};
 use time::OffsetDateTime;
 use tokio::sync::watch;
@@ -108,6 +109,9 @@ struct Inner {
     stopping: watch::Sender<bool>,
     catalog: CatalogSettings,
     gateway_url: Url,
+    /// Where refusals are recorded (D354).
+    audit: AuditWriter,
+    trusted_proxies: Vec<IpNet>,
 }
 
 impl AppState {
@@ -117,6 +121,7 @@ impl AppState {
         settings: Settings,
         cache: Arc<AuthCache>,
         dex: Arc<dyn Dex>,
+        audit: AuditWriter,
     ) -> Self {
         let bootstrap_sha256 = hash_secret(&settings.bootstrap_token);
         // By name here; `start_mcp_upkeep` adds what the names resolve to.
@@ -127,7 +132,8 @@ impl AppState {
             Outbound::new(settings.catalog.allow_plain_http),
             settings.public_url.clone(),
             Arc::new(own),
-        );
+        )
+        .with_audit(audit.clone());
         let auth = AuthState {
             consent_servers: Arc::new(EnvironmentServers(connections.clone())),
             connections,
@@ -140,7 +146,8 @@ impl AppState {
             bootstrap_check: Arc::default(),
             clock: Arc::new(OffsetDateTime::now_utc),
             access_lifetime: settings.access_token_lifetime,
-            mcp: Arc::new(McpSignIn::new(settings.trusted_proxies, false)),
+            mcp: Arc::new(McpSignIn::new(settings.trusted_proxies.clone(), false)),
+            audit: audit.clone(),
         };
         Self {
             inner: Arc::new(Inner {
@@ -159,6 +166,8 @@ impl AppState {
                 stopping: watch::channel(false).0,
                 catalog: settings.catalog,
                 gateway_url: settings.gateway_url,
+                audit,
+                trusted_proxies: settings.trusted_proxies,
             }),
         }
     }
@@ -213,6 +222,14 @@ impl AppState {
 
     pub(crate) fn cache(&self) -> &AuthCache {
         &self.inner.auth.cache
+    }
+
+    pub(crate) fn audit(&self) -> &AuditWriter {
+        &self.inner.audit
+    }
+
+    pub(crate) fn trusted_proxies(&self) -> &[IpNet] {
+        &self.inner.trusted_proxies
     }
 
     pub(crate) fn dex(&self) -> &dyn Dex {

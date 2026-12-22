@@ -145,13 +145,15 @@ pub async fn setup_with(access_lifetime: time::Duration) -> T {
         let now = Arc::clone(&now);
         Arc::new(move || *now.lock().unwrap())
     };
+    let audit = sekisho_store::audit::AuditWriter::start((*store).clone(), 1_000).0;
     let connections = sekisho_mcp::McpState::new(
         (*store).clone(),
         sb.clone(),
         sekisho_outbound::Outbound::new(true),
         Url::parse(ISSUER).unwrap(),
         Arc::default(),
-    );
+    )
+    .with_audit(audit.clone());
     let state = AuthState {
         connections,
         store: (*store).clone(),
@@ -165,6 +167,7 @@ pub async fn setup_with(access_lifetime: time::Duration) -> T {
         access_lifetime,
         mcp: Arc::new(sekisho_auth::McpSignIn::new(Vec::new(), false)),
         consent_servers: Arc::new(sekisho_auth::consent::NoServers),
+        audit,
     };
     T {
         app: sekisho_auth::router(state.clone()),
@@ -198,6 +201,12 @@ impl T {
             headers,
             body,
         }
+    }
+
+    /// The audit records written so far.
+    pub async fn audit_rows(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
+        self.state.audit.flush().await;
+        sekisho_testkit::audit::rows(self.store.pool()).await
     }
 
     pub async fn get(&self, uri: &str) -> Reply {

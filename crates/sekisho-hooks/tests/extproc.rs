@@ -77,6 +77,7 @@ struct Rig {
     tallies: Tallies,
     /// The guard's streams, for a shutdown.
     drain: Drain,
+    audit: sekisho_store::audit::AuditWriter,
 }
 
 async fn rig() -> Rig {
@@ -116,9 +117,11 @@ async fn rig() -> Rig {
     let clock_now = Arc::clone(&now);
     let tallies = Tallies::new();
     let drain = Drain::new();
+    let audit = sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0;
     let guard = StreamGuard {
         cache: Arc::clone(&cache),
         store: store.clone(),
+        audit: audit.clone(),
         clock: Arc::new(move || *clock_now.lock().unwrap()),
         tallies: tallies.clone(),
         drain: drain.clone(),
@@ -148,6 +151,7 @@ async fn rig() -> Rig {
         key: key.id,
         tallies,
         drain,
+        audit,
     }
 }
 
@@ -845,4 +849,40 @@ async fn an_mcp_endpoint_takes_only_its_own_tokens_and_keys() {
         answer.immediate_body(),
         serde_json::json!({ "error": "not_found", "reason": "no_such_agent" })
     );
+}
+
+/// A stream cut after the gateway let its request in is recorded, with the
+/// request's ID; one refused as it opens has none yet.
+#[tokio::test]
+async fn a_cut_stream_and_a_refused_one_are_recorded() {
+    let rig = rig().await;
+    let token = format!("Bearer {}", rig.token);
+    let (tx, mut out) = open_stream(&rig, Some(&token), true).await;
+    let id = request_id(&next(&mut out).await.unwrap());
+    rig.store.revoke_key(&rig.key).await.unwrap();
+    wait_cache(&rig, "revocation", |c| c.key(&rig.key).unwrap().revoked).await;
+    send_body_chunk(&tx, b"data: b\n\n").await;
+    assert_eq!(next(&mut out).await.unwrap().immediate_status(), 403);
+    rig.audit.flush().await;
+    let rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.event, "auth.refused");
+    assert_eq!(row.reason.as_deref(), Some("revoked"));
+    assert_eq!(row.actor_id, Some(rig.alice));
+    assert_eq!(row.credential_id.as_deref(), Some(rig.key.as_str()));
+    assert_eq!(row.route.as_deref(), Some("model"));
+    assert_eq!(row.request_id.as_deref(), Some(id.as_str()));
+    assert_eq!(row.client_address, None);
+
+    let (_tx, mut out) = open_stream(&rig, Some("Bearer junk-4711"), true).await;
+    assert_eq!(next(&mut out).await.unwrap().immediate_status(), 403);
+    rig.audit.flush().await;
+    let rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[1].actor_kind, "anonymous");
+    assert_eq!(rows[1].request_id, None);
+    for row in &rows {
+        assert!(!row.text.contains("4711"), "{}", row.text);
+    }
 }

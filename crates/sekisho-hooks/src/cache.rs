@@ -64,6 +64,8 @@ pub struct CachedUser {
     pub access: Access,
     /// The admin's mark only; admin groups are applied by the server.
     pub admin_mark: bool,
+    /// As a record names them: a person's email, an agent's name.
+    pub name: String,
     /// The agent's name when this user is an agent (D334) and not a person:
     /// an agent never holds a level on an agent and is never an admin.
     pub agent: Option<String>,
@@ -83,6 +85,7 @@ impl CachedUser {
 /// What the hooks need to know about an environment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachedEnvironment {
+    pub id: Uuid,
     pub name: EnvName,
     pub access_groups: Vec<String>,
     pub owner: Option<Uuid>,
@@ -264,6 +267,7 @@ impl AuthCache {
                 .into_iter()
                 .map(|e| {
                     let cached = CachedEnvironment {
+                        id: e.id,
                         name: e.name.clone(),
                         access_groups: e.access_groups,
                         owner: e.owner,
@@ -285,6 +289,7 @@ impl AuthCache {
                         access: u.access,
                         admin_mark: u.admin_mark,
                         agent: u.agent,
+                        name: u.name,
                     };
                     (u.id, cached)
                 })
@@ -429,6 +434,7 @@ impl AuthCache {
             access: user.access(),
             admin_mark: user.admin,
             agent: user.agent.then(|| user.name.clone()),
+            name: if user.agent { user.name } else { user.email },
         };
         self.loaded
             .lock()

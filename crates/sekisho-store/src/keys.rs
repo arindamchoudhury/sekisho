@@ -71,6 +71,7 @@ impl EnvKey {
 /// An environment as the auth cache needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnvAccess {
+    pub id: Uuid,
     pub name: EnvName,
     pub access_groups: Vec<String>,
     pub owner: Option<Uuid>,
@@ -462,6 +463,7 @@ impl Store {
                     a2a_agents.insert(name, list);
                 }
                 Ok(EnvAccess {
+                    id,
                     models: models.remove(&name).unwrap_or_default(),
                     name: EnvName::parse(&name)
                         .map_err(|_| bad_column("environment name", &name))?,

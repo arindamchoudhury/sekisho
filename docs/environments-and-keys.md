@@ -504,7 +504,9 @@ at three places:
   back to the catalog and a quarantine that is lifted are held back the
   same way: the entry keeps its last version (or stays removed or
   quarantined), and the refusal says why. Narrow or revoke those keys
-  first. Each refusal is in the audit log as `key_limits.refused`.
+  first. Each refusal is written to the server's log as `key_limits.refused`;
+  one that answers a request to the API is also [recorded](audit.md), as
+  `access.refused` with the reason `key_limits`.
 - The gateway refuses a request whose list has grown past it anyway (403
   `forbidden`, `reason` `limits_too_large`; for an agent's key, `agent_tools_too_many`, whose message names the agent's allowed tools).
 

@@ -23,7 +23,7 @@ use axum::response::Response;
 use sekisho_core::delegated_token::{DelegatedClaims, issue as issue_delegated};
 use sekisho_core::names::{AgentName, EnvName};
 use sekisho_core::routes::parse_mcp_resource;
-use sekisho_core::session_token::{SessionClaims, issue, verify};
+use sekisho_core::session_token::{SessionClaims, TokenError, issue, verify};
 use sekisho_store::StoreError;
 use serde_json::json;
 use time::OffsetDateTime;
@@ -33,6 +33,7 @@ use crate::AuthState;
 use crate::clients::CLI;
 use crate::consent::may_use;
 use crate::oauth::Params;
+use crate::refusals::{EXCHANGE_REFUSED, Refusals};
 use crate::tokens::{invalid_request, no_store, oauth_error, server_error, signing_key};
 
 pub const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -55,7 +56,11 @@ fn not_this_target() -> Response {
 }
 
 /// The exchange, once the client is known to be the CLI.
-pub(crate) async fn redeem(state: &AuthState, params: &Params) -> Response {
+pub(crate) async fn redeem(
+    state: &AuthState,
+    refusals: &Refusals<'_>,
+    params: &Params,
+) -> Response {
     if params.get("subject_token_type") != Some(ACCESS_TOKEN) {
         return invalid_request("subject_token_type must be an access token");
     }
@@ -84,25 +89,30 @@ pub(crate) async fn redeem(state: &AuthState, params: &Params) -> Response {
     // `agent` and `environment` ask for a delegated token (D342): a person
     // works as an agent. Everything else here asks for one MCP endpoint's.
     if params.get("agent").is_some() || params.get("environment").is_some() {
-        return redeem_delegated(state, params, subject).await;
+        return redeem_delegated(state, refusals, params, subject).await;
     }
     let resource = match params.resource() {
         Ok(Some(resource)) => resource,
         Ok(None) => return invalid_request("resource is missing: name one MCP endpoint"),
-        Err(()) => return not_this_target(),
+        Err(()) => return no_such_endpoint(refusals).await,
     };
     let Some(env) = parse_mcp_resource(state.cache.gateway_url(), resource) else {
-        return not_this_target();
+        return no_such_endpoint(refusals).await;
     };
 
     let now = state.now();
-    let (claims, user, _) = match live_subject(state, subject, now).await {
+    let (claims, user, session) = match live_subject(state, refusals, subject, now).await {
         Ok(live) => live,
         Err(refused) => return *refused,
     };
     match may_use(&state.store, user, &env).await {
         Ok(true) => {}
-        Ok(false) => return not_this_target(),
+        Ok(false) => {
+            refusals
+                .record(EXCHANGE_REFUSED, "no_access", Some(user), Some(session))
+                .await;
+            return not_this_target();
+        }
         Err(e) => return server_error(&e),
     }
 
@@ -130,12 +140,22 @@ pub(crate) async fn redeem(state: &AuthState, params: &Params) -> Response {
     )
 }
 
+/// A refusal of what was asked for, before the subject token is read: the
+/// record names nobody.
+async fn no_such_endpoint(refusals: &Refusals<'_>) -> Response {
+    refusals
+        .record(EXCHANGE_REFUSED, "invalid_target", None, None)
+        .await;
+    not_this_target()
+}
+
 /// The CLI's own session token for Sekisho, still good: not an endpoint's, a
 /// delegated, a caller or a subject token, nor another client's; its session
 /// open and its person enabled, as the store has them now rather than the
 /// hooks' cache. Gives the claims, the person, and the session.
 async fn live_subject(
     state: &AuthState,
+    refusals: &Refusals<'_>,
     subject: &str,
     now: OffsetDateTime,
 ) -> Result<(SessionClaims, Uuid, Uuid), Box<Response>> {
@@ -145,20 +165,45 @@ async fn live_subject(
         &state.issuer(),
         now,
     ) {
-        Ok(claims) if claims.client_id == CLI => claims,
-        _ => return Err(Box::new(unusable())),
+        Ok(claims) => claims,
+        Err(error) => {
+            let reason = match error {
+                TokenError::Expired => "token_expired",
+                _ => "invalid_token",
+            };
+            refusals.record(EXCHANGE_REFUSED, reason, None, None).await;
+            return Err(Box::new(unusable()));
+        }
     };
     let (Ok(user), Ok(session)) = (claims.sub.parse::<Uuid>(), claims.sid.parse::<Uuid>()) else {
+        refusals
+            .record(EXCHANGE_REFUSED, "invalid_token", None, None)
+            .await;
         return Err(Box::new(unusable()));
     };
+    let refused = async |reason: &'static str| {
+        refusals
+            .record(EXCHANGE_REFUSED, reason, Some(user), Some(session))
+            .await;
+    };
+    if claims.client_id != CLI {
+        refused("invalid_token").await;
+        return Err(Box::new(unusable()));
+    }
     match state.store.session_live(&session, &user, now).await {
         Ok(true) => {}
-        Ok(false) => return Err(Box::new(unusable())),
+        Ok(false) => {
+            refused("session_ended").await;
+            return Err(Box::new(unusable()));
+        }
         Err(e) => return Err(Box::new(server_error(&e))),
     }
     match state.store.user(&user).await {
         Ok(person) if person.disabled_at.is_none() => {}
-        Ok(_) | Err(StoreError::NotFound) => return Err(Box::new(unusable())),
+        Ok(_) | Err(StoreError::NotFound) => {
+            refused("user_disabled").await;
+            return Err(Box::new(unusable()));
+        }
         Err(e) => return Err(Box::new(server_error(&e))),
     }
     Ok((claims, user, session))
@@ -183,7 +228,12 @@ fn not_this_agent() -> Response {
 /// never past the token it came from. It names both, so the agent's spend and
 /// the person's part are both recorded. The agent's rules apply: the person's
 /// wider access is not carried over.
-async fn redeem_delegated(state: &AuthState, params: &Params, subject: &str) -> Response {
+async fn redeem_delegated(
+    state: &AuthState,
+    refusals: &Refusals<'_>,
+    params: &Params,
+    subject: &str,
+) -> Response {
     if params.get("resource").is_some() {
         return invalid_request("name the agent and environment, not a resource");
     }
@@ -191,16 +241,27 @@ async fn redeem_delegated(state: &AuthState, params: &Params, subject: &str) -> 
         return invalid_request("name both the agent and the environment");
     };
     let now = state.now();
-    let (claims, person, session) = match live_subject(state, subject, now).await {
+    let (claims, person, session) = match live_subject(state, refusals, subject, now).await {
         Ok(live) => live,
         Err(refused) => return *refused,
     };
+    let refused = async || {
+        refusals
+            .record(
+                EXCHANGE_REFUSED,
+                "delegation_refused",
+                Some(person),
+                Some(session),
+            )
+            .await;
+        not_this_agent()
+    };
     let (Ok(name), Ok(env)) = (AgentName::parse(agent), EnvName::parse(environment)) else {
-        return not_this_agent();
+        return refused().await;
     };
     let agent = match state.store.agent(&name).await {
         Ok(agent) => agent,
-        Err(StoreError::NotFound) => return not_this_agent(),
+        Err(StoreError::NotFound) => return refused().await,
         Err(e) => return server_error(&e),
     };
     // The one judgment every route makes on each request: Run on the agent,
@@ -213,17 +274,17 @@ async fn redeem_delegated(state: &AuthState, params: &Params, subject: &str) -> 
         (Ok(person), Ok(agent)) => (person, agent),
         (Err(e), _) | (_, Err(e)) => return server_error(&e),
     }) else {
-        return not_this_agent();
+        return refused().await;
     };
     let Some(env) = state.cache.environment(&env) else {
-        return not_this_agent();
+        return refused().await;
     };
     if state
         .cache
         .delegation_refusal(&person_user, &agent_user, &env)
         .is_some()
     {
-        return not_this_agent();
+        return refused().await;
     }
 
     let key = match signing_key(state, now).await {

@@ -20,6 +20,7 @@ use sekisho_core::access::can_use;
 use sekisho_core::names::EnvName;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_outbound::{Outbound, OwnAddresses};
+use sekisho_store::audit::AuditWriter;
 use sekisho_store::{ConnectionInfo, EnvServer, ServerSignIn, Store, StoreError};
 use time::OffsetDateTime;
 use url::Url;
@@ -38,6 +39,8 @@ pub struct McpState {
     pub public_url: Url,
     /// Where Sekisho itself answers: no server may be there.
     pub own: Arc<OwnAddresses>,
+    /// Where refusals are recorded; nothing is without it.
+    audit: Option<AuditWriter>,
     /// One dynamic registration at a time on this replica.
     registering: Arc<tokio::sync::Mutex<()>>,
 }
@@ -57,7 +60,14 @@ impl McpState {
             public_url,
             own,
             registering: Arc::default(),
+            audit: None,
         }
+    }
+
+    /// The same, recording what it refuses (D359).
+    pub fn with_audit(mut self, audit: AuditWriter) -> Self {
+        self.audit = Some(audit);
+        self
     }
 
     /// The public URL of one of Sekisho's paths.

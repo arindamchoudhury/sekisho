@@ -197,6 +197,7 @@ struct Rig {
     cli: String,
     /// The same session, bound to the environment's MCP endpoint.
     mcp: String,
+    audit: sekisho_store::audit::AuditWriter,
 }
 
 async fn rig() -> Rig {
@@ -258,6 +259,7 @@ async fn rig_with(admin_groups: &[&str]) -> Rig {
     .unwrap();
     cache.spawn_refresh(store.clone());
     let clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync> = Arc::new(OffsetDateTime::now_utc);
+    let audit = sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0;
     let state = HooksState {
         cache: Arc::clone(&cache),
         store: store.clone(),
@@ -269,7 +271,7 @@ async fn rig_with(admin_groups: &[&str]) -> Rig {
         a2a: A2aAuthz {
             signer: CallerSigner::new(secret_box.clone()),
         },
-        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+        audit: audit.clone(),
         trusted_proxies: Vec::new().into(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -280,6 +282,7 @@ async fn rig_with(admin_groups: &[&str]) -> Rig {
     let guard = StreamGuard {
         cache: Arc::clone(&cache),
         store: store.clone(),
+        audit: audit.clone(),
         clock,
         tallies: Tallies::new(),
         drain: Drain::new(),
@@ -313,6 +316,7 @@ async fn rig_with(admin_groups: &[&str]) -> Rig {
         ben_token,
         cli,
         mcp,
+        audit,
     }
 }
 
@@ -510,6 +514,46 @@ async fn each_refusal_says_why() {
                 .as_str()
                 .is_some_and(|m| !m.is_empty())
         );
+    }
+}
+
+/// Each refusal is a row (D359), with the caller and the reason. A key spelled
+/// another way is an `auth.refused` (D332); the rest are `access.refused`.
+#[tokio::test]
+async fn a_refused_call_is_recorded() {
+    let rig = rig().await;
+    let respelled = br#"{"method":"GetTask","Params":{"id":"anas-4711"}}"#.to_vec();
+    let unknown = json!({"jsonrpc": "2.0", "id": 1, "method": "Frobnicate-4711"});
+    post_raw(&rig, "weather", Some(&rig.ana_token), respelled).await;
+    post(&rig, "weather", Some(&rig.ana_token), &unknown).await;
+    // An agent that isn't there is the client's own word: one kind of row.
+    for agent in ["nosuch-1", "nosuch-2"] {
+        let reply = post(&rig, agent, Some(&rig.ana_token), &unknown).await;
+        assert_eq!(reply.status, 404);
+    }
+    rig.audit.flush().await;
+    let rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| (r.event.as_str(), r.reason.as_deref().unwrap(), r.count))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("auth.refused", "respelled_key", 1),
+            ("access.refused", "method_not_allowed", 1),
+            ("access.refused", "not_found", 2),
+        ]
+    );
+    let secret = rig.ana_token.splitn(3, '_').nth(2).unwrap();
+    for row in rows {
+        assert_eq!(row.actor_id, Some(rig.ana));
+        assert_eq!(row.credential_id.as_deref(), Some(rig.ana_key.as_str()));
+        assert_eq!(row.environment_name.as_deref(), Some("data-team"));
+        assert_eq!(row.route.as_deref(), Some("a2a"));
+        for hidden in [secret, "4711", "nosuch"] {
+            assert!(!row.text.contains(hidden), "{}", row.text);
+        }
     }
 }
 

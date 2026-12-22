@@ -58,7 +58,8 @@ request to the agent, not per call: a `sekisho_ask_<agent>` tool call sends
 the message and may then send more requests for the task, each its own event.
 The event is written when the request has passed every check and is about to
 be passed on, so a refused request gets
-none. No token or secret is in it.
+none: it is [recorded](audit.md) as a refusal instead. No token or secret is
+in it.
 
 ### The card Sekisho serves
 

@@ -15,6 +15,10 @@ config:
 gateways:
   sekisho:
     port: 3000
+frontendPolicies:
+  accessLog:
+    add:
+      http.path: default(metadata.sekisho_path, request.path)
 llm:
   gateways: sekisho
   pathPrefix: /env
@@ -182,6 +186,7 @@ llm:
         - x-sekisho-mcp-tools
         metadata:
           sekisho_env: request.path.split("/")[2]
+          sekisho_path: request.path
   providers:
   - name: anthropic
     provider: anthropic

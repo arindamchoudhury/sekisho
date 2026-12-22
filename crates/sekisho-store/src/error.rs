@@ -5,6 +5,9 @@ use sekisho_core::secret_box::SecretError;
 pub struct FieldError {
     pub field: String,
     pub message: String,
+    /// The refusal's reason code (D359), where the store refused the write for
+    /// what it would let a key do; the server records those.
+    pub code: Option<&'static str>,
 }
 
 impl FieldError {
@@ -12,7 +15,13 @@ impl FieldError {
         Self {
             field: field.into(),
             message: message.into(),
+            code: None,
         }
+    }
+
+    pub(crate) fn coded(mut self, code: &'static str) -> Self {
+        self.code = Some(code);
+        self
     }
 }
 

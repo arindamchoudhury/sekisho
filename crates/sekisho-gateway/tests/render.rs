@@ -420,7 +420,10 @@ fn client_headers_never_choose_the_environment() {
             ":path": "request.pathAndQuery.regexReplace(\"^/env/[a-z0-9-]+/(anthropic|openai|gemini)/\", \"/env/\")",
         })
     );
-    assert_eq!(request["metadata"], json!({ "sekisho_env": env_from_path }));
+    assert_eq!(
+        request["metadata"],
+        json!({ "sekisho_env": env_from_path, "sekisho_path": "request.path" })
+    );
     // Nothing reads a client header but the hook's copy of `X-Forwarded-For`.
     let mut rest = p.clone();
     rest["extAuthz"]["protocol"]["http"]["addRequestHeaders"]
@@ -1384,4 +1387,21 @@ fn a_base_url_agentgateway_cannot_read_is_left_out() {
     for leaked in ["10.0.0.256", "169.254.169.254"] {
         assert!(!y.contains(leaked), "{leaked} in {y}");
     }
+}
+
+/// agentgateway's access log writes each request's path with its query, and
+/// a query can carry a key (`?key=`, as Gemini's API takes one). The log gets
+/// the path alone: the one a route kept before rewriting it, else
+/// `request.path`, which has no query.
+#[test]
+fn the_access_log_writes_the_path_without_its_query() {
+    let doc = rendered(&fixtures::basic());
+    assert_eq!(
+        doc["frontendPolicies"]["accessLog"]["add"],
+        json!({ "http.path": "default(metadata.sekisho_path, request.path)" })
+    );
+    assert_eq!(
+        policies(&doc)["transformations"]["request"]["metadata"]["sekisho_path"],
+        "request.path"
+    );
 }

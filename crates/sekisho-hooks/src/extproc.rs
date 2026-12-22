@@ -24,12 +24,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::{HeaderMap, HeaderValue};
 use prost_types::value::Kind;
 use sekisho_a2a::rules::A2aVersion;
+use sekisho_core::TOOL_HEADER;
+use sekisho_core::audit::EnvRef;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::routes::{RouteKind, mcp_resource};
-use sekisho_proto::common::{HeaderValue, HeaderValueOption, HttpStatus};
+use sekisho_proto::common::{HeaderValue as ProtoHeaderValue, HeaderValueOption, HttpStatus};
 use sekisho_proto::ext_proc::body_mutation::Mutation;
 use sekisho_proto::ext_proc::external_processor_server::ExternalProcessor;
 use sekisho_proto::ext_proc::processing_request::Request as Message;
@@ -39,6 +42,7 @@ use sekisho_proto::ext_proc::{
     HttpHeaders, ImmediateResponse, ProcessingRequest, ProcessingResponse, StreamedBodyResponse,
     TrailersResponse,
 };
+use sekisho_store::audit::AuditWriter;
 use sekisho_store::{EnvAgent, Store};
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
@@ -48,7 +52,9 @@ use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
 use crate::a2a_guard::{A2aStream, Step as A2aStep};
+use crate::authz::{Who, record_stream_refusal};
 use crate::cache::AuthCache;
+use crate::context::{RequestContext, request_context};
 use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate, refusal};
 use crate::drain::Drain;
 use crate::mcp_guard::{Caller, McpGuard, McpStream, Step};
@@ -71,6 +77,8 @@ pub struct StreamGuard {
     pub drain: Drain,
     /// What the MCP routes need.
     pub mcp: McpGuard,
+    /// Where refusals are recorded.
+    pub audit: AuditWriter,
 }
 
 #[tonic::async_trait]
@@ -89,6 +97,7 @@ impl ExternalProcessor for StreamGuard {
             clock: Arc::clone(&self.clock),
             tallies: self.tallies.clone(),
             mcp: self.mcp.clone(),
+            audit: self.audit.clone(),
         };
         self.drain
             .spawn_stream(guard(inbound, tx, shared, self.drain.streams_ending()));
@@ -160,6 +169,64 @@ fn stopped(
     }
 }
 
+/// What a stream showed of its request and sender when it opened, for the
+/// record of a refusal.
+struct Seen {
+    context: RequestContext,
+    environment: Option<EnvRef>,
+    who: Who,
+}
+
+impl Seen {
+    /// `request` is the request's ID, where the guard has given it one.
+    fn record(
+        &self,
+        audit: &AuditWriter,
+        reason: &'static str,
+        request: Option<&OpenTally>,
+        now: OffsetDateTime,
+    ) {
+        record_stream_refusal(
+            audit,
+            reason,
+            &self.context,
+            self.who.clone(),
+            self.environment.clone(),
+            request.map(|tally| tally.id.clone()),
+            now,
+        );
+    }
+}
+
+/// The request's client, from the headers the audit reads. `ext_proc` is told
+/// no peer address, so whatever the request says about one is left out.
+fn stream_context(headers: &HttpHeaders, route: &'static str) -> RequestContext {
+    let mut map = HeaderMap::new();
+    for name in [
+        "user-agent",
+        TOOL_HEADER,
+        "x-claude-code-session-id",
+        "session-id",
+        "traceparent",
+    ] {
+        if let Some(value) = header(headers, name).and_then(|v| HeaderValue::from_str(&v).ok()) {
+            map.insert(name, value);
+        }
+    }
+    request_context(&map, &[], route)
+}
+
+/// The environment the request's path names, if there is one by that name.
+fn stream_environment(cache: &AuthCache, headers: &HttpHeaders) -> Option<EnvRef> {
+    let path = header(headers, ":path")?;
+    let name = path.strip_prefix("/env/")?.split(['/', '?']).next()?;
+    let env = cache.environment(&EnvName::parse(name).ok()?)?;
+    Some(EnvRef {
+        id: env.id,
+        name: env.name.to_string(),
+    })
+}
+
 /// What a stream's task takes from the service.
 struct Shared {
     cache: Arc<AuthCache>,
@@ -167,6 +234,7 @@ struct Shared {
     clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
     tallies: Tallies,
     mcp: McpGuard,
+    audit: AuditWriter,
 }
 
 async fn guard(
@@ -181,6 +249,7 @@ async fn guard(
         clock,
         tallies,
         mcp: mcp_guard,
+        audit,
     } = shared;
     let mut credential: Option<Credential> = None;
     // The key the stream came in with, for an agent call's limits (D337).
@@ -189,6 +258,8 @@ async fn guard(
     let mut mcp: Option<McpStream> = None;
     // Set for an A2A route.
     let mut a2a: Option<A2aStream> = None;
+    // Set once the request headers are read.
+    let mut seen: Option<Seen> = None;
     let mut idle = tokio::time::interval(IDLE_CHECK);
     idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Finished when this function ends, however it ends.
@@ -207,9 +278,14 @@ async fn guard(
             }
             // An MCP stream may be idle for hours: look for its end.
             _ = idle.tick(), if mcp.is_some() || a2a.is_some() => {
-                let reason = credential
+                let now = clock();
+                let stop = credential
                     .as_ref()
-                    .and_then(|c| stopped(&cache, c, clock()))
+                    .and_then(|c| stopped(&cache, c, now));
+                if let (Some(reason), Some(seen)) = (stop, &seen) {
+                    seen.record(&audit, reason, tally.as_ref(), now);
+                }
+                let reason = stop
                     .or_else(|| mcp.as_ref().and_then(|m| m.ended(&cache)))
                     .or_else(|| a2a.as_ref().and_then(|a| a.ended(&cache)));
                 if let Some(reason) = reason {
@@ -240,16 +316,22 @@ async fn guard(
             } else {
                 Delegation::Accepted
             };
-            let user = match authenticate(
-                &cache,
-                &store,
-                authorization,
-                clock(),
-                accept,
-                delegation,
-            )
-            .await
-            {
+            let now = clock();
+            let authenticated =
+                authenticate(&cache, &store, authorization, now, accept, delegation).await;
+            seen = Some(Seen {
+                context: stream_context(
+                    headers,
+                    match (&endpoint, &a2a_target) {
+                        (Some(_), _) => "mcp",
+                        (None, Some(_)) => "a2a",
+                        (None, None) => "model",
+                    },
+                ),
+                environment: stream_environment(&cache, headers),
+                who: Who::of(&cache, &authenticated, authorization, now, accept),
+            });
+            let user = match authenticated {
                 Authenticated::Key { key, owner } => {
                     caller_key = Some(key.id.clone());
                     if let Some((env, _)) = endpoint {
@@ -304,6 +386,9 @@ async fn guard(
                         Refusal::Malformed => "unknown_key",
                         other => other.reason(),
                     };
+                    if let Some(seen) = &seen {
+                        seen.record(&audit, reason, tally.as_ref(), now);
+                    }
                     let _ = tx.send(Ok(refuse(reason))).await;
                     return;
                 }
@@ -320,6 +405,9 @@ async fn guard(
                 }
                 // The agent was removed since the hook let the call in.
                 Some(A2aEndpoint::Missing) => {
+                    if let Some(seen) = &seen {
+                        seen.record(&audit, "not_found", None, now);
+                    }
                     let _ = tx
                         .send(Ok(immediate(404, "not_found", "no_such_agent")))
                         .await;
@@ -329,12 +417,17 @@ async fn guard(
             }
         }
         // Checked before every answer, so a revocation lands on the next chunk.
-        let refused = match &credential {
+        let now = clock();
+        let stop = match &credential {
             None => Some("unknown_key"),
-            Some(credential) => stopped(&cache, credential, clock()),
+            Some(credential) => stopped(&cache, credential, now),
+        };
+        if let (Some(reason), Some(seen)) = (stop, &seen) {
+            seen.record(&audit, reason, tally.as_ref(), now);
         }
-        .or_else(|| mcp.as_ref().and_then(|stream| stream.ended(&cache)))
-        .or_else(|| a2a.as_ref().and_then(|stream| stream.ended(&cache)));
+        let refused = stop
+            .or_else(|| mcp.as_ref().and_then(|stream| stream.ended(&cache)))
+            .or_else(|| a2a.as_ref().and_then(|stream| stream.ended(&cache)));
         if let Some(reason) = refused {
             let _ = tx.send(Ok(refuse(reason))).await;
             return; // ending the stream tells agentgateway nothing more comes
@@ -356,7 +449,11 @@ async fn guard(
         }
         if let Some(stream) = &mut mcp {
             // An MCP route has no spend to tally.
-            match stream.handle(&mcp_guard, &cache, message).await {
+            let step = stream.handle(&mcp_guard, &cache, message).await;
+            if let (Some(reason), Some(seen)) = (stream.take_refused(), &seen) {
+                seen.record(&audit, reason, None, clock());
+            }
+            match step {
                 Step::Send(response) => {
                     if tx.send(Ok(response)).await.is_err() {
                         return;
@@ -536,7 +633,7 @@ pub(crate) fn immediate(code: i32, error: &str, reason: &'static str) -> Process
             status: Some(HttpStatus { code }),
             headers: Some(HeaderMutation {
                 set_headers: vec![HeaderValueOption {
-                    header: Some(HeaderValue {
+                    header: Some(ProtoHeaderValue {
                         key: "content-type".into(),
                         value: "application/json".into(),
                         raw_value: Vec::new(),

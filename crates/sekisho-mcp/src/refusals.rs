@@ -3,9 +3,11 @@
 //! what the server or the gateway said.
 
 use async_trait::async_trait;
+use sekisho_core::audit::{Actor, AuditEvent, Credential, CredentialKind, EnvRef, Outcome};
 use sekisho_core::names::EnvName;
 use sekisho_hooks::mcp_guard::{Caller, ToolMessage, UpstreamRefusals};
 use sekisho_store::{ConnectionKey, EnvServer, ServerSignIn, StoreError};
+use time::OffsetDateTime;
 use tracing::{error, warn};
 use uuid::Uuid;
 
@@ -190,7 +192,7 @@ impl McpState {
                 Ok(()) => Some(scopes),
                 Err(beyond) => {
                     self.signed_out(caller, &server, None).await?;
-                    warn_beyond(env, target, &beyond);
+                    self.scope_beyond_cap(caller, env, target, &beyond).await;
                     return Ok(beyond_cap(target, &beyond));
                 }
             },
@@ -254,7 +256,7 @@ impl McpState {
         let Challenge { scopes, .. } = challenge;
         let scopes = scopes.unwrap_or_default();
         if let Err(beyond) = within_cap(&server, &scopes) {
-            warn_beyond(env, target, &beyond);
+            self.scope_beyond_cap(caller, env, target, &beyond).await;
             return Ok(beyond_cap(target, &beyond));
         }
         // The connection goes on working; it is the next sign-in that asks.
@@ -348,15 +350,57 @@ pub(crate) fn within_cap(server: &EnvServer, scopes: &[String]) -> Result<(), Be
     choose_scopes(Some(scopes), &[], &[], &server.cap, &[]).map(|_| ())
 }
 
-fn warn_beyond(env: &EnvName, target: &str, beyond: &BeyondCap) {
-    // An audit event once there is one (plan 6).
-    warn!(
-        environment = %env,
-        target,
-        refused = ?beyond.refused,
-        cap = ?beyond.cap,
-        "a server asked for more scope than its cap allows"
-    );
+impl McpState {
+    /// A server asked for more scope than its cap allows: logged, and
+    /// recorded (D179). The record names who asked and the environment, and
+    /// none of what the server said.
+    async fn scope_beyond_cap(
+        &self,
+        caller: &Caller,
+        env: &EnvName,
+        target: &str,
+        beyond: &BeyondCap,
+    ) {
+        warn!(
+            environment = %env,
+            target,
+            refused = ?beyond.refused,
+            cap = ?beyond.cap,
+            "a server asked for more scope than its cap allows"
+        );
+        let Some(audit) = &self.audit else {
+            return;
+        };
+        let actor = match self.store.user(&caller.user).await {
+            Ok(user) if user.agent => Actor::agent(user.id, user.name, None),
+            Ok(user) => Actor::person(user.id, user.email),
+            Err(e) => {
+                error!(error = %e, "couldn't name who a scope refusal was for");
+                Actor::anonymous()
+            }
+        };
+        let mut record = AuditEvent::new(
+            "mcp.scope_beyond_cap",
+            Outcome::Failure,
+            actor,
+            OffsetDateTime::now_utc(),
+        )
+        .with_reason("scope_beyond_cap")
+        .with_route("mcp");
+        if let Some(key) = &caller.key {
+            record = record.with_credential(Credential {
+                kind: CredentialKind::Key,
+                id: key.to_string(),
+            });
+        }
+        if let Ok(environment) = self.store.get_environment(env).await {
+            record = record.with_environment(EnvRef {
+                id: environment.id,
+                name: env.to_string(),
+            });
+        }
+        audit.refused(record);
+    }
 }
 
 #[async_trait]

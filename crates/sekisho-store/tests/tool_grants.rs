@@ -943,6 +943,7 @@ async fn a_grant_that_would_make_a_key_s_tool_list_too_long_is_refused() {
             Ok(Decided::Done(_)) => approved += 1,
             Err(StoreError::Validation(f)) => {
                 assert_eq!(f[0].field, "tool");
+                assert_eq!(f[0].code, Some("key_limits"));
                 refused += 1;
             }
             other => panic!("unexpected {other:?}"),

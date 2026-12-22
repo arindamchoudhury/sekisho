@@ -677,7 +677,7 @@ has to connect the server in Sekisho.
 | A server that listed tools to anyone says 401 to a call | The same, with a link | Turns sign-in on for the server, if its metadata is good |
 | 401, and Sekisho can't sign in to the server | It refused, Sekisho can't sign you in, ask an admin to check the server | Nothing |
 | 403 `insufficient_scope`, for scopes within the [cap](#scope-caps) | It needs more access than you gave it, and which; a link that asks for those | Remembers the scopes. The connection keeps working until you use the link |
-| 403 `insufficient_scope`, for scopes beyond the cap | It needs more than Sekisho may give, which scopes and what the cap is; ask an admin. No link | Logs a warning for the admin |
+| 403 `insufficient_scope`, for scopes beyond the cap | It needs more than Sekisho may give, which scopes and what the cap is; ask an admin. No link | Logs a warning for the admin and [records](audit.md) `mcp.scope_beyond_cap` |
 | Any other 403 | It refused, so your account may not be allowed; ask an admin if it should be | Nothing. What the server said stays out of the message |
 | No token to send: not connected, a sign-in that has ended, or an expired token with no refresh token | It needs you to sign in (again); a link | The connection is marked as needing a sign-in |
 | Sekisho got no answer from the server | Try again, and ask an admin if it keeps failing | Nothing |
