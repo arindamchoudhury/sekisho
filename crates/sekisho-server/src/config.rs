@@ -369,7 +369,7 @@ impl ServerConfig {
                     .map_err(|_| {
                         invalid(
                             "SEKISHO_TRUSTED_PROXIES",
-                            format!("{p:?} isn't an IP address or a range such as 10.0.0.0/8"),
+                            format!("{p:?} isn't an IP address or a range such as 10.0.6.0/28"),
                         )
                     })
             })

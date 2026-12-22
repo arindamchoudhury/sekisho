@@ -4,7 +4,8 @@ There is no packaged install yet: the Docker Compose file for trying
 Sekisho and the Helm chart come later in release 1. Today Sekisho runs from
 its `Dockerfile`, and `e2e/docker-compose.yml`, which the end-to-end tests
 use, is a complete working example. It is built for the tests (with a test
-route and a mock model), so copy its shape, not its secrets.
+route and a mock model), so copy its shape, not its secrets or its
+`SEKISHO_TRUSTED_PROXIES`, which trusts every private address.
 
 ## What it needs
 
@@ -97,7 +98,7 @@ but never quoting a secret.
 | `SEKISHO_HOOKS_HTTP_LISTEN` | no | The HTTP hook (agentgateway's `extAuthz`); default `0.0.0.0:9080` |
 | `SEKISHO_HOOKS_GRPC_LISTEN` | no | The gRPC hooks (spend recording and the stream guard); default `0.0.0.0:9081` |
 | `SEKISHO_SERVICES_LISTEN` | no | The services listener: the gateway's token exchange and Sekisho's own MCP server; default `0.0.0.0:9082`. Only agentgateway may reach it |
-| `SEKISHO_TRUSTED_PROXIES` | no | IP addresses and ranges, comma-separated, such as `10.0.5.10,10.0.5.11`: proxies and load balancers in front of Sekisho. List only their own addresses, never a range that also holds clients: a client at a listed address can choose the address Sekisho reads. A request from one of them is taken to come from the client its `X-Forwarded-For` names (read from the right, past listed addresses); otherwise the header is ignored. [Registration](mcp.md#dynamic-registration) is limited by this address, so list your proxy, or everyone shares its allowance. It applies to [requests through the gateway](gateway.md#which-coding-tool-made-a-call) too: there the address Sekisho starts from is the one connected to agentgateway, so list the proxies in front of the gateway as well. Default: none |
+| `SEKISHO_TRUSTED_PROXIES` | no | IP addresses and ranges, comma-separated, such as `10.0.5.10,10.0.6.0/28`: proxies and load balancers in front of Sekisho. List only their own addresses, never a range that also holds clients: a client at a listed address can choose the address Sekisho reads. List a proxy only if it adds the address that connected to it to the end of `X-Forwarded-For`, or replaces the header with it. One that passes the header on unchanged, as a TCP load balancer does, lets every client choose. A request from one of them is taken to come from the client its `X-Forwarded-For` names (read from the right, past listed addresses); otherwise the header is ignored. [Registration](mcp.md#dynamic-registration) is limited by this address, so list your proxy, or everyone shares its allowance. It applies to [requests through the gateway](gateway.md#which-coding-tool-made-a-call) too: there the address Sekisho starts from is the one connected to agentgateway, so list the proxies in front of the gateway as well. Default: none |
 | `SEKISHO_SHUTDOWN_GRACE` | no | How long answers still streaming get to finish when Sekisho stops ([Commands](#commands)): a whole number and a unit, such as `45s` or `2m`; from `0s` to `1h`; default `20s` |
 | `SEKISHO_CATALOG_SYNC_INTERVAL` | no | How long after a catalog source's sync the next is due: a whole number and a unit, `s`, `m`, `h` or `d`, such as `30m`; from `1m` to `7d`; default `1h`. Sekisho looks for due sources every 30 seconds, and syncs one at a time |
 

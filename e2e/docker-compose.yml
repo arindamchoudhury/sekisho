@@ -99,6 +99,7 @@ services:
       SEKISHO_GATEWAY_URL: http://127.0.0.1:3000
       # The gateway's peer counts as a proxy, so a test can add the
       # `X-Forwarded-For` line one before the gateway would (plan 6).
+      # For the tests only: a real install lists just its proxies' addresses.
       SEKISHO_TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
       # Empty unless a test recreates `sekisho` to try the hooks that may
       # fail open (`an_mcp_endpoint_stays_closed_when_the_hooks_may_fail_open`).
