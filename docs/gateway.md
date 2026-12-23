@@ -248,10 +248,42 @@ A server can also ask the *client* to open a web page (URL-mode
 elicitation), which would be a sign-in Sekisho never sees. Sekisho removes
 that mode from what the client declares when it connects, so a server has
 nothing to ask in, and replaces any such request that still comes with
-a refusal. Sekisho reads each answer before the client gets it, so one it
-can't read isn't passed on: an answer, or one event of a stream, that grows
-past 4 MiB before it ends is cut off with a 502, since a request could hide
-behind the padding. Questions in a form pass unchanged.
+a refusal. That includes one in the state of an MCP task: the client that
+asks for the task (`tasks/get`) gets the refusal, and a notice that carries
+one (`notifications/tasks`) is dropped while its stream goes on. Questions
+in a form pass unchanged.
+
+Sekisho reads each answer before the client gets it, the way a client
+reads it: past a byte order mark, with bytes that aren't UTF-8 replaced.
+What it can't read isn't passed on, since a request could hide in it.
+Found in the headers, before anything has reached the client, these get
+it a 502:
+
+- a compressed answer (any `Content-Encoding` other than `identity`);
+- an answer with two content types, or one that isn't text;
+- an error status whose body is said to be a stream of events.
+
+Found in the body, these end the answer where they are:
+
+- a JSON answer, or an event of a stream that has data, that doesn't parse.
+  That includes an object whose first name is one Sekisho's parser keeps
+  for itself, such as `$serde_json::private::RawValue`;
+- an answer, or one event of a stream, that grows past 4 MiB.
+
+The gateway has passed the status on by then. The events before that point
+still reach the client, and then the call gets an answer of Sekisho's: that
+it couldn't get an answer from the server, and to try again. Where no call
+is waiting, as on the stream a client opens with GET, the stream just ends.
+
+The gateway forwards a server's error status with its body as the server
+sent it, so Sekisho reads that body too, whatever its content type says. One
+said to be JSON, or that starts like JSON (`{`, or `[` with a `{` somewhere
+after it), is read like a JSON answer. Other text passes, but not in a
+charset that isn't like ASCII, such as UTF-16 or ISO-2022-JP, where a
+request would look like something else.
+
+A redirect from a server is answered with 502, since a client could
+follow it past the gateway, with the call's arguments.
 
 All of this is Sekisho's `extProc` hook on the MCP route, which reads the
 request body and each event of a streamed answer as it passes. For MCP it
@@ -271,7 +303,9 @@ the body and each event of the answer, so a call that isn't a JSON-RPC
 object of an allowed method (403 `a2a_refused`), or that names another
 person's task or context (404, `-32001`), never reaches the agent, and
 an answer that would hand a caller another person's task isn't passed
-on (502). An agent that doesn't exist, isn't listed, has no usable
+on (502). Neither is an answer or an event that can't be read, or a
+redirect from the agent, which a client could follow past the gateway
+([Tasks and contexts](a2a-agents.md#tasks-and-contexts-belong-to-a-person)). An agent that doesn't exist, isn't listed, has no usable
 interface or is quarantined gets 404 `no such agent`, and so does a caller
 who may not call it because it is a Sekisho agent's address ([Who may call an
 agent](a2a-agents.md#who-may-call-an-agent)), or because the key is limited to other agents ([Narrower keys](environments-and-keys.md#narrower-keys)). Both hooks fail closed

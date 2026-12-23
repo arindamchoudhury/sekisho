@@ -8,22 +8,19 @@
 //! whole; an event stream is held one event at a time. An ID that is
 //! someone else's, an answer too large to read, or a store that can't be
 //! written ends the answer, and nothing that names an unowned ID reaches the
-//! client.
+//! client. So does an answer, or an event, that can't be read or could be
+//! read in two ways, and a redirect, which a client could follow past the
+//! gateway.
 //!
 //! The stream also ends when the agent stops being listed or callable (a
 //! quarantine, a changed card) or its interface changes, or when the caller
 //! no longer holds Call on the Sekisho agent the entry is the address of.
 
-use sekisho_a2a::rules::A2aVersion;
+use sekisho_a2a::rules::{A2aVersion, parse_answer};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
-use sekisho_proto::ext_proc::body_mutation::Mutation;
 use sekisho_proto::ext_proc::processing_request::Request as Message;
-use sekisho_proto::ext_proc::processing_response::Response as Answer;
-use sekisho_proto::ext_proc::{
-    BodyMutation, BodyResponse, CommonResponse, HttpBody, HttpHeaders, ProcessingResponse,
-    StreamedBodyResponse,
-};
+use sekisho_proto::ext_proc::{HttpBody, ProcessingResponse};
 use sekisho_store::{EnvAgent, Store};
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -31,13 +28,14 @@ use uuid::Uuid;
 
 use crate::a2a::remember_ids;
 use crate::cache::AuthCache;
-use crate::extproc::{Cut, answer, header, immediate};
+use crate::elicitation::{Events, decoded};
+use crate::extproc::{
+    Cut, Step, answer, content_type, immediate, is_encoded, is_redirect, streamed,
+};
 use crate::mcp_guard::Caller;
 
 /// The most of one JSON answer that is held to be read.
 const MOST_HELD: usize = 8 * 1024 * 1024;
-/// The most of one event that is held to be read.
-const MOST_EVENT: usize = 4 * 1024 * 1024;
 
 /// What the stream does with each chunk of the answer.
 enum Mode {
@@ -48,14 +46,7 @@ enum Mode {
     /// Held whole, then read.
     Json(Vec<u8>),
     /// Read an event at a time.
-    Events(Vec<u8>),
-}
-
-/// What to send back for one message.
-pub enum Step {
-    Send(ProcessingResponse),
-    /// Send it and end the stream.
-    Last(ProcessingResponse),
+    Events(Events),
 }
 
 /// One call to an agent, as the guard sees it.
@@ -118,75 +109,93 @@ impl A2aStream {
     pub async fn handle(&mut self, store: &Store, now: OffsetDateTime, message: Message) -> Step {
         match message {
             Message::ResponseHeaders(headers) => {
+                if is_redirect(&headers) {
+                    return Step::last(failed("redirect"));
+                }
                 // The route asks for no encoding, but an agent (or a proxy
                 // in front of it) may compress anyway. Nothing could be read
                 // in such an answer, so no ID in it would be recorded.
                 if is_encoded(&headers) {
-                    return Step::Last(failed("encoded_answer"));
+                    return Step::last(failed("encoded_answer"));
                 }
-                self.mode = mode_of(&headers);
-                Step::Send(answer(Message::ResponseHeaders(headers)))
+                let Some(content_type) = content_type(&headers) else {
+                    return Step::last(failed("unreadable_answer"));
+                };
+                self.mode = mode_of(&content_type);
+                Step::send(answer(Message::ResponseHeaders(headers)))
             }
-            Message::ResponseBody(body) => self.body(store, now, body).await,
-            other => Step::Send(answer(other)),
+            Message::ResponseBody(body) => {
+                let HttpBody {
+                    body,
+                    end_of_stream: end,
+                } = body;
+                match self.body(store, now, body, end).await {
+                    Ok(ready) => Step::send(streamed(ready, end)),
+                    Err((ready, reason)) => Step::last(failed(reason)).after(ready),
+                }
+            }
+            // A body that trailers follow never said that it ended: what is
+            // held of it goes before them.
+            Message::ResponseTrailers(trailers) => {
+                match self.body(store, now, Vec::new(), true).await {
+                    Ok(ready) => {
+                        Step::send(answer(Message::ResponseTrailers(trailers))).after(ready)
+                    }
+                    Err((ready, reason)) => Step::last(failed(reason)).after(ready),
+                }
+            }
+            other => Step::send(answer(other)),
         }
     }
 
-    async fn body(&mut self, store: &Store, now: OffsetDateTime, body: HttpBody) -> Step {
-        let end = body.end_of_stream;
-        let released = match &mut self.mode {
-            Mode::Waiting | Mode::Passthrough => body.body,
+    /// What of the answer may go on now that `chunk` has arrived. Or why the
+    /// answer ends here, after what may still go on.
+    async fn body(
+        &mut self,
+        store: &Store,
+        now: OffsetDateTime,
+        chunk: Vec<u8>,
+        end: bool,
+    ) -> Result<Vec<u8>, (Vec<u8>, &'static str)> {
+        match &mut self.mode {
+            Mode::Waiting | Mode::Passthrough => Ok(chunk),
             Mode::Json(held) => {
-                held.extend_from_slice(&body.body);
+                held.extend_from_slice(&chunk);
                 if held.len() > MOST_HELD {
-                    return Step::Last(failed("too_large"));
+                    return Err((Vec::new(), "too_large"));
                 }
                 if !end {
-                    Vec::new()
-                } else {
-                    let all = std::mem::take(held);
-                    if let Err(reason) = self.record(store, now, &all).await {
-                        return Step::Last(failed(reason));
-                    }
-                    all
+                    return Ok(Vec::new());
+                }
+                let all = std::mem::take(held);
+                match self.record(store, now, &all).await {
+                    Ok(()) => Ok(all),
+                    Err(reason) => Err((Vec::new(), reason)),
                 }
             }
-            Mode::Events(held) => {
-                held.extend_from_slice(&body.body);
+            Mode::Events(events) => {
+                let mut taken = events.push(&chunk);
+                let too_large = events.too_large();
+                if end {
+                    taken.extend(events.finish());
+                }
                 let mut ready = Vec::new();
-                let mut taken: Vec<Vec<u8>> = Vec::new();
-                while let Some(event) = next_event(held) {
-                    taken.push(event);
-                }
-                if end && !held.is_empty() {
-                    taken.push(std::mem::take(held));
-                }
-                if held.len() > MOST_EVENT {
-                    return Step::Last(failed("too_large"));
-                }
                 for event in taken {
-                    if let Err(reason) = self.record_event(store, now, &event).await {
-                        return Step::Last(failed(reason));
+                    // An event with no data names nothing. The rest is read
+                    // as a JSON answer is.
+                    if let Some(data) = &event.data
+                        && let Err(reason) = self.record(store, now, data.as_bytes()).await
+                    {
+                        return Err((ready, reason));
                     }
-                    ready.extend_from_slice(&event);
+                    ready.extend_from_slice(&event.raw);
                 }
-                ready
+                if too_large {
+                    return Err((ready, "too_large"));
+                }
+                Ok(ready)
             }
-        };
-        Step::Send(ProcessingResponse {
-            response: Some(Answer::ResponseBody(BodyResponse {
-                response: Some(CommonResponse {
-                    body_mutation: Some(BodyMutation {
-                        mutation: Some(Mutation::StreamedResponse(StreamedBodyResponse {
-                            body: released,
-                            end_of_stream: end,
-                        })),
-                    }),
-                    ..Default::default()
-                }),
-            })),
-            ..Default::default()
-        })
+        }
     }
 
     async fn record(
@@ -195,29 +204,17 @@ impl A2aStream {
         now: OffsetDateTime,
         answer: &[u8],
     ) -> Result<(), &'static str> {
-        // An empty answer names nothing. One that says it is JSON and isn't
-        // can't be read, so an ID in it could not be recorded as the
-        // caller's: the answer ends rather than leaving them unable to use it.
-        if answer.iter().all(u8::is_ascii_whitespace) {
+        // An empty answer names nothing. One that says it is JSON and isn't,
+        // or that repeats a key or is an array, can't be read for certain, so
+        // an ID in it could not be recorded as the caller's: the answer ends
+        // rather than leaving them unable to use it, or leaving a context for
+        // another caller to name first.
+        let answer = decoded(answer);
+        if answer.trim().is_empty() {
             return Ok(());
         }
-        let Ok(value) = serde_json::from_slice::<Value>(answer) else {
+        let Ok(value) = parse_answer(answer.trim().as_bytes()) else {
             return Err("unreadable_answer");
-        };
-        self.remember(store, now, &value).await
-    }
-
-    async fn record_event(
-        &self,
-        store: &Store,
-        now: OffsetDateTime,
-        event: &[u8],
-    ) -> Result<(), &'static str> {
-        let Some(data) = event_data(event) else {
-            return Ok(());
-        };
-        let Ok(value) = serde_json::from_str::<Value>(&data) else {
-            return Ok(());
         };
         self.remember(store, now, &value).await
     }
@@ -246,50 +243,18 @@ impl A2aStream {
     }
 }
 
-/// Whether the answer says it is compressed or otherwise encoded.
-fn is_encoded(headers: &HttpHeaders) -> bool {
-    header(headers, "content-encoding")
-        .is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("identity"))
-}
-
-fn mode_of(headers: &HttpHeaders) -> Mode {
-    let content_type = header(headers, "content-type").unwrap_or_default();
-    let content_type = content_type.to_ascii_lowercase();
+fn mode_of(content_type: &str) -> Mode {
     if content_type.starts_with("text/event-stream") {
-        Mode::Events(Vec::new())
-    } else if content_type.starts_with("application/json") || content_type.contains("+json") {
+        Mode::Events(Events::default())
+    } else if content_type.is_empty()
+        || content_type.starts_with("application/json")
+        || content_type.contains("+json")
+    {
+        // One with no type too: a client reads it as the JSON it expects.
         Mode::Json(Vec::new())
     } else {
         Mode::Passthrough
     }
-}
-
-/// The first complete event of `held`, up to and including its blank line,
-/// taken out of it.
-fn next_event(held: &mut Vec<u8>) -> Option<Vec<u8>> {
-    let mut best: Option<usize> = None;
-    for delimiter in [&b"\r\n\r\n"[..], b"\n\n", b"\r\r"] {
-        if let Some(at) = held
-            .windows(delimiter.len())
-            .position(|window| window == delimiter)
-        {
-            let end = at + delimiter.len();
-            best = Some(best.map_or(end, |b| b.min(end)));
-        }
-    }
-    let end = best?;
-    Some(held.drain(..end).collect())
-}
-
-/// The `data` of an event, its lines joined, as text.
-fn event_data(event: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(event).ok()?;
-    let lines: Vec<&str> = text
-        .split(['\n', '\r'])
-        .filter_map(|line| line.strip_prefix("data:"))
-        .map(|data| data.strip_prefix(' ').unwrap_or(data))
-        .collect();
-    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 fn failed(reason: &'static str) -> ProcessingResponse {

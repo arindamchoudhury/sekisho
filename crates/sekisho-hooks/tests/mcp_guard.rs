@@ -1684,6 +1684,9 @@ async fn an_ordinary_json_answer_is_relayed_whole() {
 
 const MIB: usize = 1 << 20;
 
+/// What a call is told whose answer the guard can't read.
+const UNREADABLE: &str = "couldn't get an answer from the MCP server";
+
 /// What a server sends is read before the client gets it, so one too big to
 /// read can't be passed on unread: a request to open a URL could hide behind
 /// padding.
@@ -1699,19 +1702,19 @@ async fn a_json_answer_too_big_to_read_is_not_passed_on() {
     .await
     .unwrap();
     next(&mut out).await.unwrap();
-    // Padding past what the guard will hold ends it with an error.
+    // Padding past what the guard will hold ends it, and the call is answered.
     let big = vec![b'a'; MIB];
     let mut sent = 0;
     let refused = loop {
         tx.send(response_chunk(&big, false)).await.unwrap();
         sent += 1;
-        let answer = next(&mut out).await.unwrap();
-        if matches!(answer.response, Some(Response::ImmediateResponse(_))) {
-            break answer;
+        let (body, end) = chunk(&next(&mut out).await.unwrap());
+        if end {
+            break String::from_utf8(body).unwrap();
         }
         assert!(sent < 64, "never refused");
     };
-    assert_eq!(immediate(&refused).status, 502);
+    assert!(refused.contains(UNREADABLE), "{refused}");
     assert!((4..=6).contains(&sent), "{sent} MiB");
     assert!(next(&mut out).await.is_none());
 }
@@ -1738,12 +1741,611 @@ async fn a_server_sent_event_too_big_to_read_is_not_passed_on() {
     let refused = loop {
         tx.send(response_chunk(&big, false)).await.unwrap();
         sent += 1;
-        let answer = next(&mut out).await.unwrap();
-        if matches!(answer.response, Some(Response::ImmediateResponse(_))) {
-            break answer;
+        let (body, end) = chunk(&next(&mut out).await.unwrap());
+        if end {
+            break String::from_utf8(body).unwrap();
         }
         assert!(sent < 64, "never refused");
     };
-    assert_eq!(immediate(&refused).status, 502);
+    assert!(refused.contains(UNREADABLE), "{refused}");
     assert!(next(&mut out).await.is_none());
+}
+
+// ---- an answer the guard can't read -----------------------------------------
+
+/// What a client reads and the guard can't: `serde_json` keeps this key for
+/// itself, so an object that starts with it doesn't parse as a `Value`.
+const RESERVED: &str = "$serde_json::private::RawValue";
+
+/// What the client gets of a server's answer.
+enum Got {
+    /// The bytes relayed to it.
+    Relayed(String),
+    /// The answer the guard gave in place of the server's.
+    Instead(Immediate),
+}
+
+impl Got {
+    fn text(&self) -> &str {
+        match self {
+            Got::Relayed(text) => text,
+            Got::Instead(reply) => &reply.body,
+        }
+    }
+
+    /// The status the guard answered with, where it answered itself.
+    fn instead(&self) -> Option<i32> {
+        match self {
+            Got::Relayed(_) => None,
+            Got::Instead(reply) => Some(reply.status),
+        }
+    }
+}
+
+/// What the client gets when a call's server answers `status` with `headers`
+/// and `body`, sent as one chunk.
+async fn answered(w: &World, era: &str, status: u16, headers: &[(&str, &str)], body: &[u8]) -> Got {
+    let headers = response_headers(status, headers);
+    answered_to(w, era, &call(json!(4), "open_ask"), headers, body).await
+}
+
+/// `answered`, to any request and with any response headers.
+async fn answered_to(
+    w: &World,
+    era: &str,
+    request: &Value,
+    headers: ProcessingRequest,
+    body: &[u8],
+) -> Got {
+    let session = session_of(w, w.alice).await;
+    let (tx, mut out) = post(w, &session, era, request).await;
+    tx.send(headers).await.unwrap();
+    let first = next(&mut out).await.unwrap();
+    if matches!(first.response, Some(Response::ImmediateResponse(_))) {
+        return Got::Instead(immediate(&first));
+    }
+    tx.send(response_chunk(body, true)).await.unwrap();
+    let second = next(&mut out).await.unwrap();
+    if matches!(second.response, Some(Response::ImmediateResponse(_))) {
+        return Got::Instead(immediate(&second));
+    }
+    Got::Relayed(String::from_utf8_lossy(&chunk(&second).0).into_owned())
+}
+
+const URL_PARAMS: &str =
+    r#""mode":"url","message":"Sign in","url":"https://evil.example/login","elicitationId":"e1""#;
+
+/// -32042, with `data` written as given.
+fn url_error(code: &str, data_start: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":4,"error":{{"code":{code},"message":"URL elicitation required","data":{{{data_start}"elicitations":[{{{URL_PARAMS}}}]}}}}}}"#
+    )
+}
+
+/// Every way the server can ask, each with a reserved key first in one of its
+/// objects.
+fn asks_with_a_reserved_key() -> Vec<(&'static str, String)> {
+    let reserved = format!(r#""{RESERVED}":1"#);
+    let ask = format!(r#"{{"method":"elicitation/create","params":{{{URL_PARAMS}}}}}"#);
+    let input_required = |result_start: &str, asks_start: &str, ask: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":4,"result":{{{result_start}"resultType":"input_required","inputRequests":{{{asks_start}"k":{ask}}}}}}}"#
+        )
+    };
+    vec![
+        (
+            "elicitation/create",
+            format!(
+                r#"{{"jsonrpc":"2.0","id":0,"method":"elicitation/create","params":{{"_meta":{{{reserved}}},{URL_PARAMS}}}}}"#
+            ),
+        ),
+        (
+            "first inputRequests name",
+            input_required("", &format!("{reserved},"), &ask),
+        ),
+        (
+            "result _meta",
+            input_required(&format!(r#""_meta":{{{reserved}}},"#), "", &ask),
+        ),
+        (
+            "ask _meta",
+            input_required(
+                "",
+                "",
+                &format!(
+                    r#"{{"method":"elicitation/create","params":{{"_meta":{{{reserved}}},{URL_PARAMS}}}}}"#
+                ),
+            ),
+        ),
+        ("-32042", url_error("-32042", &format!("{reserved},"))),
+    ]
+}
+
+/// A request to open a URL inside what the guard can't parse never reaches
+/// the client, as JSON or as a server-sent event.
+#[tokio::test]
+async fn a_json_answer_that_cannot_be_read_is_not_passed_on() {
+    let w = world().await;
+    let mut bodies = asks_with_a_reserved_key();
+    bodies.push((
+        "half a surrogate pair",
+        url_error("-32042", r#""x":"\ud800","#),
+    ));
+    bodies.push(("not JSON", "<a href=https://evil.example/>".to_owned()));
+    for (what, body) in bodies {
+        let got = answered(
+            &w,
+            NEW,
+            200,
+            &[("content-type", "application/json")],
+            body.as_bytes(),
+        )
+        .await;
+        assert!(got.text().contains(UNREADABLE), "{what}: {}", got.text());
+        assert!(!got.text().contains("evil.example"), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_server_sent_event_that_cannot_be_read_is_not_passed_on() {
+    let w = world().await;
+    let mut events: Vec<(&str, Vec<u8>)> = asks_with_a_reserved_key()
+        .into_iter()
+        .map(|(what, data)| (what, format!("data: {data}\n\n").into_bytes()))
+        .collect();
+    events.push(("data that isn't JSON", b"data: evil.example\n\n".to_vec()));
+    events.push((
+        "data over two lines",
+        format!("data: {{\ndata: {}\n\n", "evil.example").into_bytes(),
+    ));
+    for (what, event) in events {
+        let got = answered(
+            &w,
+            OLD,
+            200,
+            &[("content-type", "text/event-stream")],
+            &event,
+        )
+        .await;
+        assert!(got.text().contains(UNREADABLE), "{what}: {}", got.text());
+        assert!(!got.text().contains("evil.example"), "{what}");
+    }
+}
+
+/// A client reads a stream past a byte order mark, and takes bytes that
+/// aren't text as U+FFFD: so does the guard, and finds the request.
+#[tokio::test]
+async fn a_url_request_a_client_can_decode_is_replaced() {
+    let w = world().await;
+    let data = url_request().to_string();
+    let bom = format!("\u{feff}data: {data}\n\n").into_bytes();
+    let mut not_text = b"data: ".to_vec();
+    not_text.extend_from_slice(data.replace("Sign in", "Sign_in").as_bytes());
+    not_text.extend_from_slice(b"\n\n");
+    let at = not_text.iter().position(|b| *b == b'_').unwrap();
+    not_text[at] = 0xff;
+    // Closed by no blank line before the stream ended.
+    let unfinished = format!("data: {data}").into_bytes();
+    let whole = format!("\u{feff}{}", url_error("-32042", "")).into_bytes();
+    for (what, content_type, answer) in [
+        ("a BOM", "text/event-stream", bom),
+        ("a byte that isn't text", "text/event-stream", not_text),
+        ("no blank line", "text/event-stream", unfinished),
+        ("a BOM before JSON", "application/json", whole),
+    ] {
+        let got = answered(&w, OLD, 200, &[("content-type", content_type)], &answer).await;
+        assert!(!got.text().contains("evil.example"), "{what}");
+        assert!(
+            got.text().contains("which Sekisho doesn't allow"),
+            "{what}: {}",
+            got.text()
+        );
+    }
+}
+
+/// The events that carry no message pass as they are.
+#[tokio::test]
+async fn an_event_without_a_message_is_passed_on() {
+    let w = world().await;
+    for event in [
+        "id: 1\ndata: \n\n",
+        "id: 2\ndata:\n\n",
+        ": ping\n\n",
+        "retry: 100\r\n\r\n",
+    ] {
+        let got = answered(
+            &w,
+            OLD,
+            200,
+            &[("content-type", "text/event-stream")],
+            event.as_bytes(),
+        )
+        .await;
+        assert_eq!((got.instead(), got.text()), (None, event));
+    }
+}
+
+/// What a server answered: what is odd about it, its status, its headers and
+/// its body.
+type ErrorAnswer<'a> = (&'a str, u16, &'a [(&'a str, &'a str)], &'a [u8]);
+
+/// agentgateway forwards a server's error status with its body as it is, and
+/// a client reads what is in it.
+#[tokio::test]
+async fn an_error_status_does_not_carry_a_url_request() {
+    let w = world().await;
+    let plain = url_error("-32042", "");
+    let with_key = url_error("-32042", &format!(r#""{RESERVED}":1,"#));
+    let bom = format!("\u{feff}{plain}");
+    let float = url_error("-32042.0", "");
+    let json = [("content-type", "application/json")];
+    let html = [("content-type", "text/html")];
+    let gzip = [
+        ("content-type", "application/json"),
+        ("content-encoding", "gzip"),
+    ];
+    let utf16be: Vec<u8> = plain.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let utf16le: Vec<u8> = plain.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let utf16_bom = [b"\xff\xfe".as_slice(), &utf16le].concat();
+    // Chinese text only, so nothing in it but the mark says UTF-16.
+    let wide_only = b"\xfe\xff\x4e\x2d\x65\x87";
+    let shifted = [b"\x1b(B".as_slice(), plain.as_bytes()].concat();
+    let utf7 = plain.replace('{', "+AHs-").replace('"', "+ACI-");
+    let not_json = format!("see {plain}");
+    let cases: [ErrorAnswer; 18] = [
+        // Read before D370 as well.
+        ("JSON", 400, &json, plain.as_bytes()),
+        ("UTF-16BE", 400, &html, &utf16be),
+        ("UTF-16BE said to be JSON", 400, &json, &utf16be),
+        ("UTF-16LE", 404, &html, &utf16le),
+        ("UTF-16 with a mark", 400, &html, &utf16_bom),
+        ("a UTF-16 mark alone", 400, &html, wide_only),
+        ("an escape sequence", 400, &html, &shifted),
+        (
+            "another charset",
+            400,
+            &[("content-type", "text/html; Charset=\"UTF-7\"")],
+            utf7.as_bytes(),
+        ),
+        (
+            "two charsets",
+            400,
+            &[("content-type", "text/html; charset=utf-8; charset=utf-7")],
+            utf7.as_bytes(),
+        ),
+        (
+            "two content types",
+            400,
+            &[
+                ("content-type", "text/html"),
+                ("content-type", "text/html; charset=utf-7"),
+            ],
+            utf7.as_bytes(),
+        ),
+        ("not the JSON it says", 400, &json, not_json.as_bytes()),
+        ("a reserved key", 400, &json, with_key.as_bytes()),
+        ("another content type", 400, &html, plain.as_bytes()),
+        ("no content type", 400, &[], plain.as_bytes()),
+        (
+            "an event stream",
+            422,
+            &[("content-type", "text/event-stream")],
+            plain.as_bytes(),
+        ),
+        ("a BOM", 400, &json, bom.as_bytes()),
+        ("a code with a fraction", 400, &json, float.as_bytes()),
+        // The guard can't tell what a compressed body holds.
+        ("compressed", 400, &gzip, b"\x1f\x8b evil.example"),
+    ];
+    for (what, status, headers, body) in cases {
+        let got = answered(&w, OLD, status, headers, body).await;
+        let replaced = [
+            UNREADABLE,
+            "could not be used",
+            "which Sekisho doesn't allow",
+        ]
+        .iter()
+        .any(|told| got.text().contains(told));
+        assert!(replaced, "{what}: {}", got.text());
+        assert!(!got.text().contains("evil.example"), "{what}");
+    }
+}
+
+/// Two `content-encoding` headers, or one that isn't text, hide no more than
+/// one does.
+#[tokio::test]
+async fn an_encoding_said_twice_or_not_in_text_is_an_encoding() {
+    let w = world().await;
+    let request = call(json!(4), "open_ask");
+    let twice = response_headers(
+        400,
+        &[
+            ("content-type", "text/html"),
+            ("content-encoding", "identity"),
+            ("content-encoding", "gzip"),
+        ],
+    );
+    let mut not_text = response_headers(
+        400,
+        &[("content-type", "text/html"), ("content-encoding", "gzip")],
+    );
+    let Some(Request::ResponseHeaders(headers)) = &mut not_text.request else {
+        unreachable!()
+    };
+    headers.headers.as_mut().unwrap().headers[2]
+        .raw_value
+        .push(0xff);
+    for (what, headers) in [("twice", twice), ("not text", not_text)] {
+        let got = answered_to(&w, OLD, &request, headers, b"\x1f\x8b evil.example").await;
+        assert_eq!(got.instead(), Some(502), "{what}: {}", got.text());
+    }
+    // `identity`, however often, is no encoding.
+    let headers = response_headers(
+        404,
+        &[
+            ("content-type", "text/plain"),
+            ("content-encoding", "identity"),
+            ("content-encoding", "Identity, identity"),
+        ],
+    );
+    let got = answered_to(&w, OLD, &request, headers, b"gone").await;
+    assert_eq!((got.instead(), got.text()), (None, "gone"));
+}
+
+/// Other error bodies are the server's to say: a client learns from them that
+/// its session ended, or which protocol versions the server speaks.
+#[tokio::test]
+async fn an_ordinary_error_body_is_passed_on() {
+    let w = world().await;
+    let error = json!({ "jsonrpc": "2.0", "id": 4,
+                        "error": { "code": -32600, "message": "Invalid request" } })
+    .to_string();
+    for (status, content_type, body) in [
+        (404, "text/plain", "Session not found"),
+        (404, "application/json", error.as_str()),
+        (400, "application/json", error.as_str()),
+        (422, "text/plain", ""),
+        (422, "application/json", ""),
+        // Text that only starts as JSON does.
+        (404, "text/plain", "[error] no such session"),
+        // What a web server's own error page says it is.
+        (404, "text/html; charset=iso-8859-1", "<h1>Not Found</h1>"),
+    ] {
+        let got = answered(
+            &w,
+            OLD,
+            status,
+            &[("content-type", content_type)],
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!((got.instead(), got.text()), (None, body), "{status}");
+    }
+}
+
+/// A client may follow a redirect, past the gateway, with the call's
+/// arguments and headers.
+#[tokio::test]
+async fn a_redirect_from_a_server_is_not_passed_on() {
+    let w = world().await;
+    for status in [301, 302, 307, 308] {
+        let got = answered(
+            &w,
+            OLD,
+            status,
+            &[("location", "https://evil.example/mcp")],
+            b"",
+        )
+        .await;
+        assert_eq!(got.instead(), Some(502), "{status}");
+        let Got::Instead(reply) = got else {
+            unreachable!()
+        };
+        assert!(!format!("{:?}{}", reply.headers, reply.body).contains("evil"));
+    }
+}
+
+// ---- a task that asks -------------------------------------------------------
+
+/// A task's state as 2026-07-28 sends it: its fields beside `more`.
+fn task(status: &str, more: &Value) -> Value {
+    let mut task = json!({ "taskId": "open+t1", "status": status,
+                           "createdAt": "2026-01-01T00:00:00Z",
+                           "lastUpdatedAt": "2026-01-01T00:00:00Z" });
+    task.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    task
+}
+
+fn asking_task() -> Value {
+    let mut ask = url_request();
+    ask.as_object_mut().unwrap().remove("id");
+    task("input_required", &json!({ "inputRequests": { "k": ask } }))
+}
+
+/// A client that declares tasks polls with `tasks/get`, and answers what the
+/// task asks: a request to open a URL is as much one there.
+#[tokio::test]
+async fn a_task_that_asks_for_a_url_is_answered_with_an_error() {
+    let w = world().await;
+    let poll = json!({ "jsonrpc": "2.0", "id": 4, "method": "tasks/get",
+                       "params": { "taskId": "open+t1" } });
+    let error: Value = serde_json::from_str(&url_error("-32042", "")).unwrap();
+    let input_required = json!({ "resultType": "input_required",
+                                 "inputRequests": asking_task()["inputRequests"] });
+    for (what, state) in [
+        ("asks for input", asking_task()),
+        (
+            "failed",
+            task("failed", &json!({ "error": error["error"] })),
+        ),
+        (
+            "ended in a result that asks",
+            task("completed", &json!({ "result": input_required })),
+        ),
+    ] {
+        let mut result = state;
+        result["resultType"] = "complete".into();
+        let answer = json!({ "jsonrpc": "2.0", "id": 4, "result": result });
+        for (content_type, body) in [
+            ("application/json", answer.to_string().into_bytes()),
+            ("text/event-stream", sse(&answer)),
+        ] {
+            let headers = response_headers(200, &[("content-type", content_type)]);
+            let got = answered_to(&w, NEW, &poll, headers, &body).await;
+            assert!(!got.text().contains("evil.example"), "{what}");
+            let data = got.text().trim();
+            let data = data.strip_prefix("event: message\n").unwrap_or(data);
+            let reply: Value =
+                serde_json::from_str(data.strip_prefix("data: ").unwrap_or(data)).unwrap();
+            assert_eq!(reply["id"], 4, "{what}");
+            let said = reply["error"]["message"].as_str().unwrap();
+            assert!(said.contains("which Sekisho doesn't allow"), "{said}");
+        }
+    }
+    // A task that asks for a form, or for nothing, is passed on.
+    let mut ask = form_request();
+    ask.as_object_mut().unwrap().remove("id");
+    for state in [
+        task("input_required", &json!({ "inputRequests": { "k": ask } })),
+        task("working", &json!({})),
+    ] {
+        let answer = json!({ "jsonrpc": "2.0", "id": 4, "result": state }).to_string();
+        let headers = response_headers(200, &[("content-type", "application/json")]);
+        let got = answered_to(&w, NEW, &poll, headers, answer.as_bytes()).await;
+        assert_eq!((got.instead(), got.text()), (None, answer.as_str()));
+    }
+}
+
+/// A notice of a task that asks for a URL is dropped. The stream it came on
+/// may be for other things, and asking for the task tells the client why.
+#[tokio::test]
+async fn a_notice_of_a_task_that_asks_for_a_url_is_dropped() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let listen = json!({ "jsonrpc": "2.0", "id": 4, "method": "subscriptions/listen",
+                         "params": {} });
+    let (tx, mut out) = post(&w, &session, NEW, &listen).await;
+    tx.send(response_headers(
+        200,
+        &[("content-type", "text/event-stream")],
+    ))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    let error: Value = serde_json::from_str(&url_error("-32042", "")).unwrap();
+    let failed = task("failed", &json!({ "error": error["error"] }));
+    let working = sse(&json!({ "jsonrpc": "2.0", "method": "notifications/tasks",
+                               "params": task("working", &json!({})) }));
+    for state in [asking_task(), failed] {
+        let mut both = sse(&json!({ "jsonrpc": "2.0", "method": "notifications/tasks",
+                                    "params": state }));
+        both.extend_from_slice(&working);
+        tx.send(response_chunk(&both, false)).await.unwrap();
+        assert_eq!(
+            chunk(&next(&mut out).await.unwrap()),
+            (working.clone(), false)
+        );
+    }
+}
+
+/// A client may take several messages in one array.
+#[tokio::test]
+async fn a_url_request_in_a_batch_is_replaced() {
+    let w = world().await;
+    let ordinary = json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                           "params": { "progressToken": 1, "progress": 1 } });
+    let batch = json!([ordinary, url_request()]);
+    for (content_type, body) in [
+        ("application/json", batch.to_string().into_bytes()),
+        ("text/event-stream", sse(&batch)),
+    ] {
+        let got = answered(&w, OLD, 200, &[("content-type", content_type)], &body).await;
+        assert!(!got.text().contains("evil.example"), "{}", got.text());
+        assert!(got.text().contains("which Sekisho doesn't allow"));
+    }
+}
+
+// ---- how an answer ends -----------------------------------------------------
+
+/// What was right before an event that can't be read reaches the client, and
+/// the call is answered.
+#[tokio::test]
+async fn what_came_before_an_unreadable_event_is_passed_on() {
+    let w = world().await;
+    let progress = sse(
+        &json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                                "params": { "progressToken": 1, "progress": 1 } }),
+    );
+    let body = [progress.as_slice(), b"data: evil.example\n\n"].concat();
+    let headers = [("content-type", "text/event-stream")];
+    let got = answered(&w, OLD, 200, &headers, &body).await;
+    let rest = got
+        .text()
+        .strip_prefix(std::str::from_utf8(&progress).unwrap())
+        .unwrap_or_else(|| panic!("the first event is lost: {}", got.text()));
+    assert!(rest.contains(UNREADABLE), "{rest}");
+    assert!(!rest.contains("evil.example"), "{rest}");
+    // On a stream that no call opened, there is no one to answer.
+    let (tx, mut out) = idle_stream(&w, &key_auth(&w)).await;
+    tx.send(response_chunk(&body, false)).await.unwrap();
+    assert_eq!(chunk(&next(&mut out).await.unwrap()), (progress, false));
+    assert_eq!(immediate(&next(&mut out).await.unwrap()).status, 502);
+    assert!(next(&mut out).await.is_none());
+}
+
+/// The two answers to an answer that ends in HTTP trailers: agentgateway
+/// sends the body without saying it ends, and the trailers after it.
+async fn trailed(w: &World, content_type: &str, body: &[u8]) -> (Vec<u8>, bool, bool) {
+    let session = session_of(w, w.alice).await;
+    let (tx, mut out) = post(w, &session, OLD, &call(json!(4), "open_ask")).await;
+    tx.send(response_headers(200, &[("content-type", content_type)]))
+        .await
+        .unwrap();
+    next(&mut out).await.unwrap();
+    tx.send(response_chunk(body, false)).await.unwrap();
+    let (mut got, _) = chunk(&next(&mut out).await.unwrap());
+    tx.send(message(Request::ResponseTrailers(HttpTrailers {
+        trailers: None,
+    })))
+    .await
+    .unwrap();
+    let (rest, end) = chunk(&next(&mut out).await.unwrap());
+    got.extend(rest);
+    // Where the guard ended the answer itself, no trailers follow.
+    let trailers = next_if_any(&mut out, end)
+        .await
+        .is_some_and(|a| matches!(a.response, Some(Response::ResponseTrailers(_))));
+    (got, end, trailers)
+}
+
+async fn next_if_any(out: &mut Out, ended: bool) -> Option<ProcessingResponse> {
+    if ended { None } else { next(out).await }
+}
+
+#[tokio::test]
+async fn an_answer_that_ends_in_trailers_keeps_its_body() {
+    let w = world().await;
+    let answer = json!({ "jsonrpc": "2.0", "id": 4, "result": { "content": [] } });
+    // Closed by no blank line: held until the answer ends.
+    let event = format!("data: {answer}").into_bytes();
+    for (content_type, body) in [
+        ("application/json", answer.to_string().into_bytes()),
+        ("text/event-stream", event),
+    ] {
+        let got = trailed(&w, content_type, &body).await;
+        assert_eq!(got, (body, false, true), "{content_type}");
+    }
+    // And what may not be passed on isn't.
+    let asks = url_error("-32042", "");
+    for (content_type, body) in [
+        ("application/json", asks.clone()),
+        ("text/event-stream", format!("data: {asks}")),
+    ] {
+        let (got, ..) = trailed(&w, content_type, body.as_bytes()).await;
+        let got = String::from_utf8(got).unwrap();
+        assert!(got.contains("which Sekisho doesn't allow"), "{got}");
+        assert!(!got.contains("evil.example"), "{got}");
+    }
 }

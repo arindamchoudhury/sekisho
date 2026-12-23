@@ -1690,6 +1690,101 @@ async fn a_server_cannot_send_a_client_to_a_web_page() {
     }
 }
 
+/// agentgateway forwards a server's error status and redirect as they are,
+/// and names in an answer that Sekisho's parser keeps for itself: none of
+/// them gets a page, or the client, past Sekisho.
+#[tokio::test]
+#[ignore]
+async fn a_server_cannot_get_round_the_ban_on_web_pages() {
+    let ask = unique("ask");
+    let moved = unique("moved");
+    let pushes = unique("pushes");
+    let source = source(&[
+        item("ask", &ask, "  sign_in: none\n"),
+        item("moved", &format!("{moved}/moved"), "  sign_in: none\n"),
+        item(
+            "pushes",
+            &format!("{pushes}/pushes-a-page"),
+            "  sign_in: none\n",
+        ),
+    ])
+    .await;
+    let env = environment(json!([
+        format!("ask@{source}"),
+        format!("moved@{source}"),
+        format!("pushes@{source}")
+    ]))
+    .await;
+    let key = person().await.key(&env).await;
+    let mcp = session_with(&env, &key, &["ask", "moved", "pushes"]).await;
+
+    // An error status with the request in its body, said to be HTML.
+    let (reply, said) = mcp.call_said("pushes_whoami").await;
+    assert!(said.contains("open a web page"), "{} {said}", reply.status);
+    assert!(!reply.body.to_string().contains("example.com/connect"));
+
+    // A redirect a client would follow, past the gateway.
+    let (reply, said) = mcp.call_said("moved_whoami").await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY, "{said}");
+
+    // A request for input under a name the hooks can't parse.
+    let params = json!({
+        "name": "ask_ask", "arguments": { "mode": "url-hidden" },
+        "_meta": {
+            "io.modelcontextprotocol/protocolVersion": NEW,
+            "io.modelcontextprotocol/clientInfo": { "name": "e2e", "version": "1" },
+            "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {} } }
+        }
+    });
+    let reply = Mcp::new(&env, &key)
+        .post(NEW, "tools/call", params, 3)
+        .await;
+    println!(
+        "a request the hooks can't read: {} {}",
+        reply.status, reply.body
+    );
+    let body = reply.body.to_string();
+    assert!(!body.contains("example.com/connect"), "{body}");
+    assert!(
+        body.contains("couldn't get an answer"),
+        "{} {body}",
+        reply.status
+    );
+
+    // A task whose state asks for it, which a client polls for.
+    let tasks = json!({
+        "io.modelcontextprotocol/protocolVersion": NEW,
+        "io.modelcontextprotocol/clientInfo": { "name": "e2e", "version": "1" },
+        "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": { "io.modelcontextprotocol/tasks": {} }
+        }
+    });
+    let client = Mcp::new(&env, &key);
+    for (mode, told) in [("url", "open a web page"), ("none", "done")] {
+        let params = json!({ "name": "ask_task", "arguments": { "mode": mode }, "_meta": tasks });
+        let made = client.post(NEW, "tools/call", params, 4).await;
+        let id = &made.body["result"]["taskId"];
+        assert!(id.is_string(), "{mode}: {} {}", made.status, made.body);
+        let mut client = Mcp::new(&env, &key);
+        client.extra = vec![("mcp-name", id.as_str().unwrap().to_owned().leak())];
+        let params = json!({ "taskId": id, "_meta": tasks });
+        let state = client.post(NEW, "tasks/get", params, 5).await;
+        let body = state.body.to_string();
+        assert!(body.contains(told), "{mode}: {} {body}", state.status);
+        assert!(!body.contains("example.com/connect"), "{mode}: {body}");
+    }
+
+    for server in [&ask, &moved, &pushes] {
+        assert!(
+            upstream_requests(server)
+                .await
+                .iter()
+                .any(|r| r.to_string().contains("tools/call")),
+            "{server} was never called"
+        );
+    }
+}
+
 // --- When Sekisho's hooks can't be reached ---
 
 fn is_public_mcp_route(name: &str) -> bool {

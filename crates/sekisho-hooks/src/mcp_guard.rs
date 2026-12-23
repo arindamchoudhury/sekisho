@@ -12,7 +12,8 @@
 //!   error that tells the person what to do, never with what the server or
 //!   agentgateway said;
 //! - keep URL-mode elicitation from reaching the client or the server
-//!   ([`crate::elicitation`]).
+//!   ([`crate::elicitation`]), nor an answer that can't be read, nor a
+//!   redirect, which a client could follow past the gateway.
 
 use std::sync::Arc;
 
@@ -25,7 +26,7 @@ use sekisho_proto::ext_proc::processing_request::Request as Message;
 use sekisho_proto::ext_proc::processing_response::Response as Answer;
 use sekisho_proto::ext_proc::{
     BodyMutation, BodyResponse, CommonResponse, HeaderMutation, HeadersResponse, HttpBody,
-    HttpHeaders, ImmediateResponse, ProcessingResponse, StreamedBodyResponse, TrailersResponse,
+    HttpHeaders, ImmediateResponse, ProcessingResponse, TrailersResponse,
 };
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -36,8 +37,10 @@ use uuid::Uuid;
 
 use crate::authz::QUARANTINED;
 use crate::cache::AuthCache;
-use crate::elicitation::{Events, Fields, MOST_READ, asks_for_url, without_url_mode};
-use crate::extproc::{Cut, immediate};
+use crate::elicitation::{
+    Events, Fields, MOST_READ, asks_for_url, decoded, is_notice, is_other_text, without_url_mode,
+};
+use crate::extproc::{Cut, Step, content_type, immediate, is_encoded, is_redirect, streamed};
 use crate::session_binding::{bind, unbind};
 
 /// Who is calling: a person, with the key they used, if they used one.
@@ -336,6 +339,8 @@ enum Ask<'a> {
     },
     /// A server asked for a URL to be opened.
     UrlElicitation,
+    /// A server's answer can't be read.
+    Unreadable,
 }
 
 impl Ask<'_> {
@@ -347,6 +352,7 @@ impl Ask<'_> {
             } => REFUSED,
             Ask::Refused { .. } => FAILED,
             Ask::UrlElicitation => NO_URLS,
+            Ask::Unreadable => FAILED,
         }
     }
 }
@@ -384,21 +390,6 @@ fn respond(answer: Answer) -> ProcessingResponse {
         response: Some(answer),
         ..Default::default()
     }
-}
-
-/// A response chunk for `fullDuplexStreamed`, which drops one not sent back.
-fn streamed(body: Vec<u8>, end_of_stream: bool) -> ProcessingResponse {
-    respond(Answer::ResponseBody(BodyResponse {
-        response: Some(CommonResponse {
-            body_mutation: Some(BodyMutation {
-                mutation: Some(Mutation::StreamedResponse(StreamedBodyResponse {
-                    body,
-                    end_of_stream,
-                })),
-            }),
-            ..Default::default()
-        }),
-    }))
 }
 
 /// Replaces the response, or ends the stream where the response has begun.
@@ -478,23 +469,67 @@ fn single(headers: &HttpHeaders, name: &str) -> Option<String> {
     (found.len() == 1).then(|| found.remove(0))
 }
 
+// ---- a message for the client ------------------------------------------------
+
+/// Reads a whole answer or an event's data. Nothing at all is fine.
+fn read(text: &str) -> Read {
+    if text.trim().is_empty() {
+        return Read::Fine;
+    }
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(message) if asks_for_url(&message) => Read::Asks {
+            notice: is_notice(&message),
+        },
+        Ok(_) => Read::Fine,
+        Err(_) => Read::Unreadable,
+    }
+}
+
+/// Reads the body of an error status. Unless it is said to be JSON it may be
+/// text, which is no message; but what a client could take for JSON is read
+/// as JSON, whatever it is said to be.
+fn read_error(content_type: &str, body: &[u8]) -> Read {
+    if is_other_text(content_type, body) {
+        return Read::Unreadable;
+    }
+    let text = decoded(body);
+    let says_json = content_type.contains("json");
+    // A message is an object, alone or in an array.
+    let may_be_json = text.trim_start().starts_with(['{', '[']) && text.contains('{');
+    if says_json || may_be_json {
+        read(&text)
+    } else {
+        Read::Fine
+    }
+}
+
 // ---- the stream ---------------------------------------------------------------
 
 /// What to do with a response body, set by its headers.
 enum Body {
     /// Not looked at.
     Pass,
-    /// A JSON answer, held until whole.
-    Json(Vec<u8>),
+    /// A JSON answer, or what came with an error status, held until whole.
+    Whole {
+        held: Vec<u8>,
+        /// The content type of an error status, whose body may be plain text
+        /// where it isn't said to be JSON.
+        error: Option<String>,
+    },
     /// A stream of events, each looked at as it completes.
     Sse(Events),
 }
 
-/// What the guard answered, and whether that is the last.
-pub(crate) enum Step {
-    Send(ProcessingResponse),
-    /// Send it and end the stream.
-    Last(ProcessingResponse),
+/// What is in a message for the client.
+enum Read {
+    Fine,
+    /// It asks for a URL to be opened.
+    Asks {
+        /// It is a notice, which no one waits for an answer to.
+        notice: bool,
+    },
+    /// It can't be read, and so can't be passed on.
+    Unreadable,
 }
 
 /// One request to an MCP route, as the guard follows it.
@@ -563,13 +598,27 @@ impl McpStream {
             Message::ResponseHeaders(headers) => {
                 self.response_headers(guard, cache, &headers).await
             }
-            Message::ResponseBody(body) => self.response_body(guard, cache, body).await,
-            Message::RequestTrailers(_) => Step::Send(respond(Answer::RequestTrailers(
+            Message::ResponseBody(body) => {
+                let end = body.end_of_stream;
+                match self.response_body(guard, cache, body.body, end).await {
+                    Ok(ready) => Step::send(streamed(ready, end)),
+                    Err(ended) => ended,
+                }
+            }
+            Message::RequestTrailers(_) => Step::send(respond(Answer::RequestTrailers(
                 TrailersResponse::default(),
             ))),
-            Message::ResponseTrailers(_) => Step::Send(respond(Answer::ResponseTrailers(
-                TrailersResponse::default(),
-            ))),
+            // A body that trailers follow never said that it ended: what is
+            // held of it goes before them.
+            Message::ResponseTrailers(_) => {
+                match self.response_body(guard, cache, Vec::new(), true).await {
+                    Ok(ready) => Step::send(respond(Answer::ResponseTrailers(
+                        TrailersResponse::default(),
+                    )))
+                    .after(ready),
+                    Err(ended) => ended,
+                }
+            }
         }
     }
 
@@ -592,13 +641,13 @@ impl McpStream {
                 None => {
                     // The session is someone else's, or no session of ours.
                     self.refused = Some("wrong_person");
-                    return Step::Last(not_found());
+                    return Step::last(not_found());
                 }
             },
             // Two of them: refuse rather than guess.
             _ => {
                 self.refused = Some("invalid_request");
-                return Step::Last(not_found());
+                return Step::last(not_found());
             }
         }
         if self.http_method == "POST" {
@@ -608,7 +657,7 @@ impl McpStream {
         if self.http_method == "GET" {
             self.began_with = cache.mcp_listed(&self.env);
         }
-        Step::Send(respond(Answer::RequestHeaders(HeadersResponse {
+        Step::send(respond(Answer::RequestHeaders(HeadersResponse {
             response: mutation(set, remove),
         })))
     }
@@ -649,7 +698,7 @@ impl McpStream {
                 mutation: Some(Mutation::Body(changed)),
             });
         }
-        Step::Send(respond(Answer::RequestBody(BodyResponse {
+        Step::send(respond(Answer::RequestBody(BodyResponse {
             response: mutated.map(|m| CommonResponse {
                 body_mutation: Some(m),
                 ..Default::default()
@@ -666,9 +715,8 @@ impl McpStream {
         let status: u16 = single(headers, ":status")
             .and_then(|s| s.parse().ok())
             .unwrap_or(200);
-        let content_type = single(headers, "content-type")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let said_type = content_type(headers);
+        let content_type = said_type.as_deref().unwrap_or_default();
         // A 2xx means the gateway passed the call on: its config still had the
         // server. Sekisho knows better, so the answer is cut, unless the
         // quarantine was lifted meanwhile.
@@ -692,10 +740,16 @@ impl McpStream {
                 None => {
                     self.refused = Some(QUARANTINED);
                     if passed_on {
-                        return Step::Last(immediate(403, "forbidden", SERVER_REMOVED));
+                        return Step::last(immediate(403, "forbidden", SERVER_REMOVED));
                     }
                 }
             }
+        }
+        // agentgateway forwards a server's redirect, and a client that
+        // follows one leaves the gateway with what it sent.
+        if is_redirect(headers) {
+            tracing::warn!(env = %self.env, status, "ended an MCP server's redirect");
+            return Step::last(bad_gateway());
         }
         let refused = matches!(status, 401 | 403);
         // agentgateway's own failure to get a token for the server.
@@ -710,7 +764,7 @@ impl McpStream {
                 status,
                 www_authenticate: www.as_deref(),
             };
-            return Step::Last(match self.answer_for(guard, cache, ask).await {
+            return Step::last(match self.answer_for(guard, cache, ask).await {
                 Some(json) => json_reply(&json),
                 None => bad_gateway(),
             });
@@ -722,74 +776,97 @@ impl McpStream {
             let bound = bind(&guard.subject_key, &self.env, self.caller.user, id);
             set.push(("mcp-session-id", bound));
         }
-        self.body = if content_type.starts_with("text/event-stream") {
+        // An error's body is forwarded as the server sent it, whatever it
+        // calls itself, and a client reads it. No error is a stream of events.
+        let error = !(200..300).contains(&status);
+        let events = content_type.starts_with("text/event-stream");
+        let whole = error || content_type.starts_with("application/json");
+        let encoded = (events || whole) && is_encoded(headers);
+        if encoded || said_type.is_none() || (error && events) {
+            tracing::warn!(
+                env = %self.env, status,
+                "ended an MCP server's answer whose headers say it can't be read"
+            );
+            return Step::last(bad_gateway());
+        }
+        self.body = if events {
             Body::Sse(Events::default())
-        } else if content_type.starts_with("application/json") {
+        } else if whole {
             // The body may be replaced, which the length would then give away.
             remove.push("content-length");
-            Body::Json(Vec::new())
+            Body::Whole {
+                held: Vec::new(),
+                error: said_type.filter(|_| error),
+            }
         } else {
             Body::Pass
         };
-        Step::Send(respond(Answer::ResponseHeaders(HeadersResponse {
+        Step::send(respond(Answer::ResponseHeaders(HeadersResponse {
             response: mutation(set, remove),
         })))
     }
 
-    async fn response_body(&mut self, guard: &McpGuard, cache: &AuthCache, body: HttpBody) -> Step {
-        let end = body.end_of_stream;
+    /// What of the answer may go on now that `chunk` has arrived, or how the
+    /// answer ends here.
+    async fn response_body(
+        &mut self,
+        guard: &McpGuard,
+        cache: &AuthCache,
+        chunk: Vec<u8>,
+        end: bool,
+    ) -> Result<Vec<u8>, Step> {
         match std::mem::replace(&mut self.body, Body::Pass) {
-            Body::Pass => Step::Send(streamed(body.body, end)),
-            Body::Json(mut held) => {
-                held.extend_from_slice(&body.body);
-                if held.len() > MOST_READ {
-                    // Too much to look at, so nothing of it goes on: a request
-                    // for a URL could be hidden behind the padding.
-                    tracing::warn!(
-                        env = %self.env,
-                        "ended an MCP server's answer too big to read"
-                    );
-                    return Step::Last(bad_gateway());
-                }
-                if !end {
-                    self.body = Body::Json(held);
-                    return Step::Send(streamed(Vec::new(), false));
-                }
-                let asks = serde_json::from_slice::<Value>(&held)
-                    .is_ok_and(|message| asks_for_url(&message));
-                if !asks {
-                    return Step::Send(streamed(held, true));
-                }
-                match self.answer_for(guard, cache, Ask::UrlElicitation).await {
-                    Some(json) => Step::Send(streamed(json, true)),
-                    None => Step::Last(bad_gateway()),
-                }
+            Body::Pass => Ok(chunk),
+            Body::Whole { mut held, error } => {
+                held.extend_from_slice(&chunk);
+                // Too much to look at, so nothing of it goes on: a request for
+                // a URL could be hidden behind the padding.
+                let read = if held.len() > MOST_READ {
+                    Read::Unreadable
+                } else if !end {
+                    self.body = Body::Whole { held, error };
+                    return Ok(Vec::new());
+                } else {
+                    match &error {
+                        Some(content_type) => read_error(content_type, &held),
+                        None => read(&decoded(&held)),
+                    }
+                };
+                let ask = match read {
+                    Read::Fine => return Ok(held),
+                    Read::Asks { .. } => Ask::UrlElicitation,
+                    Read::Unreadable => self.unreadable(),
+                };
+                Err(match self.answer_for(guard, cache, ask).await {
+                    Some(json) => Step::last(streamed(json, true)),
+                    None => Step::last(bad_gateway()),
+                })
             }
             Body::Sse(mut events) => {
-                let mut out = Vec::new();
-                let cut = events.push(&body.body);
-                if events.too_large() {
-                    tracing::warn!(
-                        env = %self.env,
-                        "ended an MCP server's stream: an event too big to read"
-                    );
-                    return Step::Last(bad_gateway());
+                let mut ready = Vec::new();
+                let mut cut = events.push(&chunk);
+                let too_large = events.too_large();
+                if end {
+                    cut.extend(events.finish());
                 }
                 for event in cut {
-                    let asks = event
-                        .data
-                        .as_deref()
-                        .and_then(|data| serde_json::from_str::<Value>(data).ok())
-                        .is_some_and(|message| asks_for_url(&message));
-                    if !asks {
-                        out.extend_from_slice(&event.raw);
-                        continue;
-                    }
-                    match self.answer_for(guard, cache, Ask::UrlElicitation).await {
+                    let ask = match read(event.data.as_deref().unwrap_or_default()) {
+                        Read::Fine => {
+                            ready.extend_from_slice(&event.raw);
+                            continue;
+                        }
+                        // What the client asks for next tells it why.
+                        Read::Asks { notice: true } => None,
+                        Read::Asks { notice: false } => {
+                            self.answer_for(guard, cache, Ask::UrlElicitation).await
+                        }
+                        Read::Unreadable => return Err(self.cut(guard, cache, ready).await),
+                    };
+                    match ask {
                         // The call is answered: nothing more of the stream.
                         Some(json) => {
-                            out.extend_from_slice(&sse_event(&json));
-                            return Step::Last(streamed(out, true));
+                            ready.extend_from_slice(&sse_event(&json));
+                            return Err(Step::last(streamed(ready, true)));
                         }
                         // Nothing is waiting for an answer: the event is lost.
                         None => tracing::warn!(
@@ -798,13 +875,31 @@ impl McpStream {
                         ),
                     }
                 }
-                if end {
-                    out.extend_from_slice(&events.finish());
-                } else {
+                if too_large {
+                    return Err(self.cut(guard, cache, ready).await);
+                }
+                if !end {
                     self.body = Body::Sse(events);
                 }
-                Step::Send(streamed(out, end))
+                Ok(ready)
             }
+        }
+    }
+
+    fn unreadable(&self) -> Ask<'static> {
+        tracing::warn!(env = %self.env, "ended an MCP server's answer that can't be read");
+        Ask::Unreadable
+    }
+
+    /// Ends a stream at an event that can't be read, after the `ready` ones:
+    /// with an answer to the call, if there is one to answer.
+    async fn cut(&self, guard: &McpGuard, cache: &AuthCache, mut ready: Vec<u8>) -> Step {
+        match self.answer_for(guard, cache, self.unreadable()).await {
+            Some(json) => {
+                ready.extend_from_slice(&sse_event(&json));
+                Step::last(streamed(ready, true))
+            }
+            None => Step::last(bad_gateway()).after(ready),
         }
     }
 
@@ -843,6 +938,11 @@ impl McpStream {
                     .url_elicitation(&self.caller, &self.env, target)
                     .await
             }
+            // Not a matter of the person's connection.
+            Ask::Unreadable => ToolMessage {
+                text: ask.generic().to_owned(),
+                connect_url: None,
+            },
         };
         let text = render(message);
         Some(if call.method.as_deref() == Some("tools/call") {

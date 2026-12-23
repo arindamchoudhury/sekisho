@@ -10,9 +10,14 @@
 //! `params._meta["io.modelcontextprotocol/clientCapabilities"]` on
 //! 2026-07-28. A server asks in three ways: an `elicitation/create` request
 //! with `mode: "url"` (a server-sent event on 2025-11-25), an error with code
-//! -32042, and on 2026-07-28 an `input_required` result with such a request
-//! among its `inputRequests`.
+//! -32042, and on 2026-07-28 a result with such a request among its
+//! `inputRequests`. An MCP task carries the last two in its state, which is
+//! the result of `tasks/get` and the `params` of `notifications/tasks`.
+//!
+//! What a server sends is read as a client would read it. What can't be read
+//! is not passed on: it could hold such a request.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -21,7 +26,7 @@ use serde_json::value::RawValue;
 /// Where 2026-07-28 carries the client's capabilities in each request.
 const CAPABILITIES_META: &str = "io.modelcontextprotocol/clientCapabilities";
 /// A server's error asking for a URL elicitation.
-const URL_ELICITATION_REQUIRED: i64 = -32042;
+const URL_ELICITATION_REQUIRED: i32 = -32042;
 /// An event or body held for reading is never more than this. What is
 /// bigger can't be read, and so isn't passed on: a request to open a URL
 /// could hide behind padding (a control message is small).
@@ -88,18 +93,38 @@ fn strip_url(capabilities: &RawValue) -> Option<Box<RawValue>> {
     serde_json::value::to_raw_value(&capabilities).ok()
 }
 
-/// Whether a JSON-RPC message from a server asks the client to open a URL.
+/// Whether a JSON-RPC message from a server, or one in a batch of them, asks
+/// the client to open a URL.
 pub fn asks_for_url(message: &Value) -> bool {
-    if is_url_request(message)
-        || message["error"]["code"].as_i64() == Some(URL_ELICITATION_REQUIRED)
-    {
-        return true;
+    if let Value::Array(batch) = message {
+        return batch.iter().any(asks_for_url);
     }
-    let result = &message["result"];
-    result["resultType"] == "input_required"
-        && result["inputRequests"]
-            .as_object()
-            .is_some_and(|asks| asks.values().any(is_url_request))
+    is_url_request(message)
+        || is_url_error(&message["error"])
+        || wants_url(&message["result"])
+        || wants_url(&message["params"])
+}
+
+/// Whether a result, or a task's state, wants a URL opened: among the input
+/// it waits for, whatever its `resultType` says, or in the error or result
+/// the task ended in.
+fn wants_url(state: &Value) -> bool {
+    let asks = state["inputRequests"].as_object();
+    asks.is_some_and(|asks| asks.values().any(is_url_request))
+        || is_url_error(&state["error"])
+        || state.get("result").is_some_and(wants_url)
+}
+
+/// Compared as a client compares it: -32042.0 is the same number.
+fn is_url_error(error: &Value) -> bool {
+    error["code"].as_f64() == Some(URL_ELICITATION_REQUIRED.into())
+}
+
+/// A message that no one waits for an answer to.
+pub(crate) fn is_notice(message: &Value) -> bool {
+    message["method"]
+        .as_str()
+        .is_some_and(|method| method.starts_with("notifications/"))
 }
 
 /// An `elicitation/create` request for a URL. Without a `mode` it is a form,
@@ -115,14 +140,54 @@ fn is_url_request(message: &Value) -> bool {
     }
 }
 
+/// Whether an error's body of this content type and bytes could be read as
+/// other text than the guard reads: in a charset that isn't ASCII with more
+/// added, or in one of those without saying so (UTF-16 and UTF-32 have a mark
+/// or NULs, ISO-2022 has escape sequences).
+pub(crate) fn is_other_text(content_type: &str, body: &[u8]) -> bool {
+    const LIKE_ASCII: [&str; 6] = [
+        "utf-8",
+        "utf8",
+        "us-ascii",
+        "ascii",
+        "iso-8859-1",
+        "windows-1252",
+    ];
+    let other_charset = content_type
+        .split(';')
+        .filter_map(|parameter| parameter.trim().strip_prefix("charset"))
+        .filter_map(|value| value.trim_start().strip_prefix('='))
+        .any(|charset| !LIKE_ASCII.contains(&charset.trim().trim_matches('"')));
+    other_charset
+        || body.starts_with(b"\xff\xfe")
+        || body.starts_with(b"\xfe\xff")
+        || body.iter().any(|byte| matches!(byte, 0 | 0x1b))
+}
+
+/// Bytes as a client decodes them: past a byte order mark, with what isn't
+/// UTF-8 taken as U+FFFD.
+pub(crate) fn decoded(bytes: &[u8]) -> Cow<'_, str> {
+    let bytes = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes);
+    String::from_utf8_lossy(bytes)
+}
+
 /// One server-sent event: its bytes as received, and its data as text.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Event {
     /// Everything up to and including the blank line that ended it.
     pub raw: Vec<u8>,
-    /// The `data` lines, joined with a newline. `None` where there are
-    /// none, as in a comment, or the text isn't UTF-8.
+    /// The `data` lines, joined with a newline, as a client decodes them.
+    /// `None` where there are none, as in a comment.
     pub data: Option<String>,
+}
+
+impl Event {
+    fn of(raw: Vec<u8>) -> Self {
+        Self {
+            data: data_of(&raw),
+            raw,
+        }
+    }
 }
 
 /// Cuts a stream of bytes into events.
@@ -139,11 +204,7 @@ impl Events {
         self.held.extend_from_slice(chunk);
         let mut out = Vec::new();
         while let Some(end) = event_end(&self.held) {
-            let raw: Vec<u8> = self.held.drain(..end).collect();
-            out.push(Event {
-                data: data_of(&raw),
-                raw,
-            });
+            out.push(Event::of(self.held.drain(..end).collect()));
         }
         if self.held.len() > MOST_READ {
             self.held = Vec::new();
@@ -159,8 +220,9 @@ impl Events {
     }
 
     /// What was held when the stream ended, which no blank line closed.
-    pub fn finish(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.held)
+    pub fn finish(&mut self) -> Option<Event> {
+        let held = std::mem::take(&mut self.held);
+        (!held.is_empty()).then(|| Event::of(held))
     }
 }
 
@@ -189,10 +251,7 @@ fn event_end(bytes: &[u8]) -> Option<usize> {
 
 /// An event's `data` lines.
 fn data_of(raw: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(raw)
-        .ok()?
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
+    let text = decoded(raw).replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text
         .split('\n')
         .filter_map(|line| match line.strip_prefix("data") {
@@ -370,9 +429,41 @@ mod tests {
             &json!({ "jsonrpc": "2.0", "method": "notifications/progress" })
         ));
         assert!(!asks_for_url(&json!("text")));
+        let fraction = r#"{"id":3,"error":{"code":-32042.0,"message":"m"}}"#;
+        assert!(asks_for_url(&serde_json::from_str(fraction).unwrap()));
     }
 
-    fn events(chunks: &[&[u8]]) -> (Vec<Event>, Vec<u8>) {
+    #[test]
+    fn a_task_or_a_batch_can_ask_for_a_url() {
+        let ask = json!({ "method": "elicitation/create",
+                          "params": { "mode": "url", "url": "https://x.test/" } });
+        let form = json!({ "method": "elicitation/create", "params": { "message": "m" } });
+        let error = json!({ "code": -32042, "message": "m" });
+        let get = |task: Value| json!({ "jsonrpc": "2.0", "id": 1, "result": task });
+        let notice = |task: Value| json!({ "jsonrpc": "2.0", "method": "notifications/tasks", "params": task });
+        for of in [get, notice] {
+            for task in [
+                json!({ "status": "input_required", "inputRequests": { "f": form, "k": ask } }),
+                json!({ "status": "failed", "error": error }),
+                json!({ "status": "completed", "result": {
+                    "resultType": "input_required", "inputRequests": { "k": ask } } }),
+            ] {
+                assert!(asks_for_url(&of(task.clone())), "{task}");
+                assert!(asks_for_url(&json!([1, of(task.clone())])), "{task}");
+            }
+            for task in [
+                json!({ "status": "working" }),
+                json!({ "status": "input_required", "inputRequests": { "k": form } }),
+                json!({ "status": "failed", "error": { "code": -32603, "message": "m" } }),
+                json!({ "status": "completed", "result": { "content": [] } }),
+            ] {
+                assert!(!asks_for_url(&of(task.clone())), "{task}");
+            }
+        }
+        assert!(!asks_for_url(&json!([])));
+    }
+
+    fn events(chunks: &[&[u8]]) -> (Vec<Event>, Option<Event>) {
         let mut cutter = Events::default();
         let mut out = Vec::new();
         for chunk in chunks {
@@ -388,7 +479,7 @@ mod tests {
         assert_eq!(out[0].raw, b"data: {\"a\":1}\n\n");
         assert_eq!(out[0].data.as_deref(), Some("{\"a\":1}"));
         assert_eq!(out[1].data.as_deref(), Some("two"));
-        assert!(rest.is_empty());
+        assert_eq!(rest, None);
     }
 
     #[test]
@@ -414,13 +505,15 @@ mod tests {
     fn what_no_blank_line_closed_comes_back_at_the_end() {
         let (out, rest) = events(&[b"data: a\n\ndata: b"]);
         assert_eq!(out.len(), 1);
-        assert_eq!(rest, b"data: b");
+        let rest = rest.expect("held");
+        assert_eq!(rest.raw, b"data: b");
+        assert_eq!(rest.data.as_deref(), Some("b"));
     }
 
     #[test]
-    fn data_that_is_not_text_has_none() {
-        let (out, _) = events(&[b"data: \xff\xfe\n\n"]);
-        assert_eq!(out[0].data, None);
-        assert_eq!(out[0].raw, b"data: \xff\xfe\n\n");
+    fn data_is_decoded_as_a_client_decodes_it() {
+        let (out, _) = events(&[b"\xef\xbb\xbfdata: \xff\n\n"]);
+        assert_eq!(out[0].data.as_deref(), Some("\u{fffd}"));
+        assert_eq!(out[0].raw, b"\xef\xbb\xbfdata: \xff\n\n");
     }
 }

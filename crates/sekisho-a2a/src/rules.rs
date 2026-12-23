@@ -218,6 +218,16 @@ impl<'de> Visitor<'de> for Strict {
 /// Parses `body` strictly: one JSON object, no repeated key at any depth,
 /// at most [`MAX_DEPTH`] levels, nothing after it.
 pub fn parse(body: &[u8]) -> Result<Value, A2aRefusal> {
+    match parse_answer(body)? {
+        value @ Value::Object(_) => Ok(value),
+        _ => Err(A2aRefusal::NotJson),
+    }
+}
+
+/// Parses an agent's answer as strictly as [`parse`] does a request, since a
+/// client may read a repeated key either way too. A lone string or number is
+/// allowed: it names nothing.
+pub fn parse_answer(body: &[u8]) -> Result<Value, A2aRefusal> {
     let mut de = serde_json::Deserializer::from_slice(body);
     let value = Strict { depth: 1 }
         .deserialize(&mut de)
@@ -230,9 +240,8 @@ pub fn parse(body: &[u8]) -> Result<Value, A2aRefusal> {
             }
         })?;
     match value {
-        Value::Object(_) => Ok(value),
         Value::Array(_) => Err(A2aRefusal::Batch),
-        _ => Err(A2aRefusal::NotJson),
+        value => Ok(value),
     }
 }
 
@@ -480,45 +489,58 @@ pub fn named_ids(call: &A2aCall, body: &Value) -> TaskIds {
 /// envelope), or one event of a stream. Which shapes count is the
 /// interface's version's; a list of tasks names none, because the agent's
 /// word on whose they are is not an owner.
+///
+/// Where an answer holds several shapes, or spells a key another way (see
+/// [`fold`]), each ID a client could read is named: agents do write
+/// `context_id`, so such an answer isn't refused as a request is.
 pub fn answer_ids(version: A2aVersion, value: &Value) -> TaskIds {
     let mut ids = TaskIds::default();
-    let result = value.get("result").unwrap_or(value);
-    match version {
-        A2aVersion::V03 => match result.get("kind").and_then(Value::as_str) {
-            Some("task") => from_task(result, &mut ids),
-            Some("message" | "status-update" | "artifact-update") => from_event(result, &mut ids),
-            _ => {}
-        },
-        A2aVersion::V10 => {
-            let wrapped = ["task", "message", "statusUpdate", "artifactUpdate"]
-                .into_iter()
-                .find_map(|k| result.get(k).map(|v| (k, v)));
-            match wrapped {
-                Some(("task", task)) => from_task(task, &mut ids),
-                Some((_, event)) => from_event(event, &mut ids),
-                // GetTask and CancelTask answer with the task itself.
-                None if result.get("status").is_some() => from_task(result, &mut ids),
-                None => {}
+    let mut results: Vec<&Value> = spelled(value, "result").collect();
+    if results.is_empty() {
+        results.push(value);
+    }
+    for result in results {
+        if version == A2aVersion::V10 {
+            for task in spelled(result, "task") {
+                from_task(task, &mut ids);
             }
+            for event in ["message", "statusUpdate", "artifactUpdate"] {
+                for event in spelled(result, event) {
+                    from_event(event, &mut ids);
+                }
+            }
+        }
+        // What isn't wrapped: any answer in 0.3, whose `kind` a client may
+        // not look at, and in 1.0 what GetTask and CancelTask answer.
+        let is_task = spelled(result, "status").next().is_some()
+            || spelled(result, "kind").any(|kind| kind == "task");
+        if is_task {
+            from_task(result, &mut ids);
+        }
+        if is_task || version == A2aVersion::V03 {
+            from_event(result, &mut ids);
         }
     }
     ids
 }
 
+/// The values of `object` whose key a client could read as `name`.
+fn spelled<'a>(object: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
+    let name = fold(name);
+    object
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(move |(key, _)| fold(key) == name)
+        .map(|(_, value)| value)
+}
+
 fn from_task(task: &Value, ids: &mut TaskIds) {
-    if let Some(id) = task.get("id") {
-        ids.task(id);
-    }
-    if let Some(id) = task.get("contextId") {
-        ids.context(id);
-    }
+    spelled(task, "id").for_each(|id| ids.task(id));
+    spelled(task, "contextId").for_each(|id| ids.context(id));
 }
 
 fn from_event(event: &Value, ids: &mut TaskIds) {
-    if let Some(id) = event.get("taskId") {
-        ids.task(id);
-    }
-    if let Some(id) = event.get("contextId") {
-        ids.context(id);
-    }
+    spelled(event, "taskId").for_each(|id| ids.task(id));
+    spelled(event, "contextId").for_each(|id| ids.context(id));
 }

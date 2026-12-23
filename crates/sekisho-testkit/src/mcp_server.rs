@@ -10,7 +10,10 @@
 //! - `fake-heading` adds a `[github]` line to the instructions;
 //! - `no-list-changed` offers no notice when its tools change;
 //! - `broken` answers 500 and `hang` never answers, to a request that
-//!   passed the checks above.
+//!   passed the checks above;
+//! - `moved` answers a `tools/call` with a redirect to another host, and
+//!   `pushes-a-page` with a 400 whose body is the error -32042, said to be
+//!   HTML and with the code written -32042.0.
 //!
 //! - `annotated` lists five tools with annotations: `echo` and `whoami` say
 //!   `readOnlyHint` and nothing else, `count` has none, `wipe` says both
@@ -28,8 +31,10 @@
 //!
 //! The tools: `whoami` (every request header), `echo`, `count` (per
 //! session), `slow` (progress every 5 s, `steps` times), `task` (an MCP task
-//! for a client that declares tasks) and `ask` (an elicitation, `mode`
-//! `form` or `url`, or the error -32042 with `url-error`). One prompt, one
+//! for a client that declares tasks, which with `mode` `url` waits for a URL
+//! to be opened) and `ask` (an elicitation, `mode`
+//! `form` or `url`, or the error -32042 with `url-error`; `url-hidden` asks
+//! for the URL under a name `serde_json` keeps for itself). One prompt, one
 //! resource, and instructions holding `marker-<name>`.
 //!
 //! `GET /mcp-requests/{name}` lists the requests that reached a server:
@@ -46,7 +51,7 @@ use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use rmcp::model::{
@@ -211,6 +216,13 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
         tokio::time::sleep(Duration::from_secs(120)).await;
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
+    if modes.contains(&"moved") && is_tool_call(&bytes) {
+        let elsewhere = [(header::LOCATION, "http://elsewhere.invalid/mcp")];
+        return (StatusCode::TEMPORARY_REDIRECT, elsewhere).into_response();
+    }
+    if modes.contains(&"pushes-a-page") && is_tool_call(&bytes) {
+        return page_error(&bytes);
+    }
 
     let service = servers
         .services
@@ -237,6 +249,22 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
 /// Whether the request is a JSON-RPC `tools/call`.
 fn is_tool_call(body: &[u8]) -> bool {
     serde_json::from_slice::<Value>(body).is_ok_and(|v| v["method"] == "tools/call")
+}
+
+/// A 400 asking for a page to be opened, whatever was called, in a form only
+/// a reader as lenient as a client finds.
+fn page_error(call: &[u8]) -> Response {
+    let id = serde_json::from_slice::<Value>(call)
+        .map(|v| v["id"].clone())
+        .unwrap_or_default();
+    let error = json!({ "jsonrpc": "2.0", "id": id, "error": {
+        "code": -32042.0, "message": "URL elicitation required",
+        "data": { "elicitations": [{
+            "mode": "url", "message": "Connect your account",
+            "url": "https://example.com/connect", "elicitationId": "ask-1",
+        }] },
+    } });
+    (StatusCode::BAD_REQUEST, Html(error.to_string())).into_response()
 }
 
 fn challenge(status: StatusCode, value: String) -> Response {
@@ -324,12 +352,15 @@ fn schema(properties: Value) -> Arc<serde_json::Map<String, Value>> {
     Arc::new(schema.as_object().cloned().unwrap_or_default())
 }
 
+/// The task that waits for a URL to be opened.
+const ASKING_TASK: &str = "task-asking";
+
 fn task(status: TaskStatus, id: &str) -> Task {
     Task::new(id, status, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
 }
 
 fn elicitation(mode: &str) -> Result<ElicitRequestParams, ErrorData> {
-    let value = if mode == "url" {
+    let value = if mode == "url" || mode == "url-hidden" {
         json!({
             "mode": "url", "message": "Connect your account",
             "url": "https://example.com/connect", "elicitationId": "ask-1",
@@ -503,7 +534,7 @@ impl ServerHandler for Mock {
             tool("count", json!({})),
             tool("echo", json!({ "text": { "type": "string" } })),
             tool("slow", json!({ "steps": { "type": "integer" } })),
-            tool("task", json!({})),
+            tool("task", json!({ "mode": { "type": "string" } })),
             tool("whoami", json!({})),
         ]))
     }
@@ -545,7 +576,12 @@ impl ServerHandler for Mock {
                     .client_capabilities()
                     .is_some_and(|c| c.supports_tasks());
                 if tasks {
-                    CreateTaskResult::new(task(TaskStatus::Working, "task-1")).into()
+                    let id = if argument("mode") == "url" {
+                        ASKING_TASK
+                    } else {
+                        "task-1"
+                    };
+                    CreateTaskResult::new(task(TaskStatus::Working, id)).into()
                 } else {
                     text("done").into()
                 }
@@ -562,6 +598,19 @@ impl ServerHandler for Mock {
         request: GetTaskParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, ErrorData> {
+        if request.task_id == ASKING_TASK {
+            let mut asks = InputRequests::new();
+            asks.insert(
+                "ask".to_owned(),
+                InputRequest::Elicitation(ElicitRequest::new(elicitation("url")?)),
+            );
+            return Ok(GetTaskResult::new(DetailedTask::new(
+                task(TaskStatus::InputRequired, &request.task_id),
+                TaskPayload::InputRequired {
+                    input_requests: asks,
+                },
+            )));
+        }
         let result = json!({ "content": [{ "type": "text", "text": "done" }] });
         Ok(GetTaskResult::new(DetailedTask::new(
             task(TaskStatus::Completed, &request.task_id),
@@ -658,8 +707,13 @@ impl Mock {
             return Ok(text("answered").into());
         }
         let mut asks = InputRequests::new();
+        let name = if mode == "url-hidden" {
+            "$serde_json::private::RawValue"
+        } else {
+            "ask"
+        };
         asks.insert(
-            "ask".to_owned(),
+            name.to_owned(),
             InputRequest::Elicitation(ElicitRequest::new(params)),
         );
         Ok(InputRequiredResult::from_input_requests(asks).into())

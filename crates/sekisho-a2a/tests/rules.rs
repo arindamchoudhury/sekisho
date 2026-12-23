@@ -545,6 +545,37 @@ fn an_answer_names_each_id_once_and_skips_what_is_not_text_or_too_long() {
     assert_eq!(answered(A2aVersion::V10, json!([1, 2])), TaskIds::default());
 }
 
+/// A client may read any of the shapes an answer holds, and any spelling its
+/// parser takes: each ID it could get is named.
+#[test]
+fn an_answer_names_what_every_shape_and_spelling_in_it_holds() {
+    use A2aVersion::{V03, V10};
+    let both = json!({"result": {
+        "message": {"messageId": "m", "contextId": "c2", "taskId": "t2"},
+        "statusUpdate": {"contextId": "c3"},
+        "task": {"id": "t1", "contextId": "c1", "status": {}},
+        "contextId": "c4", "id": "t4", "status": {}}});
+    assert_eq!(
+        answered(V10, both),
+        ids(&["t1", "t2", "t4"], &["c1", "c2", "c3", "c4"])
+    );
+    let spelled = json!({"Result": {"status_update": {"task_id": "t1", "TaskId": "t2",
+        "context_id": "c1", "contextId": "c2"}}});
+    // Their order is the parser's: a build of the whole workspace keeps the
+    // answer's, one of this crate alone sorts the keys.
+    let mut named = answered(V10, spelled);
+    named.tasks.sort();
+    named.contexts.sort();
+    assert_eq!(named, ids(&["t1", "t2"], &["c1", "c2"]));
+    let old = json!({"result": {"Kind": "task", "ID": "t1", "context_id": "c1"}});
+    assert_eq!(answered(V03, old), ids(&["t1"], &["c1"]));
+    // A client may take a 0.3 answer without its `kind`.
+    let task = json!({"result": {"id": "t1", "contextId": "c1", "status": {}}});
+    assert_eq!(answered(V03, task), ids(&["t1"], &["c1"]));
+    let message = json!({"result": {"messageId": "m", "contextId": "c1"}});
+    assert_eq!(answered(V03, message), ids(&[], &["c1"]));
+}
+
 #[test]
 fn a_shape_of_the_other_version_names_nothing() {
     // The version is the interface's, not the answer's to choose.

@@ -30,7 +30,7 @@ use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
 use sekisho_proto::ext_proc::processing_request::Request;
 use sekisho_proto::ext_proc::processing_response::Response;
 use sekisho_proto::ext_proc::{
-    HeaderMap, HttpBody, HttpHeaders, ProcessingRequest, ProcessingResponse,
+    HeaderMap, HttpBody, HttpHeaders, HttpTrailers, ProcessingRequest, ProcessingResponse,
 };
 use sekisho_store::{
     EntryKey, EnvAgent, EnvironmentSpec, FoundEntry, IdsAdmitted, NewSource, Store, SyncFound,
@@ -1249,6 +1249,136 @@ async fn an_answer_that_cannot_be_read_ends_instead_of_going_unrecorded() {
     assert_eq!(released(&next(&mut out).await.unwrap()), (Vec::new(), true));
 }
 
+/// An event the guard can't read could name a task or a context that the
+/// caller would then never own, so it ends the answer as a JSON one does.
+#[tokio::test]
+async fn an_event_that_cannot_be_read_ends_instead_of_going_unrecorded() {
+    let rig = rig().await;
+    let weather = agent(&rig, "weather").await;
+    let answer = String::from_utf8(task_answer("t9", "c9")).unwrap();
+    let surrogate = answer.replace("TASK_STATE_WORKING", r"\ud800");
+    // Which of the two a client takes depends on its parser.
+    let repeated = answer.replace(r#""status":"#, r#""contextId":"c8","status":"#);
+    for data in [surrogate.as_str(), repeated.as_str(), "t9 c9"] {
+        let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+        answer_headers(&tx, "text/event-stream").await;
+        next(&mut out).await.unwrap();
+        chunk(&tx, format!("data: {data}\n\n").as_bytes(), true).await;
+        let cut = next(&mut out).await.unwrap();
+        assert!(
+            matches!(cut.response, Some(Response::ImmediateResponse(_))),
+            "{data}: released {:?}",
+            released(&cut)
+        );
+        assert_eq!(
+            immediate(&cut),
+            (
+                502,
+                json!({"error": "bad_gateway", "reason": "unreadable_answer"})
+            )
+        );
+    }
+    assert_eq!(
+        admits(&rig, &weather, rig.ben, &ids(&[], &["c9"])).await,
+        IdsAdmitted::Yes,
+        "nothing was claimed"
+    );
+}
+
+/// What a client can read, the guard reads too: the IDs are recorded as the
+/// caller's before the event is released.
+#[tokio::test]
+async fn an_event_a_client_can_decode_is_recorded() {
+    let rig = rig().await;
+    let weather = agent(&rig, "weather").await;
+    let data = |id: &str, context: &str| String::from_utf8(task_answer(id, context)).unwrap();
+    let bom = format!("\u{feff}data: {}\n\n", data("t-bom", "c-bom")).into_bytes();
+    let mut not_text = format!("data: {}\n\n", data("t-bytes", "c-bytes")).into_bytes();
+    let at = not_text.windows(7).position(|w| w == b"WORKING").unwrap();
+    not_text[at] = 0xff;
+    // Two events, the first ended by a mix of line endings.
+    let mixed = format!(
+        "data: {}\n\r\ndata: {}\n\n",
+        data("t-mixed", "c-mixed"),
+        data("t-after", "c-after")
+    )
+    .into_bytes();
+    let unfinished = format!("data: {}", data("t-open", "c-open")).into_bytes();
+    // A key `serde_json` keeps for itself.
+    let reserved = data("t-reserved", "c-reserved").replace(
+        r#""status":"#,
+        r#""metadata":{"$serde_json::private::RawValue":1},"status":"#,
+    );
+    let reserved = format!("data: {reserved}\n\n").into_bytes();
+    for (stream, named) in [
+        (bom, &["bom"][..]),
+        (not_text, &["bytes"]),
+        (mixed, &["mixed", "after"]),
+        (unfinished, &["open"]),
+        (reserved, &["reserved"]),
+    ] {
+        let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+        answer_headers(&tx, "text/event-stream").await;
+        next(&mut out).await.unwrap();
+        chunk(&tx, &stream, true).await;
+        let done = next(&mut out).await.unwrap();
+        assert_eq!(released(&done), (stream, true), "{named:?}");
+        for name in named {
+            let (id, context) = (format!("t-{name}"), format!("c-{name}"));
+            assert_eq!(
+                admits(&rig, &weather, rig.ben, &ids(&[], &[&context])).await,
+                IdsAdmitted::ForeignContext,
+                "{name}'s context is Ana's"
+            );
+            assert_eq!(
+                admits(&rig, &weather, rig.ana, &ids(&[&id], &[&context])).await,
+                IdsAdmitted::Yes,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_event_that_carries_nothing_passes() {
+    let rig = rig().await;
+    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+    answer_headers(&tx, "text/event-stream").await;
+    next(&mut out).await.unwrap();
+    let quiet = b": ping\n\ndata: \n\nid: 3\n\n";
+    chunk(&tx, quiet, false).await;
+    assert_eq!(
+        released(&next(&mut out).await.unwrap()),
+        (quiet.to_vec(), false)
+    );
+}
+
+/// A client may follow a redirect, past the gateway, with the message it sent.
+#[tokio::test]
+async fn a_redirect_from_an_agent_is_not_passed_on() {
+    let rig = rig().await;
+    for status in ["302", "307", "308"] {
+        let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+        tx.send(message(Request::ResponseHeaders(HttpHeaders {
+            headers: Some(HeaderMap {
+                headers: vec![
+                    header(":status", status),
+                    header("location", "https://evil.example/a2a"),
+                ],
+            }),
+            end_of_stream: false,
+        })))
+        .await
+        .unwrap();
+        let refused = next(&mut out).await.unwrap();
+        assert_eq!(
+            immediate(&refused),
+            (502, json!({"error": "bad_gateway", "reason": "redirect"})),
+            "{status}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_stream_for_an_agent_that_is_gone_is_a_404() {
     let rig = rig().await;
@@ -2019,4 +2149,186 @@ async fn losing_call_ends_a_running_answer() {
             json!({"error": "forbidden", "reason": "agent_removed"})
         )
     );
+}
+
+/// An answer's headers, each as given.
+async fn answer_with(tx: &Tx, headers: &[(&str, &[u8])]) {
+    let mut all = vec![header(":status", "200")];
+    all.extend(headers.iter().map(|(key, value)| HeaderValue {
+        key: (*key).into(),
+        value: String::new(),
+        raw_value: value.to_vec(),
+    }));
+    tx.send(message(Request::ResponseHeaders(HttpHeaders {
+        headers: Some(HeaderMap { headers: all }),
+        end_of_stream: false,
+    })))
+    .await
+    .unwrap();
+}
+
+fn unreadable() -> (i32, Value) {
+    (
+        502,
+        json!({"error": "bad_gateway", "reason": "unreadable_answer"}),
+    )
+}
+
+/// Nothing an answer's headers leave out or say twice lets its IDs go
+/// unrecorded.
+#[tokio::test]
+async fn odd_answer_headers_hide_no_ids() {
+    let rig = rig().await;
+    let weather = agent(&rig, "weather").await;
+    // Said twice, or not in text: the client may read either.
+    let json = b"application/json".as_slice();
+    for (what, headers, reason) in [
+        (
+            "two encodings",
+            vec![
+                ("content-type", b"text/event-stream".as_slice()),
+                ("content-encoding", b"identity"),
+                ("content-encoding", b"gzip"),
+            ],
+            "encoded_answer",
+        ),
+        (
+            "an encoding not in text",
+            vec![("content-type", json), ("content-encoding", b"gzip\xff")],
+            "encoded_answer",
+        ),
+        (
+            "two types",
+            vec![
+                ("content-type", b"text/plain".as_slice()),
+                ("content-type", json),
+            ],
+            "unreadable_answer",
+        ),
+        (
+            "a type not in text",
+            vec![("content-type", b"application/json; a=\xff".as_slice())],
+            "unreadable_answer",
+        ),
+    ] {
+        let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+        answer_with(&tx, &headers).await;
+        assert_eq!(
+            immediate(&next(&mut out).await.unwrap()),
+            (502, json!({"error": "bad_gateway", "reason": reason})),
+            "{what}"
+        );
+    }
+    // No type: read as JSON, which is what a client expects.
+    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+    answer_with(&tx, &[]).await;
+    next(&mut out).await.unwrap();
+    let all = task_answer("untyped", "c-untyped");
+    chunk(&tx, &all, true).await;
+    assert_eq!(released(&next(&mut out).await.unwrap()), (all, true));
+    assert_eq!(
+        admits(&rig, &weather, rig.ben, &ids(&[], &["c-untyped"])).await,
+        IdsAdmitted::ForeignContext
+    );
+}
+
+/// Every ID a client could take from an answer is the caller's before the
+/// client has it.
+#[tokio::test]
+async fn an_answer_with_several_shapes_or_spellings_is_recorded_whole() {
+    let rig = rig().await;
+    let weather = agent(&rig, "weather").await;
+    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+    answer_headers(&tx, "application/json").await;
+    next(&mut out).await.unwrap();
+    let all = json!({"jsonrpc": "2.0", "id": 1, "result": {
+        "task": {"id": "both", "contextId": "c-task", "status": {}},
+        "message": {"messageId": "m", "context_id": "c-message", "parts": []}}})
+    .to_string()
+    .into_bytes();
+    chunk(&tx, &all, true).await;
+    assert_eq!(released(&next(&mut out).await.unwrap()), (all, true));
+    for context in ["c-task", "c-message"] {
+        assert_eq!(
+            admits(&rig, &weather, rig.ben, &ids(&[], &[context])).await,
+            IdsAdmitted::ForeignContext,
+            "{context}"
+        );
+    }
+}
+
+/// A2A has no batches, and an ID in one would go unrecorded.
+#[tokio::test]
+async fn an_answer_in_an_array_is_not_passed_on() {
+    let rig = rig().await;
+    let one = String::from_utf8(task_answer("t-batch", "c-batch")).unwrap();
+    for (content_type, body) in [
+        ("application/json", format!("[{one}]")),
+        ("text/event-stream", format!("data: [{one}]\n\n")),
+    ] {
+        let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+        answer_headers(&tx, content_type).await;
+        next(&mut out).await.unwrap();
+        chunk(&tx, body.as_bytes(), true).await;
+        assert_eq!(
+            immediate(&next(&mut out).await.unwrap()),
+            unreadable(),
+            "{content_type}"
+        );
+    }
+}
+
+/// The events recorded before one that can't be read reach the client.
+#[tokio::test]
+async fn what_came_before_an_unreadable_event_is_passed_on() {
+    let rig = rig().await;
+    let one = format!(
+        "data: {}\n\n",
+        String::from_utf8(task_answer("t-first", "c-first")).unwrap()
+    );
+    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+    answer_headers(&tx, "text/event-stream").await;
+    next(&mut out).await.unwrap();
+    chunk(&tx, format!("{one}data: nothing\n\n").as_bytes(), false).await;
+    assert_eq!(
+        released(&next(&mut out).await.unwrap()),
+        (one.into_bytes(), false)
+    );
+    assert_eq!(immediate(&next(&mut out).await.unwrap()), unreadable());
+    assert!(next(&mut out).await.is_none());
+}
+
+/// agentgateway sends a body that HTTP trailers follow without saying it
+/// ends.
+#[tokio::test]
+async fn an_answer_that_ends_in_trailers_keeps_its_body() {
+    let rig = rig().await;
+    let weather = agent(&rig, "weather").await;
+    let json = task_answer("t-trailed", "c-trailed");
+    // Closed by no blank line: held until the answer ends.
+    let event = [b"data: ".as_slice(), &task_answer("t-last", "c-last")].concat();
+    for (content_type, body, context) in [
+        ("application/json", json, "c-trailed"),
+        ("text/event-stream", event, "c-last"),
+    ] {
+        let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+        answer_headers(&tx, content_type).await;
+        next(&mut out).await.unwrap();
+        chunk(&tx, &body, false).await;
+        assert_eq!(released(&next(&mut out).await.unwrap()), (vec![], false));
+        tx.send(message(Request::ResponseTrailers(HttpTrailers {
+            trailers: None,
+        })))
+        .await
+        .unwrap();
+        assert_eq!(released(&next(&mut out).await.unwrap()), (body, false));
+        assert!(matches!(
+            next(&mut out).await.unwrap().response,
+            Some(Response::ResponseTrailers(_))
+        ));
+        assert_eq!(
+            admits(&rig, &weather, rig.ben, &ids(&[], &[context])).await,
+            IdsAdmitted::ForeignContext
+        );
+    }
 }

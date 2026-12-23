@@ -1600,11 +1600,52 @@ migrations **(our call** on the libraries).
     - **Too big to read, so not passed on; headings can't be forged (our calls, 2026-12-14, D333, plan 5's review).** Sekisho reads each
       answer from a server before the client gets it, so an answer, or one
       event of a stream, that grows past 4 MiB before it ends is cut off
-      with a 502: a URL-mode request could hide behind padding, which
-      D291 would then miss. A server's kept text puts a space before
+      there: a URL-mode request could hide behind padding, which D291
+      would then miss. The call gets an answer of Sekisho's instead (D370;
+      first it was only a 502). A server's kept text puts a space before
       each line of its own that starts with `[`, so it can't write a
       heading that reads as another server's. A connection counts for its
       own catalog entry only, not for another entry at the same URL.
+    - **What can't be read isn't passed on, and no redirect is (our calls,
+      D370, 2026-12-23).** Sekisho's parser fails on some messages a client
+      reads, such as an object whose first name `serde_json` keeps for
+      itself, so a URL-mode request in one reached the client, past D291.
+      agentgateway also forwards a server's error status, body and redirect
+      as they are. So Sekisho reads each answer as a client does (past a
+      byte order mark, bytes that aren't UTF-8 replaced) and doesn't pass on
+      one it can't parse, and it answers a redirect from a server or an
+      agent with 502. What the headers already show gets 502 too: any
+      `Content-Encoding` but `identity` in any of the headers so named, two
+      content types or one that isn't text, an error status said to be an
+      event stream. What is found in the body ends the answer there, since
+      its status has already gone out: earlier events still go on, then the
+      call gets a tool error (or JSON-RPC error) to try again. A silent cut
+      was rejected, because the client would only see a broken connection.
+      - **Error statuses.** The body is read whatever its content type. JSON
+        by its type has to parse; other text passes unless it starts like
+        JSON. A charset that isn't ASCII with more added, a UTF-16 mark, a
+        NUL or an escape character is unreadable. ISO-8859-1 and
+        Windows-1252 are allowed: Apache's own error pages say the first,
+        and a request can't look like anything else in them.
+      - **MCP tasks.** A task's state carries what an answer does: input it
+        waits for, and the error or result it ended in. Claude Code declares
+        tasks, so D291 covers `tasks/get` (answered with the refusal) and
+        `notifications/tasks`. A notice that asks for a URL is dropped and
+        its stream goes on: no one waits for an answer to it, and the
+        client's next `tasks/get` says why. A batch is looked into as well.
+      - **A2A answers.** An unrecorded context can be claimed by another
+        person, so an A2A event with data that can't be read ends the
+        answer, as a JSON answer does (D332). Answers are parsed as strictly
+        as requests (no repeated key, no array), a missing content type is
+        read as JSON, and an ID is recorded in every shape and under every
+        spelling of its key. A respelled key in an answer is recorded, not
+        refused as in a request: agents do write `context_id`, and there is
+        nothing to guess when all of them count. Still open: IDs in an
+        answer of another type (`text/plain`), in a list or a history, or
+        over 1,024 bytes (`docs/a2a-agents.md`, Limits).
+
+      Reading such a message more leniently was rejected: whatever parser
+      Sekisho uses, a client may read more.
     - **Server URLs without a query (our call, 2026-12-06, D294).**
       agentgateway v1.8 keeps only the path of a target's URL, so a remote
       MCP server whose URL has a query, user info or a fragment is refused
@@ -1845,7 +1886,9 @@ migrations **(our call** on the libraries).
     (`accept-encoding: identity`), and an answer with another
     `Content-Encoding`, or one that says it is JSON and isn't, ends with
     502, because its IDs could not be recorded and the caller would be
-    unable to use their own task.
+    unable to use their own task. D370 (section 9.7) extends this to events
+    of a stream, repeated keys, arrays and unclear content types, and has
+    every spelling of an ID in an *answer* recorded.
   - **An admin can give an agent a credential (D267),** one header, stored
     sealed, such as ach-agent's shared secret. Catalogs never hold one.
   - **Tools (D268):** `ask_<agent>` takes a message and an optional
@@ -4169,10 +4212,18 @@ Each joins the later item it extends, so it shares that item's design work:
   receiver's listeners, secret, limits and sampling (D369).
 
 - An MCP server's answer, or one event of its stream, that grows past
-  4 MiB before it ends is cut off with a 502 instead of passed unread; a
-  line of a kept server's text that starts with `[` gets a space before
-  it; connection lookups match the catalog entry as well as the URL and cap
+  4 MiB before it ends is cut off instead of passed unread (D370 says what
+  the client then gets); a line of a kept server's text that starts with
+  `[` gets a space before it; connection lookups match the catalog entry as well as the URL and cap
   (D333; section 9.7, plan 5's independent review, 2026-12-14).
+
+- What Sekisho can't read of an MCP server's or an agent's answer isn't
+  passed on, and neither is a redirect: the client gets 502, or, where the
+  status has already gone out, the MCP call a tool error after the events
+  before it, and an A2A answer ends there. A server's error body is read
+  whatever its content type. A URL-mode request in an MCP task is refused,
+  and a notice with one dropped. An A2A answer's IDs are recorded in every
+  shape and spelling (D370; section 9.7, 2026-12-23).
 
 - A2A requests that spell a key Sekisho reads another way (`Params`,
   `task_id`) are refused as `respelled_key`, and answers that are

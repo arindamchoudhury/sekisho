@@ -20,6 +20,7 @@
 //! - `drop` (streaming methods): the task and one update, then the
 //!   connection breaks without a final event.
 //! - `say:X`: a message that says X, with no task (non-streaming).
+//! - `moved:`: a redirect to another host, and no task.
 //! - `done:X`: a completed task whose artifact says X.
 //! - `needs:X`: an `input-required` task whose status message says X.
 //! - `fail:X`: a failed task whose status message says X.
@@ -456,6 +457,10 @@ async fn rpc(agents: &Agents, agent: &str, bytes: &Bytes) -> Response {
                 }
             };
             let mut text = text_of(params);
+            if text.starts_with("moved:") {
+                let elsewhere = [(header::LOCATION, "http://elsewhere.invalid/a2a")];
+                return (StatusCode::TEMPORARY_REDIRECT, elsewhere).into_response();
+            }
             let held = text.strip_prefix("wait:").and_then(|rest| {
                 let (ms, inner) = rest.split_once(':')?;
                 Some((ms.parse::<u64>().ok()?, inner.to_owned()))

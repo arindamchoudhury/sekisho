@@ -178,13 +178,34 @@ its creator's. Each use renews an ID for 30 days.
 
 Sekisho reads each answer before the caller does. A JSON answer is held whole
 and a stream is read one event at a time, and the IDs are recorded before the
-event is released, so an ID reaches a caller only after it is theirs. Sekisho
-asks the agent for an uncompressed answer. If one comes compressed anyway
-(`Content-Encoding` other than `identity`), or says it is JSON and isn't, it
-couldn't be read, so the caller gets 502 (`encoded_answer` or
-`unreadable_answer`) and the agent should be looked at. An event of a stream
-whose data isn't JSON, and an answer of another type such as `text/plain`,
-name no IDs and pass.
+event is released, so an ID Sekisho can read reaches a caller only after it is
+theirs. It reads an ID in every shape the answer has one in, and under every
+spelling of its key (`contextId`, `context_id`), since a client may read any
+of them. Answers and events are read the way a client reads them, past a byte
+order mark and with bytes that aren't UTF-8 replaced. An answer with no
+content type is read as JSON.
+
+What can't be read for certain isn't passed on, and the agent should be
+looked at:
+
+- A compressed answer gets the caller 502 `encoded_answer`. Sekisho asks the
+  agent for an uncompressed one, but it may come with a `Content-Encoding`
+  other than `identity` anyway.
+- An answer with two content types, or one that isn't text, gets the caller
+  502 `unreadable_answer`.
+- An answer said to be JSON, or an event with data, that isn't JSON, repeats
+  a key or is an array is also `unreadable_answer`. It is found in the body,
+  after the status has gone to the caller, so the answer is cut off there.
+  The events before it still arrive.
+- A JSON answer over 8 MiB, or one event over 4 MiB, is cut off the same way
+  (`too_large`).
+
+An event with no data, such as a keep-alive comment, names no IDs and passes.
+So does an answer of another type, such as `text/plain`: it isn't read, so if
+it does hold an ID, that ID isn't recorded ([Limits](#limits)).
+
+A redirect from the agent is not passed on either (502 `redirect`): a client
+could follow it past the gateway, with its message.
 
 ## What the agent receives
 
@@ -372,4 +393,10 @@ versions haven't been tried.
 - Push notifications are refused.
 - A request body is at most 2 MiB.
 - Tasks and contexts are the caller's for 30 days after their last use.
+- Some IDs in an agent's answer are not recorded: in an answer that is neither
+  JSON nor an event stream by its content type, in a list of tasks, in a
+  task's history, and an ID that is longer than 1,024 bytes or not text.
+  The caller can't use such a task. A context no one holds yet becomes the
+  first caller's who names it, so another person who learned its ID could
+  take it.
 - An agent's own extended card (`GetExtendedAgentCard`) is refused.

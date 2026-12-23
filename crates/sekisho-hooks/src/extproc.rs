@@ -38,8 +38,8 @@ use sekisho_proto::ext_proc::external_processor_server::ExternalProcessor;
 use sekisho_proto::ext_proc::processing_request::Request as Message;
 use sekisho_proto::ext_proc::processing_response::Response as Answer;
 use sekisho_proto::ext_proc::{
-    BodyMutation, BodyResponse, CommonResponse, HeaderMutation, HeadersResponse, HttpBody,
-    HttpHeaders, ImmediateResponse, ProcessingRequest, ProcessingResponse, StreamedBodyResponse,
+    BodyMutation, BodyResponse, CommonResponse, HeaderMutation, HeadersResponse, HttpHeaders,
+    ImmediateResponse, ProcessingRequest, ProcessingResponse, StreamedBodyResponse,
     TrailersResponse,
 };
 use sekisho_store::audit::AuditWriter;
@@ -51,13 +51,13 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
-use crate::a2a_guard::{A2aStream, Step as A2aStep};
+use crate::a2a_guard::A2aStream;
 use crate::authz::{QUARANTINED, Who, record_stream_refusal};
 use crate::cache::AuthCache;
 use crate::context::{RequestContext, request_context};
 use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate, refusal};
 use crate::drain::Drain;
-use crate::mcp_guard::{Caller, McpGuard, McpStream, Step};
+use crate::mcp_guard::{Caller, McpGuard, McpStream};
 use crate::tally::{AnswerText, Tallies};
 
 /// The dynamic-metadata field holding the request's tally ID.
@@ -459,16 +459,9 @@ async fn guard(
         }
         if let Some(stream) = &mut a2a {
             // An A2A route has no spend to tally.
-            match stream.handle(&store, clock(), message).await {
-                A2aStep::Send(response) => {
-                    if tx.send(Ok(response)).await.is_err() {
-                        return;
-                    }
-                }
-                A2aStep::Last(response) => {
-                    let _ = tx.send(Ok(response)).await;
-                    return;
-                }
+            let step = stream.handle(&store, clock(), message).await;
+            if !step.take(&tx).await {
+                return;
             }
             continue;
         }
@@ -478,16 +471,8 @@ async fn guard(
             if let (Some(reason), Some(seen)) = (stream.take_refused(), &seen) {
                 seen.record(&audit, reason, None, clock());
             }
-            match step {
-                Step::Send(response) => {
-                    if tx.send(Ok(response)).await.is_err() {
-                        return;
-                    }
-                }
-                Step::Last(response) => {
-                    let _ = tx.send(Ok(response)).await;
-                    return;
-                }
+            if !step.take(&tx).await {
+                return;
             }
             continue;
         }
@@ -521,6 +506,47 @@ async fn guard(
         if tx.send(Ok(response)).await.is_err() {
             return;
         }
+    }
+}
+
+/// What a guard answers to one message, and whether that is the last.
+pub struct Step {
+    responses: Vec<ProcessingResponse>,
+    last: bool,
+}
+
+impl Step {
+    pub(crate) fn send(response: ProcessingResponse) -> Self {
+        Self {
+            responses: vec![response],
+            last: false,
+        }
+    }
+
+    /// Send it and end the stream.
+    pub(crate) fn last(response: ProcessingResponse) -> Self {
+        Self {
+            responses: vec![response],
+            last: true,
+        }
+    }
+
+    /// Send `body` before the rest, if there is any of it.
+    pub(crate) fn after(mut self, body: Vec<u8>) -> Self {
+        if !body.is_empty() {
+            self.responses.insert(0, streamed(body, false));
+        }
+        self
+    }
+
+    /// Sends it all. Whether the stream goes on.
+    async fn take(self, tx: &mpsc::Sender<Result<ProcessingResponse, Status>>) -> bool {
+        for response in self.responses {
+            if tx.send(Ok(response)).await.is_err() {
+                return false;
+            }
+        }
+        !self.last
     }
 }
 
@@ -619,17 +645,71 @@ pub(crate) fn header(headers: &HttpHeaders, name: &str) -> Option<String> {
     }
 }
 
-fn echo(body: HttpBody) -> BodyResponse {
+/// Every header called `name`, as sent.
+fn sent<'a>(headers: &'a HttpHeaders, name: &'a str) -> impl Iterator<Item = &'a [u8]> {
+    headers
+        .headers
+        .iter()
+        .flat_map(|map| &map.headers)
+        .filter(move |h| h.key.eq_ignore_ascii_case(name))
+        .map(|h| match h.raw_value.as_slice() {
+            [] => h.value.as_bytes(),
+            raw => raw,
+        })
+}
+
+/// Whether a response says it is compressed or otherwise encoded, in any of
+/// its headers. One that isn't text counts: a client may make something of it.
+pub(crate) fn is_encoded(headers: &HttpHeaders) -> bool {
+    sent(headers, "content-encoding").any(|value| {
+        std::str::from_utf8(value).map_or(true, |value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .any(|coding| !coding.is_empty() && !coding.eq_ignore_ascii_case("identity"))
+        })
+    })
+}
+
+/// A response's content type in lower case, empty where it has none. `None`
+/// where a client may read another than the guard would: there are two, or it
+/// isn't text.
+pub(crate) fn content_type(headers: &HttpHeaders) -> Option<String> {
+    let mut found = sent(headers, "content-type");
+    let value = found.next().unwrap_or_default();
+    if found.next().is_some() {
+        return None;
+    }
+    std::str::from_utf8(value).ok().map(str::to_ascii_lowercase)
+}
+
+/// Whether a response's status is a redirect's.
+pub(crate) fn is_redirect(headers: &HttpHeaders) -> bool {
+    header(headers, ":status")
+        .and_then(|s| s.parse::<u16>().ok())
+        .is_some_and(|status| (300..400).contains(&status))
+}
+
+fn echo(body: Vec<u8>, end_of_stream: bool) -> BodyResponse {
     BodyResponse {
         response: Some(CommonResponse {
             body_mutation: Some(BodyMutation {
                 mutation: Some(Mutation::StreamedResponse(StreamedBodyResponse {
-                    body: body.body,
-                    end_of_stream: body.end_of_stream,
+                    body,
+                    end_of_stream,
                 })),
             }),
             ..Default::default()
         }),
+    }
+}
+
+/// A chunk of a response for `fullDuplexStreamed`, which drops one not sent
+/// back.
+pub(crate) fn streamed(body: Vec<u8>, end_of_stream: bool) -> ProcessingResponse {
+    ProcessingResponse {
+        response: Some(Answer::ResponseBody(echo(body, end_of_stream))),
+        ..Default::default()
     }
 }
 
@@ -639,8 +719,8 @@ pub(crate) fn answer(message: Message) -> ProcessingResponse {
     let response = match message {
         Message::RequestHeaders(_) => Answer::RequestHeaders(HeadersResponse::default()),
         Message::ResponseHeaders(_) => Answer::ResponseHeaders(HeadersResponse::default()),
-        Message::RequestBody(body) => Answer::RequestBody(echo(body)),
-        Message::ResponseBody(body) => Answer::ResponseBody(echo(body)),
+        Message::RequestBody(body) => Answer::RequestBody(echo(body.body, body.end_of_stream)),
+        Message::ResponseBody(body) => Answer::ResponseBody(echo(body.body, body.end_of_stream)),
         Message::RequestTrailers(_) => Answer::RequestTrailers(TrailersResponse::default()),
         Message::ResponseTrailers(_) => Answer::ResponseTrailers(TrailersResponse::default()),
     };

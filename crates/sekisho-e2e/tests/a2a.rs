@@ -636,6 +636,24 @@ async fn every_refusal_leaves_the_agent_untouched() {
     assert!(w.calls(old).await.is_empty());
 }
 
+/// A client may follow a redirect, past the gateway, with its message.
+#[tokio::test]
+#[ignore]
+async fn an_agents_redirect_is_not_passed_on() {
+    let w = world(&[("moved", Version::V10, false)]).await;
+    let agent = &w.agents[0];
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    w.ready(agent, &key).await;
+    for method in [agent.send(), agent.stream()] {
+        let body = rpc(method, text("moved:")).to_string();
+        let response = w.raw(agent, &key, body).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{method}");
+        assert!(response.headers().get("location").is_none(), "{method}");
+    }
+    assert_eq!(w.calls(agent).await.len(), 2);
+}
+
 #[tokio::test]
 #[ignore]
 async fn a_stream_is_cut_within_two_seconds_of_a_revocation() {
