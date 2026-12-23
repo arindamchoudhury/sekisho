@@ -61,3 +61,20 @@ Task 5: minor (deferred): server_quarantined is never recorded (the hooks' cache
 Task 5: verified by the orchestrator (2026-12-22): read the render, writer-key and docs/audit.md diffs; WSL2 fmt and clippy clean; store, hooks, auth, server, gateway, mcp 1102 passed 0 failed 1 ignored. Built and reviewed; waiting for the user's yes to commit.
 Note: target/run-wsl.sh must be run inside WSL (wsl -d Ubuntu); run from Git Bash it builds on Windows.
 Task 5: complete (commits 25dcff0..da1b7d8, review clean)
+Task 5 follow-up: the user sent back the uncovered list; closing quarantine, IPv6 (/64 in the collapse key, D359 amended again) and the missing tests with implementer a3ede2ba70f9432a0, base aa1849a. tool_not_granted stays with Task 7, sign-in pages with Task 8.
+Task 5 follow-up: STOPPED by the user (2026-12-22 17:22). Builder stopped mid test run; changes uncommitted and not verified or reviewed. Leftover test containers removed.
+Task 5 follow-up: RESUMED by the user (2026-12-23); Docker Desktop started, implementer a3ede2ba70f9432a0 resumed.
+Task 5 gaps: implementer report DONE (WSL2 claims: workspace 1733 passed, e2e audit 2+1, mcp 30, a2a 18). Opus review (claude-opus-5-6): compliant, 0 Critical, 0 Important, 9 Minor; approved. Fix base tree 19396fda57f48943706446269f2398afa56371de.
+Task 5 gaps: Ruling: fix minors 3 (new "4711" assertions can fail at random), 4 and 5 (loose doc sentences) before the commit — the first adds flakiness, the others are public claims.
+Task 5 gaps: minor (deferred): false refused row if a quarantine loads between extAuthz and the guard (mcp_guard.rs:567); cut stream matched by name not entry ID; snapshot query unmeasured; some hidden_targets branches untested; A2A e2e comment claims more than it proves.
+Task 5 gaps: fix round 1/5 (3 addressed, 0 open; tree 19396fda..ed02fafd, uncommitted); re-review clean. WSL2 recheck: fmt, clippy clean, store+hooks+auth 732 passed.
+Task 5 gaps: Ruling: also fix the same bare-"4711" assertions committed in da1b7d8 and one stale /64 test comment — they are this task's own flaky tests.
+Task 5 gaps: complete, review clean (markers re-checked); waiting for the user's yes to commit.
+Task 5 round 2 (the user pasted the three open items): builder resumed; base tree 1c10bddc788326e2e7b0d53b4d86e9d6f355e044.
+Task 5 round 2: report DONE; Opus review: compliant, 0 Critical, 1 Important (audit.md promised client fields the Sekisho MCP server rows lack), 6 Minor.
+Task 5 round 2: Ruling: a caller without a grant is recorded for a quarantined agent's tool, as on the A2A route — the quarantine is why the agent is not there for anyone — a row too many for an ungranted caller if wrong.
+Task 5 round 2: fix round 1/5 (Important and minors 1-5 addressed, 0 open; tree 9db99468..cd806953, uncommitted); re-review: 0 Critical, 0 Important, 1 Minor (comment), reworded to the reviewer's text.
+Task 5 round 2: minor (deferred): as someone acting as an agent, mcp.scope_beyond_cap names only the agent and has no credential, so different people merge (reachable only for a server without sign-in that then answers 401; audit.md states the limits). Agent keys lack on_behalf_of on the same record.
+Task 5 round 2: found by reading, from plan 5, not tested: a 2026-07-28 subscriptions/listen stream is not cut by a quarantine (began_with is set for GET only, mcp_guard.rs); a call let through between extAuthz and the reload is never watched; target_of misses tasks/update, skills/get, completion/complete, ui:// and skill://.
+Task 5 round 2: complete, review clean; WSL2: fmt, clippy clean, store+hooks+mcp 727 passed; waiting for the user's yes to commit.
+Task 5 gaps and round 2: committed as 9cb9e28 with the user's yes (2026-12-23).

@@ -287,3 +287,269 @@ through `target/run-wsl.sh`.
 - e2e `audit` on a fresh stack: `2 passed`; `refusals_keep_the_hook_fast` alone:
   `1 passed` (median without hooks 947 us, refused 935 us). Stack removed with
   `down -v`.
+
+## Gaps round (quarantine, IPv6, tests)
+
+Model: `claude-sonnet-5-6`. Base `aa1849a`. Nothing committed or staged. The
+four modified files under `.claude/`, `.private/` and `.superpowers/` (other
+than this report) are not this round's work.
+
+### 1. Quarantine is recorded as `server_quarantined`
+
+**Change**
+
+- New `crates/sekisho-store/src/mcp/quarantine.rs`: `QuarantinedTargets`
+  (two name sets per environment), read by `auth_snapshot` in the same
+  transaction as the listed servers and agents. One query; no request path
+  touches the database for it. An entry is held when it, or every toolkit
+  that delivers it, is quarantined.
+- `AuthSnapshot.quarantined`, `AuthCache::mcp_quarantined` and
+  `a2a_quarantined`. No allow decision reads them: listed servers, agents and
+  routes are built as before.
+- A2A: a `NotFound` for a held agent (call or card) is recorded as
+  `server_quarantined`. The answer is unchanged.
+- MCP: the guard sees each call's target; a held one sets the record and
+  passes the request on, so agentgateway still gives the answer.
+- A running stream cut by a quarantine is recorded too.
+
+**Matching.** A held entry matches `name` or `name-source`, since an unlisted
+entry has no target of its own. A name that means a listed target, a listed
+entry's bare name, or `sekisho` is never matched. Where two listed names
+clash, the environment gets no held names.
+
+**Cannot be told apart** (both listed in `docs/audit.md`): a quarantined
+agent called as a tool on Sekisho's own MCP endpoint; a quarantine in an
+environment with clashing names. Also listed: an idle MCP stream cut by the
+quarantine of a server no call on it was for.
+
+**Tests**
+
+- store `mcp::the_auth_snapshot_names_what_quarantine_keeps_out`, and
+  `a2a::a_quarantined_agent_is_not_listed` extended.
+- hooks `a2a::a_call_to_a_quarantined_agent_is_answered_as_before_and_recorded_so`,
+  `a2a::the_guard_records_a_quarantined_agent`,
+  `mcp_guard::a_call_to_a_quarantined_server_is_recorded_and_left_to_the_gateway`,
+  `mcp_guard::a_running_call_cut_by_a_quarantine_is_recorded`.
+- e2e `mcp::quarantine_stops_a_server_in_running_sessions` and
+  `a2a::a_quarantined_agents_card_and_route_go_within_five_seconds` now wait
+  for the row.
+
+**Red first:** the two hooks `a2a` tests failed before the change. The two
+`mcp_guard` tests and the store tests were not seen failing (cargo stopped at
+the failing `a2a` binary; the store tests came after the store code).
+
+### 2. IPv6 collapses by /64
+
+In `audit/writer.rs` only the collapse key changes (`one_client`): IPv4-mapped
+addresses become IPv4, IPv6 keeps its first 64 bits. The row keeps the first
+refusal's full address. Tests, both failing before the change: store
+`audit::ipv6_addresses_collapse_by_their_64_prefix` and
+`ipv4_addresses_stay_apart_mapped_or_not`. This amends D359; the design is
+not edited here.
+
+### 3. Row tests
+
+All assert the stored event, reason, actor, credential and that nothing
+presented is in the row. They test existing behaviour and passed on the first
+run; they found no bug.
+
+| Reason | Test |
+|---|---|
+| expired, suspended, invalid (keys) | hooks `refusals::an_expired_a_suspended_and_an_invalid_key_are_recorded` |
+| api_not_served | hooks `refusals::an_api_the_model_cant_be_reached_through_is_recorded` |
+| unavailable, budget check | hooks `refusals::a_budget_that_cant_be_checked_is_recorded_as_unavailable` |
+| unavailable, caller unreadable | hooks `refusals::a_caller_who_cant_be_read_is_recorded_as_unavailable` |
+| bad_origin (actor and credential added) | hooks `refusals::an_mcp_route_refusal_is_recorded` |
+| limits_too_large | hooks `limits` (the 64 KiB test, extended) |
+| agent_tools_too_many | hooks `readonly::an_agent_whose_tool_list_would_pass_64_kib_is_refused_never_cut` |
+| not_json, batch, duplicate_key, push_notifications, list_tasks, too_large | hooks `a2a::each_reason_a_call_is_not_passed_on_for_is_recorded` |
+| unauthorized_client, device expired and user_disabled | auth `device::refused_device_codes_are_recorded` |
+| refresh: invalid_grant (unknown, other client), invalid_target, unavailable, idp_refused, user_disabled, session_expired | auth `oauth::each_refused_refresh_is_recorded_with_its_reason` |
+| code redemption: invalid_target, user_disabled | auth `oauth::each_refused_code_redemption_is_recorded_with_its_reason` |
+| no_access at code redemption and at refresh | auth `mcp_sign_in::losing_access_ends_it_at_the_exchange_and_at_a_refresh` |
+| exchange: invalid_token, session_ended, user_disabled, token_expired | auth `oauth::each_refused_subject_token_is_recorded_with_its_reason` |
+
+Every reason the code records now has a row test. In `REASONS` but recorded
+nowhere yet: `tool_not_granted` (Task 7) and `invalid_credentials` (sign-in
+pages, Task 8). Some second record sites of a tested reason still have no row
+test: the server API's own key and session refusals other than `revoked` and
+`invalid_token` (`unknown_key`, `expired`, `suspended`, `invalid`,
+`session_ended`, `user_disabled`, `token_expired`,
+`malformed_credential`), and refresh refusals found only after Dex answers.
+
+### Checks (all in WSL2, 2026-12-23)
+
+- `cargo fmt --check` on the changed files: ok. `cargo clippy --workspace
+  --all-targets -- -D warnings` and `-p sekisho-server --all-targets
+  --features e2e`: clean.
+- `cargo test --workspace --no-fail-fast`: 1733 passed, 0 failed, 254
+  ignored. (The run stopped on 2026-12-22 was discarded; before it was
+  stopped, the known flaky `git_mode_applies_the_repository` had failed.)
+- e2e on a fresh stack: `audit` 2 passed, `refusals_keep_the_hook_fast` alone
+  1 passed (median without hooks 961 us, refused 929 us), `mcp` 30 passed,
+  `a2a` 18 passed. Stack removed with `down -v`.
+
+### Concerns
+
+1. `server_quarantined` is recorded for any caller of the environment whose
+   credential passed, even one whose grants or key limits would not have
+   reached the entry: an unlisted entry has no grants to ask.
+2. A matched name is recorded for either form (`name`, `name-source`),
+   whichever the caller would have used.
+3. The snapshot's new query was not measured at scale. It should read little
+   with nothing quarantined, but the 3,000-environment change time was
+   already at its target.
+
+### Review minors (2026-12-23)
+
+- New tests looked for `4711` in a whole row as JSON, which holds random UUIDs
+  and timestamps. The assertions this round added now use `zq4711`.
+- `docs/audit.md`, `server_quarantined`: also covers an entry the environment
+  gets only through quarantined toolkits (checked in `catalogs_in` and
+  `quarantined_in`); the record names neither server nor agent.
+- `docs/audit.md` and the `one_client` comment: refusals that name nobody from
+  one /64 can become one row that counts several machines and shows one address.
+- WSL2: fmt check and clippy `-D warnings` (workspace, server `e2e`) clean;
+  `--lib` of store, hooks and auth, store `a2a` and `audit`, hooks `a2a` and
+  `mcp_guard`, auth `device` and `oauth`: 222 passed, 0 failed. No e2e: no
+  behaviour changed.
+- Same flaw in Task 5's committed tests (auth `oauth`, hooks `a2a` and `extproc`, server `api_refusals`): markers are now `zq4711`/`zq4712`; the IPv6 comment in store `audit.rs` matches `writer.rs`. WSL2: fmt and clippy clean, those files and both `audit`/store `a2a`: 127 passed, 0 failed.
+
+## Round 2 (2026-12-23)
+
+Not committed. Tests first for each behaviour change; all runs in WSL2.
+
+### 1. An agent's tool on Sekisho's own MCP endpoint
+
+- `ask_<agent>` for a quarantined agent now records `access.refused` /
+  `server_quarantined`, route `mcp`, with the caller, the credential and the
+  environment. The answer is unchanged: the one for a tool that never was.
+  The check is the auth cache's `a2a_quarantined`, in memory, asked only when
+  the tool is not there or a call ended unanswered. No database query.
+- A running call a quarantine ends is recorded too: the watch sees it, or the
+  next post to the agent is refused. Beyond the item's words, to match "also
+  recorded when a quarantine cuts a running call".
+- Callers who would not have been offered the tool anyway (no Call grant, a
+  key list without it) are recorded as well. The A2A route and the MCP guard
+  do the same (quarantine is seen before grants), and the record names no
+  agent.
+- A delegated caller's credential is recorded as `session` with the person's
+  session ID: `Subject` carries no `jti`.
+- `authz::actor` and `authz::QUARANTINED` are now public.
+
+### 2. An idle MCP stream
+
+`McpStream::quarantined` (was `quarantined_call`) also looks at the servers
+the stream began with. A stream cut because a server was removed or changed
+still records nothing.
+
+### 3. The false record
+
+agentgateway v1.8.1, read at the tag (`mcp/handler.rs`, `mcp/session.rs`,
+`mcp/mod.rs`; the clone's checkout untouched), answers a tool of a target it
+doesn't have with HTTP 400 and JSON-RPC -32602 "unknown service <t>" to a
+2026-07-28 client, and HTTP 500, -32603 "failed to send message", to an older
+one; an `mcpAuthorization` deny is 400 "unknown resource".
+
+Chosen: decide at response time. `request_body` only notes that the call asked
+for a quarantined server; `response_headers` records it unless the status is
+2xx. Refusing in the guard was rejected: it would have to copy two answers,
+one holding the name, plus whatever the gateway checks first. No answer to the
+client changes and there is no new allow path. e2e
+`quarantine_stops_a_server_in_running_sessions` shows the row against the real
+gateway. A call with no response headers at all is not recorded.
+
+Mirror cases and what is left:
+
+- Refused by the gateway before Sekisho's cache knows: not recorded (in
+  `docs/audit.md`).
+- A server the gateway still had that itself answers with an error status is
+  recorded as `server_quarantined`: the call was not answered, though the
+  quarantine was not yet why.
+- A quarantine that cuts a stream after the call's result event was relayed
+  but before the server closed the stream still records. Not changed; it would
+  need the guard to match result events to the call's ID.
+
+### The clash bullet in `docs/audit.md`
+
+Read from the code, not run: a kind whose listed names clash is left out of
+the gateway config and the auth cache, and has no held names. A call to an MCP
+server's tool there is let through and refused by agentgateway as unknown:
+nothing is recorded. A request to an agent's address falls to the `/env` block,
+where `extAuthz` finds no agent: `not_found`. Bullet reworded; no defect found.
+
+Also added to "What isn't recorded": `agent_result` and a task's `tasks/get`
+and `tasks/cancel` for a quarantined agent (answered as for an agent that is
+gone). The comment in `quarantine.rs` on clashes was made exact.
+
+### 4. `quarantined_in` at 3,000 environments
+
+PostgreSQL 18 (testkit container, `fsync=off`, default `shared_buffers`),
+release build, after `ANALYZE`. Each environment: 5 open servers, 2 agents, a
+toolkit of 3 open servers, the server and the toolkit (3 servers) that get
+quarantined; 63 entries in 2 sources. No keys, models or sessions, so a real
+snapshot is larger and this query's share smaller. 9 runs per `EXPLAIN`, 2 x 9
+snapshots with and 2 x 9 without the call. Also running: one idle container of
+another project and the desktop (Windows 11, Docker Desktop, 16 CPUs, 7.8 GiB
+in WSL); 1-minute load 7.3 at the start, from the build.
+
+| | nothing quarantined | 1 server + 1 toolkit, used by all |
+|---|---|---|
+| `EXPLAIN` execution | 0.14 ms | 17.1 ms (12,000 rows) |
+| `EXPLAIN` planning + execution, median (min-max) | 5.5 ms (5.4-7.4) | 21.2 ms (20.3-22.6) |
+| the call inside `auth_snapshot` (query, decode, names) | 1-7 ms | 38-43 ms |
+| `auth_snapshot` with the call, medians | 323, 320 ms | 295, 288 ms |
+| `auth_snapshot` without it, medians | 317, 324 ms | 253, 252 ms |
+
+Under 50 ms in both. With nothing quarantined the plan reads 18 buffers and
+never touches `environment_entries`; with entries held it reaches that table by
+its `entry_id` index, and the only sequential scans are of the small catalog
+tables. Nothing changed. The seeding was a throwaway test and a temporary edit
+of `keys.rs`, both only in the WSL copy, both removed.
+
+### Checks (all in WSL2)
+
+- `cargo fmt --check` on the changed files: ok. `cargo clippy --workspace
+  --all-targets -- -D warnings` and `-p sekisho-server --all-targets
+  --features e2e`: clean.
+- `cargo test --workspace`: 1739 passed, 0 failed, 254 ignored.
+- e2e on one fresh stack: `audit` 3 passed, `mcp` 30 passed, `a2a` 18 passed.
+  Stack removed with `down -v`.
+
+### Fix round from the review of Round 2
+
+Review: 0 Critical, 1 Important, the rest minor. Who gets a record is unchanged,
+and the older gaps the reviewer listed (`subscriptions/listen` streams, calls in
+the window never watched, methods `target_of` misses) were left alone.
+
+- Important. `docs/audit.md` now says which records hold less. Checked against the
+  code: both `record_quarantine` (`sekisho-mcp/src/tools.rs`) and
+  `scope_beyond_cap` (`sekisho-mcp/src/refusals.rs`) build `AuditEvent::new`
+  (every optional field `None`) and add only reason, route, credential and
+  environment, so neither has a client address, `User-Agent`, coding tool, tool
+  session, trace ID or request ID. `scope_beyond_cap` also records a credential
+  only for a key caller and never who was behind an agent; both are in the docs.
+  One correction to the review's wording: `mcp.scope_beyond_cap` is recorded by
+  the refusal handler behind the MCP guard, for calls to upstream servers, not by
+  Sekisho's own MCP server, so the docs name the two kinds separately.
+  "Identical refusals are one record" now says such records merge across machines.
+- Minor 1. Docs say a person acting as an agent has credential `session` on the
+  agent-tool record. No code change.
+- Minor 2. The window bullet in "What isn't recorded" covers a quarantined
+  agent's tool too.
+- Minor 3. The `server_quarantined` bullet says the record is written on an HTTP
+  error status, which can be the server's own error in the window.
+- Minor 4. Comments in `mcp_guard.rs` and its test reworded. Verified at v1.8.1:
+  the inner route's `mcpAuthorization` reads `x-sekisho-mcp` (400 `unknown
+  resource`), an unknown target is 400 to a 2026-07-28 client and 500 to an older
+  one, and an older client's session from before the change is 404 `session not
+  found` (`set_sessions` refuses a changed target set).
+- Item 5. One read of the cache now decides both the cut and the quarantine:
+  `AuthCache::mcp_gone` and `a2a_agent_or_held`, both `ended` methods return
+  `Option<Cut>`, and `extproc::cut` replaces `recorded_stop`. No test was added:
+  the old defect needed a reload between two reads inside one synchronous step,
+  which no test can force. The existing cut tests (running call, idle stream,
+  removal not recorded, A2A cuts) pass unchanged.
+
+Correction (2026-12-23): the Minor 4 note credits the 400 to `mcpAuthorization` (`unknown resource`). The target's
+`condition` drops a quarantined server first, so the answer is `unknown service`; the code comments say this.

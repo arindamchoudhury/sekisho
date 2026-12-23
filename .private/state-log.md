@@ -1138,3 +1138,12 @@ needed.
   re-review clean. D359 amended (our call): the actor joins the collapse key; audit 369/369. `tool_not_granted`
   moved to Task 7, sign-in and consent page refusals to Task 8; `server_quarantined` stays unrecorded. WSL2: fmt
   and clippy clean, store, hooks, auth, server, gateway and mcp 1102 passed, e2e audit 2/2. Committed as `da1b7d8`.
+- Plan 6 Task 5 gaps closed 2026-12-23: `server_quarantined` recorded (the hooks' cache carries held names that no allow
+  decision reads), IPv6 counted by /64 in the collapse key (D359 amended), a row test for every recorded reason, and
+  random-failure markers removed from audit row tests. Opus 5.6 review: no Critical or Important. WSL2: workspace 1733
+  passed, e2e audit, mcp 30, a2a 18.
+- Plan 6 Task 5, second round 2026-12-23: the quarantined agent tool and the idle stream are recorded, an answered
+  call is no longer recorded as refused, and the snapshot query measured 38-43 ms at 3,000 environments. Opus 5.6
+  review: 1 Important (docs), fixed; re-review clean. Found by reading, from plan 5, untested: a 2026-07-28
+  `subscriptions/listen` stream is not cut by a quarantine.
+  Both rounds committed as `9cb9e28` (2026-12-23).

@@ -114,7 +114,7 @@ and `decisions.tsv` when this plan was written.
 | D356 | Sekisho never runs `CREATE EXTENSION timescaledb`; the operator installs and preloads it, `SEKISHO_TRACES=timescaledb` turns traces on, and `serve` refuses to start, saying why, when the extension is missing. Only Apache-2.0 TimescaleDB features (hypertables, `drop_chunks`, `time_bucket`); Sekisho runs its own retention; the docs state the edition, the Timescale License's service restriction and `timescaledb.telemetry_level=off`. Traces are kept 30 days by default (1–90, within the Usage class) |
 | D357 | Audit rows have typed columns and never hold a token, secret, prompt, answer or tool argument; names are copied into the row and no audit table has a cascading foreign key; the client's address is kept on security and account records, not on model calls; exports use OpenTelemetry names (semconv v1.46.0, GenAI v0.1.0, one mapping module), Sekisho's own under `sekisho.*`, and carry `schema_version`; an OCSF 1.10 mapping is documented; no CEF or ECS |
 | D358 | Audit is append-only: no API edits or deletes it, a trigger refuses `UPDATE` and `DELETE` on audit tables, and retention only drops whole monthly partitions; admin and account events commit in the change's transaction; gateway-path records go through a bounded writer whose losses are counted, recorded and alerted; no request fails for audit in release 1 |
-| D359 | Every authentication and authorization refusal is recorded with a closed reason code (the codes the API and hooks return); identical refusals (actor, reason, credential, address, route; the actor added 2026-12-22) within 60 s on one replica collapse into one row with a count, first and last time |
+| D359 | Every authentication and authorization refusal is recorded with a closed reason code (the codes the API and hooks return); identical refusals (actor, reason, credential, address, route; the actor added 2026-12-22, and an IPv6 address counted as its /64) within 60 s on one replica collapse into one row with a count, first and last time |
 | D360 | The log of the log: admin reads of others' records (`audit.viewed`), exports (`audit.exported`, with the file's SHA-256), replica starts (`audit.started`), and changes to the log level, retention and legal hold are recorded. No hash chain and no auditor role in release 1 (later) |
 | D361 | `GET /api/v1/audit/events` and `/api/v1/audit/calls` page by an opaque cursor bound to its filter, default 100 and at most 1,000 a page, in two orders: browsing, newest first by `(occurred_at, id)`; and pulling (`order=recorded`, for a SIEM), oldest first by `(recorded_at, id)`, serving only rows recorded more than 5 s ago and searching `occurred_at` from 2 hours before the cursor so partitions are pruned. Rows can be written late (the writer retries for 30 s, a stream lasts up to an hour), so a pull by `occurred_at` would skip them; the same routes stream NDJSON or CSV exports of at most 31 days, cells starting `=`, `+`, `-`, `@`, tab or CR prefixed with `'`. People read only their own records |
 | D362 | Alert webhooks follow Standard Webhooks: `webhook-id`, `webhook-timestamp`, `webhook-signature` `v1` HMAC-SHA256 with a 32-byte `whsec_` secret per endpoint and a 24-hour overlap on rotation (replaces the per-install secret); a PostgreSQL outbox written in the event's transaction; backoff with jitter for about 24 hours (replaces "up to an hour"); 3xx is a failure, 410 disables, `Retry-After` honoured; a delivery log without bodies; test and redeliver; sent only through `sekisho-outbound` over `https://`, private hosts only when an admin allows |
@@ -719,6 +719,27 @@ Step 1's "one per path" is short: several reasons have no test of their
 own. Checked: WSL2 fmt and clippy clean; store, hooks, auth, server,
 gateway and mcp 1102 passed; e2e `audit` 2/2 and the speed test (refused
 935 us, bare 947 us); `a2a` 18/18 before the fix round.
+
+**Gaps closed afterwards (2026-12-23, committed `9cb9e28`):** `server_quarantined` is now
+recorded (the cache carries the held names, read by no allow decision),
+an IPv6 address counts as its /64 in the collapse key (D359 amended
+again), and every recorded reason has a row test. Still not recorded as
+quarantine: an agent called as a tool on Sekisho's own MCP endpoint, an
+environment where two listed names clash, and an idle stream. Opus
+review: no Critical or Important. WSL2: workspace 1733 passed; e2e
+`audit`, `mcp` 30, `a2a` 18.
+
+**Second round (2026-12-23):** now recorded: a call to a quarantined
+agent's tool on Sekisho's own MCP endpoint, and an idle stream a
+quarantine cuts. The guard writes a quarantine row for an MCP server only
+once the answer is not a 2xx, so a served call is no longer recorded as
+refused (one rare case is left, in `docs/audit.md`). One read of the
+cache decides a cut and its record. The clash case was not a quarantine
+gap. The snapshot query takes 38-43 ms inside `auth_snapshot` at 3,000
+environments that all hold one quarantined server and toolkit; unchanged.
+Opus review: 1 Important (docs), fixed; re-review clean. WSL2: workspace
+1739 passed, e2e `audit` 3, `mcp` 30, `a2a` 18; after the fix round
+store, hooks and mcp 727 passed.
 
 ---
 
