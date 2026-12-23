@@ -668,6 +668,9 @@ async fn a_quarantined_agent_ends_the_call_within_two_seconds() {
         "the call says the agent went away: {}",
         text(&answer)
     );
+    let rows = r.records().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].reason.as_deref(), Some("server_quarantined"));
 }
 
 /// A call to an agent that never finishes, with `lose` done to the caller's
@@ -707,6 +710,9 @@ async fn a_person_who_is_disabled_has_the_call_ended_within_two_seconds() {
         "{}",
         text(&answer)
     );
+    // Not a quarantine, and not recorded as one.
+    let rows = r.records().await;
+    assert!(rows.is_empty(), "{rows:?}");
 }
 
 #[tokio::test]
@@ -1298,4 +1304,131 @@ async fn sekishos_own_tools_say_what_they_do() {
     assert_eq!(hints("connect"), (Some(true), None));
     assert_eq!(hints("agent_result"), (Some(true), None));
     assert_eq!(hints("ask_weather"), (Some(false), Some(true)));
+}
+
+// ---- The record of a quarantine (D359) ----
+
+impl Rig {
+    async fn records(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
+        self.hooks.audit.flush().await;
+        sekisho_testkit::audit::rows(self.w.store.pool()).await
+    }
+}
+
+#[tokio::test]
+async fn a_call_to_a_quarantined_agents_tool_is_recorded() {
+    let agents = [Agent::new("weather"), Agent::new("billing")];
+    let r = rig(vec![], &agents, quick()).await;
+    r.quarantine("weather").await;
+    let ana = r.session(r.w.user);
+    let SubjectCredential::Session(session) = &ana.credential else {
+        panic!("a session");
+    };
+    // Answered as a tool that never was ...
+    let message = json!({"message": "zq4711"});
+    let quarantined = r.call(&ana, "ask_weather", message.clone()).await;
+    let unknown = r.call(&ana, "ask_nosuch", message).await;
+    assert_eq!(
+        serde_json::to_value(&quarantined).unwrap(),
+        serde_json::to_value(&unknown).unwrap()
+    );
+    // ... and neither that one, another unknown tool nor an answered call is
+    // recorded.
+    r.call(&ana, "frobnicate", json!({})).await;
+    let answered = r
+        .call(&ana, "ask_billing", json!({"message": "hello"}))
+        .await;
+    assert!(!is_error(&answered), "{}", text(&answered));
+
+    let rows = r.records().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.event, "access.refused");
+    assert_eq!(row.reason.as_deref(), Some("server_quarantined"));
+    assert_eq!(row.outcome, "failure");
+    assert_eq!(row.route.as_deref(), Some("mcp"));
+    assert_eq!(row.actor_kind, "person");
+    assert_eq!(row.actor_id, Some(r.w.user));
+    assert_eq!(row.credential_kind.as_deref(), Some("session"));
+    assert_eq!(row.credential_id, Some(session.to_string()));
+    assert_eq!(row.environment_name.as_deref(), Some("dev"));
+    assert!(!row.text.contains("zq4711"), "{}", row.text);
+}
+
+#[tokio::test]
+async fn the_record_of_a_quarantine_names_an_agent_and_who_is_behind_it() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let (bot, _) = agent_key_made_by(&r, r.w.user).await;
+    r.quarantine("weather").await;
+    let SubjectCredential::Key { id, .. } = &bot.credential else {
+        panic!("a key");
+    };
+    r.call(&bot, "ask_weather", json!({"message": "x"})).await;
+    // Someone acting as the agent.
+    let session = Uuid::new_v4();
+    let acting = Subject {
+        credential: SubjectCredential::Delegated {
+            session,
+            person: r.ben,
+        },
+        ..bot.clone()
+    };
+    r.call(&acting, "ask_weather", json!({"message": "x"}))
+        .await;
+
+    let rows = r.records().await;
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.actor_kind.as_str(),
+                row.actor_id,
+                row.on_behalf_of_id,
+                row.credential_kind.as_deref().unwrap(),
+                row.credential_id.clone().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                "agent",
+                Some(bot.user),
+                Some(r.w.user),
+                "key",
+                id.to_string()
+            ),
+            (
+                "agent",
+                Some(bot.user),
+                Some(r.ben),
+                "session",
+                session.to_string()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_poll_refused_for_a_quarantine_is_recorded() {
+    let mut r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    // The watch doesn't get there first: the next poll's own check does.
+    r.tools.watch_every = Duration::from_secs(60);
+    let ana = r.session(r.w.user);
+    let (answer, ()) = tokio::join!(
+        r.call(
+            &ana,
+            "ask_weather",
+            json!({"message": "later:5000:done:late"})
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            r.quarantine("weather").await;
+        }
+    );
+    assert!(is_error(&answer), "{}", text(&answer));
+    let rows = r.records().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].reason.as_deref(), Some("server_quarantined"));
 }

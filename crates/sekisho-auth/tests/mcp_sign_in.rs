@@ -593,6 +593,39 @@ async fn losing_access_ends_it_at_the_exchange_and_at_a_refresh() {
     environment(&t, ada, "dev", "github/ops").await;
     let reply = refresh(&t, &first.refresh, &[]).await;
     assert_eq!(reply.oauth_error(), invalid_grant());
+
+    // Both are recorded: the code's, which made no session, and the
+    // refresh's, with its session.
+    let session = claims(&t, &first.access, &resource("dev")).await.sid;
+    let rows = t.audit_rows().await;
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.event.as_str(),
+                r.reason.as_deref().unwrap(),
+                r.actor_id,
+                r.credential_id.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("access.refused", "no_access", Some(ada), None),
+            (
+                "token.refresh_refused",
+                "no_access",
+                Some(ada),
+                Some(session.as_str())
+            ),
+        ]
+    );
+    for row in &rows {
+        for secret in [&code_a, &verifier_a, &code_b, &first.refresh, &first.access] {
+            assert!(!row.text.contains(secret.as_str()), "{}", row.text);
+        }
+    }
 }
 
 /// `dev` gets a server that takes each person's own header.

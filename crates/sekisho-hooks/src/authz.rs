@@ -298,7 +298,7 @@ impl Who {
 
 /// `user` as a record names them: an agent with the person behind it, its
 /// key's creator or whoever acts as it, where there is one.
-fn actor(cache: &AuthCache, user: &CachedUser, behind: Option<Uuid>) -> Actor {
+pub fn actor(cache: &AuthCache, user: &CachedUser, behind: Option<Uuid>) -> Actor {
     if user.agent.is_none() {
         return Actor::person(user.id, user.name.clone());
     }
@@ -342,6 +342,10 @@ pub fn refusal(
     record
 }
 
+/// The reason recorded where quarantine is why a server or an agent isn't
+/// there for the caller.
+pub const QUARANTINED: &str = "server_quarantined";
+
 /// Records why `decision` refused the request. The environment is the one the
 /// request asked for, and only if there is one by that name: any other name
 /// is the client's own words, as is a model's, which is never recorded.
@@ -353,9 +357,17 @@ fn record_refusal(
     who: Who,
 ) {
     let sent = headers.contains_key(AUTHORIZATION);
-    let Some((event, reason)) = decision.audit(sent, who.actor.is_some()) else {
+    let Some((event, mut reason)) = decision.audit(sent, who.actor.is_some()) else {
         return;
     };
+    // Answered as an agent that isn't there, and listed as none; the record
+    // alone says it is quarantine that keeps it out.
+    if let (Decision::A2a(A2aDenied::NotFound), Some(RouteKind::A2a { env, agent, .. })) =
+        (decision, &route)
+        && state.cache.a2a_quarantined(env, agent.as_str())
+    {
+        reason = QUARANTINED;
+    }
     let environment = match route {
         Some(RouteKind::Mcp(env) | RouteKind::A2a { env, .. }) => Some(env),
         Some(RouteKind::Model) | None => route_environment(headers),

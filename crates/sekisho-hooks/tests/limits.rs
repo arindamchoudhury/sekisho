@@ -127,6 +127,8 @@ struct World {
     secret_box: SecretBox,
     cache: Arc<AuthCache>,
     routes: axum::Router,
+    /// Where refusals are written.
+    records: sekisho_store::audit::AuditWriter,
     ada: Uuid,
     admin: Uuid,
 }
@@ -317,6 +319,7 @@ async fn world() -> World {
     let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
         .await
         .unwrap();
+    let records = sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0;
     let routes = router(HooksState {
         cache: Arc::clone(&cache),
         store: store.clone(),
@@ -328,7 +331,7 @@ async fn world() -> World {
         a2a: A2aAuthz {
             signer: CallerSigner::new(secret_box.clone()),
         },
-        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+        audit: records.clone(),
         trusted_proxies: Vec::new().into(),
     });
     let w = World {
@@ -336,6 +339,7 @@ async fn world() -> World {
         secret_box,
         cache,
         routes,
+        records,
         ada,
         admin,
     };
@@ -870,6 +874,18 @@ async fn an_answer_past_64_kib_is_refused_never_cut() {
     );
     assert!(reply.headers.get("x-sekisho-mcp-tools").is_none());
     assert_eq!(audit.of("key_limits.refused").len(), 1);
+    w.records.flush().await;
+    let rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let row = &rows[0];
+    assert_eq!(
+        (row.event.as_str(), row.reason.as_deref()),
+        ("access.refused", Some("limits_too_large"))
+    );
+    assert_eq!(row.actor_id, Some(w.ada));
+    assert_eq!(row.credential_kind.as_deref(), Some("key"));
+    assert_eq!(row.credential_id.as_deref(), token.split('_').nth(1));
+    assert!(!row.text.contains(token.splitn(3, '_').nth(2).unwrap()));
     const { assert!(700 * (6 + 120) > MAX_TOOLS_HEADER) };
 }
 

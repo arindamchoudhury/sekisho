@@ -875,7 +875,7 @@ async fn a_cut_stream_and_a_refused_one_are_recorded() {
     assert_eq!(row.request_id.as_deref(), Some(id.as_str()));
     assert_eq!(row.client_address, None);
 
-    let (_tx, mut out) = open_stream(&rig, Some("Bearer junk-4711"), true).await;
+    let (_tx, mut out) = open_stream(&rig, Some("Bearer junk-zq4711"), true).await;
     assert_eq!(next(&mut out).await.unwrap().immediate_status(), 403);
     rig.audit.flush().await;
     let rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
@@ -883,6 +883,6 @@ async fn a_cut_stream_and_a_refused_one_are_recorded() {
     assert_eq!(rows[1].actor_kind, "anonymous");
     assert_eq!(rows[1].request_id, None);
     for row in &rows {
-        assert!(!row.text.contains("4711"), "{}", row.text);
+        assert!(!row.text.contains("zq4711"), "{}", row.text);
     }
 }

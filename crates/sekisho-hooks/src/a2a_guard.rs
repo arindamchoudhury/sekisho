@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use crate::a2a::remember_ids;
 use crate::cache::AuthCache;
-use crate::extproc::{answer, header, immediate};
+use crate::extproc::{Cut, answer, header, immediate};
 use crate::mcp_guard::Caller;
 
 /// The most of one JSON answer that is held to be read.
@@ -93,9 +93,14 @@ impl A2aStream {
     /// listed, is no longer called the way it was, or the caller no longer
     /// holds Call on the agent the entry is the address of (D341). The
     /// key's own list of agents (D337) is judged too.
-    pub fn ended(&self, cache: &AuthCache) -> Option<&'static str> {
-        let Some(current) = cache.a2a_agent(&self.env, &self.agent.target) else {
-            return Some("agent_removed");
+    pub(crate) fn ended(&self, cache: &AuthCache) -> Option<Cut> {
+        let cut = |quarantined| Cut {
+            reason: "agent_removed",
+            quarantined,
+        };
+        let current = match cache.a2a_agent_or_held(&self.env, &self.agent.target) {
+            Ok(current) => current,
+            Err(quarantined) => return Some(cut(quarantined)),
         };
         let same = current.entry_id == self.agent.entry_id
             && current
@@ -107,7 +112,7 @@ impl A2aStream {
             user: self.user,
             key: self.key.clone(),
         };
-        (!(same && cache.may_call(&caller, &current))).then_some("agent_removed")
+        (!(same && cache.may_call(&caller, &current))).then(|| cut(false))
     }
 
     pub async fn handle(&mut self, store: &Store, now: OffsetDateTime, message: Message) -> Step {

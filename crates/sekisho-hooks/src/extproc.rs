@@ -52,7 +52,7 @@ use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
 use crate::a2a_guard::{A2aStream, Step as A2aStep};
-use crate::authz::{Who, record_stream_refusal};
+use crate::authz::{QUARANTINED, Who, record_stream_refusal};
 use crate::cache::AuthCache;
 use crate::context::{RequestContext, request_context};
 use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate, refusal};
@@ -119,6 +119,32 @@ enum Credential {
         session: Uuid,
         environment: EnvName,
     },
+}
+
+/// Why a stream is cut for a server or an agent it needs.
+pub(crate) struct Cut {
+    pub(crate) reason: &'static str,
+    /// Quarantine is why that server or agent is gone.
+    pub(crate) quarantined: bool,
+}
+
+/// Why the stream may not go on, if it may not, and what the record of that
+/// says: the caller's refusal, or that quarantine took away the server or
+/// agent the stream was asked for. A server or agent that went any other way
+/// isn't a refusal. A record is made only of a stream that is cut.
+fn cut(
+    cache: &AuthCache,
+    stop: Option<&'static str>,
+    mcp: Option<&McpStream>,
+    a2a: Option<&A2aStream>,
+) -> Option<(&'static str, Option<&'static str>)> {
+    if let Some(reason) = stop {
+        return Some((reason, Some(reason)));
+    }
+    let cut = mcp
+        .and_then(|m| m.ended(cache))
+        .or_else(|| a2a.and_then(|a| a.ended(cache)))?;
+    Some((cut.reason, cut.quarantined.then_some(QUARANTINED)))
 }
 
 /// Why the stream may not go on, if it may not.
@@ -282,13 +308,10 @@ async fn guard(
                 let stop = credential
                     .as_ref()
                     .and_then(|c| stopped(&cache, c, now));
-                if let (Some(reason), Some(seen)) = (stop, &seen) {
-                    seen.record(&audit, reason, tally.as_ref(), now);
-                }
-                let reason = stop
-                    .or_else(|| mcp.as_ref().and_then(|m| m.ended(&cache)))
-                    .or_else(|| a2a.as_ref().and_then(|a| a.ended(&cache)));
-                if let Some(reason) = reason {
+                if let Some((reason, recorded)) = cut(&cache, stop, mcp.as_ref(), a2a.as_ref()) {
+                    if let (Some(recorded), Some(seen)) = (recorded, &seen) {
+                        seen.record(&audit, recorded, tally.as_ref(), now);
+                    }
                     let _ = tx.try_send(Ok(refuse(reason)));
                     return;
                 }
@@ -404,9 +427,14 @@ async fn guard(
                     ));
                 }
                 // The agent was removed since the hook let the call in.
-                Some(A2aEndpoint::Missing) => {
+                Some(A2aEndpoint::Missing { quarantined }) => {
                     if let Some(seen) = &seen {
-                        seen.record(&audit, "not_found", None, now);
+                        let reason = if quarantined {
+                            QUARANTINED
+                        } else {
+                            "not_found"
+                        };
+                        seen.record(&audit, reason, None, now);
                     }
                     let _ = tx
                         .send(Ok(immediate(404, "not_found", "no_such_agent")))
@@ -422,13 +450,10 @@ async fn guard(
             None => Some("unknown_key"),
             Some(credential) => stopped(&cache, credential, now),
         };
-        if let (Some(reason), Some(seen)) = (stop, &seen) {
-            seen.record(&audit, reason, tally.as_ref(), now);
-        }
-        let refused = stop
-            .or_else(|| mcp.as_ref().and_then(|stream| stream.ended(&cache)))
-            .or_else(|| a2a.as_ref().and_then(|stream| stream.ended(&cache)));
-        if let Some(reason) = refused {
+        if let Some((reason, recorded)) = cut(&cache, stop, mcp.as_ref(), a2a.as_ref()) {
+            if let (Some(recorded), Some(seen)) = (recorded, &seen) {
+                seen.record(&audit, recorded, tally.as_ref(), now);
+            }
             let _ = tx.send(Ok(refuse(reason))).await;
             return; // ending the stream tells agentgateway nothing more comes
         }
@@ -541,7 +566,9 @@ fn mcp_endpoint(cache: &AuthCache, headers: &HttpHeaders) -> Option<(EnvName, St
 enum A2aEndpoint {
     Agent(EnvName, Box<EnvAgent>, A2aVersion),
     /// The agent isn't listed, or has no interface, now.
-    Missing,
+    Missing {
+        quarantined: bool,
+    },
 }
 
 /// The agent the request is for, if it is for an A2A route (not a card).
@@ -561,7 +588,9 @@ fn a2a_endpoint(cache: &AuthCache, headers: &HttpHeaders) -> Option<A2aEndpoint>
         .and_then(|a| a.callable().map(|i| i.version).map(|v| (a, v)));
     Some(match found {
         Some((agent, version)) => A2aEndpoint::Agent(env, Box::new(agent), version),
-        None => A2aEndpoint::Missing,
+        None => A2aEndpoint::Missing {
+            quarantined: cache.a2a_quarantined(&env, agent.as_str()),
+        },
     })
 }
 

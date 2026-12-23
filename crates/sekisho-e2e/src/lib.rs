@@ -399,6 +399,65 @@ pub async fn fresh_env(prefix: &str) -> (String, String, String) {
     (env, id, token)
 }
 
+/// What `docker compose` prints for the stack.
+pub fn compose_output(args: &[&str]) -> String {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/docker-compose.yml");
+    let out = Command::new("docker")
+        .arg("compose")
+        .arg("-f")
+        .arg(&file)
+        .args(args)
+        .output()
+        .expect("docker");
+    assert!(
+        out.status.success(),
+        "docker compose {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The audit records whose `column` is `of`, as JSON rows. Nothing reads them
+/// through the API yet, so this reads the database.
+pub fn audit_rows(column: &str, of: &str) -> Vec<Value> {
+    assert!(
+        of.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "{of}"
+    );
+    let sql = format!(
+        "select row_to_json(a) from audit_events a where {column} = '{of}' \
+         order by occurred_at, id"
+    );
+    compose_output(&[
+        "exec", "-T", "postgres", "psql", "-U", "postgres", "-tAc", &sql,
+    ])
+    .lines()
+    .filter(|line| !line.trim().is_empty())
+    .map(|line| serde_json::from_str(line).expect("a JSON row"))
+    .collect()
+}
+
+/// The first record of `env` with `reason` on `route`, waited for past the
+/// minute identical refusals are collapsed for.
+pub async fn wait_audit_row(env: &str, reason: &str, route: &str) -> Value {
+    let started = Instant::now();
+    loop {
+        let found = audit_rows("environment_name", env)
+            .into_iter()
+            .find(|r| r["reason"] == reason && r["route"] == route);
+        if let Some(row) = found {
+            return row;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(90),
+            "no {reason} record of {env} on {route}: {:#?}",
+            audit_rows("environment_name", env)
+        );
+        sleep(Duration::from_secs(5)).await;
+    }
+}
+
 pub fn compose(args: &[&str]) {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/docker-compose.yml");
     let status = Command::new("docker")

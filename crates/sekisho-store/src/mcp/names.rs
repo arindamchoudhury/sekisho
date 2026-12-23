@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 /// Sekisho's own target.
-const OWN: &str = "sekisho";
+pub(super) const OWN: &str = "sekisho";
 
 /// The target of each `(source, entry name)`, in the order given, which
 /// never changes a name. A server is called its entry's name, or

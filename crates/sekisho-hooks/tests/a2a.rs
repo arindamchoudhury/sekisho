@@ -522,8 +522,8 @@ async fn each_refusal_says_why() {
 #[tokio::test]
 async fn a_refused_call_is_recorded() {
     let rig = rig().await;
-    let respelled = br#"{"method":"GetTask","Params":{"id":"anas-4711"}}"#.to_vec();
-    let unknown = json!({"jsonrpc": "2.0", "id": 1, "method": "Frobnicate-4711"});
+    let respelled = br#"{"method":"GetTask","Params":{"id":"anas-zq4711"}}"#.to_vec();
+    let unknown = json!({"jsonrpc": "2.0", "id": 1, "method": "Frobnicate-zq4711"});
     post_raw(&rig, "weather", Some(&rig.ana_token), respelled).await;
     post(&rig, "weather", Some(&rig.ana_token), &unknown).await;
     // An agent that isn't there is the client's own word: one kind of row.
@@ -551,10 +551,166 @@ async fn a_refused_call_is_recorded() {
         assert_eq!(row.credential_id.as_deref(), Some(rig.ana_key.as_str()));
         assert_eq!(row.environment_name.as_deref(), Some("data-team"));
         assert_eq!(row.route.as_deref(), Some("a2a"));
-        for hidden in [secret, "4711", "nosuch"] {
+        for hidden in [secret, "zq4711", "nosuch"] {
             assert!(!row.text.contains(hidden), "{}", row.text);
         }
     }
+}
+
+/// Each of the reasons a call isn't passed on for has a row of its own, with
+/// the caller's key and nothing of what was sent.
+#[tokio::test]
+async fn each_reason_a_call_is_not_passed_on_for_is_recorded() {
+    let rig = rig().await;
+    let push = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+        "params": {
+            "message": {"role": "ROLE_USER", "parts": []},
+            "configuration": {"taskPushNotificationConfig": {"url": "https://zq4711.example.com"}}
+        }
+    });
+    let list = json!({"jsonrpc": "2.0", "id": "zq4711", "method": "ListTasks", "params": {}});
+    let cases = [
+        (b"not json zq4711".to_vec(), "not_json"),
+        (b"[{\"id\":\"zq4711\"}]".to_vec(), "batch"),
+        (
+            br#"{"method":"GetTask","method":"CancelTaskzq4711"}"#.to_vec(),
+            "duplicate_key",
+        ),
+        (push.to_string().into_bytes(), "push_notifications"),
+        (list.to_string().into_bytes(), "list_tasks"),
+        (message_of_size(MAX_BODY + 1), "too_large"),
+    ];
+    for (body, reason) in &cases {
+        let reply = post_raw(&rig, "weather", Some(&rig.ana_token), body.clone()).await;
+        assert_eq!(reply.json["reason"], *reason);
+    }
+
+    rig.audit.flush().await;
+    let rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
+    let seen: Vec<_> = rows.iter().map(|r| r.reason.as_deref().unwrap()).collect();
+    assert_eq!(seen, cases.map(|(_, reason)| reason));
+    let secret = rig.ana_token.splitn(3, '_').nth(2).unwrap();
+    for row in rows {
+        assert_eq!(row.event, "access.refused");
+        assert_eq!(row.outcome, "failure");
+        assert_eq!(row.actor_id, Some(rig.ana));
+        assert_eq!(row.credential_id.as_deref(), Some(rig.ana_key.as_str()));
+        assert_eq!(row.environment_name.as_deref(), Some("data-team"));
+        assert_eq!(row.route.as_deref(), Some("a2a"));
+        for hidden in [secret, "zq4711", "hello"] {
+            assert!(!row.text.contains(hidden), "{}", row.text);
+        }
+    }
+}
+
+/// Each row's reason and count, oldest first.
+async fn reasons(rig: &Rig) -> Vec<(String, i64)> {
+    rig.audit.flush().await;
+    sekisho_testkit::audit::rows(rig.store.pool())
+        .await
+        .into_iter()
+        .map(|r| (r.reason.unwrap_or_default(), i64::from(r.count)))
+        .collect()
+}
+
+impl Rig {
+    /// Quarantines the catalog entry of `agent` and reads the cache again.
+    async fn quarantine(&self, agent: &str) {
+        self.store
+            .quarantine(
+                &entry_key(agent),
+                "reported",
+                self.admin,
+                OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap();
+        self.reload().await;
+    }
+}
+
+/// A call to a quarantined agent, or a read of its card, is answered as one
+/// to an agent that isn't there, and recorded as what it is (D359).
+#[tokio::test]
+async fn a_call_to_a_quarantined_agent_is_answered_as_before_and_recorded_so() {
+    let rig = rig().await;
+    rig.quarantine("weather").await;
+    // Nothing is listed or callable by it.
+    let env = EnvName::parse("data-team").unwrap();
+    assert_eq!(rig.cache.a2a_agent(&env, "weather"), None);
+
+    let body = send_message(1, None, None).to_string().into_bytes();
+    let route = |agent: &str| format!("/env/data-team/a2a/{agent}");
+    for (method, held, absent, body) in [
+        ("POST", route("weather"), route("nobody"), body),
+        ("GET", card_path("weather"), card_path("nobody"), Vec::new()),
+    ] {
+        let token = Some(rig.ana_token.as_str());
+        let held = send(&rig, method, &held, token, body.clone()).await;
+        let absent = send(&rig, method, &absent, token, body).await;
+        assert_eq!(held.status, 404, "{method}");
+        same_answer(&held, &absent, method);
+    }
+    // The call, then the card: each held one and then each absent one.
+    assert_eq!(
+        reasons(&rig).await,
+        ["server_quarantined", "not_found"]
+            .repeat(2)
+            .into_iter()
+            .map(|reason| (reason.to_owned(), 1))
+            .collect::<Vec<_>>()
+    );
+    let secret = rig.ana_token.splitn(3, '_').nth(2).unwrap();
+    let row = sekisho_testkit::audit::rows(rig.store.pool())
+        .await
+        .remove(0);
+    assert_eq!(row.event, "access.refused");
+    assert_eq!(row.actor_id, Some(rig.ana));
+    assert_eq!(row.credential_id.as_deref(), Some(rig.ana_key.as_str()));
+    assert_eq!(row.environment_name.as_deref(), Some("data-team"));
+    assert_eq!(row.route.as_deref(), Some("a2a"));
+    assert!(!row.text.contains(secret), "{}", row.text);
+}
+
+/// The guard records it too: for a call let in just before the quarantine,
+/// and for a running answer the quarantine cuts.
+#[tokio::test]
+async fn the_guard_records_a_quarantined_agent() {
+    let rig = rig().await;
+    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+    answer_headers(&tx, "text/event-stream").await;
+    next(&mut out).await.unwrap();
+    rig.quarantine("weather").await;
+    let cut = timeout(Duration::from_secs(3), out.next())
+        .await
+        .expect("cut within 3 s")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        immediate(&cut),
+        (
+            403,
+            json!({"error": "forbidden", "reason": "agent_removed"})
+        )
+    );
+    assert_eq!(reasons(&rig).await, [("server_quarantined".into(), 1)]);
+
+    let (_tx, mut out) = open_missing(&rig, "weather").await;
+    assert_eq!(
+        immediate(&next(&mut out).await.expect("an answer")),
+        (
+            404,
+            json!({"error": "not_found", "reason": "no_such_agent"})
+        )
+    );
+    assert_eq!(
+        reasons(&rig).await,
+        [
+            ("server_quarantined".into(), 1),
+            ("server_quarantined".into(), 1)
+        ]
+    );
 }
 
 #[tokio::test]

@@ -981,6 +981,161 @@ async fn an_idle_stream_ends_when_its_session_ends_or_its_person_is_disabled() {
     assert_eq!(ended(&mut out).await.status, 403);
 }
 
+/// Each row's reason and count, oldest first.
+async fn reasons(w: &World) -> Vec<(String, i32)> {
+    w.audit.flush().await;
+    sekisho_testkit::audit::rows(w.store.pool())
+        .await
+        .into_iter()
+        .map(|r| (r.reason.unwrap_or_default(), r.count))
+        .collect()
+}
+
+/// agentgateway refuses a call to a quarantined server's tool, having no such
+/// target; the guard is where Sekisho sees which server it was for.
+#[tokio::test]
+async fn a_call_to_a_quarantined_server_is_recorded_and_left_to_the_gateway() {
+    let w = world().await;
+    quarantine(&w, "quar").await;
+    // Nothing of it is listed or reached.
+    assert!(!w.cache.mcp_server_listed(&env(), "quar"));
+    assert_eq!(w.cache.mcp_listed(&env()), ["open"]);
+    assert_eq!(w.cache.mcp_targets(&env(), w.alice, true), ["open"]);
+
+    // The guard passes each call on as it passes one for a server that never
+    // was.
+    let mut answers = Vec::new();
+    for name in ["quar_do-zq4711", "nosuch_do-zq4711", "open_do-zq4711"] {
+        let (tx, mut out) = open(
+            &w,
+            request_headers("POST", &key_auth(&w), &[("mcp-protocol-version", OLD)]),
+        )
+        .await;
+        let headers = next(&mut out).await.unwrap();
+        tx.send(request_body(call(json!(1), name).to_string().as_bytes()))
+            .await
+            .unwrap();
+        let body = next(&mut out).await.unwrap();
+        // The status the gateway gives a call it has no server for.
+        tx.send(response_headers(
+            500,
+            &[("content-type", "application/json")],
+        ))
+        .await
+        .unwrap();
+        answers.push((headers, body, next(&mut out).await.unwrap()));
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(answers[0], answers[2]);
+
+    assert_eq!(reasons(&w).await, [("server_quarantined".into(), 1)]);
+    let row = sekisho_testkit::audit::rows(w.store.pool()).await.remove(0);
+    assert_eq!(row.event, "access.refused");
+    assert_eq!(row.actor_id, Some(w.alice));
+    assert_eq!(row.credential_id.as_deref(), Some(w.key.as_str()));
+    assert_eq!(row.environment_name.as_deref(), Some("data-team"));
+    assert_eq!(row.route.as_deref(), Some("mcp"));
+    let secret = w.token.splitn(3, '_').nth(2).unwrap();
+    for hidden in [secret, "zq4711"] {
+        assert!(!row.text.contains(hidden), "{}", row.text);
+    }
+}
+
+/// A call that is running when its server is quarantined is cut and recorded,
+/// and so is an idle stream that began with the server: here one row for both.
+#[tokio::test]
+async fn a_running_call_cut_by_a_quarantine_is_recorded() {
+    let w = world().await;
+    let (_idle, mut idle) = idle_stream(&w, &key_auth(&w)).await;
+    let (_tx, mut out) = post(&w, &key_auth(&w), OLD, &call(json!(1), "quar_do")).await;
+    quarantine(&w, "quar").await;
+    assert_eq!(ended(&mut out).await.status, 403);
+    assert_eq!(ended(&mut idle).await.status, 403);
+    assert_eq!(reasons(&w).await, [("server_quarantined".into(), 2)]);
+}
+
+/// An idle stream the quarantine of one of its servers cuts is recorded.
+#[tokio::test]
+async fn an_idle_stream_cut_by_a_quarantine_is_recorded() {
+    let w = world().await;
+    let (_idle, mut idle) = idle_stream(&w, &key_auth(&w)).await;
+    quarantine(&w, "quar").await;
+    assert_eq!(ended(&mut idle).await.status, 403);
+    assert_eq!(reasons(&w).await, [("server_quarantined".into(), 1)]);
+    let row = sekisho_testkit::audit::rows(w.store.pool()).await.remove(0);
+    assert_eq!(row.event, "access.refused");
+    assert_eq!(row.actor_id, Some(w.alice));
+    assert_eq!(row.route.as_deref(), Some("mcp"));
+}
+
+/// A stream cut because a server is no longer listed isn't a refusal.
+#[tokio::test]
+async fn an_idle_stream_cut_because_a_server_left_is_not_recorded() {
+    let w = world().await;
+    let (_idle, mut idle) = idle_stream(&w, &key_auth(&w)).await;
+    unlist(&w, "quar").await;
+    assert_eq!(ended(&mut idle).await.status, 403);
+    assert_eq!(reasons(&w).await, []);
+}
+
+/// The environment's servers without `name`.
+async fn unlist(w: &World, name: &str) {
+    let admin = person(&w.store, "admin@example.com", &["eng"]).await;
+    w.store
+        .upsert_environment(
+            EnvironmentSpec {
+                access_groups: vec!["github/eng".into()],
+                mcp_servers: ["open", "quar"]
+                    .iter()
+                    .filter(|listed| **listed != name)
+                    .map(|listed| McpServerUse {
+                        server: EntryRef::parse(&format!("{listed}@tools")).unwrap(),
+                        tools: None,
+                        scopes: None,
+                    })
+                    .collect(),
+                ..EnvironmentSpec::new(env())
+            },
+            admin,
+        )
+        .await
+        .unwrap();
+    wait_cache(w, "the change", |c| !c.mcp_server_listed(&env(), name)).await;
+}
+
+/// The gateway answers 2xx when it still had the server and passed the call
+/// on, so nothing was refused, though Sekisho already knows of the quarantine.
+/// Its own answer for a server it doesn't have is an error.
+#[tokio::test]
+async fn a_call_to_a_quarantined_server_is_recorded_only_if_it_was_not_answered() {
+    let w = world().await;
+    quarantine(&w, "quar").await;
+    let calls = |status: u16| {
+        let w = &w;
+        async move {
+            let (tx, mut out) = post(w, &key_auth(w), OLD, &call(json!(1), "quar_do")).await;
+            tx.send(response_headers(
+                status,
+                &[("content-type", "application/json")],
+            ))
+            .await
+            .unwrap();
+            next(&mut out).await.unwrap();
+        }
+    };
+    calls(200).await;
+    calls(202).await;
+    // No answer of any kind: nothing says the call was refused.
+    drop(post(&w, &key_auth(&w), OLD, &call(json!(1), "quar_do")).await);
+    assert_eq!(reasons(&w).await, []);
+    // Two of the gateway's refusals (400 and 500, see `response_headers` in
+    // the guard) and a 401 the guard replaces.
+    calls(400).await;
+    calls(500).await;
+    calls(401).await;
+    assert_eq!(reasons(&w).await, [("server_quarantined".into(), 3)]);
+}
+
 async fn quarantine(w: &World, name: &str) {
     let admin = person(&w.store, "admin@example.com", &["eng"]).await;
     let key = EntryKey {

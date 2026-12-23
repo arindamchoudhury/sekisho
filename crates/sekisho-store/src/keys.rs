@@ -17,7 +17,8 @@ use crate::agents::grants_by_agent;
 use crate::error::{FieldError, bad_column, check, check_label, violates};
 use crate::key_limits::{self, LimitsSpec};
 use crate::mcp::{
-    ConnectionKey, EnvAgent, EnvServer, agents_in, connected_keys_in, env_servers_in,
+    ConnectionKey, EnvAgent, EnvServer, QuarantinedTargets, agents_in, connected_keys_in,
+    env_servers_in, quarantined_in,
 };
 use crate::notify::{ChangeKind, notify};
 use crate::sessions::ENDED_SESSIONS_KEPT;
@@ -107,6 +108,9 @@ pub struct AuthSnapshot {
     /// Each environment's A2A agents ([`Store::env_agents`], without cards);
     /// none where its names clash.
     pub a2a_agents: HashMap<EnvName, Vec<EnvAgent>>,
+    /// What quarantine keeps out of each environment, for the record of a
+    /// refusal alone: nothing is allowed by it.
+    pub quarantined: HashMap<EnvName, QuarantinedTargets>,
     /// [`Store::connected_keys`].
     pub connected: Vec<ConnectionKey>,
     /// Who holds which level on each agent, by the agent's user ID (D335):
@@ -412,6 +416,7 @@ impl Store {
         let ids: Vec<Uuid> = environments.iter().map(|(id, ..)| *id).collect();
         let mut servers = env_servers_in(&mut tx, &ids).await?;
         let mut agents = agents_in(&mut tx, &ids, &self.own, false).await?;
+        let mut held = quarantined_in(&mut tx, &ids, &servers, &agents).await?;
         let connected = connected_keys_in(&mut tx).await?;
         let env_models: Vec<(String, String, String)> = sqlx::query_as(
             "select e.name, m.name, p.kind from environment_models em \
@@ -449,6 +454,7 @@ impl Store {
         }
         let mut mcp_servers = HashMap::new();
         let mut a2a_agents = HashMap::new();
+        let mut quarantined = HashMap::new();
         let environments = environments
             .into_iter()
             .map(|(id, name, access_groups, owner)| {
@@ -461,6 +467,11 @@ impl Store {
                     let name =
                         EnvName::parse(&name).map_err(|_| bad_column("environment name", &name))?;
                     a2a_agents.insert(name, list);
+                }
+                if let Some(targets) = held.remove(&id) {
+                    let name =
+                        EnvName::parse(&name).map_err(|_| bad_column("environment name", &name))?;
+                    quarantined.insert(name, targets);
                 }
                 Ok(EnvAccess {
                     id,
@@ -480,6 +491,7 @@ impl Store {
             public_keys,
             mcp_servers,
             a2a_agents,
+            quarantined,
             connected,
             agent_grants,
             tool_access,

@@ -546,6 +546,138 @@ async fn an_mcp_route_refusal_is_recorded() {
     assert_eq!(row.reason.as_deref(), Some("bad_origin"));
     assert_eq!(row.route.as_deref(), Some("mcp"));
     assert_eq!(row.environment_name.as_deref(), Some("team"));
+    // Refused before the credential is read.
+    assert_eq!(row.actor_kind, "anonymous");
+    assert_eq!((row.actor_id, row.credential_id), (None, None));
+}
+
+/// One row for one of alice's keys in `team`, refused with `reason`.
+fn assert_key_row(rig: &Rig, row: &AuditRow, reason: &str, key: &EnvKeyId, token: &str) {
+    assert_eq!(row.event, "auth.refused", "{reason}");
+    assert_eq!(row.reason.as_deref(), Some(reason));
+    assert_eq!(row.outcome, "failure");
+    assert_eq!(row.actor_kind, "person");
+    assert_eq!(row.actor_id, Some(rig.alice));
+    assert_eq!(row.credential_kind.as_deref(), Some("key"));
+    assert_eq!(row.credential_id.as_deref(), Some(key.as_str()));
+    assert_eq!(row.environment_name.as_deref(), Some("team"));
+    for secret in [token, secret_of(token)] {
+        assert!(!row.text.contains(secret), "{}", row.text);
+    }
+}
+
+/// An expired key, a suspended one and one whose owner lost the environment
+/// are each recorded as such.
+#[tokio::test]
+async fn an_expired_a_suspended_and_an_invalid_key_are_recorded() {
+    let rig = rig().await;
+    let (expired, expired_token) = rig
+        .store
+        .create_key(&env("team"), rig.alice, "old", None)
+        .await
+        .unwrap();
+    sqlx::query("update env_keys set expires_at = now() - interval '1 minute' where id = $1")
+        .bind(expired.id.as_str())
+        .execute(rig.store.pool())
+        .await
+        .unwrap();
+    let (suspended, suspended_token) = rig
+        .store
+        .create_key(&env("team"), rig.alice, "paused", None)
+        .await
+        .unwrap();
+    rig.store.set_suspended(&suspended.id, true).await.unwrap();
+    rig.reload().await;
+    for (token, reason) in [(&expired_token, "expired"), (&suspended_token, "suspended")] {
+        let (status, body) = rig.model("team", GPT5, Some(token)).await;
+        assert_eq!((status, &body["reason"]), (403, &Value::from(reason)));
+    }
+    rig.store
+        .upsert_environment(
+            EnvironmentSpec {
+                access_groups: vec!["github/ops".into()],
+                ..EnvironmentSpec::new(env("team"))
+            },
+            rig.owen,
+        )
+        .await
+        .unwrap();
+    rig.reload().await;
+    let (status, body) = rig.model("team", GPT5, Some(&rig.token)).await;
+    assert_eq!((status, &body["reason"]), (403, &Value::from("invalid")));
+
+    let rows = rig.rows().await;
+    assert_eq!(rows.len(), 3, "{rows:#?}");
+    assert_key_row(&rig, &rows[0], "expired", &expired.id, &expired_token);
+    assert_key_row(&rig, &rows[1], "suspended", &suspended.id, &suspended_token);
+    assert_key_row(&rig, &rows[2], "invalid", &rig.key, &rig.token);
+}
+
+#[tokio::test]
+async fn an_api_the_model_cant_be_reached_through_is_recorded() {
+    let rig = rig().await;
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/env/team/gemini/v1beta/models/{GPT5}:generateContent"
+        ))
+        .header(PEER_HEADER, PEER)
+        .header("x-sekisho-env", "team")
+        .header(ROUTE_MODEL_HEADER, GPT5)
+        .header("authorization", format!("Bearer {}", rig.token))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (status, body) = rig.send(request).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (400, &Value::from("api_not_served"))
+    );
+    let row = rig.only_row(&[&rig.token, secret_of(&rig.token)]).await;
+    assert_eq!(row.event, "access.refused");
+    assert_eq!(row.reason.as_deref(), Some("api_not_served"));
+    assert_eq!(row.actor_id, Some(rig.alice));
+    assert_eq!(row.credential_id.as_deref(), Some(rig.key.as_str()));
+    assert_eq!(row.environment_name.as_deref(), Some("team"));
+}
+
+/// The caller is known and only the budget can't be read.
+#[tokio::test]
+async fn a_budget_that_cant_be_checked_is_recorded_as_unavailable() {
+    let rig = rig().await;
+    sqlx::query("alter table budgets rename to budgets_gone")
+        .execute(rig.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = rig.model("team", GPT5, Some(&rig.token)).await;
+    assert_eq!(status, 503, "{body}");
+    let row = rig.only_row(&[&rig.token, secret_of(&rig.token)]).await;
+    assert_eq!(row.event, "access.refused");
+    assert_eq!(row.reason.as_deref(), Some("unavailable"));
+    assert_eq!(row.actor_id, Some(rig.alice));
+    assert_eq!(row.credential_id.as_deref(), Some(rig.key.as_str()));
+}
+
+/// The person the credential is for can't be read, so no one is known yet.
+#[tokio::test]
+async fn a_caller_who_cant_be_read_is_recorded_as_unavailable() {
+    let rig = rig().await;
+    // The signing key is made and cached; the second person is not.
+    session_token(&rig.store, &rig.secret_box, ISSUER, rig.alice).await;
+    rig.reload().await;
+    let newcomer = person(&rig.store, "new@example.com", &["eng"]).await;
+    let (token, _) = session_token(&rig.store, &rig.secret_box, ISSUER, newcomer).await;
+    sqlx::query("alter table users rename to users_gone")
+        .execute(rig.store.pool())
+        .await
+        .unwrap();
+    let (status, _) = rig.model("team", GPT5, Some(&token)).await;
+    assert_eq!(status, 503);
+    let signature = token.rsplit('.').next().unwrap();
+    let row = rig.only_row(&[&token, signature]).await;
+    assert_eq!(row.event, "auth.refused");
+    assert_eq!(row.reason.as_deref(), Some("unavailable"));
+    assert_eq!(row.actor_kind, "anonymous");
+    assert_eq!((row.actor_id, row.credential_id), (None, None));
 }
 
 #[tokio::test]

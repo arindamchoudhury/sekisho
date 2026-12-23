@@ -492,3 +492,83 @@ async fn pages_set_their_security_headers() {
     let page = confirmation(&t, &s.user_code).await;
     assert_page(&decide(&t, &page, &s.user_code, "deny").await, "cancelled");
 }
+
+/// A device code asked for by a client without the grant, an expired one and
+/// one approved by a person since disabled are each recorded with their
+/// reason, and no code is in any row.
+#[tokio::test]
+async fn refused_device_codes_are_recorded() {
+    let t = setup().await;
+    // A tool's sign-in takes no device grant, at either end.
+    const TOOL: &str = "sekisho-claude-code";
+    let reply = t
+        .post_form("/oauth/device_authorization", &[("client_id", TOOL)])
+        .await;
+    assert_eq!(error(&reply), oauth(400, "unauthorized_client"));
+    let reply = t
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", DEVICE_GRANT),
+                ("client_id", TOOL),
+                ("device_code", "guess-zq4711"),
+            ],
+        )
+        .await;
+    assert_eq!(error(&reply), oauth(400, "unauthorized_client"));
+
+    let late = start(&t).await;
+    t.advance(Duration::seconds(600));
+    assert_eq!(
+        error(&poll(&t, &late.device_code).await),
+        oauth(400, "expired_token")
+    );
+
+    let s = start(&t).await;
+    approve(&t, &s.user_code, ada()).await;
+    let ada_id: Uuid = sqlx::query_scalar(
+        "update users set disabled_at = now() where email = 'ada@example.com' returning id",
+    )
+    .fetch_one(t.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        error(&poll(&t, &s.device_code).await),
+        oauth(400, "invalid_grant")
+    );
+
+    let rows = t.audit_rows().await;
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| (r.event.as_str(), r.reason.as_deref().unwrap(), r.count))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("access.refused", "unauthorized_client", 2),
+            ("auth.refused", "expired", 1),
+            ("auth.refused", "user_disabled", 1),
+        ]
+    );
+    for row in &rows {
+        assert_eq!(row.outcome, "failure");
+        assert_eq!(row.route.as_deref(), Some("oauth"));
+        assert_eq!(row.credential_id, None);
+        for hidden in [
+            "zq4711",
+            &late.device_code,
+            &late.user_code,
+            &s.device_code,
+            &s.user_code,
+        ] {
+            assert!(!row.text.contains(hidden), "{}", row.text);
+        }
+    }
+    for row in &rows[..2] {
+        assert_eq!(row.actor_kind, "anonymous");
+        assert_eq!(row.actor_id, None);
+    }
+    assert_eq!(rows[2].actor_kind, "person");
+    assert_eq!(rows[2].actor_id, Some(ada_id));
+    assert_eq!(rows[2].actor_name.as_deref(), Some("ada@example.com"));
+}

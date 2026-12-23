@@ -432,6 +432,76 @@ async fn a_collapsed_record_names_only_its_own_person() {
     handle.await.unwrap();
 }
 
+/// The rows of `access.refused`, as (address, count), in address order.
+async fn refused_by_address(store: &Store) -> Vec<(String, i32)> {
+    sqlx::query_as(
+        "select host(client_address), count from audit_events \
+         where event = 'access.refused' order by client_address",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap()
+}
+
+/// One machine can hold a whole IPv6 /64, and several can share one (a LAN,
+/// or `fe80::/64`): all its addresses are one client to the collapse key,
+/// and the row keeps the first one in full (D359).
+#[tokio::test]
+async fn ipv6_addresses_collapse_by_their_64_prefix() {
+    let (store, _) = common::store().await;
+    let base = now();
+    store.ensure_partitions(base).await.unwrap();
+    let (writer, handle) = AuditWriter::start(store.clone(), 10_000);
+    for host in 1..=20 {
+        writer.submit(refusal(&format!("2001:db8:1:1::{host:x}"), base));
+    }
+    // The far end of the same /64.
+    writer.submit(refusal("2001:db8:1:1:ffff:ffff:ffff:ffff", base));
+    // The next /64 is another client.
+    writer.submit(refusal("2001:db8:1:2::1", base));
+    writer.submit(refusal("2001:db8:1:2::2", base));
+    writer.flush().await;
+
+    assert_eq!(
+        refused_by_address(&store).await,
+        [
+            ("2001:db8:1:1::1".into(), 21),
+            ("2001:db8:1:2::1".into(), 2),
+        ]
+    );
+    drop(writer);
+    handle.await.unwrap();
+}
+
+/// An IPv4-mapped IPv6 address is that IPv4 address: every one of them is in
+/// `::ffff:0:0/96`, so a /64 would make all IPv4 clients one.
+#[tokio::test]
+async fn ipv4_addresses_stay_apart_mapped_or_not() {
+    let (store, _) = common::store().await;
+    let base = now();
+    store.ensure_partitions(base).await.unwrap();
+    let (writer, handle) = AuditWriter::start(store.clone(), 10_000);
+    writer.submit(refusal("::ffff:198.51.100.7", base));
+    writer.submit(refusal("198.51.100.7", base));
+    writer.submit(refusal("::ffff:198.51.100.8", base));
+    writer.submit(refusal("198.51.100.9", base));
+    writer.flush().await;
+
+    let rows = refused_by_address(&store).await;
+    let mut counts: Vec<(&str, i32)> = rows.iter().map(|(a, n)| (a.as_str(), *n)).collect();
+    counts.sort_unstable();
+    assert_eq!(
+        counts,
+        [
+            ("198.51.100.9", 1),
+            ("::ffff:198.51.100.7", 2),
+            ("::ffff:198.51.100.8", 1),
+        ]
+    );
+    drop(writer);
+    handle.await.unwrap();
+}
+
 /// A collapsed group is written 60 s after it began without a flush; the
 /// window is short here.
 #[tokio::test]

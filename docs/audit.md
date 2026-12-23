@@ -17,7 +17,7 @@ in place: its tables are append-only, and the database refuses `UPDATE`,
 | Event | Recorded when | `reason` |
 |---|---|---|
 | `auth.refused` | A credential doesn't authenticate, or a model, MCP or agent request has none. Also an A2A request that spells a JSON key in another way (`respelled_key`) | `no_credential`, `malformed_credential`, `unknown_key`, `revoked`, `expired`, `suspended`, `invalid`, `invalid_token`, `token_expired`, `session_ended`, `user_disabled`, `invalid_client`, `invalid_grant`, `respelled_key`, `unavailable` |
-| `access.refused` | A caller whose credential passed is refused; also a request refused for what it is or asks for, whoever sends it (`bad_origin`, `not_found`) | `wrong_environment`, `no_access`, `delegation_refused`, `not_admin`, `forbidden`, `bad_origin`, `not_found`, `model_not_found`, `model_not_allowed`, `api_not_served`, `budget_exhausted`, `key_limits`, `limits_too_large`, `agent_tools_too_many`, `wrong_person`, `invalid_target`, `unauthorized_client`, `not_json`, `batch`, `duplicate_key`, `method_not_allowed`, `push_notifications`, `list_tasks`, `too_large`, `invalid_request`, `unavailable` |
+| `access.refused` | A caller whose credential passed is refused; also a request refused for what it is or asks for, whoever sends it (`bad_origin`, `not_found`) | `wrong_environment`, `no_access`, `delegation_refused`, `not_admin`, `forbidden`, `bad_origin`, `not_found`, `server_quarantined`, `model_not_found`, `model_not_allowed`, `api_not_served`, `budget_exhausted`, `key_limits`, `limits_too_large`, `agent_tools_too_many`, `wrong_person`, `invalid_target`, `unauthorized_client`, `not_json`, `batch`, `duplicate_key`, `method_not_allowed`, `push_notifications`, `list_tasks`, `too_large`, `invalid_request`, `unavailable` |
 | `token.refresh_refused` | A refresh token is refused | `session_expired`, `session_ended`, `refresh_reused`, `invalid_grant`, `invalid_target`, `idp_refused`, `user_disabled`, `no_access`, `unavailable` |
 | `token.exchange_refused` | An exchange for a token [for an MCP endpoint](people-and-sign-in.md#a-token-for-one-mcp-endpoint) or [for an agent](people-and-sign-in.md#a-token-for-an-agent) is refused | `invalid_token`, `token_expired`, `session_ended`, `user_disabled`, `no_access`, `delegation_refused`, `invalid_target` |
 | `mcp.scope_beyond_cap` | A call to an MCP server needs more than its [scope cap](mcp.md#scope-caps) allows | `scope_beyond_cap` |
@@ -33,6 +33,16 @@ cover more than their name says:
 - `wrong_person`: an `mcp-session-id` that isn't this person's, whether it
   is another person's or one that was made up.
 - `invalid_request`: two `mcp-session-id` headers.
+- `server_quarantined`: the MCP server or the agent asked for is
+  [quarantined](catalogs.md#quarantine), or the environment gets it only
+  through quarantined toolkits. The caller is answered as for one that isn't
+  there. The record names neither the server nor the agent; its reason says
+  only that a quarantine was why. Also recorded when a quarantine cuts a
+  running call, or an MCP stream that began with the server. A call to an MCP
+  server's tool is recorded when its answer is an HTTP error status. That is
+  normally the gateway refusing it. In the moment before the gateway has taken
+  the quarantine, it can also be the server's own error; a call the server
+  answers successfully in that moment is not recorded.
 
 A refusal can come after the request was let through: a key revoked or a
 session ended while an answer is streaming cuts the stream, and that is
@@ -60,6 +70,18 @@ recorded too.
   `oauth` or `internal`.
 - For `budget_exhausted`, the budget's name.
 
+Two kinds of record hold less, because Sekisho makes them without the
+request's headers: a `server_quarantined` record for a call to one of its
+[agent tools](a2a-agents.md#as-tools), and an `mcp.scope_beyond_cap` record.
+Neither has a client address, a `User-Agent`, a coding tool or its session, a
+trace ID or a request ID. Also:
+
+- On the agent-tool record, a person acting as an agent has the credential
+  `session` with the ID of their session. Other records show them as
+  `delegated`, with the token's ID.
+- An `mcp.scope_beyond_cap` record has a credential only for a key, and
+  doesn't say who was behind an agent.
+
 What a client chooses is cut to a fixed length before it is stored. The name
 of a model, an agent or a tool that was asked for is not recorded, nor is the
 name of an environment that doesn't exist.
@@ -71,10 +93,21 @@ with the event, the reason and the request ID where there is one.
 
 A client that keeps trying doesn't fill the database. Refusals with the same
 event, reason, person or agent, credential, client address and route within
-60 seconds become one record with a `count`, a first and a last time. The
-rest of the record (the environment, the coding tool) is the first
-refusal's. Refusals that name nobody are counted together by what else they
-share.
+60 seconds become one record with a `count`, a first and a last time. For
+this, IPv6 addresses in one /64 count as one address, and an IPv4-mapped
+address (`::ffff:192.0.2.1`) counts as its IPv4 address. The rest of the
+record (the environment, the coding tool, the address in full) is the first
+refusal's.
+
+Refusals that name nobody are counted together by what else they share. So
+those from one /64 can become one record that counts several machines while
+showing one address: the machines on a network usually share a /64, and
+every link-local address is in `fe80::/64`.
+
+Records with no client address ([What a record holds](#what-a-record-holds))
+merge across machines: one person's calls from several machines with one
+credential are one record. An `mcp.scope_beyond_cap` record without a
+credential counts all the calls that name the same person or agent.
 
 This is per `serve` replica, and in memory: a record is written when its
 minute ends, or when Sekisho stops.
@@ -104,10 +137,18 @@ database answers, an `audit.records_lost` record says how many.
 - What agentgateway refuses by itself, such as a query it doesn't pass.
 - A refused tool: a call to a tool that the caller isn't granted or that
   their key doesn't list isn't recorded yet.
-- That a server or an agent is quarantined. A call to a quarantined agent is
-  recorded as `not_found`, like a call to an agent the environment doesn't
-  list; a call to a quarantined server's tool, which agentgateway refuses,
-  isn't recorded.
+- Asking for the answer to an earlier call of a quarantined agent
+  (`agent_result`, or a long call's `tasks/get` and `tasks/cancel`): it is
+  answered as for an agent that is gone.
+- A call refused in the moment between a quarantine taking effect and
+  Sekisho's check learning of it: a call to an MCP server's tool that the
+  gateway refuses, and a call to a quarantined agent's tool (`ask_<agent>`),
+  which is answered as for an agent that is gone.
+- A quarantine in an environment where two listed MCP servers, or two listed
+  agents, would have the same name. None of that kind is served there, for the
+  clash and not for the quarantine, so nothing is recorded as
+  `server_quarantined`: a call to an MCP server's tool records nothing, and a
+  request to an agent's address is recorded as `not_found`.
 - A token request that is malformed: a parameter is missing, or there is one
   Sekisho doesn't take.
 - A stream cut because the MCP server or the agent it was using was removed

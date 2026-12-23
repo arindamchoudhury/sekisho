@@ -783,6 +783,11 @@ async fn a_quarantined_agents_card_and_route_go_within_five_seconds() {
     let (s, body) = admin("DELETE", &path, None).await;
     assert_eq!(s, StatusCode::OK, "{body}");
     w.ready(agent, &key).await;
+
+    // agentgateway has no route for it, yet the hooks are asked, and record
+    // why the call was refused.
+    let row = wait_audit_row(&w.env, "server_quarantined", "a2a").await;
+    assert_eq!(row["event"], "access.refused", "{row}");
 }
 
 #[tokio::test]

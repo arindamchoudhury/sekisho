@@ -18,8 +18,8 @@ use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{PublicKey, SessionClaims};
 use sekisho_store::{
-    AuthSnapshot, ChangeKind, ConnectionKey, EnvAgent, EnvServer, ServerSignIn, Store, StoreError,
-    ToolAccess,
+    AuthSnapshot, ChangeKind, ConnectionKey, EnvAgent, EnvServer, QuarantinedTargets, ServerSignIn,
+    Store, StoreError, ToolAccess,
 };
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
@@ -108,6 +108,9 @@ struct Data {
     mcp_servers: HashMap<EnvName, Vec<EnvServer>>,
     /// Each environment's A2A agents, without their cards.
     a2a_agents: HashMap<EnvName, Vec<EnvAgent>>,
+    /// What quarantine keeps out of each environment's two lists above, read
+    /// by the record of a refusal alone.
+    quarantined: HashMap<EnvName, QuarantinedTargets>,
     /// The connections that can be used now.
     connected: HashSet<ConnectionKey>,
     /// Who holds which level on each agent, by the agent's user ID (D335).
@@ -302,6 +305,7 @@ impl AuthCache {
                 .collect(),
             mcp_servers: snapshot.mcp_servers,
             a2a_agents: snapshot.a2a_agents,
+            quarantined: snapshot.quarantined,
             connected: snapshot.connected.into_iter().collect(),
             agent_grants: snapshot.agent_grants.into_iter().collect(),
             tools: snapshot.tool_access,
@@ -826,6 +830,58 @@ impl AuthCache {
             .flatten()
             .find(|agent| agent.target == target)
             .cloned()
+    }
+
+    /// Whether quarantine is what keeps a server called `target` off `env`'s
+    /// endpoint. For the record of a refusal only: nothing is allowed by it.
+    pub fn mcp_quarantined(&self, env: &EnvName, target: &str) -> bool {
+        self.data()
+            .quarantined
+            .get(env)
+            .is_some_and(|held| held.mcp_servers.contains(target))
+    }
+
+    /// [`mcp_quarantined`](Self::mcp_quarantined), for an A2A agent.
+    pub fn a2a_quarantined(&self, env: &EnvName, target: &str) -> bool {
+        self.data()
+            .quarantined
+            .get(env)
+            .is_some_and(|held| held.a2a_agents.contains(target))
+    }
+
+    /// `None` while `env` lists every one of `targets` on its MCP endpoint;
+    /// otherwise whether quarantine holds one that is gone. One read, so a
+    /// reload can't part the two answers.
+    pub(crate) fn mcp_gone<'a>(
+        &self,
+        env: &EnvName,
+        targets: impl IntoIterator<Item = &'a str>,
+    ) -> Option<bool> {
+        let data = self.data();
+        let listed = data.mcp_servers.get(env);
+        let held = data.quarantined.get(env);
+        targets
+            .into_iter()
+            .filter(|target| !listed.into_iter().flatten().any(|s| s.target == *target))
+            .map(|target| held.is_some_and(|held| held.mcp_servers.contains(target)))
+            .reduce(|one, other| one || other)
+    }
+
+    /// [`a2a_agent`](Self::a2a_agent), or where there is none whether
+    /// quarantine is why, from one read.
+    pub(crate) fn a2a_agent_or_held(&self, env: &EnvName, target: &str) -> Result<EnvAgent, bool> {
+        let data = self.data();
+        data.a2a_agents
+            .get(env)
+            .into_iter()
+            .flatten()
+            .find(|agent| agent.target == target)
+            .cloned()
+            .ok_or_else(|| {
+                data.quarantined
+                    .get(env)
+                    .is_some_and(|held| held.a2a_agents.contains(target))
+            })
     }
 
     /// Every session token's `iss`.

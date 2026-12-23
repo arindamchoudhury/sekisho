@@ -6,6 +6,7 @@ mod common;
 use sekisho_catalog::environment::McpServerUse;
 use sekisho_catalog::model::{
     CheckedEntry, ConfigField, ConfigTarget, EntrySpec, McpRuntime, McpServerSpec, SignIn,
+    ToolkitServer, ToolkitSpec,
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::pins::NpmPackage;
@@ -349,6 +350,152 @@ async fn an_environments_servers_come_with_their_sign_in() {
             .iter()
             .any(|s| s.target == "open")
     );
+}
+
+/// A toolkit `name` of these servers, each written `server@source`.
+fn toolkit(name: &str, members: &[&str]) -> CheckedEntry {
+    CheckedEntry {
+        kind: EntryKind::Toolkit,
+        name: EntryName::parse(name).unwrap(),
+        path: format!("{name}.yaml"),
+        spec: EntrySpec::Toolkit(ToolkitSpec {
+            description: String::new(),
+            mcp_servers: members
+                .iter()
+                .map(|s| ToolkitServer {
+                    server: EntryRef::parse(s).unwrap(),
+                    tools: None,
+                })
+                .collect(),
+            a2a_agents: Vec::new(),
+            skills: Vec::new(),
+            plugins: Vec::new(),
+            prompts: Vec::new(),
+            instructions: Vec::new(),
+        }),
+        files: Vec::new(),
+    }
+}
+
+/// The names `dev` holds in quarantine, sorted.
+async fn quarantined(store: &Store) -> Vec<String> {
+    let snapshot = store.auth_snapshot(now()).await.unwrap();
+    let dev = EnvName::parse("dev").unwrap();
+    let mut names: Vec<String> = snapshot
+        .quarantined
+        .get(&dev)
+        .map(|held| held.mcp_servers.iter().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    // Nothing held in quarantine is also listed.
+    for server in snapshot.mcp_servers.get(&dev).into_iter().flatten() {
+        assert!(
+            !names.contains(&server.target),
+            "{} {names:?}",
+            server.target
+        );
+    }
+    names
+}
+
+/// The snapshot names what quarantine keeps out of an environment, for the
+/// record of a refusal: by every name a caller could use, and never a name a
+/// listed server has.
+#[tokio::test]
+async fn the_auth_snapshot_names_what_quarantine_keeps_out() {
+    let (store, sb) = common::store().await;
+    let admin = common::admin(&store).await;
+    catalog(
+        &store,
+        &sb,
+        "a",
+        vec![server("echo"), server("lone"), server("boxed")],
+    )
+    .await;
+    catalog(&store, &sb, "b", vec![server("echo"), server("unused")]).await;
+    catalog(
+        &store,
+        &sb,
+        "kits",
+        vec![toolkit("kit", &["boxed@a", "lone@a"])],
+    )
+    .await;
+    let dev = store
+        .upsert_environment(
+            EnvironmentSpec {
+                access_groups: vec!["github/eng".into()],
+                mcp_servers: vec![
+                    uses("echo@a", None),
+                    uses("echo@b", None),
+                    uses("lone@a", None),
+                ],
+                toolkits: vec![EntryRef::parse("kit@kits").unwrap()],
+                ..EnvironmentSpec::new(EnvName::parse("dev").unwrap())
+            },
+            admin,
+        )
+        .await
+        .unwrap()
+        .id;
+    let listed = async || -> Vec<String> {
+        servers(&store, dev)
+            .await
+            .into_iter()
+            .map(|s| s.target)
+            .collect()
+    };
+    assert_eq!(listed().await, ["echo-a", "echo-b", "lone", "boxed"]);
+    assert_eq!(quarantined(&store).await, Vec::<String>::new());
+
+    // Not delivered to the environment: its name means nothing here.
+    store
+        .quarantine(&entry("b", "unused"), "bad", admin, now())
+        .await
+        .unwrap();
+    assert_eq!(quarantined(&store).await, Vec::<String>::new());
+
+    // One of two with a name: the other takes the bare name, which is
+    // therefore never the quarantined one's.
+    store
+        .quarantine(&entry("b", "echo"), "bad", admin, now())
+        .await
+        .unwrap();
+    assert_eq!(listed().await, ["echo", "lone", "boxed"]);
+    assert_eq!(quarantined(&store).await, ["echo-b"]);
+
+    // Both: either name, bare or with its source.
+    store
+        .quarantine(&entry("a", "echo"), "bad", admin, now())
+        .await
+        .unwrap();
+    assert_eq!(quarantined(&store).await, ["echo", "echo-a", "echo-b"]);
+    store
+        .lift_quarantine(&entry("a", "echo"), admin, now())
+        .await
+        .unwrap();
+    store
+        .lift_quarantine(&entry("b", "echo"), admin, now())
+        .await
+        .unwrap();
+    assert_eq!(quarantined(&store).await, Vec::<String>::new());
+
+    // A quarantined toolkit keeps its members out, but not one the
+    // environment also lists itself.
+    let kit = EntryKey {
+        kind: EntryKind::Toolkit,
+        ..entry("kits", "kit")
+    };
+    store.quarantine(&kit, "bad", admin, now()).await.unwrap();
+    assert_eq!(listed().await, ["echo-a", "echo-b", "lone"]);
+    assert_eq!(quarantined(&store).await, ["boxed", "boxed-a"]);
+    store.lift_quarantine(&kit, admin, now()).await.unwrap();
+
+    // A member quarantined itself, listed both ways.
+    store
+        .quarantine(&entry("a", "lone"), "bad", admin, now())
+        .await
+        .unwrap();
+    assert_eq!(quarantined(&store).await, ["lone", "lone-a"]);
 }
 
 #[tokio::test]

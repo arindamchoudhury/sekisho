@@ -824,6 +824,9 @@ async fn quarantine_stops_a_server_in_running_sessions() {
     println!("quarantine was live after {:?}", since.elapsed());
     let now = session_with(&env, &key, &["good"]).await;
     now.whoami("good").await;
+    // Once the hooks have the quarantine too, a refused call says so.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(mcp.call("bad_whoami").await.is_err());
 
     let (s, body) = admin("DELETE", &path, None).await;
     assert_eq!(s, StatusCode::OK, "{body}");
@@ -831,6 +834,12 @@ async fn quarantine_stops_a_server_in_running_sessions() {
         .await
         .whoami("bad")
         .await;
+
+    // agentgateway refused the call, for want of such a server; the record
+    // says which refusal it was.
+    let row = wait_audit_row(&env, "server_quarantined", "mcp").await;
+    assert_eq!(row["event"], "access.refused", "{row}");
+    assert_eq!(row["actor_kind"], "person", "{row}");
 }
 
 #[tokio::test]

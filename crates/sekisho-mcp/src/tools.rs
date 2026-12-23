@@ -35,10 +35,11 @@ use sekisho_a2a::client::{
 };
 use sekisho_a2a::rules::A2aVersion;
 use sekisho_core::access::can_use;
+use sekisho_core::audit::{self, Actor, AuditEvent, Credential, CredentialKind, EnvRef};
 use sekisho_core::names::EnvName;
 use sekisho_core::subject_token::{Subject, SubjectCredential};
 use sekisho_hooks::a2a::{A2aDenied, admit, remember_ids};
-use sekisho_hooks::authz::HooksState;
+use sekisho_hooks::authz::{HooksState, QUARANTINED, actor};
 use sekisho_hooks::mcp_guard::Caller;
 use sekisho_store::{EnvAgent, ServerSignIn, StoreError};
 use serde_json::{Value, json};
@@ -396,6 +397,7 @@ impl Tools {
             }
         };
         let Some(agent) = agent else {
+            self.record_quarantine(who, target);
             return fail(NO_AGENT);
         };
         let previous = match args.get("conversation_id") {
@@ -438,6 +440,43 @@ impl Tools {
         let conversation = previous.as_ref().map(|c| c.id);
         self.run(call, who, &agent, conversation, Job::Ask(question))
             .await
+    }
+
+    /// Records a call to `target` that wasn't answered, if quarantine is why
+    /// (D359). The answer says nothing of it: it is that for an agent that
+    /// isn't there.
+    fn record_quarantine(&self, who: &Who, target: &str) {
+        let cache = &self.hooks.cache;
+        if !cache.a2a_quarantined(who.env(), target) {
+            return;
+        }
+        let (kind, id, behind) = match &who.subject.credential {
+            SubjectCredential::Session(id) => (CredentialKind::Session, id.to_string(), None),
+            // The token's `jti` isn't known here; the person's session is.
+            SubjectCredential::Delegated { session, person } => {
+                (CredentialKind::Session, session.to_string(), Some(*person))
+            }
+            SubjectCredential::Key { id, .. } => (
+                CredentialKind::Key,
+                id.to_string(),
+                cache.key(id).and_then(|key| key.creator),
+            ),
+        };
+        let named = cache
+            .user(&who.caller.user)
+            .map_or_else(Actor::anonymous, |user| actor(cache, &user, behind));
+        let mut record =
+            AuditEvent::new("access.refused", audit::Outcome::Failure, named, self.now())
+                .with_reason(QUARANTINED)
+                .with_route("mcp")
+                .with_credential(Credential { kind, id });
+        if let Some(environment) = cache.environment(who.env()) {
+            record = record.with_environment(EnvRef {
+                id: environment.id,
+                name: environment.name.to_string(),
+            });
+        }
+        self.hooks.audit.refused(record);
     }
 
     async fn result(&self, call: &mut Call, who: &Who, args: &JsonObject) -> Called {
@@ -657,6 +696,11 @@ impl Tools {
                 () = stopped(self.shutdown.clone()) => Ended::Shutdown,
             }
         };
+        // A call a quarantine ended: the watch saw it, or the next post was
+        // refused.
+        if matches!(ended, Ended::Lost(_) | Ended::Finished(Err(_))) {
+            self.record_quarantine(who, &agent.target);
+        }
         match ended {
             Ended::Finished(Ok(Outcome::Done(answer))) => {
                 Called::Result(self.answered(who, agent, &saw, answer).await)

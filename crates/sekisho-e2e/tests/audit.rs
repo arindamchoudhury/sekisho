@@ -1,51 +1,12 @@
 //! Plan 6's audit records, against the stack in `e2e/docker-compose.yml`.
 //! Nothing reads them through the API yet, so these read the database.
 
-use std::path::PathBuf;
-use std::process::Command;
 use std::time::Duration;
 
 use reqwest::StatusCode;
 use sekisho_e2e::*;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
-
-fn compose_output(args: &[&str]) -> String {
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/docker-compose.yml");
-    let out = Command::new("docker")
-        .arg("compose")
-        .arg("-f")
-        .arg(&file)
-        .args(args)
-        .output()
-        .expect("docker");
-    assert!(
-        out.status.success(),
-        "docker compose {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// The audit records whose key or environment is `of`, as JSON rows.
-fn rows(column: &str, of: &str) -> Vec<Value> {
-    assert!(
-        of.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-        "{of}"
-    );
-    let sql = format!(
-        "select row_to_json(a) from audit_events a where {column} = '{of}' \
-         order by occurred_at, id"
-    );
-    compose_output(&[
-        "exec", "-T", "postgres", "psql", "-U", "postgres", "-tAc", &sql,
-    ])
-    .lines()
-    .filter(|line| !line.trim().is_empty())
-    .map(|line| serde_json::from_str(line).expect("a JSON row"))
-    .collect()
-}
 
 fn secret_of(token: &str) -> &str {
     token.splitn(3, '_').nth(2).expect("a sek_ token")
@@ -76,11 +37,11 @@ async fn refusals_are_recorded() {
 
     let started = Instant::now();
     let (revoked, wrong) = loop {
-        let revoked: Vec<Value> = rows("credential_id", &key)
+        let revoked: Vec<Value> = audit_rows("credential_id", &key)
             .into_iter()
             .filter(|r| r["reason"] == "revoked")
             .collect();
-        let wrong: Vec<Value> = rows("environment_name", &env)
+        let wrong: Vec<Value> = audit_rows("environment_name", &env)
             .into_iter()
             .filter(|r| r["reason"] == "wrong_environment")
             .collect();

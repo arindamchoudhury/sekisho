@@ -18,14 +18,16 @@
 //! actor, credential, client address, route) is held and the identical ones that
 //! follow within 60 s are counted into it; the group is written as one row
 //! with `count`, `first_seen` and `last_seen` when the minute ends, or at
-//! once on [`AuditWriter::flush`]. The groups are per replica and in memory:
+//! once on [`AuditWriter::flush`]. For this, an IPv6 address counts as its
+//! /64 and an IPv4-mapped one as its IPv4 address; the row keeps the first
+//! refusal's full address. The groups are per replica and in memory:
 //! what a crash loses is at most a minute of already-counted repeats of
 //! refusals a replica had already begun to hold, and a stop flushes them.
 //!
 //! No request ever fails for audit in release 1 (D358).
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -289,10 +291,22 @@ impl Key {
                 .credential
                 .as_ref()
                 .map(|c| cut(&c.id, ID_MAX).to_owned()),
-            address: event.client_address,
+            address: event.client_address.map(one_client),
             route: event.route,
             actor: (event.actor.kind.as_str(), event.actor.id),
         }
+    }
+}
+
+/// The address refusals collapse by (D359): an IPv6 address's /64, so that
+/// one machine with a whole /64 can't make a row per address. Several
+/// machines can share a /64 too (a LAN, or `fe80::/64`): their refusals that
+/// name nobody become one row, which counts them all and shows one address.
+/// An IPv4-mapped address is its IPv4 address first: they all share one /64.
+fn one_client(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & (!0 << 64))),
+        v4 => v4,
     }
 }
 

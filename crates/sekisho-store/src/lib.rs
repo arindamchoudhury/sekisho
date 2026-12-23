@@ -55,8 +55,8 @@ pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
 pub use mcp::{
     A2A_ID_LIFETIME, AgentCredential, CONNECT_LINK_LIFETIME, ConnectFlow, ConnectLink,
     ConnectionInfo, ConnectionKey, ConnectionLock, Conversation, Disconnected, EnvAgent, EnvServer,
-    IdsAdmitted, IssuedBy, NewConnection, OAuthServerClient, RegisteredKind, RemoteServer,
-    RevocationClient, ScopeCap, ServerSignIn, ServerState, check_credential_header,
+    IdsAdmitted, IssuedBy, NewConnection, OAuthServerClient, QuarantinedTargets, RegisteredKind,
+    RemoteServer, RevocationClient, ScopeCap, ServerSignIn, ServerState, check_credential_header,
     check_credential_value, effective_cap, named, targets,
 };
 pub use models::{Model, ModelPricing, NewModel};

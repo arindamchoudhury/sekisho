@@ -1021,8 +1021,8 @@ async fn a_reused_refresh_token_is_recorded() {
 async fn an_exchange_for_no_endpoint_is_recorded() {
     let t = setup().await;
     let cli = t.session(ada()).await;
-    let one = format!("{ISSUER}/env/nowhere-4711/mcp");
-    let elsewhere = "https://elsewhere.example.com/nowhere-4712";
+    let one = format!("{ISSUER}/env/nowhere-zq4711/mcp");
+    let elsewhere = "https://elsewhere.example.com/nowhere-zq4712";
     for resources in [vec![elsewhere], vec![one.as_str(), one.as_str()]] {
         let mut form = vec![
             (
@@ -1048,7 +1048,7 @@ async fn an_exchange_for_no_endpoint_is_recorded() {
     assert_eq!(row.count, 2);
     assert_eq!(row.actor_kind, "anonymous");
     assert_eq!(row.credential_id, None);
-    for hidden in [cli.access.as_str(), "4711", "4712"] {
+    for hidden in [cli.access.as_str(), "zq4711", "zq4712"] {
         assert!(!row.text.contains(hidden), "{}", row.text);
     }
 }
@@ -1060,7 +1060,7 @@ async fn a_refused_exchange_is_recorded() {
     let cli = t.session(ada()).await;
     let ada_id = t.user_of(&cli.access).await;
     let session = t.claims(&cli.access).await.sid;
-    let resource = format!("{ISSUER}/env/nowhere-4711/mcp");
+    let resource = format!("{ISSUER}/env/nowhere-zq4711/mcp");
     let reply = t
         .post_form(
             "/oauth/token",
@@ -1088,7 +1088,7 @@ async fn a_refused_exchange_is_recorded() {
     assert_eq!(row.reason.as_deref(), Some("no_access"));
     assert_eq!(row.actor_id, Some(ada_id));
     assert_eq!(row.credential_id.as_deref(), Some(session.as_str()));
-    for hidden in [cli.access.as_str(), "4711"] {
+    for hidden in [cli.access.as_str(), "zq4711"] {
         assert!(!row.text.contains(hidden), "{}", row.text);
     }
 }
@@ -1125,8 +1125,8 @@ async fn an_unknown_client_and_a_bad_device_code_are_recorded() {
             "/oauth/token",
             &[
                 ("grant_type", "refresh_token"),
-                ("client_id", "nosuch-4711"),
-                ("refresh_token", "guess-4711"),
+                ("client_id", "nosuch-zq4711"),
+                ("refresh_token", "guess-zq4711"),
             ],
         )
         .await;
@@ -1137,7 +1137,7 @@ async fn an_unknown_client_and_a_bad_device_code_are_recorded() {
             &[
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                 ("client_id", CLI),
-                ("device_code", "guess-4711"),
+                ("device_code", "guess-zq4711"),
             ],
         )
         .await;
@@ -1158,6 +1158,255 @@ async fn an_unknown_client_and_a_bad_device_code_are_recorded() {
     for row in &rows {
         assert_eq!(row.actor_kind, "anonymous");
         assert_eq!(row.credential_id, None);
-        assert!(!row.text.contains("4711"), "{}", row.text);
+        assert!(!row.text.contains("zq4711"), "{}", row.text);
     }
+}
+
+/// The record of one refusal: its event and reason, and the person and
+/// session it names, if any.
+type Recorded = (&'static str, &'static str, Option<Uuid>, Option<String>);
+
+/// That the rows are exactly `expected`, in order, and none holds any of
+/// `hidden`.
+async fn assert_recorded(t: &T, expected: &[Recorded], hidden: &[String]) {
+    let rows = t.audit_rows().await;
+    assert_eq!(rows.len(), expected.len(), "{rows:#?}");
+    for (row, (event, reason, user, session)) in rows.iter().zip(expected) {
+        assert_eq!(
+            (row.event.as_str(), row.reason.as_deref()),
+            (*event, Some(*reason))
+        );
+        assert_eq!(row.outcome, "failure", "{reason}");
+        assert_eq!(row.route.as_deref(), Some("oauth"), "{reason}");
+        let actor = if user.is_some() {
+            "person"
+        } else {
+            "anonymous"
+        };
+        assert_eq!((row.actor_kind.as_str(), row.actor_id), (actor, *user));
+        assert_eq!(&row.credential_id, session, "{reason}");
+        for secret in hidden {
+            assert!(!row.text.contains(secret), "{reason}: {}", row.text);
+        }
+    }
+}
+
+/// A signed-in person of their own, so that what happens to them touches no
+/// one else: their tokens, ID and session ID.
+async fn signed_in(t: &T, name: &str) -> (Tokens, Uuid, String) {
+    let who = person(
+        &format!("github-{name}"),
+        &format!("{name}@example.com"),
+        &["eng"],
+    );
+    let tokens = t.session(who).await;
+    let user = t.user_of(&tokens.access).await;
+    let session = t.claims(&tokens.access).await.sid;
+    (tokens, user, session)
+}
+
+async fn disable_alone(t: &T, user: Uuid) {
+    // Only the mark: disabling a person through the store ends their
+    // sessions, and the refusal would be for that.
+    sqlx::query("update users set disabled_at = now() where id = $1")
+        .bind(user)
+        .execute(t.store.pool())
+        .await
+        .unwrap();
+}
+
+/// Every way a refresh is refused, apart from the reuse and the ended session
+/// above, is recorded with its reason.
+#[tokio::test]
+async fn each_refused_refresh_is_recorded_with_its_reason() {
+    let t = setup().await;
+    let mut expected: Vec<Recorded> = Vec::new();
+    let mut hidden = vec!["guess-zq4711".to_owned()];
+    let mut expect = |reason, who: Option<(Uuid, &String)>| {
+        let (user, session) = who.unzip();
+        expected.push(("token.refresh_refused", reason, user, session.cloned()));
+    };
+
+    // A token Sekisho never gave.
+    assert_eq!(
+        t.refresh("guess-zq4711").await.oauth_error(),
+        (400, "invalid_grant".to_owned())
+    );
+    expect("invalid_grant", None);
+
+    let (ada, ada_id, ada_session) = signed_in(&t, "ada").await;
+    // Another client's, and for a resource the session isn't bound to.
+    let reply = t
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", "sekisho-claude-code"),
+                ("refresh_token", &ada.refresh),
+            ],
+        )
+        .await;
+    assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
+    expect("invalid_grant", Some((ada_id, &ada_session)));
+    let resource = format!("{ISSUER}/env/nowhere-zq4711/mcp");
+    let reply = t
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", CLI),
+                ("refresh_token", &ada.refresh),
+                ("resource", &resource),
+            ],
+        )
+        .await;
+    assert_eq!(reply.oauth_error(), (400, "invalid_target".to_owned()));
+    expect("invalid_target", Some((ada_id, &ada_session)));
+    hidden.extend([ada.refresh, ada.access]);
+
+    let (bo, bo_id, bo_session) = signed_in(&t, "bo").await;
+    t.dex.fail_refresh(
+        "github-bo",
+        Some(DexError::Unavailable(
+            "HTTP 500 from the token endpoint".into(),
+        )),
+    );
+    assert_eq!(t.refresh(&bo.refresh).await.status.as_u16(), 503);
+    expect("unavailable", Some((bo_id, &bo_session)));
+    hidden.extend([bo.refresh, bo.access]);
+
+    let (cy, cy_id, cy_session) = signed_in(&t, "cy").await;
+    t.dex.revoke("github-cy");
+    assert_eq!(
+        t.refresh(&cy.refresh).await.oauth_error(),
+        (400, "invalid_grant".to_owned())
+    );
+    expect("idp_refused", Some((cy_id, &cy_session)));
+    hidden.extend([cy.refresh, cy.access]);
+
+    let (di, di_id, di_session) = signed_in(&t, "di").await;
+    disable_alone(&t, di_id).await;
+    assert_eq!(
+        t.refresh(&di.refresh).await.oauth_error(),
+        (400, "invalid_grant".to_owned())
+    );
+    expect("user_disabled", Some((di_id, &di_session)));
+    hidden.extend([di.refresh, di.access]);
+
+    let (ed, ed_id, ed_session) = signed_in(&t, "ed").await;
+    t.advance(Duration::days(31));
+    assert_eq!(
+        t.refresh(&ed.refresh).await.oauth_error(),
+        (400, "invalid_grant".to_owned())
+    );
+    expect("session_expired", Some((ed_id, &ed_session)));
+    hidden.extend([ed.refresh, ed.access]);
+
+    assert_recorded(&t, &expected, &hidden).await;
+}
+
+/// A code redeemed for something it wasn't given for, or by a person since
+/// disabled, is recorded with its reason.
+#[tokio::test]
+async fn each_refused_code_redemption_is_recorded_with_its_reason() {
+    let t = setup().await;
+    let (_, ada_id, _) = signed_in(&t, "ada").await;
+    let (code, verifier) = t.code(ada()).await;
+    let resource = format!("{ISSUER}/env/nowhere-zq4711/mcp");
+    let reply = t
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("client_id", CLI),
+                ("code", &code),
+                ("redirect_uri", REDIRECT),
+                ("code_verifier", &verifier),
+                ("resource", &resource),
+            ],
+        )
+        .await;
+    assert_eq!(reply.oauth_error(), (400, "invalid_target".to_owned()));
+
+    let (second, second_verifier) = t.code(ada()).await;
+    disable_alone(&t, ada_id).await;
+    assert_eq!(
+        t.redeem(&second, &second_verifier).await.oauth_error(),
+        (400, "invalid_grant".to_owned())
+    );
+
+    assert_recorded(
+        &t,
+        &[
+            ("access.refused", "invalid_target", Some(ada_id), None),
+            ("auth.refused", "user_disabled", Some(ada_id), None),
+        ],
+        &[code, verifier, second, second_verifier, "zq4711".to_owned()],
+    )
+    .await;
+}
+
+/// A token exchange whose subject token isn't good any more is recorded with
+/// why; a token that doesn't verify names no one.
+#[tokio::test]
+async fn each_refused_subject_token_is_recorded_with_its_reason() {
+    let t = setup().await;
+    let resource = format!("{ISSUER}/env/pay/mcp");
+    let exchange = async |subject: &str| {
+        let reply = t
+            .post_form(
+                "/oauth/token",
+                &[
+                    (
+                        "grant_type",
+                        "urn:ietf:params:oauth:grant-type:token-exchange",
+                    ),
+                    ("client_id", CLI),
+                    ("subject_token", subject),
+                    (
+                        "subject_token_type",
+                        "urn:ietf:params:oauth:token-type:access_token",
+                    ),
+                    ("resource", &resource),
+                ],
+            )
+            .await;
+        assert_eq!(reply.status.as_u16(), 400, "{}", reply.text());
+    };
+    let (ada, ada_id, ada_session) = signed_in(&t, "ada").await;
+    let (bo, bo_id, bo_session) = signed_in(&t, "bo").await;
+    let (cy, _, _) = signed_in(&t, "cy").await;
+
+    exchange("junk-zq4711").await;
+    t.store
+        .end_session(&ada_session.parse().unwrap(), "logout", t.now())
+        .await
+        .unwrap();
+    exchange(&ada.access).await;
+    disable_alone(&t, bo_id).await;
+    exchange(&bo.access).await;
+    t.advance(Duration::hours(2));
+    exchange(&cy.access).await;
+
+    assert_recorded(
+        &t,
+        &[
+            ("token.exchange_refused", "invalid_token", None, None),
+            (
+                "token.exchange_refused",
+                "session_ended",
+                Some(ada_id),
+                Some(ada_session),
+            ),
+            (
+                "token.exchange_refused",
+                "user_disabled",
+                Some(bo_id),
+                Some(bo_session),
+            ),
+            ("token.exchange_refused", "token_expired", None, None),
+        ],
+        &["junk-zq4711".to_owned(), ada.access, bo.access, cy.access],
+    )
+    .await;
 }

@@ -33,8 +33,10 @@ use serde_json::value::RawValue;
 use url::Url;
 use uuid::Uuid;
 
+use crate::authz::QUARANTINED;
 use crate::cache::AuthCache;
 use crate::elicitation::{Events, MOST_READ, asks_for_url, without_url_mode};
+use crate::extproc::Cut;
 use crate::session_binding::{bind, unbind};
 
 /// Who is calling: a person, with the key they used, if they used one.
@@ -444,6 +446,9 @@ pub(crate) struct McpStream {
     /// The servers the environment listed when a GET stream began.
     began_with: Vec<String>,
     body: Body,
+    /// The call is to a server Sekisho knows is quarantined, and nothing
+    /// says yet whether the gateway answered it.
+    asked_quarantined: bool,
     /// Why the guard itself refused the caller, for the record of it.
     refused: Option<&'static str>,
 }
@@ -459,6 +464,7 @@ impl McpStream {
             call: None,
             began_with: Vec::new(),
             body: Body::Pass,
+            asked_quarantined: false,
             refused: None,
         }
     }
@@ -470,14 +476,15 @@ impl McpStream {
 
     /// Why the stream may not go on, if a server it needs is gone: one it
     /// began with, or the one a call is to.
-    pub(crate) fn ended(&self, cache: &AuthCache) -> Option<&'static str> {
-        let gone = |target: &str| !cache.mcp_server_listed(&self.env, target);
-        let call = self
-            .call
-            .as_ref()
-            .and_then(|call| call.watched.as_deref())
-            .is_some_and(gone);
-        (call || self.began_with.iter().any(|t| gone(t))).then_some(SERVER_REMOVED)
+    pub(crate) fn ended(&self, cache: &AuthCache) -> Option<Cut> {
+        let call = self.call.as_ref().and_then(|call| call.watched.as_deref());
+        let needed = call
+            .into_iter()
+            .chain(self.began_with.iter().map(String::as_str));
+        cache.mcp_gone(&self.env, needed).map(|quarantined| Cut {
+            reason: SERVER_REMOVED,
+            quarantined,
+        })
     }
 
     pub(crate) async fn handle(
@@ -551,6 +558,19 @@ impl McpStream {
                 .target
                 .clone()
                 .filter(|t| cache.mcp_server_listed(&self.env, t));
+            // The guard lets it go on; the gateway is what refuses it.
+            // `extAuthz` leaves a quarantined server out of `x-sekisho-mcp`,
+            // so the target's `condition` removes it even where the gateway's
+            // config still has the server (the route's authorization checks
+            // it too), and a config with the change has no such target. So the
+            // gateway still answers only a request whose `extAuthz` ran before
+            // the cache reloaded, here or on a replica that hadn't. Only here
+            // is it seen which server the call was for; the answer says
+            // whether it was refused.
+            self.asked_quarantined = call
+                .target
+                .as_deref()
+                .is_some_and(|t| cache.mcp_quarantined(&self.env, t));
             self.call = Some(call);
             mutated = without_url_mode(&body.body).map(|changed| BodyMutation {
                 mutation: Some(Mutation::Body(changed)),
@@ -576,6 +596,15 @@ impl McpStream {
         let content_type = single(headers, "content-type")
             .unwrap_or_default()
             .to_ascii_lowercase();
+        // A 2xx means the gateway passed the call on: it was not refused.
+        // agentgateway v1.8.1 refuses one for a server it has removed with 400
+        // (no such target, to a 2026-07-28 client), 500 (the same, to an older
+        // client) or 404 (`session not found`: an older client's session from
+        // before the quarantine, while the config still has the server or when
+        // the gateway has to restore the session).
+        if std::mem::take(&mut self.asked_quarantined) && !(200..300).contains(&status) {
+            self.refused = Some(QUARANTINED);
+        }
         let refused = matches!(status, 401 | 403);
         // agentgateway's own failure to get a token for the server.
         let failed = matches!(status, 400 | 500 | 502) && content_type.starts_with("text/plain");

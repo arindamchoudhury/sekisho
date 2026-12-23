@@ -293,6 +293,16 @@ async fn a_quarantined_agent_is_not_listed() {
         .await
         .unwrap();
     assert!(agents(&store, env, false).await.is_empty());
+    // The snapshot names it apart, for the record of a refusal.
+    let dev = EnvName::parse("dev").unwrap();
+    let snapshot = store.auth_snapshot(now()).await.unwrap();
+    assert!(snapshot.a2a_agents[&dev].is_empty());
+    assert!(
+        snapshot.quarantined[&dev]
+            .a2a_agents
+            .contains(&agent.target)
+    );
+    assert!(snapshot.quarantined[&dev].mcp_servers.is_empty());
     store
         .lift_quarantine(&agent.entry, admin, now())
         .await

@@ -62,12 +62,12 @@ async fn a_presented_credential_refused_with_401_is_recorded() {
     let revoked = app.by(&token, "GET", "/api/v1/me/spend", None).await;
     assert_eq!(revoked.status, 401);
     let junk = app
-        .by("junk-token-4711", "GET", "/api/v1/users", None)
+        .by("junk-token-zq4711", "GET", "/api/v1/users", None)
         .await;
     assert_eq!(junk.status, 401);
     let gateway = app
         .by(
-            "gateway-guess-4711",
+            "gateway-guess-zq4711",
             "GET",
             "/internal/gateway/config",
             None,
@@ -99,7 +99,7 @@ async fn a_presented_credential_refused_with_401_is_recorded() {
     assert_eq!(rows[0].actor_id, Some(app.owner));
     assert_eq!(rows[1].actor_kind, "anonymous");
     let secret = token.splitn(3, '_').nth(2).unwrap();
-    absent(&rows, &[&token, secret, "4711"]);
+    absent(&rows, &[&token, secret, "zq4711"]);
 }
 
 /// A 403 a handler gives (a level on an agent the caller lacks) is recorded

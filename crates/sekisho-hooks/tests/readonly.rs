@@ -228,6 +228,8 @@ struct World {
     secret_box: SecretBox,
     cache: Arc<AuthCache>,
     routes: axum::Router,
+    /// Where refusals are written.
+    records: sekisho_store::audit::AuditWriter,
     ada: Uuid,
     admin: Uuid,
     /// Owns the entries.
@@ -508,6 +510,7 @@ async fn world() -> World {
     let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
         .await
         .unwrap();
+    let records = sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0;
     let routes = router(HooksState {
         cache: Arc::clone(&cache),
         store: store.clone(),
@@ -519,7 +522,7 @@ async fn world() -> World {
         a2a: A2aAuthz {
             signer: CallerSigner::new(secret_box.clone()),
         },
-        audit: sekisho_store::audit::AuditWriter::start(store.clone(), 1_000).0,
+        audit: records.clone(),
         trusted_proxies: Vec::new().into(),
     });
     let mut w = World {
@@ -527,6 +530,7 @@ async fn world() -> World {
         secret_box,
         cache,
         routes,
+        records,
         ada,
         admin,
         owen,
@@ -777,6 +781,20 @@ async fn an_agent_whose_tool_list_would_pass_64_kib_is_refused_never_cut() {
     // A person is not affected by it.
     let person = w.person_key(LimitsSpec::default()).await;
     assert_eq!(header(&w.mcp(&person).await, "x-sekisho-mcp-tools"), ",*,");
+
+    w.records.flush().await;
+    let rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let row = &rows[0];
+    assert_eq!(
+        (row.event.as_str(), row.reason.as_deref()),
+        ("access.refused", Some("agent_tools_too_many"))
+    );
+    assert_eq!(row.actor_kind, "agent");
+    assert_eq!(row.actor_id, Some(w.bot.id));
+    assert_eq!(row.credential_kind.as_deref(), Some("key"));
+    assert_eq!(row.credential_id.as_deref(), w.bot_key.split('_').nth(1));
+    assert!(!row.text.contains(w.bot_key.splitn(3, '_').nth(2).unwrap()));
 }
 
 #[tokio::test]
