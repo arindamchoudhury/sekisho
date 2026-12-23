@@ -26,7 +26,7 @@ use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
 use sekisho_proto::ext_proc::processing_request::Request;
 use sekisho_proto::ext_proc::processing_response::Response;
 use sekisho_proto::ext_proc::{
-    HeaderMap, HttpBody, HttpHeaders, ProcessingRequest, ProcessingResponse,
+    HeaderMap, HttpBody, HttpHeaders, HttpTrailers, ProcessingRequest, ProcessingResponse,
 };
 use sekisho_store::{
     EntryKey, EnvironmentSpec, FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord,
@@ -368,6 +368,42 @@ async fn post(w: &World, auth: &str, era: &str, body: &Value) -> (Tx, Out) {
     let answer = next(&mut out).await.unwrap();
     assert!(matches!(answer.response, Some(Response::RequestBody(_))));
     (tx, out)
+}
+
+/// `post`, for a request that ends in an HTTP trailer: the gateway then sends
+/// the body without saying it ends, and the trailers after it. Also the
+/// guard's answer to the body.
+async fn post_trailed(
+    w: &World,
+    auth: &str,
+    era: &str,
+    body: &[u8],
+) -> (Tx, Out, ProcessingResponse) {
+    let (tx, mut out) = open(
+        w,
+        request_headers("POST", auth, &[("mcp-protocol-version", era)]),
+    )
+    .await;
+    next(&mut out).await.unwrap();
+    tx.send(message(Request::RequestBody(HttpBody {
+        body: body.to_vec(),
+        end_of_stream: false,
+    })))
+    .await
+    .unwrap();
+    let answer = next(&mut out).await.unwrap();
+    assert!(matches!(answer.response, Some(Response::RequestBody(_))));
+    tx.send(message(Request::RequestTrailers(HttpTrailers {
+        trailers: None,
+    })))
+    .await
+    .unwrap();
+    let trailers = next(&mut out).await.unwrap();
+    assert!(matches!(
+        trailers.response,
+        Some(Response::RequestTrailers(_))
+    ));
+    (tx, out, answer)
 }
 
 // ---- what the guard answers ------------------------------------------------
@@ -1104,36 +1140,225 @@ async fn unlist(w: &World, name: &str) {
 }
 
 /// The gateway answers 2xx when it still had the server and passed the call
-/// on, so nothing was refused, though Sekisho already knows of the quarantine.
-/// Its own answer for a server it doesn't have is an error.
+/// on. Sekisho knows of the quarantine, so the answer is cut; an error is the
+/// gateway's own refusal. Both are recorded.
 #[tokio::test]
-async fn a_call_to_a_quarantined_server_is_recorded_only_if_it_was_not_answered() {
+async fn a_call_to_a_quarantined_server_never_gets_its_answer() {
     let w = world().await;
     quarantine(&w, "quar").await;
-    let calls = |status: u16| {
+    let calls = |status: u16, content_type: &'static str| {
         let w = &w;
         async move {
             let (tx, mut out) = post(w, &key_auth(w), OLD, &call(json!(1), "quar_do")).await;
-            tx.send(response_headers(
-                status,
-                &[("content-type", "application/json")],
-            ))
-            .await
-            .unwrap();
-            next(&mut out).await.unwrap();
+            tx.send(response_headers(status, &[("content-type", content_type)]))
+                .await
+                .unwrap();
+            next(&mut out).await.unwrap()
         }
     };
-    calls(200).await;
-    calls(202).await;
-    // No answer of any kind: nothing says the call was refused.
+    for (status, content_type) in [
+        (200, "text/event-stream"),
+        (200, "application/json"),
+        (202, "application/json"),
+    ] {
+        let answer = calls(status, content_type).await;
+        assert_eq!(immediate(&answer).status, 403, "{status} {content_type}");
+    }
+    // No answer of any kind: nothing was asked for that a record could be of.
     drop(post(&w, &key_auth(&w), OLD, &call(json!(1), "quar_do")).await);
-    assert_eq!(reasons(&w).await, []);
     // Two of the gateway's refusals (400 and 500, see `response_headers` in
     // the guard) and a 401 the guard replaces.
-    calls(400).await;
-    calls(500).await;
-    calls(401).await;
-    assert_eq!(reasons(&w).await, [("server_quarantined".into(), 3)]);
+    for status in [400, 500, 401] {
+        calls(status, "application/json").await;
+    }
+    assert_eq!(reasons(&w).await, [("server_quarantined".into(), 6)]);
+}
+
+/// A request for no one server goes to every server the gateway has, so its
+/// answer began with them all: a 2026-07-28 client's `subscriptions/listen`
+/// is its stream for server messages.
+#[tokio::test]
+async fn a_quarantine_ends_a_request_that_went_to_every_server() {
+    let w = world().await;
+    let auth = key_auth(&w);
+    let mut streams = Vec::new();
+    for (method, params) in [
+        (
+            "subscriptions/listen",
+            json!({ "notifications": { "toolsListChanged": true } }),
+        ),
+        ("tools/list", json!({})),
+    ] {
+        let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let (tx, mut out) = post(&w, &auth, NEW, &message).await;
+        tx.send(response_headers(
+            200,
+            &[("content-type", "text/event-stream")],
+        ))
+        .await
+        .unwrap();
+        next(&mut out).await.unwrap();
+        alive(&tx, &mut out).await;
+        streams.push((method, tx, out));
+    }
+    quarantine(&w, "quar").await;
+    for (method, _tx, mut out) in streams {
+        assert_eq!(ended(&mut out).await.status, 403, "{method}");
+    }
+    assert_eq!(reasons(&w).await, [("server_quarantined".into(), 2)]);
+}
+
+/// Every request for one server ends with that server's quarantine, and no
+/// other's.
+#[tokio::test]
+async fn a_quarantine_ends_every_kind_of_call_to_that_server() {
+    let w = world().await;
+    let auth = key_auth(&w);
+    let kinds = |server: &str| {
+        [
+            ("tasks/update", json!({ "taskId": format!("{server}+1") })),
+            (
+                "completion/complete",
+                json!({ "ref": { "type": "ref/prompt", "name": format!("{server}_greet") } }),
+            ),
+            (
+                "completion/complete",
+                json!({ "ref": { "type": "ref/resource", "uri": format!("{server}+file:///a") } }),
+            ),
+            (
+                "skills/get",
+                json!({ "uri": format!("skill://{server}/notes/SKILL.md") }),
+            ),
+            (
+                "resources/directory/read",
+                json!({ "uri": format!("skill://{server}/notes") }),
+            ),
+            (
+                "resources/read",
+                json!({ "uri": format!("ui://{server}+app/index.html") }),
+            ),
+        ]
+    };
+    let (mut held, mut kept) = (Vec::new(), Vec::new());
+    for (server, streams) in [("quar", &mut held), ("open", &mut kept)] {
+        for (method, params) in kinds(server) {
+            let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+            let (tx, out) = post(&w, &auth, NEW, &message).await;
+            streams.push((method, tx, out));
+        }
+    }
+    quarantine(&w, "quar").await;
+    for (method, _tx, mut out) in held {
+        assert_eq!(ended(&mut out).await.status, 403, "{method}");
+    }
+    for (method, tx, mut out) in kept {
+        tx.send(response_headers(
+            200,
+            &[("content-type", "text/event-stream")],
+        ))
+        .await
+        .unwrap();
+        next(&mut out).await.unwrap();
+        tx.send(response_chunk(b": ping\n\n", true)).await.unwrap();
+        let (body, _) = chunk(&next(&mut out).await.unwrap());
+        assert_eq!(body, b": ping\n\n", "{method}");
+    }
+}
+
+/// A trailer after the body changes nothing about what the guard does.
+#[tokio::test]
+async fn a_request_with_a_trailer_is_read_like_any_other() {
+    let w = world().await;
+    let auth = key_auth(&w);
+
+    // What the client declares is still changed.
+    let mut request = call(json!(1), "open_ask");
+    request["params"]["_meta"] = json!({
+        "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {}, "url": {} } }
+    });
+    let (_tx, _out, answer) = post_trailed(&w, &auth, NEW, request.to_string().as_bytes()).await;
+    let sent = replaced_request(&answer).expect("a changed body");
+    assert_eq!(
+        sent["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]["elicitation"],
+        json!({ "form": {} })
+    );
+
+    // A stream for all the servers is still cut.
+    let listen = json!({ "jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen",
+                         "params": { "notifications": { "toolsListChanged": true } } });
+    let (tx, mut out, _) = post_trailed(&w, &auth, NEW, listen.to_string().as_bytes()).await;
+    tx.send(response_headers(
+        200,
+        &[("content-type", "text/event-stream")],
+    ))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    quarantine(&w, "quar").await;
+    assert_eq!(ended(&mut out).await.status, 403);
+
+    // And a call to the quarantined server gets no answer of its.
+    let body = call(json!(2), "quar_do").to_string();
+    let (tx, mut out, _) = post_trailed(&w, &auth, OLD, body.as_bytes()).await;
+    tx.send(response_headers(
+        200,
+        &[("content-type", "application/json")],
+    ))
+    .await
+    .unwrap();
+    assert_eq!(immediate(&next(&mut out).await.unwrap()).status, 403);
+    assert_eq!(reasons(&w).await, [("server_quarantined".into(), 2)]);
+}
+
+/// The guard reads what the gateway runs: here the request only parses once
+/// the URL mode was taken out of it, which also drops the second `id`.
+#[tokio::test]
+async fn a_request_the_guard_rewrites_is_read_as_rewritten() {
+    let w = world().await;
+    quarantine(&w, "quar").await;
+    let body = br#"{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/call","params":{"name":"quar_do",
+        "_meta":{"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"url":{}}}}}}"#;
+    let (tx, mut out) = open(
+        &w,
+        request_headers("POST", &key_auth(&w), &[("mcp-protocol-version", NEW)]),
+    )
+    .await;
+    next(&mut out).await.unwrap();
+    tx.send(request_body(body)).await.unwrap();
+    assert!(replaced_request(&next(&mut out).await.unwrap()).is_some());
+    tx.send(response_headers(
+        200,
+        &[("content-type", "application/json")],
+    ))
+    .await
+    .unwrap();
+    assert_eq!(immediate(&next(&mut out).await.unwrap()).status, 403);
+    assert_eq!(reasons(&w).await, [("server_quarantined".into(), 1)]);
+}
+
+/// A quarantine lifted while the call ran: its answer is the client's, and
+/// nothing was refused.
+#[tokio::test]
+async fn an_answer_after_the_quarantine_was_lifted_is_passed_on() {
+    let w = world().await;
+    quarantine(&w, "quar").await;
+    let (tx, mut out) = post(&w, &key_auth(&w), OLD, &call(json!(1), "quar_do")).await;
+    lift(&w, "quar").await;
+    tx.send(response_headers(
+        200,
+        &[("content-type", "text/event-stream")],
+    ))
+    .await
+    .unwrap();
+    let answer = next(&mut out).await.unwrap();
+    assert!(
+        matches!(answer.response, Some(Response::ResponseHeaders(_))),
+        "{answer:?}"
+    );
+    assert_eq!(reasons(&w).await, []);
+    // It is watched like any call that was let through.
+    quarantine(&w, "quar").await;
+    assert_eq!(ended(&mut out).await.status, 403);
 }
 
 async fn quarantine(w: &World, name: &str) {
@@ -1152,6 +1377,21 @@ async fn quarantine(w: &World, name: &str) {
             .contains(&name.to_owned())
     })
     .await;
+}
+
+/// Ends what `quarantine` began.
+async fn lift(w: &World, name: &str) {
+    let admin = person(&w.store, "admin@example.com", &["eng"]).await;
+    let key = EntryKey {
+        source: SourceName::parse("tools").unwrap(),
+        kind: EntryKind::McpServer,
+        name: EntryName::parse(name).unwrap(),
+    };
+    w.store
+        .lift_quarantine(&key, admin, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    wait_cache(w, "the lift", |c| c.mcp_server_listed(&env(), name)).await;
 }
 
 #[tokio::test]

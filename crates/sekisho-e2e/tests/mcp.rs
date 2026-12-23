@@ -469,6 +469,141 @@ async fn idle_stream(mcp: &Mcp) -> reqwest::Response {
     stream
 }
 
+/// A 2026-07-28 client's stream for server messages, acknowledged and quiet.
+async fn listening(mcp: &Mcp) -> reqwest::Response {
+    let message = json!({
+        "jsonrpc": "2.0", "id": 4, "method": "subscriptions/listen",
+        "params": {
+            "notifications": { "toolsListChanged": true },
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": NEW,
+                "io.modelcontextprotocol/clientInfo": { "name": "e2e", "version": "1" },
+                "io.modelcontextprotocol/clientCapabilities": {}
+            }
+        }
+    });
+    let mut stream = http()
+        .post(endpoint(&mcp.env))
+        .bearer_auth(&mcp.token)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", NEW)
+        .header("mcp-method", "subscriptions/listen")
+        .json(&message)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    let ack = tokio::time::timeout(Duration::from_secs(5), stream.chunk())
+        .await
+        .expect("an acknowledgment")
+        .unwrap()
+        .expect("the stream is open");
+    let ack = String::from_utf8_lossy(&ack);
+    assert!(ack.contains("subscriptions/acknowledged"), "{ack}");
+    // Nothing ends it by itself.
+    let until = Instant::now() + Duration::from_millis(1500);
+    while let Ok(read) = tokio::time::timeout_at(until.into(), stream.chunk()).await {
+        assert!(matches!(read, Ok(Some(_))), "the stream ended on its own");
+    }
+    stream
+}
+
+/// `message` POSTed as a 2026-07-28 client that ends its body with an HTTP
+/// trailer, written by hand since no client here sends one. The connection
+/// closes after the answer.
+async fn post_with_trailer(mcp: &Mcp, message: &Value) -> tokio::net::TcpStream {
+    use tokio::io::AsyncWriteExt as _;
+
+    let gateway = Url::parse(GATEWAY).unwrap();
+    let address = (gateway.host_str().unwrap(), gateway.port().unwrap());
+    let method = message["method"].as_str().unwrap();
+    let name = message["params"]["name"]
+        .as_str()
+        .map(|name| format!("mcp-name: {name}\r\n"))
+        .unwrap_or_default();
+    let body = message.to_string();
+    let request = format!(
+        "POST /env/{env}/mcp HTTP/1.1\r\nhost: {host}:{port}\r\n\
+         authorization: Bearer {token}\r\n\
+         accept: application/json, text/event-stream\r\n\
+         content-type: application/json\r\n\
+         mcp-protocol-version: {NEW}\r\nmcp-method: {method}\r\n{name}\
+         connection: close\r\ntransfer-encoding: chunked\r\ntrailer: x-t\r\n\r\n\
+         {length:x}\r\n{body}\r\n0\r\nx-t: 1\r\n\r\n",
+        env = mcp.env,
+        host = address.0,
+        port = address.1,
+        token = mcp.token,
+        length = body.len(),
+    );
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream
+}
+
+/// What `stream` has sent once `has` is in it, or it closed.
+async fn read_until(stream: &mut tokio::net::TcpStream, has: &str) -> String {
+    use tokio::io::AsyncReadExt as _;
+
+    let mut seen = Vec::new();
+    let mut part = [0; 4096];
+    // For the whole of it: a stream left open keeps sending pings.
+    let until = tokio::time::Instant::now() + Duration::from_secs(8);
+    while !String::from_utf8_lossy(&seen).contains(has) {
+        let read = tokio::time::timeout_at(until, stream.read(&mut part))
+            .await
+            .unwrap_or_else(|_| panic!("no {has:?} in 8 s"));
+        match read {
+            // An error and a clean end both end it.
+            Ok(0) | Err(_) => break,
+            Ok(n) => seen.extend_from_slice(&part[..n]),
+        }
+    }
+    String::from_utf8_lossy(&seen).into_owned()
+}
+
+/// A request with a trailer reaches the gateway's hooks in other messages
+/// than one without: both are read.
+#[tokio::test]
+#[ignore]
+async fn a_request_with_a_trailer_is_read_like_any_other() {
+    let good = unique("good");
+    let source = source(&[item("good", &good, "  sign_in: none\n")]).await;
+    let env = environment(json!([format!("good@{source}")])).await;
+    let key = person().await.key(&env).await;
+    let mcp = session_with(&env, &key, &["good"]).await;
+    let message = json!({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": {
+            "name": "good_whoami", "arguments": {},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": NEW,
+                "io.modelcontextprotocol/clientInfo": { "name": "e2e", "version": "1" },
+                "io.modelcontextprotocol/clientCapabilities":
+                    { "elicitation": { "form": {}, "url": {} } }
+            }
+        }
+    });
+    let mut stream = post_with_trailer(&mcp, &message).await;
+    // To the end: the connection closes after the answer.
+    let answer = read_until(&mut stream, "no such text").await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let calls: Vec<String> = upstream_requests(&good)
+        .await
+        .iter()
+        .map(Value::to_string)
+        .filter(|r| r.contains("tools/call"))
+        .collect();
+    assert!(
+        !calls.is_empty(),
+        "the call never reached the server: {answer}"
+    );
+    for call in calls {
+        assert!(call.contains("elicitation"), "{call}");
+        assert!(!call.contains("\\\"url\\\":"), "{call}");
+    }
+}
+
 /// How long after `cut` the stream ended.
 async fn ended_after(mut stream: reqwest::Response, cut: Instant) -> Duration {
     loop {
@@ -775,6 +910,51 @@ async fn connecting_and_disconnecting_start_new_sessions() {
     let old = connected.request("tools/list", json!({})).await;
     assert_eq!(old.status, StatusCode::NOT_FOUND, "{}", old.body);
     disconnected.whoami("open").await;
+}
+
+/// A 2026-07-28 client has no session and no GET stream: it listens with a
+/// POST, which a quarantine ends like any stream that began with the server.
+#[tokio::test]
+#[ignore]
+async fn quarantine_ends_a_modern_clients_listening_stream() {
+    let (bad, good) = (unique("bad"), unique("good"));
+    let source = source(&[
+        item("bad", &bad, "  sign_in: none\n"),
+        item("good", &good, "  sign_in: none\n"),
+    ])
+    .await;
+    let env = environment(json!([format!("bad@{source}"), format!("good@{source}")])).await;
+    let key = person().await.key(&env).await;
+    let mcp = session_with(&env, &key, &["bad", "good"]).await;
+    let stream = listening(&mcp).await;
+    let mut trailed = post_with_trailer(
+        &mcp,
+        &json!({
+            "jsonrpc": "2.0", "id": 4, "method": "subscriptions/listen",
+            "params": {
+                "notifications": { "toolsListChanged": true },
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": NEW,
+                    "io.modelcontextprotocol/clientInfo": { "name": "e2e", "version": "1" },
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                }
+            }
+        }),
+    )
+    .await;
+    let ack = read_until(&mut trailed, "subscriptions/acknowledged").await;
+    assert!(ack.starts_with("HTTP/1.1 200"), "{ack}");
+
+    let path = format!("/api/v1/catalog/mcp-servers/{source}/bad/quarantine");
+    let (s, body) = admin("POST", &path, Some(json!({ "reason": "Leaks data." }))).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let since = Instant::now();
+    let after = ended_after(stream, since).await;
+    println!("the listening stream ended after {after:?}");
+    assert!(after < Duration::from_secs(5), "{after:?}");
+    read_until(&mut trailed, "\r\n0\r\n\r\n").await;
+    let after = since.elapsed();
+    assert!(after < Duration::from_secs(5), "with a trailer: {after:?}");
 }
 
 #[tokio::test]

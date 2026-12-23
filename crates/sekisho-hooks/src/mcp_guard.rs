@@ -27,6 +27,7 @@ use sekisho_proto::ext_proc::{
     BodyMutation, BodyResponse, CommonResponse, HeaderMutation, HeadersResponse, HttpBody,
     HttpHeaders, ImmediateResponse, ProcessingResponse, StreamedBodyResponse, TrailersResponse,
 };
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -35,8 +36,8 @@ use uuid::Uuid;
 
 use crate::authz::QUARANTINED;
 use crate::cache::AuthCache;
-use crate::elicitation::{Events, MOST_READ, asks_for_url, without_url_mode};
-use crate::extproc::Cut;
+use crate::elicitation::{Events, Fields, MOST_READ, asks_for_url, without_url_mode};
+use crate::extproc::{Cut, immediate};
 use crate::session_binding::{bind, unbind};
 
 /// Who is calling: a person, with the key they used, if they used one.
@@ -134,15 +135,34 @@ struct Call {
 struct Envelope {
     method: Option<String>,
     id: Option<Box<RawValue>>,
-    params: Option<Params>,
+    /// Read key by key: a method takes only some of them, and the gateway
+    /// ignores the rest whatever they hold.
+    params: Option<Fields>,
 }
 
+/// What a completion is for, shaped as the gateway reads it: it takes the
+/// type by name or by number, and the whole as an array.
 #[derive(Deserialize)]
-struct Params {
-    name: Option<String>,
-    uri: Option<String>,
-    #[serde(rename = "taskId")]
-    task_id: Option<String>,
+#[serde(tag = "type")]
+enum Reference {
+    // The order gives each its number.
+    #[serde(rename = "ref/resource")]
+    Resource { uri: String },
+    #[serde(rename = "ref/prompt")]
+    Prompt {
+        name: String,
+        /// An array names it too, though nothing here reads it.
+        #[serde(rename = "title")]
+        _title: Option<IgnoredAny>,
+    },
+}
+
+/// The gateway reads the reference from a buffered copy of the message, where
+/// a number names the type as well. `serde_json` alone takes only the name.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Buffered {
+    Reference(Reference),
 }
 
 /// A JSON-RPC ID: a string or a number.
@@ -153,19 +173,62 @@ fn is_id(raw: &str) -> bool {
     )
 }
 
-/// The server a request is for: the part of a tool or prompt name before the
-/// first `_`, or of a resource's URI or a task's ID before the first `+`.
-fn target_of(method: &str, params: &Params) -> Option<String> {
-    let (name, separator) = match method {
-        "tools/call" | "prompts/get" => (params.name.as_deref()?, '_'),
-        "resources/read" | "resources/subscribe" | "resources/unsubscribe" => {
-            (params.uri.as_deref()?, '+')
+/// The server a request is for, read as agentgateway v1.8.1 does when it
+/// sends a request to one server: from a tool or prompt name (`<server>_…`),
+/// a resource's URI or a task's ID (`<server>+…`). A request with none goes
+/// to every server.
+fn target_of(method: &str, params: &Fields) -> Option<String> {
+    let (named, server): (String, fn(&str) -> Option<&str>) = match method {
+        "tools/call" | "prompts/get" => (text(params, "name")?, tool_server),
+        "resources/read"
+        | "resources/subscribe"
+        | "resources/unsubscribe"
+        | "resources/directory/read"
+        | "skills/get" => (text(params, "uri")?, resource_server),
+        "tasks/get" | "tasks/result" | "tasks/update" | "tasks/cancel" => {
+            (text(params, "taskId")?, task_server)
         }
-        "tasks/get" | "tasks/result" | "tasks/cancel" => (params.task_id.as_deref()?, '+'),
+        "completion/complete" => {
+            let Buffered::Reference(of) = serde_json::from_str(params.get("ref")?.get()).ok()?;
+            match of {
+                Reference::Prompt { name, .. } => (name, tool_server),
+                Reference::Resource { uri } => (uri, resource_server),
+            }
+        }
         _ => return None,
     };
-    let (target, _) = name.split_once(separator)?;
-    (!target.is_empty()).then(|| target.to_owned())
+    server(&named).filter(|t| !t.is_empty()).map(str::to_owned)
+}
+
+fn tool_server(name: &str) -> Option<&str> {
+    before(name, '_')
+}
+
+fn task_server(id: &str) -> Option<&str> {
+    before(id, '+')
+}
+
+/// The server a resource's URI names: `skill://<server>/…`,
+/// `ui://<server>+…` or `<server>+<uri>`.
+fn resource_server(uri: &str) -> Option<&str> {
+    if let Some(path) = uri.strip_prefix("skill://") {
+        return before(path, '/');
+    }
+    match uri.split_at_checked("ui://".len()) {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("ui://") => {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            before(&rest[..end], '+')
+        }
+        _ => before(uri, '+'),
+    }
+}
+
+fn before(name: &str, separator: char) -> Option<&str> {
+    name.split_once(separator).map(|(before, _)| before)
+}
+
+fn text(map: &Fields, key: &str) -> Option<String> {
+    serde_json::from_str(map.get(key)?.get()).ok()
 }
 
 fn read_call(body: &[u8]) -> Call {
@@ -443,7 +506,8 @@ pub(crate) struct McpStream {
     http_method: String,
     era: Era,
     call: Option<Call>,
-    /// The servers the environment listed when a GET stream began.
+    /// The servers the environment listed when a request for all of them
+    /// began: a GET stream, or a POST that names no one server.
     began_with: Vec<String>,
     body: Body,
     /// The call is to a server Sekisho knows is quarantined, and nothing
@@ -549,15 +613,24 @@ impl McpStream {
         })))
     }
 
-    /// The body arrives whole (`buffered`).
+    /// The body arrives whole (`buffered`), in one message: it says it ends
+    /// there unless an HTTP trailer follows.
     fn request_body(&mut self, cache: &AuthCache, body: HttpBody) -> Step {
         let mut mutated = None;
-        if body.end_of_stream {
-            let mut call = read_call(&body.body);
+        if self.call.is_none() {
+            let changed = without_url_mode(&body.body);
+            // What the gateway runs is the body as it leaves here.
+            let mut call = read_call(changed.as_deref().unwrap_or(&body.body));
             call.watched = call
                 .target
                 .clone()
                 .filter(|t| cache.mcp_server_listed(&self.env, t));
+            // A request for no one server goes to all of them, so its answer
+            // began with them all. `subscriptions/listen` is one: a
+            // 2026-07-28 client's stream for server messages.
+            if call.target.is_none() {
+                self.began_with = cache.mcp_listed(&self.env);
+            }
             // The guard lets it go on; the gateway is what refuses it.
             // `extAuthz` leaves a quarantined server out of `x-sekisho-mcp`,
             // so the target's `condition` removes it even where the gateway's
@@ -566,13 +639,13 @@ impl McpStream {
             // gateway still answers only a request whose `extAuthz` ran before
             // the cache reloaded, here or on a replica that hadn't. Only here
             // is it seen which server the call was for; the answer says
-            // whether it was refused.
+            // whether the gateway refused it or has to be cut.
             self.asked_quarantined = call
                 .target
                 .as_deref()
                 .is_some_and(|t| cache.mcp_quarantined(&self.env, t));
             self.call = Some(call);
-            mutated = without_url_mode(&body.body).map(|changed| BodyMutation {
+            mutated = changed.map(|changed| BodyMutation {
                 mutation: Some(Mutation::Body(changed)),
             });
         }
@@ -596,14 +669,33 @@ impl McpStream {
         let content_type = single(headers, "content-type")
             .unwrap_or_default()
             .to_ascii_lowercase();
-        // A 2xx means the gateway passed the call on: it was not refused.
+        // A 2xx means the gateway passed the call on: its config still had the
+        // server. Sekisho knows better, so the answer is cut, unless the
+        // quarantine was lifted meanwhile.
         // agentgateway v1.8.1 refuses one for a server it has removed with 400
         // (no such target, to a 2026-07-28 client), 500 (the same, to an older
         // client) or 404 (`session not found`: an older client's session from
         // before the quarantine, while the config still has the server or when
         // the gateway has to restore the session).
-        if std::mem::take(&mut self.asked_quarantined) && !(200..300).contains(&status) {
-            self.refused = Some(QUARANTINED);
+        if std::mem::take(&mut self.asked_quarantined) {
+            let passed_on = (200..300).contains(&status);
+            let listed_again = self.call.as_mut().filter(|call| {
+                passed_on
+                    && call
+                        .target
+                        .as_deref()
+                        .is_some_and(|t| cache.mcp_server_listed(&self.env, t))
+            });
+            match listed_again {
+                // Watched from here, like any call that was let through.
+                Some(call) => call.watched.clone_from(&call.target),
+                None => {
+                    self.refused = Some(QUARANTINED);
+                    if passed_on {
+                        return Step::Last(immediate(403, "forbidden", SERVER_REMOVED));
+                    }
+                }
+            }
         }
         let refused = matches!(status, 401 | 403);
         // agentgateway's own failure to get a token for the server.
@@ -793,6 +885,56 @@ mod tests {
         assert_eq!(c.target.as_deref(), Some("wiki"));
     }
 
+    /// Each form agentgateway sends to one server (v1.8.1).
+    #[test]
+    fn every_request_for_one_server_names_it() {
+        for (method, params) in [
+            ("resources/subscribe", json!({ "uri": "wiki+file:///a" })),
+            ("resources/unsubscribe", json!({ "uri": "wiki+file:///a" })),
+            ("resources/read", json!({ "uri": "ui://wiki+app/a+b.html" })),
+            ("resources/read", json!({ "uri": "UI://wiki+app" })),
+            (
+                "resources/read",
+                json!({ "uri": "skill://wiki/notes/a+b.md" }),
+            ),
+            (
+                "resources/directory/read",
+                json!({ "uri": "skill://wiki/notes" }),
+            ),
+            (
+                "skills/get",
+                json!({ "uri": "skill://wiki/notes/SKILL.md" }),
+            ),
+            ("tasks/update", json!({ "taskId": "wiki+1" })),
+            ("tasks/cancel", json!({ "taskId": "wiki+1" })),
+            (
+                "completion/complete",
+                json!({ "ref": { "type": "ref/prompt", "name": "wiki_greet" } }),
+            ),
+            (
+                "completion/complete",
+                json!({ "ref": { "type": "ref/resource", "uri": "wiki+file:///{p}" } }),
+            ),
+        ] {
+            let c = call(&json!({ "id": 1, "method": method, "params": params }));
+            assert_eq!(c.target.as_deref(), Some("wiki"), "{method} {params}");
+        }
+    }
+
+    /// The gateway ignores a field a method doesn't take, whatever it holds,
+    /// so one can't hide which server a call is for.
+    #[test]
+    fn a_field_the_method_doesnt_take_hides_nothing() {
+        for params in [
+            json!({ "name": "wiki_do", "uri": 1 }),
+            json!({ "name": "wiki_do", "taskId": {} }),
+            json!({ "name": "wiki_do", "ref": "x" }),
+        ] {
+            let c = call(&json!({ "id": 1, "method": "tools/call", "params": params }));
+            assert_eq!(c.target.as_deref(), Some("wiki"), "{params}");
+        }
+    }
+
     #[test]
     fn what_names_no_server_has_none() {
         for body in [
@@ -803,6 +945,41 @@ mod tests {
             json!({ "id": 1, "method": "ping", "params": { "name": "a_b" } }),
         ] {
             assert_eq!(call(&body).target, None, "{body}");
+        }
+    }
+
+    /// The key serde_json keeps for itself, which the gateway takes as any
+    /// other: it can't make a request unreadable.
+    #[test]
+    fn a_key_serde_json_keeps_for_itself_hides_nothing() {
+        for params in [
+            r#"{"name":"wiki_do","arguments":{"$serde_json::private::RawValue":1}}"#,
+            r#"{"name":"wiki_do","arguments":{"$serde_json::private::Number":true}}"#,
+            r#"{"name":"wiki_do","_meta":{"a":{"$serde_json::private::RawValue":1}}}"#,
+            r#"{"$serde_json::private::RawValue":1,"name":"wiki_do"}"#,
+        ] {
+            let body = format!(r#"{{"id":4,"method":"tools/call","params":{params}}}"#);
+            let c = read_call(body.as_bytes());
+            assert_eq!(
+                (c.target.as_deref(), id_of(&c)),
+                (Some("wiki"), Some("4")),
+                "{params}"
+            );
+        }
+    }
+
+    /// Every form of a completion's `ref` the gateway takes.
+    #[test]
+    fn a_completions_reference_is_read_as_the_gateway_reads_it() {
+        for of in [
+            json!(["ref/prompt", "wiki_greet", null]),
+            json!({ "type": 1, "name": "wiki_greet" }),
+            json!(["ref/resource", "wiki+file:///a"]),
+            json!({ "type": 0, "uri": "wiki+file:///a" }),
+        ] {
+            let c = call(&json!({ "id": 1, "method": "completion/complete",
+                                  "params": { "ref": of } }));
+            assert_eq!(c.target.as_deref(), Some("wiki"), "{of}");
         }
     }
 

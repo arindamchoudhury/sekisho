@@ -27,7 +27,10 @@ const URL_ELICITATION_REQUIRED: i64 = -32042;
 /// could hide behind padding (a control message is small).
 pub const MOST_READ: usize = 4 << 20;
 
-type Fields = BTreeMap<String, Box<RawValue>>;
+/// An object read one level deep, its members as sent. Unlike a `Value`, it
+/// takes every key a client can send, also the ones `serde_json` keeps for
+/// itself.
+pub(crate) type Fields = BTreeMap<String, Box<RawValue>>;
 
 /// The body with the `url` mode left out of the elicitation the client
 /// declares, if it declares one. Every other byte of every other member stays
@@ -72,11 +75,7 @@ pub fn without_url_mode(body: &[u8]) -> Option<Vec<u8>> {
 /// declared that.
 fn strip_url(capabilities: &RawValue) -> Option<Box<RawValue>> {
     let mut capabilities: Fields = serde_json::from_str(capabilities.get()).ok()?;
-    let Value::Object(mut modes) =
-        serde_json::from_str(capabilities.get("elicitation")?.get()).ok()?
-    else {
-        return None;
-    };
+    let mut modes: Fields = serde_json::from_str(capabilities.get("elicitation")?.get()).ok()?;
     modes.remove("url")?;
     if modes.is_empty() {
         capabilities.remove("elicitation");
@@ -235,6 +234,15 @@ mod tests {
             "name": "github_ask", "arguments": {},
             "_meta": { CAPABILITIES_META: { "elicitation": elicitation, "roots": {} } },
         } })
+    }
+
+    /// A key serde_json keeps for itself, beside `url`, doesn't keep it.
+    #[test]
+    fn url_goes_whatever_stands_beside_it() {
+        let body = r#"{"id":1,"method":"initialize","params":{"capabilities":{"elicitation":
+            {"url":{},"form":{},"x":{"$serde_json::private::RawValue":1}}}}}"#;
+        let sent = without_url_mode(body.as_bytes()).expect("changed");
+        assert!(!text(&sent).contains("url"), "{}", text(&sent));
     }
 
     #[test]

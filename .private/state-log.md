@@ -1147,3 +1147,9 @@ needed.
   review: 1 Important (docs), fixed; re-review clean. Found by reading, from plan 5, untested: a 2026-07-28
   `subscriptions/listen` stream is not cut by a quarantine.
   Both rounds committed as `9cb9e28` (2026-12-23).
+- Plan 6 Task 5 follow-up 2026-12-23: MCP listen streams of the newer protocol (2026-07-28 `subscriptions/listen`) are
+  now cut on quarantine, like every running request that went to all the environment's servers. The guard also reads
+  the server from the other requests agentgateway sends to one server (`tasks/update`, `skills/get`,
+  `resources/directory/read`, `completion/complete`, `ui://` and `skill://` URIs) and from a request with an HTTP
+  trailer. A successful answer from a server quarantined before the gateway took the change becomes 403
+  `server_removed` and is recorded, unless the quarantine was lifted meanwhile.

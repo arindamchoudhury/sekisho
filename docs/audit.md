@@ -38,11 +38,12 @@ cover more than their name says:
   through quarantined toolkits. The caller is answered as for one that isn't
   there. The record names neither the server nor the agent; its reason says
   only that a quarantine was why. Also recorded when a quarantine cuts a
-  running call, or an MCP stream that began with the server. A call to an MCP
-  server's tool is recorded when its answer is an HTTP error status. That is
-  normally the gateway refusing it. In the moment before the gateway has taken
-  the quarantine, it can also be the server's own error; a call the server
-  answers successfully in that moment is not recorded.
+  running call, or a stream that went to all the environment's MCP servers. A
+  call to an MCP server's tool, prompt, resource, skill or task is recorded
+  when it is answered with an HTTP error status, normally the gateway refusing
+  it, and when the server answers it in the moment before the gateway has
+  taken the quarantine, which Sekisho cuts, unless the quarantine is lifted
+  before that answer comes.
 
 A refusal can come after the request was let through: a key revoked or a
 session ended while an answer is streaming cuts the stream, and that is
@@ -141,9 +142,9 @@ database answers, an `audit.records_lost` record says how many.
   (`agent_result`, or a long call's `tasks/get` and `tasks/cancel`): it is
   answered as for an agent that is gone.
 - A call refused in the moment between a quarantine taking effect and
-  Sekisho's check learning of it: a call to an MCP server's tool that the
-  gateway refuses, and a call to a quarantined agent's tool (`ask_<agent>`),
-  which is answered as for an agent that is gone.
+  Sekisho's check learning of it: a call to an MCP server that the gateway
+  refuses, and a call to a quarantined agent's tool (`ask_<agent>`), which is
+  answered as for an agent that is gone.
 - A quarantine in an environment where two listed MCP servers, or two listed
   agents, would have the same name. None of that kind is served there, for the
   clash and not for the quarantine, so nothing is recorded as

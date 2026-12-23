@@ -286,12 +286,30 @@ Sekisho checks a request when it starts, and keeps watching its stream: a
 key that is revoked, suspended or expires, a key whose owner loses access,
 or a session that ends cuts the stream about a second later. This includes
 an MCP client's idle stream for server messages, and a tool call that is
-running. A stream that began with a server that is then quarantined, or
-removed from the environment, is cut the same way. The tool keeps its `200`
-and what it already got, and gets no more. An access token that
-merely expires mid-stream doesn't cut it, and neither does a budget used
-up: budgets refuse the next request. A stream still running when Sekisho
-stops gets a grace to finish, and is cut the same way after it
+running.
+
+A server that is quarantined, or removed from the environment, cuts the same
+way every stream that was using it: a call for one of its tools, prompts,
+resources, skills or tasks, and every request that went to all the
+environment's servers and is still running, such as `initialize`, `ping`, a
+list, or an MCP client's stream for server messages (a `GET`, or since
+2026-07-28 `subscriptions/listen`). A cut stops the answer, not the server: a
+call that was cut may already have run, so trying it again once a quarantine
+is lifted can run it a second time.
+
+A call can also reach a server in the moment between a change and the gateway
+taking it. If the server was quarantined, the caller gets 403
+`server_removed` instead of a successful answer, unless the quarantine is
+lifted before the answer comes; an HTTP error from the server still reaches
+the caller as an error, not as this 403. Two things are missed: a call to a server that was
+removed, not quarantined, in that moment is neither watched nor cut, and a
+stream for all the servers opened in that moment may stay open until something
+else ends it.
+
+The tool keeps its `200` and what it already got, and gets no more. An access
+token that merely expires mid-stream doesn't cut it, and neither does a
+budget used up: budgets refuse the next request. A stream still running when
+Sekisho stops gets a grace to finish, and is cut the same way after it
 ([Running Sekisho](running.md#commands)).
 
 Sekisho's hooks add about 1.3 ms to each request, and about 2.5–3 ms
