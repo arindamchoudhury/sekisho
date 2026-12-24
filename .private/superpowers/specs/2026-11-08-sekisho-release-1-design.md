@@ -2723,6 +2723,29 @@ migrations **(our call** on the libraries).
     none), the coding tool, version, session, the raw User-Agent, the
     credential's ID and the environment's labels as they were; daily
     totals are kept apart (`spend_daily`).
+  - **D371:** how D364's charge behaves at its edges (plan 6, Task 6).
+    A call without a price, an answer nobody counted and a failed call are
+    `unpriced` rows without a cost, never a cost of 0; a server log warning
+    names each unpriced model once per process. A cost part nobody knows is
+    null; the total is what the budgets were charged. The request's start
+    decides the row's month and day, the time of the charge its budget
+    window. The replica that relays an answer charges it: the stream hook
+    is told whom to charge by `requestAttributes`, rendered with the
+    descriptors' own entries and the charge secret. A report is complete
+    when it has a status (a buffered answer) or the `finished` measure says
+    the answer ended; any other never charges on its own, so a host that
+    sends its usage in every chunk is charged its last count, not its
+    first. Another replica keeps an incomplete report (at most 4,096) and
+    charges it only when the relaying one is gone: a request's ID starts
+    with its replica's 8 hex digits, and the table `replicas` (renewed
+    every 10 s, gone after 60 s) says which run. It waits at most 24 hours,
+    or 65 minutes for a gateway on an older config. `estimated` means
+    Sekisho counted; it is false when the provider's final counts were
+    seen. Where only agentgateway has a price, its catalog cost is used.
+    Charges use at most a quarter of the database pool, which `extAuthz`
+    shares. Known limit: a relaying replica killed mid-answer leaves the
+    report's smaller figure, or no charge; closing it takes plan 8's shared
+    tallies.
   - **D365:** an MCP tool call keeps the server's HTTP status, its
     JSON-RPC error code and `isError` apart from what the client saw,
     its outcome by OpenTelemetry's MCP rule; an agent call is recorded
@@ -4224,7 +4247,10 @@ Each joins the later item it extends, so it shares that item's design work:
   webhooks follow Standard Webhooks with a secret per endpoint, an
   outbox and about 24 hours of retries (D362); a `chat` format, one alert
   per budget, window and threshold, and persons named only by opt-in
-  (D363); one `model_calls` row per request, charged once (D364); an MCP
+  (D363); one `model_calls` row per request, charged once (D364), an
+  answer charged by the replica that relays it, another one charging an
+  incomplete report only when that replica is gone, and unpriced calls
+  recorded without a cost (D371); an MCP
   call's status is the server's, by OpenTelemetry's rule, and an agent
   call is recorded once (D365); how the absolute session lifetime is
   built (D366); plan 6 is split into plan 6 and plan 6b (D367); the

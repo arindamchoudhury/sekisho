@@ -1,0 +1,1780 @@
+ crates/sekisho-hooks/src/drain.rs         |  42 +++-
+ crates/sekisho-hooks/src/extproc.rs       |   5 +-
+ crates/sekisho-hooks/src/ratelimit.rs     | 210 +++++++++++++---
+ crates/sekisho-hooks/src/tally.rs         |   5 +-
+ crates/sekisho-hooks/tests/ratelimit.rs   | 398 ++++++++++++++++++++++++++----
+ crates/sekisho-server/src/main.rs         |   9 +-
+ crates/sekisho-store/src/lib.rs           |  12 +
+ crates/sekisho-store/src/model_calls.rs   |   5 +-
+ crates/sekisho-store/tests/model_calls.rs | 115 ++++++++-
+ docs/budgets-and-spend.md                 |  28 ++-
+ docs/providers-and-models.md              |   4 +-
+ docs/running.md                           |   6 +-
+ 12 files changed, 743 insertions(+), 96 deletions(-)
+diff --git a/crates/sekisho-hooks/src/drain.rs b/crates/sekisho-hooks/src/drain.rs
+index e562ec4..d92b32c 100644
+--- a/crates/sekisho-hooks/src/drain.rs
++++ b/crates/sekisho-hooks/src/drain.rs
+@@ -7,32 +7,33 @@
+ //! refused. Ending a stream finishes its tally, so the rate-limit service
+ //! charges its estimate; the drain then waits, for a bounded time, for the
+ //! charges still being recorded, which would otherwise be lost with the
+ //! process.
+ 
+ use std::future::Future;
+ use std::sync::Arc;
+ use std::time::Duration;
+ 
+ use tokio::sync::watch;
++use tokio::time::Instant;
+ 
+ /// How long ended streams' guards get to return, so their tallies finish.
+ const ENDING: Duration = Duration::from_secs(1);
+ 
+ /// The stream guard's running streams and the charger's charges, shared
+ /// by both and by `sekisho serve`.
+ #[derive(Clone, Default)]
+ pub struct Drain {
+     streams: Running,
+     charges: Running,
+-    /// Set once running streams are to be ended.
+-    end_streams: Arc<watch::Sender<bool>>,
++    /// Set, to when, once running streams are to be ended.
++    end_streams: Arc<watch::Sender<Option<Instant>>>,
+ }
+ 
+ /// What a drain left behind.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub struct Drained {
+     /// Streams still running when the grace ran out, which it ended.
+     pub streams_ended: usize,
+     /// Charges still running when the wait for them ran out.
+     pub charges_left: usize,
+ }
+@@ -45,52 +46,65 @@ impl Drain {
+     /// Waits up to `grace` for running streams to end, then ends the rest
+     /// (their clients' answers stop there) and refuses new ones; then
+     /// waits up to `charges` for the spend still being recorded.
+     pub async fn run(&self, grace: Duration, charges: Duration) -> Drained {
+         let mut drained = Drained::default();
+         if tokio::time::timeout(grace, self.streams.idle())
+             .await
+             .is_err()
+         {
+             drained.streams_ended = self.streams.count();
+-            self.end_streams.send_replace(true);
++            self.end_streams();
+             // Each guard answers and returns at once.
+             let _ = tokio::time::timeout(ENDING, self.streams.idle()).await;
+         } else {
+             // None left to end; refuse any that arrive from here on.
+-            self.end_streams.send_replace(true);
++            self.end_streams();
+         }
+         if tokio::time::timeout(charges, self.charges.idle())
+             .await
+             .is_err()
+         {
+             drained.charges_left = self.charges.count();
+         }
+         drained
+     }
+ 
++    /// Tells the running streams to end, and whoever waits on what they leave
++    /// behind when that was.
++    fn end_streams(&self) {
++        self.end_streams.send_if_modified(|since| {
++            let first = since.is_none();
++            since.get_or_insert_with(Instant::now);
++            first
++        });
++    }
++
+     /// Runs a stream's guard, counted until it returns.
+     pub(crate) fn spawn_stream(&self, guard: impl Future<Output = ()> + Send + 'static) {
+         self.streams.spawn(guard);
+     }
+ 
+     /// Runs a charge, counted until it returns.
+     pub(crate) fn spawn_charge(&self, charge: impl Future<Output = ()> + Send + 'static) {
+         self.charges.spawn(charge);
+     }
+ 
+     /// Resolves once running streams are to be ended (at once if they
+-    /// already are).
+-    pub(crate) fn streams_ending(&self) -> impl Future<Output = ()> + Send + 'static {
++    /// already are), to when that began.
++    pub(crate) fn streams_ending(&self) -> impl Future<Output = Instant> + Send + 'static {
+         let mut ending = self.end_streams.subscribe();
+         async move {
+-            let _ = ending.wait_for(|end| *end).await;
++            match ending.wait_for(Option::is_some).await {
++                Ok(since) => since.unwrap_or_else(Instant::now),
++                Err(_) => Instant::now(), // the drain is gone
++            }
+         }
+     }
+ }
+ 
+ /// A count of running tasks.
+ #[derive(Clone, Default)]
+ struct Running(Arc<watch::Sender<usize>>);
+ 
+ impl Running {
+     fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+@@ -133,36 +147,48 @@ mod tests {
+         )
+         .await
+         .expect("nothing to wait for");
+         assert_eq!(drained, Drained::default());
+     }
+ 
+     #[tokio::test]
+     async fn streams_are_told_to_end_only_after_the_grace() {
+         let drain = Drain::new();
+         let ending = drain.streams_ending();
+-        drain.spawn_stream(ending);
++        drain.spawn_stream(async move {
++            ending.await;
++        });
+         let run = tokio::spawn({
+             let drain = drain.clone();
+             async move { drain.run(Duration::from_millis(200), Duration::ZERO).await }
+         });
+         tokio::time::sleep(Duration::from_millis(100)).await;
+         assert!(!run.is_finished(), "the grace isn't over");
+         assert_eq!(
+             run.await.unwrap(),
+             Drained {
+                 streams_ended: 1,
+                 charges_left: 0
+             }
+         );
+     }
+ 
++    #[tokio::test]
++    async fn a_second_run_keeps_when_streams_began_to_end() {
++        let drain = Drain::new();
++        drain.run(Duration::ZERO, Duration::ZERO).await;
++        let since = drain.streams_ending().await;
++        tokio::time::sleep(Duration::from_millis(20)).await;
++        drain.run(Duration::ZERO, Duration::ZERO).await;
++        assert_eq!(drain.streams_ending().await, since);
++    }
++
+     #[tokio::test]
+     async fn the_drain_waits_for_charges() {
+         let drain = Drain::new();
+         drain.spawn_charge(tokio::time::sleep(Duration::from_millis(200)));
+         let started = tokio::time::Instant::now();
+         let drained = drain.run(Duration::ZERO, Duration::from_secs(5)).await;
+         assert_eq!(drained.charges_left, 0);
+         assert!(started.elapsed() >= Duration::from_millis(200));
+         drain.spawn_charge(std::future::pending());
+         let drained = drain.run(Duration::ZERO, Duration::from_millis(50)).await;
+diff --git a/crates/sekisho-hooks/src/extproc.rs b/crates/sekisho-hooks/src/extproc.rs
+index 7be63b0..14730fa 100644
+--- a/crates/sekisho-hooks/src/extproc.rs
++++ b/crates/sekisho-hooks/src/extproc.rs
+@@ -39,20 +39,21 @@ use sekisho_proto::ext_proc::processing_request::Request as Message;
+ use sekisho_proto::ext_proc::processing_response::Response as Answer;
+ use sekisho_proto::ext_proc::{
+     BodyMutation, BodyResponse, CommonResponse, HeaderMutation, HeadersResponse, HttpHeaders,
+     ImmediateResponse, ProcessingRequest, ProcessingResponse, StreamedBodyResponse,
+     TrailersResponse,
+ };
+ use sekisho_store::audit::AuditWriter;
+ use sekisho_store::{EnvAgent, Store};
+ use time::OffsetDateTime;
+ use tokio::sync::mpsc;
++use tokio::time::Instant;
+ use tokio_stream::StreamExt;
+ use tokio_stream::wrappers::ReceiverStream;
+ use tonic::{Request, Response, Status, Streaming};
+ use uuid::Uuid;
+ 
+ use crate::a2a_guard::A2aStream;
+ use crate::authz::{QUARANTINED, Who, record_stream_refusal};
+ use crate::cache::AuthCache;
+ use crate::context::{RequestContext, request_context};
+ use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate, refusal};
+@@ -260,21 +261,21 @@ struct Shared {
+     clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
+     tallies: Tallies,
+     mcp: McpGuard,
+     audit: AuditWriter,
+ }
+ 
+ async fn guard(
+     mut inbound: Streaming<ProcessingRequest>,
+     tx: mpsc::Sender<Result<ProcessingResponse, Status>>,
+     shared: Shared,
+-    ending: impl Future<Output = ()>,
++    ending: impl Future<Output = Instant>,
+ ) {
+     let Shared {
+         cache,
+         store,
+         clock,
+         tallies,
+         mcp: mcp_guard,
+         audit,
+     } = shared;
+     let mut credential: Option<Credential> = None;
+@@ -291,21 +292,21 @@ async fn guard(
+     // Finished when this function ends, however it ends.
+     let mut tally: Option<OpenTally> = None;
+     let mut text = AnswerText::default();
+     tokio::pin!(ending);
+     loop {
+         let next = tokio::select! {
+             biased;
+             // Sekisho is stopping and the grace is over (D189): end the
+             // stream as a revocation does, or refuse a new one. Never
+             // waits, so a client that stopped reading can't hold it.
+-            () = &mut ending => {
++            _ = &mut ending => {
+                 let _ = tx.try_send(Ok(immediate(503, "unavailable", "shutting_down")));
+                 return;
+             }
+             // An MCP stream may be idle for hours: look for its end.
+             _ = idle.tick(), if mcp.is_some() || a2a.is_some() => {
+                 let now = clock();
+                 let stop = credential
+                     .as_ref()
+                     .and_then(|c| stopped(&cache, c, now));
+                 if let Some((reason, recorded)) = cut(&cache, stop, mcp.as_ref(), a2a.as_ref()) {
+diff --git a/crates/sekisho-hooks/src/ratelimit.rs b/crates/sekisho-hooks/src/ratelimit.rs
+index 01abf64..d91426f 100644
+--- a/crates/sekisho-hooks/src/ratelimit.rs
++++ b/crates/sekisho-hooks/src/ratelimit.rs
+@@ -14,74 +14,99 @@
+ //! read of the client.
+ //!
+ //! agentgateway (v1.7.0 and v1.8.1) sends no second call for a stream that
+ //! ends before the provider's usage (the client hung up, or a revoked key
+ //! cut it). From v1.8 a client that hangs up stops the provider's stream
+ //! too, so its usage never comes at all (#4174, #4285). So
+ //! the first call starts a watch on the stream hook's tally: if the stream
+ //! ends and no report follows within [`TALLY_WAIT`], the request is charged
+ //! an estimate here, and a later report is refused.
+ //!
++//! With several replicas, the stream hook's tally and agentgateway's calls
++//! can be in different ones. A complete report is charged wherever it comes.
++//! An incomplete one of an answered request would be charged too little, and
++//! take the request's ID from the replica that has the tally, so it is kept
++//! until that one has had its time ([`FALLBACK_WAIT`]) and charged only if
++//! the database still doesn't know the ID. One report can't be told from a
++//! complete one without the tally: that of a Claude stream that broke off,
++//! with `message_start`'s output count. It is charged as it stands.
++//!
+ //! What a request costs (design 9.6):
+ //! 1. output reported, the model has admin prices: Sekisho prices the
+ //!    provider's counts;
+ //! 2. output reported, no admin prices: agentgateway's catalog cost;
+ //! 3. no output count and the answer's status not 2xx: nothing;
+ //! 4. no output count otherwise: an estimate, the prompt plus the answer
+ //!    text the stream hook tallied, at the admin's prices or else at
+ //!    Sekisho's copy of agentgateway's catalog.
+ //!
+ //! Each request becomes one row in `model_calls`, written together with what
+ //! it adds to the budgets (D364). The request's ID makes it count once: a
+ //! report that comes again, or a commit whose answer was lost and is tried
+ //! again, changes nothing. A request that isn't charged, because it has no
+ //! price or got an error for an answer, is a row that says so.
+ //!
+ //! This is the only place that charges. It always answers OK; refusals
+ //! happen in `extAuthz`, whose answers reach the client with a message.
+ 
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ use std::fmt;
+-use std::sync::Arc;
++use std::sync::{Arc, Mutex, PoisonError};
+ use std::time::Duration;
+ 
+ use sekisho_core::audit::{Actor, ActorKind, EnvRef, ID_MAX, USER_AGENT_MAX};
+ use sekisho_core::catalog;
+ use sekisho_core::coding_tool::{ToolInfo, ToolName};
+ use sekisho_core::keys::{EnvKeyId, verify_secret};
+ use sekisho_core::money::MicroUsd;
+ use sekisho_core::names::{EnvName, ModelName};
+ use sekisho_core::pricing::{Measure, PartSpend, PromptTokens, Rates};
+ use sekisho_proto::ratelimit::rate_limit_response::Code;
+ use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitService;
+ use sekisho_proto::ratelimit::{RateLimitDescriptor, RateLimitRequest, RateLimitResponse};
+ use sekisho_store::model_calls::{ModelCall, PricedBy, Tokens};
+ use sekisho_store::{ModelPricing, Store, StoreError};
+ use time::OffsetDateTime;
++use tokio::sync::Semaphore;
+ use tonic::{Request, Response, Status};
+ use uuid::Uuid;
+ 
+ use crate::authz;
+ use crate::cache::AuthCache;
+ use crate::drain::Drain;
+ use crate::tally::{CallContext, Recorded, STALLED, Start, Tallies, Tally, request_id};
+ use crate::tokens::answer_tokens;
+ 
+ /// The pauses before each new attempt at recording spend after a database
+ /// error, so a brief outage doesn't lose spend. A charge that committed but
+ /// whose answer was lost is tried again and changes nothing.
+ const CHARGE_RETRIES: [Duration; 2] = [Duration::from_millis(100), Duration::from_millis(400)];
+ 
+ /// How long `sekisho serve` waits, after a stream ends, for agentgateway to
+ /// report its usage before charging an estimate.
+ pub const TALLY_WAIT: Duration = Duration::from_secs(5);
+ 
++/// How long `sekisho serve` keeps an incomplete report of a request whose
++/// tally another Sekisho has, before charging what the report says.
++///
++/// agentgateway (v1.8.1) reports a buffered answer as soon as the provider
++/// has finished it, before the client gets any of it, and a stream without
++/// usage once the provider's side of it ends. The tally ends only when the
++/// client has the answer. The other Sekisho then waits [`TALLY_WAIT`] and
++/// may try three times, each held up by a lock for at most 30 s: 96 s in
++/// all. That leaves over 80 s for the finished answer to reach the client.
++pub const FALLBACK_WAIT: Duration = Duration::from_secs(3 * 60);
++
++/// The most reports `sekisho serve` keeps so at once, each a few KB. One more
++/// is charged at once: an estimate that may be too low rather than none.
++pub const FALLBACKS_MAX: usize = 4_096;
++
+ /// The measures a charge is made from when a request ends. All of them are 0
+ /// on the request-side call.
+ const COSTED: [Measure; 5] = [
+     Measure::Input,
+     Measure::CacheRead,
+     Measure::CacheWrite,
+     Measure::Output,
+     Measure::Catalog,
+ ];
+ 
+@@ -95,33 +120,94 @@ pub struct Payer {
+ 
+ impl fmt::Display for Payer {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match &self.key {
+             Some(key) => write!(f, "key {key}"),
+             None => write!(f, "person {}", self.person),
+         }
+     }
+ }
+ 
++/// How incomplete reports are kept while another Sekisho may still charge
++/// their requests ([`FALLBACK_WAIT`] and [`FALLBACKS_MAX`] in
++/// `sekisho serve`). Cloning shares the room for them.
++#[derive(Clone)]
++pub struct Fallbacks {
++    wait: Duration,
++    room: Arc<Semaphore>,
++}
++
++impl Fallbacks {
++    pub fn new(wait: Duration, max: usize) -> Self {
++        Self {
++            wait,
++            room: Arc::new(Semaphore::new(max)),
++        }
++    }
++
++    /// Waits until a kept report may be charged. A stop doesn't wait that
++    /// long, only as long as another Sekisho needs to charge a stream that
++    /// had ended when this one began to stop: `tally_wait` and the retries'
++    /// pauses. What comes after that isn't kept at all.
++    async fn wait(&self, drain: &Drain, tally_wait: Duration) {
++        let stopping = async {
++            let since = drain.streams_ending().await;
++            let pauses: Duration = CHARGE_RETRIES.iter().sum();
++            tokio::time::sleep_until(since + tally_wait + pauses).await;
++        };
++        tokio::select! {
++            () = tokio::time::sleep(self.wait) => {}
++            () = stopping => {}
++        }
++    }
++}
++
++/// The most models [`Unpriced`] remembers. Past that it starts over, so some
++/// are warned about again rather than new ones never.
++const UNPRICED_MAX: usize = 1_000;
++
++/// The models a call without a price was seen for, so each is warned about
++/// once and not on every call. Cloning shares them.
++#[derive(Clone, Default)]
++pub struct Unpriced(Arc<Mutex<HashSet<String>>>);
++
++impl Unpriced {
++    /// Whether `model` is seen for the first time.
++    fn first(&self, model: &str) -> bool {
++        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
++        if seen.contains(model) {
++            return false;
++        }
++        if seen.len() >= UNPRICED_MAX {
++            seen.clear();
++        }
++        seen.insert(model.to_owned())
++    }
++}
++
+ #[derive(Clone)]
+ pub struct Charger {
+     pub cache: Arc<AuthCache>,
+     pub store: Store,
+     pub clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
+     /// SHA-256 of the charge secret the rendered descriptors carry. Calls
+     /// without it are not from this install's agentgateway.
+     pub charge_secret_sha256: [u8; 32],
+     /// What the stream hook relayed of each request, shared with it.
+     pub tallies: Tallies,
+     /// How long to wait after a stream ends for agentgateway's report
+     /// ([`TALLY_WAIT`] in `sekisho serve`).
+     pub tally_wait: Duration,
++    /// The incomplete reports of requests whose tallies aren't here.
++    pub fallbacks: Fallbacks,
++    /// The models already warned about for having no price.
++    pub unpriced: Unpriced,
+     /// Charges still running, for a shutdown.
+     pub drain: Drain,
+ }
+ 
+ #[tonic::async_trait]
+ impl RateLimitService for Charger {
+     async fn should_rate_limit(
+         &self,
+         request: Request<RateLimitRequest>,
+     ) -> Result<Response<RateLimitResponse>, Status> {
+@@ -281,24 +367,21 @@ impl Charger {
+                 input: match status {
+                     None => report.count(Measure::Prompt),
+                     Some(_) => 0,
+                 },
+                 ..PromptTokens::default()
+             };
+             if self.record_start(&report, prompt, false) {
+                 return;
+             }
+             if status.is_some() {
+-                // No stream hook here saw the answer, so nothing else will
+-                // record the request.
+-                let start = self.start(&report, prompt, true);
+-                self.record_unbilled(&report.request, &start, status).await;
++                self.record_incomplete(&report, prompt, status).await;
+             } else if !report.request.is_empty() {
+                 // Another Sekisho's stream hook has it, or it is gone: a
+                 // stream that ends early can't be estimated here.
+                 tracing::debug!(
+                     payer = %report.payer, model = report.model,
+                     "no tally here for a request's start"
+                 );
+             }
+         } else if let Some(&output) = report.counts.get(&Measure::Output)
+             // A Claude stream that ended without `message_delta` is reported
+@@ -313,40 +396,78 @@ impl Charger {
+                 return;
+             };
+             let start = started.unwrap_or_else(|| self.start(&report, report.prompt(), true));
+             let Ok(pricing) = self.pricing(&start).await else {
+                 return;
+             };
+             let priced = reported_cost(&report, pricing.as_ref(), output);
+             // The stream hook hasn't seen a buffered answer's status yet when
+             // its report comes.
+             let status = tally.status.or(status);
++            if priced.priced_by == PricedBy::Unpriced
++                && !report.counts.contains_key(&Measure::Catalog)
++                && !status.is_some_and(is_error)
++            {
++                self.warn_unpriced(&start);
++            }
+             self.record(&report.request, &start, pricing.as_ref(), status, priced)
+                 .await;
+         } else {
+             // A response-side call without the output count (or with a stale
+             // one): its counts replace the prompt count, and the stream's end
+             // decides.
+             if self.record_start(&report, report.prompt(), true) {
+                 return;
+             }
+-            let start = self.start(&report, report.prompt(), true);
+-            if status.is_some_and(is_error) {
+-                self.record_unbilled(&report.request, &start, status).await;
+-                return;
+-            }
++            self.record_incomplete(&report, report.prompt(), status)
++                .await;
++        }
++    }
++
++    /// Records a request that ended without all of its usage, as `report`
++    /// has it, when its tally isn't here. An error is nobody's to charge, and
++    /// a request without an ID is known to no one else: both are recorded at
++    /// once. Any other is kept for a while, since the Sekisho that has the
++    /// tally knows more and the first to record a request is the one that
++    /// counts.
++    async fn record_incomplete(&self, report: &Report, prompt: PromptTokens, status: Option<u16>) {
++        let start = self.start(report, prompt, true);
++        let id = report.request.clone();
++        if status.is_some_and(is_error) {
++            self.record_unbilled(&id, &start, status).await;
++            return;
++        }
++        let room = Arc::clone(&self.fallbacks.room).try_acquire_owned();
++        if id.is_empty() || room.is_err() {
++            self.record_estimate(&id, &start, status, None).await;
++            return;
++        }
++        // On a task of its own, which holds only what it needs of the call.
++        let charger = self.clone();
++        self.drain.spawn_charge(async move {
++            let _room = room;
++            charger
++                .fallbacks
++                .wait(&charger.drain, charger.tally_wait)
++                .await;
++            charger.record_estimate(&id, &start, status, None).await;
++        });
++    }
++
++    /// Tells the operator, once for each model, that its calls cost nothing.
++    fn warn_unpriced(&self, start: &Start) {
++        if self.unpriced.first(&start.model) {
+             tracing::warn!(
+-                payer = %report.payer, model = report.model,
+-                "no tally for a request without an output count: charging its prompt alone"
++                model = start.model,
++                environment = %start.env,
++                "no price for this model: its calls are recorded but charged nothing until it is given prices"
+             );
+-            self.record_estimate(&report.request, &start, status, None)
+-                .await;
+         }
+     }
+ 
+     /// A request as `report` describes it, with the names as they are now.
+     fn start(&self, report: &Report, prompt: PromptTokens, from_response: bool) -> Start {
+         Start {
+             payer: report.payer.clone(),
+             env: report.env.clone(),
+             model: report.model.clone(),
+             prompt,
+@@ -538,89 +659,108 @@ impl Charger {
+         request: &str,
+         start: &Start,
+         status: Option<u16>,
+         tally: Option<Tally>,
+     ) {
+         let (payer, model) = (&start.payer, start.model.as_str());
+         let Ok(pricing) = self.pricing(start).await else {
+             return;
+         };
+         let (mut prompt, mut output) = (start.prompt, 0);
++        let tallied = tally.is_some();
+         if let Some(tally) = tally {
+             prompt = tally.usage.prompt.unwrap_or(prompt);
+             output = tally
+                 .usage
+                 .output
+                 .unwrap_or_else(|| answer_tokens(tally.answer_o200k, model));
+         }
+         let rates = pricing.as_ref().and_then(|p| match p.prices {
+             Some(prices) => Some((prices.rates(p.cache), PricedBy::Admin)),
+             None => {
+                 let rates = catalog::rates(p.catalog_key.as_deref()?, p.cache, model)?;
+                 Some((rates, PricedBy::Catalog))
+             }
+         });
+         let priced = match rates {
++            // Answered, but nobody gave a count: what it cost isn't known,
++            // which isn't a cost of 0.
++            Some(_) if prompt == PromptTokens::default() && output == 0 => {
++                Priced::unpriced(Tokens::default(), true)
++            }
+             Some((rates, priced_by)) => Priced::at(&rates, &prompt, output, priced_by, true),
+-            None => Priced::unpriced(tokens(&prompt, output), true),
++            None => {
++                self.warn_unpriced(start);
++                Priced::unpriced(tokens(&prompt, output), true)
++            }
+         };
+-        tracing::info!(
+-            %payer, model, input = prompt.input, cache_read = prompt.cache_read,
+-            cache_write = prompt.cache_write, output, micro_usd = priced.total.0,
+-            priced_by = priced.priced_by.as_str(),
+-            "estimated a request agentgateway never reported"
+-        );
+-        self.record(request, start, pricing.as_ref(), status, priced)
+-            .await;
++        let (micro_usd, priced_by) = (priced.total.0, priced.priced_by.as_str());
++        if self
++            .record(request, start, pricing.as_ref(), status, priced)
++            .await
++        {
++            tracing::info!(
++                %payer, model, input = prompt.input, cache_read = prompt.cache_read,
++                cache_write = prompt.cache_write, output, micro_usd, priced_by,
++                "estimated a request agentgateway never reported in full"
++            );
++            if !tallied {
++                tracing::warn!(
++                    %payer, model,
++                    "no tally for a request without an output count: charged its prompt alone"
++                );
++            }
++        }
+     }
+ 
+     /// Records a request nobody is billed for: an error answer, or none.
+     async fn record_unbilled(&self, request: &str, start: &Start, status: Option<u16>) {
+         tracing::debug!(
+             payer = %start.payer, model = start.model, status,
+             "no answer to charge for"
+         );
+         let Ok(pricing) = self.pricing(start).await else {
+             return;
+         };
+         self.record(request, start, pricing.as_ref(), status, Priced::unbilled())
+             .await;
+     }
+ 
+     /// Writes the request's row and charges what it cost to every budget the
+     /// payer's requests in the environment count against, all or nothing.
++    /// `false` when it was recorded before, or couldn't be.
+     async fn record(
+         &self,
+         request: &str,
+         start: &Start,
+         pricing: Option<&ModelPricing>,
+         status: Option<u16>,
+         priced: Priced,
+-    ) {
++    ) -> bool {
+         let Start {
+             payer,
+             env,
+             model,
+             context,
+             ..
+         } = start;
+         let cost = priced.total;
+         let budgets = if cost.0 > 0 {
+             let budgets = retried(|| {
+                 self.store
+                     .applicable_budgets(env, payer.key.as_ref(), payer.person)
+             });
+             match budgets.await {
+                 Ok(budgets) => budgets.iter().map(|b| b.id).collect(),
+                 Err(error) => {
+                     tracing::error!(%payer, cost = cost.0, %error, "spend not recorded: reading budgets failed");
+-                    return;
++                    return false;
+                 }
+             }
+         } else {
+             Vec::new()
+         };
+         let call = ModelCall {
+             // Made once, before the first attempt: another for each would
+             // count the request again.
+             request_id: match request {
+                 "" => request_id(),
+@@ -638,26 +778,32 @@ impl Charger {
+             total: cost,
+             priced_by: priced.priced_by,
+             estimated: priced.estimated,
+             status,
+             tool: context.tool.clone(),
+             user_agent: context.user_agent.clone(),
+             trace_id: context.trace_id.clone(),
+         };
+         let now = (self.clock)(); // every attempt charges the request's window
+         match retried(|| self.store.record_model_call(&call, &budgets, now)).await {
+-            Ok(charged) if charged.new => {}
+-            Ok(_) => tracing::debug!(%payer, model, "a request recorded before: nothing changed"),
+-            Err(error) => tracing::error!(
+-                %payer, model, cost = cost.0, %error,
+-                "spend not recorded: the database kept failing"
+-            ),
++            Ok(charged) if charged.new => true,
++            Ok(_) => {
++                tracing::debug!(%payer, model, "a request recorded before: nothing changed");
++                false
++            }
++            Err(error) => {
++                tracing::error!(
++                    %payer, model, cost = cost.0, %error,
++                    "spend not recorded: the database kept failing"
++                );
++                false
++            }
+         }
+     }
+ }
+ 
+ /// What a request agentgateway reported costs: the admin's prices, else
+ /// agentgateway's catalog cost.
+ fn reported_cost(report: &Report, pricing: Option<&ModelPricing>, output: u64) -> Priced {
+     let prompt = report.prompt();
+     if let Some(rates) = pricing.and_then(|p| Some(p.prices?.rates(p.cache))) {
+         return Priced::at(&rates, &prompt, output, PricedBy::Admin, false);
+diff --git a/crates/sekisho-hooks/src/tally.rs b/crates/sekisho-hooks/src/tally.rs
+index f8686f7..84dce9e 100644
+--- a/crates/sekisho-hooks/src/tally.rs
++++ b/crates/sekisho-hooks/src/tally.rs
+@@ -8,22 +8,23 @@
+ //! however it ends.
+ //!
+ //! agentgateway (v1.7.0 and v1.8.1) reports a request's usage to the rate-limit service
+ //! when the provider's usage arrives, and never for a stream that ends
+ //! before it. So the rate-limit service records each request's start here
+ //! (key, model and prompt count, from agentgateway's request-side call) and
+ //! watches its tally: a tally that ends with no report is charged an
+ //! estimate, and a report that comes after that estimate is refused, so each
+ //! request is charged once.
+ //!
+-//! Tallies live in this process: a request's stream hook and its charge must
+-//! reach the same Sekisho (plan 8 shares them between replicas).
++//! Tallies live in this process. When a request's stream hook and its report
++//! reach different replicas, the charger keeps an incomplete report until the
++//! one with the tally has had its time (plan 8 shares them between replicas).
+ 
+ use std::collections::HashMap;
+ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+ use std::time::{Duration, Instant};
+ 
+ use rand::TryRng;
+ use rand::rngs::SysRng;
+ use sekisho_core::audit::{Actor, EnvRef};
+ use sekisho_core::coding_tool::ToolInfo;
+ use sekisho_core::names::EnvName;
+diff --git a/crates/sekisho-hooks/tests/ratelimit.rs b/crates/sekisho-hooks/tests/ratelimit.rs
+index d08d54a..af1b444 100644
+--- a/crates/sekisho-hooks/tests/ratelimit.rs
++++ b/crates/sekisho-hooks/tests/ratelimit.rs
+@@ -1,31 +1,34 @@
+-use std::sync::{Arc, Mutex};
++use std::sync::{Arc, Mutex, Once};
++use std::thread::ThreadId;
+ use std::time::Duration;
+ 
+ use sekisho_catalog::labels::Labels;
+ use sekisho_core::formats::ProviderKind;
+ use sekisho_core::keys::EnvKeyId;
+ use sekisho_core::money::MicroUsd;
+ use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName};
+ use sekisho_core::pricing::PromptTokens;
+ use sekisho_core::window::{BudgetWindow, WindowKind};
+ use sekisho_hooks::cache::AuthCache;
+ use sekisho_hooks::drain::Drain;
+-use sekisho_hooks::ratelimit::Charger;
++use sekisho_hooks::ratelimit::{Charger, Fallbacks, Unpriced};
+ use sekisho_hooks::tally::{AnswerText, ProviderUsage, Tallies};
+ use sekisho_proto::ratelimit::RateLimitDescriptor;
+ use sekisho_proto::ratelimit::RateLimitRequest;
+ use sekisho_proto::ratelimit::rate_limit_descriptor::Entry;
+ use sekisho_proto::ratelimit::rate_limit_response::Code;
+ use sekisho_proto::ratelimit::rate_limit_service_client::RateLimitServiceClient;
+ use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
+-use sekisho_store::{Budget, BudgetScope, EnvironmentSpec, NewBudget, NewModel, NewProvider};
++use sekisho_store::{
++    Budget, BudgetScope, EnvironmentSpec, NewBudget, NewModel, NewProvider, Store,
++};
+ use sekisho_testkit::TestStore;
+ use serde_json::{Value, json};
+ use time::OffsetDateTime;
+ use time::macros::datetime;
+ use tonic::transport::Channel;
+ 
+ const NOW: OffsetDateTime = datetime!(2026-11-20 12:00 UTC);
+ 
+ struct Rig {
+     rls: RateLimitServiceClient<Channel>,
+@@ -35,20 +38,78 @@ struct Rig {
+     /// The key's owner (a user ID), the person charged.
+     person: String,
+     /// Environment, key and person budgets, all applicable to `token`.
+     budgets: Vec<Budget>,
+     /// The stream hook's tallies, shared with the charger.
+     tallies: Tallies,
+     /// The charger's charges, for a shutdown.
+     drain: Drain,
+     /// The charger's clock: [`NOW`] until a test moves it.
+     clock: Arc<Mutex<OffsetDateTime>>,
++    cache: Arc<AuthCache>,
++}
++
++/// Another Sekisho on the rig's database, with tallies of its own.
++struct Replica {
++    rls: RateLimitServiceClient<Channel>,
++    tallies: Tallies,
++    drain: Drain,
++}
++
++/// How long a rig's charger keeps an incomplete report: past the end of
++/// [`settled`], so a test sees whether one is kept.
++const FALLBACK: Duration = Duration::from_millis(1_500);
++
++/// Starts a rate-limit service on `store` with tallies of its own.
++async fn charger(
++    store: &Store,
++    cache: &Arc<AuthCache>,
++    clock: &Arc<Mutex<OffsetDateTime>>,
++    tally_wait: Duration,
++    fallbacks: Fallbacks,
++) -> Replica {
++    let (tallies, drain) = (Tallies::new(), Drain::new());
++    let read = Arc::clone(clock);
++    let charger = Charger {
++        cache: Arc::clone(cache),
++        store: store.clone(),
++        clock: Arc::new(move || *read.lock().unwrap()),
++        charge_secret_sha256: sekisho_core::keys::hash_secret(CHARGE_SECRET),
++        tallies: tallies.clone(),
++        tally_wait,
++        fallbacks,
++        unpriced: Unpriced::default(),
++        drain: drain.clone(),
++    };
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let addr = listener.local_addr().unwrap();
++    tokio::spawn(
++        tonic::transport::Server::builder()
++            .add_service(RateLimitServiceServer::new(charger))
++            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
++    );
++    let rls = RateLimitServiceClient::connect(format!("http://{addr}"))
++        .await
++        .unwrap();
++    Replica {
++        rls,
++        tallies,
++        drain,
++    }
++}
++
++impl Rig {
++    /// Another Sekisho on this rig's database.
++    async fn replica(&self, fallbacks: Fallbacks) -> Replica {
++        let tally_wait = Duration::from_millis(300);
++        charger(&self.store, &self.cache, &self.clock, tally_wait, fallbacks).await
++    }
+ }
+ 
+ async fn rig() -> Rig {
+     rig_waiting(Duration::from_millis(300)).await
+ }
+ 
+ /// A rig whose charger waits `tally_wait`, after a stream ends, for
+ /// agentgateway's report before it estimates. Its models:
+ /// `claude-priced` (Anthropic, 3 / 15 USD per million tokens), `gpt-priced`
+ /// (OpenAI, 3 / 15), `claude-fable-5` (Anthropic, no admin price; 10 /
+@@ -142,53 +203,44 @@ async fn rig_waiting(tally_wait: Duration) -> Rig {
+     }
+ 
+     let cache = AuthCache::load(
+         &store,
+         "https://sekisho.test".into(),
+         "https://sekisho.test".into(),
+     )
+     .await
+     .unwrap();
+     cache.spawn_refresh(store.clone());
+-    let tallies = Tallies::new();
+-    let drain = Drain::new();
+     let clock = Arc::new(Mutex::new(NOW));
+-    let read = Arc::clone(&clock);
+-    let charger = Charger {
+-        cache,
+-        store: store.clone(),
+-        clock: Arc::new(move || *read.lock().unwrap()),
+-        charge_secret_sha256: sekisho_core::keys::hash_secret(CHARGE_SECRET),
+-        tallies: tallies.clone(),
++    let Replica {
++        rls,
++        tallies,
++        drain,
++    } = charger(
++        &store,
++        &cache,
++        &clock,
+         tally_wait,
+-        drain: drain.clone(),
+-    };
+-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+-    let addr = listener.local_addr().unwrap();
+-    tokio::spawn(
+-        tonic::transport::Server::builder()
+-            .add_service(RateLimitServiceServer::new(charger))
+-            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+-    );
+-    let rls = RateLimitServiceClient::connect(format!("http://{addr}"))
+-        .await
+-        .unwrap();
++        Fallbacks::new(FALLBACK, 100),
++    )
++    .await;
+     Rig {
+         rls,
+         store,
+         token,
+         person: key.owner.to_string(),
+         key: key.id,
+         budgets,
+         tallies,
+         drain,
+         clock,
++        cache,
+     }
+ }
+ 
+ /// Whom a call charges: the `key` entry (`none` for a session) and the
+ /// `person` entry, from Sekisho's extAuthz answer.
+ type Who<'a> = (&'a str, &'a str);
+ 
+ /// The install's charge secret, as the rendered descriptors carry it.
+ const CHARGE_SECRET: &str = "test-charge-secret";
+ 
+@@ -722,50 +774,227 @@ async fn a_stream_cut_before_any_text_is_charged_its_prompt() {
+ 
+ #[tokio::test]
+ async fn an_error_answer_is_not_charged() {
+     let mut rig = rig().await;
+     for status in [429, 500] {
+         ended_early(&mut rig, "gpt-priced", status, 5).await;
+     }
+     assert_eq!(settled(&rig).await, [MicroUsd(0); 3]);
+ }
+ 
+-/// A response-side call without the output count for a request whose tally
+-/// isn't here (another Sekisho's stream hook, or none) charges the prompt at
+-/// once: there is no stream to wait for.
++/// A response-side call without the output count and without a request ID
++/// charges the prompt at once: no other Sekisho can know the request.
+ #[tokio::test]
+-async fn a_missing_tally_charges_the_prompt() {
+-    let mut rig = rig_waiting(Duration::from_secs(5)).await;
++async fn a_report_without_a_request_id_charges_the_prompt_at_once() {
++    let mut rig = rig().await;
+     let key = (rig.key.as_str(), rig.person.as_str());
+-    let begun = tokio::time::Instant::now();
+-    for request in ["0123456789abcdef0123456789abcdef", ""] {
++    rig.rls
++        .should_rate_limit(req(key, "gpt-priced", "", &[("input", 1_000)]))
++        .await
++        .unwrap();
++    // Before a kept report would be.
++    assert_eq!(settled(&rig).await, [MicroUsd(3_000); 3]);
++}
++
++/// The ID of a request whose stream hook ran in no Sekisho the tests know.
++const NOWHERE: &str = "0123456789abcdef0123456789abcdef";
++
++/// One replica has the request's tally and start, the other gets its report,
++/// which has no usage or not all of it. The one with the tally charges its
++/// estimate; the other's report neither takes the request's ID first nor is
++/// charged on top later.
++#[tokio::test]
++async fn an_incomplete_report_leaves_the_charge_to_the_replica_with_the_tally() {
++    // What agentgateway sends of a buffered answer without usage, of a
++    // stream that ended with the prompt's counts alone, and of a buffered
++    // answer with those.
++    for measures in [
++        &[("prompt", 0), ("status", 200)][..],
++        &[("input", 1_000), ("cache_read", 0)],
++        &[("input", 1_000), ("status", 200)],
++    ] {
++        let mut rig = rig().await;
++        let payer = (rig.key.clone(), rig.person.clone());
++        let payer = (payer.0.as_str(), payer.1.as_str());
++        let mut other = rig.replica(Fallbacks::new(FALLBACK, 100)).await;
++        let id = tally(&rig, 200, 40);
+         rig.rls
+-            .should_rate_limit(req(key, "gpt-priced", request, &[("input", 1_000)]))
++            .should_rate_limit(start(payer, "gpt-priced", &id, 1_000))
++            .await
++            .unwrap();
++        // Before the client has the whole answer, as for a buffered one.
++        other
++            .rls
++            .should_rate_limit(req(payer, "gpt-priced", &id, measures))
+             .await
+             .unwrap();
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        rig.tallies.finish(&id);
++        // 1,000 x 3 + 40 x 15.
++        spent_becomes(&rig, MicroUsd(3_600)).await;
++        // Past the time the other keeps its report.
++        tokio::time::sleep(FALLBACK).await;
++        assert_eq!(settled(&rig).await, [MicroUsd(3_600); 3], "{measures:?}");
++        let rows = recorded(&rig, 1).await;
++        assert_eq!(rows.len(), 1, "{rows:#?}");
++        assert_eq!(
++            pick(&rows[0], &["input_tokens", "output_tokens", "estimated"]),
++            [json!(1_000), json!(40), json!(true)]
++        );
+     }
+-    spent_becomes(&rig, MicroUsd(6_000)).await;
+-    assert!(
+-        begun.elapsed() < Duration::from_secs(2),
+-        "not after the wait"
++}
++
++/// When no replica has the tally (it stopped, or never had it), the kept
++/// report is charged, once, however often it came.
++#[tokio::test]
++async fn a_kept_report_is_charged_when_no_one_has_the_tally() {
++    let mut rig = rig().await;
++    let payer = (rig.key.clone(), rig.person.clone());
++    let payer = (payer.0.as_str(), payer.1.as_str());
++    let mut other = rig.replica(Fallbacks::new(FALLBACK, 100)).await;
++    let report = req(
++        payer,
++        "gpt-priced",
++        NOWHERE,
++        &[("input", 1_000), ("status", 200)],
+     );
++    for rls in [&mut rig.rls, &mut other.rls] {
++        rls.should_rate_limit(report.clone()).await.unwrap();
++    }
++    assert_eq!(settled(&rig).await, [MicroUsd(0); 3], "kept at first");
++    spent_becomes(&rig, MicroUsd(3_000)).await;
++    assert_eq!(settled(&rig).await, [MicroUsd(3_000); 3]);
++    let rows = recorded(&rig, 1).await;
++    assert_eq!(rows.len(), 1);
++    assert_eq!(
++        pick(&rows[0], &["priced_by", "estimated", "status"]),
++        [json!("admin"), json!(true), json!(200)]
++    );
++
+     // agentgateway's request-side call for such a request charges nothing.
+     rig.rls
+-        .should_rate_limit(start(
+-            key,
+-            "gpt-priced",
+-            "0123456789abcdef0123456789abcdef",
+-            1_000,
+-        ))
++        .should_rate_limit(start(payer, "gpt-priced", NOWHERE, 1_000))
++        .await
++        .unwrap();
++    assert_eq!(settled(&rig).await, [MicroUsd(3_000); 3]);
++}
++
++/// An answered request nobody knows a count of is a row without a cost: it
++/// isn't known to have cost 0.
++#[tokio::test]
++async fn an_answer_without_any_count_has_no_cost() {
++    let mut rig = rig().await;
++    let payer = (rig.key.as_str(), rig.person.as_str());
++    let measures = [("prompt", 0), ("status", 200)];
++    rig.rls
++        .should_rate_limit(req(payer, "gpt-priced", NOWHERE, &measures))
++        .await
++        .unwrap();
++    let rows = recorded(&rig, 1).await;
++    assert_eq!(
++        pick(
++            &rows[0],
++            &["priced_by", "cost_total", "estimated", "status"]
++        ),
++        [json!("unpriced"), Value::Null, json!(true), json!(200)]
++    );
++}
++
++/// An error isn't kept: whichever replica records it says the same.
++#[tokio::test]
++async fn an_error_report_is_recorded_at_once() {
++    let mut rig = rig().await;
++    let payer = (rig.key.clone(), rig.person.clone());
++    let payer = (payer.0.as_str(), payer.1.as_str());
++    let error = [("input", 1_000), ("status", 503)];
++    rig.rls
++        .should_rate_limit(req(payer, "gpt-priced", NOWHERE, &error))
+         .await
+         .unwrap();
+-    assert_eq!(settled(&rig).await, [MicroUsd(6_000); 3]);
++    tokio::time::sleep(FALLBACK / 2).await;
++    let rows = recorded(&rig, 0).await;
++    assert_eq!(rows.len(), 1);
++    assert_eq!(rows[0]["status"], 503);
++}
++
++/// A stop charges the reports still kept, well before their time, and the
++/// drain waits for them. The replica with the tally still gets its wait.
++#[tokio::test]
++async fn a_stop_charges_the_reports_still_kept() {
++    let mut rig = rig().await;
++    let payer = (rig.key.clone(), rig.person.clone());
++    let payer = (payer.0.as_str(), payer.1.as_str());
++    let hour = Duration::from_secs(60 * 60);
++    let mut stopping = rig.replica(Fallbacks::new(hour, 100)).await;
++    let id = tally(&rig, 200, 40);
++    rig.rls
++        .should_rate_limit(start(payer, "gpt-priced", &id, 1_000))
++        .await
++        .unwrap();
++    for request in [id.as_str(), NOWHERE] {
++        stopping
++            .rls
++            .should_rate_limit(req(payer, "gpt-priced", request, &[("input", 1_000)]))
++            .await
++            .unwrap();
++    }
++    tokio::time::sleep(Duration::from_millis(100)).await;
++    rig.tallies.finish(&id);
++    let begun = tokio::time::Instant::now();
++    let limit = Duration::from_secs(5);
++    let drained = stopping.drain.run(Duration::ZERO, limit).await;
++    assert_eq!(drained.charges_left, 0);
++    assert!(begun.elapsed() < Duration::from_secs(2), "{begun:?}");
++    // The estimate of 3,600 and the kept report's prompt.
++    assert_eq!(spent(&rig).await, [MicroUsd(6_600); 3]);
++    assert_eq!(recorded(&rig, 2).await.len(), 2);
++
++    // What still comes once that time is over is charged at once.
++    let late = "abcdef0123456789abcdef0123456789";
++    stopping
++        .rls
++        .should_rate_limit(req(payer, "gpt-priced", late, &[("input", 1_000)]))
++        .await
++        .unwrap();
++    let drained = stopping
++        .drain
++        .run(Duration::ZERO, Duration::from_millis(250))
++        .await;
++    assert_eq!(drained.charges_left, 0);
++    assert_eq!(spent(&rig).await, [MicroUsd(9_600); 3]);
++}
++
++/// Only so many reports are kept: one more is charged at once.
++#[tokio::test]
++async fn a_report_there_is_no_room_for_is_charged_at_once() {
++    let mut rig = rig().await;
++    let payer = (rig.key.clone(), rig.person.clone());
++    let payer = (payer.0.as_str(), payer.1.as_str());
++    let hour = Duration::from_secs(60 * 60);
++    let mut full = rig.replica(Fallbacks::new(hour, 1)).await;
++    for (request, input) in [
++        (NOWHERE, 1_000),
++        ("abcdef0123456789abcdef0123456789", 2_000),
++    ] {
++        full.rls
++            .should_rate_limit(req(payer, "gpt-priced", request, &[("input", input)]))
++            .await
++            .unwrap();
++        // Each call is handled on its own task: keep them in order.
++        tokio::time::sleep(Duration::from_millis(100)).await;
++    }
++    assert_eq!(
++        settled(&rig).await,
++        [MicroUsd(6_000); 3],
++        "the second alone"
++    );
++    rig.rls = full.rls;
+ }
+ 
+ #[tokio::test]
+ async fn a_complete_request_drops_its_tally() {
+     let mut rig = rig().await;
+     let key = (rig.key.as_str(), rig.person.as_str());
+     let id = tally(&rig, 200, 999);
+     rig.rls
+         .should_rate_limit(start(key, "gpt-priced", &id, 1_000))
+         .await
+@@ -1405,20 +1634,103 @@ async fn a_call_without_a_price_is_recorded_as_unpriced() {
+                 json!(estimated)
+             ]
+         );
+         assert!(pick(row, &COSTS).iter().all(Value::is_null), "{row}");
+         assert_eq!(row["input_tokens"], 1_000);
+         assert_eq!(row["output_tokens"], 10);
+     }
+     assert_eq!(settled(&rig).await, [MicroUsd(0); 3]);
+ }
+ 
++/// The warnings about models without a price, by the thread they were logged
++/// on. Each test here runs on a thread of its own, its charger's tasks too.
++static WARNED: Mutex<Vec<(ThreadId, String)>> = Mutex::new(Vec::new());
++
++/// Keeps what [`warned`] reads, and nothing else.
++struct Warnings;
++
++struct Fields {
++    message: String,
++    model: String,
++}
++
++impl tracing::field::Visit for Fields {
++    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
++        match field.name() {
++            "message" => self.message = format!("{value:?}"),
++            "model" => self.model = format!("{value:?}").trim_matches('"').to_owned(),
++            _ => {}
++        }
++    }
++}
++
++impl tracing::Subscriber for Warnings {
++    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
++        *metadata.level() == tracing::Level::WARN
++    }
++
++    fn event(&self, event: &tracing::Event<'_>) {
++        let mut fields = Fields {
++            message: String::new(),
++            model: String::new(),
++        };
++        event.record(&mut fields);
++        if fields.message.contains("no price") {
++            let mut warned = WARNED.lock().unwrap();
++            warned.push((std::thread::current().id(), fields.model));
++        }
++    }
++
++    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
++        tracing::span::Id::from_u64(1)
++    }
++
++    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
++    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
++    fn enter(&self, _: &tracing::span::Id) {}
++    fn exit(&self, _: &tracing::span::Id) {}
++}
++
++/// The models this test's charger warned about, in order.
++fn warned() -> Vec<String> {
++    let me = std::thread::current().id();
++    let warned = WARNED.lock().unwrap();
++    let mine = warned.iter().filter(|(thread, _)| *thread == me);
++    mine.map(|(_, model)| model.clone()).collect()
++}
++
++/// An operator is told of a model without a price, once: not again on every
++/// call, and not for an answer that is never charged.
++#[tokio::test]
++async fn a_model_without_a_price_is_warned_about_once() {
++    static SET: Once = Once::new();
++    SET.call_once(|| tracing::subscriber::set_global_default(Warnings).unwrap());
++    let mut rig = rig().await;
++    let payer = (rig.key.clone(), rig.person.clone());
++    let payer = (payer.0.as_str(), payer.1.as_str());
++    let measures = [("input", 1_000), ("output", 10)];
++    // An error, on a model with no price and on one with.
++    for model in ["no-such-model", "gpt-priced"] {
++        ended_early(&mut rig, model, 429, 0).await;
++    }
++    recorded(&rig, 2).await;
++    assert_eq!(warned(), Vec::<String>::new());
++    // Estimated and reported, each more than once.
++    ended_early(&mut rig, "no-such-model", 200, 10).await;
++    recorded(&rig, 3).await;
++    for model in ["no-such-model", "other-model", "other-model", "gpt-priced"] {
++        complete(&mut rig, payer, model, &measures).await;
++    }
++    recorded(&rig, 7).await;
++    assert_eq!(warned(), ["no-such-model", "other-model"]);
++}
++
+ /// An error answer is a row with its status, and one that never reached the
+ /// client is a row without one. Neither costs anything.
+ #[tokio::test]
+ async fn an_error_answer_is_recorded_and_not_charged() {
+     let mut rig = rig().await;
+     ended_early(&mut rig, "gpt-priced", 429, 5).await;
+     recorded(&rig, 1).await;
+     let id = rig.tallies.open(); // no answer headers
+     let payer = (rig.key.clone(), rig.person.clone());
+     let payer = (payer.0.as_str(), payer.1.as_str());
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index 45ce182..263b332 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -11,21 +11,23 @@ use clap::{Parser, Subcommand};
+ use sekisho_auth::dex::{DexClient, DexConfig};
+ use sekisho_cli::commands::{self, KeyAction, run_here};
+ use sekisho_core::keys::hash_secret;
+ use sekisho_gateway::agent::{AgentConfig, Url, run_agent};
+ use sekisho_hooks::a2a::CallerSigner;
+ use sekisho_hooks::authz::{self, A2aAuthz, HooksState, McpAuthz};
+ use sekisho_hooks::cache::AuthCache;
+ use sekisho_hooks::drain::Drain;
+ use sekisho_hooks::extproc::StreamGuard;
+ use sekisho_hooks::mcp_guard::McpGuard;
+-use sekisho_hooks::ratelimit::{Charger, TALLY_WAIT};
++use sekisho_hooks::ratelimit::{
++    Charger, FALLBACK_WAIT, FALLBACKS_MAX, Fallbacks, TALLY_WAIT, Unpriced,
++};
+ use sekisho_hooks::tally::Tallies;
+ use sekisho_outbound::install_crypto;
+ use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
+ use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
+ use sekisho_server::app::{
+     AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, MCP_UPKEEP_EVERY, PARTITION_UPKEEP_EVERY,
+     register_with_dex, service, start_mcp_upkeep, start_partition_upkeep, start_publisher,
+     start_sign_in_upkeep, start_tool_probes,
+ };
+ use sekisho_server::catalog::sync::start_scheduler;
+@@ -972,20 +974,22 @@ async fn serve() -> anyhow::Result<()> {
+     let tallies = Tallies::new();
+     // Running streams and charges, which a stop waits for (D189).
+     let drain = Drain::new();
+     let charger = Charger {
+         cache: Arc::clone(&cache),
+         store: store.clone(),
+         clock: Arc::clone(&clock),
+         charge_secret_sha256: hash_secret(&config.settings.hooks.charge_secret),
+         tallies: tallies.clone(),
+         tally_wait: TALLY_WAIT,
++        fallbacks: Fallbacks::new(FALLBACK_WAIT, FALLBACKS_MAX),
++        unpriced: Unpriced::default(),
+         drain: drain.clone(),
+     };
+     if config.settings.render.bare_route {
+         tracing::warn!(
+             "SEKISHO_E2E_BARE_ROUTE is on: /bare/openai serves a provider with no key or \
+              budget checks; never use this outside the end-to-end tests"
+         );
+     }
+     // Sekisho's client at Dex: its secret is made once and kept sealed, so
+     // Dex's config file holds none.
+@@ -1189,21 +1193,22 @@ async fn serve() -> anyhow::Result<()> {
+             discarded,
+             lost = audit.lost(),
+             "audit records were discarded at the stop"
+         );
+     }
+     Ok(())
+ }
+ 
+ /// How long a stop waits, after the streams, for spend still being
+ /// recorded: a stream ended at the grace's end is charged its estimate
+-/// after [`TALLY_WAIT`].
++/// after [`TALLY_WAIT`], and a report kept for another Sekisho ([`FALLBACK_WAIT`])
++/// half a second later.
+ const CHARGE_WAIT: Duration = TALLY_WAIT.saturating_add(Duration::from_secs(2));
+ 
+ /// What the drain allows ended streams to answer before they are cut
+ /// (`sekisho_hooks::drain`'s own constant, 1 s): part of the stop's budget.
+ const DRAIN_ENDING: Duration = Duration::from_secs(1);
+ 
+ /// The most a stop gives the audit records still queued, if the drain left
+ /// that much of its budget.
+ const AUDIT_FLUSH_MAX: Duration = Duration::from_secs(10);
+ 
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index 2dd7421..7966173 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -29,20 +29,21 @@ mod providers;
+ mod sessions;
+ mod setup_links;
+ mod signing_keys;
+ mod tool_grants;
+ mod users;
+ 
+ use std::sync::Arc;
+ 
+ use sqlx::PgPool;
+ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
++use tokio::sync::Semaphore;
+ 
+ use crate::address::OwnAddresses;
+ 
+ pub use agents::{Agent, validate_description};
+ pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
+ pub use catalog::{
+     Applied, Entry, EntryKey, FileMeta, FoundEntry, GitMode, GitModeSettings, NewSource,
+     Quarantine, QuarantineRecord, ResolveError, Revision, Source, SourcePatch, SyncFound,
+     SyncOutcome, SyncOutcomeKind, SyncRecord, SyncReport, SyncSummary, ToolkitMember,
+ };
+@@ -102,36 +103,47 @@ impl Default for StoreOptions {
+ 
+ /// Every connection's limits: a transaction left idle this long, or a lock
+ /// waited on this long, ends in an error instead of holding a connection.
+ /// A backstop for a wait that passes through Sekisho, which PostgreSQL
+ /// can't see as a deadlock; a refresh waits on Dex for at most about 20 s.
+ const CONNECTION_LIMITS: [(&str, &str); 2] = [
+     ("idle_in_transaction_session_timeout", "60s"),
+     ("lock_timeout", "30s"),
+ ];
+ 
++/// How many charges may run at once in a pool of `connections`: a quarter of
++/// it, so waiting on one busy budget leaves the rest to everything else.
++fn charges_at_once(connections: u32) -> usize {
++    (connections as usize / 4).max(1)
++}
++
+ /// A handle on the database. Cheap to clone; clones share one pool.
+ #[derive(Clone, Debug)]
+ pub struct Store {
+     pool: PgPool,
++    /// Room for the charges running at once. They wait for each other on a
++    /// budget's row, each holding a connection, while `extAuthz` needs one
++    /// from the same pool for every request.
++    charges: Arc<Semaphore>,
+     own: Arc<OwnAddresses>,
+ }
+ 
+ impl Store {
+     pub async fn connect(url: &str, options: StoreOptions) -> Result<Self> {
+         let connect = url.parse::<PgConnectOptions>()?.options(CONNECTION_LIMITS);
+         let pool = PgPoolOptions::new()
+             .max_connections(options.max_connections)
+             .connect_with(connect)
+             .await?;
+         Ok(Self {
+             pool,
++            charges: Arc::new(Semaphore::new(charges_at_once(options.max_connections))),
+             own: Arc::default(),
+         })
+     }
+ 
+     /// This handle, told where Sekisho itself answers: an A2A agent at one of
+     /// these addresses has no interface (D265). Left out, nothing counts as
+     /// Sekisho's own.
+     pub fn with_own_addresses(mut self, own: OwnAddresses) -> Self {
+         self.own = Arc::new(own);
+         self
+diff --git a/crates/sekisho-store/src/model_calls.rs b/crates/sekisho-store/src/model_calls.rs
+index 0e085d1..d67b816 100644
+--- a/crates/sekisho-store/src/model_calls.rs
++++ b/crates/sekisho-store/src/model_calls.rs
+@@ -108,27 +108,30 @@ pub struct Crossing {
+     pub threshold_percent: u8,
+     pub before: MicroUsd,
+     pub after: MicroUsd,
+     pub limit: MicroUsd,
+ }
+ 
+ impl Store {
+     /// Records `call` and charges its total to each of `budgets`, in the
+     /// window containing `now`, in one transaction. A request ID that is
+     /// already recorded changes nothing. A budget deleted meanwhile is
+-    /// skipped.
++    /// skipped. Waits for room when too many charges are running.
+     pub async fn record_model_call(
+         &self,
+         call: &ModelCall,
+         budgets: &[Uuid],
+         now: OffsetDateTime,
+     ) -> Result<Charged> {
++        // Held for this attempt alone, not while a caller pauses before
++        // another. An error means the semaphore is closed, which it never is.
++        let _room = self.charges.acquire().await.ok();
+         match self.record_once(call, budgets, now).await {
+             // The server makes the current month's partition and the next
+             // ones, but a call that started just before a month ended can be
+             // the first of a month the server never ran in.
+             Err(StoreError::Db(error)) if no_partition(&error) => {
+                 self.ensure_partition_for(call.occurred_at).await?;
+                 self.record_once(call, budgets, now).await
+             }
+             result => result,
+         }
+diff --git a/crates/sekisho-store/tests/model_calls.rs b/crates/sekisho-store/tests/model_calls.rs
+index 05f3de6..c9f1b8f 100644
+--- a/crates/sekisho-store/tests/model_calls.rs
++++ b/crates/sekisho-store/tests/model_calls.rs
+@@ -2,21 +2,21 @@
+ //! charges the budgets (D364).
+ 
+ mod common;
+ 
+ use sekisho_core::audit::{Actor, EnvRef};
+ use sekisho_core::coding_tool::{ToolInfo, ToolName};
+ use sekisho_core::money::MicroUsd;
+ use sekisho_core::names::EnvName;
+ use sekisho_core::window::{BudgetWindow, WindowKind};
+ use sekisho_store::model_calls::{Charged, Crossing, ModelCall, PartSpend, PricedBy, Tokens};
+-use sekisho_store::{Budget, BudgetScope, EnvironmentSpec, NewBudget, Store};
++use sekisho_store::{Budget, BudgetScope, EnvironmentSpec, NewBudget, Store, StoreOptions};
+ use serde_json::{Value, json};
+ use time::OffsetDateTime;
+ use time::macros::datetime;
+ use uuid::Uuid;
+ 
+ const NOW: OffsetDateTime = datetime!(2026-11-20 12:00 UTC);
+ 
+ /// A call by a person with a key, priced at 100 micro-USD.
+ fn call(request: &str) -> ModelCall {
+     ModelCall {
+@@ -570,20 +570,133 @@ async fn a_call_over_a_month_boundary_belongs_to_its_start() {
+     assert!(charged.new);
+     assert_eq!(daily(&store).await[0]["day"], "2024-04-30");
+     assert_eq!(
+         rows(&store, "model_calls_y2024m04", "id").await.len(),
+         1,
+         "in April's partition"
+     );
+     assert_eq!(spent(&store, &budget).await, 100);
+ }
+ 
++/// The last microsecond of a month and the first moment of the next are in
++/// their own months and days, UTC.
++#[tokio::test]
++async fn a_month_ends_at_midnight_utc() {
++    let (store, _) = common::store().await;
++    for (request, occurred_at) in [
++        ("last", datetime!(2026-11-30 23:59:59.999999 UTC)),
++        ("first", datetime!(2026-12-01 00:00:00 UTC)),
++    ] {
++        let mut call = call(request);
++        call.occurred_at = occurred_at;
++        store.record_model_call(&call, &[], NOW).await.unwrap();
++    }
++    for (table, request, at) in [
++        (
++            "model_calls_y2026m11",
++            "last",
++            "2026-11-30T23:59:59.999999+00:00",
++        ),
++        ("model_calls_y2026m12", "first", "2026-12-01T00:00:00+00:00"),
++    ] {
++        let rows = rows(&store, table, "id").await;
++        assert_eq!(rows.len(), 1, "{table}");
++        assert_eq!(
++            pick(&rows[0], &["request_id", "occurred_at"]),
++            [json!(request), json!(at)]
++        );
++    }
++    let daily = daily(&store).await;
++    let days: Vec<_> = daily.iter().map(|d| pick(d, &["day", "calls"])).collect();
++    assert_eq!(
++        days,
++        [
++            [json!("2026-11-30"), json!(1)],
++            [json!("2026-12-01"), json!(1)]
++        ]
++    );
++}
++
++/// Charges to one busy budget wait for each other on a connection each. They
++/// never take them all: `extAuthz` reads the budgets on the same pool before
++/// it lets a request through.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn charges_on_a_busy_budget_leave_connections_for_request_checks() {
++    let (test, _) = common::store().await;
++    let budget = budget(&test, "team", 1_000_000).await;
++    // So the budget has a row to lock.
++    test.record_model_call(&call("r0"), &[budget.id], NOW)
++        .await
++        .unwrap();
++    let options = StoreOptions { max_connections: 4 };
++    let store = Store::connect(test.database_url(), options).await.unwrap();
++    let mut busy = test.pool().begin().await.unwrap();
++    sqlx::query("select from spend where budget_id = $1 for update")
++        .bind(budget.id)
++        .execute(&mut *busy)
++        .await
++        .unwrap();
++    let charges: Vec<_> = (1..=20)
++        .map(|n| {
++            let (store, id) = (store.clone(), budget.id);
++            tokio::spawn(async move {
++                let call = call(&format!("r{n}"));
++                store.record_model_call(&call, &[id], NOW).await
++            })
++        })
++        .collect();
++    while !waiting(&test).await {
++        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
++    }
++    // Time for the rest of them to take what they may.
++    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
++    let team = EnvName::parse("team").unwrap();
++    for _ in 0..5 {
++        let check = async {
++            let budgets = store
++                .applicable_budgets(&team, None, Uuid::from_u128(1))
++                .await?;
++            store.status(&budgets, NOW).await
++        };
++        let checked = tokio::time::timeout(std::time::Duration::from_secs(2), check).await;
++        let status = checked.expect("a connection for a request check").unwrap();
++        assert_eq!(status[0].spent, MicroUsd(100));
++    }
++    busy.rollback().await.unwrap();
++    for charge in charges {
++        assert!(charge.await.unwrap().unwrap().new);
++    }
++    assert_eq!(spent(&test, &budget).await, 2_100);
++}
++
++/// A charge that failed gives its place back at once, so its caller's pause
++/// before the next try holds up nobody.
++#[tokio::test]
++async fn a_failed_charge_gives_its_place_back() {
++    let (test, _) = common::store().await;
++    let budget = budget(&test, "team", 1_000).await;
++    // Room for one charge at a time.
++    let options = StoreOptions { max_connections: 1 };
++    let store = Store::connect(test.database_url(), options).await.unwrap();
++    let mut bad = call("bad");
++    bad.labels = json!("\u{0}");
++    let failed = store.record_model_call(&bad, &[budget.id], NOW).await;
++    assert!(failed.is_err());
++    let good = call("r1");
++    let next = tokio::time::timeout(
++        std::time::Duration::from_secs(5),
++        store.record_model_call(&good, &[budget.id], NOW),
++    )
++    .await;
++    assert!(next.expect("room for the next").unwrap().new);
++}
++
+ /// A total at the end of what a bigint holds stays there: the next charge
+ /// succeeds, and the budget stays spent.
+ #[tokio::test]
+ async fn totals_stop_at_the_largest_amount() {
+     let (store, _) = common::store().await;
+     let budget = budget(&store, "team", 1_000).await;
+     for request in ["r1", "r2"] {
+         let mut call = call(request);
+         call.total = MicroUsd(i64::MAX);
+         call.spend.input = Some(MicroUsd(i64::MAX));
+diff --git a/docs/budgets-and-spend.md b/docs/budgets-and-spend.md
+index b70762e..83e4823 100644
+--- a/docs/budgets-and-spend.md
++++ b/docs/budgets-and-spend.md
+@@ -113,43 +113,69 @@ changes nothing. What it cost comes from the first of these that applies:
+    When the tool hangs up, agentgateway stops the provider's answer too,
+    so the provider never reports, and the charge is the prompt plus the
+    answer relayed before the hang-up.
+ 
+    Sekisho waits 5 seconds after a stream ends for agentgateway's report
+    before it estimates, so a late report still wins. A request that seems
+    to hang is estimated only after an hour without a change, so a long
+    answer is never cut short.
+ 4. When the provider answered with an error and reported nothing, nothing;
+    nor when the request failed before any answer reached the tool.
++5. When there was an answer but nobody counted anything of it, nothing: its
++   record is an estimate without a cost.
+ 
+ agentgateway asks every Chat Completions stream for its usage
+ (`stream_options.include_usage`), whatever the tool sent, so a tool may
+ get a last chunk with the usage that it didn't ask for. Hosts that report
+ usage only when asked, such as Groq, therefore report it.
+ 
+ Counting tokens (Anthropic's `count_tokens`, Gemini's `countTokens`) is
+ never charged, whether the provider counts or agentgateway does for a
+ provider that can't. A request nothing can price (no prices of its own,
+ and none in the catalog) is charged nothing, and its
+-[record](#what-is-kept-of-each-call) says it had no price. The
++[record](#what-is-kept-of-each-call) says it had no price. The server's
++log warns of it, once for each model until Sekisho restarts. The
+ catalog is the one in the agentgateway release Sekisho pins, and a new
+ release can drop models: v1.8.1's dropped 137 that v1.7.0's priced, among
+ them OpenAI's `gpt-4` and `gpt-4-turbo`, and changed the prices of about
+ 125. Give a model its own prices if it must always be charged, and at
+ exactly those prices. A request made with a
+ session token counts against its person's budgets, like one made with
+ their key.
+ 
+ If the database is away when a request ends, Sekisho tries twice more within
+ a second. If it still can't write, neither the budgets nor the record have
+ the request, and the server's log says so at `error`.
+ 
++### With several replicas
++
++The replica that relayed an answer is the one that can estimate it, and
++agentgateway may report to another. A complete report is charged by
++whichever replica gets it. One without all of its usage is kept for three
++minutes, so the replica that relayed the answer charges it first. If none
++has by then, because that replica is gone or never had agentgateway's call
++at the request's start, the request is charged for its prompt alone, or for
++nothing if the report has no count of that either, and the log warns of it.
++A replica that is stopping charges what it has kept
++before it exits, and one that already keeps 4,096 charges the next at once.
++
++Three requests can still be charged too little:
++
++- a Claude stream that broke off after its first event, when its report
++  reaches a replica that didn't relay it: Claude's first event has a count of
++  output tokens, which looks like the final one there;
++- a buffered answer that takes the tool longer than about 80 seconds to
++  receive, or is still on its way when the replica with its report stops;
++- a stream that broke off without any usage, when the replica that relayed it
++  never had agentgateway's call at the request's start. It isn't charged or
++  recorded at all.
++
+ ## What is kept of each call
+ 
+ Every model request that got past Sekisho's checks becomes one record, saved
+ together with what it adds to the budgets: both are there, or neither is.
+ It is there a moment after the answer ends. A request that failed or was cut
+ off takes about five seconds more, while Sekisho waits for its usage.
+ **There is no command, API or page to read them yet**, and Sekisho doesn't
+ delete them: they are in PostgreSQL, in the table `model_calls`. A record
+ can't be changed or deleted in place. It never holds a prompt, an answer, a
+ token or the client's address. It holds:
+diff --git a/docs/providers-and-models.md b/docs/providers-and-models.md
+index dffbc62..b077e91 100644
+--- a/docs/providers-and-models.md
++++ b/docs/providers-and-models.md
+@@ -232,12 +232,12 @@ Prices are dollars per 1,000,000 tokens:
+   0.1 to read and 1.25 to write; for OpenAI, other Bedrock and Azure
+   models, 0.5 and 1; for Gemini, 0.25 and 1; for OpenAI-compatible hosts,
+   the input price for both.
+ - An OpenAI-compatible host's model needs prices unless its provider has a
+   catalog key under which agentgateway's catalog has the model.
+ 
+ `DELETE /api/v1/models/{name}` answers 409 `in_use`, naming the
+ environments, while any environment lists the model.
+ 
+ A model of a built-in provider that has no prices of its own, and that
+-agentgateway's catalog doesn't know, is charged nothing. Give such a model
+-prices.
++agentgateway's catalog doesn't know, is charged nothing, and the server's log
++warns of it once. Give such a model prices.
+diff --git a/docs/running.md b/docs/running.md
+index c06d559..d6c513a 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -52,42 +52,44 @@ only) or Ctrl-C, and logs `shutting down`:
+    once; each agent asks again, reaching another replica or the restarted
+    server.
+ 2. Answers still streaming through agentgateway get
+    `SEKISHO_SHUTDOWN_GRACE` (default `20s`) to finish. They pass through
+    Sekisho's stream guard, so the gRPC hooks keep serving meanwhile, and
+    a stream that finishes still reports its usage.
+ 3. Streams still running after the grace are ended, as a
+    [revoked key](gateway.md#while-a-request-runs) ends one, and new ones
+    are refused with 503: the tool keeps what it already got. Each is
+    charged an [estimate](budgets-and-spend.md#how-a-request-is-charged).
+-4. Sekisho waits up to 7 seconds for spend still being recorded, then
++4. Sekisho waits up to 7 seconds for spend still being recorded, the
++   reports it [kept for another replica](budgets-and-spend.md#with-several-replicas)
++   included, then
+    writes the audit records still queued, for at most 10 seconds and
+    never past the time below, and exits. A database that is away doesn't
+    hold the stop: the records not written are logged.
+ 
+ So a stop takes at most the grace plus about 8 seconds: 28 seconds by
+ default, inside Kubernetes' default 30-second termination grace. If your
+ tools' answers often run longer, raise `SEKISHO_SHUTDOWN_GRACE`, and the
+ termination grace (`terminationGracePeriodSeconds`, or Compose's
+ `stop_grace_period`) to at least 10 seconds more; whatever the orchestrator
+ kills first is cut without its estimate.
+ 
+ ## Settings
+ 
+ `sekisho serve` reads `SEKISHO_*` environment variables. An empty value
+ counts as unset, and a bad value stops it at start, naming the variable
+ but never quoting a secret.
+ 
+ | Variable | Required | Meaning |
+ |---|---|---|
+ | `SEKISHO_DATABASE_URL` | yes | PostgreSQL, such as `postgres://sekisho:...@db/sekisho` |
+-| `SEKISHO_DATABASE_MAX_CONNECTIONS` | no | The connection pool's size, 1 to 1000; default 20 |
++| `SEKISHO_DATABASE_MAX_CONNECTIONS` | no | The connection pool's size, 1 to 1000; default 20. At most a quarter of it (at least one) records spend at any time, so many requests ending on one budget don't keep new ones waiting |
+ | `SEKISHO_ENCRYPTION_KEY` | yes | Standard base64 of 32 random bytes (`openssl rand -base64 32`). It encrypts provider credentials and signing keys in the database: keep it safe, and keep it the same |
+ | `SEKISHO_PUBLIC_URL` | yes | Where people and programs reach Sekisho, such as `https://sekisho.example.com` |
+ | `SEKISHO_GATEWAY_URL` | no | Where coding tools reach agentgateway, such as `https://ai.example.com`: each environment's delivery document gives tools `<this>/env/<name>` as their model routes' base. Default: `SEKISHO_PUBLIC_URL`, for an ingress that sends `/env/` and `/.well-known/oauth-protected-resource/env/` to agentgateway and the rest to Sekisho. A path in this URL comes before `env/` in both |
+ | `SEKISHO_BOOTSTRAP_TOKEN` | yes | At least 16 characters; makes the first admin on `/setup`, and nothing once there is one |
+ | `SEKISHO_GATEWAY_TOKEN` | yes | At least 16 characters, different from the bootstrap token; gateway agents use it to fetch agentgateway's configuration |
+ | `SEKISHO_DEX_ISSUER` | yes | Dex's issuer, as browsers reach it, such as `https://sekisho.example.com/dex` |
+ | `SEKISHO_DEX_URL` | no | Where Sekisho reaches Dex over HTTP, if not at the issuer's origin |
+ | `SEKISHO_DEX_GRPC` | yes | Dex's gRPC API, `host:port` |
+ | `SEKISHO_ADMIN_GROUPS` | no | Comma-separated groups whose members are admins: Sekisho groups, or identity providers' groups as `<connector>/<group>` |
+ | `SEKISHO_HOOKS_HTTP_TARGET` | yes | Where agentgateway reaches Sekisho's HTTP hook, `host:port`, such as `sekisho:9080` |

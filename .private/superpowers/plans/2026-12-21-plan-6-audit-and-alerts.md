@@ -125,6 +125,7 @@ and `decisions.tsv` when this plan was written.
 | D367 | Plan 6 is split: plan 6 (audit, refusals, sessions, alerts and webhooks, export, traces) and plan 6b (money and spend) |
 | D368 | Display currency details (plan 6b builds them): one exact stored rate "1 USD = r", no derived inverse; a budget's USD limit is the floor of its display amount over the rate; shown amounts are rounded once, half up, to the ISO 4217 minor unit, after summing in micro-USD; converted figures are labelled with the rate and its date; exports stay USD; a rate or currency change is recorded with a preview of the budgets it would push over |
 | D369 | The OTLP receiver: OTLP/gRPC on the hooks' gRPC listener and OTLP/HTTP `POST /v1/traces` on the services listener (protobuf, gzip; JSON answered 415), a bearer secret made like the services secrets and rendered as the tracing policy's `backendAuth`, 8 MiB after decompression, only request spans with allow-listed attributes kept, duplicates ignored, and the gateway rendered with `randomSampling` and `parentNotSampled` true |
+| D371 | Added in Task 6 (our call, 2026-12-24): unpriced, uncounted and failed calls are rows without a cost, never 0; unknown cost parts are null; the replica that relays an answer charges it, told whom by `requestAttributes`; a `finished` measure marks complete reports; another replica keeps an incomplete one (at most 4,096) and charges it only when the relaying replica is gone (table `replicas`); charges use at most a quarter of the database pool |
 
 ## Global Constraints
 
@@ -816,7 +817,7 @@ does, so a retry can't double a charge row. Cost columns are named
 - `occurred_at` is the request's start as `record_start` saw it, else the
   charge's time.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   `a_repeated_charge_changes_nothing` (the same request ID twice → one
   row, each budget charged once, `spend_daily.calls` 1, `new` false the
   second time); `an_estimate_then_a_late_report_is_one_charge` (plan 1c's
@@ -826,16 +827,26 @@ does, so a retry can't double a charge row. Cost columns are named
   `crossings_are_reported_once` (79 % → 81 % reports 80; 81 % → 82 %
   reports none); `an_agent_key_call_names_the_agent_and_its_creator`;
   `a_delegated_call_names_the_person`.
-- [ ] **Step 2: Run** them. Expected: FAIL to compile.
-- [ ] **Step 3: Implement.** One transaction: insert into `model_call_ids`
+- [x] **Step 2: Run** them. Expected: FAIL to compile.
+- [x] **Step 3: Implement.** One transaction: insert into `model_call_ids`
   `ON CONFLICT DO NOTHING`; no row → return `new: false`; else insert the
   call, upsert `spend_daily`, charge each budget (the existing upsert) and
   collect crossings of 50, 80 and 100 % (Task 15 makes thresholds
   settable). `ratelimit.rs`'s retries stay; they are now safe.
-- [ ] **Step 4: Run** the tests, `cargo test -p sekisho-hooks`, e2e
+- [x] **Step 4: Run** the tests, `cargo test -p sekisho-hooks`, e2e
   `spend` once. PASS.
-- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(spend): one
+- [x] **Step 5: Docs** as listed. Ask, then commit `feat(spend): one
   model-call record per request, charged once (D364)`.
+
+**As built (2026-12-24):** entries `trace_id` and `on_behalf_of`, the
+`cost_*` and `status` measures and three hook headers were needed besides
+the listed ones. Cost parts are optional. Charges of one shared budget now
+queue: about 1,650 a second (4,950 before), off the request path. Edges and
+the several-replica rule: D371. A second round, at the user's request,
+closed the charging gaps with several replicas (but for a replica killed
+mid-answer: plan 8) and the undercharge of hosts that send usage in every
+chunk, and the free answers of Claude-format tools on hosts without usage. The store code was written alongside its
+tests, not before them; mutations stand in for the RED run.
 
 ---
 
@@ -1197,6 +1208,11 @@ times, in months that may have no partition: call
 
 ### Task 12: The log level, retention and legal hold (D351, D354, D360)
 
+**Left by Task 6:** `model_call_ids` (one row per model call, not
+partitioned, `occurred_at` without an index) must be cleaned too. Remove an
+ID only once its `model_calls` row is gone and no late or repeated report
+can still come, or a repeat would be charged again.
+
 **Found while writing this plan (2026-12-21):**
 `crates/sekisho-server/src/main.rs:850-852` fixes the log level with
 `with_max_level(Level::INFO)`; nothing can raise or lower it.
@@ -1258,6 +1274,10 @@ times, in months that may have no partition: call
 ---
 
 ### Task 13: Reading and exporting audit (D360, D361)
+
+**Left by Task 6:** `model_calls.input_tokens` leaves out cached tokens,
+while OpenTelemetry's `gen_ai.usage.input_tokens` includes them: the export
+adds the cache counts under that name.
 
 **Left by Task 3:** `audit.viewed` needs its own collapse key (the writer
 collapses by `(name, reason, credential id, client address, route)`; reads of

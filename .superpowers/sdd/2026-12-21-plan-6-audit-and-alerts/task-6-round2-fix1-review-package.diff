@@ -1,0 +1,1262 @@
+ crates/sekisho-e2e/tests/hosts.rs        |  17 +++
+ crates/sekisho-gateway/src/render/mod.rs |   5 +-
+ crates/sekisho-hooks/Cargo.toml          |   2 +-
+ crates/sekisho-hooks/src/ratelimit.rs    |  80 +++++++++++---
+ crates/sekisho-hooks/src/tally.rs        | 148 +++++++++++++++++++-------
+ crates/sekisho-hooks/tests/ratelimit.rs  | 174 ++++++++++++++++++++++++++++++-
+ crates/sekisho-server/Cargo.toml         |   1 +
+ crates/sekisho-server/src/main.rs        |  65 ++++++++++--
+ docs/budgets-and-spend.md                |  20 +++-
+ docs/running.md                          |  13 +--
+ 10 files changed, 449 insertions(+), 76 deletions(-)
+diff --git a/crates/sekisho-e2e/tests/hosts.rs b/crates/sekisho-e2e/tests/hosts.rs
+index 4435bb4..0f28a29 100644
+--- a/crates/sekisho-e2e/tests/hosts.rs
++++ b/crates/sekisho-e2e/tests/hosts.rs
+@@ -386,20 +386,37 @@ async fn a_stream_without_usage_is_charged_an_estimate() {
+         "{text}"
+     );
+     let answer: i64 = deltas(&text).iter().map(|d| count_text(d) as i64).sum();
+     assert_eq!(deltas(&text).len(), 20, "{text}");
+     // agentgateway reports nothing, so Sekisho charges an estimate once the
+     // stream has ended: agentgateway's count of the prompt at $1 and the
+     // answer's o200k tokens at $2, never the prompt alone.
+     assert_eq!(charged(&budget).await, CHAT_PROMPT + 2 * answer);
+ }
+ 
++/// The same host with a client that speaks Messages, as Claude Code does.
++/// agentgateway has no usage to translate and writes zeros in its place,
++/// which mustn't make the answer free.
++#[tokio::test]
++#[ignore]
++async fn a_translated_stream_without_usage_is_charged_an_estimate() {
++    ensure_hosts().await;
++    let (env, _, token, budget) = cloud_env("no-usage-messages", &[MISTRAL], "anthropic").await;
++    let request = messages_request(&env, &token, MISTRAL, 20, 0, true);
++    let text = read_stream(request.header("x-mock-usage", "none")).await;
++    assert!(text.contains("message_stop"), "{text}");
++    assert!(text.contains("\"output_tokens\":0"), "{text}");
++    assert_eq!(deltas(&text).len(), 20, "{text}");
++    let answer: i64 = deltas(&text).iter().map(|d| count_text(d) as i64).sum();
++    assert_eq!(charged(&budget).await, CHAT_PROMPT + 2 * answer);
++}
++
+ #[tokio::test]
+ #[ignore]
+ async fn the_gemini_route_reaches_gemini() {
+     ensure_hosts().await;
+     let (env, _, token, budget) = cloud_env("gemini", &[GEMINI], "openai").await;
+     let before = mock_requests().await.len();
+     let answer = ok(gemini_request(
+         &env,
+         &token,
+         &format!("{GEMINI}:generateContent"),
+diff --git a/crates/sekisho-gateway/src/render/mod.rs b/crates/sekisho-gateway/src/render/mod.rs
+index 4f5564a..16ee069 100644
+--- a/crates/sekisho-gateway/src/render/mod.rs
++++ b/crates/sekisho-gateway/src/render/mod.rs
+@@ -349,22 +349,23 @@ const RECORD_ENTRIES: [(&str, &str); 6] = [
+     ("session", "default(extauthz.session, \"\")"),
+     ("user_agent", "default(extauthz.user_agent, \"\")"),
+     ("trace_id", "default(extauthz.trace_id, \"\")"),
+     ("on_behalf_of", "default(extauthz.on_behalf_of, \"\")"),
+ ];
+ 
+ /// Who a request is charged to, for the stream hook: what the descriptors
+ /// say, under the same names. The replica that relays an answer can then
+ /// charge for it when agentgateway's report went to another replica, or
+ /// never comes. agentgateway leaves out what it can't evaluate and logs it
+-/// each time, so each has a default; the hook charges nothing without a
+-/// person and the charge secret.
++/// each time, so whatever a request may lack has a default. `env` needs none:
++/// `extAuthz`, which runs first, refuses a path that doesn't name one. The hook
++/// charges nothing without a person and the charge secret.
+ fn caller_attributes(charge_secret: &str) -> Value {
+     let mut attributes = json!({
+         // From the path: the descriptors' `metadata` is set after the hook.
+         "env": ENV_FROM_PATH,
+         "key": "default(extauthz.key, \"\")",
+         "person": "default(extauthz.person, \"\")",
+         "secret": cel_string(charge_secret),
+         "model": "default(llm.requestModel, \"\")",
+     });
+     for (name, value) in RECORD_ENTRIES {
+diff --git a/crates/sekisho-hooks/Cargo.toml b/crates/sekisho-hooks/Cargo.toml
+index 774677a..0a2a1da 100644
+--- a/crates/sekisho-hooks/Cargo.toml
++++ b/crates/sekisho-hooks/Cargo.toml
+@@ -29,12 +29,12 @@ tracing = { workspace = true }
+ url = { workspace = true }
+ 
+ [dev-dependencies]
+ jsonwebtoken = { workspace = true }
+ reqwest = { workspace = true, features = ["json"] }
+ sekisho-catalog = { workspace = true }
+ sekisho-testkit = { workspace = true }
+ tower = { workspace = true, features = ["util"] }
+ sqlx = { workspace = true }
+ time = { workspace = true, features = ["macros"] }
+-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
++tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
+ tokio-stream = { workspace = true, features = ["net"] }
+diff --git a/crates/sekisho-hooks/src/ratelimit.rs b/crates/sekisho-hooks/src/ratelimit.rs
+index 65a9f10..618a1ae 100644
+--- a/crates/sekisho-hooks/src/ratelimit.rs
++++ b/crates/sekisho-hooks/src/ratelimit.rs
+@@ -101,24 +101,30 @@ pub const FALLBACK_LOOK: Duration = Duration::from_secs(30);
+ 
+ /// The most reports `sekisho serve` keeps so at once, each a few KB. One more
+ /// is looked at once, there and then.
+ pub const FALLBACKS_MAX: usize = 4_096;
+ 
+ /// How long after it last said so a Sekisho counts as running. `sekisho serve`
+ /// says so every few seconds, so this allows for a database that is slow or
+ /// away for a while.
+ pub const REPLICA_GONE: Duration = Duration::from_secs(60);
+ 
+-/// The longest a report is kept for a Sekisho that runs and yet never records
+-/// the request, as one whose gateway still has an older config may not. By
+-/// then a stream that stalled has been charged too.
+-const FALLBACK_MAX: Duration = STALLED.saturating_add(Duration::from_secs(5 * 60));
++/// The longest a report is kept that says it comes from an older config, for
++/// a Sekisho that runs and yet never records the request: such a config may
++/// not tell it whom to charge. By then a stream that stalled has been charged
++/// too.
++const FALLBACK_MAX_OLDER: Duration = STALLED.saturating_add(Duration::from_secs(5 * 60));
++
++/// The longest any other report is kept so. That Sekisho charges the request
++/// when the answer ends, however long it streams, unless its database failed
++/// it then: this only keeps a report from staying for good.
++const FALLBACK_MAX: Duration = Duration::from_secs(24 * 60 * 60);
+ 
+ /// Where agentgateway puts what the rendered config tells the stream hook of
+ /// a request.
+ const ATTRIBUTES: &str = "envoy.filters.http.ext_proc";
+ 
+ /// What agentgateway tells the stream hook besides the message itself, by the
+ /// name of the filter it is for.
+ pub(crate) type Attributes = HashMap<String, prost_types::Struct>;
+ 
+ /// The measures a charge is made from when a request ends. All of them are 0
+@@ -296,20 +302,28 @@ impl Report {
+     }
+ 
+     /// The answer's status, which agentgateway knows when the request ends:
+     /// it is 0 on the request-side call.
+     fn status(&self) -> Option<u16> {
+         u16::try_from(self.count(Measure::Status))
+             .ok()
+             .filter(|status| *status > 0)
+     }
+ 
++    /// What agentgateway says the counts cost by its catalog, and each part of
++    /// it. `None` without a price for the model.
++    fn catalog_cost(&self) -> Option<(MicroUsd, PartSpend)> {
++        let total = i64::try_from(self.count(Measure::Catalog)).ok()?;
++        let parts = self.catalog_parts(&self.prompt()).unwrap_or_default();
++        (total > 0).then_some((MicroUsd(total), parts))
++    }
++
+     /// What agentgateway says each part of the catalog cost came to. `None`
+     /// when it says nothing of them. A cache part has a cost of its own only
+     /// where the provider gave a count and the catalog a price; without any
+     /// tokens it cost nothing either way.
+     fn catalog_parts(&self, prompt: &PromptTokens) -> Option<PartSpend> {
+         let part = |measure| {
+             let cost = i64::try_from(*self.counts.get(&measure)?).ok()?;
+             Some(MicroUsd(cost))
+         };
+         let cache = |tokens, measure| match tokens {
+@@ -403,21 +417,21 @@ impl Charger {
+                     None => report.count(Measure::Prompt),
+                     Some(_) => 0,
+                 },
+                 ..PromptTokens::default()
+             };
+             if self.watch(&report.request, self.start(&report.caller, prompt, false)) {
+                 return;
+             }
+             if status.is_some() {
+                 let start = self.start(&report.caller, prompt, true);
+-                self.record_incomplete(&report.request, start, status).await;
++                self.record_incomplete(&report, start).await;
+             } else if !report.request.is_empty() {
+                 // Another Sekisho's stream hook has it, or it is gone: a
+                 // stream that ends early can't be estimated here.
+                 tracing::debug!(
+                     payer = %report.caller.payer, model = report.caller.model,
+                     "no tally here for a request's start"
+                 );
+             }
+         } else if let Some(output) = self.complete(&report) {
+             let Some((started, tally)) = self.tallies.reported(&report.request) else {
+@@ -442,24 +456,25 @@ impl Charger {
+             {
+                 self.warn_unpriced(&start);
+             }
+             self.record(&report.request, &start, pricing.as_ref(), status, priced)
+                 .await;
+         } else {
+             // A response-side call without the last output count: its counts
+             // replace the prompt count, and the stream's end decides.
+             let mut start = self.start(&report.caller, report.prompt(), true);
+             start.output = report.counts.get(&Measure::Output).copied();
++            start.catalog = report.catalog_cost();
+             if self.watch(&report.request, start.clone()) {
+                 return;
+             }
+-            self.record_incomplete(&report.request, start, status).await;
++            self.record_incomplete(&report, start).await;
+         }
+     }
+ 
+     /// The answer's output count, if `report` has the last there is. A Claude
+     /// stream that ended without `message_delta` is reported with
+     /// `message_start`'s, and a host's running usage at its first.
+     fn complete(&self, report: &Report) -> Option<u64> {
+         let output = *report.counts.get(&Measure::Output)?;
+         let last = match report.counts.get(&Measure::Finished) {
+             // Only a buffered answer is reported with its status, and whole.
+@@ -470,60 +485,78 @@ impl Charger {
+         };
+         last.then_some(output)
+     }
+ 
+     /// Records a request that ended without all of its usage, as agentgateway
+     /// reported it in `start`, when its tally isn't here. An error is nobody's
+     /// to charge, and a request without an ID is known to no one else: both
+     /// are recorded at once. Any other is kept, since the Sekisho that relayed
+     /// the answer knows more and the first to record a request is the one that
+     /// counts.
+-    async fn record_incomplete(&self, id: &str, start: Start, status: Option<u16>) {
++    async fn record_incomplete(&self, report: &Report, start: Start) {
++        let (id, status) = (report.request.as_str(), report.status());
+         if status.is_some_and(is_error) {
+             self.record_unbilled(id, &start, status).await;
+             return;
+         }
+         let relayed_by = id.get(..REPLICA_DIGITS).unwrap_or_default();
+         // Its own tally may have been dropped; there is no one to wait for.
+         if relayed_by.is_empty() || relayed_by == self.tallies.replica() {
+             self.record_estimate(id, &start, status, None).await;
+             return;
+         }
+         let room = Arc::clone(&self.fallbacks.room).try_acquire_owned().ok();
++        // Only an older config doesn't say whether the answer finished.
++        let longest = match report.counts.get(&Measure::Finished) {
++            Some(_) => FALLBACK_MAX,
++            None => FALLBACK_MAX_OLDER,
++        };
+         // On a task of its own, which holds only what it needs of the call.
+         let (charger, id) = (self.clone(), id.to_owned());
+         self.drain.spawn_charge(async move {
+-            if charger.left_to_us(&id, room).await {
++            if charger.left_to_us(&id, room, longest).await {
+                 charger.record_estimate(&id, &start, status, None).await;
+             }
+         });
+     }
+ 
+     /// Waits until the request `id` is recorded, or the Sekisho that relayed
+     /// it is gone: whether it is this one's to charge. While this one stops,
+     /// or without `room` to wait in, it looks once: what another that runs
+-    /// will charge is left to it.
+-    async fn left_to_us(&self, id: &str, room: Option<OwnedSemaphorePermit>) -> bool {
++    /// will charge is left to it. After `longest` it waits no more.
++    async fn left_to_us(
++        &self,
++        id: &str,
++        room: Option<OwnedSemaphorePermit>,
++        longest: Duration,
++    ) -> bool {
+         let relayed_by = id.get(..REPLICA_DIGITS).unwrap_or_default();
+         let since = Instant::now();
+         let stopping = self.drain.streams_ending();
+         tokio::pin!(stopping);
+         let mut missed = false;
+         loop {
+             let last_look = room.is_none()
+                 || tokio::select! {
+                     biased;
+                     _ = &mut stopping => true,
+                     () = tokio::time::sleep(self.fallbacks.look) => false,
+                 };
+-            let state = self.store.call_state(id, relayed_by, REPLICA_GONE).await;
+-            let overdue = since.elapsed() >= FALLBACK_MAX;
++            let look = || self.store.call_state(id, relayed_by, REPLICA_GONE);
++            // Nothing puts right what the last look gets wrong, so a database
++            // error doesn't decide it: the other may yet charge more.
++            let state = if last_look {
++                retried(look).await
++            } else {
++                look().await
++            };
++            let overdue = since.elapsed() >= longest;
+             match state {
+                 Ok(CallState::Recorded) => return false,
+                 Ok(CallState::Expected) if last_look => return false,
+                 Ok(CallState::Expected) if !overdue => missed = false,
+                 Ok(CallState::Lost) if !last_look && !missed => missed = true,
+                 // Charging tries again, and changes nothing if it is recorded.
+                 Err(error) if !last_look && !overdue => {
+                     tracing::warn!(request = id, %error, "looking for a request's record failed");
+                 }
+                 _ => return true,
+@@ -591,20 +624,21 @@ impl Charger {
+     }
+ 
+     /// A request of `caller`'s, with the names as they are now.
+     fn start(&self, caller: &Caller, prompt: PromptTokens, from_response: bool) -> Start {
+         Start {
+             payer: caller.payer.clone(),
+             env: caller.env.clone(),
+             model: caller.model.clone(),
+             prompt,
+             output: None,
++            catalog: None,
+             from_response,
+             context: self.context(caller),
+         }
+     }
+ 
+     /// Whom and what the record of the request names, as the cache has them.
+     /// A name it doesn't have is left out, never the charge.
+     fn context(&self, caller: &Caller) -> CallContext {
+         let person = caller.payer.person;
+         // An agent key's creator, should the gateway still run a config that
+@@ -775,21 +809,22 @@ impl Charger {
+                     payer = %start.payer, model = start.model, %error,
+                     "spend not recorded: reading the model's prices failed"
+                 );
+             })
+     }
+ 
+     /// Records a request agentgateway didn't completely report and charges its
+     /// estimate: the prompt plus the tallied answer, scaled for Claude, at the
+     /// admin's prices or else Sekisho's copy of agentgateway's catalog. The
+     /// provider's own counts win where the hook saw them. Of an answer that
+-    /// broke off, the largest count anyone gave is the nearest.
++    /// broke off, the largest count anyone gave is the nearest. Without a price
++    /// for the model here, the charge is what agentgateway's report came to.
+     async fn record_estimate(
+         &self,
+         request: &str,
+         start: &Start,
+         status: Option<u16>,
+         tally: Option<Tally>,
+     ) {
+         let (payer, model) = (&start.payer, start.model.as_str());
+         let Ok(pricing) = self.pricing(start).await else {
+             return;
+@@ -813,28 +848,39 @@ impl Charger {
+                     .max(answer_tokens(answer_o200k, model)),
+             };
+         }
+         let rates = pricing.as_ref().and_then(|p| match p.prices {
+             Some(prices) => Some((prices.rates(p.cache), PricedBy::Admin)),
+             None => {
+                 let rates = catalog::rates(p.catalog_key.as_deref()?, p.cache, model)?;
+                 Some((rates, PricedBy::Catalog))
+             }
+         });
+-        let priced = match rates {
++        let priced = match (rates, start.catalog) {
+             // Answered, but nobody gave a count: what it cost isn't known,
+             // which isn't a cost of 0.
+-            Some(_) if prompt == PromptTokens::default() && output == 0 => {
++            (Some(_), _) if prompt == PromptTokens::default() && output == 0 => {
+                 Priced::unpriced(Tokens::default(), true)
+             }
+-            Some((rates, priced_by)) => Priced::at(&rates, &prompt, output, priced_by, estimated),
+-            None => {
++            (Some((rates, priced_by)), _) => {
++                Priced::at(&rates, &prompt, output, priced_by, estimated)
++            }
++            (None, Some((total, spend))) => Priced {
++                tokens: tokens(&prompt, output),
++                spend,
++                total,
++                priced_by: PricedBy::Catalog,
++                // The report may have come before the last of the answer: its
++                // cost is then of a part, and no exact figure.
++                estimated: estimated || (start.prompt, start.output) != (prompt, Some(output)),
++            },
++            (None, None) => {
+                 self.warn_unpriced(start);
+                 Priced::unpriced(tokens(&prompt, output), estimated)
+             }
+         };
+         let (micro_usd, priced_by) = (priced.total.0, priced.priced_by.as_str());
+         if self
+             .record(request, start, pricing.as_ref(), status, priced)
+             .await
+         {
+             tracing::info!(
+diff --git a/crates/sekisho-hooks/src/tally.rs b/crates/sekisho-hooks/src/tally.rs
+index 3fb8e6d..224c443 100644
+--- a/crates/sekisho-hooks/src/tally.rs
++++ b/crates/sekisho-hooks/src/tally.rs
+@@ -22,22 +22,23 @@
+ //! database takes each ID once, whoever comes first.
+ 
+ use std::collections::HashMap;
+ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+ use std::time::{Duration, Instant};
+ 
+ use rand::TryRng;
+ use rand::rngs::SysRng;
+ use sekisho_core::audit::{Actor, EnvRef};
+ use sekisho_core::coding_tool::ToolInfo;
++use sekisho_core::money::MicroUsd;
+ use sekisho_core::names::EnvName;
+-use sekisho_core::pricing::PromptTokens;
++use sekisho_core::pricing::{PartSpend, PromptTokens};
+ use serde_json::Value;
+ use time::OffsetDateTime;
+ use tokio::sync::Notify;
+ 
+ use crate::ratelimit::Payer;
+ use crate::tokens::count_text;
+ 
+ /// A tally nobody watches, untouched for this long, is dropped: no charge
+ /// came for it. Measured from the last change, so a long stream keeps it.
+ /// An estimated request's ID is remembered this long, so a report after the
+@@ -89,33 +90,52 @@ pub struct ProviderUsage {
+     pub output: Option<u64>,
+     /// The output count in Anthropic's `message_start`. agentgateway
+     /// reports it as the output when a stream ends without `message_delta`
+     /// (the provider failed mid-answer), so a report of it is stale.
+     pub start_output: Option<u64>,
+     /// The answer reached its end, so the counts are its last ones. Gemini
+     /// and some hosts send the counts so far with every chunk.
+     pub finished: bool,
+ }
+ 
++impl ProviderUsage {
++    /// Takes the counts of one usage event. A prompt count of 0 is none. An
++    /// output count of 0 is one only where the prompt was counted: in an
++    /// answer it translated, agentgateway writes zeros all through for a
++    /// provider that counted nothing.
++    fn count(&mut self, prompt: PromptTokens, output: Option<u64>) {
++        if prompt.input > 0 {
++            self.prompt = Some(prompt);
++        }
++        if output.is_some_and(|tokens| tokens > 0) || (output.is_some() && self.prompt.is_some()) {
++            self.output = output;
++        }
++    }
++}
++
+ /// What agentgateway reported of a request that has no output count yet:
+ /// whom to charge, for which model, and the prompt (or, from a response-side
+ /// call without the output count, every count it had).
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct Start {
+     /// Whom the request is charged to.
+     pub payer: Payer,
+     pub env: EnvName,
+     pub model: String,
+     pub prompt: PromptTokens,
+     /// The output count of a report that wasn't complete: the answer has at
+     /// least as many.
+     pub output: Option<u64>,
++    /// What agentgateway's catalog made of the counts here, and its parts, if
++    /// it has a price. It goes by the model that answered, so it can know one
++    /// that Sekisho doesn't find by the name asked for.
++    pub catalog: Option<(MicroUsd, PartSpend)>,
+     /// The counts came from a response-side call (the provider's, through
+     /// agentgateway), which a request-side prompt count never replaces.
+     pub from_response: bool,
+     /// Who and what the record of the call names. The first start's stays:
+     /// it is how things were when the request began.
+     pub context: CallContext,
+ }
+ 
+ /// What the record of a model call says besides its figures (D364): read
+ /// when Sekisho first hears of the request, since a name, a label or the
+@@ -545,104 +565,96 @@ fn read_line(line: &[u8], usage: &mut ProviderUsage) -> u64 {
+ 
+ /// An ID for a request, 32 lowercase hex digits.
+ pub(crate) fn request_id() -> String {
+     let mut bytes = [0u8; 16];
+     SysRng
+         .try_fill_bytes(&mut bytes)
+         .expect("the operating system's random number generator failed");
+     bytes.iter().map(|b| format!("{b:02x}")).collect()
+ }
+ 
+-/// Reads a provider's usage event into `usage`. A prompt count of 0 (an
+-/// empty start from a translated stream) is ignored. A cache count the event
++/// Reads a provider's usage event into `usage`. A cache count the event
+ /// doesn't give stays unknown.
+ fn provider_usage(event: &Value, usage: &mut ProviderUsage) {
+     let count = |value: &Value| value.as_u64().unwrap_or(0);
+-    let mut prompt = |input: u64, cache_read: Option<u64>, cache_write: Option<u64>| {
+-        if input > 0 {
+-            usage.prompt = Some(PromptTokens {
+-                input,
+-                cache_read,
+-                cache_write,
+-            });
+-        }
++    let prompt = |input: &Value, cache_read: &Value| PromptTokens {
++        input: count(input),
++        cache_read: cache_read.as_u64(),
++        cache_write: None,
+     };
+     // Anthropic: uncached input plus cache reads and writes.
+     let anthropic = |u: &Value| {
+-        let (read, write) = (
++        let (cache_read, cache_write) = (
+             u["cache_read_input_tokens"].as_u64(),
+             u["cache_creation_input_tokens"].as_u64(),
+         );
+-        let input = count(&u["input_tokens"]) + read.unwrap_or(0) + write.unwrap_or(0);
+-        (input, read, write)
++        PromptTokens {
++            input: count(&u["input_tokens"]) + cache_read.unwrap_or(0) + cache_write.unwrap_or(0),
++            cache_read,
++            cache_write,
++        }
+     };
+     match event["type"].as_str() {
+         Some("message_start") => {
+-            let (input, read, write) = anthropic(&event["message"]["usage"]);
+-            if input > 0 {
+-                usage.start_output = event["message"]["usage"]["output_tokens"].as_u64();
++            let u = &event["message"]["usage"];
++            let prompt = anthropic(u);
++            if prompt.input > 0 {
++                usage.start_output = u["output_tokens"].as_u64();
+             }
+-            prompt(input, read, write);
++            usage.count(prompt, None);
+         }
+         Some("message_delta") if event["usage"].is_object() => {
+-            let (input, read, write) = anthropic(&event["usage"]);
+-            prompt(input, read, write);
+-            usage.output = event["usage"]["output_tokens"].as_u64();
++            let u = &event["usage"];
++            usage.count(anthropic(u), u["output_tokens"].as_u64());
+             usage.finished = true;
+         }
+         // OpenAI Responses: input with its cached part, output with reasoning.
+         Some("response.completed" | "response.incomplete") => {
+             let u = &event["response"]["usage"];
+-            prompt(
+-                count(&u["input_tokens"]),
+-                u["input_tokens_details"]["cached_tokens"].as_u64(),
+-                None,
++            let cached = &u["input_tokens_details"]["cached_tokens"];
++            usage.count(
++                prompt(&u["input_tokens"], cached),
++                u["output_tokens"].as_u64(),
+             );
+-            usage.output = u["output_tokens"].as_u64();
+             usage.finished = true;
+         }
+         _ => {}
+     }
+     // OpenAI chat: a finish reason, then a chunk with the usage and no choice.
+     // Some hosts put the usage in the chunk that finishes, or in every one.
+     let choices = event["choices"].as_array();
+     if choices.is_some_and(|c| c.iter().any(|c| c["finish_reason"].is_string())) {
+         usage.finished = true;
+     }
+     let u = &event["usage"];
+     if u["prompt_tokens"].is_u64() {
+-        prompt(
+-            count(&u["prompt_tokens"]),
+-            u["prompt_tokens_details"]["cached_tokens"].as_u64(),
+-            None,
++        let cached = &u["prompt_tokens_details"]["cached_tokens"];
++        usage.count(
++            prompt(&u["prompt_tokens"], cached),
++            u["completion_tokens"].as_u64(),
+         );
+-        usage.output = u["completion_tokens"].as_u64();
+         if choices.is_some_and(Vec::is_empty) {
+             usage.finished = true;
+         }
+     }
+     // Gemini: in every chunk; the output is final once a candidate finished.
+     let u = &event["usageMetadata"];
+     if u.is_object() {
+-        prompt(
+-            count(&u["promptTokenCount"]),
+-            u["cachedContentTokenCount"].as_u64(),
+-            None,
+-        );
+         let finished = event["candidates"]
+             .as_array()
+             .is_some_and(|c| c.iter().any(|c| c["finishReason"].is_string()));
+         usage.finished |= finished;
+         let output = count(&u["candidatesTokenCount"]) + count(&u["thoughtsTokenCount"]);
+-        if finished || output > 0 {
+-            usage.output = Some(output);
+-        }
++        usage.count(
++            prompt(&u["promptTokenCount"], &u["cachedContentTokenCount"]),
++            (finished || output > 0).then_some(output),
++        );
+     }
+ }
+ 
+ /// Calls `found` with each piece of answer text in one event. Usage and
+ /// bookkeeping events hold none.
+ fn answer_text(event: &Value, found: &mut dyn FnMut(&str)) {
+     match &event["delta"] {
+         // Anthropic: text, thinking and tool input.
+         delta @ Value::Object(_) => {
+             for field in ["text", "thinking", "partial_json"] {
+@@ -711,20 +723,21 @@ mod tests {
+                 person: uuid::Uuid::nil(),
+                 key: EnvKeyId::parse("aaaaaaaaaaaa"),
+             },
+             env: EnvName::parse("data-team").unwrap(),
+             model: "gpt-priced".into(),
+             prompt: PromptTokens {
+                 input: prompt,
+                 ..PromptTokens::default()
+             },
+             output: None,
++            catalog: None,
+             from_response: false,
+             context: context("ada"),
+         }
+     }
+ 
+     fn context(name: &str) -> CallContext {
+         CallContext {
+             occurred_at: OffsetDateTime::UNIX_EPOCH,
+             actor: Actor::person(uuid::Uuid::nil(), name),
+             environment: EnvRef {
+@@ -1274,20 +1287,77 @@ mod tests {
+         ];
+         for (events, want) in cases {
+             let mut answer = AnswerText::default();
+             for json in events {
+                 answer.push(&event(json));
+             }
+             assert_eq!(answer.usage(), want, "{events:?}");
+         }
+     }
+ 
++    /// A host that reports no usage, to a client of another format:
++    /// agentgateway fills the last event it has to write with zeros. No answer
++    /// has a prompt of 0 tokens, so those are no counts, and the text counts.
++    #[test]
++    fn zeros_all_through_are_no_counts() {
++        let ended = ProviderUsage {
++            finished: true,
++            ..ProviderUsage::default()
++        };
++        for events in [
++            // To a Messages client, from Chat Completions and from Responses.
++            &[
++                r#"{"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}}}"#,
++                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":0,"output_tokens":0}}"#,
++            ][..],
++            &[
++                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}"#,
++            ],
++            // The other formats, should a host or a translation do the same.
++            &[
++                r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
++                r#"{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}"#,
++            ],
++            &[
++                r#"{"type":"response.completed","response":{"usage":{"input_tokens":0,"output_tokens":0}}}"#,
++            ],
++            &[r#"{"type":"response.completed","response":{"usage":null}}"#],
++            &[
++                r#"{"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0}}"#,
++            ],
++        ] {
++            let mut answer = AnswerText::default();
++            for json in events {
++                answer.push(&event(json));
++            }
++            assert_eq!(answer.usage(), ended, "{events:?}");
++        }
++        // Zeros take nothing back, and after a real prompt count they are the
++        // provider's: an answer without a token.
++        let mut answer = AnswerText::default();
++        for json in [
++            r#"{"choices":[{"delta":{"content":"a"}}],"usage":{"prompt_tokens":9,"completion_tokens":4}}"#,
++            r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9}}"#,
++        ] {
++            answer.push(&event(json));
++        }
++        assert_eq!(answer.usage().output, Some(4));
++        let mut answer = AnswerText::default();
++        for json in [
++            r#"{"type":"message_start","message":{"usage":{"input_tokens":30,"output_tokens":1}}}"#,
++            r#"{"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":0}}"#,
++        ] {
++            answer.push(&event(json));
++        }
++        assert_eq!(answer.usage().output, Some(0));
++    }
++
+     /// A response-side call's counts (the provider's, from agentgateway)
+     /// beat the request-side call's prompt count, whichever is handled last.
+     #[tokio::test]
+     async fn a_request_side_start_never_replaces_reported_counts() {
+         let tallies = Tallies::new();
+         let reported = Start {
+             output: Some(1),
+             prompt: PromptTokens {
+                 input: 1_000,
+                 cache_read: Some(600),
+diff --git a/crates/sekisho-hooks/tests/ratelimit.rs b/crates/sekisho-hooks/tests/ratelimit.rs
+index d322ff2..bde3b11 100644
+--- a/crates/sekisho-hooks/tests/ratelimit.rs
++++ b/crates/sekisho-hooks/tests/ratelimit.rs
+@@ -108,21 +108,22 @@ impl Rig {
+ }
+ 
+ async fn rig() -> Rig {
+     rig_waiting(Duration::from_millis(300)).await
+ }
+ 
+ /// A rig whose charger waits `tally_wait`, after a stream ends, for
+ /// agentgateway's report before it estimates. Its models:
+ /// `claude-priced` (Anthropic, 3 / 15 USD per million tokens), `gpt-priced`
+ /// (OpenAI, 3 / 15), `claude-fable-5` (Anthropic, no admin price; 10 /
+-/// 50 in the catalog) and `qwen3` (an OpenAI-compatible host, 1 / 2).
++/// 50 in the catalog), `claude-newest` (Anthropic, no price that Sekisho
++/// knows) and `qwen3` (an OpenAI-compatible host, 1 / 2).
+ async fn rig_waiting(tally_wait: Duration) -> Rig {
+     let (store, secret_box) = sekisho_testkit::store().await;
+     for (provider, kind, base_url) in [
+         ("anthropic", ProviderKind::Anthropic, None),
+         ("openai", ProviderKind::OpenAi, None),
+         (
+             "qwen-host",
+             ProviderKind::OpenAiCompatible,
+             Some("http://mock:8000/v1"),
+         ),
+@@ -132,20 +133,21 @@ async fn rig_waiting(tally_wait: Duration) -> Rig {
+             // `mock` doesn't resolve.
+             allow_private_network: base_url.is_some(),
+             ..NewProvider::keyed(name, kind, base_url.map(Into::into), "k")
+         };
+         store.create_provider(&secret_box, new).await.unwrap();
+     }
+     for (model, provider, prices) in [
+         ("claude-priced", "anthropic", Some((3, 15))),
+         ("gpt-priced", "openai", Some((3, 15))),
+         ("claude-fable-5", "anthropic", None),
++        ("claude-newest", "anthropic", None),
+         ("qwen3", "qwen-host", Some((1, 2))),
+     ] {
+         let usd = |n: i64| MicroUsd(n * 1_000_000);
+         store
+             .create_model(NewModel {
+                 name: ModelName::parse(model).unwrap(),
+                 provider: ProviderName::parse(provider).unwrap(),
+                 input_price: prices.map(|(input, _)| usd(input)),
+                 output_price: prices.map(|(_, output)| usd(output)),
+                 cache_read_price: None,
+@@ -959,20 +961,100 @@ async fn a_stop_charges_the_reports_still_kept() {
+         .await
+         .unwrap();
+     let drained = stopping
+         .drain
+         .run(Duration::ZERO, Duration::from_millis(250))
+         .await;
+     assert_eq!(drained.charges_left, 0);
+     assert_eq!(spent(&rig).await, [MicroUsd(9_600); 3]);
+ }
+ 
++/// A last look that fails is taken again: the database being away for a
++/// moment doesn't mean the other replica is gone.
++#[tokio::test]
++async fn a_failed_last_look_is_taken_again() {
++    let rig = rig().await;
++    let payer = (rig.key.clone(), rig.person.clone());
++    let payer = (payer.0.as_str(), payer.1.as_str());
++    let hour = Duration::from_secs(60 * 60);
++    let mut stopping = rig.replica(Fallbacks::new(hour, 100)).await;
++    let id = rig.tallies.open();
++    stopping
++        .rls
++        .should_rate_limit(req(payer, "gpt-priced", &id, &[("input", 1_000)]))
++        .await
++        .unwrap();
++    tokio::time::sleep(Duration::from_millis(100)).await;
++    let rename = async |from: &str, to: &str| {
++        let sql = format!("alter table {from} rename to {to}");
++        sqlx::query(sqlx::AssertSqlSafe(sql))
++            .execute(rig.store.pool())
++            .await
++            .unwrap();
++    };
++    rename("replicas", "replicas_away").await;
++    let (drained, ()) = tokio::join!(
++        stopping.drain.run(Duration::ZERO, Duration::from_secs(5)),
++        async {
++            tokio::time::sleep(Duration::from_millis(50)).await;
++            rename("replicas_away", "replicas").await;
++        }
++    );
++    assert_eq!(drained.charges_left, 0);
++    // Left to the replica that relays the answer, which still runs.
++    assert_eq!(settled(&rig).await, [MicroUsd(0); 3]);
++    assert!(recorded(&rig, 0).await.is_empty());
++}
++
++/// An answer can stream for hours, with a host's first running count reported
++/// long before: while its replica runs, the report is kept. Only a gateway
++/// with an older config, which doesn't have the stream hook told whom to
++/// charge, leaves a replica that runs with nothing to record.
++#[tokio::test]
++async fn a_report_is_kept_as_long_as_its_replica_may_charge_it() {
++    let rig = rig().await;
++    let payer = (rig.key.clone(), rig.person.clone());
++    let payer = (payer.0.as_str(), payer.1.as_str());
++    let mut other = rig.replica(Fallbacks::new(FALLBACK, 100)).await;
++    let (streaming, older) = (rig.tallies.open(), rig.tallies.open());
++    let running = [("input", 1_000), ("output", 1), ("finished", 0)];
++    let no_usage = [("prompt", 0), ("status", 200)];
++    let pass = async |time| {
++        tokio::time::pause();
++        tokio::time::advance(time).await;
++        tokio::time::resume();
++        // Two looks.
++        tokio::time::sleep(FALLBACK * 2 + Duration::from_millis(500)).await;
++    };
++    for (request, measures) in [(&streaming, &running[..]), (&older, &no_usage[..])] {
++        other
++            .rls
++            .should_rate_limit(req(payer, "gpt-priced", request, measures))
++            .await
++            .unwrap();
++    }
++    tokio::time::sleep(Duration::from_millis(200)).await;
++    let hour = Duration::from_secs(60 * 60);
++    pass(hour + hour / 6).await;
++    let rows = recorded(&rig, 1).await;
++    assert_eq!(rows.len(), 1, "{rows:#?}");
++    assert_eq!(rows[0]["request_id"], json!(older));
++    // Not for ever: that replica may have failed to write it.
++    pass(24 * hour).await;
++    let rows = recorded(&rig, 2).await;
++    assert_eq!(rows[1]["request_id"], json!(streaming));
++    assert_eq!(
++        pick(&rows[1], &["output_tokens", "cost_total", "estimated"]),
++        [json!(1), json!(3_015), json!(true)]
++    );
++}
++
+ /// Only so many reports are kept: one more is charged at once, unless its
+ /// replica is there to do it.
+ #[tokio::test]
+ async fn a_report_there_is_no_room_for_is_charged_at_once() {
+     let mut rig = rig().await;
+     let payer = (rig.key.clone(), rig.person.clone());
+     let payer = (payer.0.as_str(), payer.1.as_str());
+     let hour = Duration::from_secs(60 * 60);
+     let mut full = rig.replica(Fallbacks::new(hour, 1)).await;
+     let expected = rig.tallies.open();
+@@ -1171,20 +1253,110 @@ async fn a_running_count_gives_way_to_the_streams_last() {
+     rig.tallies.set_usage(&id, answer.usage());
+     rig.tallies.finish(&id);
+     spent_becomes(&rig, MicroUsd(3_300)).await;
+     let rows = recorded(&rig, 1).await;
+     assert_eq!(
+         pick(&rows[0], &["output_tokens", "cost_total", "estimated"]),
+         [json!(20), json!(3_300), json!(false)]
+     );
+ }
+ 
++/// agentgateway prices the model that answered, which can be a name of its
++/// own: Sekisho's copy of the catalog may not have the one asked for. What
++/// agentgateway's report came to is then charged, and never in place of a
++/// fuller figure. The record says when it is only part of the cost.
++#[tokio::test]
++async fn a_report_agentgateway_priced_is_never_free() {
++    // What each part of a request with these many answer tokens costs at
++    // agentgateway's $10 / $50.
++    let report = |output: u64, finished| {
++        [
++            ("input", 1_000),
++            ("output", output),
++            ("catalog", 10_000 + 50 * output),
++            ("cost_input", 10_000),
++            ("cost_output", 50 * output),
++            ("finished", finished),
++        ]
++    };
++    for (model, reported, total, output_cost, estimated) in [
++        // In our copy of the catalog: the last counts, at its prices.
++        ("claude-fable-5", 1, 11_000, 1_000, false),
++        // Not in it: what the first chunk came to, a part of the whole.
++        ("claude-newest", 1, 10_050, 50, true),
++        // Not in it either, but the first count was the last too.
++        ("claude-newest", 20, 11_000, 1_000, false),
++    ] {
++        let mut rig = rig().await;
++        let key = (rig.key.clone(), rig.person.clone());
++        let key = (key.0.as_str(), key.1.as_str());
++        let id = tally(&rig, 200, 20);
++        for request in [
++            start(key, model, &id, 1_000),
++            req(key, model, &id, &report(reported, 0)),
++        ] {
++            rig.rls.should_rate_limit(request).await.unwrap();
++        }
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        let usage = ProviderUsage {
++            prompt: Some(PromptTokens {
++                input: 1_000,
++                ..PromptTokens::default()
++            }),
++            output: Some(20),
++            start_output: None,
++            finished: true,
++        };
++        rig.tallies.set_usage(&id, usage);
++        rig.tallies.finish(&id);
++        spent_becomes(&rig, MicroUsd(total)).await;
++        let rows = recorded(&rig, 1).await;
++        assert_eq!(
++            pick(
++                &rows[0],
++                &[
++                    "output_tokens",
++                    "cost_input",
++                    "cost_output",
++                    "cost_total",
++                    "priced_by",
++                    "estimated"
++                ]
++            ),
++            [
++                json!(20),
++                json!(10_000),
++                json!(output_cost),
++                json!(total),
++                json!("catalog"),
++                json!(estimated)
++            ],
++            "{model}, first reported at {reported}"
++        );
++    }
++
++    // Kept for a Sekisho that is gone, it costs what it says.
++    let mut rig = rig().await;
++    let key = (rig.key.clone(), rig.person.clone());
++    let key = (key.0.as_str(), key.1.as_str());
++    rig.rls
++        .should_rate_limit(req(key, "claude-newest", NOWHERE, &report(1, 0)))
++        .await
++        .unwrap();
++    spent_becomes(&rig, MicroUsd(10_050)).await;
++    let rows = recorded(&rig, 1).await;
++    assert_eq!(
++        pick(&rows[0], &["output_tokens", "priced_by", "estimated"]),
++        [json!(1), json!("catalog"), json!(true)]
++    );
++}
++
+ /// A report that says the answer ended is charged at once, as is one from a
+ /// gateway whose config doesn't say, and one of a buffered answer, which is
+ /// always whole.
+ #[tokio::test]
+ async fn a_report_of_an_answer_that_ended_is_charged_at_once() {
+     let mut rig = rig().await;
+     let key = (rig.key.clone(), rig.person.clone());
+     let key = (key.0.as_str(), key.1.as_str());
+     for (n, last) in [
+         &[("finished", 1)][..],
+diff --git a/crates/sekisho-server/Cargo.toml b/crates/sekisho-server/Cargo.toml
+index 831c7f9..c3fd1fb 100644
+--- a/crates/sekisho-server/Cargo.toml
++++ b/crates/sekisho-server/Cargo.toml
+@@ -49,10 +49,11 @@ tonic = { workspace = true }
+ tracing = { workspace = true }
+ tracing-subscriber = { workspace = true }
+ url = { workspace = true }
+ uuid = { workspace = true, features = ["serde", "v4"] }
+ 
+ [dev-dependencies]
+ reqwest = { workspace = true, features = ["form", "json"] }
+ sekisho-testkit = { workspace = true }
+ sha2 = { workspace = true }
+ sqlx = { workspace = true }
++tokio = { workspace = true, features = ["test-util"] }
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index 5e1f157..ba40de6 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -1130,21 +1130,27 @@ async fn serve() -> anyhow::Result<()> {
+     });
+     let services = axum::serve(services_listener.tap_io(|tcp| no_delay(tcp)), services)
+         .with_graceful_shutdown(stopped.stopped());
+     // The gRPC hooks keep serving through the drain: running streams relay
+     // their answers, and those that finish report their usage here. Only
+     // then do they stop.
+     let grace = config.shutdown_grace;
+     let audit_at_stop = audit.clone();
+     // Other Sekishos leave the requests this one relays to it while it says
+     // it runs (D364).
+-    let running = tokio::spawn(say_running(replicas.clone(), replica.clone()));
++    let running = tokio::spawn({
++        let (replicas, replica) = (replicas.clone(), replica.clone());
++        say_running(move || {
++            let (replicas, replica) = (replicas.clone(), replica.clone());
++            async move { replicas.renew_replica(&replica).await }
++        })
++    });
+     let drained = async move {
+         stopped.stopped().await;
+         // Streams, their charges and the audit records they leave all fit in
+         // this one budget, so a stop is no longer than before the audit log.
+         let budget_ends = tokio::time::Instant::now() + grace + DRAIN_ENDING + CHARGE_WAIT;
+         tracing::info!(?grace, "waiting for running streams");
+         let left = drain.run(grace, CHARGE_WAIT).await;
+         // This one charges nothing more. Without the word, others find out a
+         // minute later.
+         running.abort();
+@@ -1208,32 +1214,46 @@ async fn serve() -> anyhow::Result<()> {
+ const CHARGE_WAIT: Duration = TALLY_WAIT.saturating_add(Duration::from_secs(2));
+ 
+ /// What the drain allows ended streams to answer before they are cut
+ /// (`sekisho_hooks::drain`'s own constant, 1 s): part of the stop's budget.
+ const DRAIN_ENDING: Duration = Duration::from_secs(1);
+ 
+ /// How often a running Sekisho tells the others that it runs. They take one
+ /// that hasn't for `sekisho_hooks::ratelimit::REPLICA_GONE` for gone.
+ const SAY_RUNNING: Duration = Duration::from_secs(10);
+ 
++/// The most one attempt at saying so may take. A connection that went dead
++/// without a word never answers, and the next attempt gets another: five fit
++/// in the time after which the others take this Sekisho for gone.
++const SAY_RUNNING_WAIT: Duration = Duration::from_secs(5);
++
+ /// The most a stop gives telling the others that this Sekisho is gone.
+ const REPLICA_LEAVES: Duration = Duration::from_secs(1);
+ 
+-/// Tells the other Sekishos on this database, for as long as it runs, that
+-/// `replica` does.
+-async fn say_running(store: Store, replica: String) {
++/// Tells the other Sekishos on this database with `renew`, for as long as it
++/// runs, that this one does.
++async fn say_running<F>(renew: impl Fn() -> F)
++where
++    F: Future<Output = Result<(), sekisho_store::StoreError>>,
++{
+     let mut timer = tokio::time::interval(SAY_RUNNING);
+     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+     loop {
+         timer.tick().await;
+-        if let Err(error) = store.renew_replica(&replica).await {
+-            tracing::warn!(%error, "telling other replicas that this one runs failed");
++        match tokio::time::timeout(SAY_RUNNING_WAIT, renew()).await {
++            Ok(Ok(())) => {}
++            Ok(Err(error)) => {
++                tracing::warn!(%error, "telling other replicas that this one runs failed");
++            }
++            Err(_) => tracing::warn!(
++                "telling other replicas that this one runs took over {SAY_RUNNING_WAIT:?}: trying again"
++            ),
+         }
+     }
+ }
+ 
+ /// The most a stop gives the audit records still queued, if the drain left
+ /// that much of its budget.
+ const AUDIT_FLUSH_MAX: Duration = Duration::from_secs(10);
+ 
+ fn no_delay(tcp: &TcpStream) {
+     if let Err(error) = tcp.set_nodelay(true) {
+@@ -1338,20 +1358,53 @@ mod tests {
+ 
+     fn run(args: &[&str]) -> Result<(Option<String>, Vec<String>), clap::Error> {
+         let mut argv = vec!["sekisho", "run"];
+         argv.extend_from_slice(args);
+         match Cli::try_parse_from(argv)?.command {
+             Command::Run { as_agent, args, .. } => Ok((as_agent, args)),
+             _ => unreachable!("parsed `run`"),
+         }
+     }
+ 
++    /// A connection that went dead without a word answers nothing, so a wait
++    /// for it would be for good: the others would take this Sekisho for gone.
++    #[tokio::test(start_paused = true)]
++    async fn a_renewal_that_hangs_is_tried_again_in_time() {
++        let started = tokio::time::Instant::now();
++        let renewed = std::cell::RefCell::new(Vec::new());
++        let tries = std::cell::Cell::new(0);
++        let renew = || {
++            tries.set(tries.get() + 1);
++            // Three connections in a row are dead.
++            let dead = (2..5).contains(&tries.get());
++            let renewed = &renewed;
++            async move {
++                if dead {
++                    std::future::pending::<()>().await;
++                }
++                renewed.borrow_mut().push(started.elapsed());
++                Ok(())
++            }
++        };
++        let running = tokio::time::timeout(Duration::from_secs(120), say_running(renew));
++        assert!(running.await.is_err(), "it never ends by itself");
++        let renewed = renewed.into_inner();
++        assert!(renewed.len() > 5, "{renewed:?}");
++        for pair in renewed.windows(2) {
++            let apart = pair[1] - pair[0];
++            assert!(
++                apart < sekisho_hooks::ratelimit::REPLICA_GONE,
++                "{renewed:?}"
++            );
++        }
++    }
++
+     #[test]
+     fn as_goes_before_the_tool_and_works_as_the_agent() {
+         let (agent, args) = run(&["--as", "report-bot", "gemini-cli", "--", "-p", "hi"]).unwrap();
+         assert_eq!(agent.as_deref(), Some("report-bot"));
+         assert_eq!(args, ["-p", "hi"]);
+     }
+ 
+     #[test]
+     fn as_after_the_tool_still_works_as_the_agent_not_as_the_person() {
+         // Without `last`, `--as` after the tool went to the tool as its own
+diff --git a/docs/budgets-and-spend.md b/docs/budgets-and-spend.md
+index 297959e..cedb3c4 100644
+--- a/docs/budgets-and-spend.md
++++ b/docs/budgets-and-spend.md
+@@ -104,20 +104,24 @@ changes nothing. What it cost comes from the first of these that applies:
+    revoked key cut it, or Sekisho stopped), or ends with no usage at all
+    from a host that doesn't report it on streams, an estimate, at the
+    model's prices or else at agentgateway's catalog prices:
+    - input: the provider's count if it sent one, else agentgateway's own
+      count of the prompt;
+    - output: the answer text the tool received, counted the way
+      agentgateway counts (OpenAI's `o200k_base` tokens, times 1.3 for
+      Claude models, or 1.6 from Claude 4.7), or the provider's count so
+      far if that is more.
+ 
++   A model that has a price only under the name the provider answered with
++   is found by agentgateway and not by Sekisho. The charge is then what
++   agentgateway's report came to, even if the answer went on after it.
++
+    Some hosts send the usage so far with every chunk, as vLLM can. Sekisho
+    then takes the last count of a finished answer, from the answer itself.
+    That is the provider's figure and no estimate.
+ 
+    When the tool hangs up, agentgateway stops the provider's answer too,
+    so the provider never reports, and the charge is the prompt plus the
+    answer relayed before the hang-up.
+ 
+    Sekisho waits 5 seconds after a stream ends for agentgateway's report
+    before it estimates, so a late report still wins. A request that seems
+@@ -159,32 +163,40 @@ request is charged by the replica that relayed its answer: it knows whom to
+ charge, what the tool received and which counts the provider sent, whatever
+ reaches the others. The database takes each request once.
+ 
+ A replica that gets an incomplete report of another's request keeps it, and
+ looks every 30 seconds whether the request is recorded. It charges the
+ request itself only once the other replica is gone: that one said it stopped,
+ or hasn't renewed its row in the table `replicas` for a minute (it does so
+ every 10 seconds). The charge is then what the report says: the prompt, and
+ the output tokens counted so far if it has them. The server's log warns of it.
+ A replica that stops, or already keeps 4,096 reports, looks at once, and
+-leaves the request to the other if that one is still there.
++leaves the request to the other if that one is still there. A database error
++at that look is tried twice more, as a charge is.
+ 
+ A request can then still be charged too little, or not at all, when the
+ replica that relays its answer:
+ 
+ - is killed or crashes before the answer ends. If agentgateway reported to
+   another replica, that one charges what the report says; if not, nobody
+-  does;
++  does. Nor does anyone if that other replica itself stops, or has no room
++  for the report, within a minute of the first one's end: it still takes the
++  first for running;
+ - can't reach the database for more than a minute while it runs;
+ - never records the request, as during an upgrade while agentgateway still
+   has the configuration of an older Sekisho. A report another replica keeps
+-  is then charged after a little over an hour.
++  is then charged after a little over an hour. With a current configuration
++  the other replica waits as long as the answer streams, and for at most a
++  day.
++
++Run one version of Sekisho at a time: an older replica doesn't check with the
++others, so an old and a new one running together can charge a request twice.
+ 
+ ## What is kept of each call
+ 
+ Every model request that got past Sekisho's checks becomes one record, saved
+ together with what it adds to the budgets: both are there, or neither is.
+ It is there a moment after the answer ends. A request that failed or was cut
+ off can take about five seconds more, while Sekisho waits for its usage.
+ **There is no command, API or page to read them yet**, and Sekisho doesn't
+ delete them: they are in PostgreSQL, in the table `model_calls`. A record
+ can't be changed or deleted in place. It never holds a prompt, an answer, a
+@@ -197,21 +209,21 @@ token or the client's address. It holds:
+ - the environment, with the [labels](environments-and-keys.md#labels) it had
+   when the request started: changing them later doesn't change old records;
+ - the provider and the model;
+ - the tokens: input, output, cache reads and cache writes, each apart, so
+   input is the prompt without what was read from or written to the cache;
+ - what it cost: the total, which is what the budgets were charged, and its
+   parts for input, output, cache reads and cache writes;
+ - how it was priced (`priced_by`): `admin` for the model's own prices,
+   `catalog` for agentgateway's catalog, `unpriced` for neither; and whether
+   it is an estimate, which it is when Sekisho and not the provider counted
+-  the prompt or the answer;
++  the prompt or the answer, or when only part of the answer was priced;
+ - the answer's HTTP status;
+ - the coding tool with its version and session, the `User-Agent` and the
+   trace ID, [where the client gives them](gateway.md#which-coding-tool-made-a-call).
+ 
+ A figure nobody gave is left empty, never 0. OpenAI, Gemini and the hosts
+ that speak OpenAI's API don't say how many tokens they wrote to the cache, so
+ those calls have no count of cache writes, and some hosts don't count cache
+ reads either. A cache part also has no cost when the catalog has no price for
+ it: its tokens are then in the cost of the input.
+ 
+diff --git a/docs/running.md b/docs/running.md
+index c9c7fb0..51f7b7c 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -59,26 +59,27 @@ only) or Ctrl-C, and logs `shutting down`:
+    [revoked key](gateway.md#while-a-request-runs) ends one, and new ones
+    are refused with 503: the tool keeps what it already got. Each is
+    charged an [estimate](budgets-and-spend.md#how-a-request-is-charged).
+ 4. Sekisho waits up to 7 seconds for spend still being recorded, the
+    reports it [kept for another replica](budgets-and-spend.md#with-several-replicas)
+    included, then
+    writes the audit records still queued, for at most 10 seconds and
+    never past the time below, and exits. A database that is away doesn't
+    hold the stop: the records not written are logged.
+ 
+-So a stop takes at most the grace plus about 8 seconds: 28 seconds by
+-default, inside Kubernetes' default 30-second termination grace. If your
+-tools' answers often run longer, raise `SEKISHO_SHUTDOWN_GRACE`, and the
+-termination grace (`terminationGracePeriodSeconds`, or Compose's
+-`stop_grace_period`) to at least 10 seconds more; whatever the orchestrator
+-kills first is cut without its estimate.
++So a stop takes at most the grace plus about 9 seconds, one of them to tell
++the other replicas that this one is gone: 29 seconds by default, inside
++Kubernetes' default 30-second termination grace. If your tools' answers often
++run longer, raise `SEKISHO_SHUTDOWN_GRACE`, and the termination grace
++(`terminationGracePeriodSeconds`, or Compose's `stop_grace_period`) to at
++least 10 seconds more; whatever the orchestrator kills first is cut without
++its estimate.
+ 
+ ## Settings
+ 
+ `sekisho serve` reads `SEKISHO_*` environment variables. An empty value
+ counts as unset, and a bad value stops it at start, naming the variable
+ but never quoting a secret.
+ 
+ | Variable | Required | Meaning |
+ |---|---|---|
+ | `SEKISHO_DATABASE_URL` | yes | PostgreSQL, such as `postgres://sekisho:...@db/sekisho` |

@@ -1,0 +1,486 @@
+ crates/sekisho-hooks/src/ratelimit.rs   |   7 ++-
+ crates/sekisho-hooks/src/tally.rs       | 106 +++++++++++++++++++++++---------
+ crates/sekisho-hooks/tests/ratelimit.rs |  55 ++++++++++++++++-
+ docs/budgets-and-spend.md               |  19 +++---
+ 4 files changed, 149 insertions(+), 38 deletions(-)
+diff --git a/crates/sekisho-hooks/src/ratelimit.rs b/crates/sekisho-hooks/src/ratelimit.rs
+index 618a1ae..90093ea 100644
+--- a/crates/sekisho-hooks/src/ratelimit.rs
++++ b/crates/sekisho-hooks/src/ratelimit.rs
+@@ -472,20 +472,23 @@ impl Charger {
+     }
+ 
+     /// The answer's output count, if `report` has the last there is. A Claude
+     /// stream that ended without `message_delta` is reported with
+     /// `message_start`'s, and a host's running usage at its first.
+     fn complete(&self, report: &Report) -> Option<u64> {
+         let output = *report.counts.get(&Measure::Output)?;
+         let last = match report.counts.get(&Measure::Finished) {
+             // Only a buffered answer is reported with its status, and whole.
+             _ if report.status().is_some() => true,
++            // No tokens: right only if the answer had no text, which the
++            // stream's end tells.
++            _ if output == 0 => false,
+             Some(finished) => *finished > 0,
+             // The gateway still runs a config that doesn't say.
+             None => !self.tallies.stale(&report.request, output),
+         };
+         last.then_some(output)
+     }
+ 
+     /// Records a request that ended without all of its usage, as agentgateway
+     /// reported it in `start`, when its tally isn't here. An error is nobody's
+     /// to charge, and a request without an ID is known to no one else: both
+@@ -832,21 +835,22 @@ impl Charger {
+         let (mut prompt, mut output) = (start.prompt, start.output.unwrap_or(0));
+         let (tallied, mut estimated) = (tally.is_some(), true);
+         if let Some(Tally {
+             usage,
+             answer_o200k,
+             ..
+         }) = tally
+         {
+             prompt = usage.prompt.unwrap_or(prompt);
+             output = match usage.output {
+-                Some(last) if usage.finished => {
++                // No tokens, of an answer with text, is no count.
++                Some(last) if usage.finished && (last > 0 || answer_o200k == 0) => {
+                     estimated = usage.prompt.is_none();
+                     last
+                 }
+                 so_far => output
+                     .max(so_far.unwrap_or(0))
+                     .max(answer_tokens(answer_o200k, model)),
+             };
+         }
+         let rates = pricing.as_ref().and_then(|p| match p.prices {
+             Some(prices) => Some((prices.rates(p.cache), PricedBy::Admin)),
+@@ -872,20 +876,21 @@ impl Charger {
+                 // The report may have come before the last of the answer: its
+                 // cost is then of a part, and no exact figure.
+                 estimated: estimated || (start.prompt, start.output) != (prompt, Some(output)),
+             },
+             (None, None) => {
+                 self.warn_unpriced(start);
+                 Priced::unpriced(tokens(&prompt, output), estimated)
+             }
+         };
+         let (micro_usd, priced_by) = (priced.total.0, priced.priced_by.as_str());
++        let estimated = priced.estimated;
+         if self
+             .record(request, start, pricing.as_ref(), status, priced)
+             .await
+         {
+             tracing::info!(
+                 %payer, model, input = prompt.input, cache_read = prompt.cache_read,
+                 cache_write = prompt.cache_write, output, micro_usd, priced_by,
+                 estimated, "charged a request agentgateway never reported in full"
+             );
+             if !tallied {
+diff --git a/crates/sekisho-hooks/src/tally.rs b/crates/sekisho-hooks/src/tally.rs
+index 224c443..7a9d5f2 100644
+--- a/crates/sekisho-hooks/src/tally.rs
++++ b/crates/sekisho-hooks/src/tally.rs
+@@ -91,30 +91,35 @@ pub struct ProviderUsage {
+     /// The output count in Anthropic's `message_start`. agentgateway
+     /// reports it as the output when a stream ends without `message_delta`
+     /// (the provider failed mid-answer), so a report of it is stale.
+     pub start_output: Option<u64>,
+     /// The answer reached its end, so the counts are its last ones. Gemini
+     /// and some hosts send the counts so far with every chunk.
+     pub finished: bool,
+ }
+ 
+ impl ProviderUsage {
+-    /// Takes the counts of one usage event. A prompt count of 0 is none. An
+-    /// output count of 0 is one only where the prompt was counted: in an
+-    /// answer it translated, agentgateway writes zeros all through for a
+-    /// provider that counted nothing.
++    /// Takes the counts of one usage event, after `finished` is set for it. A
++    /// prompt count of 0 is none. An output count of 0 is one only where the
++    /// prompt was counted: in an answer it translated, agentgateway writes
++    /// zeros all through for a provider that counted nothing.
+     fn count(&mut self, prompt: PromptTokens, output: Option<u64>) {
+         if prompt.input > 0 {
+             self.prompt = Some(prompt);
+         }
+-        if output.is_some_and(|tokens| tokens > 0) || (output.is_some() && self.prompt.is_some()) {
+-            self.output = output;
++        match output {
++            None => {}
++            // Tokens don't go away: this isn't the final count, and the one
++            // before it is only the count so far.
++            Some(0) if self.output.is_some_and(|so_far| so_far > 0) => self.finished = false,
++            Some(0) if self.prompt.is_none() => {}
++            Some(_) => self.output = output,
+         }
+     }
+ }
+ 
+ /// What agentgateway reported of a request that has no output count yet:
+ /// whom to charge, for which model, and the prompt (or, from a response-side
+ /// call without the output count, every count it had).
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct Start {
+     /// Whom the request is charged to.
+@@ -597,51 +602,51 @@ fn provider_usage(event: &Value, usage: &mut ProviderUsage) {
+         Some("message_start") => {
+             let u = &event["message"]["usage"];
+             let prompt = anthropic(u);
+             if prompt.input > 0 {
+                 usage.start_output = u["output_tokens"].as_u64();
+             }
+             usage.count(prompt, None);
+         }
+         Some("message_delta") if event["usage"].is_object() => {
+             let u = &event["usage"];
+-            usage.count(anthropic(u), u["output_tokens"].as_u64());
+             usage.finished = true;
++            usage.count(anthropic(u), u["output_tokens"].as_u64());
+         }
+         // OpenAI Responses: input with its cached part, output with reasoning.
+         Some("response.completed" | "response.incomplete") => {
+             let u = &event["response"]["usage"];
+             let cached = &u["input_tokens_details"]["cached_tokens"];
++            usage.finished = true;
+             usage.count(
+                 prompt(&u["input_tokens"], cached),
+                 u["output_tokens"].as_u64(),
+             );
+-            usage.finished = true;
+         }
+         _ => {}
+     }
+     // OpenAI chat: a finish reason, then a chunk with the usage and no choice.
+     // Some hosts put the usage in the chunk that finishes, or in every one.
+     let choices = event["choices"].as_array();
+     if choices.is_some_and(|c| c.iter().any(|c| c["finish_reason"].is_string())) {
+         usage.finished = true;
+     }
+     let u = &event["usage"];
+     if u["prompt_tokens"].is_u64() {
+         let cached = &u["prompt_tokens_details"]["cached_tokens"];
++        if choices.is_some_and(Vec::is_empty) {
++            usage.finished = true;
++        }
+         usage.count(
+             prompt(&u["prompt_tokens"], cached),
+             u["completion_tokens"].as_u64(),
+         );
+-        if choices.is_some_and(Vec::is_empty) {
+-            usage.finished = true;
+-        }
+     }
+     // Gemini: in every chunk; the output is final once a candidate finished.
+     let u = &event["usageMetadata"];
+     if u.is_object() {
+         let finished = event["candidates"]
+             .as_array()
+             .is_some_and(|c| c.iter().any(|c| c["finishReason"].is_string()));
+         usage.finished |= finished;
+         let output = count(&u["candidatesTokenCount"]) + count(&u["thoughtsTokenCount"]);
+         usage.count(
+@@ -1324,38 +1329,83 @@ mod tests {
+             &[
+                 r#"{"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0}}"#,
+             ],
+         ] {
+             let mut answer = AnswerText::default();
+             for json in events {
+                 answer.push(&event(json));
+             }
+             assert_eq!(answer.usage(), ended, "{events:?}");
+         }
+-        // Zeros take nothing back, and after a real prompt count they are the
+-        // provider's: an answer without a token.
+-        let mut answer = AnswerText::default();
+-        for json in [
+-            r#"{"choices":[{"delta":{"content":"a"}}],"usage":{"prompt_tokens":9,"completion_tokens":4}}"#,
+-            r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9}}"#,
+-        ] {
+-            answer.push(&event(json));
+-        }
+-        assert_eq!(answer.usage().output, Some(4));
+-        let mut answer = AnswerText::default();
+-        for json in [
+-            r#"{"type":"message_start","message":{"usage":{"input_tokens":30,"output_tokens":1}}}"#,
+-            r#"{"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":0}}"#,
+-        ] {
+-            answer.push(&event(json));
++    }
++
++    /// A last count of 0 after a larger one takes nothing back, and neither is
++    /// then the answer's final count. After a prompt count alone, 0 is the
++    /// provider's own; an event without an output count changes nothing.
++    #[test]
++    fn a_count_of_0_never_replaces_a_larger_one() {
++        let cases: [(&[&str], Option<u64>, bool); 5] = [
++            (
++                &[
++                    r#"{"choices":[{"delta":{"content":"a"}}],"usage":{"prompt_tokens":9,"completion_tokens":4}}"#,
++                    r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
++                    r#"{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}"#,
++                ],
++                Some(4),
++                false,
++            ),
++            (
++                &[
++                    r#"{"type":"message_start","message":{"usage":{"input_tokens":30,"output_tokens":1}}}"#,
++                    r#"{"type":"message_delta","delta":{},"usage":{"output_tokens":4}}"#,
++                    r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":0}}"#,
++                ],
++                Some(4),
++                false,
++            ),
++            (
++                &[
++                    r#"{"candidates":[{"content":{"parts":[{"text":"a"}]}}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":4}}"#,
++                    r#"{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7}}"#,
++                ],
++                Some(4),
++                false,
++            ),
++            (
++                &[
++                    r#"{"type":"message_start","message":{"usage":{"input_tokens":30,"output_tokens":1}}}"#,
++                    r#"{"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":0}}"#,
++                ],
++                Some(0),
++                true,
++            ),
++            (
++                &[
++                    r#"{"choices":[{"delta":{"content":"a"}}],"usage":{"prompt_tokens":9,"completion_tokens":4}}"#,
++                    r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9}}"#,
++                ],
++                Some(4),
++                true,
++            ),
++        ];
++        for (events, output, finished) in cases {
++            let mut answer = AnswerText::default();
++            for json in events {
++                answer.push(&event(json));
++            }
++            let usage = answer.usage();
++            assert_eq!(
++                (usage.output, usage.finished),
++                (output, finished),
++                "{events:?}"
++            );
+         }
+-        assert_eq!(answer.usage().output, Some(0));
+     }
+ 
+     /// A response-side call's counts (the provider's, from agentgateway)
+     /// beat the request-side call's prompt count, whichever is handled last.
+     #[tokio::test]
+     async fn a_request_side_start_never_replaces_reported_counts() {
+         let tallies = Tallies::new();
+         let reported = Start {
+             output: Some(1),
+             prompt: PromptTokens {
+diff --git a/crates/sekisho-hooks/tests/ratelimit.rs b/crates/sekisho-hooks/tests/ratelimit.rs
+index bde3b11..3fd4604 100644
+--- a/crates/sekisho-hooks/tests/ratelimit.rs
++++ b/crates/sekisho-hooks/tests/ratelimit.rs
+@@ -1343,20 +1343,71 @@ async fn a_report_agentgateway_priced_is_never_free() {
+         .await
+         .unwrap();
+     spent_becomes(&rig, MicroUsd(10_050)).await;
+     let rows = recorded(&rig, 1).await;
+     assert_eq!(
+         pick(&rows[0], &["output_tokens", "priced_by", "estimated"]),
+         [json!(1), json!("catalog"), json!(true)]
+     );
+ }
+ 
++/// A provider that counts 0 output tokens is right only of an answer without
++/// text. Of any other the text the tool received is charged, whether or not
++/// agentgateway reported the 0 as the answer's last count.
++#[tokio::test]
++async fn a_final_count_of_0_is_exact_only_without_text() {
++    for (relayed, reported, total) in [
++        (40, false, 3_600),
++        (40, true, 3_600),
++        (0, false, 3_000),
++        (0, true, 3_000),
++    ] {
++        let mut rig = rig().await;
++        let key = (rig.key.clone(), rig.person.clone());
++        let key = (key.0.as_str(), key.1.as_str());
++        let id = tally(&rig, 200, relayed);
++        rig.rls
++            .should_rate_limit(start(key, "gpt-priced", &id, 1_000))
++            .await
++            .unwrap();
++        rig.tallies.set_usage(
++            &id,
++            ProviderUsage {
++                prompt: Some(PromptTokens {
++                    input: 1_000,
++                    ..PromptTokens::default()
++                }),
++                output: Some(0),
++                start_output: None,
++                finished: true,
++            },
++        );
++        if reported {
++            let report = [("input", 1_000), ("output", 0), ("finished", 1)];
++            rig.rls
++                .should_rate_limit(req(key, "gpt-priced", &id, &report))
++                .await
++                .unwrap();
++            tokio::time::sleep(Duration::from_millis(100)).await;
++        }
++        rig.tallies.finish(&id);
++        spent_becomes(&rig, MicroUsd(total)).await;
++        let rows = recorded(&rig, 1).await;
++        assert_eq!(
++            pick(&rows[0], &["output_tokens", "cost_total", "estimated"]),
++            [json!(relayed), json!(total), json!(relayed > 0)],
++            "{relayed} relayed, reported: {reported}"
++        );
++        assert_eq!(settled(&rig).await, [MicroUsd(total); 3]);
++    }
++}
++
+ /// A report that says the answer ended is charged at once, as is one from a
+ /// gateway whose config doesn't say, and one of a buffered answer, which is
+ /// always whole.
+ #[tokio::test]
+ async fn a_report_of_an_answer_that_ended_is_charged_at_once() {
+     let mut rig = rig().await;
+     let key = (rig.key.clone(), rig.person.clone());
+     let key = (key.0.as_str(), key.1.as_str());
+     for (n, last) in [
+         &[("finished", 1)][..],
+@@ -2205,25 +2256,25 @@ async fn a_call_belongs_to_the_month_it_started_in() {
+         .should_rate_limit(start(payer, "gpt-priced", &id, 1_000))
+         .await
+         .unwrap();
+     tokio::time::sleep(Duration::from_millis(50)).await;
+     *rig.clock.lock().unwrap() = NOW;
+     rig.rls
+         .should_rate_limit(req(
+             payer,
+             "gpt-priced",
+             &id,
+-            &[("input", 1_000), ("output", 0)],
++            &[("input", 1_000), ("output", 20)],
+         ))
+         .await
+         .unwrap();
+-    spent_becomes(&rig, MicroUsd(3_000)).await;
++    spent_becomes(&rig, MicroUsd(3_300)).await;
+     let rows = recorded(&rig, 1).await;
+     assert_eq!(rows[0]["occurred_at"], "2026-10-31T23:59:58+00:00");
+     let day: String = sqlx::query_scalar("select day::text from spend_daily")
+         .fetch_one(rig.store.pool())
+         .await
+         .unwrap();
+     assert_eq!(day, "2026-10-31");
+ }
+ 
+ /// A database that fails as long as the retries last loses the charge, as
+diff --git a/docs/budgets-and-spend.md b/docs/budgets-and-spend.md
+index cedb3c4..2a59de4 100644
+--- a/docs/budgets-and-spend.md
++++ b/docs/budgets-and-spend.md
+@@ -95,21 +95,22 @@ changes nothing. What it cost comes from the first of these that applies:
+ 
+ 1. When the provider reports how many tokens it used and the model has
+    [its own prices](providers-and-models.md#models), Sekisho prices the
+    provider's counts: input, cache reads, cache writes and output. The
+    prices are the model's as the environment lists it, even when the
+    provider reports a dated name such as `claude-sonnet-4-5-20250929`.
+ 2. When the provider reports and the model has no prices of its own, the
+    cost agentgateway's model catalog gives.
+ 3. When a stream ends before the provider reports (the tool hung up, a
+    revoked key cut it, or Sekisho stopped), or ends with no usage at all
+-   from a host that doesn't report it on streams, an estimate, at the
++   from a host that doesn't report it on streams, or with a count of no
++   output tokens although the tool received text, an estimate, at the
+    model's prices or else at agentgateway's catalog prices:
+    - input: the provider's count if it sent one, else agentgateway's own
+      count of the prompt;
+    - output: the answer text the tool received, counted the way
+      agentgateway counts (OpenAI's `o200k_base` tokens, times 1.3 for
+      Claude models, or 1.6 from Claude 4.7), or the provider's count so
+      far if that is more.
+ 
+    A model that has a price only under the name the provider answered with
+    is found by agentgateway and not by Sekisho. The charge is then what
+@@ -145,22 +146,23 @@ and none in the catalog) is charged nothing, and its
+ log warns of it, once for each model until Sekisho restarts. The
+ catalog is the one in the agentgateway release Sekisho pins, and a new
+ release can drop models: v1.8.1's dropped 137 that v1.7.0's priced, among
+ them OpenAI's `gpt-4` and `gpt-4-turbo`, and changed the prices of about
+ 125. Give a model its own prices if it must always be charged, and at
+ exactly those prices. A request made with a
+ session token counts against its person's budgets, like one made with
+ their key.
+ 
+ If the database is away when a request ends, Sekisho tries twice more within
+-a second. If it still can't write, neither the budgets nor the record have
+-the request, and the server's log says so at `error`.
++a second. If it still can't write, the server's log says so at `error`, and
++neither the budgets nor the record have the request, unless another replica
++[keeps a report of it](#with-several-replicas) and charges it later.
+ 
+ ### With several replicas
+ 
+ An answer passes through one replica, and agentgateway may report its usage to
+ another. A complete report is charged by whichever replica gets it. Any other
+ request is charged by the replica that relayed its answer: it knows whom to
+ charge, what the tool received and which counts the provider sent, whatever
+ reaches the others. The database takes each request once.
+ 
+ A replica that gets an incomplete report of another's request keeps it, and
+@@ -175,25 +177,27 @@ at that look is tried twice more, as a charge is.
+ 
+ A request can then still be charged too little, or not at all, when the
+ replica that relays its answer:
+ 
+ - is killed or crashes before the answer ends. If agentgateway reported to
+   another replica, that one charges what the report says; if not, nobody
+   does. Nor does anyone if that other replica itself stops, or has no room
+   for the report, within a minute of the first one's end: it still takes the
+   first for running;
+ - can't reach the database for more than a minute while it runs;
++- runs, but couldn't write the request. If another replica keeps a report, it
++  charges what the report says once the first one stops, or after 24 hours at
++  the latest. The charge then counts in the budgets' window of that moment,
++  not of when the request ended;
+ - never records the request, as during an upgrade while agentgateway still
+   has the configuration of an older Sekisho. A report another replica keeps
+-  is then charged after a little over an hour. With a current configuration
+-  the other replica waits as long as the answer streams, and for at most a
+-  day.
++  is then charged after a little over an hour.
+ 
+ Run one version of Sekisho at a time: an older replica doesn't check with the
+ others, so an old and a new one running together can charge a request twice.
+ 
+ ## What is kept of each call
+ 
+ Every model request that got past Sekisho's checks becomes one record, saved
+ together with what it adds to the budgets: both are there, or neither is.
+ It is there a moment after the answer ends. A request that failed or was cut
+ off can take about five seconds more, while Sekisho waits for its usage.
+@@ -231,11 +235,12 @@ Each part is rounded to a millionth of a dollar by itself, so the parts can
+ differ from the total by a few of those. The total is the figure that counts.
+ 
+ An `unpriced` record has no cost, rather than a cost of 0. It is a request
+ nothing can price; one that was answered, but nobody counted anything of the
+ answer; or one that failed: that has the provider's error status, or none if
+ no provider answered, and no tokens.
+ 
+ Sekisho also adds each call to a total for its day (UTC), in the table
+ `spend_daily`, by person or agent, environment, key, model, coding tool and
+ labels. A request that runs past midnight, or into a new month, belongs to
+-the day it started. Budgets go by when it ends.
++the day it started. Budgets go by when it is charged, which is as it ends
++unless another replica had to [do it later](#with-several-replicas).

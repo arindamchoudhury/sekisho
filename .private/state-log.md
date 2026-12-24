@@ -1153,3 +1153,14 @@ needed.
   `resources/directory/read`, `completion/complete`, `ui://` and `skill://` URIs) and from a request with an HTTP
   trailer. A successful answer from a server quarantined before the gateway took the change becomes 403
   `server_removed` and is recorded, unless the quarantine was lifted meanwhile.
+- Plan 6 Task 6 (one `model_calls` row per request, charged once; D364, migration 0027) built 2026-12-24 by an Opus 5.6
+  agent at high effort (the user's choice for this task). Opus 5.6 review: 1 Important (with several replicas an
+  incomplete report took the request ID and the full charge was refused), fixed in one round with a bound on
+  concurrent charges, a warning per unpriced model and the month boundary test; re-review clean. New: D371 (our
+  call); audit 371/371. WSL2: workspace 1830 passed, e2e spend 2/2. Tasks 12 and 13 got a "Left by Task 6" note.
+  Second round the same day, at the user's request (undercharging with several replicas; hosts that send usage in
+  every chunk): the replica that relays an answer charges it, another keeps an incomplete report until that one is
+  gone (table `replicas`, in 0027), and D371 was rewritten. Opus 5.6 review: 1 Important (a translated answer without
+  usage was free, older than the task), fixed; two fix rounds, both re-reviews approved. WSL2: workspace 1852 passed
+  before the last small fix; on the final code e2e spend 4/4, hosts 22/22, mcp 33/33, a2a 19/19, e2e 28/28 (the
+  builder's run). Deferred minors are in the ledger. Committed as `d4af1c7`.
