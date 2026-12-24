@@ -256,14 +256,10 @@ in a form pass unchanged.
 Sekisho reads each answer before the client gets it, the way a client
 reads it: past a byte order mark, with bytes that aren't UTF-8 replaced.
 What it can't read isn't passed on, since a request could hide in it.
-Found in the headers, before anything has reached the client, these get
-it a 502:
 
-- a compressed answer (any `Content-Encoding` other than `identity`);
-- an answer with two content types, or one that isn't text;
-- an error status whose body is said to be a stream of events.
-
-Found in the body, these end the answer where they are:
+**A successful answer** reaches Sekisho as JSON or as a stream of events:
+the gateway has read what the server sent, decompressed it and written it
+anew. These end the answer where they are:
 
 - a JSON answer, or an event of a stream that has data, that doesn't parse.
   That includes an object whose first name is one Sekisho's parser keeps
@@ -275,12 +271,39 @@ still reach the client, and then the call gets an answer of Sekisho's: that
 it couldn't get an answer from the server, and to try again. Where no call
 is waiting, as on the stream a client opens with GET, the stream just ends.
 
-The gateway forwards a server's error status with its body as the server
-sent it, so Sekisho reads that body too, whatever its content type says. One
-said to be JSON, or that starts like JSON (`{`, or `[` with a `{` somewhere
-after it), is read like a JSON answer. Other text passes, but not in a
-charset that isn't like ASCII, such as UTF-16 or ISO-2022-JP, where a
-request would look like something else.
+**An error status that Sekisho takes over** never reaches the client: a 401
+or 403, as above, and also any 400, 500 or 502 whose content type is
+`text/plain`. That is how the gateway says that it couldn't get a token, and
+a server's own answer can look the same. The call gets Sekisho's message with
+HTTP status 200, whatever the server said. Where no call is waiting, the
+client gets 502.
+
+**Any other error status** is forwarded with its headers and its body as the
+server sent them. The status, and headers such as `Retry-After`, reach the
+client even where the body doesn't. Sekisho reads the body, whatever its
+content type says. A body said to be JSON, or that starts like JSON (`{`, or
+`[` with a `{` somewhere after it), is read like a JSON answer. Other text
+passes, and so does an empty body. These don't, and the call gets the same
+answer of Sekisho's in their place:
+
+- a compressed body (any `Content-Encoding` other than `identity`). Sekisho
+  asks servers for uncompressed answers, so one that compresses its errors
+  ignores that;
+- one with two content types, or one that isn't text, or one said to be a
+  stream of events;
+- text in a charset where a byte that is a letter in ASCII can be something
+  else, since a request would look like something else in it: UTF-16,
+  ISO-2022-JP, GBK, Big5, Shift_JIS and any name Sekisho doesn't know.
+  UTF-8, ASCII, `iso-8859-*`, `windows-125*`, `koi8-*`, `latin1`,
+  `macintosh` and EUC-JP are read;
+- text that looks like such a charset without naming it: it starts with a
+  UTF-16 byte order mark, holds a NUL, or holds an escape sequence that
+  switches charset, as ISO-2022 does. A terminal's colour codes are fine;
+- one said to be JSON, or that starts like it, that doesn't parse, and one
+  past 4 MiB.
+
+Where no call is waiting, the body is
+`{"error":"not_passed_on","message":"…"}` instead.
 
 A redirect from a server is answered with 502, since a client could
 follow it past the gateway, with the call's arguments.

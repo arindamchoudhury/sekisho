@@ -13,7 +13,9 @@
 //!   passed the checks above;
 //! - `moved` answers a `tools/call` with a redirect to another host, and
 //!   `pushes-a-page` with a 400 whose body is the error -32042, said to be
-//!   HTML and with the code written -32042.0.
+//!   HTML and with the code written -32042.0;
+//! - `busy` answers a `tools/call` with a 429 that says `Retry-After: 7` and
+//!   that its body is compressed, whatever the request accepts.
 //!
 //! - `annotated` lists five tools with annotations: `echo` and `whoami` say
 //!   `readOnlyHint` and nothing else, `count` has none, `wipe` says both
@@ -222,6 +224,14 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
     }
     if modes.contains(&"pushes-a-page") && is_tool_call(&bytes) {
         return page_error(&bytes);
+    }
+    if modes.contains(&"busy") && is_tool_call(&bytes) {
+        let headers = [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CONTENT_ENCODING, "gzip"),
+            (header::RETRY_AFTER, "7"),
+        ];
+        return (StatusCode::TOO_MANY_REQUESTS, headers, "not really").into_response();
     }
 
     let service = servers

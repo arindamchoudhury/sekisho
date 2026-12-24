@@ -682,7 +682,8 @@ has to connect the server in Sekisho.
 | No token to send: not connected, a sign-in that has ended, or an expired token with no refresh token | It needs you to sign in (again); a link | The connection is marked as needing a sign-in |
 | Sekisho got no answer from the server | Try again, and ask an admin if it keeps failing | Nothing |
 | The server asks you to open a web page | It asked, and Sekisho doesn't allow that; where signing in would help, a link to do it | Nothing |
-| The server answers with a redirect, or compressed | Nothing of Sekisho's: the request fails (502) | Logs a warning. [What can't be read](gateway.md#when-a-server-says-no) |
+| The server answers with a redirect | Nothing of Sekisho's: the request fails (502) | Logs a warning |
+| The server answers with an error status whose body Sekisho can't read, such as a compressed one | Sekisho couldn't get an answer from the server; try again. The status is the server's, except for a 400, 500 or 502 in `text/plain`, which counts as a refusal (status 200) | [What can't be read](gateway.md#when-a-server-says-no) |
 | The server's answer can't be read | That Sekisho couldn't get an answer from the server, and to try again | Logs a warning. [What can't be read](gateway.md#when-a-server-says-no) |
 
 Scopes a message names are at most five, cut at 64 characters each, since

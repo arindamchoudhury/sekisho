@@ -140,28 +140,53 @@ fn is_url_request(message: &Value) -> bool {
     }
 }
 
-/// Whether an error's body of this content type and bytes could be read as
-/// other text than the guard reads: in a charset that isn't ASCII with more
-/// added, or in one of those without saying so (UTF-16 and UTF-32 have a mark
-/// or NULs, ISO-2022 has escape sequences).
-pub(crate) fn is_other_text(content_type: &str, body: &[u8]) -> bool {
-    const LIKE_ASCII: [&str; 6] = [
+/// Whether a content type names a charset where a byte below 0x80 can be
+/// something else than in ASCII, so that text in it could be read as other
+/// text than the guard reads. In GBK, Big5 and Shift_JIS such a byte can be
+/// half of a character, so a backslash can hide in one.
+pub(crate) fn says_other_charset(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .filter_map(|parameter| parameter.trim().strip_prefix("charset"))
+        .filter_map(|value| value.trim_start().strip_prefix('='))
+        .any(|charset| !is_like_ascii(charset.trim().trim_matches('"')))
+}
+
+/// Whether text is in such a charset without saying so: UTF-16 and UTF-32
+/// have a mark or NULs, ISO-2022 has escape sequences.
+pub(crate) fn is_other_text(body: &[u8]) -> bool {
+    // An escape sequence that picks another charset goes on with one of
+    // these; a terminal's colours go on with `[`.
+    let picks_charset = |two: &[u8]| two[0] == 0x1b && matches!(two[1], 0x20..=0x2f);
+    body.starts_with(b"\xff\xfe")
+        || body.starts_with(b"\xfe\xff")
+        || body.contains(&0)
+        || body.windows(2).any(picks_charset)
+}
+
+/// Whether every byte below 0x80 means in `charset` what it does in ASCII,
+/// wherever it stands.
+fn is_like_ascii(charset: &str) -> bool {
+    const NAMES: [&str; 7] = [
         "utf-8",
         "utf8",
         "us-ascii",
         "ascii",
-        "iso-8859-1",
-        "windows-1252",
+        "latin1",
+        "macintosh",
+        "euc-jp",
     ];
-    let other_charset = content_type
-        .split(';')
-        .filter_map(|parameter| parameter.trim().strip_prefix("charset"))
-        .filter_map(|value| value.trim_start().strip_prefix('='))
-        .any(|charset| !LIKE_ASCII.contains(&charset.trim().trim_matches('"')));
-    other_charset
-        || body.starts_with(b"\xff\xfe")
-        || body.starts_with(b"\xfe\xff")
-        || body.iter().any(|byte| matches!(byte, 0 | 0x1b))
+    const FAMILIES: [&str; 3] = ["iso-8859-", "windows-125", "koi8-"];
+    NAMES.contains(&charset) || FAMILIES.iter().any(|family| charset.starts_with(family))
+}
+
+/// `text` without what a client may trim off it before it reads it: spaces,
+/// byte order marks, and bytes of another charset, one of which can be a
+/// space there.
+pub(crate) fn trimmed(text: &str) -> &str {
+    text.trim_matches(|c: char| {
+        c.is_whitespace() || c.is_control() || matches!(c, '\u{feff}' | '\u{fffd}')
+    })
 }
 
 /// Bytes as a client decodes them: past a byte order mark, with what isn't
@@ -190,10 +215,15 @@ impl Event {
     }
 }
 
-/// Cuts a stream of bytes into events.
+/// Cuts a stream of bytes into events. Each byte is looked at once, however
+/// the stream is cut into chunks and events.
 #[derive(Default)]
 pub struct Events {
     held: Vec<u8>,
+    /// Where in `held` the next byte to look at is.
+    at: usize,
+    /// Where in `held` the line that byte is in starts.
+    line: usize,
     /// An event grew past [`MOST_READ`] before it ended.
     too_large: bool,
 }
@@ -203,12 +233,34 @@ impl Events {
     pub fn push(&mut self, chunk: &[u8]) -> Vec<Event> {
         self.held.extend_from_slice(chunk);
         let mut out = Vec::new();
-        while let Some(end) = event_end(&self.held) {
-            out.push(Event::of(self.held.drain(..end).collect()));
+        let mut begun = 0;
+        while let Some(&byte) = self.held.get(self.at) {
+            let next = match (byte, self.held.get(self.at + 1)) {
+                (b'\n', _) => self.at + 1,
+                (b'\r', Some(b'\n')) => self.at + 2,
+                (b'\r', Some(_)) => self.at + 1,
+                // It may be half of CR LF, so it waits for the next byte.
+                (b'\r', None) => break,
+                _ => {
+                    self.at += 1;
+                    continue;
+                }
+            };
+            // A blank line ends the event.
+            if self.at == self.line {
+                out.push(Event::of(self.held[begun..next].to_vec()));
+                begun = next;
+            }
+            (self.at, self.line) = (next, next);
         }
+        self.held.drain(..begun);
+        self.at -= begun;
+        self.line -= begun;
         if self.held.len() > MOST_READ {
-            self.held = Vec::new();
-            self.too_large = true;
+            *self = Self {
+                too_large: true,
+                ..Self::default()
+            };
         }
         out
     }
@@ -221,32 +273,10 @@ impl Events {
 
     /// What was held when the stream ended, which no blank line closed.
     pub fn finish(&mut self) -> Option<Event> {
+        (self.at, self.line) = (0, 0);
         let held = std::mem::take(&mut self.held);
         (!held.is_empty()).then(|| Event::of(held))
     }
-}
-
-/// Where the first event in `bytes` ends, after its blank line. A CR last of
-/// all may be half of CR LF, so it waits for the next byte.
-fn event_end(bytes: &[u8]) -> Option<usize> {
-    let (mut i, mut line_start) = (0, 0);
-    while i < bytes.len() {
-        let next = match bytes[i] {
-            b'\n' => i + 1,
-            b'\r' if i + 1 >= bytes.len() => return None,
-            b'\r' if bytes[i + 1] == b'\n' => i + 2,
-            b'\r' => i + 1,
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
-        if i == line_start {
-            return Some(next);
-        }
-        (i, line_start) = (next, next);
-    }
-    None
 }
 
 /// An event's `data` lines.
@@ -499,6 +529,23 @@ mod tests {
         // Together they are every byte received.
         let joined: Vec<u8> = whole.0.iter().flat_map(|e| e.raw.clone()).collect();
         assert_eq!(joined, stream);
+    }
+
+    /// A chunk of nothing but event ends, and one event in tiny chunks, are
+    /// read in time that grows with their size. It took minutes when each
+    /// event moved the rest and each chunk was read from the event's start.
+    #[test]
+    fn many_events_and_many_chunks_take_no_longer_than_their_bytes() {
+        let begun = std::time::Instant::now();
+        let (out, rest) = events(&[&vec![b'\n'; 1 << 20]]);
+        assert_eq!((out.len(), rest), (1 << 20, None));
+        let mut cutter = Events::default();
+        for _ in 0..(1 << 20) / 16 {
+            assert_eq!(cutter.push(b"data: 9 bytes..\n"), []);
+        }
+        assert_eq!(cutter.push(b"\n").len(), 1);
+        let took = begun.elapsed();
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     }
 
     #[test]

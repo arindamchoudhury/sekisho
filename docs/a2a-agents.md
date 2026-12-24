@@ -179,11 +179,21 @@ its creator's. Each use renews an ID for 30 days.
 Sekisho reads each answer before the caller does. A JSON answer is held whole
 and a stream is read one event at a time, and the IDs are recorded before the
 event is released, so an ID Sekisho can read reaches a caller only after it is
-theirs. It reads an ID in every shape the answer has one in, and under every
-spelling of its key (`contextId`, `context_id`), since a client may read any
-of them. Answers and events are read the way a client reads them, past a byte
-order mark and with bytes that aren't UTF-8 replaced. An answer with no
-content type is read as JSON.
+theirs. It reads the IDs of:
+
+- a task, a message, a status update and an artifact update, whether they are
+  wrapped (`{"task": …}`, as in v1.0) or not (as in v0.3), whichever version
+  the agent's interface has;
+- the message in a task's or an update's `status`;
+- the same in the `data` of a JSON-RPC error, alone or in a list, and beside a
+  result or an error.
+
+It reads them under every spelling of their key (`contextId`, `context_id`),
+since a client may read any of them. [Limits](#limits) says where an ID isn't
+read. Answers and events are read the way a client reads them, past a byte
+order mark and with bytes that aren't UTF-8 replaced. An answer whose content
+type names JSON in any way (`application/json`, `text/json`), or that has no
+content type, is read as JSON.
 
 What can't be read for certain isn't passed on, and the agent should be
 looked at:
@@ -197,6 +207,9 @@ looked at:
   a key or is an array is also `unreadable_answer`. It is found in the body,
   after the status has gone to the caller, so the answer is cut off there.
   The events before it still arrive.
+- So is an answer, or an event, that names more than 1,000 different IDs or
+  has an error whose `data` lists more than 1,000 entries. Each ID is a write
+  before the answer goes on, and a real answer names a task and a context.
 - A JSON answer over 8 MiB, or one event over 4 MiB, is cut off the same way
   (`too_large`).
 
@@ -395,7 +408,11 @@ versions haven't been tried.
 - Tasks and contexts are the caller's for 30 days after their last use.
 - Some IDs in an agent's answer are not recorded: in an answer that is neither
   JSON nor an event stream by its content type, in a list of tasks, in a
-  task's history, and an ID that is longer than 1,024 bytes or not text.
+  task's history, anywhere else than the places
+  [listed above](#tasks-and-contexts-belong-to-a-person) (such as `metadata`,
+  an artifact or a message's parts), and an ID that is longer than 1,024 bytes
+  or not text. Nor is the `id` of a task that has neither a `contextId`, nor a
+  `status` that is an object, nor the `kind` `task`.
   The caller can't use such a task. A context no one holds yet becomes the
   first caller's who names it, so another person who learned its ID could
   take it.

@@ -463,64 +463,62 @@ fn listing_tasks_names_nothing() {
 
 // ---- IDs an answer names ----
 
-fn answered(version: A2aVersion, v: Value) -> TaskIds {
-    answer_ids(version, &v)
+fn answered(v: Value) -> TaskIds {
+    answer_ids(&v).unwrap()
 }
 
 #[test]
 fn a_v03_answer_names_the_ids_of_each_shape() {
-    use A2aVersion::V03;
     let task =
         json!({"kind": "task", "id": "t1", "contextId": "c1", "status": {"state": "working"}});
-    assert_eq!(answered(V03, task.clone()), ids(&["t1"], &["c1"]));
+    assert_eq!(answered(task.clone()), ids(&["t1"], &["c1"]));
     let message = json!({"kind": "message", "messageId": "m", "role": "agent", "parts": [],
         "taskId": "t2", "contextId": "c2"});
-    assert_eq!(answered(V03, message), ids(&["t2"], &["c2"]));
+    assert_eq!(answered(message), ids(&["t2"], &["c2"]));
     let bare_message = json!({"kind": "message", "messageId": "m", "role": "agent", "parts": []});
-    assert_eq!(answered(V03, bare_message), TaskIds::default());
+    assert_eq!(answered(bare_message), TaskIds::default());
     let status = json!({"kind": "status-update", "taskId": "t3", "contextId": "c3",
         "status": {"state": "completed"}, "final": true});
-    assert_eq!(answered(V03, status), ids(&["t3"], &["c3"]));
+    assert_eq!(answered(status), ids(&["t3"], &["c3"]));
     let artifact = json!({"kind": "artifact-update", "taskId": "t4", "contextId": "c4",
         "artifact": {"artifactId": "a", "parts": []}});
-    assert_eq!(answered(V03, artifact), ids(&["t4"], &["c4"]));
+    assert_eq!(answered(artifact), ids(&["t4"], &["c4"]));
 }
 
 #[test]
 fn a_v03_answer_in_a_json_rpc_envelope_is_read_the_same() {
     let envelope = json!({"jsonrpc": "2.0", "id": 7, "result":
         {"kind": "task", "id": "t1", "contextId": "c1", "status": {"state": "working"}}});
-    assert_eq!(answered(A2aVersion::V03, envelope), ids(&["t1"], &["c1"]));
+    assert_eq!(answered(envelope), ids(&["t1"], &["c1"]));
     let error = json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32001, "message": "no"}});
-    assert_eq!(answered(A2aVersion::V03, error), TaskIds::default());
+    assert_eq!(answered(error), TaskIds::default());
 }
 
 #[test]
 fn a_v10_answer_names_the_ids_of_each_shape() {
-    use A2aVersion::V10;
     let task =
         json!({"task": {"id": "t1", "contextId": "c1", "status": {"state": "TASK_STATE_WORKING"}}});
-    assert_eq!(answered(V10, task), ids(&["t1"], &["c1"]));
+    assert_eq!(answered(task), ids(&["t1"], &["c1"]));
     // GetTask and CancelTask answer with the task itself.
     let direct =
         json!({"id": "t5", "contextId": "c5", "status": {"state": "TASK_STATE_COMPLETED"}});
-    assert_eq!(answered(V10, direct), ids(&["t5"], &["c5"]));
+    assert_eq!(answered(direct), ids(&["t5"], &["c5"]));
     let message = json!({"message": {"messageId": "m", "role": "ROLE_AGENT", "parts": [],
         "taskId": "t2", "contextId": "c2"}});
-    assert_eq!(answered(V10, message), ids(&["t2"], &["c2"]));
+    assert_eq!(answered(message), ids(&["t2"], &["c2"]));
     let status = json!({"statusUpdate": {"taskId": "t3", "contextId": "c3",
         "status": {"state": "TASK_STATE_WORKING"}}});
-    assert_eq!(answered(V10, status), ids(&["t3"], &["c3"]));
+    assert_eq!(answered(status), ids(&["t3"], &["c3"]));
     let artifact = json!({"artifactUpdate": {"taskId": "t4", "contextId": "c4",
         "artifact": {"artifactId": "a", "parts": []}}});
-    assert_eq!(answered(V10, artifact), ids(&["t4"], &["c4"]));
+    assert_eq!(answered(artifact), ids(&["t4"], &["c4"]));
 }
 
 #[test]
 fn a_v10_event_in_an_envelope_is_read_the_same() {
     let event = json!({"jsonrpc": "2.0", "id": 7, "result":
         {"statusUpdate": {"taskId": "t3", "contextId": "c3", "status": {"state": "TASK_STATE_WORKING"}}}});
-    assert_eq!(answered(A2aVersion::V10, event), ids(&["t3"], &["c3"]));
+    assert_eq!(answered(event), ids(&["t3"], &["c3"]));
 }
 
 #[test]
@@ -528,59 +526,159 @@ fn a_task_list_names_nothing_to_record() {
     // A list of tasks is the agent's word about whose they are; only a task
     // the person made through Sekisho becomes theirs.
     let list = json!({"tasks": [{"id": "t1", "contextId": "c1", "status": {}}]});
-    assert_eq!(answered(A2aVersion::V10, list), TaskIds::default());
+    assert_eq!(answered(list), TaskIds::default());
 }
 
 #[test]
 fn an_answer_names_each_id_once_and_skips_what_is_not_text_or_too_long() {
     let v = json!({"kind": "task", "id": "t1", "contextId": "t1", "status": {}});
-    assert_eq!(answered(A2aVersion::V03, v), ids(&["t1"], &["t1"]));
+    assert_eq!(answered(v), ids(&["t1"], &["t1"]));
     let long = "x".repeat(2000);
     let v = json!({"kind": "task", "id": long, "contextId": 5, "status": {}});
-    assert_eq!(answered(A2aVersion::V03, v), TaskIds::default());
-    assert_eq!(
-        answered(A2aVersion::V03, json!("hello")),
-        TaskIds::default()
-    );
-    assert_eq!(answered(A2aVersion::V10, json!([1, 2])), TaskIds::default());
+    assert_eq!(answered(v), TaskIds::default());
+    assert_eq!(answered(json!("hello")), TaskIds::default());
+    assert_eq!(answered(json!([1, 2])), TaskIds::default());
 }
 
 /// A client may read any of the shapes an answer holds, and any spelling its
 /// parser takes: each ID it could get is named.
 #[test]
 fn an_answer_names_what_every_shape_and_spelling_in_it_holds() {
-    use A2aVersion::{V03, V10};
     let both = json!({"result": {
         "message": {"messageId": "m", "contextId": "c2", "taskId": "t2"},
         "statusUpdate": {"contextId": "c3"},
         "task": {"id": "t1", "contextId": "c1", "status": {}},
         "contextId": "c4", "id": "t4", "status": {}}});
     assert_eq!(
-        answered(V10, both),
+        answered(both),
         ids(&["t1", "t2", "t4"], &["c1", "c2", "c3", "c4"])
     );
     let spelled = json!({"Result": {"status_update": {"task_id": "t1", "TaskId": "t2",
         "context_id": "c1", "contextId": "c2"}}});
     // Their order is the parser's: a build of the whole workspace keeps the
     // answer's, one of this crate alone sorts the keys.
-    let mut named = answered(V10, spelled);
+    let mut named = answered(spelled);
     named.tasks.sort();
     named.contexts.sort();
     assert_eq!(named, ids(&["t1", "t2"], &["c1", "c2"]));
     let old = json!({"result": {"Kind": "task", "ID": "t1", "context_id": "c1"}});
-    assert_eq!(answered(V03, old), ids(&["t1"], &["c1"]));
+    assert_eq!(answered(old), ids(&["t1"], &["c1"]));
     // A client may take a 0.3 answer without its `kind`.
     let task = json!({"result": {"id": "t1", "contextId": "c1", "status": {}}});
-    assert_eq!(answered(V03, task), ids(&["t1"], &["c1"]));
+    assert_eq!(answered(task), ids(&["t1"], &["c1"]));
     let message = json!({"result": {"messageId": "m", "contextId": "c1"}});
-    assert_eq!(answered(V03, message), ids(&[], &["c1"]));
+    assert_eq!(answered(message), ids(&[], &["c1"]));
+}
+
+/// An agent can answer in another version's shape than its interface's, and a
+/// client may read it: what it names must be recorded all the same.
+#[test]
+fn a_shape_of_the_other_version_names_its_ids_too() {
+    for answer in [
+        json!({"task": {"id": "t", "contextId": "c", "status": {}}}),
+        json!({"message": {"messageId": "m", "taskId": "t", "contextId": "c"}}),
+        json!({"kind": "task", "id": "t", "contextId": "c", "status": {}}),
+        json!({"messageId": "m", "role": "agent", "parts": [], "taskId": "t", "contextId": "c"}),
+        json!({"kind": "message", "messageId": "m", "taskId": "t", "contextId": "c"}),
+        json!({"kind": "artifact-update", "taskId": "t", "contextId": "c", "artifact": {}}),
+    ] {
+        let sent = json!({"jsonrpc": "2.0", "id": 1, "result": answer});
+        assert_eq!(answered(sent.clone()), ids(&["t"], &["c"]), "{sent}");
+    }
 }
 
 #[test]
-fn a_shape_of_the_other_version_names_nothing() {
-    // The version is the interface's, not the answer's to choose.
-    let v10 = json!({"task": {"id": "t1", "contextId": "c1", "status": {}}});
-    assert_eq!(answered(A2aVersion::V03, v10), TaskIds::default());
-    let v03 = json!({"kind": "task", "id": "t1", "contextId": "c1", "status": {}});
-    assert_eq!(answered(A2aVersion::V10, v03), ids(&["t1"], &["c1"]));
+fn the_message_of_a_status_names_its_ids() {
+    let status = json!({"state": "working", "message": {"messageId": "m", "contextId": "c", "taskId": "t2"}});
+    for answer in [
+        json!({"kind": "task", "id": "t1", "status": status}),
+        json!({"kind": "status-update", "taskId": "t1", "status": status}),
+        json!({"task": {"id": "t1", "status": status}}),
+        json!({"statusUpdate": {"taskId": "t1", "status": status}}),
+        json!({"id": "t1", "status": status}),
+    ] {
+        let sent = json!({"result": answer});
+        assert_eq!(answered(sent.clone()), ids(&["t1", "t2"], &["c"]), "{sent}");
+    }
+}
+
+/// Only a task has a `status` that is an object: any other `id` beside one is
+/// not a task's.
+#[test]
+fn an_id_beside_a_status_code_is_no_task() {
+    for answer in [
+        json!({"status": 404, "id": "x"}),
+        json!({"status": "error", "id": "x"}),
+    ] {
+        assert_eq!(answered(answer), TaskIds::default());
+    }
+}
+
+/// An error can carry a task or a message in its `data`, alone or in a list.
+#[test]
+fn the_data_of_an_error_names_its_ids() {
+    let task = json!({"id": "t", "contextId": "c", "status": {}});
+    for data in [
+        task.clone(),
+        json!({"task": task}),
+        json!([{"reason": "BUSY"}, task]),
+        json!({"taskId": "t", "contextId": "c"}),
+    ] {
+        let sent = json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "m", "data": data}});
+        assert_eq!(answered(sent.clone()), ids(&["t"], &["c"]), "{sent}");
+    }
+    let sent =
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "m", "data": "c"}});
+    assert_eq!(answered(sent), TaskIds::default());
+}
+
+/// The gateway's answer can hold an error beside what it names, and a client
+/// may read either.
+#[test]
+fn what_stands_beside_an_error_or_a_result_names_its_ids_too() {
+    for beside in ["error", "result"] {
+        let mut sent = json!({"task": {"id": "t", "contextId": "c", "status": {}}});
+        sent[beside] = json!({"code": 1, "message": "m", "data": {}});
+        assert_eq!(answered(sent.clone()), ids(&["t"], &["c"]), "{sent}");
+    }
+    // The `id` of a JSON-RPC answer is its request's, not a task's.
+    let sent = json!({"jsonrpc": "2.0", "id": "1", "contextId": "c", "result": {}});
+    assert_eq!(answered(sent), ids(&[], &["c"]));
+}
+
+/// Beside a context, an `id` is a task's, whatever its `status` looks like.
+#[test]
+fn a_task_with_a_plain_status_names_its_ids() {
+    for status in [json!("working"), json!(null), json!(1)] {
+        let task = json!({"id": "t", "contextId": "c", "status": status});
+        for sent in [json!({"result": task}), task] {
+            assert_eq!(answered(sent.clone()), ids(&["t"], &["c"]), "{sent}");
+        }
+    }
+}
+
+/// 2 MiB of a request can name this many: the time must not grow with their
+/// square.
+#[test]
+fn many_ids_take_no_longer_than_they_are_long() {
+    let mut named: Vec<String> = (0..100_000).map(|n| format!("task-{n:06}")).collect();
+    let mut params = send_params();
+    params["message"]["referenceTaskIds"] = json!(named);
+    let body = rpc("SendMessage", params);
+    let call = check(&body, true).unwrap();
+    let start = std::time::Instant::now();
+    let ids = named_ids(&call, &serde_json::from_slice(&body).unwrap());
+    let took = start.elapsed();
+    assert_eq!(ids.tasks.len(), named.len());
+    assert_eq!(ids.tasks.last(), named.pop().as_ref());
+    assert!(took.as_secs() < 5, "{took:?}");
+}
+
+/// Each entry is a place to look for IDs, whether or not it has any.
+#[test]
+fn an_error_with_more_entries_than_any_has_is_not_read() {
+    for (entries, read) in [(1000, true), (1001, false)] {
+        let sent = json!({"error": {"code": 1, "data": vec![json!({}); entries]}});
+        assert_eq!(answer_ids(&sent).is_ok(), read, "{entries}");
+    }
 }

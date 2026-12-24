@@ -2219,17 +2219,78 @@ async fn odd_answer_headers_hide_no_ids() {
             "{what}"
         );
     }
-    // No type: read as JSON, which is what a client expects.
-    let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
-    answer_with(&tx, &[]).await;
-    next(&mut out).await.unwrap();
-    let all = task_answer("untyped", "c-untyped");
-    chunk(&tx, &all, true).await;
-    assert_eq!(released(&next(&mut out).await.unwrap()), (all, true));
-    assert_eq!(
-        admits(&rig, &weather, rig.ben, &ids(&[], &["c-untyped"])).await,
-        IdsAdmitted::ForeignContext
-    );
+    // No type: read as JSON, which is what a client expects. So is an old
+    // name for JSON.
+    for (task, context, headers) in [
+        ("untyped", "c-untyped", vec![]),
+        (
+            "text",
+            "c-text",
+            vec![("content-type", b"text/json; charset=utf-8".as_slice())],
+        ),
+    ] {
+        let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+        answer_with(&tx, &headers).await;
+        next(&mut out).await.unwrap();
+        let all = task_answer(task, context);
+        chunk(&tx, &all, true).await;
+        assert_eq!(released(&next(&mut out).await.unwrap()), (all, true));
+        assert_eq!(
+            admits(&rig, &weather, rig.ben, &ids(&[], &[context])).await,
+            IdsAdmitted::ForeignContext,
+            "{context}"
+        );
+    }
+}
+
+/// Each ID is a write, so an answer can't name as many as it likes.
+#[tokio::test]
+async fn an_answer_with_more_ids_than_any_has_is_not_passed_on() {
+    let rig = rig().await;
+    let weather = agent(&rig, "weather").await;
+    let naming = |many: usize, first: &str| {
+        // The context is one ID, however often it is said.
+        let data: Vec<Value> = (1..many)
+            .map(|n| json!({"taskId": format!("{first}-{n}"), "contextId": first}))
+            .collect();
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": 1, "message": "m", "data": data}})
+            .to_string()
+            .into_bytes()
+    };
+    for content_type in ["application/json", "text/event-stream"] {
+        let sent = |many, first: &str| match content_type {
+            "application/json" => naming(many, first),
+            _ => [b"data: ".to_vec(), naming(many, first), b"\n\n".to_vec()].concat(),
+        };
+        let most = format!("most-{}", content_type.len());
+        let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+        answer_headers(&tx, content_type).await;
+        next(&mut out).await.unwrap();
+        let all = sent(1000, &most);
+        chunk(&tx, &all, true).await;
+        assert_eq!(released(&next(&mut out).await.unwrap()), (all, true));
+        assert_eq!(
+            admits(&rig, &weather, rig.ben, &ids(&[], &[&most])).await,
+            IdsAdmitted::ForeignContext
+        );
+
+        let more = format!("more-{}", content_type.len());
+        let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
+        answer_headers(&tx, content_type).await;
+        next(&mut out).await.unwrap();
+        chunk(&tx, &sent(1001, &more), true).await;
+        assert_eq!(
+            immediate(&next(&mut out).await.unwrap()),
+            (
+                502,
+                json!({"error": "bad_gateway", "reason": "unreadable_answer"})
+            )
+        );
+        assert_eq!(
+            admits(&rig, &weather, rig.ben, &ids(&[], &[&more])).await,
+            IdsAdmitted::Yes
+        );
+    }
 }
 
 /// Every ID a client could take from an answer is the caller's before the

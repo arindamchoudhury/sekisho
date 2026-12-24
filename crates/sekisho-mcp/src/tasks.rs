@@ -315,15 +315,10 @@ impl Tools {
 
     /// What the agent's answers are recorded as, for a task request.
     fn saw_for<'a>(&'a self, found: &'a Found, agent: &'a EnvAgent) -> Saw<'a> {
-        let version = agent
-            .callable()
-            .map(|interface| interface.version)
-            .unwrap_or(sekisho_a2a::rules::A2aVersion::V10);
         Saw {
             tools: self,
             who: &found.who,
             agent,
-            version,
             conversation: Some(found.id),
             progress: None,
             task: None,

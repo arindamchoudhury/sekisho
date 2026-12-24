@@ -1614,19 +1614,31 @@ migrations **(our call** on the libraries).
       as they are. So Sekisho reads each answer as a client does (past a
       byte order mark, bytes that aren't UTF-8 replaced) and doesn't pass on
       one it can't parse, and it answers a redirect from a server or an
-      agent with 502. What the headers already show gets 502 too: any
-      `Content-Encoding` but `identity` in any of the headers so named, two
-      content types or one that isn't text, an error status said to be an
-      event stream. What is found in the body ends the answer there, since
+      agent with 502. An A2A answer whose headers show it can't be read gets
+      502 too: any `Content-Encoding` but `identity` in any of the headers so
+      named, two content types or one that isn't text. For MCP only an error
+      status can be like that, because agentgateway decompresses a 2xx answer
+      and writes it anew. What is found in the body ends the answer there, since
       its status has already gone out: earlier events still go on, then the
       call gets a tool error (or JSON-RPC error) to try again. A silent cut
       was rejected, because the client would only see a broken connection.
-      - **Error statuses.** The body is read whatever its content type. JSON
-        by its type has to parse; other text passes unless it starts like
-        JSON. A charset that isn't ASCII with more added, a UTF-16 mark, a
-        NUL or an escape character is unreadable. ISO-8859-1 and
-        Windows-1252 are allowed: Apache's own error pages say the first,
-        and a request can't look like anything else in them.
+      - **Error statuses.** The MCP route asks for `accept-encoding:
+        identity`, as the agent route does. The server's status and headers
+        go on (but for the refusals Sekisho answers itself, D262), since they
+        tell a client what to do next (404 start a new session, 405 no GET
+        stream, 429 with `Retry-After`); only a body that can't be read is
+        replaced, by the call's answer or, where no call waits, by
+        `not_passed_on`. The first version gave a compressed error 502 and
+        lost the status (second review). A 400, 500 or 502 in `text/plain`
+        is one of those refusals, whoever sent it: agentgateway says so that
+        it couldn't get a token. The body is read whatever its content type. JSON by its type has to parse; other text
+        passes unless it starts like JSON, and an empty body always passes.
+        Unreadable are a UTF-16 mark, a NUL, an escape sequence that picks a
+        charset (a terminal's colours are fine), and any charset not known to
+        be ASCII with more added. ISO-8859-*, Windows-125* and KOI8-* are
+        read: Apache's own error pages say ISO-8859-1, and a request can't
+        look like anything else in them. GBK, Big5 and Shift_JIS are not: a
+        byte that is `\` in ASCII can be half a character there.
       - **MCP tasks.** A task's state carries what an answer does: input it
         waits for, and the error or result it ended in. Claude Code declares
         tasks, so D291 covers `tasks/get` (answered with the refusal) and
@@ -1637,12 +1649,20 @@ migrations **(our call** on the libraries).
         person, so an A2A event with data that can't be read ends the
         answer, as a JSON answer does (D332). Answers are parsed as strictly
         as requests (no repeated key, no array), a missing content type is
-        read as JSON, and an ID is recorded in every shape and under every
-        spelling of its key. A respelled key in an answer is recorded, not
+        read as JSON, and an ID is recorded in either version's shapes, in
+        the message of a status and in an error's `data`, under every
+        spelling of its key. An `id` is a task's beside a context, a `status`
+        that is an object or `kind: task`, but not beside `jsonrpc`, where
+        it is the request's. An answer that names more than 1,000 IDs, or an
+        error with more than 1,000 entries of `data`, counts as unreadable
+        (third review): each ID is a write before the answer goes on, and
+        the list let an agent hold a worker for minutes. A respelled key in
+        an answer is recorded, not
         refused as in a request: agents do write `context_id`, and there is
         nothing to guess when all of them count. Still open: IDs in an
-        answer of another type (`text/plain`), in a list or a history, or
-        over 1,024 bytes (`docs/a2a-agents.md`, Limits).
+        answer of another type (`text/plain`), in a list, a history or
+        another place (`metadata`, artifacts, parts), or over 1,024 bytes
+        (`docs/a2a-agents.md`, Limits).
 
       Reading such a message more leniently was rejected: whatever parser
       Sekisho uses, a client may read more.
@@ -4220,10 +4240,12 @@ Each joins the later item it extends, so it shares that item's design work:
 - What Sekisho can't read of an MCP server's or an agent's answer isn't
   passed on, and neither is a redirect: the client gets 502, or, where the
   status has already gone out, the MCP call a tool error after the events
-  before it, and an A2A answer ends there. A server's error body is read
-  whatever its content type. A URL-mode request in an MCP task is refused,
-  and a notice with one dropped. An A2A answer's IDs are recorded in every
-  shape and spelling (D370; section 9.7, 2026-12-23).
+  before it, and an A2A answer ends there. An MCP server's error status and
+  headers go on; its body is read whatever its content type, and only
+  a body that can't be read is replaced. A URL-mode request in an MCP task is refused,
+  and a notice with one dropped. An A2A answer's IDs are recorded in
+  either version's shapes and every spelling (D370; section 9.7, 2026-12-23,
+  amended after its second review).
 
 - A2A requests that spell a key Sekisho reads another way (`Params`,
   `task_id`) are refused as `respelled_key`, and answers that are

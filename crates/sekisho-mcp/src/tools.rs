@@ -33,7 +33,6 @@ use sekisho_a2a::client::{
     self, Answer, Client, ClientError, Failure, FileContent, Observer, Outcome, Part, Question,
     Reply, Settings, State, Transport,
 };
-use sekisho_a2a::rules::A2aVersion;
 use sekisho_core::access::can_use;
 use sekisho_core::audit::{self, Actor, AuditEvent, Credential, CredentialKind, EnvRef};
 use sekisho_core::names::EnvName;
@@ -672,7 +671,6 @@ impl Tools {
             tools: self,
             who,
             agent,
-            version: interface.version,
             conversation,
             progress: call.progress.clone(),
             task: None,
@@ -929,7 +927,6 @@ struct Saw<'a> {
     tools: &'a Tools,
     who: &'a Who,
     agent: &'a EnvAgent,
-    version: A2aVersion,
     conversation: Option<Uuid>,
     progress: Option<mpsc::UnboundedSender<String>>,
     task: Option<String>,
@@ -947,7 +944,6 @@ impl Observer for Saw<'_> {
             self.agent,
             self.who.env(),
             self.who.caller.user,
-            self.version,
             value,
             now,
         )

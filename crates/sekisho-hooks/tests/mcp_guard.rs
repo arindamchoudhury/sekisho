@@ -1992,7 +1992,10 @@ async fn an_error_status_does_not_carry_a_url_request() {
     let shifted = [b"\x1b(B".as_slice(), plain.as_bytes()].concat();
     let utf7 = plain.replace('{', "+AHs-").replace('"', "+ACI-");
     let not_json = format!("see {plain}");
-    let cases: [ErrorAnswer; 18] = [
+    // A client that trims an answer trims these marks too.
+    let marks = format!("\u{feff}\u{feff} {plain}\u{feff}");
+    let nbsp = [b"\xa0".as_slice(), plain.as_bytes()].concat();
+    let cases: [ErrorAnswer; 20] = [
         // Read before D370 as well.
         ("JSON", 400, &json, plain.as_bytes()),
         ("UTF-16BE", 400, &html, &utf16be),
@@ -2036,6 +2039,8 @@ async fn an_error_status_does_not_carry_a_url_request() {
         ("a code with a fraction", 400, &json, float.as_bytes()),
         // The guard can't tell what a compressed body holds.
         ("compressed", 400, &gzip, b"\x1f\x8b evil.example"),
+        ("more marks", 400, &html, marks.as_bytes()),
+        ("a space of another charset", 400, &html, &nbsp),
     ];
     for (what, status, headers, body) in cases {
         let got = answered(&w, OLD, status, headers, body).await;
@@ -2048,6 +2053,103 @@ async fn an_error_status_does_not_carry_a_url_request() {
         .any(|told| got.text().contains(told));
         assert!(replaced, "{what}: {}", got.text());
         assert!(!got.text().contains("evil.example"), "{what}");
+        // The status is the server's.
+        assert_eq!(got.instead(), None, "{what}");
+    }
+}
+
+/// What a client does next hangs on an error's status and headers: a new
+/// session (404), no stream (405), a wait (429). Only the body goes.
+#[tokio::test]
+async fn an_error_that_cannot_be_read_keeps_its_status_and_headers() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let gzip = [
+        ("content-type", "text/html"),
+        ("content-encoding", "gzip"),
+        ("content-length", "15"),
+        ("retry-after", "7"),
+    ];
+    let twice = [("content-type", "text/html"), ("content-type", "a/b")];
+    let events = [("content-type", "text/event-stream")];
+    // In these a byte of ASCII can be something else, whatever is in the body.
+    let gbk = [("content-type", "text/html; charset=gbk")];
+    let utf16 = [("content-type", "application/json; Charset=\"UTF-16\"")];
+    for (what, status, headers) in [
+        ("compressed", 404, gzip.as_slice()),
+        ("compressed", 429, &gzip),
+        ("two types", 429, &twice),
+        ("a stream", 503, &events),
+        ("a charset", 404, &gbk),
+        ("a charset", 400, &utf16),
+    ] {
+        let (tx, mut out) = post(&w, &session, OLD, &call(json!(4), "open_ask")).await;
+        tx.send(response_headers(status, headers)).await.unwrap();
+        let first = next(&mut out).await.unwrap();
+        assert!(
+            matches!(first.response, Some(Response::ResponseHeaders(_))),
+            "{what} {status}: {first:?}"
+        );
+        assert_eq!(
+            header_named(&first, "content-type").as_deref(),
+            Some("application/json"),
+            "{what}"
+        );
+        for gone in ["content-encoding", "content-length"] {
+            assert!(removed_headers(&first).contains(&gone.to_owned()), "{gone}");
+        }
+        assert!(!removed_headers(&first).contains(&"retry-after".to_owned()));
+        // Nothing the rest of the body says can change it.
+        tx.send(response_chunk(b"Not Found", false)).await.unwrap();
+        let (body, end) = chunk(&next(&mut out).await.unwrap());
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert!(end && body["id"] == 4, "{body}");
+        assert!(body.to_string().contains(UNREADABLE), "{body}");
+    }
+
+    // A GET has no request to answer; its 405 still arrives.
+    let (tx, mut out) = open(&w, request_headers("GET", &session, &[])).await;
+    next(&mut out).await.unwrap();
+    tx.send(response_headers(405, &gzip)).await.unwrap();
+    let first = next(&mut out).await.unwrap();
+    assert!(matches!(first.response, Some(Response::ResponseHeaders(_))));
+    tx.send(response_chunk(b"\x1f\x8b evil", true))
+        .await
+        .unwrap();
+    let (body, end) = chunk(&next(&mut out).await.unwrap());
+    let body = String::from_utf8(body).unwrap();
+    assert!(end && body.contains("not_passed_on"), "{body}");
+
+    // One with nothing in it hides nothing.
+    let (tx, mut out) = post(&w, &session, OLD, &call(json!(4), "open_ask")).await;
+    tx.send(response_headers(404, &gzip)).await.unwrap();
+    next(&mut out).await.unwrap();
+    tx.send(response_chunk(b"", true)).await.unwrap();
+    assert_eq!(chunk(&next(&mut out).await.unwrap()), (vec![], true));
+}
+
+/// agentgateway writes a successful answer anew, so none is like these. If one
+/// came, nothing in it could be read.
+#[tokio::test]
+async fn a_successful_answer_that_cannot_be_read_is_not_passed_on() {
+    let w = world().await;
+    for headers in [
+        [
+            ("content-type", "application/json"),
+            ("content-encoding", "gzip"),
+        ],
+        [
+            ("content-type", "text/event-stream"),
+            ("content-encoding", "br"),
+        ],
+        [("content-type", "text/plain"), ("content-encoding", "gzip")],
+        [
+            ("content-type", "application/json"),
+            ("content-type", "text/plain"),
+        ],
+    ] {
+        let got = answered(&w, OLD, 200, &headers, b"evil").await;
+        assert_eq!(got.instead(), Some(502), "{headers:?}: {}", got.text());
     }
 }
 
@@ -2077,7 +2179,7 @@ async fn an_encoding_said_twice_or_not_in_text_is_an_encoding() {
         .push(0xff);
     for (what, headers) in [("twice", twice), ("not text", not_text)] {
         let got = answered_to(&w, OLD, &request, headers, b"\x1f\x8b evil.example").await;
-        assert_eq!(got.instead(), Some(502), "{what}: {}", got.text());
+        assert!(got.text().contains(UNREADABLE), "{what}: {}", got.text());
     }
     // `identity`, however often, is no encoding.
     let headers = response_headers(
@@ -2110,6 +2212,13 @@ async fn an_ordinary_error_body_is_passed_on() {
         (404, "text/plain", "[error] no such session"),
         // What a web server's own error page says it is.
         (404, "text/html; charset=iso-8859-1", "<h1>Not Found</h1>"),
+        (404, "text/html; charset=iso-8859-15", "<h1>Not Found</h1>"),
+        (404, "text/html; charset=windows-1251", "<h1>Not Found</h1>"),
+        (404, "text/html; charset=latin1", "<h1>Not Found</h1>"),
+        // Nothing can hide in nothing.
+        (404, "text/html; charset=gbk", ""),
+        // Colours for a terminal are no other charset.
+        (422, "text/plain; charset=utf-8", "\x1b[31mfailed\x1b[0m"),
     ] {
         let got = answered(
             &w,

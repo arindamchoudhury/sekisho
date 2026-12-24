@@ -38,7 +38,8 @@ use uuid::Uuid;
 use crate::authz::QUARANTINED;
 use crate::cache::AuthCache;
 use crate::elicitation::{
-    Events, Fields, MOST_READ, asks_for_url, decoded, is_notice, is_other_text, without_url_mode,
+    Events, Fields, MOST_READ, asks_for_url, decoded, is_notice, is_other_text, says_other_charset,
+    trimmed, without_url_mode,
 };
 use crate::extproc::{Cut, Step, content_type, immediate, is_encoded, is_redirect, streamed};
 use crate::session_binding::{bind, unbind};
@@ -433,6 +434,17 @@ fn bad_gateway() -> ProcessingResponse {
     )
 }
 
+/// The body in place of an error's that isn't passed on, where no request
+/// waits for an answer. The status is the server's.
+fn not_passed_on() -> Vec<u8> {
+    serde_json::json!({
+        "error": "not_passed_on",
+        "message": "Sekisho didn't pass on what the MCP server said with this status.",
+    })
+    .to_string()
+    .into_bytes()
+}
+
 /// The session ID wasn't started by this person here.
 fn not_found() -> ProcessingResponse {
     immediate_response(
@@ -489,15 +501,19 @@ fn read(text: &str) -> Read {
 /// text, which is no message; but what a client could take for JSON is read
 /// as JSON, whatever it is said to be.
 fn read_error(content_type: &str, body: &[u8]) -> Read {
-    if is_other_text(content_type, body) {
+    if body.trim_ascii().is_empty() {
+        return Read::Fine;
+    }
+    if is_other_text(body) {
         return Read::Unreadable;
     }
     let text = decoded(body);
+    let text = trimmed(&text);
     let says_json = content_type.contains("json");
     // A message is an object, alone or in an array.
-    let may_be_json = text.trim_start().starts_with(['{', '[']) && text.contains('{');
+    let may_be_json = text.starts_with(['{', '[']) && text.contains('{');
     if says_json || may_be_json {
-        read(&text)
+        read(text)
     } else {
         Read::Fine
     }
@@ -510,14 +526,20 @@ enum Body {
     /// Not looked at.
     Pass,
     /// A JSON answer, or what came with an error status, held until whole.
-    Whole {
-        held: Vec<u8>,
-        /// The content type of an error status, whose body may be plain text
-        /// where it isn't said to be JSON.
-        error: Option<String>,
-    },
+    Whole { held: Vec<u8>, said: Said },
     /// A stream of events, each looked at as it completes.
     Sse(Events),
+}
+
+/// What the headers said of an answer that is held until whole.
+enum Said {
+    /// It is JSON.
+    Json,
+    /// An error status, with its content type: the body may be plain text
+    /// where that isn't JSON.
+    Error(String),
+    /// An error status whose body can't be read, whatever is in it.
+    UnreadableError,
 }
 
 /// What is in a message for the client.
@@ -776,27 +798,42 @@ impl McpStream {
             let bound = bind(&guard.subject_key, &self.env, self.caller.user, id);
             set.push(("mcp-session-id", bound));
         }
-        // An error's body is forwarded as the server sent it, whatever it
-        // calls itself, and a client reads it. No error is a stream of events.
-        let error = !(200..300).contains(&status);
         let events = content_type.starts_with("text/event-stream");
-        let whole = error || content_type.starts_with("application/json");
-        let encoded = (events || whole) && is_encoded(headers);
-        if encoded || said_type.is_none() || (error && events) {
+        let encoded = is_encoded(headers);
+        self.body = if !(200..300).contains(&status) {
+            // An error's body is forwarded as the server sent it, whatever it
+            // calls itself, and a client reads it. Its status and the other
+            // headers go on, since they tell the client what to do next.
+            // The body may be replaced, which the length would give away.
+            remove.push("content-length");
+            // No error is a stream of events.
+            let unreadable = encoded || events || says_other_charset(content_type);
+            let said = if let Some(said) = said_type.clone().filter(|_| !unreadable) {
+                Said::Error(said)
+            } else {
+                remove.push("content-encoding");
+                set.push(("content-type", "application/json".to_owned()));
+                Said::UnreadableError
+            };
+            Body::Whole {
+                held: Vec::new(),
+                said,
+            }
+        } else if encoded || said_type.is_none() {
+            // agentgateway reads a 2xx answer, decompresses it and writes its
+            // own, so none is like this.
             tracing::warn!(
                 env = %self.env, status,
                 "ended an MCP server's answer whose headers say it can't be read"
             );
             return Step::last(bad_gateway());
-        }
-        self.body = if events {
+        } else if events {
             Body::Sse(Events::default())
-        } else if whole {
-            // The body may be replaced, which the length would then give away.
+        } else if content_type.starts_with("application/json") {
             remove.push("content-length");
             Body::Whole {
                 held: Vec::new(),
-                error: said_type.filter(|_| error),
+                said: Said::Json,
             }
         } else {
             Body::Pass
@@ -817,19 +854,21 @@ impl McpStream {
     ) -> Result<Vec<u8>, Step> {
         match std::mem::replace(&mut self.body, Body::Pass) {
             Body::Pass => Ok(chunk),
-            Body::Whole { mut held, error } => {
+            Body::Whole { mut held, said } => {
                 held.extend_from_slice(&chunk);
                 // Too much to look at, so nothing of it goes on: a request for
                 // a URL could be hidden behind the padding.
-                let read = if held.len() > MOST_READ {
+                let unreadable = matches!(said, Said::UnreadableError) && !held.is_empty();
+                let read = if unreadable || held.len() > MOST_READ {
                     Read::Unreadable
                 } else if !end {
-                    self.body = Body::Whole { held, error };
+                    self.body = Body::Whole { held, said };
                     return Ok(Vec::new());
                 } else {
-                    match &error {
-                        Some(content_type) => read_error(content_type, &held),
-                        None => read(&decoded(&held)),
+                    match &said {
+                        Said::Json => read(&decoded(&held)),
+                        Said::Error(content_type) => read_error(content_type, &held),
+                        Said::UnreadableError => Read::Fine,
                     }
                 };
                 let ask = match read {
@@ -839,7 +878,8 @@ impl McpStream {
                 };
                 Err(match self.answer_for(guard, cache, ask).await {
                     Some(json) => Step::last(streamed(json, true)),
-                    None => Step::last(bad_gateway()),
+                    None if matches!(said, Said::Json) => Step::last(bad_gateway()),
+                    None => Step::last(streamed(not_passed_on(), true)),
                 })
             }
             Body::Sse(mut events) => {

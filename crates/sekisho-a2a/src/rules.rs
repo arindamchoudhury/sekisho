@@ -5,6 +5,7 @@
 //! bytes, and parsers differ on a repeated key, so a request that could be
 //! read two ways is refused rather than guessed at (D248).
 
+use std::collections::HashSet;
 use std::fmt;
 
 use serde::Deserializer;
@@ -18,6 +19,10 @@ pub const MAX_DEPTH: usize = 64;
 pub const MAX_BODY: usize = 2 * 1024 * 1024;
 /// An ID longer than this is not recorded or accepted.
 const MAX_ID: usize = 1024;
+/// The most IDs an answer may name, and the most entries of an error's `data`.
+/// Each ID is a write before the answer goes on, and a real answer names a
+/// task and a context.
+const MOST_NAMED: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum A2aVersion {
@@ -117,12 +122,23 @@ impl TaskIds {
     fn context(&mut self, id: &Value) {
         push_id(&mut self.contexts, id);
     }
+
+    /// Without the IDs that were named before.
+    fn each_once(mut self) -> Self {
+        for list in [&mut self.tasks, &mut self.contexts] {
+            let mut known = HashSet::new();
+            list.retain(|id| known.insert(id.clone()));
+        }
+        self
+    }
 }
 
+/// An answer names, or could name, more IDs than any has a use for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooManyIds;
+
 fn push_id(list: &mut Vec<String>, id: &Value) {
-    if let Some(id) = id.as_str().filter(|s| !s.is_empty() && s.len() <= MAX_ID)
-        && !list.iter().any(|known| known == id)
-    {
+    if let Some(id) = id.as_str().filter(|s| !s.is_empty() && s.len() <= MAX_ID) {
         list.push(id.to_owned());
     }
 }
@@ -344,11 +360,15 @@ fn method_of(call: &A2aCall) -> Option<&'static Method> {
 /// (ProtoJSON also reads the proto spelling `task_id`; Go's and .NET's JSON
 /// readers match a key whatever its case). `ſ` is `s` to Go's reader.
 fn fold(key: &str) -> String {
+    folded(key).collect()
+}
+
+/// The characters of [`fold`].
+fn folded(key: &str) -> impl Iterator<Item = char> {
     key.chars()
         .filter(|c| *c != '_')
         .flat_map(char::to_lowercase)
         .map(|c| if c == 'ſ' { 's' } else { c })
-        .collect()
 }
 
 /// Whether `key`, in lower case and without `_`, holds
@@ -482,65 +502,77 @@ pub fn named_ids(call: &A2aCall, body: &Value) -> TaskIds {
         }
         Kind::List => {}
     }
-    ids
+    ids.each_once()
 }
 
 /// The IDs an answer names: a JSON answer (with or without its JSON-RPC
-/// envelope), or one event of a stream. Which shapes count is the
-/// interface's version's; a list of tasks names none, because the agent's
-/// word on whose they are is not an owner.
+/// envelope), or one event of a stream. A list of tasks names none, because
+/// the agent's word on whose they are is not an owner.
 ///
-/// Where an answer holds several shapes, or spells a key another way (see
-/// [`fold`]), each ID a client could read is named: agents do write
-/// `context_id`, so such an answer isn't refused as a request is.
-pub fn answer_ids(version: A2aVersion, value: &Value) -> TaskIds {
+/// Each ID a client could read is named, whatever the interface's version:
+/// an agent can answer in the other one's shape, in several shapes, or with
+/// a key spelled another way (see [`fold`]). Agents do write `context_id`,
+/// so such an answer isn't refused as a request is.
+pub fn answer_ids(value: &Value) -> Result<TaskIds, TooManyIds> {
     let mut ids = TaskIds::default();
     let mut results: Vec<&Value> = spelled(value, "result").collect();
-    if results.is_empty() {
-        results.push(value);
+    for data in spelled(value, "error").flat_map(|error| spelled(error, "data")) {
+        match data {
+            Value::Array(details) => results.extend(details),
+            data => results.push(data),
+        }
     }
+    if results.len() > MOST_NAMED {
+        return Err(TooManyIds);
+    }
+    // What stands beside a result or an error, or without either.
+    results.push(value);
     for result in results {
-        if version == A2aVersion::V10 {
-            for task in spelled(result, "task") {
-                from_task(task, &mut ids);
-            }
-            for event in ["message", "statusUpdate", "artifactUpdate"] {
-                for event in spelled(result, event) {
-                    from_event(event, &mut ids);
-                }
-            }
+        for task in spelled(result, "task") {
+            from_task(task, &mut ids);
+        }
+        for name in ["message", "statusUpdate", "artifactUpdate"] {
+            spelled(result, name).for_each(|event| from_event(event, &mut ids));
         }
         // What isn't wrapped: any answer in 0.3, whose `kind` a client may
-        // not look at, and in 1.0 what GetTask and CancelTask answer.
-        let is_task = spelled(result, "status").next().is_some()
-            || spelled(result, "kind").any(|kind| kind == "task");
-        if is_task {
+        // not look at, and in 1.0 what GetTask and CancelTask answer. Only a
+        // task has an `id` that is a task's: beside a context, or a `status`
+        // that is more than a code. Beside `jsonrpc` it is the request's.
+        let is_task = spelled(result, "status").any(Value::is_object)
+            || spelled(result, "kind").any(|kind| kind == "task")
+            || spelled(result, "contextId").next().is_some();
+        if is_task && result.get("jsonrpc").is_none() {
             from_task(result, &mut ids);
         }
-        if is_task || version == A2aVersion::V03 {
-            from_event(result, &mut ids);
-        }
+        from_event(result, &mut ids);
     }
-    ids
+    let ids = ids.each_once();
+    if ids.tasks.len() + ids.contexts.len() > MOST_NAMED {
+        return Err(TooManyIds);
+    }
+    Ok(ids)
 }
 
 /// The values of `object` whose key a client could read as `name`.
-fn spelled<'a>(object: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
-    let name = fold(name);
+fn spelled<'a>(object: &'a Value, name: &'static str) -> impl Iterator<Item = &'a Value> {
     object
         .as_object()
         .into_iter()
         .flatten()
-        .filter(move |(key, _)| fold(key) == name)
+        .filter(move |(key, _)| folded(key).eq(folded(name)))
         .map(|(_, value)| value)
 }
 
 fn from_task(task: &Value, ids: &mut TaskIds) {
     spelled(task, "id").for_each(|id| ids.task(id));
-    spelled(task, "contextId").for_each(|id| ids.context(id));
+    from_event(task, ids);
 }
 
+/// A message or an update, or a task but for its own ID.
 fn from_event(event: &Value, ids: &mut TaskIds) {
-    spelled(event, "taskId").for_each(|id| ids.task(id));
-    spelled(event, "contextId").for_each(|id| ids.context(id));
+    let messages = spelled(event, "status").flat_map(|status| spelled(status, "message"));
+    for named in std::iter::once(event).chain(messages) {
+        spelled(named, "taskId").for_each(|id| ids.task(id));
+        spelled(named, "contextId").for_each(|id| ids.context(id));
+    }
 }

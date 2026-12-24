@@ -192,8 +192,11 @@ fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
             },
             "transformations": { "request": {
                 "remove": removed,
-                // Overwrites whatever the client sent under these names.
+                // Overwrites whatever the client sent under these names. The
+                // guard can't read a compressed answer: ask servers for none,
+                // whatever the client asked.
                 "set": {
+                    "accept-encoding": "'identity'",
                     SUBJECT: "extauthz.subject",
                     SERVERS: "extauthz.mcp",
                     INSTRUCTIONS: "extauthz.instructions",

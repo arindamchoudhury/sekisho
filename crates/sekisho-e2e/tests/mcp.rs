@@ -19,6 +19,8 @@ const UPSTREAM: &str = "mock-model:8000";
 
 struct Reply {
     status: StatusCode,
+    /// Its `Retry-After`.
+    retry_after: Option<String>,
     session: Option<String>,
     /// The JSON-RPC answer, from a JSON body or an event stream.
     body: Value,
@@ -83,10 +85,11 @@ impl Mcp {
         }
         let response = request.send().await.expect("the gateway answers");
         let status = response.status();
-        let session = response
-            .headers()
-            .get("mcp-session-id")
-            .map(|v| v.to_str().unwrap().to_owned());
+        let header = |name| {
+            let value = response.headers().get(name)?;
+            Some(value.to_str().unwrap().to_owned())
+        };
+        let (retry_after, session) = (header("retry-after"), header("mcp-session-id"));
         let body = if id > 0 {
             mcp_answer(response, id).await
         } else {
@@ -94,6 +97,7 @@ impl Mcp {
         };
         Reply {
             status,
+            retry_after,
             session,
             body,
         }
@@ -1668,6 +1672,7 @@ async fn a_server_cannot_send_a_client_to_a_web_page() {
     assert_eq!(asked[0]["params"]["message"], "Which branch?", "{seen:?}");
     let reply = Reply {
         status: StatusCode::OK,
+        retry_after: None,
         session: None,
         body: result.clone(),
     };
@@ -1699,6 +1704,7 @@ async fn a_server_cannot_get_round_the_ban_on_web_pages() {
     let ask = unique("ask");
     let moved = unique("moved");
     let pushes = unique("pushes");
+    let busy = unique("busy");
     let source = source(&[
         item("ask", &ask, "  sign_in: none\n"),
         item("moved", &format!("{moved}/moved"), "  sign_in: none\n"),
@@ -1707,21 +1713,37 @@ async fn a_server_cannot_get_round_the_ban_on_web_pages() {
             &format!("{pushes}/pushes-a-page"),
             "  sign_in: none\n",
         ),
+        item("busy", &format!("{busy}/busy"), "  sign_in: none\n"),
     ])
     .await;
     let env = environment(json!([
         format!("ask@{source}"),
         format!("moved@{source}"),
-        format!("pushes@{source}")
+        format!("pushes@{source}"),
+        format!("busy@{source}")
     ]))
     .await;
     let key = person().await.key(&env).await;
-    let mcp = session_with(&env, &key, &["ask", "moved", "pushes"]).await;
+    let mcp = session_with(&env, &key, &["ask", "busy", "moved", "pushes"]).await;
 
     // An error status with the request in its body, said to be HTML.
     let (reply, said) = mcp.call_said("pushes_whoami").await;
     assert!(said.contains("open a web page"), "{} {said}", reply.status);
     assert!(!reply.body.to_string().contains("example.com/connect"));
+
+    // An error said to be compressed: the client is told when to try again.
+    let (reply, said) = mcp.call_said("busy_whoami").await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{said}");
+    assert_eq!(reply.retry_after.as_deref(), Some("7"), "{said}");
+    assert!(said.contains("couldn't get an answer"), "{said}");
+    // The gateway asks each server for an answer that isn't.
+    let asked = upstream_requests(&busy).await;
+    for request in &asked {
+        assert_eq!(
+            request["headers"]["accept-encoding"], "identity",
+            "{request}"
+        );
+    }
 
     // A redirect a client would follow, past the gateway.
     let (reply, said) = mcp.call_said("moved_whoami").await;
@@ -1774,7 +1796,7 @@ async fn a_server_cannot_get_round_the_ban_on_web_pages() {
         assert!(!body.contains("example.com/connect"), "{mode}: {body}");
     }
 
-    for server in [&ask, &moved, &pushes] {
+    for server in [&ask, &moved, &pushes, &busy] {
         assert!(
             upstream_requests(server)
                 .await

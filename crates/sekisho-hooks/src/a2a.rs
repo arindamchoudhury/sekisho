@@ -7,11 +7,10 @@
 //! decided before the agent hears of the request. The route's `ext_proc`
 //! reads each answer and records the IDs it names ([`remember_ids`]).
 
+use std::fmt;
 use std::sync::Arc;
 
-use sekisho_a2a::rules::{
-    A2aRefusal, A2aVersion, TaskIds, answer_ids, inspect, named_ids, request_id,
-};
+use sekisho_a2a::rules::{A2aRefusal, TaskIds, answer_ids, inspect, named_ids, request_id};
 use sekisho_core::caller_token::{self, CallerClaims, CallerKind};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
@@ -212,21 +211,37 @@ pub async fn admit(
     })
 }
 
+/// Why an answer's IDs weren't recorded, so that it must not go on.
+#[derive(Debug)]
+pub enum NotRemembered {
+    TooMany,
+    /// An ID is someone else's, or the store can't be written.
+    Store(StoreError),
+}
+
+impl fmt::Display for NotRemembered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotRemembered::TooMany => f.write_str("the answer names more IDs than Sekisho records"),
+            NotRemembered::Store(error) => error.fmt(f),
+        }
+    }
+}
+
 /// Records the IDs one answer (or one event of a stream) names as the
-/// caller's, before the answer is released. An ID that is someone else's, or
-/// a store that can't be written, is an error: the answer must not go on.
+/// caller's, before the answer is released.
 pub async fn remember_ids(
     store: &Store,
     agent: &EnvAgent,
     env: &EnvName,
     user: Uuid,
-    version: A2aVersion,
     answer: &Value,
     now: OffsetDateTime,
-) -> Result<TaskIds, StoreError> {
-    let ids = answer_ids(version, answer);
+) -> Result<TaskIds, NotRemembered> {
+    let ids = answer_ids(answer).map_err(|_| NotRemembered::TooMany)?;
     store
         .remember_a2a_ids(agent.entry_id, env.as_str(), user, &ids, now)
-        .await?;
+        .await
+        .map_err(NotRemembered::Store)?;
     Ok(ids)
 }

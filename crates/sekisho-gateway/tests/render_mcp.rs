@@ -241,6 +241,7 @@ fn an_environment_has_a_public_and_an_inner_route() {
     assert_eq!(
         public["policies"]["transformations"]["request"]["set"],
         json!({
+            "accept-encoding": "'identity'",
             "x-sekisho-subject": "extauthz.subject",
             "x-sekisho-mcp": "extauthz.mcp",
             "x-sekisho-instructions": "extauthz.instructions",

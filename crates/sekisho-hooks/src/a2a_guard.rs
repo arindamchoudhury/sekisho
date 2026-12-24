@@ -26,7 +26,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::a2a::remember_ids;
+use crate::a2a::{NotRemembered, remember_ids};
 use crate::cache::AuthCache;
 use crate::elicitation::{Events, decoded};
 use crate::extproc::{
@@ -225,21 +225,16 @@ impl A2aStream {
         now: OffsetDateTime,
         value: &Value,
     ) -> Result<(), &'static str> {
-        remember_ids(
-            store,
-            &self.agent,
-            &self.env,
-            self.user,
-            self.version,
-            value,
-            now,
-        )
-        .await
-        .map(|_| ())
-        .map_err(|error| {
-            tracing::warn!(%error, "recording an agent's task IDs failed; ending the answer");
-            "unrecorded_ids"
-        })
+        remember_ids(store, &self.agent, &self.env, self.user, value, now)
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                tracing::warn!(%error, "recording an agent's task IDs failed; ending the answer");
+                match error {
+                    NotRemembered::TooMany => "unreadable_answer",
+                    NotRemembered::Store(_) => "unrecorded_ids",
+                }
+            })
     }
 }
 
@@ -247,10 +242,13 @@ fn mode_of(content_type: &str) -> Mode {
     if content_type.starts_with("text/event-stream") {
         Mode::Events(Events::default())
     } else if content_type.is_empty()
-        || content_type.starts_with("application/json")
-        || content_type.contains("+json")
+        || content_type
+            .split(';')
+            .next()
+            .is_some_and(|name| name.contains("json"))
     {
-        // One with no type too: a client reads it as the JSON it expects.
+        // `text/json` and the like too, and one with no type: a client reads
+        // it as the JSON it expects.
         Mode::Json(Vec::new())
     } else {
         Mode::Passthrough

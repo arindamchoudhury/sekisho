@@ -7,4 +7,6 @@ pub mod client;
 pub mod rules;
 
 pub use card::{Interface, NoInterface, interface, served_card};
-pub use rules::{A2aCall, A2aRefusal, A2aVersion, TaskIds, answer_ids, check, named_ids};
+pub use rules::{
+    A2aCall, A2aRefusal, A2aVersion, TaskIds, TooManyIds, answer_ids, check, named_ids,
+};
