@@ -9,7 +9,7 @@ use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::error::{FieldError, bad_column, check, check_label, is_foreign_key_violation};
+use crate::error::{FieldError, bad_column, check, check_label};
 use crate::notify::{ChangeKind, notify};
 use crate::{Result, Store, StoreError};
 
@@ -309,59 +309,26 @@ impl Store {
 
     /// Adds `amount` to each budget's spend in the window containing `now`.
     ///
-    /// Each budget is one atomic upsert, committed on its own, so concurrent
-    /// charges never lose spend or deadlock. Budgets deleted meanwhile are
-    /// skipped. A zero amount writes nothing.
+    /// For tests that need a budget with spend. A request is charged by
+    /// [`Store::record_model_call`], which counts it once.
+    #[doc(hidden)]
     pub async fn charge(
         &self,
         budgets: &[Uuid],
         amount: MicroUsd,
         now: OffsetDateTime,
     ) -> Result<Vec<Charged>> {
-        if amount.0 < 0 {
-            return Err(StoreError::Validation(vec![FieldError::new(
-                "amount",
-                "must not be negative",
-            )]));
-        }
-        if amount.0 == 0 || budgets.is_empty() {
-            return Ok(Vec::new());
-        }
-        let rows = sqlx::query(
-            "select id, window_kind, calendar, created_at from budgets \
-             where id = any($1) order by id",
-        )
-        .bind(budgets)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut charged = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let id: Uuid = row.try_get("id")?;
-            let created_at: OffsetDateTime = row.try_get("created_at")?;
-            let (window_start, _) = window_from_row(row)?.current(now, created_at);
-            let after: i64 = match sqlx::query_scalar(
-                "insert into spend (budget_id, window_start, spent_micro_usd) values ($1, $2, $3) \
-                 on conflict (budget_id, window_start) \
-                 do update set spent_micro_usd = spend.spent_micro_usd + excluded.spent_micro_usd \
-                 returning spent_micro_usd",
-            )
-            .bind(id)
-            .bind(window_start)
-            .bind(amount.0)
-            .fetch_one(&self.pool)
-            .await
-            {
-                Ok(after) => after,
-                Err(e) if is_foreign_key_violation(&e) => continue, // deleted meanwhile
-                Err(e) => return Err(e.into()),
-            };
-            charged.push(Charged {
-                budget: id,
-                before: MicroUsd(after - amount.0),
-                after: MicroUsd(after),
-            });
-        }
-        Ok(charged)
+        let mut tx = self.pool.begin().await?;
+        let spent = charge(&mut tx, budgets, amount, now).await?;
+        tx.commit().await?;
+        Ok(spent
+            .into_iter()
+            .map(|s| Charged {
+                budget: s.budget,
+                before: s.before,
+                after: s.after,
+            })
+            .collect())
     }
 
     /// Each budget's spend in the window containing `now`, in input order.
@@ -397,4 +364,79 @@ impl Store {
             })
             .collect())
     }
+}
+
+/// One budget's spend before and after a charge, with what its thresholds
+/// are measured by.
+pub(crate) struct Spent {
+    pub budget: Uuid,
+    pub window_start: OffsetDateTime,
+    pub before: MicroUsd,
+    pub after: MicroUsd,
+    pub limit: MicroUsd,
+}
+
+/// Adds `amount` to each budget's spend in the window containing `now`, on
+/// `conn`, inside the caller's transaction.
+///
+/// The budgets are locked by ID, so charges that share several never
+/// deadlock, and against deletion, so one that is deleted meanwhile is
+/// skipped here instead of failing the whole transaction. A zero amount
+/// writes nothing.
+pub(crate) async fn charge(
+    conn: &mut PgConnection,
+    budgets: &[Uuid],
+    amount: MicroUsd,
+    now: OffsetDateTime,
+) -> Result<Vec<Spent>> {
+    if amount.0 < 0 {
+        return Err(StoreError::Validation(vec![FieldError::new(
+            "amount",
+            "must not be negative",
+        )]));
+    }
+    if amount.0 == 0 || budgets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "select id, window_kind, calendar, created_at, limit_micro_usd from budgets \
+         where id = any($1) order by id for key share",
+    )
+    .bind(budgets)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut ids: Vec<Uuid> = Vec::with_capacity(rows.len());
+    let mut starts = Vec::with_capacity(rows.len());
+    let mut limits = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let id = row.try_get("id")?;
+        let (start, _) = window_from_row(row)?.current(now, row.try_get("created_at")?);
+        ids.push(id);
+        starts.push(start);
+        limits.insert(id, MicroUsd(row.try_get("limit_micro_usd")?));
+    }
+    let spent: Vec<(Uuid, OffsetDateTime, i64, i64)> = sqlx::query_as(
+        "insert into spend (budget_id, window_start, spent_micro_usd) \
+         select id, start, $3 from unnest($1::uuid[], $2::timestamptz[]) as t (id, start) \
+         order by id \
+         on conflict (budget_id, window_start) do update set \
+         spent_micro_usd = sekisho_add(spend.spent_micro_usd, excluded.spent_micro_usd) \
+         returning new.budget_id, new.window_start, coalesce(old.spent_micro_usd, 0), \
+         new.spent_micro_usd",
+    )
+    .bind(&ids)
+    .bind(&starts)
+    .bind(amount.0)
+    .fetch_all(conn)
+    .await?;
+    Ok(spent
+        .into_iter()
+        .map(|(budget, window_start, before, after)| Spent {
+            budget,
+            window_start,
+            before: MicroUsd(before),
+            after: MicroUsd(after),
+            limit: limits[&budget],
+        })
+        .collect())
 }

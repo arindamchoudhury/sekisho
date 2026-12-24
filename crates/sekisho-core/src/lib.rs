@@ -36,8 +36,13 @@ pub const TOOL_HEADER: &str = "x-sekisho-tool";
 /// The headers the gateway and the `extAuthz` hook share (plan 6). The
 /// gateway adds [`PEER_HEADER`], its own peer's address (D277), to the hook
 /// request. The hook answers [`TOOL_HEADER`], [`TOOL_VERSION_HEADER`] and
-/// [`SESSION_HEADER`] to the gateway's metadata (D228). A client's own copy
-/// of any of them never goes upstream.
+/// [`SESSION_HEADER`] to the gateway's metadata (D228), and for a model
+/// route's record of the call (D364) the cleaned User-Agent, the trace ID and
+/// the person the caller acts for. A client's own copy of any of them never
+/// goes upstream.
 pub const PEER_HEADER: &str = "x-sekisho-peer";
 pub const TOOL_VERSION_HEADER: &str = "x-sekisho-tool-version";
 pub const SESSION_HEADER: &str = "x-sekisho-session";
+pub const USER_AGENT_HEADER: &str = "x-sekisho-user-agent";
+pub const TRACE_HEADER: &str = "x-sekisho-trace";
+pub const ON_BEHALF_OF_HEADER: &str = "x-sekisho-on-behalf-of";

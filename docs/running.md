@@ -59,17 +59,20 @@ only) or Ctrl-C, and logs `shutting down`:
    [revoked key](gateway.md#while-a-request-runs) ends one, and new ones
    are refused with 503: the tool keeps what it already got. Each is
    charged an [estimate](budgets-and-spend.md#how-a-request-is-charged).
-4. Sekisho waits up to 7 seconds for spend still being recorded, then
+4. Sekisho waits up to 7 seconds for spend still being recorded, the
+   reports it [kept for another replica](budgets-and-spend.md#with-several-replicas)
+   included, then
    writes the audit records still queued, for at most 10 seconds and
    never past the time below, and exits. A database that is away doesn't
    hold the stop: the records not written are logged.
 
-So a stop takes at most the grace plus about 8 seconds: 28 seconds by
-default, inside Kubernetes' default 30-second termination grace. If your
-tools' answers often run longer, raise `SEKISHO_SHUTDOWN_GRACE`, and the
-termination grace (`terminationGracePeriodSeconds`, or Compose's
-`stop_grace_period`) to at least 10 seconds more; whatever the orchestrator
-kills first is cut without its estimate.
+So a stop takes at most the grace plus about 9 seconds, one of them to tell
+the other replicas that this one is gone: 29 seconds by default, inside
+Kubernetes' default 30-second termination grace. If your tools' answers often
+run longer, raise `SEKISHO_SHUTDOWN_GRACE`, and the termination grace
+(`terminationGracePeriodSeconds`, or Compose's `stop_grace_period`) to at
+least 10 seconds more; whatever the orchestrator kills first is cut without
+its estimate.
 
 ## Settings
 
@@ -80,7 +83,7 @@ but never quoting a secret.
 | Variable | Required | Meaning |
 |---|---|---|
 | `SEKISHO_DATABASE_URL` | yes | PostgreSQL, such as `postgres://sekisho:...@db/sekisho` |
-| `SEKISHO_DATABASE_MAX_CONNECTIONS` | no | The connection pool's size, 1 to 1000; default 20 |
+| `SEKISHO_DATABASE_MAX_CONNECTIONS` | no | The connection pool's size, 1 to 1000; default 20. At most a quarter of it (at least one) records spend at any time, so many requests ending on one budget don't keep new ones waiting |
 | `SEKISHO_ENCRYPTION_KEY` | yes | Standard base64 of 32 random bytes (`openssl rand -base64 32`). It encrypts provider credentials and signing keys in the database: keep it safe, and keep it the same |
 | `SEKISHO_PUBLIC_URL` | yes | Where people and programs reach Sekisho, such as `https://sekisho.example.com` |
 | `SEKISHO_GATEWAY_URL` | no | Where coding tools reach agentgateway, such as `https://ai.example.com`: each environment's delivery document gives tools `<this>/env/<name>` as their model routes' base. Default: `SEKISHO_PUBLIC_URL`, for an ingress that sends `/env/` and `/.well-known/oauth-protected-resource/env/` to agentgateway and the rest to Sekisho. A path in this URL comes before `env/` in both |
@@ -108,9 +111,11 @@ be `http://` URLs. `SEKISHO_E2E_ACCESS_TOKEN_SECONDS` (10 to 3600) makes
 access tokens last that long instead of an hour.
 `SEKISHO_E2E_TOOL_PROBE_SECONDS` (5 to 3600) makes the
 [probes of MCP servers' tools](agents.md#what-an-agent-may-call) run that
-often instead of every 10 minutes. All three are for the end-to-end tests
-alone: only a build with the `e2e` feature accepts them, and any other
-build refuses to start with one set.
+often instead of every 10 minutes. `SEKISHO_E2E_RATELIMIT_TARGET`
+(`host:port`) sends agentgateway's rate-limit calls to another replica than
+the stream guard's. All four are for the end-to-end tests alone: only a
+build with the `e2e` feature accepts them, and any other build refuses to
+start with one set.
 
 Expose only the API listener to people. The hook listeners are for
 agentgateway alone.

@@ -76,6 +76,43 @@ pub struct Usage {
     pub output: u64,
 }
 
+/// What is known of a prompt's token counts. A provider that reports no
+/// cache reads or writes has none here (`None`), which is not 0: a count of 0
+/// says that nothing came from the cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PromptTokens {
+    /// The whole prompt, cache reads and writes included.
+    pub input: u64,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+}
+
+impl PromptTokens {
+    /// The counts to price with an answer of `output` tokens: a count the
+    /// provider didn't give is priced as 0, so its tokens cost what the rest
+    /// of the prompt does.
+    pub fn usage(&self, output: u64) -> Usage {
+        Usage {
+            input: self.input,
+            cache_read: self.cache_read.unwrap_or(0),
+            cache_write: self.cache_write.unwrap_or(0),
+            output,
+        }
+    }
+}
+
+/// What each part of a request cost. A part that can't be known is `None`,
+/// never 0. Each part is rounded on its own, so the parts can differ from
+/// the request's total by a few micro-USD.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PartSpend {
+    /// The prompt without its cache reads and writes.
+    pub input: Option<MicroUsd>,
+    pub output: Option<MicroUsd>,
+    pub cache_read: Option<MicroUsd>,
+    pub cache_write: Option<MicroUsd>,
+}
+
 impl ModelPrices {
     /// The prices, with each missing cache price taken from `defaults`,
     /// rounded half up.
@@ -96,28 +133,48 @@ fn scaled(price: MicroUsd, (num, den): (i128, i128)) -> MicroUsd {
     MicroUsd(i64::try_from(value).unwrap_or(i64::MAX))
 }
 
+impl Usage {
+    /// The prompt's tokens that were neither read from the cache nor written
+    /// to it, never below zero.
+    pub fn uncached(&self) -> u64 {
+        self.input
+            .saturating_sub(self.cache_read)
+            .saturating_sub(self.cache_write)
+    }
+}
+
 impl Rates {
     /// What `usage` costs at these rates, rounded half up to whole
-    /// micro-USD. The uncached prompt is the input less its cache reads and
-    /// writes, never below zero.
+    /// micro-USD.
     pub fn cost(&self, usage: &Usage) -> MicroUsd {
-        let uncached = usage
-            .input
-            .saturating_sub(usage.cache_read)
-            .saturating_sub(usage.cache_write);
-        let total = [
-            (uncached, self.input),
+        micro_usd([
+            (usage.uncached(), self.input),
             (usage.cache_read, self.cache_read),
             (usage.cache_write, self.cache_write),
             (usage.output, self.output),
-        ]
-        .into_iter()
-        .fold(0i128, |sum, (tokens, rate)| {
-            sum.saturating_add(i128::from(tokens).saturating_mul(i128::from(rate.0)))
-        });
-        let micro_usd = total.saturating_add(500_000).div_euclid(1_000_000);
-        MicroUsd(i64::try_from(micro_usd).unwrap_or(i64::MAX))
+        ])
     }
+
+    /// What each part of a request costs at these rates, each rounded half up
+    /// on its own. A cache count the provider didn't give has no cost.
+    pub fn parts(&self, prompt: &PromptTokens, output: u64) -> PartSpend {
+        let part = |tokens: u64, rate: MicroUsd| micro_usd([(tokens, rate)]);
+        PartSpend {
+            input: Some(part(prompt.usage(output).uncached(), self.input)),
+            output: Some(part(output, self.output)),
+            cache_read: prompt.cache_read.map(|n| part(n, self.cache_read)),
+            cache_write: prompt.cache_write.map(|n| part(n, self.cache_write)),
+        }
+    }
+}
+
+/// Tokens at their rates, summed, then rounded half up once.
+fn micro_usd<const N: usize>(parts: [(u64, MicroUsd); N]) -> MicroUsd {
+    let total = parts.into_iter().fold(0i128, |sum, (tokens, rate)| {
+        sum.saturating_add(i128::from(tokens).saturating_mul(i128::from(rate.0)))
+    });
+    let micro_usd = total.saturating_add(500_000).div_euclid(1_000_000);
+    MicroUsd(i64::try_from(micro_usd).unwrap_or(i64::MAX))
 }
 
 /// One number agentgateway reports when a request ends, as one rate-limit
@@ -135,20 +192,42 @@ pub enum Measure {
     /// agentgateway's catalog cost, in micro-USD.
     Catalog,
     /// A descriptor without a cost: agentgateway sends its `tokenize` count
-    /// of the prompt on the request-side call. All Sekisho hears of a stream
-    /// that ends early, since agentgateway (v1.7.0, v1.8.1) sends no response-side
-    /// call for one. Not a cost on a response-side call.
+    /// of the prompt on the request-side call. For a stream that ends early it
+    /// can be the only count, since agentgateway (v1.7.0, v1.8.1) then has no
+    /// full usage to report. Not a cost on a response-side call.
     Prompt,
+    /// The parts of [`Measure::Catalog`], in micro-USD, for the record of the
+    /// call alone. A cache part is missing when the catalog has no price of
+    /// its own for it: agentgateway then prices those tokens as input.
+    CostInput,
+    CostOutput,
+    CostCacheRead,
+    CostCacheWrite,
+    /// `response.code`, for the record alone. Missing for a stream, whose
+    /// status the stream hook knows.
+    Status,
+    /// 1 once the provider said why the answer ended, else 0. A stream's
+    /// other counts are its last ones only then: agentgateway reports a
+    /// stream that broke off with the counts it had, and a host's running
+    /// counts at the first of them. Means nothing for a buffered answer,
+    /// which is reported whole.
+    Finished,
 }
 
 impl Measure {
-    pub const ALL: [Measure; 6] = [
+    pub const ALL: [Measure; 12] = [
         Measure::Input,
         Measure::CacheRead,
         Measure::CacheWrite,
         Measure::Output,
         Measure::Catalog,
         Measure::Prompt,
+        Measure::CostInput,
+        Measure::CostOutput,
+        Measure::CostCacheRead,
+        Measure::CostCacheWrite,
+        Measure::Status,
+        Measure::Finished,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -159,6 +238,12 @@ impl Measure {
             Measure::Output => "output",
             Measure::Catalog => "catalog",
             Measure::Prompt => "prompt",
+            Measure::CostInput => "cost_input",
+            Measure::CostOutput => "cost_output",
+            Measure::CostCacheRead => "cost_cache_read",
+            Measure::CostCacheWrite => "cost_cache_write",
+            Measure::Status => "status",
+            Measure::Finished => "finished",
         }
     }
 
@@ -219,6 +304,51 @@ mod tests {
     fn cost_saturates() {
         let r = rates(i64::MAX, i64::MAX, 0, 0);
         assert_eq!(r.cost(&usage(u64::MAX, 0, 0, u64::MAX)), MicroUsd(i64::MAX));
+    }
+
+    #[test]
+    fn parts_are_rounded_on_their_own() {
+        let r = rates(3_000_000, 15_000_000, 300_000, 3_750_000);
+        let prompt = PromptTokens {
+            input: 10_000,
+            cache_read: Some(8_000),
+            cache_write: Some(0),
+        };
+        let parts = r.parts(&prompt, 501);
+        assert_eq!(
+            parts,
+            PartSpend {
+                input: Some(MicroUsd(6_000)),
+                output: Some(MicroUsd(7_515)),
+                cache_read: Some(MicroUsd(2_400)),
+                cache_write: Some(MicroUsd(0)),
+            }
+        );
+        // Two parts of half a micro-USD: 1 each, and 1 together.
+        let r = rates(500_000, 500_000, 0, 0);
+        let one = PromptTokens {
+            input: 1,
+            ..PromptTokens::default()
+        };
+        let parts = r.parts(&one, 1);
+        assert_eq!(parts.input, Some(MicroUsd(1)));
+        assert_eq!(parts.output, Some(MicroUsd(1)));
+        assert_eq!(r.cost(&one.usage(1)), MicroUsd(1));
+    }
+
+    #[test]
+    fn a_count_the_provider_did_not_give_has_no_cost() {
+        let r = rates(3_000_000, 15_000_000, 300_000, 3_750_000);
+        let prompt = PromptTokens {
+            input: 1_000,
+            cache_read: Some(400),
+            cache_write: None,
+        };
+        let parts = r.parts(&prompt, 0);
+        assert_eq!(parts.input, Some(MicroUsd(1_800)));
+        assert_eq!(parts.cache_read, Some(MicroUsd(120)));
+        assert_eq!(parts.cache_write, None);
+        assert_eq!(prompt.usage(7), usage(1_000, 400, 0, 7));
     }
 
     #[test]
@@ -331,7 +461,13 @@ mod tests {
                 "cache_write",
                 "output",
                 "catalog",
-                "prompt"
+                "prompt",
+                "cost_input",
+                "cost_output",
+                "cost_cache_read",
+                "cost_cache_write",
+                "status",
+                "finished"
             ]
         );
         for measure in Measure::ALL {

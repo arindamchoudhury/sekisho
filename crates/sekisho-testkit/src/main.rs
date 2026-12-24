@@ -8,6 +8,10 @@
 //! the requested model, or `x-mock-model` when given (as providers report a
 //! dated model name). `x-mock-usage: none` leaves the usage chunk out of a
 //! stream, as a host that never reports usage on streams does.
+//! `x-mock-usage: running` puts the usage so far in every chunk as well, as
+//! vLLM does with `continuous_usage_stats`.
+//! `x-mock-status: n` answers status `n` with an OpenAI error instead, as a
+//! provider that refuses the request does.
 //!
 //! `POST /v1/messages` answers like Anthropic's Messages API, with the same
 //! chunks, interval and usage. With `"stream": true` it streams Anthropic's
@@ -678,6 +682,13 @@ async fn messages(headers: HeaderMap, Json(body): Json<Value>) -> Response {
 }
 
 async fn completions(headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let status = u16::try_from(header_number(&headers, "x-mock-status", 200)).ok();
+    if let Some(status) = status.and_then(|s| axum::http::StatusCode::from_u16(s).ok())
+        && !status.is_success()
+    {
+        let error = json!({ "message": "refused", "type": "mock_error", "code": null });
+        return (status, Json(json!({ "error": error }))).into_response();
+    }
     let asked = body["model"].as_str().unwrap_or("mock-model");
     let chunks = chunks(&headers, asked);
     let interval = interval(&headers, asked);
@@ -696,9 +707,12 @@ async fn completions(headers: HeaderMap, Json(body): Json<Value>) -> Response {
     if cached > 0 {
         usage["prompt_tokens_details"] = json!({ "cached_tokens": cached });
     }
-    let unreported = headers
-        .get("x-mock-usage")
-        .is_some_and(|v| v.as_bytes() == b"none");
+    let reports = |mode: &[u8]| {
+        headers
+            .get("x-mock-usage")
+            .is_some_and(|v| v.as_bytes() == mode)
+    };
+    let (unreported, running) = (reports(b"none"), reports(b"running"));
     if body["stream"].as_bool() != Some(true) {
         let text: String = (0..chunks).map(|i| format!("t{i} ")).collect();
         return Json(json!({
@@ -731,22 +745,22 @@ async fn completions(headers: HeaderMap, Json(body): Json<Value>) -> Response {
         };
         for i in 0..chunks {
             tokio::time::sleep(interval).await;
-            if tx
-                .send(event(chunk(
-                    json!({ "content": format!("t{i} ") }),
-                    Value::Null,
-                )))
-                .await
-                .is_err()
-            {
+            let mut content = chunk(json!({ "content": format!("t{i} ") }), Value::Null);
+            if running {
+                content["usage"] = usage.clone();
+                content["usage"]["completion_tokens"] = json!(i + 1);
+                content["usage"]["total_tokens"] = json!(PROMPT + i + 1);
+            }
+            if tx.send(event(content)).await.is_err() {
                 stream_ended(&id, i, chunks, true);
                 return; // the client went away
             }
         }
-        let mut closed = tx
-            .send(event(chunk(json!({}), json!("stop"))))
-            .await
-            .is_err();
+        let mut last = chunk(json!({}), json!("stop"));
+        if running {
+            last["usage"] = usage.clone();
+        }
+        let mut closed = tx.send(event(last)).await.is_err();
         if !unreported {
             let mut with_usage = chunk(json!({}), Value::Null);
             with_usage["choices"] = json!([]);

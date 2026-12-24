@@ -16,9 +16,8 @@ use time::{Date, Month, OffsetDateTime, UtcOffset};
 
 use crate::{Result, Store};
 
-/// The tables partitioned by month, as `ensure_partitions` knows them. Task 6
-/// adds `model_calls`.
-pub(crate) const PARTITIONED: &[&str] = &["audit_events", "tool_calls"];
+/// The tables partitioned by month, as `ensure_partitions` knows them.
+pub(crate) const PARTITIONED: &[&str] = &["audit_events", "tool_calls", "model_calls"];
 
 /// How many months are made ahead of the current one.
 const MONTHS_AHEAD: u8 = 2;

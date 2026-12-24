@@ -1736,8 +1736,14 @@ async fn a_server_cannot_get_round_the_ban_on_web_pages() {
     assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{said}");
     assert_eq!(reply.retry_after.as_deref(), Some("7"), "{said}");
     assert!(said.contains("couldn't get an answer"), "{said}");
-    // The gateway asks each server for an answer that isn't.
-    let asked = upstream_requests(&busy).await;
+    // The gateway asks each server for an answer that isn't. Sekisho's own
+    // probe of the server's tools, which may come at any time, needn't.
+    let mut asked = upstream_requests(&busy).await;
+    asked.retain(|request| request["headers"]["user-agent"] != "sekisho");
+    assert!(
+        !asked.is_empty(),
+        "nothing the gateway sent reached the server"
+    );
     for request in &asked {
         assert_eq!(
             request["headers"]["accept-encoding"], "identity",

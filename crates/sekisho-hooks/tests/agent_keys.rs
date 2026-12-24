@@ -577,6 +577,8 @@ async fn an_agent_keys_spend_is_charged_to_the_agent() {
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.headers()["x-sekisho-person"], w.agent.id.to_string());
     assert_eq!(resp.headers()["x-sekisho-key"], w.key.id.as_str());
+    // Who made it is for the record of the call (D364).
+    assert_eq!(resp.headers()["x-sekisho-on-behalf-of"], w.ada.to_string());
 
     let budget = |name: &str, person: Uuid| NewBudget {
         name: name.into(),

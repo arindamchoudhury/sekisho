@@ -77,7 +77,7 @@ documentation.
 | Page | What it covers |
 |---|---|
 | [Running Sekisho](running.md) | The `sekisho` binary's commands, its settings, and what it needs from PostgreSQL, Dex and agentgateway |
-| [Audit records](audit.md) | What Sekisho records when it refuses a request, and what a record holds |
+| [Audit records](audit.md) | What Sekisho records when it refuses a request, what a record holds, and where model calls are kept |
 | [The API](api.md) | Who may call what, JSON conventions, error answers, and every route |
 | [Providers and models](providers-and-models.md) | Model providers, their credentials, OpenAI-compatible hosts and presets, models and their prices |
 | [Environments and keys](environments-and-keys.md) | Environments, who may use them, their catalog entries and toolkits, default models, labels, YAML, what machines read to install one, and environment keys |

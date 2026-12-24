@@ -18,7 +18,10 @@ use sekisho_core::formats::{AzureResourceType, HostApi, ProviderKind};
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::ModelName;
 use sekisho_core::pricing::Measure;
-use sekisho_core::{PEER_HEADER, SESSION_HEADER, TOOL_HEADER, TOOL_VERSION_HEADER};
+use sekisho_core::{
+    ON_BEHALF_OF_HEADER, PEER_HEADER, SESSION_HEADER, TOOL_HEADER, TOOL_VERSION_HEADER,
+    TRACE_HEADER, USER_AGENT_HEADER,
+};
 use sekisho_store::address::read_saved_base_url;
 use sekisho_store::{ProviderCredential, ProviderOptions};
 use serde_json::{Map, Value, json};
@@ -26,7 +29,7 @@ use serde_json::{Map, Value, json};
 use crate::snapshot::{GatewaySnapshot, ModelEntry, PricedModel, ProviderEntry};
 
 /// Per-install choices that change the rendered config.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenderOptions {
     /// Let requests through when `extAuthz` can't answer (`failureMode: allow`).
     pub fail_open_authz: bool,
@@ -37,6 +40,10 @@ pub struct RenderOptions {
     /// Adds a hook-free `/bare/openai` route to the provider of the first
     /// model entry of an OpenAI kind. Only for the end-to-end latency test.
     pub bare_route: bool,
+    /// Where the rate-limit service is, if not where `ext_proc` is. Only for
+    /// the end-to-end test of several replicas, which needs a request's two
+    /// hooks in two of them.
+    pub ratelimit_target: Option<String>,
 }
 
 /// The only requests that reach a provider: POSTs to the model endpoints
@@ -95,7 +102,7 @@ const CLIENT_CONTEXT_HEADERS: [&str; 5] = [
 ];
 /// Every header name Sekisho uses. No upstream gets a client's copy of one:
 /// see [`removed_headers`].
-const SEKISHO_HEADERS: [&str; 13] = [
+const SEKISHO_HEADERS: [&str; 16] = [
     ENV_HEADER,
     MODEL_HEADER,
     "x-sekisho-key",
@@ -105,6 +112,9 @@ const SEKISHO_HEADERS: [&str; 13] = [
     TOOL_HEADER,
     TOOL_VERSION_HEADER,
     SESSION_HEADER,
+    USER_AGENT_HEADER,
+    TRACE_HEADER,
+    ON_BEHALF_OF_HEADER,
     PEER_HEADER,
     mcp::SUBJECT,
     a2a::CALLER,
@@ -235,10 +245,15 @@ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
                 })),
                 // Exposes the key id the hook verified (`none` for a
                 // session) as `extauthz.key`, and the person it names as
-                // `extauthz.person`; and the coding tool it read.
+                // `extauthz.person`; the coding tool it read; and the rest
+                // of what the record of the call keeps (D364), each empty
+                // when the hook has none.
                 "metadata": with_tool_metadata(json!({
                     "key": "response.headers[\"x-sekisho-key\"]",
                     "person": "response.headers[\"x-sekisho-person\"]",
+                    "user_agent": from_hook_if_any(USER_AGENT_HEADER),
+                    "trace_id": from_hook_if_any(TRACE_HEADER),
+                    "on_behalf_of": from_hook_if_any(ON_BEHALF_OF_HEADER),
                 })),
             } },
             "includeRequestHeaders": hook_headers(&["authorization", "origin"]),
@@ -246,7 +261,7 @@ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
         },
         "authorization": { "rules": [{ "require": MODEL_ROUTE_RULE }] },
         "remoteRateLimit": {
-            "host": hooks.grpc,
+            "host": options.ratelimit_target.as_ref().unwrap_or(&hooks.grpc),
             "domain": RATE_LIMIT_DOMAIN,
             "failureMode": if options.fail_open_ratelimit { "failOpen" } else { "failClosed" },
             "descriptors": spend_descriptors(&hooks.charge_secret),
@@ -258,6 +273,8 @@ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
                 "requestBodyMode": "none",
                 "responseBodyMode": "fullDuplexStreamed",
             },
+            "requestAttributes": caller_attributes(&hooks.charge_secret),
+            "responseAttributes": usage_attributes(),
         },
         "transformations": { "request": {
             "set": { ENV_HEADER: ENV_FROM_PATH, ":path": PATH_REWRITE },
@@ -306,21 +323,74 @@ fn from_hook(header: &str) -> String {
     format!("response.headers[{}]", cel_string(header))
 }
 
+/// The same for a header the hook may leave out: empty without one.
+fn from_hook_if_any(header: &str) -> String {
+    format!("default({}, \"\")", from_hook(header))
+}
+
 /// `extAuthz`'s `metadata`: the route's `own` entries and the coding tool
 /// the hook read, as `extauthz.tool`, `tool_version` and `session` (D228).
 /// The hook answers the tool on every allowed request, and the others only
 /// when the client gave them, so those two default to empty.
 fn with_tool_metadata(mut own: Value) -> Value {
     own["tool"] = json!(from_hook(TOOL_HEADER));
-    own["tool_version"] = json!(format!("default({}, \"\")", from_hook(TOOL_VERSION_HEADER)));
-    own["session"] = json!(format!("default({}, \"\")", from_hook(SESSION_HEADER)));
+    own["tool_version"] = json!(from_hook_if_any(TOOL_VERSION_HEADER));
+    own["session"] = json!(from_hook_if_any(SESSION_HEADER));
     own
+}
+
+/// What a charge says about the call alone (D364), as the hook cleaned it
+/// and never from the client's own headers. Each needs its default: a
+/// descriptor's entry that can't be evaluated would take the descriptor with
+/// it, and the charge.
+const RECORD_ENTRIES: [(&str, &str); 6] = [
+    ("tool", "default(extauthz.tool, \"unknown\")"),
+    ("tool_version", "default(extauthz.tool_version, \"\")"),
+    ("session", "default(extauthz.session, \"\")"),
+    ("user_agent", "default(extauthz.user_agent, \"\")"),
+    ("trace_id", "default(extauthz.trace_id, \"\")"),
+    ("on_behalf_of", "default(extauthz.on_behalf_of, \"\")"),
+];
+
+/// Who a request is charged to, for the stream hook: what the descriptors
+/// say, under the same names. The replica that relays an answer can then
+/// charge for it when agentgateway's report went to another replica, or
+/// never comes. agentgateway leaves out what it can't evaluate and logs it
+/// each time, so whatever a request may lack has a default. `env` needs none:
+/// `extAuthz`, which runs first, refuses a path that doesn't name one. The hook
+/// charges nothing without a person and the charge secret.
+fn caller_attributes(charge_secret: &str) -> Value {
+    let mut attributes = json!({
+        // From the path: the descriptors' `metadata` is set after the hook.
+        "env": ENV_FROM_PATH,
+        "key": "default(extauthz.key, \"\")",
+        "person": "default(extauthz.person, \"\")",
+        "secret": cel_string(charge_secret),
+        "model": "default(llm.requestModel, \"\")",
+    });
+    for (name, value) in RECORD_ENTRIES {
+        attributes[name] = json!(value);
+    }
+    attributes
+}
+
+/// The counts agentgateway has when an answer starts, for the stream hook:
+/// all of them for an answer that comes whole, its own count of the prompt
+/// for a stream. -1 is a count it doesn't have.
+fn usage_attributes() -> Value {
+    json!({
+        "prompt": "default(llm.inputTokens, -1)",
+        "cache_read": "default(llm.cachedInputTokens, -1)",
+        "cache_write": "default(llm.cacheCreationInputTokens, -1)",
+        "output": "default(llm.outputTokens, -1)",
+    })
 }
 
 /// One descriptor per [`Measure`], all with the same entries. agentgateway
 /// evaluates the entries when the request starts and each cost when it ends;
-/// a cost it can't evaluate leaves its descriptor out. The descriptor
-/// without a cost carries the prompt count on the request-side call.
+/// a cost it can't evaluate, or a negative one, leaves its descriptor out.
+/// The descriptor without a cost carries the prompt count on the request-side
+/// call.
 fn spend_descriptors(charge_secret: &str) -> Value {
     Measure::ALL
         .iter()
@@ -335,27 +405,62 @@ fn spend_descriptors(charge_secret: &str) -> Value {
                 // No cost: agentgateway sends its prompt count when the
                 // request starts.
                 Measure::Prompt => None,
+                // What the catalog price is made of. The catalog has prices
+                // of their own for audio and reasoning tokens, which Sekisho
+                // counts with the rest of the prompt and the answer.
+                Measure::CostInput => {
+                    Some("int((llm.cost.input + llm.cost.inputAudio) * 1000000.0 + 0.5)")
+                }
+                Measure::CostOutput => Some(
+                    "int((llm.cost.output + llm.cost.reasoning + llm.cost.outputAudio) \
+                     * 1000000.0 + 0.5)",
+                ),
+                // agentgateway bills a cache part the catalog has no price
+                // for as input, and says 0 here. That isn't what it cost, so
+                // it isn't sent.
+                Measure::CostCacheRead => Some(
+                    "llm.costRates.cacheRead >= 0.0 \
+                     ? int(llm.cost.cacheRead * 1000000.0 + 0.5) : -1",
+                ),
+                // Writes kept longer than usual are counted apart, and the
+                // map leaves out a lifetime that has none.
+                Measure::CostCacheWrite => Some(
+                    "llm.costRates.cacheWrite >= 0.0 \
+                     ? int((llm.cost.cacheWrite \
+                     + default(llm.cost.cacheWriteDetails[\"1h\"], 0.0) \
+                     + default(llm.cost.cacheWriteDetails[\"12h\"], 0.0)) * 1000000.0 + 0.5) : -1",
+                ),
+                Measure::Status => Some("response.code"),
+                // agentgateway has a stream's finish reason in the very
+                // chunk that brings its last counts, or before it.
+                Measure::Finished => Some("size(default(llm.finishReasons, [])) > 0 ? 1 : 0"),
             };
-            let mut descriptor = json!({
-                "type": "tokens",
-                "entries": [
-                    // Not the header: the model entry has removed it by now,
-                    // and an entry that can't be evaluated drops the
-                    // descriptor silently.
-                    { "key": "env", "value": format!("metadata.{ENV_METADATA}") },
-                    // Not the Authorization header: agentgateway evaluates these
-                    // after the provider's credential has replaced it.
-                    { "key": "key", "value": "extauthz.key" },
-                    // The person charged: the key's owner, or the session's user.
-                    { "key": "person", "value": "extauthz.person" },
-                    { "key": "secret", "value": cel_string(charge_secret) },
-                    { "key": "model", "value": "llm.requestModel" },
-                    // The ID Sekisho's stream hook gave the request, so the
-                    // charge can find what the hook counted.
-                    { "key": "request", "value": "default(extproc.sekisho_request, \"\")" },
-                    { "key": "measure", "value": cel_string(measure.as_str()) },
-                ],
-            });
+            let mut entries = vec![
+                // Not the header: the model entry has removed it by now, and
+                // an entry that can't be evaluated drops the descriptor
+                // silently.
+                ("env", format!("metadata.{ENV_METADATA}")),
+                // Not the Authorization header: agentgateway evaluates these
+                // after the provider's credential has replaced it.
+                ("key", "extauthz.key".to_owned()),
+                // The person charged: the key's owner, or the session's user.
+                ("person", "extauthz.person".to_owned()),
+                ("secret", cel_string(charge_secret)),
+                ("model", "llm.requestModel".to_owned()),
+                // The ID Sekisho's stream hook gave the request, so the
+                // charge can find what the hook counted.
+                (
+                    "request",
+                    "default(extproc.sekisho_request, \"\")".to_owned(),
+                ),
+                ("measure", cel_string(measure.as_str())),
+            ];
+            entries.extend(RECORD_ENTRIES.map(|(key, value)| (key, value.to_owned())));
+            let entries: Vec<Value> = entries
+                .into_iter()
+                .map(|(key, value)| json!({ "key": key, "value": value }))
+                .collect();
+            let mut descriptor = json!({ "type": "tokens", "entries": entries });
             if let Some(cost) = cost {
                 descriptor["cost"] = json!(cost);
             }

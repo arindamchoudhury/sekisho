@@ -36,5 +36,5 @@ sekisho-testkit = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 sqlx = { workspace = true }
 time = { workspace = true, features = ["macros"] }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 tokio-stream = { workspace = true, features = ["net"] }

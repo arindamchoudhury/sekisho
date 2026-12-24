@@ -2068,3 +2068,47 @@ async fn an_allowed_request_names_the_coding_tool() {
     assert_ne!(r.status, 200);
     assert!(r.headers.get("x-sekisho-tool").is_none());
 }
+
+/// D364: the record of a model call takes the User-Agent and the trace ID
+/// from this answer, cleaned, never from the client's own headers.
+#[tokio::test]
+async fn an_allowed_request_gives_the_record_its_user_agent_and_trace() {
+    let app = hook().await;
+    let key = bearer(&app.token);
+    let base = [("x-sekisho-env", "data-team"), ("x-sekisho-model", MODEL)];
+    let answer = async |extra: &[(&'static str, &'static str)]| {
+        let all = [&base[..], extra].concat();
+        let r = mcp(&app, "POST", PATH, Some(&key), &all).await;
+        assert_eq!(r.status, 200, "{}", r.text);
+        let of = |name: &str| r.headers.get(name).map(|v| v.to_str().unwrap().to_owned());
+        [
+            of("x-sekisho-user-agent"),
+            of("x-sekisho-trace"),
+            of("x-sekisho-on-behalf-of"),
+        ]
+    };
+    let trace = "0af7651916cd43dd8448eb211c80319c";
+    assert_eq!(
+        answer(&[
+            ("user-agent", "codex_exec/0.145.0\t(x)"),
+            (
+                "traceparent",
+                "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+            ),
+        ])
+        .await,
+        [
+            Some("codex_exec/0.145.0(x)".into()),
+            Some(trace.into()),
+            // A person's own key: they act for nobody else.
+            None
+        ]
+    );
+    let forged = [
+        ("x-sekisho-user-agent", "forged"),
+        ("x-sekisho-trace", "forged"),
+        ("x-sekisho-on-behalf-of", "forged"),
+        ("traceparent", "forged"),
+    ];
+    assert_eq!(answer(&forged).await, [None, None, None]);
+}

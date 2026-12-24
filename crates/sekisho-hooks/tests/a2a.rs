@@ -12,7 +12,7 @@ use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceN
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_core::agents::{AgentLevel, Subject};
 use sekisho_core::caller_token::{self, CallerKind};
-use sekisho_core::keys::EnvKeyId;
+use sekisho_core::keys::{EnvKeyId, hash_secret};
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::subject_token::SubjectKey;
@@ -22,6 +22,7 @@ use sekisho_hooks::cache::AuthCache;
 use sekisho_hooks::drain::Drain;
 use sekisho_hooks::extproc::StreamGuard;
 use sekisho_hooks::mcp_guard::{Caller, McpGuard, ToolMessage, UpstreamRefusals};
+use sekisho_hooks::ratelimit::Charger;
 use sekisho_hooks::tally::Tallies;
 use sekisho_proto::common::HeaderValue;
 use sekisho_proto::ext_proc::body_mutation::Mutation;
@@ -284,7 +285,14 @@ async fn rig_with(admin_groups: &[&str]) -> Rig {
         store: store.clone(),
         audit: audit.clone(),
         clock,
-        tallies: Tallies::new(),
+        charger: Charger::new(
+            Arc::clone(&cache),
+            store.clone(),
+            Arc::new(OffsetDateTime::now_utc),
+            hash_secret("unused"),
+            Tallies::new(),
+            Drain::new(),
+        ),
         drain: Drain::new(),
         mcp: McpGuard {
             subject_key: SubjectKey::new([9; 32]),

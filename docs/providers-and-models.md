@@ -239,5 +239,5 @@ Prices are dollars per 1,000,000 tokens:
 environments, while any environment lists the model.
 
 A model of a built-in provider that has no prices of its own, and that
-agentgateway's catalog doesn't know, is charged nothing. Give such a model
-prices.
+agentgateway's catalog doesn't know, is charged nothing, and the server's log
+warns of it once. Give such a model prices.

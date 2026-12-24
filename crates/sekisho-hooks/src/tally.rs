@@ -7,16 +7,19 @@
 //! text it relays to the client and finishes the tally when the stream ends,
 //! however it ends.
 //!
-//! agentgateway (v1.7.0 and v1.8.1) reports a request's usage to the rate-limit service
-//! when the provider's usage arrives, and never for a stream that ends
-//! before it. So the rate-limit service records each request's start here
-//! (key, model and prompt count, from agentgateway's request-side call) and
-//! watches its tally: a tally that ends with no report is charged an
-//! estimate, and a report that comes after that estimate is refused, so each
-//! request is charged once.
+//! agentgateway (v1.7.0 and v1.8.1) reports a request's usage to the
+//! rate-limit service when the provider's usage arrives, and never for a
+//! stream that ends before it. So each request's start is recorded here
+//! (key, model and prompt count), from what agentgateway tells the stream
+//! hook and from its request-side rate-limit call, and the tally is watched:
+//! one that ends with no report is charged an estimate, and a report that
+//! comes after that estimate is refused, so each request is charged once.
 //!
-//! Tallies live in this process: a request's stream hook and its charge must
-//! reach the same Sekisho (plan 8 shares them between replicas).
+//! Tallies live in this process. When a request's stream hook and its report
+//! reach different replicas, a complete report is charged where it comes, and
+//! the replica that relayed the answer charges any other request. A request's
+//! ID begins with that replica's, so the others know whose it is. The
+//! database takes each ID once, whoever comes first.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -24,9 +27,13 @@ use std::time::{Duration, Instant};
 
 use rand::TryRng;
 use rand::rngs::SysRng;
+use sekisho_core::audit::{Actor, EnvRef};
+use sekisho_core::coding_tool::ToolInfo;
+use sekisho_core::money::MicroUsd;
 use sekisho_core::names::EnvName;
-use sekisho_core::pricing::Usage;
+use sekisho_core::pricing::{PartSpend, PromptTokens};
 use serde_json::Value;
+use time::OffsetDateTime;
 use tokio::sync::Notify;
 
 use crate::ratelimit::Payer;
@@ -34,13 +41,14 @@ use crate::tokens::count_text;
 
 /// A tally nobody watches, untouched for this long, is dropped: no charge
 /// came for it. Measured from the last change, so a long stream keeps it.
+/// An estimated request's ID is remembered this long, so a report after the
+/// estimate is refused here; the database refuses a later one.
 pub const KEEP: Duration = Duration::from_secs(10 * 60);
 
 /// A watched stream that changes nothing for this long is taken as stalled
 /// and estimated as it stands. Requests run for minutes, not an hour, so a
 /// live one (a long answer, or a slow non-streaming one) is never cut short
-/// and its report is charged. An estimated request's ID is remembered this
-/// long, so a report after the estimate is never charged on top.
+/// and its report is charged.
 pub const STALLED: Duration = Duration::from_secs(60 * 60);
 
 /// A finished tally that no rate-limit call ever started (count_tokens, a
@@ -55,6 +63,9 @@ const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// A line longer than this is not an answer event (those are a few hundred
 /// bytes); it is skipped rather than kept in memory.
 const MAX_LINE: usize = 1 << 20;
+
+/// How much of a request's ID names the replica that relays it.
+pub(crate) const REPLICA_DIGITS: usize = 8;
 
 /// What the stream hook saw of one answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,17 +82,39 @@ pub struct Tally {
 
 /// The counts a provider reports in its own stream: the prompt's near the
 /// start (Anthropic, Gemini) or with the output at the end (OpenAI), and the
-/// output once the answer is complete.
+/// output's at the end, or so far with every chunk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProviderUsage {
-    /// The whole prompt with its cache reads and writes (`output` is 0).
-    pub prompt: Option<Usage>,
-    /// The answer's final token count.
+    pub prompt: Option<PromptTokens>,
+    /// The answer's token count, as last given.
     pub output: Option<u64>,
     /// The output count in Anthropic's `message_start`. agentgateway
     /// reports it as the output when a stream ends without `message_delta`
     /// (the provider failed mid-answer), so a report of it is stale.
     pub start_output: Option<u64>,
+    /// The answer reached its end, so the counts are its last ones. Gemini
+    /// and some hosts send the counts so far with every chunk.
+    pub finished: bool,
+}
+
+impl ProviderUsage {
+    /// Takes the counts of one usage event, after `finished` is set for it. A
+    /// prompt count of 0 is none. An output count of 0 is one only where the
+    /// prompt was counted: in an answer it translated, agentgateway writes
+    /// zeros all through for a provider that counted nothing.
+    fn count(&mut self, prompt: PromptTokens, output: Option<u64>) {
+        if prompt.input > 0 {
+            self.prompt = Some(prompt);
+        }
+        match output {
+            None => {}
+            // Tokens don't go away: this isn't the final count, and the one
+            // before it is only the count so far.
+            Some(0) if self.output.is_some_and(|so_far| so_far > 0) => self.finished = false,
+            Some(0) if self.prompt.is_none() => {}
+            Some(_) => self.output = output,
+        }
+    }
 }
 
 /// What agentgateway reported of a request that has no output count yet:
@@ -93,11 +126,35 @@ pub struct Start {
     pub payer: Payer,
     pub env: EnvName,
     pub model: String,
-    /// The output count is always 0 here.
-    pub usage: Usage,
+    pub prompt: PromptTokens,
+    /// The output count of a report that wasn't complete: the answer has at
+    /// least as many.
+    pub output: Option<u64>,
+    /// What agentgateway's catalog made of the counts here, and its parts, if
+    /// it has a price. It goes by the model that answered, so it can know one
+    /// that Sekisho doesn't find by the name asked for.
+    pub catalog: Option<(MicroUsd, PartSpend)>,
     /// The counts came from a response-side call (the provider's, through
     /// agentgateway), which a request-side prompt count never replaces.
     pub from_response: bool,
+    /// Who and what the record of the call names. The first start's stays:
+    /// it is how things were when the request began.
+    pub context: CallContext,
+}
+
+/// What the record of a model call says besides its figures (D364): read
+/// when Sekisho first hears of the request, since a name, a label or the
+/// environment itself may change while an answer streams.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallContext {
+    pub occurred_at: OffsetDateTime,
+    pub actor: Actor,
+    pub environment: EnvRef,
+    /// The environment's labels.
+    pub labels: Value,
+    pub tool: ToolInfo,
+    pub user_agent: Option<String>,
+    pub trace_id: Option<String>,
 }
 
 /// What [`Tallies::start`] did.
@@ -140,6 +197,8 @@ struct Book {
 }
 
 struct Inner {
+    /// This Sekisho, as the first 8 hex digits of its random ID.
+    replica: String,
     book: Mutex<Book>,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
@@ -170,7 +229,10 @@ impl Tallies {
     /// Tallies whose ages are measured by `clock`, for tests.
     pub fn with_clock(clock: Arc<dyn Fn() -> Instant + Send + Sync>) -> Self {
         let now = clock();
+        let mut replica = request_id();
+        replica.truncate(REPLICA_DIGITS);
         Self(Arc::new(Inner {
+            replica,
             book: Mutex::new(Book {
                 entries: HashMap::new(),
                 estimated: HashMap::new(),
@@ -180,14 +242,17 @@ impl Tallies {
         }))
     }
 
+    /// What the IDs of the requests relayed here begin with, which tells
+    /// other Sekishos whose they are.
+    pub fn replica(&self) -> &str {
+        &self.0.replica
+    }
+
     /// Opens a tally for a new request and returns its ID: 32 lowercase hex
-    /// characters, random, so a client can't guess another request's.
+    /// characters, this Sekisho's and then random ones, so a client can't
+    /// guess another request's.
     pub fn open(&self) -> String {
-        let mut bytes = [0u8; 16];
-        SysRng
-            .try_fill_bytes(&mut bytes)
-            .expect("the operating system's random number generator failed");
-        let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let id = format!("{}{}", self.0.replica, &request_id()[REPLICA_DIGITS..]);
         let now = (self.0.clock)();
         let mut book = self.book();
         if now.saturating_duration_since(book.swept) >= SWEEP_EVERY {
@@ -206,7 +271,7 @@ impl Tallies {
                 }
                 keep
             });
-            book.estimated.retain(|_, at| within(at, STALLED));
+            book.estimated.retain(|_, at| within(at, KEEP));
             book.swept = now;
         }
         book.entries.insert(
@@ -232,6 +297,27 @@ impl Tallies {
         self.touch(id, |e| e.tally.usage = usage);
     }
 
+    /// Records what agentgateway had counted when the answer's headers came:
+    /// of an answer that comes whole the provider's counts, the output among
+    /// them, and of a stream only its own count of the prompt.
+    pub fn counted(&self, id: &str, prompt: PromptTokens, output: Option<u64>) {
+        let known = (prompt.input > 0).then_some(prompt);
+        self.touch(id, |e| match (output, &mut e.start) {
+            (Some(output), _) => {
+                e.tally.usage = ProviderUsage {
+                    prompt: known,
+                    output: Some(output),
+                    start_output: None,
+                    finished: true,
+                };
+            }
+            (None, Some(start)) if !start.from_response => {
+                start.prompt = known.unwrap_or(start.prompt);
+            }
+            (None, _) => {}
+        });
+    }
+
     /// Adds `tokens` of relayed answer text.
     pub fn add(&self, id: &str, tokens: u64) {
         self.touch(id, |e| {
@@ -255,7 +341,7 @@ impl Tallies {
     /// Records what agentgateway reported of a request without its output
     /// count. A later record replaces an earlier one's counts, except that
     /// a request-side prompt count never replaces a response-side call's.
-    pub fn start(&self, id: &str, start: Start) -> Recorded {
+    pub fn start(&self, id: &str, mut start: Start) -> Recorded {
         let now = (self.0.clock)();
         let mut book = self.book();
         if book.estimated.contains_key(id) {
@@ -265,15 +351,28 @@ impl Tallies {
             return Recorded::Unknown;
         };
         entry.touched = now;
-        match &entry.start {
+        if start.from_response {
+            // Whoever waits for a report has it.
+            entry.changed.notify_waiters();
+        }
+        match entry.start.take() {
             None => {
                 entry.start = Some(start);
                 Recorded::First
             }
             Some(recorded) => {
-                if start.from_response || !recorded.from_response {
-                    entry.start = Some(start);
-                }
+                // A call that came without a prompt count replaces nothing.
+                let better =
+                    start.from_response || (!recorded.from_response && start.prompt.input > 0);
+                entry.start = Some(if better {
+                    if start.prompt.input == 0 {
+                        start.prompt = recorded.prompt;
+                    }
+                    start.context = recorded.context;
+                    start
+                } else {
+                    recorded
+                });
                 Recorded::Again
             }
         }
@@ -281,30 +380,33 @@ impl Tallies {
 
     /// Whether a report's `output` is only the stream's `message_start`
     /// count: the stream showed no final count, and agentgateway reported
-    /// the start's as the output.
+    /// the start's as the output. For a gateway whose config doesn't yet have
+    /// it say whether the answer finished.
     pub fn stale(&self, id: &str, output: u64) -> bool {
         self.book().entries.get(id).is_some_and(|e| {
             e.tally.usage.output.is_none() && e.tally.usage.start_output == Some(output)
         })
     }
 
-    /// agentgateway reported the request's usage, so its tally isn't needed.
-    /// `false` when Sekisho already charged the request an estimate: the
-    /// report must not be charged too.
-    pub fn reported(&self, id: &str) -> bool {
+    /// agentgateway reported the request's usage: takes its tally, with the
+    /// request's start, if there is one here. `None` when Sekisho already
+    /// charged the request an estimate: the report must not be charged too.
+    pub fn reported(&self, id: &str) -> Option<(Option<Start>, Tally)> {
         let mut book = self.book();
         if book.estimated.contains_key(id) {
-            return false;
+            return None;
         }
-        book.entries.remove(id).map(Entry::taken);
-        true
+        let entry = book.entries.remove(id).map(Entry::taken);
+        Some(entry.map_or_else(Default::default, |e| (e.start, e.tally)))
     }
 
     /// For a request agentgateway may never report: waits until its stream
     /// ends, then up to `grace` for a report, then takes the tally to charge
-    /// an estimate, remembering that it did. A stream that changes nothing
-    /// for `quiet` is taken as stalled. `None` when a report took the tally
-    /// first, or the request has no start.
+    /// an estimate, remembering that it did. agentgateway reports a request
+    /// once, so after a report that wasn't complete there is nothing to wait
+    /// for. A stream that changes nothing for `quiet` is taken as stalled.
+    /// `None` when a report took the tally first, or the request has no
+    /// start.
     pub async fn unreported(
         &self,
         id: &str,
@@ -318,7 +420,8 @@ impl Tallies {
             {
                 Until::Gone => return None,
                 Until::Done => {
-                    if let Until::Gone = self.until(id, grace, |_| false).await {
+                    let reported = |e: &Entry| e.start.as_ref().is_some_and(|s| s.from_response);
+                    if let Until::Gone = self.until(id, grace, reported).await {
                         return None; // reported in the grace
                     }
                     break;
@@ -465,78 +568,91 @@ fn read_line(line: &[u8], usage: &mut ProviderUsage) -> u64 {
     tokens
 }
 
-/// Reads a provider's usage event into `usage`. A prompt count of 0 (an
-/// empty start from a translated stream) is ignored.
+/// An ID for a request, 32 lowercase hex digits.
+pub(crate) fn request_id() -> String {
+    let mut bytes = [0u8; 16];
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .expect("the operating system's random number generator failed");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Reads a provider's usage event into `usage`. A cache count the event
+/// doesn't give stays unknown.
 fn provider_usage(event: &Value, usage: &mut ProviderUsage) {
     let count = |value: &Value| value.as_u64().unwrap_or(0);
-    let mut prompt = |input: u64, cache_read: u64, cache_write: u64| {
-        if input > 0 {
-            usage.prompt = Some(Usage {
-                input,
-                cache_read,
-                cache_write,
-                output: 0,
-            });
-        }
+    let prompt = |input: &Value, cache_read: &Value| PromptTokens {
+        input: count(input),
+        cache_read: cache_read.as_u64(),
+        cache_write: None,
     };
     // Anthropic: uncached input plus cache reads and writes.
     let anthropic = |u: &Value| {
-        let (read, write) = (
-            count(&u["cache_read_input_tokens"]),
-            count(&u["cache_creation_input_tokens"]),
+        let (cache_read, cache_write) = (
+            u["cache_read_input_tokens"].as_u64(),
+            u["cache_creation_input_tokens"].as_u64(),
         );
-        (count(&u["input_tokens"]) + read + write, read, write)
+        PromptTokens {
+            input: count(&u["input_tokens"]) + cache_read.unwrap_or(0) + cache_write.unwrap_or(0),
+            cache_read,
+            cache_write,
+        }
     };
     match event["type"].as_str() {
         Some("message_start") => {
-            let (input, read, write) = anthropic(&event["message"]["usage"]);
-            if input > 0 {
-                usage.start_output = event["message"]["usage"]["output_tokens"].as_u64();
+            let u = &event["message"]["usage"];
+            let prompt = anthropic(u);
+            if prompt.input > 0 {
+                usage.start_output = u["output_tokens"].as_u64();
             }
-            prompt(input, read, write);
+            usage.count(prompt, None);
         }
         Some("message_delta") if event["usage"].is_object() => {
-            let (input, read, write) = anthropic(&event["usage"]);
-            prompt(input, read, write);
-            usage.output = event["usage"]["output_tokens"].as_u64();
+            let u = &event["usage"];
+            usage.finished = true;
+            usage.count(anthropic(u), u["output_tokens"].as_u64());
         }
         // OpenAI Responses: input with its cached part, output with reasoning.
         Some("response.completed" | "response.incomplete") => {
             let u = &event["response"]["usage"];
-            prompt(
-                count(&u["input_tokens"]),
-                count(&u["input_tokens_details"]["cached_tokens"]),
-                0,
+            let cached = &u["input_tokens_details"]["cached_tokens"];
+            usage.finished = true;
+            usage.count(
+                prompt(&u["input_tokens"], cached),
+                u["output_tokens"].as_u64(),
             );
-            usage.output = u["output_tokens"].as_u64();
         }
         _ => {}
     }
-    // OpenAI chat: the usage chunk at the end.
+    // OpenAI chat: a finish reason, then a chunk with the usage and no choice.
+    // Some hosts put the usage in the chunk that finishes, or in every one.
+    let choices = event["choices"].as_array();
+    if choices.is_some_and(|c| c.iter().any(|c| c["finish_reason"].is_string())) {
+        usage.finished = true;
+    }
     let u = &event["usage"];
     if u["prompt_tokens"].is_u64() {
-        prompt(
-            count(&u["prompt_tokens"]),
-            count(&u["prompt_tokens_details"]["cached_tokens"]),
-            0,
+        let cached = &u["prompt_tokens_details"]["cached_tokens"];
+        if choices.is_some_and(Vec::is_empty) {
+            usage.finished = true;
+        }
+        usage.count(
+            prompt(&u["prompt_tokens"], cached),
+            u["completion_tokens"].as_u64(),
         );
-        usage.output = u["completion_tokens"].as_u64();
     }
     // Gemini: in every chunk; the output is final once a candidate finished.
     let u = &event["usageMetadata"];
     if u.is_object() {
-        prompt(
-            count(&u["promptTokenCount"]),
-            count(&u["cachedContentTokenCount"]),
-            0,
-        );
         let finished = event["candidates"]
             .as_array()
             .is_some_and(|c| c.iter().any(|c| c["finishReason"].is_string()));
-        if finished {
-            usage.output =
-                Some(count(&u["candidatesTokenCount"]) + count(&u["thoughtsTokenCount"]));
-        }
+        usage.finished |= finished;
+        let output = count(&u["candidatesTokenCount"]) + count(&u["thoughtsTokenCount"]);
+        usage.count(
+            prompt(&u["promptTokenCount"], &u["cachedContentTokenCount"]),
+            (finished || output > 0).then_some(output),
+        );
     }
 }
 
@@ -599,9 +715,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    use sekisho_core::coding_tool::ToolName;
     use sekisho_core::keys::EnvKeyId;
     use sekisho_core::names::EnvName;
-    use sekisho_core::pricing::Usage;
 
     use super::*;
     use crate::tokens::count_text;
@@ -614,11 +730,33 @@ mod tests {
             },
             env: EnvName::parse("data-team").unwrap(),
             model: "gpt-priced".into(),
-            usage: Usage {
+            prompt: PromptTokens {
                 input: prompt,
-                ..Usage::default()
+                ..PromptTokens::default()
             },
+            output: None,
+            catalog: None,
             from_response: false,
+            context: context("ada"),
+        }
+    }
+
+    fn context(name: &str) -> CallContext {
+        CallContext {
+            occurred_at: OffsetDateTime::UNIX_EPOCH,
+            actor: Actor::person(uuid::Uuid::nil(), name),
+            environment: EnvRef {
+                id: uuid::Uuid::nil(),
+                name: "data-team".into(),
+            },
+            labels: Value::Null,
+            tool: ToolInfo {
+                name: ToolName::Unknown,
+                version: None,
+                session: None,
+            },
+            user_agent: None,
+            trace_id: None,
         }
     }
 
@@ -909,7 +1047,10 @@ mod tests {
                 tallies.finish(&id);
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            assert!(tallies.reported(&id), "after the end: {after_the_end}");
+            assert!(
+                tallies.reported(&id).is_some(),
+                "after the end: {after_the_end}"
+            );
             tallies.finish(&id); // the hook ends its stream later; nothing to finish
             assert_eq!(
                 watcher.await.unwrap(),
@@ -918,7 +1059,11 @@ mod tests {
             );
         }
         // No tally here (another Sekisho's stream hook): the report is charged.
-        assert!(tallies.reported("unknown"));
+        assert_eq!(
+            tallies.reported("unknown"),
+            Some((None, Tally::default())),
+            "charged all the same"
+        );
     }
 
     #[tokio::test]
@@ -933,7 +1078,7 @@ mod tests {
                 .await
                 .is_some()
         );
-        assert!(!tallies.reported(&id), "already estimated");
+        assert_eq!(tallies.reported(&id), None, "already estimated");
         assert_eq!(tallies.start(&id, start(10)), Recorded::Estimated);
     }
 
@@ -955,7 +1100,7 @@ mod tests {
             "no grace after it: {waited:?}"
         );
         assert_eq!(tally.answer_o200k, 3);
-        assert!(!tallies.reported(&id));
+        assert_eq!(tallies.reported(&id), None);
     }
 
     /// A long stream keeps its tally while it relays text, so agentgateway's
@@ -981,13 +1126,16 @@ mod tests {
             !watcher.is_finished(),
             "a stream that changes isn't stalled"
         );
-        assert!(tallies.reported(&id), "the provider's report is charged");
+        assert!(
+            tallies.reported(&id).is_some(),
+            "the provider's report is charged"
+        );
         assert_eq!(watcher.await.unwrap(), None);
     }
 
     /// The sweep drops idle tallies nobody watches, but keeps a watched
     /// tally until its watcher takes it, and an estimated request's mark
-    /// for [`STALLED`], so a late report is never charged on top.
+    /// for [`KEEP`], so a late report is refused without asking the database.
     #[tokio::test]
     async fn the_sweep_keeps_watched_tallies_and_estimates() {
         let now = Arc::new(Mutex::new(Instant::now()));
@@ -1008,33 +1156,36 @@ mod tests {
                 .is_some()
         );
 
-        advance(11);
+        advance(9);
         tallies.open(); // sweeps
+        assert_eq!(
+            tallies.reported(&estimated),
+            None,
+            "the estimate's mark is kept"
+        );
+
+        advance(2);
+        tallies.open();
         assert_eq!(tallies.start(&idle, start(10)), Recorded::Unknown, "swept");
         assert_eq!(
             tallies.start(&watched, start(10)),
             Recorded::Again,
             "watched: kept"
         );
-        assert!(!tallies.reported(&estimated), "the estimate's mark is kept");
-
-        advance(60);
-        tallies.open();
         assert!(
-            tallies.reported(&estimated),
-            "the mark expires after STALLED"
+            tallies.reported(&estimated).is_some(),
+            "the mark expires after KEEP"
         );
     }
 
     #[test]
     fn each_format_yields_the_providers_counts() {
-        let usage = |input, cache_read, cache_write| Usage {
+        let usage = |input, cache_read, cache_write| PromptTokens {
             input,
             cache_read,
             cache_write,
-            output: 0,
         };
-        let cases: [(&[&str], ProviderUsage); 7] = [
+        let cases: [(&[&str], ProviderUsage); 9] = [
             // Anthropic: the prompt at the start (uncached input plus cache
             // reads and writes), the output count in the last delta.
             (
@@ -1042,9 +1193,10 @@ mod tests {
                     r#"{"type":"message_start","message":{"id":"m","role":"assistant","content":[],"usage":{"input_tokens":5000,"cache_read_input_tokens":95000,"cache_creation_input_tokens":200,"output_tokens":1}}}"#,
                 ],
                 ProviderUsage {
-                    prompt: Some(usage(100_200, 95_000, 200)),
+                    prompt: Some(usage(100_200, Some(95_000), Some(200))),
                     output: None,
                     start_output: Some(1),
+                    finished: false,
                 },
             ),
             (
@@ -1053,9 +1205,10 @@ mod tests {
                     r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":57}}"#,
                 ],
                 ProviderUsage {
-                    prompt: Some(usage(30, 0, 0)),
+                    prompt: Some(usage(30, None, None)),
                     output: Some(57),
                     start_output: Some(1),
+                    finished: true,
                 },
             ),
             // A translated stream's empty start counts nothing.
@@ -1071,9 +1224,34 @@ mod tests {
                     r#"{"id":"c","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":20,"total_tokens":1020,"prompt_tokens_details":{"cached_tokens":600}}}"#,
                 ],
                 ProviderUsage {
-                    prompt: Some(usage(1000, 600, 0)),
+                    prompt: Some(usage(1000, Some(600), None)),
                     output: Some(20),
                     start_output: None,
+                    finished: true,
+                },
+            ),
+            // A host that sends the counts so far with every chunk.
+            (
+                &[
+                    r#"{"choices":[{"delta":{"content":"a"},"finish_reason":null}],"usage":{"prompt_tokens":1000,"completion_tokens":1}}"#,
+                ],
+                ProviderUsage {
+                    prompt: Some(usage(1000, None, None)),
+                    output: Some(1),
+                    start_output: None,
+                    finished: false,
+                },
+            ),
+            (
+                &[
+                    r#"{"choices":[{"delta":{"content":"a"}}],"usage":{"prompt_tokens":1000,"completion_tokens":1}}"#,
+                    r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":20}}"#,
+                ],
+                ProviderUsage {
+                    prompt: Some(usage(1000, None, None)),
+                    output: Some(20),
+                    start_output: None,
+                    finished: true,
                 },
             ),
             // OpenAI Responses.
@@ -1082,20 +1260,22 @@ mod tests {
                     r#"{"type":"response.completed","response":{"usage":{"input_tokens":900,"input_tokens_details":{"cached_tokens":100},"output_tokens":45}}}"#,
                 ],
                 ProviderUsage {
-                    prompt: Some(usage(900, 100, 0)),
+                    prompt: Some(usage(900, Some(100), None)),
                     output: Some(45),
                     start_output: None,
+                    finished: true,
                 },
             ),
-            // Gemini: the prompt in every chunk, the output once it finished.
+            // Gemini: the counts so far in every chunk.
             (
                 &[
                     r#"{"candidates":[{"content":{"parts":[{"text":"a"}]}}],"usageMetadata":{"promptTokenCount":700,"cachedContentTokenCount":300,"candidatesTokenCount":1}}"#,
                 ],
                 ProviderUsage {
-                    prompt: Some(usage(700, 300, 0)),
-                    output: None,
+                    prompt: Some(usage(700, Some(300), None)),
+                    output: Some(1),
                     start_output: None,
+                    finished: false,
                 },
             ),
             (
@@ -1103,9 +1283,10 @@ mod tests {
                     r#"{"candidates":[{"content":{"parts":[{"text":"b"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":700,"candidatesTokenCount":12,"thoughtsTokenCount":30}}"#,
                 ],
                 ProviderUsage {
-                    prompt: Some(usage(700, 0, 0)),
+                    prompt: Some(usage(700, None, None)),
                     output: Some(42),
                     start_output: None,
+                    finished: true,
                 },
             ),
         ];
@@ -1118,16 +1299,119 @@ mod tests {
         }
     }
 
+    /// A host that reports no usage, to a client of another format:
+    /// agentgateway fills the last event it has to write with zeros. No answer
+    /// has a prompt of 0 tokens, so those are no counts, and the text counts.
+    #[test]
+    fn zeros_all_through_are_no_counts() {
+        let ended = ProviderUsage {
+            finished: true,
+            ..ProviderUsage::default()
+        };
+        for events in [
+            // To a Messages client, from Chat Completions and from Responses.
+            &[
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}}}"#,
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":0,"output_tokens":0}}"#,
+            ][..],
+            &[
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}"#,
+            ],
+            // The other formats, should a host or a translation do the same.
+            &[
+                r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+                r#"{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}"#,
+            ],
+            &[
+                r#"{"type":"response.completed","response":{"usage":{"input_tokens":0,"output_tokens":0}}}"#,
+            ],
+            &[r#"{"type":"response.completed","response":{"usage":null}}"#],
+            &[
+                r#"{"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0}}"#,
+            ],
+        ] {
+            let mut answer = AnswerText::default();
+            for json in events {
+                answer.push(&event(json));
+            }
+            assert_eq!(answer.usage(), ended, "{events:?}");
+        }
+    }
+
+    /// A last count of 0 after a larger one takes nothing back, and neither is
+    /// then the answer's final count. After a prompt count alone, 0 is the
+    /// provider's own; an event without an output count changes nothing.
+    #[test]
+    fn a_count_of_0_never_replaces_a_larger_one() {
+        let cases: [(&[&str], Option<u64>, bool); 5] = [
+            (
+                &[
+                    r#"{"choices":[{"delta":{"content":"a"}}],"usage":{"prompt_tokens":9,"completion_tokens":4}}"#,
+                    r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+                    r#"{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}"#,
+                ],
+                Some(4),
+                false,
+            ),
+            (
+                &[
+                    r#"{"type":"message_start","message":{"usage":{"input_tokens":30,"output_tokens":1}}}"#,
+                    r#"{"type":"message_delta","delta":{},"usage":{"output_tokens":4}}"#,
+                    r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":0}}"#,
+                ],
+                Some(4),
+                false,
+            ),
+            (
+                &[
+                    r#"{"candidates":[{"content":{"parts":[{"text":"a"}]}}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":4}}"#,
+                    r#"{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7}}"#,
+                ],
+                Some(4),
+                false,
+            ),
+            (
+                &[
+                    r#"{"type":"message_start","message":{"usage":{"input_tokens":30,"output_tokens":1}}}"#,
+                    r#"{"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":0}}"#,
+                ],
+                Some(0),
+                true,
+            ),
+            (
+                &[
+                    r#"{"choices":[{"delta":{"content":"a"}}],"usage":{"prompt_tokens":9,"completion_tokens":4}}"#,
+                    r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9}}"#,
+                ],
+                Some(4),
+                true,
+            ),
+        ];
+        for (events, output, finished) in cases {
+            let mut answer = AnswerText::default();
+            for json in events {
+                answer.push(&event(json));
+            }
+            let usage = answer.usage();
+            assert_eq!(
+                (usage.output, usage.finished),
+                (output, finished),
+                "{events:?}"
+            );
+        }
+    }
+
     /// A response-side call's counts (the provider's, from agentgateway)
     /// beat the request-side call's prompt count, whichever is handled last.
     #[tokio::test]
     async fn a_request_side_start_never_replaces_reported_counts() {
         let tallies = Tallies::new();
         let reported = Start {
-            usage: Usage {
+            output: Some(1),
+            prompt: PromptTokens {
                 input: 1_000,
-                cache_read: 600,
-                ..Usage::default()
+                cache_read: Some(600),
+                cache_write: None,
             },
             from_response: true,
             ..start(0)
@@ -1135,12 +1419,114 @@ mod tests {
         let id = tallies.open();
         assert_eq!(tallies.start(&id, reported.clone()), Recorded::First);
         assert_eq!(tallies.start(&id, start(8)), Recorded::Again);
+        // Nor does what agentgateway had counted when the answer began.
+        let counted = PromptTokens {
+            input: 9,
+            ..PromptTokens::default()
+        };
+        tallies.counted(&id, counted, None);
         tallies.finish(&id);
-        let (recorded, _) = tallies
-            .unreported(&id, Duration::ZERO, Duration::from_secs(1))
-            .await
-            .unwrap();
+        // Nor does it wait for another report: there is only the one.
+        let hour = Duration::from_secs(60 * 60);
+        let taken = tallies.unreported(&id, hour, hour);
+        let taken = tokio::time::timeout(Duration::from_secs(1), taken).await;
+        let (recorded, _) = taken.expect("no wait").unwrap();
         assert_eq!(recorded, reported);
+    }
+
+    /// A report that comes while the wait for one runs ends it.
+    #[tokio::test]
+    async fn an_incomplete_report_ends_the_wait_for_one() {
+        let tallies = Tallies::new();
+        let id = tallies.open();
+        tallies.start(&id, start(10));
+        tallies.finish(&id);
+        let hour = Duration::from_secs(60 * 60);
+        let waiting = tokio::spawn({
+            let (tallies, id) = (tallies.clone(), id.clone());
+            async move { tallies.unreported(&id, hour, hour).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "a report may come yet");
+        let report = Start {
+            output: Some(3),
+            from_response: true,
+            ..start(0)
+        };
+        tallies.start(&id, report);
+        let taken = tokio::time::timeout(Duration::from_secs(1), waiting).await;
+        let (recorded, _) = taken.expect("no wait").unwrap().unwrap();
+        assert_eq!(
+            (recorded.prompt.input, recorded.output),
+            (10, Some(3)),
+            "the prompt count there was, for a report without one"
+        );
+    }
+
+    /// Everyone can tell from a request's ID which Sekisho relayed it.
+    #[test]
+    fn an_id_begins_with_its_replicas() {
+        let tallies = Tallies::new();
+        let (one, two) = (tallies.open(), tallies.open());
+        assert_ne!(one, two);
+        for id in [one, two] {
+            assert_eq!(id.len(), 32);
+            assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert_eq!(&id[..REPLICA_DIGITS], tallies.replica());
+        }
+        assert_ne!(tallies.replica(), Tallies::new().replica());
+    }
+
+    /// agentgateway has a whole answer's counts when its headers come, and of
+    /// a stream only its own count of the prompt.
+    #[test]
+    fn the_counts_at_the_answers_headers_are_kept() {
+        let tallies = Tallies::new();
+        let prompt = |input| PromptTokens {
+            input,
+            ..PromptTokens::default()
+        };
+        let stream = tallies.open();
+        tallies.start(&stream, start(0));
+        tallies.counted(&stream, prompt(12), None);
+        tallies.counted(&stream, prompt(0), None); // knows nothing: changes nothing
+        let (started, tally) = tallies.reported(&stream).unwrap();
+        assert_eq!(started, Some(start(12)));
+        assert_eq!(tally.usage, ProviderUsage::default());
+
+        let whole = tallies.open();
+        tallies.start(&whole, start(0));
+        tallies.counted(&whole, prompt(12), Some(3));
+        let (_, tally) = tallies.reported(&whole).unwrap();
+        assert_eq!(
+            tally.usage,
+            ProviderUsage {
+                prompt: Some(prompt(12)),
+                output: Some(3),
+                start_output: None,
+                finished: true,
+            }
+        );
+    }
+
+    /// A report takes what the request started with and what the stream hook
+    /// saw. The names are the first call's, whatever they are by the last,
+    /// and a call that brings no prompt count leaves the one there is.
+    #[test]
+    fn a_report_takes_the_request_as_it_started() {
+        let tallies = Tallies::new();
+        let id = tallies.open();
+        let later = |prompt| Start {
+            context: context("renamed"),
+            ..start(prompt)
+        };
+        tallies.start(&id, start(10));
+        tallies.start(&id, later(12));
+        tallies.start(&id, later(0));
+        tallies.set_status(&id, 200);
+        let (started, tally) = tallies.reported(&id).unwrap();
+        assert_eq!(started, Some(start(12)));
+        assert_eq!(tally.status, Some(200));
     }
 
     /// A finished tally that no rate-limit call claimed (count_tokens, or a

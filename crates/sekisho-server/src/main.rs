@@ -970,17 +970,18 @@ async fn serve() -> anyhow::Result<()> {
     // What each stream relayed, for the estimate when one ends early: the
     // stream hook tallies, the rate-limit service reads.
     let tallies = Tallies::new();
+    // For telling other Sekishos that this one runs.
+    let (replicas, replica) = (store.clone(), tallies.replica().to_owned());
     // Running streams and charges, which a stop waits for (D189).
     let drain = Drain::new();
-    let charger = Charger {
-        cache: Arc::clone(&cache),
-        store: store.clone(),
-        clock: Arc::clone(&clock),
-        charge_secret_sha256: hash_secret(&config.settings.hooks.charge_secret),
-        tallies: tallies.clone(),
-        tally_wait: TALLY_WAIT,
-        drain: drain.clone(),
-    };
+    let charger = Charger::new(
+        Arc::clone(&cache),
+        store.clone(),
+        Arc::clone(&clock),
+        hash_secret(&config.settings.hooks.charge_secret),
+        tallies,
+        drain.clone(),
+    );
     if config.settings.render.bare_route {
         tracing::warn!(
             "SEKISHO_E2E_BARE_ROUTE is on: /bare/openai serves a provider with no key or \
@@ -1013,7 +1014,7 @@ async fn serve() -> anyhow::Result<()> {
         cache,
         store,
         clock,
-        tallies,
+        charger: charger.clone(),
         mcp: McpGuard {
             subject_key: gateway_secrets.subject_key.clone(),
             refusals: Arc::new(state.auth().connections.clone()),
@@ -1134,6 +1135,15 @@ async fn serve() -> anyhow::Result<()> {
     // then do they stop.
     let grace = config.shutdown_grace;
     let audit_at_stop = audit.clone();
+    // Other Sekishos leave the requests this one relays to it while it says
+    // it runs (D364).
+    let running = tokio::spawn({
+        let (replicas, replica) = (replicas.clone(), replica.clone());
+        say_running(move || {
+            let (replicas, replica) = (replicas.clone(), replica.clone());
+            async move { replicas.renew_replica(&replica).await }
+        })
+    });
     let drained = async move {
         stopped.stopped().await;
         // Streams, their charges and the audit records they leave all fit in
@@ -1141,6 +1151,10 @@ async fn serve() -> anyhow::Result<()> {
         let budget_ends = tokio::time::Instant::now() + grace + DRAIN_ENDING + CHARGE_WAIT;
         tracing::info!(?grace, "waiting for running streams");
         let left = drain.run(grace, CHARGE_WAIT).await;
+        // This one charges nothing more. Without the word, others find out a
+        // minute later.
+        running.abort();
+        let _ = tokio::time::timeout(REPLICA_LEAVES, replicas.remove_replica(&replica)).await;
         // Whatever the drain left of the budget, at most AUDIT_FLUSH_MAX, goes
         // to the audit records still queued: a database that is away must not
         // hold the stop.
@@ -1195,13 +1209,47 @@ async fn serve() -> anyhow::Result<()> {
 }
 
 /// How long a stop waits, after the streams, for spend still being
-/// recorded: a stream ended at the grace's end is charged its estimate
-/// after [`TALLY_WAIT`].
+/// recorded: a stream ended at the grace's end is charged after
+/// [`TALLY_WAIT`]. A report kept for another Sekisho waits no longer.
 const CHARGE_WAIT: Duration = TALLY_WAIT.saturating_add(Duration::from_secs(2));
 
 /// What the drain allows ended streams to answer before they are cut
 /// (`sekisho_hooks::drain`'s own constant, 1 s): part of the stop's budget.
 const DRAIN_ENDING: Duration = Duration::from_secs(1);
+
+/// How often a running Sekisho tells the others that it runs. They take one
+/// that hasn't for `sekisho_hooks::ratelimit::REPLICA_GONE` for gone.
+const SAY_RUNNING: Duration = Duration::from_secs(10);
+
+/// The most one attempt at saying so may take. A connection that went dead
+/// without a word never answers, and the next attempt gets another: five fit
+/// in the time after which the others take this Sekisho for gone.
+const SAY_RUNNING_WAIT: Duration = Duration::from_secs(5);
+
+/// The most a stop gives telling the others that this Sekisho is gone.
+const REPLICA_LEAVES: Duration = Duration::from_secs(1);
+
+/// Tells the other Sekishos on this database with `renew`, for as long as it
+/// runs, that this one does.
+async fn say_running<F>(renew: impl Fn() -> F)
+where
+    F: Future<Output = Result<(), sekisho_store::StoreError>>,
+{
+    let mut timer = tokio::time::interval(SAY_RUNNING);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        timer.tick().await;
+        match tokio::time::timeout(SAY_RUNNING_WAIT, renew()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "telling other replicas that this one runs failed");
+            }
+            Err(_) => tracing::warn!(
+                "telling other replicas that this one runs took over {SAY_RUNNING_WAIT:?}: trying again"
+            ),
+        }
+    }
+}
 
 /// The most a stop gives the audit records still queued, if the drain left
 /// that much of its budget.
@@ -1314,6 +1362,39 @@ mod tests {
         match Cli::try_parse_from(argv)?.command {
             Command::Run { as_agent, args, .. } => Ok((as_agent, args)),
             _ => unreachable!("parsed `run`"),
+        }
+    }
+
+    /// A connection that went dead without a word answers nothing, so a wait
+    /// for it would be for good: the others would take this Sekisho for gone.
+    #[tokio::test(start_paused = true)]
+    async fn a_renewal_that_hangs_is_tried_again_in_time() {
+        let started = tokio::time::Instant::now();
+        let renewed = std::cell::RefCell::new(Vec::new());
+        let tries = std::cell::Cell::new(0);
+        let renew = || {
+            tries.set(tries.get() + 1);
+            // Three connections in a row are dead.
+            let dead = (2..5).contains(&tries.get());
+            let renewed = &renewed;
+            async move {
+                if dead {
+                    std::future::pending::<()>().await;
+                }
+                renewed.borrow_mut().push(started.elapsed());
+                Ok(())
+            }
+        };
+        let running = tokio::time::timeout(Duration::from_secs(120), say_running(renew));
+        assert!(running.await.is_err(), "it never ends by itself");
+        let renewed = renewed.into_inner();
+        assert!(renewed.len() > 5, "{renewed:?}");
+        for pair in renewed.windows(2) {
+            let apart = pair[1] - pair[0];
+            assert!(
+                apart < sekisho_hooks::ratelimit::REPLICA_GONE,
+                "{renewed:?}"
+            );
         }
     }
 

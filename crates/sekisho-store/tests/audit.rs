@@ -297,6 +297,9 @@ async fn ensure_partitions_is_idempotent_and_safe_at_once() {
             "audit_events_y2030m05",
             "audit_events_y2030m06",
             "audit_events_y2030m07",
+            "model_calls_y2030m05",
+            "model_calls_y2030m06",
+            "model_calls_y2030m07",
             "tool_calls_y2030m05",
             "tool_calls_y2030m06",
             "tool_calls_y2030m07",
@@ -696,7 +699,8 @@ async fn every_audit_column_has_a_field_name() {
     let (store, _) = common::store().await;
     let columns: Vec<String> = sqlx::query_scalar(
         "select distinct column_name::text from information_schema.columns \
-         where table_schema = 'public' and table_name in ('audit_events', 'tool_calls') \
+         where table_schema = 'public' and table_name in \
+         ('audit_events', 'tool_calls', 'model_calls', 'spend_daily') \
          order by 1",
     )
     .fetch_all(store.pool())
@@ -778,6 +782,8 @@ async fn truncate_is_refused_like_update_and_delete() {
         "truncate tool_calls",
         "truncate tool_calls_y2031m03",
         "truncate audit_events, tool_calls",
+        "truncate model_calls",
+        "truncate model_calls_y2031m03",
     ] {
         let error = sqlx::query(statement)
             .execute(store.pool())
@@ -984,7 +990,14 @@ async fn one_month_can_be_made_for_a_backfill() {
     .fetch_all(store.pool())
     .await
     .unwrap();
-    assert_eq!(names, ["audit_events_y2025m03", "tool_calls_y2025m03"]);
+    assert_eq!(
+        names,
+        [
+            "audit_events_y2025m03",
+            "model_calls_y2025m03",
+            "tool_calls_y2025m03"
+        ]
+    );
     let mut conn = store.pool().acquire().await.unwrap();
     audit::record(&mut conn, &event).await.unwrap();
     drop(conn);

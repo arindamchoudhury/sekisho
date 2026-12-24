@@ -78,6 +78,12 @@ impl ToolName {
             .unwrap_or(ToolName::Other)
     }
 
+    /// A name this crate wrote ([`as_str`](Self::as_str)), read back: `other`
+    /// and `unknown` too, `None` for anything else.
+    pub fn parse(name: &str) -> Option<Self> {
+        ToolName::ALL.into_iter().find(|tool| tool.as_str() == name)
+    }
+
     /// The version in the product token (up to the first space) of this
     /// tool's User-Agent, by the tool's own pattern. A User-Agent alone
     /// names no tool: Qwen Code says `claude-cli`.

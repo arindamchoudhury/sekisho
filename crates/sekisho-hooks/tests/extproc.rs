@@ -2,15 +2,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use prost_types::value::Kind;
-use sekisho_core::keys::EnvKeyId;
+use sekisho_core::keys::{EnvKeyId, hash_secret};
 use sekisho_core::names::EnvName;
-use sekisho_core::pricing::Usage;
+use sekisho_core::pricing::PromptTokens;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::subject_token::SubjectKey;
 use sekisho_hooks::cache::AuthCache;
 use sekisho_hooks::drain::Drain;
 use sekisho_hooks::extproc::StreamGuard;
 use sekisho_hooks::mcp_guard::{Caller, McpGuard, ToolMessage, UpstreamRefusals};
+use sekisho_hooks::ratelimit::Charger;
 use sekisho_hooks::tally::{ProviderUsage, Tallies, Tally};
 use sekisho_hooks::tokens::count_text;
 use sekisho_proto::common::HeaderValue;
@@ -123,7 +124,14 @@ async fn rig() -> Rig {
         store: store.clone(),
         audit: audit.clone(),
         clock: Arc::new(move || *clock_now.lock().unwrap()),
-        tallies: tallies.clone(),
+        charger: Charger::new(
+            Arc::clone(&cache),
+            store.clone(),
+            Arc::new(OffsetDateTime::now_utc),
+            hash_secret("unused"),
+            tallies.clone(),
+            Drain::new(),
+        ),
         drain: drain.clone(),
         mcp: McpGuard {
             subject_key: SubjectKey::new([9; 32]),
@@ -540,12 +548,13 @@ async fn the_providers_counts_are_tallied() {
             status: Some(200),
             answer_o200k: count_text("t0 "),
             usage: ProviderUsage {
-                prompt: Some(Usage {
+                prompt: Some(PromptTokens {
                     input: 1000,
-                    ..Usage::default()
+                    ..PromptTokens::default()
                 }),
                 output: Some(2),
                 start_output: None,
+                finished: true,
             },
         })
     );

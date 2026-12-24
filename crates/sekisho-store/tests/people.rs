@@ -918,6 +918,7 @@ async fn auth_snapshot_lists_people() {
             name: env("data-team"),
             access_groups: vec!["data".into()],
             owner: Some(ada.id),
+            labels: serde_json::json!({}),
             models: Vec::new(),
         }]
     );

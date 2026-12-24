@@ -33,8 +33,9 @@ caller with one. Those headers are `x-sekisho-env`, `x-sekisho-model`,
 `x-sekisho-key`, `x-sekisho-person`, `x-sekisho-subject`,
 `x-sekisho-caller`, `x-sekisho-mcp`, `x-sekisho-mcp-tools`,
 `x-sekisho-instructions`, `x-sekisho-tool`, `x-sekisho-tool-version`,
-`x-sekisho-session` and `x-sekisho-peer`. Sekisho and agentgateway use them
-between themselves, but for `x-sekisho-tool`, which names the coding tool
+`x-sekisho-session`, `x-sekisho-user-agent`, `x-sekisho-trace`,
+`x-sekisho-on-behalf-of` and `x-sekisho-peer`. Sekisho and agentgateway use
+them between themselves, but for `x-sekisho-tool`, which names the coding tool
 that made the call ([below](#which-coding-tool-made-a-call)). An
 `x-sekisho-*` header by any other name isn't Sekisho's, and goes on.
 
@@ -55,9 +56,10 @@ Code and Codex, started by
 [`sekisho run`](cli.md#starting-a-tool-with-sekisho-run), name
 themselves on every model call in an `x-sekisho-tool` header:
 `claude-code`, `codex`, `gemini-cli`, `opencode`, `copilot-cli`, `pi`,
-`qwen-code` or `kilo-cli`. It is there so that spend and
-usage can later be reported per tool; a tool's User-Agent alone can't say
-this, since Qwen Code sends Claude Code's to every gateway but
+`qwen-code` or `kilo-cli`. It is there so that each call's
+[record](budgets-and-spend.md#what-is-kept-of-each-call) names the tool, and
+spend and usage can later be reported per tool; a tool's User-Agent alone
+can't say this, since Qwen Code sends Claude Code's to every gateway but
 Anthropic's.
 
 The header is the client's own, so it never decides access, budgets or
@@ -81,8 +83,10 @@ Sekisho is shown none of them and takes the address connected to
 agentgateway. Of any other header in the table that a client sends twice, it
 is shown the first line alone.
 
-All of these but `x-sekisho-peer` are the client's own words too. Sekisho
-doesn't record any of them yet.
+All of these but `x-sekisho-peer` are the client's own words too. The
+[record of a model call](budgets-and-spend.md#what-is-kept-of-each-call)
+keeps them all but the address, and the
+[record of a refusal](audit.md#what-a-record-holds) keeps the address too.
 
 ## Model requests
 

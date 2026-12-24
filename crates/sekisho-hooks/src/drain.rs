@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 /// How long ended streams' guards get to return, so their tallies finish.
 const ENDING: Duration = Duration::from_secs(1);
@@ -24,8 +25,8 @@ const ENDING: Duration = Duration::from_secs(1);
 pub struct Drain {
     streams: Running,
     charges: Running,
-    /// Set once running streams are to be ended.
-    end_streams: Arc<watch::Sender<bool>>,
+    /// Set, to when, once running streams are to be ended.
+    end_streams: Arc<watch::Sender<Option<Instant>>>,
 }
 
 /// What a drain left behind.
@@ -52,12 +53,12 @@ impl Drain {
             .is_err()
         {
             drained.streams_ended = self.streams.count();
-            self.end_streams.send_replace(true);
+            self.end_streams();
             // Each guard answers and returns at once.
             let _ = tokio::time::timeout(ENDING, self.streams.idle()).await;
         } else {
             // None left to end; refuse any that arrive from here on.
-            self.end_streams.send_replace(true);
+            self.end_streams();
         }
         if tokio::time::timeout(charges, self.charges.idle())
             .await
@@ -66,6 +67,16 @@ impl Drain {
             drained.charges_left = self.charges.count();
         }
         drained
+    }
+
+    /// Tells the running streams to end, and whoever waits on what they leave
+    /// behind when that was.
+    fn end_streams(&self) {
+        self.end_streams.send_if_modified(|since| {
+            let first = since.is_none();
+            since.get_or_insert_with(Instant::now);
+            first
+        });
     }
 
     /// Runs a stream's guard, counted until it returns.
@@ -79,11 +90,14 @@ impl Drain {
     }
 
     /// Resolves once running streams are to be ended (at once if they
-    /// already are).
-    pub(crate) fn streams_ending(&self) -> impl Future<Output = ()> + Send + 'static {
+    /// already are), to when that began.
+    pub(crate) fn streams_ending(&self) -> impl Future<Output = Instant> + Send + 'static {
         let mut ending = self.end_streams.subscribe();
         async move {
-            let _ = ending.wait_for(|end| *end).await;
+            match ending.wait_for(Option::is_some).await {
+                Ok(since) => since.unwrap_or_else(Instant::now),
+                Err(_) => Instant::now(), // the drain is gone
+            }
         }
     }
 }
@@ -140,7 +154,9 @@ mod tests {
     async fn streams_are_told_to_end_only_after_the_grace() {
         let drain = Drain::new();
         let ending = drain.streams_ending();
-        drain.spawn_stream(ending);
+        drain.spawn_stream(async move {
+            ending.await;
+        });
         let run = tokio::spawn({
             let drain = drain.clone();
             async move { drain.run(Duration::from_millis(200), Duration::ZERO).await }
@@ -154,6 +170,16 @@ mod tests {
                 charges_left: 0
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_second_run_keeps_when_streams_began_to_end() {
+        let drain = Drain::new();
+        drain.run(Duration::ZERO, Duration::ZERO).await;
+        let since = drain.streams_ending().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drain.run(Duration::ZERO, Duration::ZERO).await;
+        assert_eq!(drain.streams_ending().await, since);
     }
 
     #[tokio::test]

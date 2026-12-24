@@ -393,6 +393,23 @@ async fn a_stream_without_usage_is_charged_an_estimate() {
     assert_eq!(charged(&budget).await, CHAT_PROMPT + 2 * answer);
 }
 
+/// The same host with a client that speaks Messages, as Claude Code does.
+/// agentgateway has no usage to translate and writes zeros in its place,
+/// which mustn't make the answer free.
+#[tokio::test]
+#[ignore]
+async fn a_translated_stream_without_usage_is_charged_an_estimate() {
+    ensure_hosts().await;
+    let (env, _, token, budget) = cloud_env("no-usage-messages", &[MISTRAL], "anthropic").await;
+    let request = messages_request(&env, &token, MISTRAL, 20, 0, true);
+    let text = read_stream(request.header("x-mock-usage", "none")).await;
+    assert!(text.contains("message_stop"), "{text}");
+    assert!(text.contains("\"output_tokens\":0"), "{text}");
+    assert_eq!(deltas(&text).len(), 20, "{text}");
+    let answer: i64 = deltas(&text).iter().map(|d| count_text(d) as i64).sum();
+    assert_eq!(charged(&budget).await, CHAT_PROMPT + 2 * answer);
+}
+
 #[tokio::test]
 #[ignore]
 async fn the_gemini_route_reaches_gemini() {

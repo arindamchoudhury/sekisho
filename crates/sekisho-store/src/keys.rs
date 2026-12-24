@@ -7,6 +7,7 @@ use sekisho_core::key_limits::KeyLimits;
 use sekisho_core::keys::{EnvKeyId, KeyState, effective_state, generate_key, with_access};
 use sekisho_core::names::{EnvName, ModelName};
 use sekisho_core::session_token::PublicKey;
+use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
@@ -76,6 +77,8 @@ pub struct EnvAccess {
     pub name: EnvName,
     pub access_groups: Vec<String>,
     pub owner: Option<Uuid>,
+    /// The admin's labels, copied to the record of each model call (D364).
+    pub labels: Value,
     /// The models the environment lists, in its order.
     pub models: Vec<EnvModel>,
 }
@@ -223,6 +226,9 @@ pub(crate) async fn read_key(conn: &mut PgConnection, id: &EnvKeyId) -> Result<E
 /// A key's `revoked_at`, `created_by`, its agent's name if an agent owns it,
 /// and its environment's name: what revoking it audits.
 type RevokeRow = (Option<OffsetDateTime>, Option<Uuid>, Option<String>, String);
+
+/// An environment's ID, name, access groups, owner and labels.
+type EnvironmentRow = (Uuid, String, Vec<String>, Option<Uuid>, Value);
 
 impl Store {
     /// Makes a key for `environment`, owned by `owner`, who must be able to
@@ -408,8 +414,8 @@ impl Store {
             .map(from_row)
             .collect::<Result<Vec<_>>>()?;
         key_limits::fill_tools(&mut tx, key_rows.iter_mut().map(|r| &mut r.key)).await?;
-        let environments: Vec<(Uuid, String, Vec<String>, Option<Uuid>)> = sqlx::query_as(
-            "select id, name, access_groups, owner_id from environments order by name",
+        let environments: Vec<EnvironmentRow> = sqlx::query_as(
+            "select id, name, access_groups, owner_id, labels from environments order by name",
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -457,7 +463,7 @@ impl Store {
         let mut quarantined = HashMap::new();
         let environments = environments
             .into_iter()
-            .map(|(id, name, access_groups, owner)| {
+            .map(|(id, name, access_groups, owner, labels)| {
                 if let Some(Ok(list)) = servers.remove(&id) {
                     let name =
                         EnvName::parse(&name).map_err(|_| bad_column("environment name", &name))?;
@@ -480,6 +486,7 @@ impl Store {
                         .map_err(|_| bad_column("environment name", &name))?,
                     access_groups,
                     owner,
+                    labels,
                 })
             })
             .collect::<Result<_>>()?;

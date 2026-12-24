@@ -46,6 +46,7 @@ use sekisho_store::audit::AuditWriter;
 use sekisho_store::{EnvAgent, Store};
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
@@ -58,6 +59,7 @@ use crate::context::{RequestContext, request_context};
 use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate, refusal};
 use crate::drain::Drain;
 use crate::mcp_guard::{Caller, McpGuard, McpStream};
+use crate::ratelimit::Charger;
 use crate::tally::{AnswerText, Tallies};
 
 /// The dynamic-metadata field holding the request's tally ID.
@@ -71,8 +73,8 @@ pub struct StreamGuard {
     /// For a user who signed in since the cache's last reload.
     pub store: Store,
     pub clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
-    /// Shared with the rate-limit service, which reads each finished tally.
-    pub tallies: Tallies,
+    /// The rate-limit service, which charges what the guard tallies.
+    pub charger: Charger,
     /// Running streams, for a shutdown.
     pub drain: Drain,
     /// What the MCP routes need.
@@ -95,7 +97,7 @@ impl ExternalProcessor for StreamGuard {
             cache: Arc::clone(&self.cache),
             store: self.store.clone(),
             clock: Arc::clone(&self.clock),
-            tallies: self.tallies.clone(),
+            charger: self.charger.clone(),
             mcp: self.mcp.clone(),
             audit: self.audit.clone(),
         };
@@ -258,7 +260,7 @@ struct Shared {
     cache: Arc<AuthCache>,
     store: Store,
     clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
-    tallies: Tallies,
+    charger: Charger,
     mcp: McpGuard,
     audit: AuditWriter,
 }
@@ -267,16 +269,17 @@ async fn guard(
     mut inbound: Streaming<ProcessingRequest>,
     tx: mpsc::Sender<Result<ProcessingResponse, Status>>,
     shared: Shared,
-    ending: impl Future<Output = ()>,
+    ending: impl Future<Output = Instant>,
 ) {
     let Shared {
         cache,
         store,
         clock,
-        tallies,
+        charger,
         mcp: mcp_guard,
         audit,
     } = shared;
+    let tallies = &charger.tallies;
     let mut credential: Option<Credential> = None;
     // The key the stream came in with, for an agent call's limits (D337).
     let mut caller_key: Option<EnvKeyId> = None;
@@ -298,7 +301,7 @@ async fn guard(
             // Sekisho is stopping and the grace is over (D189): end the
             // stream as a revocation does, or refuse a new one. Never
             // waits, so a client that stopped reading can't hold it.
-            () = &mut ending => {
+            _ = &mut ending => {
                 let _ = tx.try_send(Ok(immediate(503, "unavailable", "shutting_down")));
                 return;
             }
@@ -322,6 +325,8 @@ async fn guard(
         let Some(Ok(message)) = next else {
             return;
         };
+        // What the rendered config has agentgateway tell the hook, for charges.
+        let attributes = message.attributes;
         let Some(message) = message.request else {
             continue;
         };
@@ -479,11 +484,14 @@ async fn guard(
         // Only what is relayed counts: a refused chunk never reaches the client.
         let mut metadata = None;
         match (&message, &tally) {
-            (Message::RequestHeaders(_), None) => {
+            (Message::RequestHeaders(headers), None) => {
                 let opened = OpenTally {
                     id: tallies.open(),
                     tallies: tallies.clone(),
                 };
+                if !counts_tokens(headers) {
+                    charger.begin(&opened.id, &attributes);
+                }
                 metadata = Some(request_metadata(&opened.id));
                 tally = Some(opened);
             }
@@ -491,6 +499,7 @@ async fn guard(
                 if let Some(status) = header(headers, ":status").and_then(|s| s.parse().ok()) {
                     tallies.set_status(&t.id, status);
                 }
+                charger.answered(&t.id, &attributes);
             }
             (Message::ResponseBody(body), Some(t)) => {
                 let before = text.usage();
@@ -572,6 +581,14 @@ fn request_metadata(id: &str) -> prost_types::Struct {
     prost_types::Struct {
         fields: [(REQUEST_FIELD.to_owned(), value)].into(),
     }
+}
+
+/// Whether a model route's request only counts tokens, which nobody is billed
+/// for and agentgateway makes no rate-limit call for.
+fn counts_tokens(headers: &HttpHeaders) -> bool {
+    let path = header(headers, ":path").unwrap_or_default();
+    let path = path.split('?').next().unwrap_or_default();
+    path.ends_with("/count_tokens") || path.ends_with(":countTokens")
 }
 
 /// The environment and the URL of the MCP endpoint the request is for, if it

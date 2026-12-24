@@ -104,6 +104,9 @@ services:
       # Empty unless a test recreates `sekisho` to try the hooks that may
       # fail open (`an_mcp_endpoint_stays_closed_when_the_hooks_may_fail_open`).
       SEKISHO_HOOKS_FAIL_OPEN: ${SEKISHO_E2E_FAIL_OPEN:-}
+      # Empty unless a test recreates both replicas to have a request's hooks
+      # in two of them (`two_replicas_charge_each_request_once`).
+      SEKISHO_E2E_RATELIMIT_TARGET: ${SEKISHO_E2E_RATELIMIT_TARGET:-}
     ports:
       - "127.0.0.1:18080:8080"
     depends_on:
@@ -113,7 +116,8 @@ services:
         condition: service_healthy
 
   # A second replica whose access tokens last 20 s, for the test of a
-  # `sekisho run` session outliving its token. Only `tools` reaches it.
+  # `sekisho run` session outliving its token. Only `tools` reaches it, but
+  # for the test of two replicas, which sends it the rate-limit calls.
   sekisho-short:
     <<: *sekisho
     command: ["serve"]

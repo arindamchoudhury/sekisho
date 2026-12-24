@@ -2,7 +2,9 @@
 
 Sekisho keeps a record of the requests it refuses, and why. Not every
 refusal is recorded yet: [What isn't recorded](#what-isnt-recorded) lists
-those that aren't. The records are stored in PostgreSQL. **There is no
+those that aren't. Each model call it lets through is recorded too, in
+another form ([Model calls](#model-calls)). The records are stored in
+PostgreSQL. **There is no
 command, API or page to read them yet**, and Sekisho doesn't delete them.
 
 No record, and no `audit` line in the server's log, holds a token, a key's
@@ -122,10 +124,23 @@ batch is tried again for 30 seconds and then dropped; a record that finds the
 queue full is dropped at once. Each loss is counted and logged, and once the
 database answers, an `audit.records_lost` record says how many.
 
+Model calls don't go through this queue: they are saved with their charge,
+and lost only [with it](budgets-and-spend.md#how-a-request-is-charged).
+
+## Model calls
+
+A model request that is let through is one record of its own kind: who made
+it, for which environment, on which model, what it used and what it cost.
+[What is kept of each call](budgets-and-spend.md#what-is-kept-of-each-call)
+lists it all. Requests that a provider answered with an error are there too,
+and those no provider answered. A model request that Sekisho refuses is a
+refusal, as above, and one agentgateway refuses by itself is neither. Counting
+tokens isn't a model call and isn't recorded.
+
 ## What isn't recorded
 
-- Requests that are allowed: model calls, MCP tool calls and agent calls.
-  Some are in the server's log, with target `audit`
+- MCP tool calls and agent calls that are allowed. Some are in the server's
+  log, with target `audit`
   ([acting as an agent](agents.md#acting-as-an-agent),
   [agents' keys](environments-and-keys.md#keys-an-agent-owns),
   [calls to agents](a2a-agents.md)).

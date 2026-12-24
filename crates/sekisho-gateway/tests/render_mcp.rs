@@ -7,7 +7,7 @@ use sekisho_store::{EntryKey, EnvServer, ScopeCap, ServerSignIn};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const REMOVED: [&str; 15] = [
+const REMOVED: [&str; 18] = [
     "authorization",
     "x-api-key",
     "api-key",
@@ -21,6 +21,9 @@ const REMOVED: [&str; 15] = [
     "x-sekisho-tool",
     "x-sekisho-tool-version",
     "x-sekisho-session",
+    "x-sekisho-user-agent",
+    "x-sekisho-trace",
+    "x-sekisho-on-behalf-of",
     "x-sekisho-peer",
     "x-sekisho-caller",
 ];
@@ -525,6 +528,7 @@ fn failing_open_never_applies_to_mcp() {
         fail_open_ratelimit: true,
         fail_open_extproc: true,
         bare_route: false,
+        ratelimit_target: None,
     };
     let doc = rendered_with(&snapshot(vec![route("team", every_kind())]), &options);
     let ext = &route_named(&doc, "mcp-team")["policies"]["extAuthz"];

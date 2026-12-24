@@ -443,7 +443,7 @@ fn charges_read_the_environment_from_metadata() {
     let descriptors = policies(&doc)["remoteRateLimit"]["descriptors"]
         .as_array()
         .unwrap();
-    assert_eq!(descriptors.len(), 6);
+    assert_eq!(descriptors.len(), 12);
     for d in descriptors {
         let value = |key: &str| {
             d["entries"]
@@ -505,6 +505,9 @@ fn client_credentials_are_removed_before_the_provider() {
             "x-sekisho-tool",
             "x-sekisho-tool-version",
             "x-sekisho-session",
+            "x-sekisho-user-agent",
+            "x-sekisho-trace",
+            "x-sekisho-on-behalf-of",
             "x-sekisho-peer",
             "x-sekisho-subject",
             "x-sekisho-caller",
@@ -1109,6 +1112,9 @@ fn spend_is_charged_to_the_key_extauthz_verified() {
             "tool": "response.headers[\"x-sekisho-tool\"]",
             "tool_version": "default(response.headers[\"x-sekisho-tool-version\"], \"\")",
             "session": "default(response.headers[\"x-sekisho-session\"], \"\")",
+            "user_agent": "default(response.headers[\"x-sekisho-user-agent\"], \"\")",
+            "trace_id": "default(response.headers[\"x-sekisho-trace\"], \"\")",
+            "on_behalf_of": "default(response.headers[\"x-sekisho-on-behalf-of\"], \"\")",
         })
     );
     assert_eq!(
@@ -1140,7 +1146,16 @@ fn spend_is_charged_to_the_key_extauthz_verified() {
             { "key": "secret", "value": "\"test-charge-secret\"" },
             { "key": "model", "value": "llm.requestModel" },
             { "key": "request", "value": "default(extproc.sekisho_request, \"\")" },
-            { "key": "measure", "value": "\"input\"" }
+            { "key": "measure", "value": "\"input\"" },
+            // For the record of the call alone (D364): each has a default,
+            // since an entry that can't be evaluated drops its descriptor,
+            // and with it the charge.
+            { "key": "tool", "value": "default(extauthz.tool, \"unknown\")" },
+            { "key": "tool_version", "value": "default(extauthz.tool_version, \"\")" },
+            { "key": "session", "value": "default(extauthz.session, \"\")" },
+            { "key": "user_agent", "value": "default(extauthz.user_agent, \"\")" },
+            { "key": "trace_id", "value": "default(extauthz.trace_id, \"\")" },
+            { "key": "on_behalf_of", "value": "default(extauthz.on_behalf_of, \"\")" }
         ])
     );
 }
@@ -1191,7 +1206,13 @@ fn descriptors_report_each_measure() {
             "\"cache_write\"",
             "\"output\"",
             "\"catalog\"",
-            "\"prompt\""
+            "\"prompt\"",
+            "\"cost_input\"",
+            "\"cost_output\"",
+            "\"cost_cache_read\"",
+            "\"cost_cache_write\"",
+            "\"status\"",
+            "\"finished\""
         ]
     );
     // Without a cost, agentgateway sends its prompt count on the
@@ -1206,7 +1227,26 @@ fn descriptors_report_each_measure() {
             Some("llm.cacheCreationInputTokens"),
             Some("llm.outputTokens"),
             Some("int(llm.cost.total * 1000000.0 + 0.5)"),
-            None
+            None,
+            Some("int((llm.cost.input + llm.cost.inputAudio) * 1000000.0 + 0.5)"),
+            Some(
+                "int((llm.cost.output + llm.cost.reasoning + llm.cost.outputAudio) \
+                 * 1000000.0 + 0.5)"
+            ),
+            // Without a price of its own the catalog bills a cache part as
+            // input, and gives 0 here: that isn't known, so it isn't sent.
+            Some(
+                "llm.costRates.cacheRead >= 0.0 \
+                 ? int(llm.cost.cacheRead * 1000000.0 + 0.5) : -1"
+            ),
+            Some(
+                "llm.costRates.cacheWrite >= 0.0 \
+                 ? int((llm.cost.cacheWrite \
+                 + default(llm.cost.cacheWriteDetails[\"1h\"], 0.0) \
+                 + default(llm.cost.cacheWriteDetails[\"12h\"], 0.0)) * 1000000.0 + 0.5) : -1"
+            ),
+            Some("response.code"),
+            Some("size(default(llm.finishReasons, [])) > 0 ? 1 : 0"),
         ]
     );
     assert_eq!(descriptors[5].get("cost"), None);
@@ -1221,7 +1261,19 @@ fn descriptors_report_each_measure() {
         assert_eq!(
             keys,
             [
-                "env", "key", "person", "secret", "model", "request", "measure"
+                "env",
+                "key",
+                "person",
+                "secret",
+                "model",
+                "request",
+                "measure",
+                "tool",
+                "tool_version",
+                "session",
+                "user_agent",
+                "trace_id",
+                "on_behalf_of"
             ]
         );
         assert_eq!(
@@ -1235,6 +1287,72 @@ fn descriptors_report_each_measure() {
     assert_eq!(
         p["extProc"]["processingOptions"],
         json!({ "requestBodyMode": "none", "responseBodyMode": "fullDuplexStreamed" })
+    );
+}
+
+/// For the end-to-end test of two replicas: the rate-limit calls alone go
+/// to the other.
+#[test]
+fn the_rate_limit_service_can_be_apart() {
+    let options = RenderOptions {
+        ratelimit_target: Some("sekisho-short:9081".into()),
+        ..RenderOptions::default()
+    };
+    let yaml = render(&fixtures::basic(), &options);
+    let doc: Value = serde_yaml_ng::from_str(&yaml).unwrap();
+    let p = policies(&doc);
+    assert_eq!(p["remoteRateLimit"]["host"], "sekisho-short:9081");
+    assert_eq!(p["extProc"]["host"], "sekisho:9081");
+    assert_eq!(yaml.matches("sekisho-short").count(), 1);
+}
+
+/// The stream hook hears who a request is charged to as the rate-limit
+/// service does, and the counts there are when the answer starts, so that it
+/// can charge for an answer whose report another replica gets, or none does.
+/// Everything has a default, since agentgateway leaves out what it can't
+/// evaluate and warns of it on every request.
+#[test]
+fn the_stream_hook_hears_who_is_charged_and_the_counts() {
+    let doc = rendered(&fixtures::basic());
+    let p = policies(&doc);
+    let request = &p["extProc"]["requestAttributes"];
+    assert_eq!(
+        request,
+        &json!({
+            // `metadata` isn't set yet when this hook runs.
+            "env": "request.path.split(\"/\")[2]",
+            "key": "default(extauthz.key, \"\")",
+            "person": "default(extauthz.person, \"\")",
+            "secret": "\"test-charge-secret\"",
+            "model": "default(llm.requestModel, \"\")",
+            "tool": "default(extauthz.tool, \"unknown\")",
+            "tool_version": "default(extauthz.tool_version, \"\")",
+            "session": "default(extauthz.session, \"\")",
+            "user_agent": "default(extauthz.user_agent, \"\")",
+            "trace_id": "default(extauthz.trace_id, \"\")",
+            "on_behalf_of": "default(extauthz.on_behalf_of, \"\")"
+        })
+    );
+    // Every entry of a descriptor but the two that are the report's own.
+    let entries = p["remoteRateLimit"]["descriptors"][0]["entries"]
+        .as_array()
+        .unwrap();
+    for entry in entries {
+        let key = entry["key"].as_str().unwrap();
+        assert_eq!(
+            request.get(key).is_none(),
+            ["request", "measure"].contains(&key),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        p["extProc"]["responseAttributes"],
+        json!({
+            "prompt": "default(llm.inputTokens, -1)",
+            "cache_read": "default(llm.cachedInputTokens, -1)",
+            "cache_write": "default(llm.cacheCreationInputTokens, -1)",
+            "output": "default(llm.outputTokens, -1)"
+        })
     );
 }
 

@@ -908,6 +908,8 @@ async fn spend_is_charged_to_the_agent_and_a_person_budget_on_the_agent_counts_i
     let model = w.model(&a.token).await;
     assert_eq!(model.status, 200);
     assert_eq!(model.header("x-sekisho-person"), w.bot.id.to_string());
+    // Whom it acts for, for the record of the call (D364).
+    assert_eq!(model.header("x-sekisho-on-behalf-of"), w.ada.to_string());
     assert_ne!(model.header("x-sekisho-person"), w.ada.to_string());
     assert_eq!(model.header("x-sekisho-key"), "none");
 

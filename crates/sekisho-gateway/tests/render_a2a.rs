@@ -9,7 +9,7 @@ use sekisho_gateway::{
 };
 use serde_json::{Value, json};
 
-const REMOVED: [&str; 18] = [
+const REMOVED: [&str; 21] = [
     "authorization",
     "x-api-key",
     "api-key",
@@ -23,6 +23,9 @@ const REMOVED: [&str; 18] = [
     "x-sekisho-tool",
     "x-sekisho-tool-version",
     "x-sekisho-session",
+    "x-sekisho-user-agent",
+    "x-sekisho-trace",
+    "x-sekisho-on-behalf-of",
     "x-sekisho-peer",
     "x-sekisho-subject",
     "x-sekisho-mcp",
@@ -221,6 +224,7 @@ fn the_hook_reads_the_body_up_to_the_limit_and_never_fails_open() {
         fail_open_ratelimit: true,
         fail_open_extproc: true,
         bare_route: false,
+        ratelimit_target: None,
     };
     for options in [RenderOptions::default(), hostile] {
         let doc = rendered_with(&snapshot(one()), &options);

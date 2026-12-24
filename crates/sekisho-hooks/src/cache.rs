@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use sekisho_core::access::{Access, can_use, is_admin};
 use sekisho_core::agents::{AccessGrant, AgentLevel, creator_keeps_key, held};
+use sekisho_core::audit::EnvRef;
 use sekisho_core::caller_token::CallerKind;
 use sekisho_core::delegated_token::DelegatedClaims;
 use sekisho_core::formats::ProviderKind;
@@ -89,6 +90,8 @@ pub struct CachedEnvironment {
     pub name: EnvName,
     pub access_groups: Vec<String>,
     pub owner: Option<Uuid>,
+    /// The admin's labels, for the record of a model call (D364).
+    pub labels: serde_json::Value,
     /// The models the environment lists, by name, with their provider's
     /// kind.
     pub models: HashMap<String, ProviderKind>,
@@ -274,6 +277,7 @@ impl AuthCache {
                         name: e.name.clone(),
                         access_groups: e.access_groups,
                         owner: e.owner,
+                        labels: e.labels,
                         models: e
                             .models
                             .into_iter()
@@ -356,6 +360,18 @@ impl AuthCache {
 
     pub fn environment(&self, name: &EnvName) -> Option<CachedEnvironment> {
         self.data().environments.get(name).cloned()
+    }
+
+    /// The environment as the record of a model call keeps it: what it is
+    /// and its labels now. Every call asks, so the models aren't copied.
+    pub fn environment_labels(&self, name: &EnvName) -> Option<(EnvRef, serde_json::Value)> {
+        let data = self.data();
+        let env = data.environments.get(name)?;
+        let of = EnvRef {
+            id: env.id,
+            name: env.name.to_string(),
+        };
+        Some((of, env.labels.clone()))
     }
 
     /// The user as cached, or as read since the last reload.

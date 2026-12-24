@@ -7,7 +7,6 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use sekisho_e2e::*;
 use sekisho_hooks::ratelimit::TALLY_WAIT;
-use sekisho_hooks::tokens::count_text;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
@@ -835,12 +834,6 @@ fn all_deltas() -> Vec<String> {
     (0..20).map(|i| format!("t{i} ")).collect()
 }
 
-/// The o200k tokens of `deltas`, each counted on its own as the stream hook
-/// counts them.
-fn o200k(deltas: &[String]) -> i64 {
-    deltas.iter().map(|d| count_text(d) as i64).sum()
-}
-
 /// The cost at 3 / 15 USD per million tokens, in micro-USD.
 fn estimate(prompt: i64, answer: i64) -> i64 {
     3 * prompt + 15 * answer
@@ -1117,32 +1110,6 @@ async fn an_admin_price_wins_over_a_dated_model_name() {
 // Claude Code's own path: Anthropic's Messages API, streamed, on a built-in
 // Anthropic provider. The mock's `message_start` carries the prompt's usage
 // (1,000 tokens) and its `message_delta` the output count.
-
-/// An environment on the mock's built-in Anthropic provider, with a $1
-/// budget: (env, key id, token, budget id).
-async fn claude_env(prefix: &str) -> (String, String, String, String) {
-    seed().await;
-    ensure(
-        "/api/v1/providers",
-        json!({
-            "name": "mock-anthropic", "kind": "anthropic", "base_url": "http://mock-model:8000",
-            "api_key": ANTHROPIC_KEY, "allow_private_network": true
-        }),
-    )
-    .await;
-    ensure(
-        "/api/v1/models",
-        json!({ "name": CLAUDE_MODEL, "provider": "mock-anthropic", "input_price": "3", "output_price": "15" }),
-    )
-    .await;
-    cloud_env(prefix, &[CLAUDE_MODEL], "anthropic").await
-}
-
-/// agentgateway's Claude factor for a Claude model without a version,
-/// rounded as Sekisho rounds an estimated answer.
-fn claude(tokens: i64) -> i64 {
-    (tokens as f64 * 1.3).round() as i64
-}
 
 #[tokio::test]
 #[ignore]

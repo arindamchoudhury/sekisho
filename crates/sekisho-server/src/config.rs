@@ -287,6 +287,18 @@ impl ServerConfig {
             }
         };
 
+        if let Some(target) = var("SEKISHO_E2E_RATELIMIT_TARGET") {
+            let name = "SEKISHO_E2E_RATELIMIT_TARGET";
+            if !cfg!(feature = "e2e") {
+                return Err(invalid(
+                    name,
+                    "rate-limit calls to another replica are only for the end-to-end tests, so only a build with the e2e feature can send them there"
+                        .to_owned(),
+                ));
+            }
+            render.ratelimit_target = Some(host_port(&target).map_err(|r| invalid(name, r))?);
+        }
+
         let mut catalog = CatalogSettings::default();
         if let Some(value) = var("SEKISHO_CATALOG_SYNC_INTERVAL") {
             let every =
@@ -513,7 +525,8 @@ mod tests {
                 fail_open_authz: true,
                 fail_open_ratelimit: false,
                 fail_open_extproc: true,
-                bare_route: false
+                bare_route: false,
+                ratelimit_target: None
             }
         );
         vars.insert("SEKISHO_HOOKS_FAIL_OPEN", "ratelimit");
@@ -548,6 +561,27 @@ mod tests {
         let mut vars = required();
         vars.insert("SEKISHO_E2E_BARE_ROUTE", "1");
         assert!(load(&vars).unwrap().settings.render.bare_route);
+    }
+
+    #[test]
+    fn only_an_e2e_build_sends_rate_limit_calls_elsewhere() {
+        let name = "SEKISHO_E2E_RATELIMIT_TARGET";
+        let mut vars = required();
+        vars.insert(name, ""); // as Compose passes it
+        assert_eq!(
+            load(&vars).unwrap().settings.render,
+            RenderOptions::default()
+        );
+        vars.insert(name, "sekisho-short:9081");
+        if cfg!(feature = "e2e") {
+            let render = load(&vars).unwrap().settings.render;
+            assert_eq!(
+                render.ratelimit_target.as_deref(),
+                Some("sekisho-short:9081")
+            );
+            vars.insert(name, "sekisho-short");
+        }
+        assert!(error(&vars).contains(name));
     }
 
     /// Plain HTTP to Git hosts, registries and agents is for the

@@ -40,7 +40,7 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/j
 | `models` | The [models](providers-and-models.md#models) its routes serve, in order, from any providers. Each must exist, and none twice |
 | `default_models` | The model each coding tool starts on, per API format: `anthropic`, `openai`, `gemini` ([below](#default-models)) |
 | `small_model` | A model for tools that call one in the background, as Claude Code does; one of `models` |
-| `labels` | Key–value pairs that spend exports carry ([below](#labels)) |
+| `labels` | Key–value pairs kept with the record of each model call ([below](#labels)) |
 | `mcp_servers` | [Catalog](catalogs.md) MCP servers: a name, or `{"server", "tools", "scopes"}` to allow only those tools and ask only for those [OAuth scopes](#oauth-scopes) |
 | `a2a_agents`, `skills`, `plugins`, `prompts` | Catalog entries of each kind |
 | `instructions` | [Instructions](catalogs.md#instructions) every session loads, in this order; with its toolkits', at most 16 KiB ([below](#what-an-environment-delivers)) |
@@ -179,6 +179,9 @@ is 1–63 lowercase letters, digits, `.`, `_` or `-`, starting and ending
 with a letter or digit, and keys starting with `sekisho` are reserved; a
 value is 1–256 characters with no control characters and no space at
 either end. In YAML a number or `true` is read as its text.
+
+Each [model call's record](budgets-and-spend.md#what-is-kept-of-each-call)
+keeps the labels its environment had when the call started.
 
 ### YAML
 

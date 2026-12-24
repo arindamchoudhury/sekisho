@@ -17,6 +17,8 @@ rmcp = { workspace = true, features = ["client", "transport-async-rw"] }
 # order, and the path rewrite must come after the environment is read from it
 # (`tests/spike_plan6.rs`).
 serde_json = { workspace = true, features = ["preserve_order"] }
+# The stream hook's token count, for the bounds of an estimate.
+sekisho-hooks = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 url = { workspace = true }
@@ -25,7 +27,5 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 [dev-dependencies]
 # RFC 3339 publish times for the mock's package registries.
 time = { workspace = true, features = ["formatting"] }
-# The stream hook's token count, for the bounds of an estimate.
-sekisho-hooks = { workspace = true }
 # A2A caller tokens, checked as an agent would.
 sekisho-core = { workspace = true }

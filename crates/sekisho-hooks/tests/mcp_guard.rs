@@ -9,7 +9,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
-use sekisho_core::keys::EnvKeyId;
+use sekisho_core::keys::{EnvKeyId, hash_secret};
 use sekisho_core::names::EnvName;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::subject_token::SubjectKey;
@@ -17,6 +17,7 @@ use sekisho_hooks::cache::AuthCache;
 use sekisho_hooks::drain::Drain;
 use sekisho_hooks::extproc::StreamGuard;
 use sekisho_hooks::mcp_guard::{Caller, McpGuard, ToolMessage, UpstreamRefusals};
+use sekisho_hooks::ratelimit::Charger;
 use sekisho_hooks::session_binding::{bind, unbind};
 use sekisho_hooks::tally::Tallies;
 use sekisho_proto::common::HeaderValue;
@@ -217,7 +218,14 @@ async fn world() -> World {
         store: store.clone(),
         audit: audit.clone(),
         clock: Arc::new(OffsetDateTime::now_utc),
-        tallies: Tallies::new(),
+        charger: Charger::new(
+            Arc::clone(&cache),
+            store.clone(),
+            Arc::new(OffsetDateTime::now_utc),
+            hash_secret("unused"),
+            Tallies::new(),
+            Drain::new(),
+        ),
         drain: Drain::new(),
         mcp: McpGuard {
             subject_key: subject_key.clone(),

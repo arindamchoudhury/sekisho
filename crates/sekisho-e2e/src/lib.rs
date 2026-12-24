@@ -26,6 +26,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Client, StatusCode};
+use sekisho_hooks::tokens::count_text;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
@@ -420,14 +421,37 @@ pub fn compose_output(args: &[&str]) -> String {
 /// The audit records whose `column` is `of`, as JSON rows. Nothing reads them
 /// through the API yet, so this reads the database.
 pub fn audit_rows(column: &str, of: &str) -> Vec<Value> {
+    rows("audit_events", column, of)
+}
+
+/// The model calls recorded in `env`, oldest first, once there are `n`: a
+/// call is recorded a moment after its answer, and an estimate a few seconds
+/// after.
+pub async fn wait_model_calls(env: &str, n: usize) -> Vec<Value> {
+    let started = Instant::now();
+    loop {
+        let calls = rows("model_calls", "environment_name", env);
+        if calls.len() >= n {
+            return calls;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{} of {n} calls recorded: {calls:#?}",
+            calls.len()
+        );
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// The rows of `table` whose `column` is `of`, oldest first, as JSON.
+fn rows(table: &str, column: &str, of: &str) -> Vec<Value> {
     assert!(
         of.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
         "{of}"
     );
     let sql = format!(
-        "select row_to_json(a) from audit_events a where {column} = '{of}' \
-         order by occurred_at, id"
+        "select row_to_json(t) from {table} t where {column} = '{of}' order by occurred_at, id"
     );
     compose_output(&[
         "exec", "-T", "postgres", "psql", "-U", "postgres", "-tAc", &sql,
@@ -503,6 +527,46 @@ impl Drop for RestoreSekisho {
     }
 }
 
+/// Two replicas with a request's hooks apart: the stream guard in `sekisho`,
+/// the rate-limit service in `sekisho-short`. Undone when dropped.
+pub struct TwoReplicas;
+
+impl TwoReplicas {
+    pub async fn start() -> Self {
+        let apart = Self; // undone if this fails part way
+        assert!(Self::recreate("sekisho-short:9081"), "recreating sekisho");
+        let start = Instant::now();
+        while !gateway_config().contains("host: sekisho-short:9081") {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the gateway config never named the second replica"
+            );
+            sleep(Duration::from_secs(1)).await;
+        }
+        sleep(Duration::from_secs(2)).await; // agentgateway reads it
+        apart
+    }
+
+    fn recreate(target: &str) -> bool {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
+        Command::new("docker")
+            .args(["compose", "-f", file, "up", "-d", "--no-build", "--no-deps"])
+            .args(["--force-recreate", "--wait", "sekisho", "sekisho-short"])
+            .env("SEKISHO_E2E_RATELIMIT_TARGET", target)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+impl Drop for TwoReplicas {
+    fn drop(&mut self) {
+        let restored = Self::recreate("");
+        if !std::thread::panicking() {
+            assert!(restored, "restoring sekisho");
+        }
+    }
+}
+
 /// How the rendered config sets `hook`'s ("extAuthz" or "extProc") failure
 /// mode in each route: (route name, mode).
 pub fn failure_modes(config: &str, hook: &str) -> Vec<(String, String)> {
@@ -572,6 +636,38 @@ pub async fn cloud_env(
     let (id, token) = new_key(&env).await;
     wait_route_at(&env, &token, format).await;
     (env, id, token, budget)
+}
+
+/// An environment on the mock's built-in Anthropic provider, with a $1
+/// budget: (env, key id, token, budget id).
+pub async fn claude_env(prefix: &str) -> (String, String, String, String) {
+    seed().await;
+    ensure(
+        "/api/v1/providers",
+        json!({
+            "name": "mock-anthropic", "kind": "anthropic", "base_url": "http://mock-model:8000",
+            "api_key": ANTHROPIC_KEY, "allow_private_network": true
+        }),
+    )
+    .await;
+    ensure(
+        "/api/v1/models",
+        json!({ "name": CLAUDE_MODEL, "provider": "mock-anthropic", "input_price": "3", "output_price": "15" }),
+    )
+    .await;
+    cloud_env(prefix, &[CLAUDE_MODEL], "anthropic").await
+}
+
+/// agentgateway's Claude factor for a Claude model without a version,
+/// rounded as Sekisho rounds an estimated answer.
+pub fn claude(tokens: i64) -> i64 {
+    (tokens as f64 * 1.3).round() as i64
+}
+
+/// The o200k tokens of `deltas`, each counted on its own as the stream hook
+/// counts them.
+pub fn o200k(deltas: &[String]) -> i64 {
+    deltas.iter().map(|d| count_text(d) as i64).sum()
 }
 
 /// An Anthropic Messages request as Claude Code sends it: the Sekisho token

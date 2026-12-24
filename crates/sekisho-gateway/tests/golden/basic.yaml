@@ -35,6 +35,9 @@ llm:
           metadata:
             key: response.headers["x-sekisho-key"]
             person: response.headers["x-sekisho-person"]
+            user_agent: default(response.headers["x-sekisho-user-agent"], "")
+            trace_id: default(response.headers["x-sekisho-trace"], "")
+            on_behalf_of: default(response.headers["x-sekisho-on-behalf-of"], "")
             tool: response.headers["x-sekisho-tool"]
             tool_version: default(response.headers["x-sekisho-tool-version"], "")
             session: default(response.headers["x-sekisho-session"], "")
@@ -71,6 +74,18 @@ llm:
           value: default(extproc.sekisho_request, "")
         - key: measure
           value: '"input"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
         cost: llm.inputTokens
       - type: tokens
         entries:
@@ -88,6 +103,18 @@ llm:
           value: default(extproc.sekisho_request, "")
         - key: measure
           value: '"cache_read"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
         cost: llm.cachedInputTokens
       - type: tokens
         entries:
@@ -105,6 +132,18 @@ llm:
           value: default(extproc.sekisho_request, "")
         - key: measure
           value: '"cache_write"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
         cost: llm.cacheCreationInputTokens
       - type: tokens
         entries:
@@ -122,6 +161,18 @@ llm:
           value: default(extproc.sekisho_request, "")
         - key: measure
           value: '"output"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
         cost: llm.outputTokens
       - type: tokens
         entries:
@@ -139,6 +190,18 @@ llm:
           value: default(extproc.sekisho_request, "")
         - key: measure
           value: '"catalog"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
         cost: int(llm.cost.total * 1000000.0 + 0.5)
       - type: tokens
         entries:
@@ -156,12 +219,215 @@ llm:
           value: default(extproc.sekisho_request, "")
         - key: measure
           value: '"prompt"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
+      - type: tokens
+        entries:
+        - key: env
+          value: metadata.sekisho_env
+        - key: key
+          value: extauthz.key
+        - key: person
+          value: extauthz.person
+        - key: secret
+          value: '"test-charge-secret"'
+        - key: model
+          value: llm.requestModel
+        - key: request
+          value: default(extproc.sekisho_request, "")
+        - key: measure
+          value: '"cost_input"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
+        cost: int((llm.cost.input + llm.cost.inputAudio) * 1000000.0 + 0.5)
+      - type: tokens
+        entries:
+        - key: env
+          value: metadata.sekisho_env
+        - key: key
+          value: extauthz.key
+        - key: person
+          value: extauthz.person
+        - key: secret
+          value: '"test-charge-secret"'
+        - key: model
+          value: llm.requestModel
+        - key: request
+          value: default(extproc.sekisho_request, "")
+        - key: measure
+          value: '"cost_output"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
+        cost: int((llm.cost.output + llm.cost.reasoning + llm.cost.outputAudio) * 1000000.0 + 0.5)
+      - type: tokens
+        entries:
+        - key: env
+          value: metadata.sekisho_env
+        - key: key
+          value: extauthz.key
+        - key: person
+          value: extauthz.person
+        - key: secret
+          value: '"test-charge-secret"'
+        - key: model
+          value: llm.requestModel
+        - key: request
+          value: default(extproc.sekisho_request, "")
+        - key: measure
+          value: '"cost_cache_read"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
+        cost: 'llm.costRates.cacheRead >= 0.0 ? int(llm.cost.cacheRead * 1000000.0 + 0.5) : -1'
+      - type: tokens
+        entries:
+        - key: env
+          value: metadata.sekisho_env
+        - key: key
+          value: extauthz.key
+        - key: person
+          value: extauthz.person
+        - key: secret
+          value: '"test-charge-secret"'
+        - key: model
+          value: llm.requestModel
+        - key: request
+          value: default(extproc.sekisho_request, "")
+        - key: measure
+          value: '"cost_cache_write"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
+        cost: 'llm.costRates.cacheWrite >= 0.0 ? int((llm.cost.cacheWrite + default(llm.cost.cacheWriteDetails["1h"], 0.0) + default(llm.cost.cacheWriteDetails["12h"], 0.0)) * 1000000.0 + 0.5) : -1'
+      - type: tokens
+        entries:
+        - key: env
+          value: metadata.sekisho_env
+        - key: key
+          value: extauthz.key
+        - key: person
+          value: extauthz.person
+        - key: secret
+          value: '"test-charge-secret"'
+        - key: model
+          value: llm.requestModel
+        - key: request
+          value: default(extproc.sekisho_request, "")
+        - key: measure
+          value: '"status"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
+        cost: response.code
+      - type: tokens
+        entries:
+        - key: env
+          value: metadata.sekisho_env
+        - key: key
+          value: extauthz.key
+        - key: person
+          value: extauthz.person
+        - key: secret
+          value: '"test-charge-secret"'
+        - key: model
+          value: llm.requestModel
+        - key: request
+          value: default(extproc.sekisho_request, "")
+        - key: measure
+          value: '"finished"'
+        - key: tool
+          value: default(extauthz.tool, "unknown")
+        - key: tool_version
+          value: default(extauthz.tool_version, "")
+        - key: session
+          value: default(extauthz.session, "")
+        - key: user_agent
+          value: default(extauthz.user_agent, "")
+        - key: trace_id
+          value: default(extauthz.trace_id, "")
+        - key: on_behalf_of
+          value: default(extauthz.on_behalf_of, "")
+        cost: 'size(default(llm.finishReasons, [])) > 0 ? 1 : 0'
     extProc:
       host: sekisho:9081
       failureMode: failClosed
       processingOptions:
         requestBodyMode: none
         responseBodyMode: fullDuplexStreamed
+      requestAttributes:
+        env: request.path.split("/")[2]
+        key: default(extauthz.key, "")
+        person: default(extauthz.person, "")
+        secret: '"test-charge-secret"'
+        model: default(llm.requestModel, "")
+        tool: default(extauthz.tool, "unknown")
+        tool_version: default(extauthz.tool_version, "")
+        session: default(extauthz.session, "")
+        user_agent: default(extauthz.user_agent, "")
+        trace_id: default(extauthz.trace_id, "")
+        on_behalf_of: default(extauthz.on_behalf_of, "")
+      responseAttributes:
+        prompt: default(llm.inputTokens, -1)
+        cache_read: default(llm.cachedInputTokens, -1)
+        cache_write: default(llm.cacheCreationInputTokens, -1)
+        output: default(llm.outputTokens, -1)
     transformations:
       request:
         set:
@@ -178,6 +444,9 @@ llm:
         - x-sekisho-tool
         - x-sekisho-tool-version
         - x-sekisho-session
+        - x-sekisho-user-agent
+        - x-sekisho-trace
+        - x-sekisho-on-behalf-of
         - x-sekisho-peer
         - x-sekisho-subject
         - x-sekisho-caller

@@ -54,13 +54,15 @@ use axum::{Json, Router};
 use ipnet::IpNet;
 use sekisho_core::access::can_use;
 use sekisho_core::audit::{Actor, AuditEvent, Credential, CredentialKind, EnvRef, Outcome};
-use sekisho_core::coding_tool::ToolInfo;
 use sekisho_core::formats::{ClientApi, ProviderKind, reaches};
 use sekisho_core::key_limits::{KeyLimits, MAX_TOOLS_HEADER, tools_header};
 use sekisho_core::names::{EntryName, EnvName};
 use sekisho_core::routes::{RouteKind, mcp_resource, resource_metadata_url};
 use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
-use sekisho_core::{SESSION_HEADER, TOOL_HEADER, TOOL_VERSION_HEADER};
+use sekisho_core::{
+    ON_BEHALF_OF_HEADER, SESSION_HEADER, TOOL_HEADER, TOOL_VERSION_HEADER, TRACE_HEADER,
+    USER_AGENT_HEADER,
+};
 use sekisho_store::audit::AuditWriter;
 use sekisho_store::{BudgetStatus, Store, StoreError};
 use serde_json::json;
@@ -222,6 +224,7 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
         &mut who,
     )
     .await;
+    let behind = who.behind();
     if decision.status().is_success() {
         audit_use(&state, &decision);
         if let Some(acting) = acting {
@@ -233,7 +236,7 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
     }
     let mut response = decision.into_response();
     if response.status().is_success() {
-        tool_headers(response.headers_mut(), &context.tool);
+        record_headers(response.headers_mut(), &context, behind);
     }
     response
 }
@@ -248,6 +251,13 @@ pub(crate) struct Who {
 }
 
 impl Who {
+    /// The person an agent's request is made for: its key's creator, or
+    /// whoever acts as it.
+    fn behind(&self) -> Option<Uuid> {
+        let (person, _) = self.actor.as_ref()?.on_behalf_of.as_ref()?;
+        Some(*person)
+    }
+
     /// Who `authenticated` came from: `authorization` is the header it was
     /// read from, with the same `now` and `accept`.
     pub(crate) fn of(
@@ -478,15 +488,27 @@ impl Decision {
     }
 }
 
-/// What the hook read about the coding tool, for the gateway's metadata
-/// (D228): the tool always, its version and session when it gave them.
-fn tool_headers(headers: &mut HeaderMap, tool: &ToolInfo) {
+/// What the hook read about an allowed request, for the gateway's metadata
+/// and from there the record of the call (D228, D364): the coding tool
+/// always, the rest when there is any. All of it is cleaned here, so nothing
+/// the client wrote reaches a spend descriptor as it was.
+fn record_headers(headers: &mut HeaderMap, context: &RequestContext, behind: Option<Uuid>) {
+    let tool = &context.tool;
     set(headers, TOOL_HEADER, tool.name.as_str());
     if let Some(version) = &tool.version {
         set(headers, TOOL_VERSION_HEADER, version);
     }
     if let Some(session) = &tool.session {
         set(headers, SESSION_HEADER, session);
+    }
+    if let Some(user_agent) = &context.user_agent {
+        set(headers, USER_AGENT_HEADER, user_agent);
+    }
+    if let Some(trace_id) = &context.trace_id {
+        set(headers, TRACE_HEADER, trace_id);
+    }
+    if let Some(person) = behind {
+        set(headers, ON_BEHALF_OF_HEADER, &person.to_string());
     }
 }
 

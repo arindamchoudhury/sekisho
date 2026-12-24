@@ -19,12 +19,14 @@ mod install;
 mod key_limits;
 mod keys;
 mod mcp;
+pub mod model_calls;
 mod models;
 pub mod notify;
 mod oauth_clients;
 mod oauth_state;
 mod offboarding;
 mod providers;
+pub mod replicas;
 mod sessions;
 mod setup_links;
 mod signing_keys;
@@ -35,6 +37,7 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use tokio::sync::Semaphore;
 
 use crate::address::OwnAddresses;
 
@@ -108,10 +111,20 @@ const CONNECTION_LIMITS: [(&str, &str); 2] = [
     ("lock_timeout", "30s"),
 ];
 
+/// How many charges may run at once in a pool of `connections`: a quarter of
+/// it, so waiting on one busy budget leaves the rest to everything else.
+fn charges_at_once(connections: u32) -> usize {
+    (connections as usize / 4).max(1)
+}
+
 /// A handle on the database. Cheap to clone; clones share one pool.
 #[derive(Clone, Debug)]
 pub struct Store {
     pool: PgPool,
+    /// Room for the charges running at once. They wait for each other on a
+    /// budget's row, each holding a connection, while `extAuthz` needs one
+    /// from the same pool for every request.
+    charges: Arc<Semaphore>,
     own: Arc<OwnAddresses>,
 }
 
@@ -124,6 +137,7 @@ impl Store {
             .await?;
         Ok(Self {
             pool,
+            charges: Arc::new(Semaphore::new(charges_at_once(options.max_connections))),
             own: Arc::default(),
         })
     }

@@ -186,3 +186,15 @@ fn a_user_agent_is_256_printable_ascii_characters() {
     assert_eq!(clean_user_agent(&mixed), "y".repeat(256));
     assert_eq!(clean_user_agent("\n"), "");
 }
+
+/// The rate-limit hook reads back the name `extAuthz` wrote: every one, and
+/// nothing else.
+#[test]
+fn a_written_tool_name_is_read_back() {
+    for tool in ToolName::ALL {
+        assert_eq!(ToolName::parse(tool.as_str()), Some(tool));
+    }
+    for other in ["", "Codex", "codex ", "curl"] {
+        assert_eq!(ToolName::parse(other), None, "{other:?}");
+    }
+}

@@ -331,6 +331,14 @@ async fn a_run_holder_works_as_the_agent_and_loses_it_with_run_or_the_session() 
     assert_eq!(s, StatusCode::OK, "{body}");
     assert!(charged(&agent_budget).await > 0);
     assert_eq!(micro_usd(&spent(&person_budget).await), 0);
+    // The record names both.
+    let calls = wait_model_calls(&w.env, 1).await;
+    assert_eq!(calls.len(), 1, "{calls:#?}");
+    assert_eq!(calls[0]["actor_kind"], "agent");
+    assert_eq!(calls[0]["actor_id"], json!(w.agent_id));
+    assert_eq!(calls[0]["actor_name"], json!(w.agent));
+    assert_eq!(calls[0]["on_behalf_of_id"], json!(w.person));
+    assert_eq!(calls[0]["key_id"], Value::Null);
 
     // MCP: the agent's read-only default applies, whatever the person may
     // do. `echo` works; `wipe` is refused and never reaches the server.
