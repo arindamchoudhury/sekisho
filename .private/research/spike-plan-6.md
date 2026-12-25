@@ -92,8 +92,11 @@ Results:
   and A2A lists don't name it).
 - `x-sekisho-tool` is removed before upstream on all three by the existing lists; `user-agent`,
   the session IDs, `x-forwarded-for` and `traceparent` still reach the upstream.
-- Without tracing the hook still gets `traceparent`: the client's trace ID with a new span ID
-  (the gateway generates one when the client sent none).
+- Without tracing the hook still gets the client's `traceparent`: its trace ID with a new span ID.
+  **Corrected 2026-12-25:** the gateway does not generate one when the client sent none. On the MCP
+  route (v1.8.1-2, both protocols) none reached `extAuthz`, the guard or the server in 4 of 4 calls,
+  and a malformed one passed through unchanged. With tracing on, every call had one valid trace ID,
+  the client's or the gateway's. The model and A2A routes weren't measured again.
 
 Descriptor entries (remoteRateLimit; the 18 `PROBES` in the test):
 
@@ -110,7 +113,7 @@ Descriptor entries (remoteRateLimit; the 18 `PROBES` in the test):
 | `default(extauthz.nothing, "")` | sent with an empty value |
 | `default(request.headers["x-forwarded-for"], source.address)` | the client address |
 | `source.address` | the connection IP |
-| `request.headers["traceparent"]` | the request span's traceparent (gateway-generated when none) |
+| `request.headers["traceparent"]` | with tracing on, the request span's traceparent (gateway-generated when none); with it off, only what the client sent (corrected 2026-12-25), so it needs a default |
 
 So each new descriptor entry (`tool`, `tool_version`, `session`, `user_agent`) needs a default or it
 silently drops the charge. `default(<expr>, "")` is the form to render.

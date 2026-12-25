@@ -2750,6 +2750,42 @@ migrations **(our call** on the libraries).
     JSON-RPC error code and `isError` apart from what the client saw,
     its outcome by OpenTelemetry's MCP rule; an agent call is recorded
     once, by `admit` (D106), its status added when it ends.
+  - **An agent call's request ID (decided, 2026-12-25, D372):** `admit`
+    makes it, 32 random hex digits, never one the client sent, and writes
+    the call's record with it, whether the call came by the A2A route or
+    by an agent tool. On the route, `extAuthz` returns it as metadata
+    (`extauthz.request`; the agent never gets it) and `requestAttributes`
+    hands it, with the charge secret, to the stream guard, which sets it
+    as `extproc.sekisho_request` for traces and writes `agent.call_ended`
+    under it when the call ends, with no status if the agent never
+    answered. Not the guard's own ID: it sees neither the request's body
+    nor a refused call, and an agent tool's call has no guard. A gateway
+    on an older config passes no ID: the guard then writes no end row and
+    logs a warning. Known limit: a replica killed mid-call leaves no end
+    row.
+  - **An MCP tool call's request ID and record (decided, 2026-12-25,
+    D373):**
+    - the stream guard on the public MCP route makes the ID (32 random hex
+      digits, never one the client sent) and sets it as
+      `extproc.sekisho_request`: it alone sees the whole request and the
+      server's result. `extAuthz` gets at most 32 KiB of the request and
+      never the result;
+    - it writes one record, when the call ends. A call that ended without
+      a complete answer (the client went away, a stream broke) is
+      `unknown`, **whatever its HTTP status**: a stream's 200 comes before
+      its answer. Known limit: a replica killed mid-call leaves no record;
+    - an agent called through a tool: the public route passes the ID on in
+      `x-sekisho-request`, over any copy the client sent, and only
+      Sekisho's own MCP server receives it. The agent calls made under
+      that tool call, however many, each keep an ID of their own (D372)
+      and store the tool call's as `parent_request_id`. The trace ID is
+      stored where there is one, as extra information: it is missing when
+      tracing is off and the client sends none, and a client can choose
+      it;
+    - `tasks/get` and `tasks/cancel` have no tool-call record, so an agent
+      call made for one has no parent, rather than one that isn't there;
+    - fetching an agent's card has no ID and no record: the gateway
+      answers it and no agent runs.
 - **M3 (decided, 2026-12-21, D354):** refusals are recorded (failed key
   use, `delegation_refused`, refused exchanges, refused gateway
   requests), and the server's log level becomes a setting
@@ -4193,6 +4229,17 @@ Each joins the later item it extends, so it shares that item's design work:
     D353).
   - M3 is in plan 6: refusals are recorded, and the server's log level
     becomes a setting (D354).
+- An agent call's request ID is made by `admit`, in `extAuthz` for a call
+  by route, and handed to the stream guard, which only reuses it for the
+  end row and traces (the owner, 2026-12-25, before plan 6's Task 7; D372,
+  section 9.11).
+- An MCP tool call's request ID is made by the public route's stream guard,
+  which writes one record when the call ends, `unknown` without a complete
+  answer whatever the status; `x-sekisho-request` takes the ID to Sekisho's
+  own MCP server alone, and agent calls made under it store it as their
+  parent; task polls and cancels have no parent, and a card fetch no ID or
+  record (the owner, 2026-12-25, before plan 6's Task 7; D373, section
+  9.11).
 
 **Our calls, open to change:**
 

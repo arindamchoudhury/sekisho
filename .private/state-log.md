@@ -1164,3 +1164,10 @@ needed.
   usage was free, older than the task), fixed; two fix rounds, both re-reviews approved. WSL2: workspace 1852 passed
   before the last small fix; on the final code e2e spend 4/4, hosts 22/22, mcp 33/33, a2a 19/19, e2e 28/28 (the
   builder's run). Deferred minors are in the ledger. Committed as `d4af1c7`.
+- Plan 6 Task 7, before it starts (2026-12-25): the owner chose where an A2A call's request ID is made: `admit`, not
+  the stream guard (D372). Read for it: ACH `16928ae` (its outermost layer makes the ID and ignores the client's) and
+  Obot `145ca3fe1` (its MCP log uses the client's JSON-RPC ID). No code yet.
+- The same day the owner decided how MCP tool calls are identified and recorded (D373), after three throwaway tests in
+  WSL2 on the pinned gateway. The trace ID can't link a tool call to its agent calls: with tracing off and none sent by
+  the client there is none (`spike-plan-6.md` corrected). `x-sekisho-request` can: 37 of 37 calls with the real own
+  server, then several agent requests per call, cancels and a client that left. No code kept; Task 7 builds it.

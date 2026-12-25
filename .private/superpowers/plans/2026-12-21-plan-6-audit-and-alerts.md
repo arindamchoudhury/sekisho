@@ -126,6 +126,8 @@ and `decisions.tsv` when this plan was written.
 | D368 | Display currency details (plan 6b builds them): one exact stored rate "1 USD = r", no derived inverse; a budget's USD limit is the floor of its display amount over the rate; shown amounts are rounded once, half up, to the ISO 4217 minor unit, after summing in micro-USD; converted figures are labelled with the rate and its date; exports stay USD; a rate or currency change is recorded with a preview of the budgets it would push over |
 | D369 | The OTLP receiver: OTLP/gRPC on the hooks' gRPC listener and OTLP/HTTP `POST /v1/traces` on the services listener (protobuf, gzip; JSON answered 415), a bearer secret made like the services secrets and rendered as the tracing policy's `backendAuth`, 8 MiB after decompression, only request spans with allow-listed attributes kept, duplicates ignored, and the gateway rendered with `randomSampling` and `parentNotSampled` true |
 | D371 | Added in Task 6 (our call, 2026-12-24): unpriced, uncounted and failed calls are rows without a cost, never 0; unknown cost parts are null; the replica that relays an answer charges it, told whom by `requestAttributes`; a `finished` measure marks complete reports; another replica keeps an incomplete one (at most 4,096) and charges it only when the relaying replica is gone (table `replicas`); charges use at most a quarter of the database pool |
+| D372 | The owner's (2026-12-25, before Task 7): an agent call's request ID is made by `admit` (32 random hex digits, never the client's) and written with the call's record, by route or by tool; `extAuthz` returns it as `extauthz.request`, `requestAttributes` hands it with the charge secret to the stream guard, which sets `extproc.sekisho_request` and writes `agent.call_ended` under it. The guard makes no ID of its own on A2A routes |
+| D373 | The owner's (2026-12-25, before Task 7): an MCP tool call's request ID is made by the public route's stream guard, which writes one record when the call ends, `unknown` without a complete answer whatever its status. `x-sekisho-request` takes the ID to Sekisho's own MCP server alone; each agent call made under the tool call keeps its own ID and stores that one as `parent_request_id`, beside the trace ID if any. Agent calls for `tasks/get` and `tasks/cancel` have no parent; a card fetch has no ID and no record |
 
 ## Global Constraints
 
@@ -148,8 +150,9 @@ Values from the design, and rules for this plan. Every task includes them.
 - **Money is integer micro-USD.** Spend stays USD in every record, export
   and alert of this plan (the display currency is plan 6b's).
 - **Migrations 0001–0025 never change.** This plan adds 0026 (audit
-  tables), 0027 (model calls and daily spend), 0028 (session absolute
-  end), 0029 (webhooks and alerts), 0030 (trace spans).
+  tables), 0027 (model calls and daily spend), 0028 (a tool
+  call's parent, Task 7, D373), 0029 (session absolute end), 0030
+  (webhooks and alerts), 0031 (trace spans).
 - **Names:** crates `sekisho-*`, variables `SEKISHO_*`, headers
   `x-sekisho-*`, key tokens `sek_<id>_<secret>`. LF line endings.
   Record field names follow `sekisho_core::semconv` (Task 3).
@@ -235,7 +238,7 @@ task named owns each test.
 | `crates/sekisho-core/src/audit.rs` (new) | `AuditEvent`, `Actor`, `Credential`, `Target`, `Outcome`, `REASONS` |
 | `crates/sekisho-core/src/semconv.rs` (new) | The one mapping from record fields to OpenTelemetry and `sekisho.*` names, `SCHEMA_VERSION` |
 | `crates/sekisho-core/src/coding_tool.rs` (new) | `ToolInfo`, `parse_tool` (D228, D229) |
-| `crates/sekisho-store/migrations/0026…0030` | Audit tables, model calls and daily spend, session end, webhooks, trace spans |
+| `crates/sekisho-store/migrations/0026…0031` | Audit tables, model calls and daily spend, a tool call's parent, session end, webhooks, trace spans |
 | `crates/sekisho-store/src/audit/{mod,partitions,writer,query,retention}.rs` (new) | Records, partitions, the bounded writer, keyset queries, retention |
 | `crates/sekisho-store/src/{model_calls,webhooks,traces}.rs` (new), `budgets.rs`, `sessions.rs`, `mcp/connections.rs`, `consents.rs`, `keys.rs` | Store side |
 | `crates/sekisho-hooks/src/{authz,ratelimit,mcp_guard,a2a,extproc}.rs` | The gateway-path writers |
@@ -850,7 +853,7 @@ tests, not before them; mutations stand in for the RED run.
 
 ---
 
-### Task 7: MCP tool calls and agent calls (D106, D262, D365)
+### Task 7: MCP tool calls and agent calls (D106, D262, D365, D372, D373)
 
 **Left by Task 5:** a tool call that a key's limits or a grant refuse is
 refused by agentgateway's rules and leaves no refusal record. This task's
@@ -869,27 +872,83 @@ The MCP inner hop has no guard and no ID; the A2A card route has none
 (a direct response). The MCP record is written by the **public** hop's
 guard, the only place that sees the server's real status (401 shows in its
 response phase). That guard and the A2A call guard must be taught to set
-`sekisho_request`. A2A `admit` runs in extAuthz, before any ext_proc ID
-exists: either extAuthz makes the ID and returns it as metadata (readable
-as `extauthz.*` in spans and descriptors), or the guard writes the record.
-The inner hop and the card route write nothing.
+`sekisho_request`. The inner hop and the card route write nothing.
+
+**The A2A request ID (D372, decided 2026-12-25):**
+- `admit` makes the ID (32 random hex digits, without a replica's prefix,
+  which only charging reads), writes the call's record with it and returns
+  it in `Admitted`. The agent tools' path (`sekisho-mcp` `tools.rs`,
+  `Via::post`) calls `admit` itself and writes its own end row.
+- By route, `extAuthz` answers with it in a header that the route's
+  `metadata` maps to `extauthz.request`; it isn't sent to the agent. The
+  route's `extProc.requestAttributes` hands it, with the charge secret, to
+  the guard, which checks the secret as the model route does, repeats the
+  ID as `extproc.sekisho_request` (so Task 16's trace attribute works
+  unchanged) and writes `agent.call_ended` when its stream ends, however
+  it ends: no status if the agent never answered.
+- Without an ID (a gateway on an older config) or the secret, the guard
+  writes no end row and logs a warning.
+- Prove first, end to end: at v1.8.1 `extAuthz` runs before `ext_proc`
+  (`httpproxy.rs`, read in the source), so `requestAttributes` should see
+  `extauthz.request` on an A2A route; the spike didn't test that.
+
+**The MCP request ID and record (D373, decided 2026-12-25):**
+- The guard makes the ID on the request headers of the public MCP route
+  and returns it as `extproc.sekisho_request` (`request_metadata`). It
+  writes one row for a `tools/call`, once, when its stream ends, however
+  it ends. No complete answer means `unknown`, whatever `client_status`
+  says, and is decided before `mcp_outcome` is asked: on 2025-11-25 a
+  client that left had already been sent a 200, on 2026-07-28 there was
+  no status yet. A complete answer is the call's JSON-RPC result or
+  error, or a server's refusal by HTTP status (400 or more), which needs
+  no JSON-RPC body: a plain 401 stays a failure, `error_type` `401`
+  (D262).
+- The public route's transformation sets `x-sekisho-request` from
+  `extproc.sekisho_request`. `own_target` sets it again from the request
+  and every other target removes it. It goes into `SEKISHO_HEADERS`, so
+  the other routes remove a client's copy, and into the MCP public
+  route's exceptions there: agentgateway removes after it sets.
+- Sekisho's own server (`services.rs`) reads it for `tools/call` only,
+  takes exactly one value of 32 hex digits (else no parent), and carries
+  it in `Call` to `Via::post`, so every agent request of the call,
+  `agent_result`'s too, stores it as `parent_request_id`. `tasks/get` and
+  `tasks/cancel` pass none.
+- Migration `0028` adds `tool_calls.parent_request_id text NULL`: 0026 has
+  only `request_id` and `trace_id`.
+- The card route neither asks for `caller` nor for a request ID: its hook
+  sends neither (see "Left by Task 4").
+- Tried on 2026-12-25 with throwaway patches, the real guard, renderer
+  and own server, and mock agents: the ID reached the agent request in 37
+  of 37 calls, 20 of them at once; two requests of one call (a broken
+  stream, then a resubscribe) had one ID, also for 12 calls at once;
+  `agent_result`'s four polls had its own ID; no forged value got
+  through; no other server or agent received the header; each guarded
+  request ended once in the guard. Not tried: writing the row, and a
+  replica killed mid-call.
 
 **Files:**
 - Modify: `crates/sekisho-store/src/audit/mod.rs` (`ToolCall` and its
-  insert into 0026's `tool_calls`), `crates/sekisho-hooks/src/mcp_guard.rs`
+  insert into 0026's `tool_calls`), the new migration
+  `0028_tool_call_parent.sql` (D373), `crates/sekisho-gateway/src/render/{mod,mcp}.rs`
+  and `crates/sekisho-mcp/src/services.rs` (`x-sekisho-request`, D373),
+  `crates/sekisho-hooks/src/mcp_guard.rs`
   (`response_headers`, `response_body`: the guard Task 2 found sees the
   server's status writes the record), `crates/sekisho-hooks/src/a2a.rs`
   (`admit`, `a2a.rs:130`, writes the agent call once; the `a2a.call` log
-  line at 199 stays), `crates/sekisho-mcp/src/{tools,probe}.rs` (the end
+  line at 199 stays), `crates/sekisho-hooks/src/{authz,extproc,a2a_guard}.rs`
+  and `crates/sekisho-gateway/src/render/a2a.rs` (the request ID, D372),
+  `crates/sekisho-mcp/src/{tools,probe}.rs` (the end
   of Sekisho's own client calls; `tool_probe.failed` becomes an event)
 - Test: `crates/sekisho-hooks/tests/{mcp_guard,a2a}.rs`, e2e `mcp`, `a2a`
 - Docs: `docs/audit.md` (MCP and agent calls; the status is the
-  server's), `docs/mcp.md`, `docs/a2a-agents.md` (calls are recorded, an
+  server's; `unknown`; the parent; a replica killed mid-call leaves no MCP
+  record), `docs/mcp.md`, `docs/a2a-agents.md` (calls are recorded, an
   agent call once whether by route or tool)
 
 **Interfaces:**
 - Produces, in `sekisho_store::audit`: `struct ToolCall { kind:
-  CallKind, request_id: Option<String>, occurred_at, actor: Actor,
+  CallKind, request_id: Option<String>, parent_request_id:
+  Option<String>, trace_id: Option<String>, occurred_at, actor: Actor,
   credential: Option<Credential>, environment: EnvRef, entry: Target,
   method: String, tool_name: Option<String>, client_status: Option<u16>,
   upstream_status: Option<u16>, jsonrpc_code: Option<i64>, tool_error:
@@ -900,7 +959,7 @@ The inner hop and the card route write nothing.
   mcp_outcome(upstream_status: Option<u16>, jsonrpc_code: Option<i64>,
   tool_error: bool) -> (Outcome, Option<String>)` (OTel's MCP rule:
   `error.type` the JSON-RPC code, else the HTTP status when ≥ 400, else
-  `tool_error`).
+  `tool_error`), asked only for a call that got a complete answer (D373).
 - MCP: each `tools/call` is recorded (with plan 5b's grant and definition
   digest when an agent called); `initialize`, lists and pings are not.
   A2A: one record per `message/send`, `message/stream` and `tasks/*`
@@ -915,6 +974,17 @@ The inner hop and the card route write nothing.
   `error_type` `401`); `a_tool_error_is_tool_error`;
   `a_jsonrpc_error_wins`; `one_record_per_tool_call_across_the_two_hops`
   (D309); `an_agent_call_by_route_and_by_tool_is_one_record_each`;
+  `an_agent_calls_end_row_has_its_request_id` (by route and by tool; D372);
+  `an_agent_that_never_answers_leaves_an_end_row_without_a_status`;
+  `an_id_without_the_charge_secret_writes_no_end_row`;
+  `a_clients_own_request_id_is_never_used` (A2A and MCP);
+  `a_tool_call_without_a_complete_answer_is_unknown_whatever_its_status`
+  (the client leaves mid-call, on both MCP protocols; D373);
+  `every_agent_request_of_a_tool_call_names_it_as_parent` (a broken stream
+  and `agent_result`);
+  `an_agent_call_for_a_task_poll_or_cancel_has_no_parent`;
+  `only_sekishos_own_server_gets_the_request_header`;
+  `a_card_fetch_leaves_no_record_and_no_gateway_error`;
   `a_step_up_beyond_the_cap_is_recorded` (Task 5's event, end to end);
   no row holds a tool argument or result (a marker string sent as an
   argument is found nowhere).
@@ -1151,7 +1221,7 @@ times, in months that may have no partition: call
   `absoluteLifetime`.
 
 **Files:**
-- Create: `crates/sekisho-store/migrations/0028_session_absolute_end.sql`
+- Create: `crates/sekisho-store/migrations/0029_session_absolute_end.sql`
 - Modify: `crates/sekisho-store/src/sessions.rs` (`absolute_expires_at`;
   `create_session_for` sets it; `rotate` sets the idle end to the
   earlier of `now + SESSION_IDLE` and `absolute_expires_at`;
@@ -1177,7 +1247,7 @@ times, in months that may have no partition: call
   people sign in again), `docs/api.md` (the route)
 
 **Interfaces:**
-- Migration `0028`: `alter table sessions add column absolute_expires_at
+- Migration `0029`: `alter table sessions add column absolute_expires_at
   timestamptz`; `update sessions set absolute_expires_at = created_at +
   interval '7 days'`; `alter … set not null`. Sessions already older
   than 7 days end on their next use (D366; the docs say so).
@@ -1193,7 +1263,7 @@ times, in months that may have no partition: call
   `an_access_token_never_outlives_its_session` (issued 2 minutes before
   the end, `exp` is the end); `an_mcp_clients_session_has_the_same_end`;
   `an_exchange_after_the_end_is_refused`; `existing_sessions_get_an_end_
-  at_the_upgrade` (a migration test with rows made before 0028);
+  at_the_upgrade` (a migration test with rows made before 0029);
   `the_setting_is_bounded_and_recorded`; in `sekisho-auth`, against the
   test Dex with `absoluteLifetime: 1m`: `a_dex_refusal_at_its_absolute_
   lifetime_is_invalid_grant` (this proves or corrects the claim above;
@@ -1360,7 +1430,7 @@ first destination an admin types that Sekisho calls on its own, so this
 task closes those.
 
 **Files:**
-- Create: `crates/sekisho-store/migrations/0029_webhooks_and_alerts.sql`,
+- Create: `crates/sekisho-store/migrations/0030_webhooks_and_alerts.sql`,
   `crates/sekisho-store/src/webhooks.rs`,
   `crates/sekisho-server/src/alerts/{mod,deliver,sign}.rs`,
   `crates/sekisho-server/src/api/webhooks.rs`
@@ -1379,7 +1449,7 @@ task closes those.
   from `docs/README.md`), `docs/api.md`
 
 **Interfaces:**
-- Migration `0029`: `webhook_endpoints (id uuid, name, url_sealed bytea,
+- Migration `0030`: `webhook_endpoints (id uuid, name, url_sealed bytea,
   url_host text, secret_sealed bytea, previous_secret_sealed bytea,
   previous_secret_until timestamptz, format text CHECK (format in
   ('standard','chat')), events text[], environment_id uuid NULL,
@@ -1505,7 +1575,7 @@ no route also produce an `unknown` span: ignore them. `backendAuth.key`
 arrives as `authorization: Bearer <key>` on gRPC and HTTP.
 
 **Files:**
-- Create: `crates/sekisho-store/migrations/0030_trace_spans.sql`,
+- Create: `crates/sekisho-store/migrations/0031_trace_spans.sql`,
   `crates/sekisho-store/src/traces.rs`,
   `crates/sekisho-server/src/otlp/{mod,grpc,http}.rs`,
   `crates/sekisho-gateway/src/render/tracing.rs`,
@@ -1535,7 +1605,7 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
   records are the system of record; joining by request ID), `docs/api.md`
 
 **Interfaces:**
-- Migration `0030`: `trace_spans (start_time timestamptz, trace_id
+- Migration `0031`: `trace_spans (start_time timestamptz, trace_id
   bytea, span_id bytea, parent_span_id bytea NULL, request_id text NULL,
   name text, kind smallint, end_time, status_code smallint, attributes
   jsonb CHECK (pg_column_size(attributes) <= 16384), received_at, primary
