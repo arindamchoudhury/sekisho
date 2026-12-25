@@ -21,7 +21,8 @@ Values from the design, and rules for this plan. Every task includes them.
 - **Migrations 0001–0025 never change.** This plan adds 0026 (audit
   tables), 0027 (model calls and daily spend), 0028 (a tool
   call's parent, Task 7, D373), 0029 (session absolute end), 0030
-  (webhooks and alerts), 0031 (trace spans).
+  (records by target, Task 13), 0031 (webhooks and alerts), 0032 (trace
+  spans).
 - **Names:** crates `sekisho-*`, variables `SEKISHO_*`, headers
   `x-sekisho-*`, key tokens `sek_<id>_<secret>`. LF line endings.
   Record field names follow `sekisho_core::semconv` (Task 3).

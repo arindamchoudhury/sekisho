@@ -143,3 +143,4 @@ Task 7: Ruling: the last minor (how far the malformed-request case reaches) is c
 Task 7: orchestrator's WSL2 run of the round-1 code (tree a3554538; round 2 changed only docs and a comment): fmt and clippy clean; hooks, testkit and mcp 600 passed, 0 failed; e2e a2a 21/21 on a fresh stack, then down -v. The builder's e2e on the same code: mcp 38/38, audit 3/3. Not run: the gateway scale test.
 Task 7: the rulings on failed calls are D374 (our call); audit 374/374.
 Task 7: complete (commits c6ecb24..3a7a710, review clean, 3 minors deferred).
+Task 8: reviewed before building (2026-12-25, against aec3f51): 8 Important, 8 smaller, all in the plan's text; the text is rewritten, with Tasks 9, 11 and 13 matched. The owner decided D375 (the affected person is the target, and reads those rows); D376 is our call. Task 13 takes migration 0030, so webhooks are 0031 and traces 0032. Any task-8-brief.md must be made from the new text.

@@ -114,9 +114,9 @@ and `decisions.tsv` when this plan was written.
 | D356 | Sekisho never runs `CREATE EXTENSION timescaledb`; the operator installs and preloads it, `SEKISHO_TRACES=timescaledb` turns traces on, and `serve` refuses to start, saying why, when the extension is missing. Only Apache-2.0 TimescaleDB features (hypertables, `drop_chunks`, `time_bucket`); Sekisho runs its own retention; the docs state the edition, the Timescale License's service restriction and `timescaledb.telemetry_level=off`. Traces are kept 30 days by default (1–90, within the Usage class) |
 | D357 | Audit rows have typed columns and never hold a token, secret, prompt, answer or tool argument; names are copied into the row and no audit table has a cascading foreign key; the client's address is kept on security and account records, not on model calls; exports use OpenTelemetry names (semconv v1.46.0, GenAI v0.1.0, one mapping module), Sekisho's own under `sekisho.*`, and carry `schema_version`; an OCSF 1.10 mapping is documented; no CEF or ECS |
 | D358 | Audit is append-only: no API edits or deletes it, a trigger refuses `UPDATE` and `DELETE` on audit tables, and retention only drops whole monthly partitions; admin and account events commit in the change's transaction; gateway-path records go through a bounded writer whose losses are counted, recorded and alerted; no request fails for audit in release 1 |
-| D359 | Every authentication and authorization refusal is recorded with a closed reason code (the codes the API and hooks return); identical refusals (actor, reason, credential, address, route; the actor added 2026-12-22, and an IPv6 address counted as its /64) within 60 s on one replica collapse into one row with a count, first and last time |
+| D359 | Every authentication and authorization refusal is recorded with a closed reason code (the codes the API and hooks return); identical refusals (actor, reason, credential, address, route; the actor added 2026-12-22, and an IPv6 address counted as its /64; for `account.*`, the target too, D376) within 60 s on one replica collapse into one row with a count, first and last time |
 | D360 | The log of the log: admin reads of others' records (`audit.viewed`), exports (`audit.exported`, with the file's SHA-256), replica starts (`audit.started`), and changes to the log level, retention and legal hold are recorded. No hash chain and no auditor role in release 1 (later) |
-| D361 | `GET /api/v1/audit/events` and `/api/v1/audit/calls` page by an opaque cursor bound to its filter, default 100 and at most 1,000 a page, in two orders: browsing, newest first by `(occurred_at, id)`; and pulling (`order=recorded`, for a SIEM), oldest first by `(recorded_at, id)`, serving only rows recorded more than 5 s ago and searching `occurred_at` from 2 hours before the cursor so partitions are pruned. Rows can be written late (the writer retries for 30 s, a stream lasts up to an hour), so a pull by `occurred_at` would skip them; the same routes stream NDJSON or CSV exports of at most 31 days, cells starting `=`, `+`, `-`, `@`, tab or CR prefixed with `'`. People read only their own records |
+| D361 | `GET /api/v1/audit/events` and `/api/v1/audit/calls` page by an opaque cursor bound to its filter, default 100 and at most 1,000 a page, in two orders: browsing, newest first by `(occurred_at, id)`; and pulling (`order=recorded`, for a SIEM), oldest first by `(recorded_at, id)`, serving only rows recorded more than 5 s ago and searching `occurred_at` from 2 hours before the cursor so partitions are pruned. Rows can be written late (the writer retries for 30 s, a stream lasts up to an hour), so a pull by `occurred_at` would skip them; the same routes stream NDJSON or CSV exports of at most 31 days, cells starting `=`, `+`, `-`, `@`, tab or CR prefixed with `'`. People read only their own records, those that target them included (D375) |
 | D362 | Alert webhooks follow Standard Webhooks: `webhook-id`, `webhook-timestamp`, `webhook-signature` `v1` HMAC-SHA256 with a 32-byte `whsec_` secret per endpoint and a 24-hour overlap on rotation (replaces the per-install secret); a PostgreSQL outbox written in the event's transaction; backoff with jitter for about 24 hours (replaces "up to an hour"); 3xx is a failure, 410 disables, `Retry-After` honoured; a delivery log without bodies; test and redeliver; sent only through `sekisho-outbound` over `https://`, private hosts only when an admin allows |
 | D363 | Each endpoint has a `format`: `standard` or `chat` (a body with a top-level `text`). Corrects 9.6's claim that a chat tool's incoming webhook can take the alerts as they were. One alert per budget, window and threshold, with a severity; a per-person budget alert names the person in a chat body only when the endpoint opts in |
 | D364 | Each model call is one `model_calls` row written by the charger, unique on its request ID: the row and the budget charges commit together and a repeated charge changes nothing (fixes the double count of `budgets.rs` `charge`). It keeps input, output, cache-read and cache-write counts and spend apart (null when the provider gives none), the coding tool, version, session, the raw User-Agent (256 characters), the credential's ID and the environment's labels as they were; `spend_daily` keeps the daily totals |
@@ -129,6 +129,8 @@ and `decisions.tsv` when this plan was written.
 | D372 | The owner's (2026-12-25, before Task 7): an agent call's request ID is made by `admit` (32 random hex digits, never the client's) and written with the call's record, by route or by tool; `extAuthz` returns it as `extauthz.request`, `requestAttributes` hands it with the charge secret to the stream guard, which sets `extproc.sekisho_request` and writes `agent.call_ended` under it. The guard makes no ID of its own on A2A routes |
 | D373 | The owner's (2026-12-25, before Task 7): an MCP tool call's request ID is made by the public route's stream guard, which writes one record when the call ends, `unknown` without a complete answer whatever its status. `x-sekisho-request` takes the ID to Sekisho's own MCP server alone; each agent call made under the tool call keeps its own ID and stores that one as `parent_request_id`, beside the trace ID if any. Agent calls for `tasks/get` and `tasks/cancel` have no parent; a card fetch has no ID and no record |
 | D374 | Added in Task 7 (our call, 2026-12-25): agentgateway's own errors are told from a server's by their exact words or form; a broken stream or a call it couldn't send is `unknown`, no token or no session is a failure without a server status, a tool not granted is also an `access.refused`; `agent_tool_grants.id` names the grant |
+| D375 | The owner's (2026-12-25, before Task 8): when someone else ends a person's session or connected account, the record's actor is who did it (an admin, or `system`) and its target is the person; a person reads the records where they are the actor, the `on_behalf_of` or the target |
+| D376 | Before Task 8 (our call, 2026-12-25): a change's record commits with it, and what changes nothing (a refused sign-in or connection, a delegated token) goes through the writer; refused sign-ins, approvals and connections collapse like refusals, `account.*` ones per target too; `session.opened` is recorded; a session's reason is its `end_reason`; idle sessions are ended and recorded before the purge deletes them; a person who is only a record's target doesn't see the actor's address, User-Agent, credential, coding tool or request ID |
 
 ## Global Constraints
 
@@ -153,7 +155,8 @@ Values from the design, and rules for this plan. Every task includes them.
 - **Migrations 0001–0025 never change.** This plan adds 0026 (audit
   tables), 0027 (model calls and daily spend), 0028 (a tool
   call's parent, Task 7, D373), 0029 (session absolute end), 0030
-  (webhooks and alerts), 0031 (trace spans).
+  (records by target, Task 13), 0031 (webhooks and alerts), 0032 (trace
+  spans).
 - **Names:** crates `sekisho-*`, variables `SEKISHO_*`, headers
   `x-sekisho-*`, key tokens `sek_<id>_<secret>`. LF line endings.
   Record field names follow `sekisho_core::semconv` (Task 3).
@@ -239,7 +242,7 @@ task named owns each test.
 | `crates/sekisho-core/src/audit.rs` (new) | `AuditEvent`, `Actor`, `Credential`, `Target`, `Outcome`, `REASONS` |
 | `crates/sekisho-core/src/semconv.rs` (new) | The one mapping from record fields to OpenTelemetry and `sekisho.*` names, `SCHEMA_VERSION` |
 | `crates/sekisho-core/src/coding_tool.rs` (new) | `ToolInfo`, `parse_tool` (D228, D229) |
-| `crates/sekisho-store/migrations/0026…0031` | Audit tables, model calls and daily spend, a tool call's parent, session end, webhooks, trace spans |
+| `crates/sekisho-store/migrations/0026…0032` | Audit tables, model calls and daily spend, a tool call's parent, session end, records by target, webhooks, trace spans |
 | `crates/sekisho-store/src/audit/{mod,partitions,writer,query,retention}.rs` (new) | Records, partitions, the bounded writer, keyset queries, retention |
 | `crates/sekisho-store/src/{model_calls,webhooks,traces}.rs` (new), `budgets.rs`, `sessions.rs`, `mcp/connections.rs`, `consents.rs`, `keys.rs` | Store side |
 | `crates/sekisho-hooks/src/{authz,ratelimit,mcp_guard,a2a,extproc}.rs` | The gateway-path writers |
@@ -1018,60 +1021,205 @@ nowhere until grants are audit events. The scale test wasn't run.
 
 ---
 
-### Task 8: Account and sign-in events (D274, D275, D277)
+### Task 8: Account and sign-in events (D274, D275, D277, D375, D376)
 
 **Left by Task 5:** refusals by the sign-in, consent and connect pages and
 a denied device sign-in leave no record yet. D359 covers them: record them
 here, and take those lines out of `docs/audit.md`'s unrecorded list.
 
+**Revised 2026-12-25, before it was built,** after a review of this text
+against the code at `aec3f51`. What the review found, and the task now
+settles:
+- sessions end for nine reasons in the code, none of them `logout` or
+  `admin`, and five are missing from `REASONS`;
+- an idle session is deleted by the purge without ever being ended;
+- `forget_users` is also called when a person is disabled, refused at the
+  identity provider or loses their connector; `prune` also ends
+  connections whose cap or URL changed; `Store::disconnect` doesn't go
+  through `retire`;
+- a consent page opened in another browser doesn't know who opened it;
+  only a connect link does (`connect.rs:171`);
+- a failed sign-in often changes nothing, so it has no transaction to
+  join, and `auth.failed` didn't collapse, so anyone could make a row per
+  request;
+- `sekisho-server` depends on `sekisho-auth`, so an extractor in the server
+  can't serve the sign-in pages;
+- `Store::migrate` runs `mcp::prune` before `ensure_partitions`: once
+  `prune` writes records, one retired row in a month without a partition
+  would fail the migration, and every retry of it.
+
 **Files:**
-- Modify: `crates/sekisho-auth/src/{consent,registration,tokens}.rs`
-  and the sign-in callback (approve and deny at `consent.rs:391, 408`;
-  registration at `registration.rs:152`; sign-in success and failure;
-  logout), `crates/sekisho-auth/src/exchange.rs` (`delegated_token.issued`
-  at `:250` becomes an event), `crates/sekisho-store/src/{consents,keys,sessions,offboarding}.rs`,
-  `crates/sekisho-store/src/mcp/{connections,servers}.rs` (`retire` at
-  `connections.rs:126` takes a reason and writes one
-  `account.disconnected` per row in its transaction; its callers
-  `forget_users`, `forget_entries_of_source`, `prune` and `servers.rs:488`
-  pass `offboarded`, `source_removed`, `no_environment`,
-  `client_removed`), `crates/sekisho-mcp/src/{flow,connections}.rs`,
-  `crates/sekisho-server/src/api/mod.rs` (an `AuditContext` extractor)
+- Modify, `crates/sekisho-core/src/audit.rs`: `AuditContext`, `EVENTS`,
+  `REASONS`, `COLLAPSING`.
+- Modify, `crates/sekisho-store/src/`: `audit/{mod,writer}.rs`,
+  `sessions.rs`, `users.rs` (`sign_in`, `set_disabled`), `dex_tokens.rs`
+  (`save_dex_token`, `mark_idp_refused`), `offboarding.rs`,
+  `oauth_state.rs` (`code_reused`, `approve_device`, `deny_device`),
+  `oauth_clients.rs`, `consents.rs`, `mcp/{connections,servers}.rs`,
+  `environments.rs` and `catalog/{sources,syncs}.rs` (they call `prune` or
+  `forget_entries_of_source`), `lib.rs` (`migrate`: `ensure_partitions`
+  before `prune`).
+- Modify, `crates/sekisho-auth/src/`: `refusals.rs` (`audit_context`),
+  `oauth.rs`, `consent.rs`, `clients.rs` (`kind_of`), `connect.rs`,
+  `device.rs`, `registration.rs`, `tokens.rs`, `revalidate.rs`,
+  `sweep.rs`, `local.rs`, `exchange.rs` (the `delegated_token.issued` line
+  at `:311` becomes an event).
+- Modify, `crates/sekisho-mcp/src/{flow,connections}.rs`.
+- Modify, `crates/sekisho-server/src/`: `api/mod.rs` (the extractor),
+  `api/{users,connectors,local_accounts,connections,environments,catalog_sources}.rs`
+  (pass the context), `app.rs` (the hourly purge).
 - Test: `crates/sekisho-store/tests/account_events.rs` (new),
-  `crates/sekisho-auth/tests/oauth.rs`, e2e `people`, `mcp`
-- Docs: `docs/audit.md` (account and sign-in events),
+  `crates/sekisho-auth/tests/{oauth,consent,connect,device}.rs` (those
+  that exist; else in `oauth.rs`), `crates/sekisho-mcp`'s flow tests, e2e
+  `people`, `mcp`. Tests that end a session with `"logout"` use
+  `"revoked"`.
+- Docs: `docs/audit.md` (the events, their reasons, who a record names and
+  who it is about; what still isn't recorded),
   `docs/people-and-sign-in.md`, `docs/mcp.md` (connections Sekisho ends
-  are recorded with the reason)
+  are recorded with the reason).
 
 **Interfaces:**
-- Consumes: `audit::record` inside the store's transactions (never the
-  queue, D358); `AuditContext`.
-- Store functions that write these events gain a trailing `ctx:
-  &AuditContext`. The server builds it in an extractor from the verified
-  caller and `client_address` (D277), never from a client-asserted field.
-- Produces events: `auth.succeeded`, `auth.failed`, `session.ended`
-  (`logout`, `offboarded`, `admin`, `idle`; Task 11 adds
-  `absolute_limit`), `token.delegated_issued`, `account.client_approved`,
-  `account.client_denied`, `account.client_registered`,
-  `account.connected`, `account.connect_refused`, `account.disconnected`
-  (`by_person`, `offboarded`, `source_removed`, `no_environment`,
-  `client_removed`, `cap_narrowed`, `server_moved`), `key.created` with
-  `details.personal_connections` (D249). Each holds what D275 lists: the
-  person, time, environment, outcome, client address and User-Agent; an
-  approval adds the client's name and ID, how it registered and its
-  redirect; a connection the server, its URL and the scopes; a key its ID
-  and name.
 
-- [ ] **Step 1: Write the failing tests:** each event from its path, in
-  the same transaction (`a_rolled_back_connection_leaves_no_record`);
-  `offboarding_records_each_disconnection_with_its_reason`; an approval
-  refused because someone else opened the link is recorded with the known
-  person; no token, code, `state` or PKCE verifier in any row.
+*Who acts.*
+- `AuditContext` gains `credential: Option<Credential>`, which
+  `with_context` copies, and `AuditContext::system()` (no address, no
+  User-Agent). Its actor is a verified person or agent, `anonymous`, or
+  `system`; its address and User-Agent come from the connection (D277),
+  never from a field the client wrote.
+- `sekisho_auth::refusals::audit_context(actor, &RequestContext) ->
+  AuditContext`, from `api_context`'s result, serves the sign-in pages. The
+  server's extractor in `api/mod.rs` calls it for the verified caller,
+  with their session as the credential. `sekisho-mcp` can't see
+  `sekisho-auth` and is handed a finished context.
+- Store functions that write these events gain a trailing `ctx:
+  &AuditContext`. Background work (the hourly purge, the key-owner sweep,
+  a scheduled sync, `migrate`) passes `AuditContext::system()`; a sync an
+  admin applies passes the admin.
+
+*Whom a record is about (decided by the owner, 2026-12-25, D375).* The
+actor is who did it: the admin, or `system`. The **target** of
+`session.ended`, `account.connected`, `account.connect_refused` and
+`account.disconnected` is the person whose session or account it is: kind
+`person`, their user ID, their email. What was ended or connected goes in
+`details`. Task 13 lets a person read the rows that target them.
+
+*Which way a record goes in (D376).*
+- A change writes its record with `audit::record` in its own transaction
+  (D358). Functions that change more than one row, or that have no
+  transaction today (`create_session_for`, `approve_consent`,
+  `delete_consent`, `deny_device`, `register_oauth_client`,
+  `save_dex_token`, the password reset's `end_user_sessions`), get one.
+- What changes nothing goes through `AuditWriter`: refusals with
+  `refused`, and `token.delegated_issued` with `submit`.
+- `COLLAPSING` gains `auth.failed`, `account.client_denied` and
+  `account.connect_refused`. The collapse key gains the target's ID for
+  `account.*` events, so refusals about two people never share a row.
+- `audit::record_many(conn, &[AuditEvent])` inserts in chunks of 500, for
+  a change that ends many sessions or connections.
+
+*Events:*
+
+| Event | Written | Outcome and reason | Holds |
+|---|---|---|---|
+| `auth.succeeded` | By `save_dex_token`, the sign-in's last write, in its transaction: never for a sign-in that then failed | success | Actor the person; `details`: connector, flow (`code`, `device`, `connect`), client ID |
+| `auth.failed` | By the callback, `finish_sign_in` and the device pages | failure: `idp_refused` (Dex says `access_denied`, or refuses the code), `user_disabled` (actor the person: `SignInOutcome::Disabled` carries their ID and email), `unknown_account`, `other_browser`, `expired`, `denied` (Deny on the device page: nobody is signed in there, so `anonymous`), `unavailable` | Flow and client ID, where known |
+| `session.opened` (new) | By `create_session_for`, in its transaction | success | Credential the session; client ID, `resource` if any. Joins a session to the address that redeemed its code |
+| `session.ended` | Beside each write of `end_reason`, one row per session | success; the reason is `end_reason`, word for word | Target the person; `details`: the ended session's ID and client ID. The credential stays the actor's: the admin's session, the person's own on `/oauth/revoke`, none for `system` |
+| `token.delegated_issued` | By the exchange, through the writer | success | Actor the agent on behalf of the person; environment; credential the `jti`; `details`: session, expiry |
+| `account.client_registered` | By `register_oauth_client` | success | Actor `anonymous`; target the client; redirects |
+| `account.client_approved` | By `approve_consent` | success | Target the client, its name and ID; environment; `details`: how it registered, redirect |
+| `account.client_denied` | By `delete_consent`, or the writer when nothing changes | failure: `denied`; `cancelled` (Cancel after approving); `no_access` (the person can't use the environment); `other_browser` and `expired` (actor `anonymous`) | As an approval, where known |
+| `account.connected` | By `save_connection` only; a token refresh (`ConnectionLock::replace`, `try_replace`) records nothing | success | Server, its URL, scopes granted; `replaced` when there was one before |
+| `account.connect_refused` | By `connect.rs` and `flow.rs`, through the writer | failure; reasons below | Server and URL, where known |
+| `account.disconnected` | By `retire` and `Store::disconnect` | success; reasons below | Server, its URL, scopes, connection ID |
+
+- **Why a session ended:** `revoked` (`/oauth/revoke`; the actor is the
+  session's person), `disabled`, `offboarded`, `password_reset` and
+  `connector_deleted` (the admin), `idp_refused`, `idle`, `reused` and
+  `code_reused` (`system`: whoever holds a stolen token is unknown). Task
+  11 adds `absolute_limit`.
+- **Idle sessions are ended before they are purged.**
+  `purge_sign_in_records` first ends, in batches of 500, open sessions
+  past `idle_expires_at` (`ended_at = now`, `idle`, the idle time in
+  `details`; `now`, so that the month has a partition), one record each.
+  It then deletes sessions that ended more than 7 days ago. Two replicas
+  can't record one session twice: the update holds only where `ended_at is
+  null`.
+- **Why a connection ended:** `retire(conn, ended: &[(Uuid, &'static
+  str)], ctx, now)` reads the rows' person, server and URL before it
+  deletes them. `forget_users` takes the reason from its caller:
+  `offboarded`, `disabled`, `idp_refused` or `connector_deleted`.
+  `forget_entries_of_source` passes `source_removed`;
+  `delete_admin_oauth_client` passes `client_removed`;
+  `Store::disconnect` writes `by_person`. `prune` compares each unusable
+  connection with what is usable now: the same entry and URL under another
+  cap is `cap_changed` (a wider cap ends it too, so the name isn't
+  `cap_narrowed`); the same entry at another URL is `server_moved`;
+  otherwise `no_environment`.
+- **Why a connection was refused:** each `ConnectError` maps to one code:
+  `NoSuchServer` `not_found`, `NotNeeded` `not_needed`, `Gone` `expired`,
+  `OtherBrowser` `other_browser`, `BeyondCap` `scope_beyond_cap` (the
+  scopes in `details`), `OtherIssuer` and `NoClient` `no_oauth_client`,
+  `Server` `server_failed`, `WrongAnswer` `wrong_issuer`, `Refused`
+  `server_refused`, `Superseded` `superseded`. `Store` is a failure, not a
+  refusal: no record. The text in `Server` comes from outside and is never
+  recorded. A link opened by someone else is `wrong_person`: the actor is
+  who opened it, the target whose link it was. In `flow::finish` the actor
+  is `anonymous` until the browser's cookie is checked.
+- `clients::kind_of(id) -> ClientKind` tells from the ID alone how a
+  client registered (built in, a document's URL, or registered), so an
+  approval fetches nothing and `consents` needs no column.
+- The page a person without access sees sends `decision=leave`, not
+  `deny`: its refusal is already recorded, so leaving adds no row.
+- `REASONS` gains `denied`, `cancelled`, `unknown_account`,
+  `other_browser`, `not_needed`, `no_oauth_client`, `server_failed`,
+  `wrong_issuer`, `server_refused`, `superseded`, `disabled`,
+  `connector_deleted`, `password_reset`, `reused`, `code_reused`,
+  `cap_changed`; it loses `logout`, `admin` and `cap_narrowed`, which
+  nothing writes. `EVENTS` gains `session.opened`.
+- `key.created` is Task 9's, with `personal_connections` (D249).
+
+*Not recorded, and `docs/audit.md` says so:* malformed requests (no
+`state`, a bad form token), refused registrations (429 or bad metadata),
+and **a wrong password**. Dex shows that on its own page and is not
+expected to tell Sekisho; Step 1 proves or corrects this, and the docs
+then say where to look (Dex's log).
+
+- [ ] **Step 1: Write the failing tests.**
+  - Store: `each_way_a_session_ends_is_recorded_once` (every reason
+    above, with its actor and target); `an_idle_session_is_recorded_
+    before_it_is_purged` (nobody refreshes it; two purges at once leave one
+    row); `each_way_a_connection_ends_is_recorded_with_its_reason` (every
+    reason above, `cap_changed` for a wider and a narrower cap);
+    `a_rolled_back_connection_leaves_no_record`;
+    `refreshing_a_connection_records_nothing`;
+    `migrate_prunes_in_a_month_without_a_partition`;
+    `ending_3000_sessions_at_once_records_each`.
+  - Auth: `a_sign_in_whose_dex_token_isnt_kept_is_not_a_success`;
+    `each_refused_sign_in_has_its_reason`;
+    `refused_sign_ins_collapse` (100 callbacks with
+    `error=access_denied` from one address are one row, `count` 100);
+    `a_link_opened_by_someone_else_names_both`;
+    `refusals_about_two_people_are_two_rows`;
+    `a_consent_in_another_browser_names_nobody`;
+    `deny_cancel_and_leave_differ`;
+    `an_approval_says_how_the_client_registered` (each `ClientKind`);
+    `a_session_leads_to_its_sign_in`;
+    `a_delegated_token_is_recorded_without_the_token`.
+  - Both: every reason written is in `REASONS`; no token, code, `state`,
+    cookie, header value, PKCE verifier or server error text in any row.
+  - e2e `people`: a wrong password on Dex's page, then the right one:
+    exactly one `auth.succeeded`; write in the ledger whether Dex told
+    Sekisho of the wrong one.
 - [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the tests, e2e `people` and `mcp` once. PASS.
+- [ ] **Step 3: Implement.** Keep the lock order: the person, then their
+  sessions, then their Dex token, then their connections.
+- [ ] **Step 4: Run** the tests, `cargo test -p sekisho-core -p
+  sekisho-store -p sekisho-auth -p sekisho-mcp -p sekisho-server`, e2e
+  `people` and `mcp` once. PASS.
 - [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): account
-  and sign-in events in the change's transaction (D274, D275)`.
+  and sign-in events, each with its reason and whom it is about (D274,
+  D275, D375, D376)`.
 
 ---
 
@@ -1102,7 +1250,9 @@ task's, or Task 7's (`tool_probe.failed`) and Task 8's
   and the sign-in connector store functions (each write takes `ctx:
   &AuditContext` and records inside its transaction),
   `crates/sekisho-server/src/api/{users,groups,local_accounts,keys,me,agents,agent_keys,agent_grants,budgets,connectors,signing_keys}.rs`
-  (pass the context; remove the `target: "audit"` lines)
+  (pass the context; remove the `target: "audit"` lines). Task 8 already
+  gives `set_disabled`, `offboard`, `connector_deleted` and the password
+  reset their context: reuse it
 - Test: `crates/sekisho-store/tests/admin_changes.rs` (new),
   `crates/sekisho-server/tests/audit_coverage.rs` (new)
 - Docs: `docs/audit.md` (admin changes: the events, what `before` and
@@ -1122,8 +1272,8 @@ task's, or Task 7's (`tool_probe.failed`) and Task 8's
   `user.admin_revoked`, `user.offboarded`, `group.created`,
   `group.updated`, `group.deleted`, `group.members_changed`,
   `local_account.created`, `local_account.password_reset`,
-  `key.created`, `key.revoked`, `key.rotated`, `key.limits_changed`,
-  `agent.created`, `agent.updated`, `agent.disabled`, `agent.enabled`,
+  `key.created` (with `details.personal_connections`, D249),
+  `key.revoked`, `key.rotated`, `key.limits_changed`, `agent.created`, `agent.updated`, `agent.disabled`, `agent.enabled`,
   `agent.linked`, `agent.deleted`, `agent_key.created`,
   `agent_key.revoked`, `agent_key.rotated`, `agent_budget.created`,
   `agent_budget.deleted`, `tool_grant.requested`, `tool_grant.approved`,
@@ -1131,6 +1281,10 @@ task's, or Task 7's (`tool_probe.failed`) and Task 8's
   `tool.first_seen_read_only`, `budget.created`, `budget.updated`,
   `budget.deleted`, `connector.created`, `connector.updated`,
   `connector.deleted`, `signing_key.rotated`. Each joins `EVENTS`.
+- `user.*` and `local_account.*` target the person, kind `person`, as Task
+  8's events do, so they can read them (D375). One admin action can write
+  several rows: offboarding is one `user.offboarded` and Task 8's
+  `session.ended` and `account.disconnected` rows, in one transaction.
 - A password, a key's secret, a client secret or a setup link's token is
   never in a view, so never in a row; a password reset records that it
   happened and by whom.
@@ -1247,7 +1401,9 @@ times, in months that may have no partition: call
 - Modify: `crates/sekisho-store/src/sessions.rs` (`absolute_expires_at`;
   `create_session_for` sets it; `rotate` sets the idle end to the
   earlier of `now + SESSION_IDLE` and `absolute_expires_at`;
-  `begin_refresh` ends a session past it with `absolute_limit`;
+  `begin_refresh` ends a session past it with `absolute_limit`, and so
+  does the purge's ending step from Task 8 for one nobody refreshes, where
+  the absolute end came no later than the idle one;
   `session_live` and `purge_sign_in_records` read it),
   `crates/sekisho-store/src/install.rs` (the setting
   `session_absolute_lifetime`, default 7 days, 1 hour to 30 days),
@@ -1365,7 +1521,7 @@ can still come, or a repeat would be charged again.
 
 ---
 
-### Task 13: Reading and exporting audit (D360, D361)
+### Task 13: Reading and exporting audit (D360, D361, D375)
 
 **Left by Task 6:** `model_calls.input_tokens` leaves out cached tokens,
 while OpenTelemetry's `gen_ai.usage.input_tokens` includes them: the export
@@ -1380,7 +1536,8 @@ documented (plan 8), say that `serve` must own the audit tables, because it
 creates the partitions.
 
 **Files:**
-- Create: `crates/sekisho-store/src/audit/query.rs`,
+- Create: `crates/sekisho-store/migrations/0030_audit_by_target.sql`,
+  `crates/sekisho-store/src/audit/query.rs`,
   `crates/sekisho-server/src/api/audit.rs`,
   `crates/sekisho-cli/src/commands/audit.rs` (`sekisho audit events`,
   `sekisho audit calls`, `--export ndjson|csv --from --to -o <file>`)
@@ -1397,12 +1554,15 @@ creates the partitions.
 - `GET /api/v1/audit/events` and `GET /api/v1/audit/calls` (`kind=model|
   mcp|agent`; model calls from `model_calls`, the others from
   `tool_calls`). Filters: `from`, `to` (RFC 3339; default the last 24 h
-  browsing, required for export), `actor`, `on_behalf_of`, `environment`,
+  browsing, required for export), `actor`, `on_behalf_of`, `target` (a
+  kind and an ID, `person:<id>`; events only), `environment`,
   `credential`, `event` (prefix, `key.`), `outcome`, `reason`,
   `request_id`, `tool`, `model`; `limit` (default 100, at most 1,000);
   `cursor`; `order=occurred` (default, newest first) or `recorded`
   (oldest first, D361). Answer `{ "records": [...], "next_cursor": … }`,
   field names from `semconv`, plus `schema_version`.
+- Migration `0030`: an index on `audit_events (target_id, occurred_at,
+  id) where target_kind = 'person'`, on every partition.
 - Export: the same routes with `Accept: application/x-ndjson` or
   `text/csv`, or `format=`; at most 31 days per request; streamed in
   `recorded` order; CSV by RFC 4180 with the formula guard (a cell
@@ -1417,8 +1577,14 @@ creates the partitions.
   writer's 30 s and a one-hour stream fit in it).
 - Who reads what: an admin reads all and each read of another person's
   records writes `audit.viewed`; anyone else reads only rows where they
-  are the actor or `on_behalf_of`, the filter forced server-side; naming
-  another person is 403 and recorded. `GET /api/v1/audit/calls/{request_id}`
+  are the actor, the `on_behalf_of` or, for events, the target (kind
+  `person`, D375), the filter forced server-side; naming another person
+  as the actor, `on_behalf_of` or target of a filter is 403 and recorded.
+  In a row where they are only the target, the answer and the export leave
+  out the actor's `client_address`, `user_agent`, credential, coding tool
+  and its session, `request_id` and `trace_id` (D376): they learn who
+  ended their session, not where that admin was. An `audit.viewed` row
+  never targets a person (the filter is in `details`). `GET /api/v1/audit/calls/{request_id}`
   returns that request's call and events under the same rule.
 
 - [ ] **Step 1: Write the failing tests:** `paging_never_skips_or_repeats`
@@ -1427,6 +1593,10 @@ creates the partitions.
   recorded now, appears in the next `order=recorded` page);
   `a_cursor_with_another_filter_is_refused`;
   `a_person_sees_only_their_records` (by filter, cursor, request ID);
+  `a_person_sees_what_an_admin_ended_for_them` (their `session.ended` and
+  `account.disconnected`, with the admin's name and without the admin's
+  address, User-Agent, credential or request ID, in the answer and in both
+  exports; the same rows whole for an admin);
   `an_admin_read_of_others_is_recorded_once_a_minute`;
   `csv_cells_are_guarded` (a key named `=HYPERLINK(...)`);
   `the_export_hash_matches_the_bytes`; `an_export_over_31_days_is_refused`;
@@ -1452,7 +1622,7 @@ first destination an admin types that Sekisho calls on its own, so this
 task closes those.
 
 **Files:**
-- Create: `crates/sekisho-store/migrations/0030_webhooks_and_alerts.sql`,
+- Create: `crates/sekisho-store/migrations/0031_webhooks_and_alerts.sql`,
   `crates/sekisho-store/src/webhooks.rs`,
   `crates/sekisho-server/src/alerts/{mod,deliver,sign}.rs`,
   `crates/sekisho-server/src/api/webhooks.rs`
@@ -1471,7 +1641,7 @@ task closes those.
   from `docs/README.md`), `docs/api.md`
 
 **Interfaces:**
-- Migration `0030`: `webhook_endpoints (id uuid, name, url_sealed bytea,
+- Migration `0031`: `webhook_endpoints (id uuid, name, url_sealed bytea,
   url_host text, secret_sealed bytea, previous_secret_sealed bytea,
   previous_secret_until timestamptz, format text CHECK (format in
   ('standard','chat')), events text[], environment_id uuid NULL,
@@ -1597,7 +1767,7 @@ no route also produce an `unknown` span: ignore them. `backendAuth.key`
 arrives as `authorization: Bearer <key>` on gRPC and HTTP.
 
 **Files:**
-- Create: `crates/sekisho-store/migrations/0031_trace_spans.sql`,
+- Create: `crates/sekisho-store/migrations/0032_trace_spans.sql`,
   `crates/sekisho-store/src/traces.rs`,
   `crates/sekisho-server/src/otlp/{mod,grpc,http}.rs`,
   `crates/sekisho-gateway/src/render/tracing.rs`,
@@ -1627,7 +1797,7 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
   records are the system of record; joining by request ID), `docs/api.md`
 
 **Interfaces:**
-- Migration `0031`: `trace_spans (start_time timestamptz, trace_id
+- Migration `0032`: `trace_spans (start_time timestamptz, trace_id
   bytea, span_id bytea, parent_span_id bytea NULL, request_id text NULL,
   name text, kind smallint, end_time, status_code smallint, attributes
   jsonb CHECK (pg_column_size(attributes) <= 16384), received_at, primary
@@ -1683,7 +1853,7 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
     coding tool, the client address and no secret;
   - an admin change, an account event and a sign-in each leave a record
     with before and after where 9.11 says;
-  - a person reads only their own records; an admin's export of 31 days
+  - a person reads only their own records, those about them included (D375); an admin's export of 31 days
     is NDJSON and CSV with the right SHA-256 in `audit.exported`;
   - a budget crossing 80 % and 100 % sends one signed alert each to a
     `standard` endpoint and a `chat` endpoint; a quarantine alerts;
@@ -1719,7 +1889,8 @@ Every item of the plans index's old row 6, and where it is built.
 | Calls to agents, once (D106) | Task 7 |
 | Their refusals with the reason | Task 5 |
 | A step-up beyond a scope cap (D179) | Task 5, end to end in Task 7 |
-| Account events (D274, D275), the client address (D277) | Task 8; Task 4 for gateway routes |
+| Account events (D274, D275), the client address (D277) | Task 8 (a key's creation: Task 9); Task 4 for gateway routes |
+| Whom a record is about, and that they can read it (D375) | Tasks 8, 9 (the target), 13 (reading) |
 | A server's 401 inside a 200 recorded as the server's (D262) | Task 7 |
 | Signed alert webhooks for budgets and quarantine | Tasks 14, 15 |
 | Quarantine audit events from `catalog_quarantines` (D177) | Task 10 (backfill), Task 15 (alerts) |
@@ -1769,7 +1940,8 @@ Every item of the plans index's old row 6, and where it is built.
 
 When Task 17's Step 5 passes, a reviewer with a fresh context on Opus
 reviews the whole commit range of this plan: the code against this plan
-and the design (9.1, 9.6, 9.11, 9.12, section 14's D349–D369), and
+and the design (9.1, 9.6, 9.11, 9.12, section 14's D349–D369 and
+D371–D376), and
 `docs/` and the README against the code as built. It looks hardest at:
 a secret, token, prompt or URL path in any record, trace, log line or
 webhook body; a refusal not recorded; a charge counted twice; an audit row

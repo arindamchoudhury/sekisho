@@ -2711,7 +2711,8 @@ migrations **(our call** on the libraries).
     2026-12-22: without it one row could name a person for another
     person's refusals. An IPv6 address counts as its /64 here (also
     2026-12-22), so one machine with a block of addresses can't make a
-    row for each; the row keeps the first refusal's full address.
+    row for each; the row keeps the first refusal's full address. For
+    `account.*` refusals the target is in the key too (D376).
   - **D360:** the log of the log: admin reads of others' records,
     exports (with the file's SHA-256), replica starts and changes to the
     log level, retention and legal hold are recorded. No hash chain and
@@ -2837,9 +2838,27 @@ migrations **(our call** on the libraries).
     client's name and ID, how it registered and where its answer went.
     A connection adds the server, its URL and the scopes granted. A key
     adds its ID and name. When Sekisho itself ends a connection (a
-    narrower cap, a moved server, offboarding), that is recorded as a
+    changed cap, a moved server, offboarding), that is recorded as a
     disconnection with the reason, so the record shows when access
     ended.
+    **Whom a record is about (decided, 2026-12-25, D375):** when someone
+    else ends a person's session or connected account, the record's actor
+    is who did it, an admin or Sekisho itself (`system`), and its target
+    is the person. People read the records where they are the actor, the
+    person behind an agent, or the target, so they can see that an admin
+    ended their access.
+    **How these are written (our call, 2026-12-25, D376):** a change's
+    record commits with the change. What changes nothing has no
+    transaction to join and goes through the bounded writer: a refused
+    sign-in, approval or connection, and a delegated token. Those
+    refusals collapse as D359 says, `account.*` ones per target too, so
+    nobody can fill the table by failing to sign in and no row counts
+    refusals about two people. A session's opening is recorded, which
+    ties a session to the address that redeemed its code; its end carries
+    the stored reason word for word; an idle session is ended and
+    recorded before the purge deletes it. A person who is only a record's
+    target doesn't see the actor's address, User-Agent, credential, coding
+    tool, request ID or trace ID.
 - Prompt and response contents are not recorded in release 1.
 - Admins browse and filter by user, environment, key, model, coding tool,
   server, tool and time, and export CSV or JSON. Users see their own
@@ -2851,7 +2870,7 @@ migrations **(our call** on the libraries).
   (rows can be written late: the writer retries for 30 s, a stream lasts
   up to an hour). The same routes stream NDJSON or CSV exports of at most
   31 days, formula cells guarded. A person's query is limited to their own
-  records server-side.
+  records server-side, those that target them included (D375).
 - **Retention (decided, 2026-12-21, D351; replaces "90 days by default",
   our call):** three classes: security records (refusals, sign-in,
   account and admin events) 365 days, usage records (model, MCP and agent
@@ -2888,7 +2907,8 @@ migrations **(our call** on the libraries).
   - my agents: those I may run, call or manage, with what each allows;
   - my spend and limits, by coding tool;
   - my MCP connections;
-  - my activity: my own audit records, including refusals (D361).
+  - my activity: my own audit records, including refusals (D361) and
+    those that target me (D375).
 
 ### 9.13 Deployment
 
@@ -4259,6 +4279,10 @@ Each joins the later item it extends, so it shares that item's design work:
   parent; task polls and cancels have no parent, and a card fetch no ID or
   record (the owner, 2026-12-25, before plan 6's Task 7; D373, section
   9.11).
+- When someone else ends a person's session or connected account, the
+  record's actor is who did it and its target is the person, who can read
+  the records that target them as well as their own (the owner,
+  2026-12-25, before plan 6's Task 8; D375, section 9.11).
 
 **Our calls, open to change:**
 
@@ -4320,7 +4344,10 @@ Each joins the later item it extends, so it shares that item's design work:
   call's status is the server's, by OpenTelemetry's rule, and an agent
   call is recorded once (D365), with agentgateway's own errors told from a
   server's by their exact form and a call it couldn't deliver `unknown`
-  (D374); how the absolute session lifetime is
+  (D374); account and sign-in records commit with their change, or go
+  through the writer and collapse where nothing changed, with a session's
+  opening recorded, idle sessions recorded before they are purged, and the
+  actor's address hidden from a person who is only the target (D376); how the absolute session lifetime is
   built (D366); plan 6 is split into plan 6 and plan 6b (D367); the
   display currency's rate, rounding and labels (D368); the OTLP
   receiver's listeners, secret, limits and sampling (D369).

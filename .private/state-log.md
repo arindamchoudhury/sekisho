@@ -1176,3 +1176,11 @@ needed.
   failed calls are recorded is D374. Migration 0028; audit 374/374. WSL2: seven crates 1344 passed before the fixes;
   after them hooks, testkit and mcp 600 passed, e2e a2a 21/21, and the builder's e2e mcp 38/38 and audit 3/3. The
   scale test wasn't run. Three deferred minors are in the ledger. Committed as `3a7a710`.
+
+- **2026-12-25, plan 6 Task 8 revised before building:** a review of its
+  text against the code found wrong session and disconnection reasons, idle
+  sessions purged unrecorded, `migrate` pruning before the partitions
+  exist, and failures with no transaction to join. Task 8 rewritten; Tasks
+  9, 11 and 13 matched; D375 (the owner's) and D376 recorded; migrations
+  renumbered (0030 records by target, 0031 webhooks, 0032 traces). No code
+  changed.
