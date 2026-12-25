@@ -131,6 +131,8 @@ and `decisions.tsv` when this plan was written.
 | D374 | Added in Task 7 (our call, 2026-12-25): agentgateway's own errors are told from a server's by their exact words or form; a broken stream or a call it couldn't send is `unknown`, no token or no session is a failure without a server status, a tool not granted is also an `access.refused`; `agent_tool_grants.id` names the grant |
 | D375 | The owner's (2026-12-25, before Task 8): when someone else ends a person's session or connected account, the record's actor is who did it (an admin, or `system`) and its target is the person; a person reads the records where they are the actor, the `on_behalf_of` or the target |
 | D376 | Before Task 8 (our call, 2026-12-25): a change's record commits with it, and what changes nothing (a refused sign-in or connection, a delegated token) goes through the writer; refused sign-ins, approvals and connections collapse like refusals, `account.*` ones per target too; `session.opened` is recorded; a session's reason is its `end_reason`; idle sessions are ended and recorded before the purge deletes them; a person who is only a record's target doesn't see the actor's address, User-Agent, credential, coding tool or request ID |
+| D377 | The owner's (2026-12-25, before Task 9): people see what an admin changes in their environment keys and their group memberships. The record of such a change targets the person, with the key or the group in `details`, so D375 lets them read it, without the admin's address (D376) |
+| D378 | Before Task 9 (our call, 2026-12-25): the store records changes in types made for it, field by field, without secrets, `before` and `after` at most 16,384 bytes each; a call that changes nothing writes no record; a group's changes are one record per person or agent, never the member list; one probe's new read-only tools are one record; connector changes go through the writer, since they live at Dex, and say only that the config was replaced; a change of someone's identity provider groups or email is recorded; events nothing writes leave the list; `agent_key.used`, `delegated_token.used` and `a2a.call` become `debug` lines |
 
 ## Global Constraints
 
@@ -243,7 +245,7 @@ task named owns each test.
 | `crates/sekisho-core/src/semconv.rs` (new) | The one mapping from record fields to OpenTelemetry and `sekisho.*` names, `SCHEMA_VERSION` |
 | `crates/sekisho-core/src/coding_tool.rs` (new) | `ToolInfo`, `parse_tool` (D228, D229) |
 | `crates/sekisho-store/migrations/0026…0032` | Audit tables, model calls and daily spend, a tool call's parent, session end, records by target, webhooks, trace spans |
-| `crates/sekisho-store/src/audit/{mod,partitions,writer,query,retention}.rs` (new) | Records, partitions, the bounded writer, keyset queries, retention |
+| `crates/sekisho-store/src/audit/{mod,change,partitions,writer,query,retention}.rs` (new) | Records, partitions, the bounded writer, admin changes, keyset queries, retention |
 | `crates/sekisho-store/src/{model_calls,webhooks,traces}.rs` (new), `budgets.rs`, `sessions.rs`, `mcp/connections.rs`, `consents.rs`, `keys.rs` | Store side |
 | `crates/sekisho-hooks/src/{authz,ratelimit,mcp_guard,a2a,extproc}.rs` | The gateway-path writers |
 | `crates/sekisho-gateway/src/render/{mod,mcp,a2a,tracing}.rs` | Headers to `extAuthz`, the tracing policy |
@@ -1251,110 +1253,245 @@ audit rows after making a session needs
 
 ---
 
-### Task 9: Admin changes, part 1: people, groups, keys, agents, budgets and sign-in setup (D357, D358, D345)
+### Task 9: Admin changes, part 1: people, groups, keys, agents, budgets and sign-in setup (D345, D357, D358, D377, D378)
 
-Every admin write is one record, committed in the change's transaction,
-with the target's state before and after taken from the **public view
-types** the API already returns (so a sealed secret can't leak into
-`before` or `after`). This task also turns plan 5b's 28 `tracing` lines
-with `target: "audit"` (D345) into records.
+Every change to a person, group, key, agent, tool grant, budget, connector
+or signing key is recorded, with the target's state before and after, in
+the change's own transaction. This task also ends the `tracing` lines with
+`target: "audit"` that plan 5b left (D345).
 
-**Found while writing this plan (2026-12-21):** the `target: "audit"`
-lines are in `sekisho-hooks/src/authz.rs` (5), `a2a.rs` (1),
-`sekisho-auth/src/exchange.rs` (1), `sekisho-mcp/src/probe.rs` (1),
-`sekisho-server/src/api/{agents,agent_keys,groups}.rs` (7) and
-`sekisho-store/src/{agent_keys,key_limits,tool_grants}.rs` (13). Two of
-them are per request, `agent_key.used` (`authz.rs:218`) and
-`delegated_token.used` (`authz.rs:258`): they do **not** become rows of
-their own, since every model, MCP and agent call already names its
-credential and the person behind an agent (Tasks 6, 7); they stay as
-`debug` log lines. `key_limits.refused` is Task 5's. The rest are this
-task's, or Task 7's (`tool_probe.failed`) and Task 8's
-(`delegated_token.issued`).
+**Revised 2026-12-25, before building**, after checking the first text
+against `00aa67e`: its view types live in `sekisho-server`, which the store
+can't use; six of its events had nothing that writes them and ten changes
+had no event; three ways to become an admin were outside it; and several
+changes have no single transaction to join. The owner decided D377; D378
+is ours.
+
+**What the code does today (`00aa67e`):**
+- The event names of the first text are already in `EVENTS` (Task 3).
+- `target: "audit"` lines: hooks `authz.rs:543` (`agent_key.used`), `:583`
+  (`delegated_token.used`), `:839` and `:850` (`key_limits.refused`),
+  `a2a.rs:209` (`a2a.call`); server `api/agents.rs` (5), `agent_keys.rs`,
+  `groups.rs`; store `agent_keys.rs` (4), `key_limits.rs` (2),
+  `tool_grants.rs` (7), and `audit/writer.rs:218`, the writer's own line
+  for each refusal, which stays.
+- Two store calls for one change: `api/users.rs` `patch` (admin mark, then
+  disabling), `api/agents.rs` `patch` (link, then description),
+  `sekisho-auth`'s `local::invite` (user, then link) and `local::reset`
+  (sessions, Dex token, link).
+- Dex is changed first, and the database after, by `connectors::delete`,
+  `local::reset` and `local::delete`. `connectors::put` changes only Dex.
+- `Store::connector_deleted` returns early when nobody signed in through
+  the connector.
+- No code updates a budget or a group, deletes an agent, rotates a
+  person's key or changes a key's limits.
 
 **Files:**
-- Create: `crates/sekisho-store/src/audit/change.rs`
-- Modify: `crates/sekisho-store/src/{users,groups,keys,key_limits,agents,agent_keys,tool_grants,budgets,offboarding}.rs`
-  and the sign-in connector store functions (each write takes `ctx:
-  &AuditContext` and records inside its transaction),
-  `crates/sekisho-server/src/api/{users,groups,local_accounts,keys,me,agents,agent_keys,agent_grants,budgets,connectors,signing_keys}.rs`
-  (pass the context; remove the `target: "audit"` lines). Task 8 already
-  gives `set_disabled`, `offboard`, `connector_deleted` and the password
-  reset their context: reuse it
+- Create: `crates/sekisho-store/src/audit/change.rs`,
+  `crates/sekisho-server/src/api/audited.rs`
+- Modify, `crates/sekisho-core/src/audit.rs`: `EVENTS`, `REASONS`
+- Modify, `crates/sekisho-store/src/`: `users.rs`, `groups.rs`, `keys.rs`,
+  `key_limits.rs`, `agents.rs`, `agent_keys.rs`, `tool_grants.rs`,
+  `budgets.rs`, `offboarding.rs`, `setup_links.rs`, `signing_keys.rs`,
+  `sessions.rs`, `catalog/syncs.rs` (stale grants of an A2A entry)
+- Modify, `crates/sekisho-auth/src/`: `local.rs` (invite, reset, delete,
+  `admin_link`, the setup link, the first admin), `dex.rs` (`put_connector`
+  says whether it created the connector; the testkit's fake too)
+- Modify, `crates/sekisho-server/src/`:
+  `api/{mod,users,groups,local_accounts,keys,me,agents,agent_keys,agent_grants,budgets,connectors,signing_keys}.rs`,
+  `app.rs` and `main.rs` (signing-key rotation passes `system`)
+- Modify, `crates/sekisho-hooks/src/{authz,a2a}.rs` (log lines),
+  `crates/sekisho-testkit` and every test that calls a changed store
+  function (hooks, mcp, cli, auth, server and store)
 - Test: `crates/sekisho-store/tests/admin_changes.rs` (new),
-  `crates/sekisho-server/tests/audit_coverage.rs` (new)
-- Docs: `docs/audit.md` (admin changes: the events, what `before` and
-  `after` hold), `docs/agents.md` (agent events are records now, not log
-  lines), `docs/people-and-sign-in.md` and `docs/environments-and-keys.md`
-  (changes to people, groups, keys and budgets are recorded)
+  `crates/sekisho-server/tests/audit_coverage.rs` (new),
+  `crates/sekisho-auth`'s tests of `/setup` and the setup link, e2e
+  `audit`. About 35 assertions in eight files read the log lines
+  (`audit.of(...)` in hooks `a2a.rs`, `limits.rs`, `readonly.rs`; server
+  `agents.rs`, `agent_grants.rs`; store `agent_keys.rs`, `key_limits.rs`,
+  `offboarding.rs`, `tool_grants.rs`): those about a change now read
+  `audit_events`. None is dropped
+- Docs: `docs/audit.md` (the events, what `before` and `after` hold, who a
+  record is about, connector changes, what writes nothing),
+  `docs/agents.md` and `docs/environments-and-keys.md` (records, no longer
+  log lines), `docs/a2a-agents.md` (`a2a.call` is a `debug` line; the
+  record is the agent call's), `docs/people-and-sign-in.md` (changes to
+  people and groups, setup links and `admin-link` are recorded; people see
+  changes to their keys and groups, once Task 13 serves them)
 
 **Interfaces:**
-- Produces, in `sekisho_store::audit::change`: `async fn record_change<T:
-  Serialize>(conn: &mut PgConnection, ctx: &AuditContext, event: &'static
-  str, target: Target, before: Option<&T>, after: Option<&T>, now) ->
-  Result<()>`. `before` and `after` are the view types (`UserView`,
-  `GroupView`, `KeyView`, `AgentView`, `BudgetView`, `ConnectorView`, …)
-  serialized; a field the view leaves out is never recorded. Events are
-  `<thing>.<created|updated|deleted|...>`: `user.updated`,
-  `user.disabled`, `user.enabled`, `user.admin_granted`,
-  `user.admin_revoked`, `user.offboarded`, `group.created`,
-  `group.updated`, `group.deleted`, `group.members_changed`,
-  `local_account.created`, `local_account.password_reset`,
-  `key.created` (with `details.personal_connections`, D249),
-  `key.revoked`, `key.rotated`, `key.limits_changed`, `agent.created`, `agent.updated`, `agent.disabled`, `agent.enabled`,
-  `agent.linked`, `agent.deleted`, `agent_key.created`,
-  `agent_key.revoked`, `agent_key.rotated`, `agent_budget.created`,
-  `agent_budget.deleted`, `tool_grant.requested`, `tool_grant.approved`,
-  `tool_grant.refused`, `tool_grant.revoked`, `tool_grant.stale`,
-  `tool.first_seen_read_only`, `budget.created`, `budget.updated`,
-  `budget.deleted`, `connector.created`, `connector.updated`,
-  `connector.deleted`, `signing_key.rotated`. Each joins `EVENTS`.
-- `user.*` and `local_account.*` target the person, kind `person`, as Task
-  8's events do, so they can read them (D375). One admin action can write
-  several rows: offboarding is one `user.offboarded` and Task 8's
-  `session.ended` and `account.disconnected` rows, in one transaction.
-- A password, a key's secret, a client secret or a setup link's token is
-  never in a view, so never in a row; a password reset records that it
-  happened and by whom.
 
-- [ ] **Step 1: Write the failing tests.** Store: one test per event
-  family asserting the row, its `before`/`after` and that a rolled-back
-  change leaves no row. `no_secret_reaches_an_admin_record`: create a
-  local account, a key, a connector with a client secret, rotate a
-  signing key; the secrets' text appears in no audit row.
-  `audit_coverage.rs`: reads `api/mod.rs` with `include_str!`, lists every
-  route with `post`, `put`, `patch` or `delete`, and checks each against a
-  table `AUDITED` in `api/mod.rs` mapping it to its event(s) or to a
-  reason it writes none (`/api/v1/check/references` reads only); a route
-  missing from the table fails. In Task 9 the table lists this task's
-  routes and marks Task 10's `pending(10)`; Task 10 removes every
-  `pending`. A second check: no `target: "audit"` is left in `crates/`
-  outside tests, except the two `debug` lines above.
+*Writing a change.* In `sekisho_store::audit::change`:
+- `fn change_event<T: Serialize>(ctx: &AuditContext, event: &'static str,
+  target: Target, before: Option<&T>, after: Option<&T>, now) ->
+  AuditEvent`, and `async fn record_change<T: Serialize>(conn: &mut
+  PgConnection, …the same…) -> Result<()>`, which writes it. A change of
+  many rows collects its events and calls `record_many`.
+- The states are the store's own types, made for this: `PersonRecord`,
+  `GroupRecord`, `KeyRecord`, `AgentRecord`, `GrantRecord`,
+  `BudgetRecord`, `ConnectorRecord`, `SigningKeyRecord`. Each names its
+  fields one by one, never a whole row, so a column added later isn't
+  recorded by accident. None has a password, hash, ciphertext, key or link
+  token, client secret or connector config. Times that only show use
+  (`last_sign_in_at`) and spend are left out.
+- Lists someone else chooses the length of (identity provider groups, a
+  key's models, entries and tools) go through `listed`. As a last guard,
+  `insert_rows` replaces a `before` or `after` over 16,384 bytes of JSON
+  with `{"dropped": true, "bytes": n}`, as it does for `details`.
+- **A call that changes nothing writes no record:** marking an admin who
+  is one, disabling twice, revoking a revoked key, suspending a suspended
+  one, joining a group one is in, giving a level already held, asking
+  again for a grant, refusing a refused one, the same link or description.
+  Each function compares under the lock it already takes. A person's own
+  changes (`/me/keys`) are recorded like an admin's.
+- Store functions that write these events gain a trailing `ctx:
+  &AuditContext`, as in Task 8; background work passes `system()`.
+
+*Whom a record is about (D375; keys and groups decided by the owner,
+2026-12-25, D377).* The actor is who did it. The target is:
+
+| Change to | Target |
+|---|---|
+| A person or a local account | The person (`person`) |
+| A person's key, by anyone | The key's owner (`person`); `details.key_id` and `details.key_name`; the row's environment is the key's |
+| Who is in a group | One row per person who joined or left: the person; `details.group`, `details.change` (`joined`, `left`). For an agent, the agent |
+| An agent, its link, levels, keys and grants | The agent (`agent`, its user ID, its name); a key in `details.key_id`; a level's subject in `details` |
+| A group made or deleted, a budget, a connector, a signing key | Itself (`group`, `budget`, `connector`, `signing_key`) |
+
+So a person finds what an admin did to their keys and groups among their
+own records (Task 13), without the admin's address (D376). An admin finds
+a key's changes by `details.key_id` (Task 13's `key` filter).
+
+*Events.* New in `EVENTS` are marked **+**. `group.updated`,
+`budget.updated`, `agent.deleted`, `key.rotated` and `key.limits_changed`
+leave `EVENTS`: nothing writes them. The change that first does adds them
+back.
+
+| Event | Written by | Holds |
+|---|---|---|
+| `user.admin_granted`, `user.admin_revoked` | `set_admin` and the users `PATCH` | `details.via`: `api`, `setup` (the first admin) or `setup_link` |
+| `user.disabled`, `user.enabled` | `set_disabled`; the agents' twin writes `agent.*` | Before and after |
+| `user.updated` | `sign_in` and `confirm_identity`, in their transaction, when the identity provider's groups or email differ from those stored (a first sign-in that brings groups too) | Actor `system`: the identity provider changed it. Before and after: these can make someone an admin through `SEKISHO_ADMIN_GROUPS` |
+| `user.offboarded` | `offboard` | `after` lists, through `listed`, the environments, entries and sources handed over, and Git mode; `details`: the new owner and the counts |
+| `group.created`, `group.deleted` | `create_group`, `delete_group` | The name; at deletion the number of members, and one `group.members_changed` (`left`) per member |
+| `group.members_changed` | `add_member`, `remove_member`, `delete_group` | As above; never the member list |
+| `local_account.created` | `invite`, `admin_link` and `/setup`, when they make the account | |
+| `local_account.password_reset` | `reset` | Beside Task 8's `session.ended` rows |
+| `local_account.deleted` **+** | `delete` | Beside `user.disabled` |
+| `local_account.password_set` **+** | The setup link's use, in `use_up`'s transaction | Actor `anonymous` with the client's address: holding the link proves nothing more |
+| `local_account.admin_link_created` **+** | `sekisho admin-link` | Actor `system`; never the link |
+| `key.created` | `create_key*` | `details.personal_connections` (D249), the limits in `after` |
+| `key.suspended` **+**, `key.resumed` **+** | `suspend` | `details.by_admin` |
+| `key.revoked` | `revoke_key`; `offboard`, one row per key, reason `offboarded` | |
+| `agent.created`, `agent.updated` (description), `agent.disabled`, `agent.enabled`, `agent.linked`, `agent.unlinked` **+** | The agents functions | The entry linked, by its path |
+| `agent_access.granted` **+**, `agent_access.taken` **+** | `grant_access`, `revoke_access` | `details`: the level, and the person or group |
+| `agent_key.created`, `agent_key.suspended` **+**, `agent_key.resumed` **+**, `agent_key.revoked` | As for people's keys; `offboard` revokes those the person made, one row each, reason `offboarded` | The creator |
+| `agent_key.rotated` | `rotate_agent_key`: one row, not also `agent_key.created` | `details`: the new key, the one it replaces and when that one ends, both creators |
+| `tool_grant.requested`, `.approved`, `.refused`, `.revoked` | The grant functions, one row per tool | `details`: the grant's ID (as MCP call records name it, Task 7), the entry, the tool, and who asked |
+| `tool_grant.stale` | `record_probe` and the catalog syncs, in their transaction: one row per grant | Actor `system`, or the admin who applies the sync |
+| `tool.first_seen_read_only` | `record_probe`: **one row per probe and server**, the tools through `listed` with their count, so a server that renames its tools can't add a row for each | Target the server (`mcp_server`), actor `system` |
+| `budget.created`, `budget.deleted`; `agent_budget.created`, `agent_budget.deleted` | `create_budget`, `delete_budget`: `agent_budget.*` whenever the budget's person is an agent, whichever route made it | The scope, limit and window |
+| `connector.created`, `connector.updated`, `connector.deleted` | `api/connectors.rs`, through the writer | See below |
+| `signing_key.rotated` | `rotate_signing_key`, when it makes a key | Key IDs and algorithms; actor `system` for the hourly check and the first key |
+
+*Changes with no single transaction.*
+- `Store::update_user` (admin mark and disabling) and `Store::update_agent`
+  (link and description) each do a whole `PATCH` in one transaction and
+  write a row per change; a `PATCH` that is refused changes nothing.
+  `create_invited_account` makes the user and the setup link together;
+  `reset_local_account` ends the sessions, deletes the Dex token and makes
+  the link together (users, sessions, Dex tokens, links: the usual lock
+  order).
+- `local::reset` and `local::delete` still change Dex first. If the
+  database then fails, the admin gets the error and tries again; deleting
+  an absent password is fine, and that try records it.
+- The setup link: `use_up` records the password; `set_admin` stays a
+  transaction of its own and records the mark. Marking the user inside
+  `use_up`'s would lock the link before the user, against `set_disabled`'s
+  order.
+- **Connectors live at Dex, so their records go through the bounded
+  writer** (`submit`) once Dex has answered. `before` is read from Dex's
+  list first; if that fails nothing is changed. `connector_deleted` still
+  records the people's rows in its own transaction. As the view leaves out
+  the config, an update that changed only a secret or an allowed group
+  would look like no change: `details.config_replaced` is `true` on every
+  update, and no key or value of the config is recorded.
+
+*Log lines.* `agent_key.used`, `delegated_token.used` and `a2a.call` become
+`debug`, target `audit`: the call records already name the credential, the
+person and the agent. The four `key_limits.refused` lines keep their
+fields (which environment, how many keys) as plain `warn` lines without the
+target: the hook's two refusals are Task 5's records, and the store's two
+are an admin's edit turned down as invalid, which changes nothing. The
+rest go.
+
+- [ ] **Step 1: Write the failing tests.**
+  - Store, `admin_changes.rs`: one test per event family for the row, its
+    actor, target, `before` and `after`;
+    `a_rolled_back_change_leaves_no_row`;
+    `a_change_that_changes_nothing_writes_nothing` (each case above);
+    `an_admin_revoking_a_persons_key_targets_the_person`;
+    `deleting_a_group_records_each_member`;
+    `offboarding_records_each_key`;
+    `idp_groups_that_change_are_recorded`;
+    `one_probe_is_one_first_seen_row`; `a_huge_state_is_dropped_not_lost`;
+    `no_secret_reaches_an_admin_record` (a local account, a setup link, a
+    key, an agent key, a rotated signing key: their secrets' text and
+    hashes are in no audit row).
+  - Auth: `the_first_admin_is_recorded`, `a_setup_link_that_makes_an_admin_is_recorded`,
+    `admin_link_is_recorded` (and the link itself is in no row).
+  - Server: a connector created, updated with only a new client secret
+    (`config_replaced`, the secret in no row) and deleted; a `PATCH` of
+    both fields writes two rows and a refused one none.
+  - Server, `audit_coverage.rs`, three checks. (1) It reads `api/mod.rs`
+    with `include_str!`, takes each `.route(…)` to its closing
+    parenthesis (many span lines), and finds every `post`, `put`, `patch`
+    and `delete`. Each method and path must be in `AUDITED`
+    (`api/audited.rs`), as its events, as a reason it writes none
+    (`/api/v1/check/references` reads only) or as `Pending(10)`; an
+    `{action}` route lists the events of all its actions; a table entry
+    without a route fails too. (2) Every name in `EVENTS` is in `AUDITED`,
+    or in a list beside it naming the code outside the routes that writes
+    it (sign-in, probes, `/setup`, `admin-link`) or the task that will. So
+    no event is left without a writer. (3) No `target: "audit"` is left in
+    `crates/*/src` except the three `debug` lines and `audit/writer.rs`.
+  - e2e `audit`: an admin revokes a person's key; the row targets the
+    person and names the admin.
 - [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.** The API handlers already call one store
-  function per change; give each the `AuditContext` and record inside its
-  transaction. Where a handler makes two store calls for one change, move
-  them into one transaction first (say which in the ledger).
-- [ ] **Step 4: Run** the tests, `cargo test -p sekisho-store -p
-  sekisho-server`, e2e `people` once. PASS.
+- [ ] **Step 3: Implement** in this order, compiling after each: core and
+  `change.rs`; people, groups and local accounts; keys and budgets; agents,
+  agent keys and grants; connectors and signing keys; log lines and
+  coverage.
+- [ ] **Step 4: Run** in WSL2: fmt, clippy, `cargo test --workspace` (the
+  new parameters reach the hooks, mcp, cli and auth tests), then e2e
+  `people` and `audit` once each. PASS.
 - [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): admin
   changes to people, keys, agents, budgets and sign-in, with before and
   after`.
 
+**Left as it is:** when Dex has deleted a connector and the database then
+fails, a second try gets 404, so the people who used it keep their sessions
+until their next check at Dex. Older than this task; in the ledger.
+
 ---
 
-### Task 10: Admin changes, part 2: providers, models, environments, catalogs, quarantine and settings (D177, D358)
+### Task 10: Admin changes, part 2: providers, models, environments, catalogs, quarantine and settings (D177, D358, D378)
 
 **Left by Task 3:** the quarantine history is copied at its original
 times, in months that may have no partition: call
 `Store::ensure_partition_for(month_start)` for each month first.
 
+**Revised 2026-12-25 with Task 9:** three kinds of change had no event
+(MCP client credentials, A2A agent credentials, Git mode on and off), and
+deleting an environment ended its keys and budgets without a word.
+
 **Files:**
-- Modify: `crates/sekisho-store/src/{providers,models,environments,catalog/*,mcp/*,install}.rs`,
-  `crates/sekisho-server/src/api/{providers,models,environments,catalog_sources,catalog_entries,package_registries,registry_credentials,mcp_settings,obot_vmcps,git_mode,delivery,gateway}.rs`,
+- Modify: `crates/sekisho-core/src/audit.rs` (the new names),
+  `crates/sekisho-store/src/{providers,models,environments,catalog/*,mcp/*,install}.rs`,
+  `crates/sekisho-server/src/api/{providers,models,environments,catalog_sources,catalog_entries,connections,package_registries,registry_credentials,mcp_settings,obot_vmcps,git_mode,delivery,gateway}.rs`,
   `crates/sekisho-server/src/app.rs` (the one-time quarantine backfill)
 - Test: `crates/sekisho-store/tests/admin_changes.rs`,
-  `crates/sekisho-server/tests/audit_coverage.rs` (no `pending` left)
+  `crates/sekisho-server/tests/audit_coverage.rs` (no `Pending` left)
 - Docs: `docs/audit.md`, `docs/catalogs.md` (each quarantine and lifting
   is recorded, D177; a sync's changes are one record; a Git-mode apply is
   recorded with the commit it applied), `docs/providers-and-models.md`
@@ -1362,7 +1499,9 @@ times, in months that may have no partition: call
   key's replacement is recorded, never the key)
 
 **Interfaces:**
-- Consumes: `record_change`.
+- Consumes: `record_change`, `change_event` and Task 9's rules: a record
+  type made for each state, no secret in it, lists through `listed`, the
+  16,384-byte guard, no record for a call that changes nothing.
 - Events: `provider.created`, `provider.updated`, `provider.deleted`,
   `provider.key_replaced` (never the key), `model.created`,
   `model.updated`, `model.deleted`, `model.prices_changed`,
@@ -1373,9 +1512,25 @@ times, in months that may have no partition: call
   the commit or digest), `catalog.entry_quarantined`,
   `catalog.entry_quarantine_lifted` (who, why, the entry's name and
   revision), `registry_credential.*`, `package_registry.*`,
-  `mcp_settings.updated`, `git_mode.applied` (the commit), `setting.changed`
+  `mcp_settings.updated`, `mcp_client.set` and `mcp_client.deleted` (an
+  admin's OAuth client for an MCP server: the server and the client ID,
+  never its secret), `agent_credential.set` and `agent_credential.deleted`
+  (an A2A agent's credential: the entry and the header's name, never its
+  value), `git_mode.enabled` and `git_mode.disabled` (the URL without
+  credentials, ref and folder; never a token), `git_mode.applied` (the
+  commit), `setting.changed`
   (`install_settings` writes, with the setting's name and old and new
   value unless the setting is secret, then only that it changed).
+- **Deleting an environment** ends its keys and budgets by cascade. The same
+  transaction writes `environment.deleted`, with its budgets in `before`
+  through `listed`, and one `key.revoked` or `agent_key.revoked` with
+  reason `no_environment` for each key that still worked, targeting its
+  owner or agent (D377). The key's row is gone, so its name is in
+  `details`.
+- Routes that need care in the coverage table: `git_mode`'s proposal opens
+  a pull request at GitHub and changes nothing here, so it writes none;
+  importing an Obot vMCP as an environment is `environment.created`, and
+  importing its catalog `catalog_source.created`.
 - **Quarantine backfill (D177):** `catalog_quarantines` (migration 0009)
   holds the history plan 3 kept, and cascades when its entry is deleted.
   On the first start after this task, one transaction copies each of its
@@ -1388,8 +1543,11 @@ times, in months that may have no partition: call
   `a_sync_is_one_record_with_counts`;
   `deleting_an_entry_keeps_its_quarantine_records` (the cascade on
   `catalog_quarantines` no longer loses history);
-  `the_backfill_runs_once_across_replicas`; `audit_coverage` with no
-  `pending`.
+  `the_backfill_runs_once_across_replicas`;
+  `deleting_an_environment_records_its_keys_and_budgets`;
+  `no_secret_reaches_an_admin_record` for provider keys, registry
+  credentials, MCP client secrets, agent credentials and Git mode's
+  tokens; `audit_coverage` with no `Pending`.
 - [ ] **Step 2: Run** them. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `cargo test --workspace` in WSL2 and e2e `catalogs`
@@ -1549,7 +1707,7 @@ can still come, or a repeat would be charged again.
 
 ---
 
-### Task 13: Reading and exporting audit (D360, D361, D375)
+### Task 13: Reading and exporting audit (D360, D361, D375, D377)
 
 **Left by Task 6:** `model_calls.input_tokens` leaves out cached tokens,
 while OpenTelemetry's `gen_ai.usage.input_tokens` includes them: the export
@@ -1584,13 +1742,17 @@ creates the partitions.
   `tool_calls`). Filters: `from`, `to` (RFC 3339; default the last 24 h
   browsing, required for export), `actor`, `on_behalf_of`, `target` (a
   kind and an ID, `person:<id>`; events only), `environment`,
-  `credential`, `event` (prefix, `key.`), `outcome`, `reason`,
+  `credential` (the one used), `key` (the environment key changed,
+  `details.key_id`; events only: a key's own changes target its owner or
+  agent, D377), `event` (prefix, `key.`), `outcome`, `reason`,
   `request_id`, `tool`, `model`; `limit` (default 100, at most 1,000);
   `cursor`; `order=occurred` (default, newest first) or `recorded`
   (oldest first, D361). Answer `{ "records": [...], "next_cursor": … }`,
   field names from `semconv`, plus `schema_version`.
 - Migration `0030`: an index on `audit_events (target_id, occurred_at,
-  id) where target_kind = 'person'`, on every partition.
+  id) where target_kind = 'person'`, and one on `((details->>'key_id'),
+  occurred_at, id) where details ? 'key_id'` for the `key` filter, both on
+  every partition.
 - Export: the same routes with `Accept: application/x-ndjson` or
   `text/csv`, or `format=`; at most 31 days per request; streamed in
   `recorded` order; CSV by RFC 4180 with the formula guard (a cell
@@ -1625,6 +1787,10 @@ creates the partitions.
   `account.disconnected`, with the admin's name and without the admin's
   address, User-Agent, credential or request ID, in the answer and in both
   exports; the same rows whole for an admin);
+  `a_person_sees_admin_changes_to_their_keys_and_groups` (D377: a key
+  suspended and revoked, a group joined and left, with the same fields left
+  out; another member of the group sees none of it);
+  `the_key_filter_finds_a_keys_whole_history`;
   `an_admin_read_of_others_is_recorded_once_a_minute`;
   `csv_cells_are_guarded` (a key named `=HYPERLINK(...)`);
   `the_export_hash_matches_the_bytes`; `an_export_over_31_days_is_refused`;
@@ -1881,7 +2047,8 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
     coding tool, the client address and no secret;
   - an admin change, an account event and a sign-in each leave a record
     with before and after where 9.11 says;
-  - a person reads only their own records, those about them included (D375); an admin's export of 31 days
+  - a person reads only their own records, those about them included (D375), an admin's change to their key among
+    them (D377); an admin's export of 31 days
     is NDJSON and CSV with the right SHA-256 in `audit.exported`;
   - a budget crossing 80 % and 100 % sends one signed alert each to a
     `standard` endpoint and a `chat` endpoint; a quarantine alerts;
@@ -1918,7 +2085,7 @@ Every item of the plans index's old row 6, and where it is built.
 | Their refusals with the reason | Task 5 |
 | A step-up beyond a scope cap (D179) | Task 5, end to end in Task 7 |
 | Account events (D274, D275), the client address (D277) | Task 8 (a key's creation: Task 9); Task 4 for gateway routes |
-| Whom a record is about, and that they can read it (D375) | Tasks 8, 9 (the target), 13 (reading) |
+| Whom a record is about, and that they can read it (D375, D377) | Tasks 8, 9, 10 (the target), 13 (reading) |
 | A server's 401 inside a 200 recorded as the server's (D262) | Task 7 |
 | Signed alert webhooks for budgets and quarantine | Tasks 14, 15 |
 | Quarantine audit events from `catalog_quarantines` (D177) | Task 10 (backfill), Task 15 (alerts) |
@@ -1969,7 +2136,7 @@ Every item of the plans index's old row 6, and where it is built.
 When Task 17's Step 5 passes, a reviewer with a fresh context on Opus
 reviews the whole commit range of this plan: the code against this plan
 and the design (9.1, 9.6, 9.11, 9.12, section 14's D349–D369 and
-D371–D376), and
+D371–D378), and
 `docs/` and the README against the code as built. It looks hardest at:
 a secret, token, prompt or URL path in any record, trace, log line or
 webhook body; a refusal not recorded; a charge counted twice; an audit row

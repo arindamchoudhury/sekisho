@@ -2861,6 +2861,25 @@ migrations **(our call** on the libraries).
     recorded before the purge deletes it. A person who is only a record's
     target doesn't see the actor's address, User-Agent, credential, coding
     tool, request ID or trace ID.
+    **Admin changes to a person's keys and groups (decided, 2026-12-25,
+    D377):** these are about the person too. The record of a key made,
+    suspended or revoked, or of a group joined or left, targets the person,
+    names the key or group, and is among the records they can read.
+    **How admin changes are recorded (our call, 2026-12-25, D378):** each
+    commits with its change and holds the state before and after, in types
+    made for the record that name their fields one by one and have no
+    secret; a state over 16,384 bytes is replaced by a note of its size. A
+    call that changes nothing leaves no record. A group's changes are one
+    record per person or agent, never the member list. A probe that finds
+    new read-only tools leaves one record for the server, so a server can't
+    fill the table by renaming tools. Identity provider groups or an email
+    that change at a sign-in are recorded, since those groups can make
+    someone an admin; so are the ways to become an admin outside the API
+    (the first setup, a setup link, `sekisho admin-link`). Connectors live
+    at Dex, so their records go through the bounded writer once Dex has
+    answered, and say that the config was replaced, never what it holds.
+    The use of an agent's key, of a delegated token and of an agent is in
+    the call records, so its log lines drop to `debug`.
 - Prompt and response contents are not recorded in release 1.
 - Admins browse and filter by user, environment, key, model, coding tool,
   server, tool and time, and export CSV or JSON. Users see their own
@@ -2872,7 +2891,7 @@ migrations **(our call** on the libraries).
   (rows can be written late: the writer retries for 30 s, a stream lasts
   up to an hour). The same routes stream NDJSON or CSV exports of at most
   31 days, formula cells guarded. A person's query is limited to their own
-  records server-side, those that target them included (D375).
+  records server-side, those that target them included (D375, D377).
 - **Retention (decided, 2026-12-21, D351; replaces "90 days by default",
   our call):** three classes: security records (refusals, sign-in,
   account and admin events) 365 days, usage records (model, MCP and agent
@@ -2910,7 +2929,8 @@ migrations **(our call** on the libraries).
   - my spend and limits, by coding tool;
   - my MCP connections;
   - my activity: my own audit records, including refusals (D361) and
-    those that target me (D375).
+    those that target me, an admin's changes to my keys and groups among
+    them (D375, D377).
 
 ### 9.13 Deployment
 
@@ -4285,6 +4305,9 @@ Each joins the later item it extends, so it shares that item's design work:
   record's actor is who did it and its target is the person, who can read
   the records that target them as well as their own (the owner,
   2026-12-25, before plan 6's Task 8; D375, section 9.11).
+- People see what an admin changes in their environment keys and group
+  memberships: those records target the person too (the owner, 2026-12-25,
+  before plan 6's Task 9; D377, section 9.11).
 
 **Our calls, open to change:**
 
@@ -4350,7 +4373,10 @@ Each joins the later item it extends, so it shares that item's design work:
   through the writer and collapse where nothing changed or a device is
   denied, with a session's
   opening recorded, idle sessions recorded before they are purged, and the
-  actor's address hidden from a person who is only the target (D376); how the absolute session lifetime is
+  actor's address hidden from a person who is only the target (D376); admin
+  changes recorded in types without secrets and with a size limit, none
+  when nothing changed, one per person for a group's changes, and through
+  the writer for connectors (D378); how the absolute session lifetime is
   built (D366); plan 6 is split into plan 6 and plan 6b (D367); the
   display currency's rate, rounding and labels (D368); the OTLP
   receiver's listeners, secret, limits and sampling (D369).

@@ -1197,3 +1197,14 @@ needed.
   minors; re-review approved. WSL2: workspace 1937 passed, e2e people
   14/14 and audit 3/3 on the final code, mcp 38/38 before the fixes. Four
   minors deferred, in the ledger. Committed as `5351b6b`.
+
+- **2026-12-25, plan 6 Task 9 revised before building:** a review of its
+  text against `00aa67e` found 7 important and 6 smaller gaps: view types
+  the store can't use, events nothing writes and changes with no event,
+  ways to become an admin outside the API, changes with no single
+  transaction (Dex's connectors, two-call handlers), and no word on whom a
+  key's or group's record is about. Task 9 rewritten; Task 10 gains MCP
+  client, agent credential and Git mode events and an environment's ended
+  keys; Task 13 gains a `key` filter. The owner decided that people see
+  admin changes to their keys and groups (D377); D378 is how admin changes
+  are recorded. No code changed.
