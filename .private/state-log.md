@@ -1184,3 +1184,16 @@ needed.
   9, 11 and 13 matched; D375 (the owner's) and D376 recorded; migrations
   renumbered (0030 records by target, 0031 webhooks, 0032 traces). No code
   changed.
+
+- **2026-12-25, Dex doesn't report refused sign-ins:** checked live on
+  v2.46.1: a wrong password, an unknown email, an identity provider's
+  `access_denied` and a missing required group all end on Dex's own page. Task 8's text says so, and
+  its docs will point to Dex's log.
+
+- **2026-12-25, plan 6 Task 8 built (account and sign-in events):** by an
+  Opus 5.6 agent, reviewed by another: 0 Critical, 2 Important (anyone
+  could add permanent rows by denying device codes, so D376 is amended;
+  a wrong meaning of `no_environment` in the docs), fixed with 7 of 9
+  minors; re-review approved. WSL2: workspace 1937 passed, e2e people
+  14/14 and audit 3/3 on the final code, mcp 38/38 before the fixes. Four
+  minors deferred, in the ledger. Committed as `5351b6b`.

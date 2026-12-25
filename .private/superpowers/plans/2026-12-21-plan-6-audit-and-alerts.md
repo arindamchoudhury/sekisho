@@ -1107,8 +1107,11 @@ actor is who did it: the admin, or `system`. The **target** of
 - A change writes its record with `audit::record` in its own transaction
   (D358). Functions that change more than one row, or that have no
   transaction today (`create_session_for`, `approve_consent`,
-  `delete_consent`, `deny_device`, `register_oauth_client`,
+  `delete_consent`, `register_oauth_client`,
   `save_dex_token`, the password reset's `end_user_sessions`), get one.
+- A denied device goes through the writer too, after `deny_device`'s
+  commit: anyone can ask for a code and deny it, so a record in the
+  transaction would be a row per two requests (Task 8's review).
 - What changes nothing goes through `AuditWriter`: refusals with
   `refused`, and `token.delegated_issued` with `submit`.
 - `COLLAPSING` gains `auth.failed`, `account.client_denied` and
@@ -1122,7 +1125,7 @@ actor is who did it: the admin, or `system`. The **target** of
 | Event | Written | Outcome and reason | Holds |
 |---|---|---|---|
 | `auth.succeeded` | By `save_dex_token`, the sign-in's last write, in its transaction: never for a sign-in that then failed | success | Actor the person; `details`: connector, flow (`code`, `device`, `connect`), client ID |
-| `auth.failed` | By the callback, `finish_sign_in` and the device pages | failure: `idp_refused` (Dex says `access_denied`, or refuses the code), `user_disabled` (actor the person: `SignInOutcome::Disabled` carries their ID and email), `unknown_account`, `other_browser`, `expired`, `denied` (Deny on the device page: nobody is signed in there, so `anonymous`), `unavailable` | Flow and client ID, where known |
+| `auth.failed` | By the callback, `finish_sign_in` and the device pages | failure: `idp_refused` (Dex refuses the code, or the callback carries `access_denied`, which Dex v2.46.1's sign-in never sends), `user_disabled` (actor the person: `SignInOutcome::Disabled` carries their ID and email), `unknown_account`, `other_browser`, `expired`, `denied` (Deny on the device page: nobody is signed in there, so `anonymous`), `unavailable` | Flow and client ID, where known |
 | `session.opened` (new) | By `create_session_for`, in its transaction | success | Credential the session; client ID, `resource` if any. Joins a session to the address that redeemed its code |
 | `session.ended` | Beside each write of `end_reason`, one row per session | success; the reason is `end_reason`, word for word | Target the person; `details`: the ended session's ID and client ID. The credential stays the actor's: the admin's session, the person's own on `/oauth/revoke`, none for `system` |
 | `token.delegated_issued` | By the exchange, through the writer | success | Actor the agent on behalf of the person; environment; credential the `jti`; `details`: session, expiry |
@@ -1181,11 +1184,18 @@ actor is who did it: the admin, or `system`. The **target** of
 
 *Not recorded, and `docs/audit.md` says so:* malformed requests (no
 `state`, a bad form token), refused registrations (429 or bad metadata),
-and **a wrong password**. Dex shows that on its own page and is not
-expected to tell Sekisho; Step 1 proves or corrects this, and the docs
-then say where to look (Dex's log).
+and **what Dex refuses itself: a wrong password, an unknown email, a
+refusal at the identity provider** (the person says no, or isn't in a
+required group). Checked against Dex v2.46.1 on 2026-12-25: it answers on
+its own page and never sends the browser back, so Sekisho hears nothing
+(all run live: wrong passwords, an unknown email, a GitHub
+`access_denied`, and an OIDC connector's `allowedGroups`). The docs say to
+look in Dex's log: `failed login attempt: Invalid credentials.` with the
+email typed, and `failed to authenticate` with the provider's reason. For
+an OIDC connector's groups that is `user not a member of allowed groups`,
+which doesn't name the person. Dex's metrics count the 401s by route.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - Store: `each_way_a_session_ends_is_recorded_once` (every reason
     above, with its actor and target); `an_idle_session_is_recorded_
     before_it_is_purged` (nobody refreshes it; two purges at once leave one
@@ -1209,17 +1219,35 @@ then say where to look (Dex's log).
   - Both: every reason written is in `REASONS`; no token, code, `state`,
     cookie, header value, PKCE verifier or server error text in any row.
   - e2e `people`: a wrong password on Dex's page, then the right one:
-    exactly one `auth.succeeded`; write in the ledger whether Dex told
-    Sekisho of the wrong one.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.** Keep the lock order: the person, then their
+    exactly one `auth.succeeded` and no `auth.failed` (a Dex upgrade that
+    starts reporting it fails here).
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement.** Keep the lock order: the person, then their
   sessions, then their Dex token, then their connections.
-- [ ] **Step 4: Run** the tests, `cargo test -p sekisho-core -p
+- [x] **Step 4: Run** the tests, `cargo test -p sekisho-core -p
   sekisho-store -p sekisho-auth -p sekisho-mcp -p sekisho-server`, e2e
   `people` and `mcp` once. PASS.
-- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): account
+- [x] **Step 5: Docs** as listed. Ask, then commit `feat(audit): account
   and sign-in events, each with its reason and whom it is about (D274,
   D275, D375, D376)`.
+
+**As built (2026-12-25, `5351b6b`):** as planned, with these
+differences. A device's `auth.succeeded` is written by `approve_device`,
+that sign-in's real last write. A denied device goes through the writer, so
+it collapses (the review's I1). A wrong or expired device code is
+`auth.failed`, `expired`. `leave` by someone who has access by then counts
+as *Deny*. The `system` rows of `/oauth/token` keep the address of the
+request that presented the token. Any sync an admin starts names the admin.
+URLs and client IDs are cut to 1,024 characters and long lists shortened,
+since `details` over 4,096 bytes is dropped whole; control characters are
+left out of lists, since `jsonb` refuses a NUL. `time`'s `formatting`
+feature is on in two crates. Losing access to an environment ends no
+connection and leaves no record (documented).
+
+**For Task 9:** the server's extractor of `AuditContext` is in `api/mod.rs`
+and answers 500 where there is no verified caller. A test that counts
+audit rows after making a session needs
+`sekisho_testkit::audit::rows_but_sessions`.
 
 ---
 

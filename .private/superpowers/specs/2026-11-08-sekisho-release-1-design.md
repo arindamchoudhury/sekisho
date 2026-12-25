@@ -2850,7 +2850,9 @@ migrations **(our call** on the libraries).
     **How these are written (our call, 2026-12-25, D376):** a change's
     record commits with the change. What changes nothing has no
     transaction to join and goes through the bounded writer: a refused
-    sign-in, approval or connection, and a delegated token. Those
+    sign-in, approval or connection, and a delegated token. So does a
+    denied device sign-in, though it changes the code's status: nobody is
+    signed in there, and two requests make one (after Task 8's review). Those
     refusals collapse as D359 says, `account.*` ones per target too, so
     nobody can fill the table by failing to sign in and no row counts
     refusals about two people. A session's opening is recorded, which
@@ -4345,7 +4347,8 @@ Each joins the later item it extends, so it shares that item's design work:
   call is recorded once (D365), with agentgateway's own errors told from a
   server's by their exact form and a call it couldn't deliver `unknown`
   (D374); account and sign-in records commit with their change, or go
-  through the writer and collapse where nothing changed, with a session's
+  through the writer and collapse where nothing changed or a device is
+  denied, with a session's
   opening recorded, idle sessions recorded before they are purged, and the
   actor's address hidden from a person who is only the target (D376); how the absolute session lifetime is
   built (D366); plan 6 is split into plan 6 and plan 6b (D367); the

@@ -1,0 +1,999 @@
+diff --git a/crates/sekisho-auth/src/device.rs b/crates/sekisho-auth/src/device.rs
+index 65d8b7f..b5b97c6 100644
+--- a/crates/sekisho-auth/src/device.rs
++++ b/crates/sekisho-auth/src/device.rs
+@@ -243,21 +243,17 @@ async fn decided(state: &AuthState, params: &Params, ctx: &AuditContext) -> Resp
+         Ok(Some(device)) => device,
+         Ok(None) => {
+             sign_in_failed(state, "expired", Some((FLOW, None)), ctx);
+             return unknown_code(state);
+         }
+         Err(e) => return database_failed(&e),
+     };
+     match params.get("decision") {
+-        Some("deny") => match state
+-            .store
+-            .deny_device(&device, "denied", state.now(), ctx)
+-            .await
+-        {
++        Some("deny") => match deny(state, &device, "denied", ctx).await {
+             Ok(true) => cancelled(),
+             Ok(false) => unknown_code(state),
+             Err(e) => database_failed(&e),
+         },
+         Some("continue") => {
+             let client_id = device.client_id.clone();
+             match to_dex(state, &client_id, sekisho_store::AuthFlow::Device(device)).await {
+                 Ok(response) => response,
+@@ -275,32 +271,29 @@ async fn decided(state: &AuthState, params: &Params, ctx: &AuditContext) -> Resp
+ fn cancelled() -> Response {
+     pages::page(
+         StatusCode::OK,
+         "Sign-in cancelled",
+         "<p>Nothing was granted. You can close this tab.</p>",
+     )
+ }
+ 
+-/// Denies the device, for `reason`. One that was answered meanwhile stays as
+-/// it is, and the refusal is recorded all the same.
++/// Denies the device, and records why; `false` if it was answered meanwhile
++/// and stays as it is, which is recorded all the same. The record is a
++/// refusal's, which collapses: anyone can start a device's sign-in and turn
++/// it down.
+ async fn deny(
+     state: &AuthState,
+     device: &Device,
+     reason: &'static str,
+     ctx: &AuditContext,
+-) -> Result<(), StoreError> {
+-    let denied = state
+-        .store
+-        .deny_device(device, reason, state.now(), ctx)
+-        .await?;
+-    if !denied {
+-        sign_in_failed(state, reason, Some((FLOW, Some(&device.client_id))), ctx);
+-    }
+-    Ok(())
++) -> Result<bool, StoreError> {
++    let denied = state.store.deny_device(device).await;
++    sign_in_failed(state, reason, Some((FLOW, Some(&device.client_id))), ctx);
++    denied
+ }
+ 
+ /// The callback for a device: Dex's code exchanged and the device approved,
+ /// on a task the browser can't cancel. Only Dex's refusal denies the
+ /// device (RFC 8628's `access_denied`); when Dex fails, the code stays
+ /// usable and the person can enter it again.
+ pub(crate) async fn finish(
+     state: &AuthState,
+@@ -326,17 +319,17 @@ pub(crate) async fn finish(
+             Some((FLOW, Some(&device.client_id))),
+             &ctx,
+         );
+     };
+     let dex_code = match answer {
+         DexAnswer::Code(code) => code,
+         DexAnswer::Refused => {
+             return match deny(state, &device, "idp_refused", &ctx).await {
+-                Ok(()) => cancelled(),
++                Ok(_) => cancelled(),
+                 Err(e) => database_failed(&e),
+             };
+         }
+         DexAnswer::Unavailable => {
+             unavailable();
+             return pages::error(
+                 StatusCode::SERVICE_UNAVAILABLE,
+                 "Try again",
+diff --git a/crates/sekisho-auth/src/refusals.rs b/crates/sekisho-auth/src/refusals.rs
+index dba67cb..87a87bc 100644
+--- a/crates/sekisho-auth/src/refusals.rs
++++ b/crates/sekisho-auth/src/refusals.rs
+@@ -66,23 +66,25 @@ pub(crate) fn visitor(
+     extensions: &Extensions,
+ ) -> AuditContext {
+     let context = api_context(headers, extensions, &state.mcp.trusted_proxies, ROUTE);
+     audit_context(Actor::anonymous(), &context)
+ }
+ 
+ /// The same visit by `user`, who is known now.
+ pub(crate) async fn known(state: &AuthState, user: Uuid, ctx: &AuditContext) -> AuditContext {
+-    // The person is known whether or not their name can be read.
+-    let name = state.store.user(&user).await.ok().map(|user| user.email);
+-    let actor = Actor {
+-        kind: ActorKind::Person,
+-        id: Some(user),
+-        name,
+-        on_behalf_of: None,
++    let actor = match state.store.user(&user).await {
++        Ok(user) => Actor::person(user.id, user.email),
++        // The person is known whether or not their name can be read.
++        Err(_) => Actor {
++            kind: ActorKind::Person,
++            id: Some(user),
++            name: None,
++            on_behalf_of: None,
++        },
+     };
+     ctx.acting(actor, None)
+ }
+ 
+ /// Records a sign-in that didn't succeed (`auth.failed`), with the flow and
+ /// the client it was for, where they are known.
+ pub(crate) fn sign_in_failed(
+     state: &AuthState,
+diff --git a/crates/sekisho-auth/tests/device.rs b/crates/sekisho-auth/tests/device.rs
+index 48f1600..37bcbe5 100644
+--- a/crates/sekisho-auth/tests/device.rs
++++ b/crates/sekisho-auth/tests/device.rs
+@@ -645,16 +645,94 @@ async fn each_refused_device_sign_in_has_its_reason() {
+             ("unavailable", "anonymous", None, known.clone()),
+             ("user_disabled", "person", Some(user), known),
+         ]
+     );
+     hidden.push("ZQZQ".into());
+     assert_hidden(&t, &hidden.iter().map(String::as_str).collect::<Vec<_>>()).await;
+ }
+ 
++/// The `count` of the only `auth.failed` row, which is for `reason`.
++async fn collapsed(t: &T, reason: &str) -> i64 {
++    let rows = t.audit_rows().await;
++    assert_eq!(rows.len(), 1, "{rows:#?}");
++    assert_eq!(rows[0].event, "auth.failed");
++    assert_eq!(rows[0].reason.as_deref(), Some(reason));
++    assert_eq!(rows[0].route.as_deref(), Some("oauth"));
++    i64::from(rows[0].count)
++}
++
++/// Anyone can start a device's sign-in and turn it down, so the refusals
++/// collapse like every other.
++#[tokio::test]
++async fn devices_denied_on_the_page_collapse() {
++    let t = setup().await;
++    for _ in 0..100 {
++        let s = start(&t).await;
++        let page = confirmation(&t, &s.user_code).await;
++        let denied = decide(&t, &page, &s.user_code, "deny").await;
++        assert_eq!(denied.status, StatusCode::OK, "{}", denied.text());
++    }
++    assert_eq!(collapsed(&t, "denied").await, 100);
++}
++
++#[tokio::test]
++async fn devices_refused_at_dex_collapse() {
++    let t = setup().await;
++    for _ in 0..100 {
++        let s = start(&t).await;
++        let page = confirmation(&t, &s.user_code).await;
++        let to_dex = decide(&t, &page, &s.user_code, "continue").await;
++        let state = query(&to_dex.location())["state"].clone();
++        let uri = format!("/oauth/callback?error=access_denied&state={state}");
++        let back = t.get_with(&uri, &to_dex.cookies()).await;
++        assert_eq!(back.status, StatusCode::OK, "{}", back.text());
++    }
++    assert_eq!(collapsed(&t, "idp_refused").await, 100);
++}
++
++/// *Deny* pressed while the device is answered in another window changes
++/// nothing, and is recorded all the same.
++#[tokio::test]
++async fn a_denial_that_comes_too_late_is_recorded() {
++    let t = setup().await;
++    let s = start(&t).await;
++    let page = confirmation(&t, &s.user_code).await;
++    let mut other = t.store.pool().begin().await.unwrap();
++    sqlx::query("update device_codes set status = 'denied'")
++        .execute(&mut *other)
++        .await
++        .unwrap();
++    let answered = async {
++        // The denial has read the device as pending and waits for its row.
++        let waiting = async {
++            loop {
++                let waiting: i64 = sqlx::query_scalar(
++                    "select count(*) from pg_stat_activity \
++                     where wait_event_type = 'Lock' and query ilike '%device_codes%'",
++                )
++                .fetch_one(t.store.pool())
++                .await
++                .unwrap();
++                if waiting > 0 {
++                    break;
++                }
++                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
++            }
++        };
++        tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
++            .await
++            .expect("the denial never reached the device's row");
++        other.commit().await.unwrap();
++    };
++    let (late, ()) = tokio::join!(decide(&t, &page, &s.user_code, "deny"), answered);
++    assert_eq!(late.status, StatusCode::BAD_REQUEST, "{}", late.text());
++    assert_eq!(collapsed(&t, "denied").await, 1);
++}
++
+ /// A device's sign-in succeeds when the device is approved, once.
+ #[tokio::test]
+ async fn a_device_sign_in_is_one_success() {
+     let t = setup().await;
+     let s = start(&t).await;
+     approve(&t, &s.user_code, ada()).await;
+     let rows = t.audit_rows().await;
+     assert_eq!(rows.len(), 1, "{rows:#?}");
+diff --git a/crates/sekisho-auth/tests/mcp_sign_in.rs b/crates/sekisho-auth/tests/mcp_sign_in.rs
+index 02cf50e..6d0374e 100644
+--- a/crates/sekisho-auth/tests/mcp_sign_in.rs
++++ b/crates/sekisho-auth/tests/mcp_sign_in.rs
+@@ -845,16 +845,17 @@ async fn deny_cancel_and_leave_differ() {
+     decide(&t, &page, "approve", &token).await;
+     let back = decide(&t, &page, "deny", &token).await;
+     assert_eq!(query(&back.location())["error"], "access_denied");
+     let cancelled = only(&t, "account.client_denied").await;
+     let known = json!({"registered": "tool", "redirect_uri": CALLBACK});
+     for (row, reason) in [(&denied, "denied"), (&cancelled, "cancelled")] {
+         assert_eq!(row.outcome, "failure");
+         assert_eq!(row.reason.as_deref(), Some(reason));
++        assert_eq!(row.route.as_deref(), Some("oauth"));
+         assert_eq!(row.actor_id, Some(user));
+         assert_eq!(row.actor_name.as_deref(), Some("ada@example.com"));
+         assert_eq!(row.target_id.as_deref(), Some(TOOL));
+         assert_eq!(row.environment_name.as_deref(), Some("dev"));
+         assert_eq!(details(row), known);
+     }
+ 
+     // No access is the refusal; leaving its page adds nothing.
+diff --git a/crates/sekisho-auth/tests/oauth.rs b/crates/sekisho-auth/tests/oauth.rs
+index d11353f..5d7398c 100644
+--- a/crates/sekisho-auth/tests/oauth.rs
++++ b/crates/sekisho-auth/tests/oauth.rs
+@@ -1444,16 +1444,35 @@ async fn refused_sign_ins_collapse() {
+     }
+     let rows = t.audit_rows().await;
+     assert_eq!(rows.len(), 1, "{rows:#?}");
+     assert_eq!(rows[0].event, "auth.failed");
+     assert_eq!(rows[0].reason.as_deref(), Some("idp_refused"));
+     assert_eq!(rows[0].count, 100);
+ }
+ 
++/// A provider may send an email longer than a record's names: the record
++/// keeps the start of it.
++#[tokio::test]
++async fn a_person_with_a_long_email_revokes_their_session() {
++    let t = setup().await;
++    let email = format!("{}@example.com", "a".repeat(300));
++    let tokens = t.session(person("long", &email, &["eng"])).await;
++    let revoked = t
++        .post_form(
++            "/oauth/revoke",
++            &[("client_id", CLI), ("token", &tokens.access)],
++        )
++        .await;
++    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.text());
++    let rows = t.events("session.ended").await;
++    assert_eq!(rows.len(), 1, "{rows:#?}");
++    assert_eq!(rows[0].actor_name.as_deref(), Some(&email[..256]));
++}
++
+ /// Every way a refresh is refused, apart from the reuse and the ended session
+ /// above, is recorded with its reason.
+ #[tokio::test]
+ async fn each_refused_refresh_is_recorded_with_its_reason() {
+     let t = setup().await;
+     let mut expected: Vec<Recorded> = Vec::new();
+     let mut hidden = vec!["guess-zq4711".to_owned()];
+     let mut expect = |reason, who: Option<(Uuid, &String)>| {
+diff --git a/crates/sekisho-core/src/audit.rs b/crates/sekisho-core/src/audit.rs
+index d725c66..e9e2f4a 100644
+--- a/crates/sekisho-core/src/audit.rs
++++ b/crates/sekisho-core/src/audit.rs
+@@ -191,22 +191,24 @@ fn cut_owned(text: String, max: usize) -> String {
+ pub const URL_MAX: usize = 1024;
+ 
+ /// How many bytes of JSON [`listed`] takes at most: half of what a record's
+ /// `details` may hold.
+ const LISTED_MAX_BYTES: usize = 2048;
+ 
+ /// A list someone else chose the length of (the scopes a server granted), for
+ /// a record's `details`: the first of it, then how many more there were. A
+-/// `details` past its limit would be dropped whole.
++/// `details` past its limit would be dropped whole. So would one with a NUL,
++/// which `jsonb` refuses: control characters are left out.
+ pub fn listed(list: &[String]) -> Value {
+     let mut room = LISTED_MAX_BYTES;
+     let mut out: Vec<Value> = Vec::new();
+     for item in list {
+-        let item = Value::from(item.as_str());
++        let item: String = item.chars().filter(|c| !c.is_control()).collect();
++        let item = Value::from(item);
+         let size = item.to_string().len() + 1;
+         if size > room {
+             out.push(format!("… and {} more", list.len() - out.len()).into());
+             break;
+         }
+         room -= size;
+         out.push(item);
+     }
+diff --git a/crates/sekisho-core/tests/audit.rs b/crates/sekisho-core/tests/audit.rs
+index fc3d720..e04ab8c 100644
+--- a/crates/sekisho-core/tests/audit.rs
++++ b/crates/sekisho-core/tests/audit.rs
+@@ -218,8 +218,15 @@ fn a_long_list_is_cut_and_says_how_much_is_missing() {
+     let long: Vec<String> = (0..1000).map(|i| format!("scope-{i:04}")).collect();
+     let cut = listed(&long);
+     assert!(cut.to_string().len() < 2200, "{}", cut.to_string().len());
+     let kept = cut.as_array().unwrap();
+     let missing = long.len() - (kept.len() - 1);
+     assert_eq!(kept[0], "scope-0000");
+     assert_eq!(*kept.last().unwrap(), format!("… and {missing} more"));
+ }
++
++/// `jsonb` refuses a NUL, so one in a scope would lose the whole record.
++#[test]
++fn a_list_keeps_no_control_characters() {
++    let scopes = ["ad\0min".to_owned(), "\u{1b}[2Jwrite\u{7f}".to_owned()];
++    assert_eq!(listed(&scopes), serde_json::json!(["admin", "[2Jwrite"]));
++}
+diff --git a/crates/sekisho-mcp/tests/flow.rs b/crates/sekisho-mcp/tests/flow.rs
+index f21947d..3041d1c 100644
+--- a/crates/sekisho-mcp/tests/flow.rs
++++ b/crates/sekisho-mcp/tests/flow.rs
+@@ -321,16 +321,40 @@ async fn refused(w: &world::World, audit: &AuditWriter) -> Vec<AuditRow> {
+     }
+     rows
+ }
+ 
+ fn details(row: &AuditRow) -> Value {
+     serde_json::from_str(&row.details).unwrap()
+ }
+ 
++/// A server can't keep its own refusal out of the records with a scope the
++/// database wouldn't take.
++#[tokio::test]
++async fn a_scope_with_a_nul_is_still_recorded() {
++    let capped = |s: &mut sekisho_catalog::model::McpServerSpec| {
++        s.oauth_scopes = Some(vec!["read".into()]);
++    };
++    let mut w = world(vec![("a", A.into(), &capped)], true).await;
++    let audit = AuditWriter::start((*w.store).clone(), 100).0;
++    w.state = w.state.clone().with_audit(audit.clone());
++    w.control(json!({ "grantScope": "read ad\u{0}min" })).await;
++    let (started, answer) = w.authorize("a").await;
++    let nobody = AuditContext::system().acting(Actor::anonymous(), None);
++    let refused = flow::finish(&w.state, &answer, Some(&started.browser), &nobody).await;
++    assert!(
++        matches!(refused, Err(ConnectError::BeyondCap(_))),
++        "{refused:?}"
++    );
++    let rows = self::refused(&w, &audit).await;
++    assert_eq!(rows.len(), 1, "{rows:#?}");
++    assert_eq!(rows[0].reason.as_deref(), Some("scope_beyond_cap"));
++    assert_eq!(details(&rows[0])["scopes"], json!(["admin"]));
++}
++
+ /// Whose account it was is known from the sign-in Sekisho kept; who answered
+ /// only once their browser proves to be the one that started.
+ #[tokio::test]
+ async fn each_refused_answer_has_its_reason() {
+     let capped = |s: &mut sekisho_catalog::model::McpServerSpec| {
+         s.oauth_scopes = Some(vec!["read".into()]);
+     };
+     let mut w = world(vec![("a", A.into(), &capped)], true).await;
+diff --git a/crates/sekisho-server/tests/git_mode.rs b/crates/sekisho-server/tests/git_mode.rs
+index 397a8ee..dc41d97 100644
+--- a/crates/sekisho-server/tests/git_mode.rs
++++ b/crates/sekisho-server/tests/git_mode.rs
+@@ -4,22 +4,25 @@
+ mod common;
+ 
+ use std::time::Duration;
+ 
+ use axum::Router;
+ use common::{TestApp, app};
+ use sekisho_catalog::names::SourceName;
+ use sekisho_core::audit::AuditContext;
++use sekisho_core::names::EnvName;
++use sekisho_core::secret::Secret;
+ use sekisho_server::ApiError;
+ use sekisho_server::catalog::sync::sync_source;
+-use sekisho_store::SyncReport;
++use sekisho_store::{ConnectionKey, NewConnection, SyncReport};
+ use sekisho_testkit::git_http::{self, Repo};
+ use sekisho_testkit::github::{self, API_VERSION};
+ use serde_json::{Value, json};
++use uuid::Uuid;
+ 
+ const GITHUB_TOKEN: &str = "ghp-SECRET-0123456789";
+ const GIT_TOKEN: &str = "git-SECRET-0123456789";
+ 
+ async fn serve(router: Router) -> String {
+     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+     let addr = listener.local_addr().unwrap();
+     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+@@ -32,19 +35,20 @@ fn env_yaml(name: &str, description: &str, models: &[&str]) -> Vec<u8> {
+         "api_version: sekisho/v1alpha1\nkind: Environment\nname: {name}\ndescription: {description}\naccess_groups:\n- github/eng\nmodels:\n{}\n",
+         models.join("\n")
+     )
+     .into_bytes()
+ }
+ 
+ struct Git {
+     app: TestApp,
+-    _root: tempfile::TempDir,
++    root: tempfile::TempDir,
+     repo: Repo,
+     github: github::GitHub,
++    git_base: String,
+     gh_base: String,
+ }
+ 
+ /// An app with Git mode on, reading `envs.git`'s `environments/` folder,
+ /// which holds `team` and `ops`, both applied.
+ async fn git_mode() -> Git {
+     let app = app().await;
+     app.provider_and_model().await;
+@@ -62,47 +66,55 @@ async fn git_mode() -> Git {
+             ),
+             ("README.md", b"Environments.\n"),
+         ],
+         "first",
+     );
+     let git_base = serve(git_http::serve(root.path().to_path_buf())).await;
+     let (gh_router, github) = github::router(root.path().to_path_buf());
+     let gh_base = serve(gh_router).await;
+-    let r = app
+-        .admin(
+-            "PUT",
+-            "/api/v1/git-mode",
+-            Some(json!({
+-                "url": format!("{git_base}/git/envs.git"),
+-                "folder": "environments",
+-                "token": GIT_TOKEN,
+-                "allow_private_network": true,
+-                "github_api_url": gh_base,
+-                "github_token": GITHUB_TOKEN,
+-            })),
+-        )
+-        .await;
+-    assert_eq!(r.status, 200, "{}", r.text);
+     let g = Git {
+         app,
+-        _root: root,
++        root,
+         repo,
+         github,
++        git_base,
+         gh_base,
+     };
+-    // The first sync, started by the PUT.
++    // Starts the first sync.
++    g.turn_on().await;
+     g.app
+         .eventually(Duration::from_secs(30), "the first sync", || true)
+         .await;
+     g.wait_for_env("team").await;
+     g
+ }
+ 
+ impl Git {
++    /// The admin turns Git mode on, which starts a sync; again when it is on
++    /// already.
++    async fn turn_on(&self) {
++        let r = self
++            .app
++            .admin(
++                "PUT",
++                "/api/v1/git-mode",
++                Some(json!({
++                    "url": format!("{}/git/envs.git", self.git_base),
++                    "folder": "environments",
++                    "token": GIT_TOKEN,
++                    "allow_private_network": true,
++                    "github_api_url": self.gh_base,
++                    "github_token": GITHUB_TOKEN,
++                })),
++            )
++            .await;
++        assert_eq!(r.status, 200, "{}", r.text);
++    }
++
+     async fn wait_for_env(&self, name: &str) {
+         for _ in 0..300 {
+             let r = self
+                 .app
+                 .admin("GET", &format!("/api/v1/environments/{name}"), None)
+                 .await;
+             if r.status == 200 {
+                 return;
+@@ -125,16 +137,35 @@ impl Git {
+             {
+                 Ok(report) => return report,
+                 Err(ApiError::Conflict(_)) => tokio::time::sleep(Duration::from_millis(100)).await,
+                 Err(e) => panic!("sync failed: {e:?}"),
+             }
+         }
+     }
+ 
++    /// Waits until `source` has synced well `times` times.
++    async fn synced(&self, source: &str, times: i64) {
++        for _ in 0..300 {
++            let done: i64 = sqlx::query_scalar(
++                "select count(*) from catalog_syncs y join catalog_sources s \
++                 on s.id = y.source_id where s.name = $1 and y.outcome = 'ok'",
++            )
++            .bind(source)
++            .fetch_one(self.app.store.pool())
++            .await
++            .unwrap();
++            if done >= times {
++                return;
++            }
++            tokio::time::sleep(Duration::from_millis(100)).await;
++        }
++        panic!("{source} never synced {times} times");
++    }
++
+     async fn env(&self, name: &str) -> Value {
+         let r = self
+             .app
+             .admin("GET", &format!("/api/v1/environments/{name}"), None)
+             .await;
+         assert_eq!(r.status, 200, "{}", r.text);
+         r.body
+     }
+@@ -179,16 +210,121 @@ async fn each_new_commit_is_applied() {
+         )],
+         "v2",
+     );
+     let report = g.sync().await;
+     assert!(report.applied, "{report:?}");
+     assert_eq!(g.env("team").await["description"], "v2");
+ }
+ 
++/// `team` with the server `issues`, under a cap of `scopes`.
++fn with_server(scopes: &str) -> Vec<u8> {
++    let mut file = env_yaml("team", "v1", &["mock-model"]);
++    file.extend(format!("mcp_servers:\n- server: issues\n  scopes: [{scopes}]\n").bytes());
++    file
++}
++
++fn issues_at(url: &str) -> Vec<u8> {
++    format!("name: issues\nruntime: remote\nremoteConfig:\n  fixedURL: {url}\n").into_bytes()
++}
++
++/// `user` connects their account to `team`'s server.
++async fn connect(app: &TestApp, user: Uuid) {
++    let team = EnvName::parse("team").unwrap();
++    let env = app.store.get_environment(&team).await.unwrap().id;
++    let servers = app.store.env_servers(&[env]).await.unwrap().remove(&env);
++    let server = servers.unwrap().unwrap().remove(0);
++    let key = ConnectionKey {
++        user,
++        entry: server.entry_id,
++        url: server.url,
++        cap: server.cap,
++    };
++    let connection = NewConnection {
++        access: Secret::new("access-token"),
++        refresh: None,
++        expires_at: None,
++        scopes: vec!["read".into()],
++        issued_by: None,
++    };
++    let generation = app.store.connection_generation(&key).await.unwrap();
++    app.store
++        .save_connection(
++            &app.sb,
++            &key,
++            connection,
++            generation,
++            &AuditContext::system(),
++        )
++        .await
++        .unwrap();
++}
++
++/// A sync runs on a task of its own, after the request that started it was
++/// answered: what it ends still names who asked.
++#[tokio::test]
++async fn connections_a_sync_ends_name_the_admin_who_started_it() {
++    let g = git_mode().await;
++    let (ada, _) = g.app.sign_in("ada@example.com", &["eng"]).await;
++    let tools = Repo::create(g.root.path(), "tools");
++    tools.commit(
++        &[("servers.yaml", &issues_at("https://mcp.example.com/one"))],
++        "first",
++    );
++    let post = async |path: &str, body: Option<Value>, status: u16| {
++        let r = g.app.admin("POST", path, body).await;
++        assert_eq!(r.status, status, "{path}: {}", r.text);
++    };
++    let source = json!({
++        "name": "tools", "kind": "catalog", "url": format!("{}/git/tools.git", g.git_base),
++        "allow_private_network": true
++    });
++    post("/api/v1/catalog-sources", Some(source), 201).await;
++    g.synced("tools", 1).await;
++    let ended = async |reason: &str| {
++        for _ in 0..300 {
++            let mut rows = g.app.events("account.disconnected").await;
++            rows.retain(|row| row.reason.as_deref() == Some(reason));
++            if let Some(row) = rows.pop() {
++                assert_eq!(row.actor_kind, "person");
++                assert_eq!(row.actor_id, Some(g.app.owner));
++                assert_eq!(row.credential_id, Some(g.app.session_of(g.app.owner).await));
++                assert_eq!(row.target_id, Some(ada.to_string()));
++                return;
++            }
++            tokio::time::sleep(Duration::from_millis(100)).await;
++        }
++        panic!("no connection ended as {reason}");
++    };
++
++    // Git mode's sync applies the narrower cap by itself.
++    let commit = |scopes| {
++        let file = with_server(scopes);
++        g.repo.commit(&[("environments/team.yaml", &file)], scopes);
++    };
++    commit("read, write");
++    let report = g.sync().await;
++    assert!(report.applied, "{report:?}");
++    connect(&g.app, ada).await;
++    commit("read");
++    g.turn_on().await;
++    ended("cap_changed").await;
++
++    // A catalog's waits for the admin to apply it.
++    connect(&g.app, ada).await;
++    tools.commit(
++        &[("servers.yaml", &issues_at("https://mcp.example.com/two"))],
++        "moved",
++    );
++    post("/api/v1/catalog-sources/tools/sync", None, 202).await;
++    g.synced("tools", 2).await;
++    post("/api/v1/catalog-sources/tools/apply", None, 200).await;
++    ended("server_moved").await;
++}
++
+ #[tokio::test]
+ async fn a_bad_file_keeps_its_environment() {
+     let g = git_mode().await;
+     g.repo.commit(
+         &[
+             (
+                 "environments/team.yaml",
+                 &env_yaml("team", "v2", &["mock-model", "nope"]),
+diff --git a/crates/sekisho-store/src/consents.rs b/crates/sekisho-store/src/consents.rs
+index 6a7f60b..f03ddaf 100644
+--- a/crates/sekisho-store/src/consents.rs
++++ b/crates/sekisho-store/src/consents.rs
+@@ -107,17 +107,21 @@ pub fn consent_event(
+ async fn answered(
+     conn: &mut PgConnection,
+     consent: &Consent,
+     refused: Option<&'static str>,
+     now: OffsetDateTime,
+     about: &ConsentAbout,
+     ctx: &AuditContext,
+ ) -> Result<()> {
+-    let event = consent_event(&consent.request, refused, now, about, ctx);
++    let mut event = consent_event(&consent.request, refused, now, about, ctx);
++    if refused.is_some() {
++        // As on the refusals the sign-in pages record themselves.
++        event = event.with_route("oauth");
++    }
+     audit::record(conn, &event).await?;
+     Ok(())
+ }
+ 
+ impl Store {
+     /// Keeps a consent, and returns the ID its pages are addressed by.
+     pub async fn save_consent(&self, consent: NewConsent, now: OffsetDateTime) -> Result<String> {
+         let id = random_secret();
+diff --git a/crates/sekisho-store/src/oauth_state.rs b/crates/sekisho-store/src/oauth_state.rs
+index 64e55e7..32f36b3 100644
+--- a/crates/sekisho-store/src/oauth_state.rs
++++ b/crates/sekisho-store/src/oauth_state.rs
+@@ -1,28 +1,27 @@
+ //! Short-lived OAuth state: sign-ins waiting for Dex, the authorisation codes
+ //! Sekisho gives its clients, and RFC 8628 device codes.
+ //!
+ //! The values handed out (Dex `state`, codes, device codes) are stored only
+ //! as SHA-256; Sekisho's PKCE verifier towards Dex is sealed.
+ 
+ use std::fmt;
+ 
+-use sekisho_core::audit::{AuditContext, Outcome, URL_MAX, cut};
++use sekisho_core::audit::AuditContext;
+ use sekisho_core::keys::{hash_secret, random_bytes, random_secret};
+ use sekisho_core::secret_box::SecretBox;
+-use serde_json::json;
+ use sqlx::{PgConnection, Row};
+ use time::{Duration, OffsetDateTime};
+ use uuid::Uuid;
+ 
+ use crate::dex_tokens::{SignedInVia, signed_in};
+ use crate::error::{bad_column, is_unique_violation};
+ use crate::sessions::end_session_in;
+-use crate::{Result, Store, StoreError, audit};
++use crate::{Result, Store, StoreError};
+ 
+ /// How long a sign-in may wait for Dex.
+ pub const AUTH_REQUEST_LIFETIME: Duration = Duration::minutes(10);
+ /// How long an authorisation code works, once.
+ pub const CODE_LIFETIME: Duration = Duration::seconds(60);
+ /// How long a device code works.
+ pub const DEVICE_CODE_LIFETIME: Duration = Duration::minutes(10);
+ /// How often a device may poll, at first.
+@@ -559,44 +558,28 @@ impl Store {
+                 client_id: &device.client_id,
+             };
+             signed_in(&mut tx, &user, via, now, ctx).await?;
+         }
+         tx.commit().await?;
+         Ok(updated > 0)
+     }
+ 
+-    /// Denies a pending device, for `reason`; `false`, recording nothing, if
+-    /// it isn't pending.
+-    pub async fn deny_device(
+-        &self,
+-        device: &Device,
+-        reason: &'static str,
+-        now: OffsetDateTime,
+-        ctx: &AuditContext,
+-    ) -> Result<bool> {
+-        let mut tx = self.pool.begin().await?;
++    /// Denies a pending device; `false` if it isn't pending. Recording the
++    /// refusal is the caller's: anyone can ask for a device and turn it down,
++    /// so those records collapse (D359).
++    pub async fn deny_device(&self, device: &Device) -> Result<bool> {
+         let updated = sqlx::query(
+             "update device_codes set status = 'denied' \
+              where device_sha256 = $1 and status = 'pending'",
+         )
+         .bind(&device.key[..])
+-        .execute(&mut *tx)
++        .execute(&self.pool)
+         .await?
+         .rows_affected();
+-        if updated > 0 {
+-            let event = ctx
+-                .event("auth.failed", Outcome::Failure, now)
+-                .with_reason(reason)
+-                .with_details(
+-                    json!({"flow": "device", "client_id": cut(&device.client_id, URL_MAX)}),
+-                );
+-            audit::record(&mut tx, &event).await?;
+-        }
+-        tx.commit().await?;
+         Ok(updated > 0)
+     }
+ 
+     /// A device's poll for its tokens (RFC 8628 section 3.5).
+     pub async fn poll_device(
+         &self,
+         device_code: &str,
+         client_id: &str,
+diff --git a/crates/sekisho-store/tests/account_events.rs b/crates/sekisho-store/tests/account_events.rs
+index 32342d0..787161c 100644
+--- a/crates/sekisho-store/tests/account_events.rs
++++ b/crates/sekisho-store/tests/account_events.rs
+@@ -384,57 +384,40 @@ async fn a_sign_in_is_recorded_with_its_last_write() {
+     let refused = store
+         .save_dex_token(&sb, gone, "dex-refresh", Some(via), now(), &ctx)
+         .await;
+     assert!(matches!(refused, Err(StoreError::NotFound)), "{refused:?}");
+     assert_eq!(events(&store, "auth.succeeded").await.len(), 1);
+ }
+ 
+ #[tokio::test]
+-async fn a_device_is_recorded_once_approved_or_denied() {
++async fn a_device_is_recorded_once_when_approved() {
+     let (store, _) = common::store().await;
+     let t = now();
+     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+     let ctx = nobody().acting(Actor::person(ada, "ada@example.com"), None);
+     let device = |code: String| {
+         let store = &store;
+         async move { store.device_by_user_code(&code, t).await.unwrap().unwrap() }
+     };
+     let approved = device(store.create_device(CLI, t).await.unwrap().user_code).await;
+     assert!(store.approve_device(&approved, ada, t, &ctx).await.unwrap());
+-    // No longer pending: no second sign-in, and no refusal.
++    // No longer pending: no second sign-in.
+     assert!(!store.approve_device(&approved, ada, t, &ctx).await.unwrap());
+-    assert!(
+-        !store
+-            .deny_device(&approved, "denied", t, &nobody())
+-            .await
+-            .unwrap()
+-    );
++    assert!(!store.deny_device(&approved).await.unwrap());
+     let succeeded = events(&store, "auth.succeeded").await;
+     assert_eq!(succeeded.len(), 1, "{succeeded:#?}");
+     assert_eq!(details(&succeeded[0])["flow"], "device");
+-    assert_eq!(events(&store, "auth.failed").await.len(), 0);
+ 
++    // Whoever turns a device down records it, so that it collapses.
+     let denied = device(store.create_device(CLI, t).await.unwrap().user_code).await;
+     for wrote in [true, false] {
+-        assert_eq!(
+-            store
+-                .deny_device(&denied, "denied", t, &nobody())
+-                .await
+-                .unwrap(),
+-            wrote
+-        );
++        assert_eq!(store.deny_device(&denied).await.unwrap(), wrote);
+     }
+-    let row = one(&store, "auth.failed", "denied").await;
+-    assert_eq!(
+-        (row.actor_kind.as_str(), row.outcome.as_str()),
+-        ("anonymous", "failure")
+-    );
+-    assert_eq!(details(&row), json!({"flow": "device", "client_id": CLI}));
+-    assert!(!row.text.contains(&denied.user_code));
++    assert!(events(&store, "auth.failed").await.is_empty());
+ }
+ 
+ #[tokio::test]
+ async fn a_client_and_the_answers_to_it_are_recorded() {
+     let (store, _) = common::store().await;
+     let t = now();
+     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+     let ctx = by(ada, "ada@example.com");
+diff --git a/crates/sekisho-store/tests/sign_in_state.rs b/crates/sekisho-store/tests/sign_in_state.rs
+index 32b1ff9..5bd7d2c 100644
+--- a/crates/sekisho-store/tests/sign_in_state.rs
++++ b/crates/sekisho-store/tests/sign_in_state.rs
+@@ -487,20 +487,17 @@ async fn device_codes_poll_slow_down_and_issue_once() {
+         .await
+         .unwrap();
+     let taken = store
+         .take_auth_request(&sb, &state, t)
+         .await
+         .unwrap()
+         .unwrap();
+     assert_eq!(taken.flow, AuthFlow::Device(pending.clone()));
+-    store
+-        .deny_device(&pending, "denied", t, &AuditContext::system())
+-        .await
+-        .unwrap();
++    store.deny_device(&pending).await.unwrap();
+     assert_eq!(
+         store.poll_device(&other.device_code, CLI, t).await.unwrap(),
+         DevicePoll::Denied
+     );
+ 
+     let late = store.create_device(CLI, t).await.unwrap();
+     let expired = t + Duration::minutes(10);
+     assert_eq!(
+diff --git a/docs/audit.md b/docs/audit.md
+index c24e928..baea964 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -109,30 +109,36 @@ Why a session ended (`session.ended`):
+ - `revoked`: its person signed out.
+ - `disabled`, `offboarded`, `password_reset`, `connector_deleted`: an admin
+   did that.
+ - `idp_refused`: the identity provider no longer vouches for the person.
+ - `idle`: nobody used it for 30 days. The record says since when. Sekisho
+   looks once an hour, so the record can be later than the end.
+ - `reused`, `code_reused`: a refresh token, or a sign-in's code, was used
+   twice, so someone may have stolen it. The actor is `system`, because
+-  Sekisho can't tell who sent it; the address is the sender's.
++  Sekisho can't tell who sent it; the address is that of the request that
++  ended the session, which may be the person's own.
+ 
+ Why an account can't be connected (`account.connect_refused`), where the word
+ doesn't say it: `wrong_person` is a link that someone else opened, and the
+ record names both; `server_failed` is a server whose sign-in Sekisho can't
+ use, and what the server answered isn't kept; `wrong_issuer` is an answer that
+ didn't come from the server's authorization server; `superseded` is a sign-in
+ that a newer one overtook.
+ 
+ Why a connected account was removed (`account.disconnected`): `by_person` is
+ the person's own doing. `cap_changed` means that the server's
+ [scope cap](mcp.md#scope-caps) changed, `server_moved` that its URL did, and
+-`no_environment` that no environment of the person has the server any more.
+-Refreshing a connection's token isn't recorded.
++`no_environment` that no environment has the server any more. Refreshing a
++connection's token isn't recorded.
++
++Losing access to an environment doesn't remove a person's connections, so there
++is no record of it here. Sekisho then
++[refuses their requests there](mcp.md#connecting-your-accounts), but keeps the account
++and its tokens. Disabling or offboarding the person does remove them.
+ 
+ ## What a record holds
+ 
+ This is for the events above. Model, MCP and agent calls have records of their
+ own, described below.
+ 
+ - When it happened, the event, the reason, and the outcome (`failure` for a
+   refusal).
+@@ -171,29 +177,30 @@ trace ID or a request ID. Also:
+ What a client chooses is cut to a fixed length before it is stored. The name
+ of a model, an agent or a tool that was asked for is not recorded, nor is the
+ name of an environment that doesn't exist.
+ 
+ An event that isn't a refusal is never merged with another.
+ 
+ Each refusal is also a line in the server's log at `info`, target `audit`,
+ with the event, the reason and the request ID where there is one. The
+-exceptions are a client that a person turns down, and a device that the person
+-turns down or whose sign-in is refused: they are saved with the change they make.
++exception is a client that a person turns down: that is saved with the change
++it makes.
+ 
+ ## Identical refusals are one record
+ 
+ A client that keeps trying doesn't fill the database. Refusals with the same
+ event, reason, person or agent, credential, client address and route within
+ 60 seconds become one record with a `count`, a first and a last time. Refused
+ clients and connected accounts must also be about the same client or person. For
+ this, IPv6 addresses in one /64 count as one address, and an IPv4-mapped
+ address (`::ffff:192.0.2.1`) counts as its IPv4 address. The rest of the
+-record (the environment, the coding tool, the address in full) is the first
+-refusal's.
++record (the environment, the MCP server, the coding tool, the address in full)
++is the first refusal's. So when one person can't connect to two servers for the
++same reason within a minute, the record names only the first server.
+ 
+ Refusals that name nobody are counted together by what else they share. So
+ those from one /64 can become one record that counts several machines while
+ showing one address: the machines on a network usually share a /64, and
+ every link-local address is in `fe80::/64`.
+ 
+ Records with no client address ([What a record holds](#what-a-record-holds))
+ merge across machines: one person's calls from several machines with one
+@@ -209,18 +216,19 @@ Writing a record never delays a request and never changes its answer (where
+ a record names a person, their name may be read first). Records wait in a
+ queue of 10,000 and are written in batches. If the database is away, a
+ batch is tried again for 30 seconds and then dropped; a record that finds the
+ queue full is dropped at once. Each loss is counted and logged, and once the
+ database answers, an `audit.records_lost` record says how many.
+ 
+ What changes something is different: a sign-in, a session, an approval or a
+ connected account is saved together with its record, or not at all. If the
+-record can't be written, the change isn't made. The exception is
+-`token.delegated_issued`, which goes through the queue.
++record can't be written, the change isn't made. The exceptions are
++`token.delegated_issued` and a device that is turned down or refused, which go
++through the queue.
+ 
+ MCP and agent calls go through the same queue. An MCP call is recorded when it
+ ends, so a replica that is killed in the middle of one leaves no record of it;
+ of a call to an agent it leaves the first record and no `agent.call_ended`.
+ 
+ Model calls don't go through this queue: they are saved with their charge,
+ and lost only [with it](budgets-and-spend.md#how-a-request-is-charged).
+ 
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 12b9cef..586491a 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -479,16 +479,22 @@ takes a signed-in person, not an environment key.
+ `DELETE /api/v1/me/connections/{id}` removes one. Sekisho then asks the
+ server to revoke the tokens, and answers `{"revoked": true}` if it did.
+ With `false`, the connection is gone from Sekisho, but a token may still
+ work at the server (a server without revocation, or a personal header):
+ remove it there if that matters. Connections of someone disabled or
+ offboarded, and those of a server that is removed, are revoked in the
+ background.
+ 
++Losing access to an environment doesn't remove a connection. Sekisho refuses
++your requests to that environment, so nobody uses the connection there, but it
++stays in your list with its tokens. It still works through another environment
++you may use that has the same server, URL and scope cap, and works again if you
++get your access back. To end it, delete it by its ID as above.
++
+ Connecting an account, a refusal to connect one, and each connection that ends
+ are [audit records](audit.md#sign-ins-sessions-and-accounts). When Sekisho ends
+ a connection, its record says why and who caused it: an admin who changed the
+ server's scope cap, for example.
+ 
+ ### Scope caps
+ 
+ An entry's [`oauth_scopes`](catalogs.md), narrowed by the
