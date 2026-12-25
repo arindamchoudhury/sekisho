@@ -58,3 +58,83 @@ pub async fn rows(pool: &PgPool) -> Vec<AuditRow> {
         })
         .collect()
 }
+
+/// One row of `tool_calls`: an MCP tool call or an agent call.
+#[derive(Debug, Clone)]
+pub struct CallRow {
+    pub kind: String,
+    pub request_id: Option<String>,
+    pub parent_request_id: Option<String>,
+    pub trace_id: Option<String>,
+    pub actor_kind: String,
+    pub actor_id: Option<Uuid>,
+    pub on_behalf_of_id: Option<Uuid>,
+    pub credential_kind: Option<String>,
+    pub credential_id: Option<String>,
+    pub environment_name: String,
+    pub target_kind: Option<String>,
+    pub target_id: Option<String>,
+    pub target_name: Option<String>,
+    pub mcp_method: Option<String>,
+    pub a2a_method: Option<String>,
+    pub mcp_tool: Option<String>,
+    pub client_status: Option<i16>,
+    pub upstream_status: Option<i16>,
+    pub jsonrpc_code: Option<i64>,
+    pub tool_error: bool,
+    pub outcome: String,
+    pub error_type: Option<String>,
+    pub duration_ms: Option<i32>,
+    pub a2a_task_id: Option<String>,
+    pub grant_id: Option<Uuid>,
+    pub definition_sha256: Option<Vec<u8>>,
+    pub tool_name: Option<String>,
+    pub user_agent: Option<String>,
+    /// The whole row as JSON text, for asserting that an argument is nowhere
+    /// in it.
+    pub text: String,
+}
+
+/// Every record of a tool or agent call, oldest first. Flush the writer
+/// before asking.
+pub async fn calls(pool: &PgPool) -> Vec<CallRow> {
+    let rows = sqlx::query(
+        "select c.*, row_to_json(c)::text as text from tool_calls c order by occurred_at, id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("read the call records");
+    rows.iter()
+        .map(|row| CallRow {
+            kind: row.get("kind"),
+            request_id: row.get("request_id"),
+            parent_request_id: row.get("parent_request_id"),
+            trace_id: row.get("trace_id"),
+            actor_kind: row.get("actor_kind"),
+            actor_id: row.get("actor_id"),
+            on_behalf_of_id: row.get("on_behalf_of_id"),
+            credential_kind: row.get("credential_kind"),
+            credential_id: row.get("credential_id"),
+            environment_name: row.get("environment_name"),
+            target_kind: row.get("target_kind"),
+            target_id: row.get("target_id"),
+            target_name: row.get("target_name"),
+            mcp_method: row.get("mcp_method"),
+            a2a_method: row.get("a2a_method"),
+            mcp_tool: row.get("mcp_tool"),
+            client_status: row.get("client_status"),
+            upstream_status: row.get("upstream_status"),
+            jsonrpc_code: row.get("jsonrpc_code"),
+            tool_error: row.get("tool_error"),
+            outcome: row.get("outcome"),
+            error_type: row.get("error_type"),
+            duration_ms: row.get("duration_ms"),
+            a2a_task_id: row.get("a2a_task_id"),
+            grant_id: row.get("grant_id"),
+            definition_sha256: row.get("definition_sha256"),
+            tool_name: row.get("tool_name"),
+            user_agent: row.get("user_agent"),
+            text: row.get("text"),
+        })
+        .collect()
+}

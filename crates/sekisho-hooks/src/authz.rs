@@ -60,8 +60,8 @@ use sekisho_core::names::{EntryName, EnvName};
 use sekisho_core::routes::{RouteKind, mcp_resource, resource_metadata_url};
 use sekisho_core::subject_token::{self, Subject, SubjectCredential, SubjectKey};
 use sekisho_core::{
-    ON_BEHALF_OF_HEADER, SESSION_HEADER, TOOL_HEADER, TOOL_VERSION_HEADER, TRACE_HEADER,
-    USER_AGENT_HEADER,
+    ON_BEHALF_OF_HEADER, REQUEST_HEADER, SESSION_HEADER, TOOL_HEADER, TOOL_VERSION_HEADER,
+    TRACE_HEADER, USER_AGENT_HEADER,
 };
 use sekisho_store::audit::AuditWriter;
 use sekisho_store::{BudgetStatus, Store, StoreError};
@@ -73,6 +73,7 @@ use uuid::Uuid;
 
 use crate::a2a::{A2aDenied, CallerSigner, MAX_BODY, admit};
 use crate::cache::{AuthCache, CachedEnvironment, CachedUser};
+use crate::calls::CallOrigin;
 use crate::context::{LOG_TARGET, RequestContext, request_context};
 use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate, presented};
 use crate::mcp_guard::Caller;
@@ -167,6 +168,9 @@ enum Decision {
         payer: Payer,
         env: EnvName,
         caller_token: Option<String>,
+        /// The ID the call is recorded under, for the guard's record of how
+        /// it ends.
+        request_id: String,
     },
     A2a(A2aDenied),
 }
@@ -218,7 +222,7 @@ async fn check(State(state): State<HooksState>, req: Request) -> Response {
         &state,
         &parts.method,
         parts.uri.path(),
-        &parts.headers,
+        (&parts.headers, &context),
         &body,
         &mut acting,
         &mut who,
@@ -256,6 +260,12 @@ impl Who {
     fn behind(&self) -> Option<Uuid> {
         let (person, _) = self.actor.as_ref()?.on_behalf_of.as_ref()?;
         Some(*person)
+    }
+
+    /// Who makes the call in `context`, for its records.
+    pub(crate) fn origin(&self, context: &RequestContext) -> CallOrigin {
+        let actor = self.actor.clone().unwrap_or_else(Actor::anonymous);
+        CallOrigin::new(actor, self.credential.clone(), context)
     }
 
     /// Who `authenticated` came from: `authorization` is the header it was
@@ -930,7 +940,7 @@ async fn decide_a2a(
     state: &HooksState,
     method: &Method,
     (env, agent, card): (EnvName, EntryName, bool),
-    headers: &HeaderMap,
+    (headers, context): (&HeaderMap, &RequestContext),
     body: &Body,
     who: &mut Who,
 ) -> Decision {
@@ -1022,11 +1032,13 @@ async fn decide_a2a(
         Body::None => &[],
         Body::TooLarge => return Decision::A2a(A2aDenied::TooLarge),
     };
-    match admit(state, &env, agent.as_str(), &caller, bytes, now).await {
+    let origin = who.origin(context);
+    match admit(state, &env, agent.as_str(), &caller, &origin, bytes, now).await {
         Ok(admitted) => Decision::AllowA2a {
             payer,
             env,
             caller_token: admitted.caller_token,
+            request_id: admitted.request_id,
         },
         Err(denied) => Decision::A2a(denied),
     }
@@ -1036,7 +1048,7 @@ async fn decide(
     state: &HooksState,
     method: &Method,
     path: &str,
-    headers: &HeaderMap,
+    (headers, context): (&HeaderMap, &RequestContext),
     body: &Body,
     acting: &mut Option<Acting>,
     who: &mut Who,
@@ -1046,6 +1058,7 @@ async fn decide(
             return decide_mcp(state, method, env, headers, body, acting, who).await;
         }
         Some(RouteKind::A2a { env, agent, card }) => {
+            let headers = (headers, context);
             return decide_a2a(state, method, (env, agent, card), headers, body, who).await;
         }
         Some(RouteKind::Model) | None => {}
@@ -1287,8 +1300,10 @@ impl IntoResponse for Decision {
                 payer,
                 env,
                 caller_token,
+                request_id,
             } => {
                 let mut headers = caller_headers(&payer, &env);
+                set(&mut headers, REQUEST_HEADER, &request_id);
                 if let Some(token) = caller_token {
                     set(&mut headers, "x-sekisho-caller", &token);
                 }

@@ -1381,6 +1381,201 @@ async fn a_server_that_wants_more_access_is_asked_within_the_cap_and_refused_bey
     assert!(link_in(&said).is_none(), "{said}");
 }
 
+/// The same end to end for the audit: the server's answer is recorded, not
+/// the 200 the client reads, and the request beyond the cap is an event.
+#[tokio::test]
+#[ignore]
+async fn a_step_up_beyond_the_cap_is_recorded() {
+    let name = unique("capped");
+    let source = source(&[item(
+        "capped",
+        &format!("{name}/auth-calls/scope-write"),
+        "  sign_in: oauth\n  oauth_scopes: [read]\n",
+    )])
+    .await;
+    let env = environment(json!([format!("capped@{source}")])).await;
+    let anna = person().await;
+    oauth_control(json!({ "grantScope": "read" })).await;
+    let connected = anna.connect(&env, "capped").await;
+    oauth_control(json!({ "grantScope": null })).await;
+    assert_eq!(connected.0, StatusCode::OK, "{connected:?}");
+    let tokens = anna.tool(&env).await;
+    let mcp = session_with(&env, &tokens.access, &["capped"]).await;
+    let (reply, said) = mcp.call_said("capped_whoami").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(said.contains("more access than Sekisho"), "{said}");
+
+    let events = wait_audit_events(&env, "mcp.scope_beyond_cap", 1).await;
+    assert_eq!(events.len(), 1, "{events:#?}");
+    assert_eq!(events[0]["actor_id"], anna.id.to_string(), "{events:#?}");
+    assert_eq!(events[0]["outcome"], "failure", "{events:#?}");
+    assert_eq!(events[0]["reason"], "scope_beyond_cap", "{events:#?}");
+    let calls = wait_tool_calls(&env, 1).await;
+    assert_eq!(calls.len(), 1, "{calls:#?}");
+    assert_eq!(calls[0]["target_name"], "capped", "{calls:#?}");
+    assert_eq!(calls[0]["client_status"], 200, "{calls:#?}");
+    assert_eq!(calls[0]["upstream_status"], 403, "{calls:#?}");
+    assert_eq!(calls[0]["error_type"], "403", "{calls:#?}");
+    assert_eq!(calls[0]["outcome"], "failure", "{calls:#?}");
+}
+
+/// A `tools/call` crosses the public route and the private one, and is one
+/// record, under the ID the public route's guard made (D373). A client's own
+/// ID is not used, and no other server is told the real one.
+#[tokio::test]
+#[ignore]
+async fn one_record_per_tool_call_across_the_two_hops() {
+    let name = unique("recorded");
+    let source = source(&[item("recorded", &name, "  sign_in: none\n")]).await;
+    let env = environment(json!([format!("recorded@{source}")])).await;
+    let ana = person().await;
+    let (key_id, key) = ana.key_with_id(&env).await;
+    let mut mcp = session_with(&env, &key, &["recorded"]).await;
+    mcp.extra = vec![
+        ("x-sekisho-request", FORGED_ID),
+        ("x-sekisho-tool", "codex"),
+    ];
+    let marker = unique("said-to-the-tool").replace('-', "");
+    let echo = json!({ "name": "recorded_echo", "arguments": { "text": marker } });
+    let old = mcp.request("tools/call", echo.clone()).await;
+    assert_eq!(said(&old), marker, "{}", old.body);
+    wait_tool_calls(&env, 1).await;
+    mcp.session = None;
+    let new = mcp.modern("tools/call", echo).await;
+    assert_eq!(said(&new), marker, "{}", new.body);
+    wait_tool_calls(&env, 2).await;
+    // A second record of either would have come by now.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let rows = wait_tool_calls(&env, 2).await;
+    // Nor is there one of the session's start and its lists.
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    for row in &rows {
+        assert_eq!(row["kind"], "mcp", "{row}");
+        assert_eq!(row["mcp_method"], "tools/call", "{row}");
+        assert_eq!(row["mcp_tool"], "echo", "{row}");
+        assert_eq!(row["target_kind"], "mcp_server", "{row}");
+        assert_eq!(row["target_name"], "recorded", "{row}");
+        assert_eq!(row["actor_id"], ana.id.to_string(), "{row}");
+        assert_eq!(row["credential_id"], key_id, "{row}");
+        assert_eq!(row["tool_name"], "codex", "{row}");
+        assert_eq!(row["client_status"], 200, "{row}");
+        assert_eq!(row["upstream_status"], 200, "{row}");
+        assert_eq!(row["outcome"], "success", "{row}");
+        assert_eq!(row["parent_request_id"], Value::Null, "{row}");
+        let id = row["request_id"].as_str().expect("a request ID");
+        assert_eq!(id.len(), 32, "{row}");
+        assert_ne!(id, FORGED_ID);
+    }
+    assert_ne!(rows[0]["request_id"], rows[1]["request_id"]);
+    let received = upstream_requests(&name).await;
+    assert!(!received.is_empty());
+    for request in &received {
+        assert!(
+            request["headers"].get("x-sekisho-request").is_none(),
+            "{request}"
+        );
+    }
+    assert_nowhere_in_the_database(&marker, &env);
+}
+
+const FORGED_ID: &str = "ffffffffffffffffffffffffffffffff";
+
+/// A client that leaves in the middle of a call: the call is recorded, and
+/// how it went is unknown, whatever status the answer began with.
+#[tokio::test]
+#[ignore]
+async fn a_tool_call_whose_client_leaves_is_unknown() {
+    let name = unique("left");
+    let source = source(&[item("left", &name, "  sign_in: none\n")]).await;
+    let env = environment(json!([format!("left@{source}")])).await;
+    let ana = person().await;
+    let key = ana.key(&env).await;
+    let mut mcp = session_with(&env, &key, &["left"]).await;
+    // It answers after 20 s, and the client goes after two.
+    let slow = json!({ "name": "left_slow", "arguments": { "steps": 4 } });
+    for (n, era) in [OLD, NEW].into_iter().enumerate() {
+        let call = async {
+            if era == OLD {
+                mcp.request("tools/call", slow.clone()).await
+            } else {
+                mcp.modern("tools/call", slow.clone()).await
+            }
+        };
+        let left = tokio::time::timeout(Duration::from_secs(2), call).await;
+        assert!(left.is_err(), "{era}: the call ended first");
+        let gone = Instant::now();
+        let rows = wait_tool_calls(&env, n + 1).await;
+        assert!(
+            gone.elapsed() < Duration::from_secs(10),
+            "{era}: recorded only when the server was done"
+        );
+        assert_eq!(rows.len(), n + 1, "{era}: {rows:#?}");
+        assert_eq!(rows[n]["outcome"], "unknown", "{era}: {rows:#?}");
+        assert_eq!(rows[n]["mcp_tool"], "slow", "{era}: {rows:#?}");
+        mcp.session = None;
+    }
+}
+
+/// `tool` called on both protocols: the record of each call, in order.
+async fn recorded_on_both(env: &str, mut mcp: Mcp, tool: &str) -> Vec<Value> {
+    let params = json!({ "name": tool, "arguments": {} });
+    let old = mcp.request("tools/call", params.clone()).await;
+    println!("{OLD}: {} {}", old.status, old.body);
+    wait_tool_calls(env, 1).await;
+    mcp.session = None;
+    let new = mcp.modern("tools/call", params).await;
+    println!("{NEW}: {} {}", new.status, new.body);
+    let rows = wait_tool_calls(env, 2).await;
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    rows
+}
+
+/// A server that breaks the connection in the middle of its answer: the
+/// gateway ends the answer with an error of its own, which the server never
+/// gave. Its 200 did come.
+#[tokio::test]
+#[ignore]
+async fn a_tool_call_whose_server_breaks_off_is_unknown() {
+    let name = unique("breaks");
+    let path = format!("{name}/breaks-off");
+    let source = source(&[item("breaks", &path, "  sign_in: none\n")]).await;
+    let env = environment(json!([format!("breaks@{source}")])).await;
+    let key = person().await.key(&env).await;
+    let mcp = session_with(&env, &key, &["breaks"]).await;
+    for row in recorded_on_both(&env, mcp, "breaks_whoami").await {
+        assert_eq!(row["target_name"], "breaks", "{row}");
+        assert_eq!(row["outcome"], "unknown", "{row}");
+        assert_eq!(row["jsonrpc_code"], Value::Null, "{row}");
+        assert_eq!(row["error_type"], Value::Null, "{row}");
+        assert_eq!(row["client_status"], 200, "{row}");
+        assert_eq!(row["upstream_status"], 200, "{row}");
+    }
+}
+
+/// A listed server that is down gave no answer, so no status either: what the
+/// client is told is the gateway's.
+#[tokio::test]
+#[ignore]
+async fn a_tool_call_to_a_server_that_is_down_is_unknown() {
+    let up = unique("up");
+    // Nothing listens there.
+    let down = item("down", "down", "  sign_in: none\n").replace(UPSTREAM, "mock-model:9");
+    let source = source(&[item("up", &up, "  sign_in: none\n"), down]).await;
+    let env = environment(json!([format!("up@{source}"), format!("down@{source}")])).await;
+    let key = person().await.key(&env).await;
+    // Its tools aren't listed, but the server is in the same config.
+    let mcp = session_with(&env, &key, &["up"]).await;
+    for row in recorded_on_both(&env, mcp, "down_whoami").await {
+        assert_eq!(row["target_name"], "down", "{row}");
+        assert_eq!(row["mcp_tool"], "whoami", "{row}");
+        assert_eq!(row["outcome"], "unknown", "{row}");
+        assert_eq!(row["jsonrpc_code"], Value::Null, "{row}");
+        assert_eq!(row["error_type"], Value::Null, "{row}");
+        assert_eq!(row["client_status"], 500, "{row}");
+        assert_eq!(row["upstream_status"], Value::Null, "{row}");
+    }
+}
+
 /// What the mock's authorization server was asked for, in order.
 async fn authorizations() -> Vec<Value> {
     http()
@@ -1628,6 +1823,13 @@ async fn an_expired_token_with_no_refresh_token_gives_a_link_not_a_400() {
     let (reply, said) = mcp.call_said("github_whoami").await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert!(said.contains("needs you to sign in again"), "{said}");
+    // The server never got the call: the failure is the gateway's.
+    let rows = wait_tool_calls(&env, 2).await;
+    let failed = rows.last().unwrap();
+    assert_eq!(failed["outcome"], "failure", "{failed}");
+    assert_eq!(failed["error_type"], "400", "{failed}");
+    assert_eq!(failed["client_status"], 200, "{failed}");
+    assert_eq!(failed["upstream_status"], Value::Null, "{failed}");
     let link = link_in(&said).unwrap_or_else(|| panic!("no link: {said}"));
     let (status, page) = anna.connect_via(link).await;
     assert_eq!(status, StatusCode::OK, "{page}");

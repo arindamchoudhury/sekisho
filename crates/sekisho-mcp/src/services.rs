@@ -18,14 +18,17 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData as McpError, ServerHandler};
+use sekisho_core::REQUEST_HEADER;
 use sekisho_core::subject_token::{self, Subject, SubjectCredential};
+use sekisho_hooks::calls::is_request_id;
+use sekisho_hooks::context::{RequestContext as ClientContext, request_context};
 use sekisho_hooks::mcp_guard::Caller;
 use sekisho_store::GatewaySecrets;
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
 
 use crate::check::check_connections;
-use crate::tools::{Call, Called, Tools};
+use crate::tools::{Call, Called, Tools, unknown_client};
 use crate::{McpState, exchange};
 
 /// Names the caller on a request to Sekisho's own MCP server.
@@ -53,6 +56,29 @@ fn subject_of(context: &RequestContext<RoleServer>) -> Result<Subject, McpError>
         .and_then(|parts| parts.extensions.get::<Subject>())
         .cloned()
         .ok_or_else(|| McpError::internal_error("the caller is not known", None))
+}
+
+/// What the request says about its client, for the records of the agent
+/// requests it leads to.
+fn client_of(context: &RequestContext<RoleServer>) -> ClientContext {
+    context
+        .extensions
+        .get::<http::request::Parts>()
+        .map_or_else(unknown_client, |parts| {
+            request_context(&parts.headers, &[], "mcp")
+        })
+}
+
+/// The request ID the public route gave this `tools/call` (D373): exactly one
+/// header, with an ID of the form Sekisho makes. An older gateway config
+/// sends none, and anything else is not an ID to record.
+fn tool_call_id(context: &RequestContext<RoleServer>) -> Option<String> {
+    let parts = context.extensions.get::<http::request::Parts>()?;
+    let mut values = parts.headers.get_all(REQUEST_HEADER).iter();
+    let (id, None) = (values.next()?.to_str().ok()?, values.next()) else {
+        return None;
+    };
+    is_request_id(id).then(|| id.to_owned())
 }
 
 impl Builtin {
@@ -161,6 +187,8 @@ impl ServerHandler for Builtin {
             tasks: context
                 .client_capabilities()
                 .is_some_and(|caps| caps.supports_tasks()),
+            parent: tool_call_id(&context),
+            client: client_of(&context),
         };
         let called = self
             .tools
@@ -183,7 +211,10 @@ impl ServerHandler for Builtin {
         context: RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, McpError> {
         let subject = subject_of(&context)?;
-        self.tools.task_get(&subject, &request.task_id).await
+        let client = client_of(&context);
+        self.tools
+            .task_get(&subject, &client, &request.task_id)
+            .await
     }
 
     async fn cancel_task(
@@ -192,7 +223,10 @@ impl ServerHandler for Builtin {
         context: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
         let subject = subject_of(&context)?;
-        self.tools.task_cancel(&subject, &request.task_id).await
+        let client = client_of(&context);
+        self.tools
+            .task_cancel(&subject, &client, &request.task_id)
+            .await
     }
 
     async fn update_task(

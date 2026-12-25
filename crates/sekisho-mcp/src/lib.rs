@@ -39,7 +39,7 @@ pub struct McpState {
     pub public_url: Url,
     /// Where Sekisho itself answers: no server may be there.
     pub own: Arc<OwnAddresses>,
-    /// Where refusals are recorded; nothing is without it.
+    /// Where refusals and failed probes are recorded; nothing is without it.
     audit: Option<AuditWriter>,
     /// One dynamic registration at a time on this replica.
     registering: Arc<tokio::sync::Mutex<()>>,
@@ -64,7 +64,7 @@ impl McpState {
         }
     }
 
-    /// The same, recording what it refuses (D359).
+    /// The same, recording what it refuses (D359) and probes that fail.
     pub fn with_audit(mut self, audit: AuditWriter) -> Self {
         self.audit = Some(audit);
         self

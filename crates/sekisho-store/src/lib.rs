@@ -80,7 +80,7 @@ pub use sessions::{
 pub use setup_links::{SETUP_LINK_LIFETIME, SetupClaim};
 pub use signing_keys::{KEY_LEAD, KEY_ROTATION, KEY_TAIL};
 pub use tool_grants::{
-    Decided, Grant, GrantState, ProbeTarget, ProbedTool, ProbedTools, ToolAccess, ToolDef,
+    Decided, Grant, GrantRef, GrantState, ProbeTarget, ProbedTool, ProbedTools, ToolAccess, ToolDef,
 };
 pub use users::{Confirmation, LOCAL_CONNECTOR, SignIn, SignInOutcome, User, UserAccess};
 

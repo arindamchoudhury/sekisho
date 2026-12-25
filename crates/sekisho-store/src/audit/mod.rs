@@ -9,11 +9,13 @@
 //! - [`AuditWriter`] takes the records of the hooks, which have no
 //!   transaction to share and must not wait for the database: a bounded
 //!   queue, batches, retries for 30 s, and a count of what was lost, itself
-//!   recorded once the database is back.
+//!   recorded once the database is back. MCP tool calls and agent calls
+//!   ([`ToolCall`]) go through it too.
 //!
 //! Nothing here updates or deletes a row. The tables refuse it (migration
 //! 0026), and retention drops whole monthly partitions.
 
+mod calls;
 mod partitions;
 mod writer;
 
@@ -23,6 +25,7 @@ use sqlx::{PgConnection, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub use calls::{CallKind, ToolCall, mcp_outcome};
 pub use writer::{AuditWriter, QUEUE_CAPACITY, WriterOptions};
 
 use crate::Result;
@@ -95,6 +98,9 @@ pub async fn record_collapsed_with_id(
 /// PostgreSQL takes 65,535 parameters in one statement and a row uses 32.
 /// A row whose ID and time are already there is skipped.
 pub(crate) async fn insert_rows(conn: &mut PgConnection, rows: &[Row<'_>]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
     let mut query = QueryBuilder::<Postgres>::new(
         "insert into audit_events (id, occurred_at, schema_version, event, outcome, reason, \
          actor_kind, actor_id, actor_name, on_behalf_of_id, on_behalf_of_name, \

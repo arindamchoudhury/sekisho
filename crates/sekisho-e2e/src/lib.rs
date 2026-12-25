@@ -443,6 +443,68 @@ pub async fn wait_model_calls(env: &str, n: usize) -> Vec<Value> {
     }
 }
 
+/// The MCP tool calls and agent calls recorded in `env`, oldest first, once
+/// there are `n`: a tool call is recorded when its stream has ended.
+pub async fn wait_tool_calls(env: &str, n: usize) -> Vec<Value> {
+    let started = Instant::now();
+    loop {
+        let calls = rows("tool_calls", "environment_name", env);
+        if calls.len() >= n {
+            return calls;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{} of {n} calls recorded: {calls:#?}",
+            calls.len()
+        );
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// The audit events `event` of `env`, oldest first, once there are `n`.
+/// Refusals are written within the minute that identical ones are collapsed
+/// for.
+pub async fn wait_audit_events(env: &str, event: &str, n: usize) -> Vec<Value> {
+    let started = Instant::now();
+    loop {
+        let mut found = audit_rows("environment_name", env);
+        found.retain(|row| row["event"] == event);
+        if found.len() >= n {
+            return found;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(90),
+            "{} of {n} {event} events of {env}: {:#?}",
+            found.len(),
+            audit_rows("environment_name", env)
+        );
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Checks that `marker` is nowhere in Sekisho's database, while `there` is:
+/// the check is not vacuous.
+pub fn assert_nowhere_in_the_database(marker: &str, there: &str) {
+    let dump = compose_output(&[
+        "exec",
+        "-T",
+        "postgres",
+        "pg_dump",
+        "-U",
+        "postgres",
+        "--data-only",
+        "postgres",
+    ]);
+    assert!(dump.contains(there), "the dump has no {there}");
+    // Bytes are dumped as hex.
+    let hex: String = marker.bytes().map(|b| format!("{b:02x}")).collect();
+    let found: Vec<&str> = dump
+        .lines()
+        .filter(|line| line.contains(marker) || line.contains(&hex))
+        .collect();
+    assert!(found.is_empty(), "{marker} was kept: {found:#?}");
+}
+
 /// The rows of `table` whose `column` is `of`, oldest first, as JSON.
 fn rows(table: &str, column: &str, of: &str) -> Vec<Value> {
     assert!(

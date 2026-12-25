@@ -9,7 +9,7 @@ use sekisho_gateway::{
 };
 use serde_json::{Value, json};
 
-const REMOVED: [&str; 21] = [
+const REMOVED: [&str; 22] = [
     "authorization",
     "x-api-key",
     "api-key",
@@ -31,6 +31,7 @@ const REMOVED: [&str; 21] = [
     "x-sekisho-mcp",
     "x-sekisho-instructions",
     "x-sekisho-mcp-tools",
+    "x-sekisho-request",
 ];
 
 fn card(name: &str) -> Value {
@@ -299,13 +300,59 @@ fn every_call_route_passes_the_caller_token_the_hooks_send_and_none_otherwise() 
                 .contains(&json!("x-sekisho-caller")),
             "{name}"
         );
-        // Asked for without a default, so it is absent when the hook sends none.
+        // Null when the hook sends none, which `set` can't make a header of:
+        // it removes the client's. Without the default the gateway would log
+        // an error for each such call.
         assert_eq!(
             call["policies"]["extAuthz"]["protocol"]["http"]["metadata"]["caller"],
-            "response.headers[\"x-sekisho-caller\"]",
+            "default(response.headers[\"x-sekisho-caller\"], null)",
             "{name}"
         );
     }
+}
+
+/// D372: the ID the hook recorded the call under goes to the guard, which
+/// writes the call's end with it, and proves itself with the charge secret.
+/// An older hook sends none, which must not fail the call.
+#[test]
+fn the_guard_of_a_call_route_is_told_the_calls_id() {
+    let doc = rendered(one());
+    let policies = &route(&doc, "a2a.data-team.weather")["policies"];
+    assert_eq!(
+        policies["extAuthz"]["protocol"]["http"]["metadata"]["request"],
+        "default(response.headers[\"x-sekisho-request\"], \"\")"
+    );
+    assert_eq!(
+        policies["extProc"]["requestAttributes"],
+        json!({
+            "request": "default(extauthz.request, \"\")",
+            "secret": "\"test-charge-secret\"",
+        })
+    );
+    // The agent isn't told it.
+    let transformation = &policies["transformations"]["request"];
+    assert!(transformation["set"].get("x-sekisho-request").is_none());
+    assert!(
+        transformation["remove"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("x-sekisho-request"))
+    );
+}
+
+/// A card's hook answers neither who calls nor a request ID, so the gateway
+/// asks for neither: it logs an error for each expression that finds nothing.
+#[test]
+fn a_card_route_asks_for_no_caller_and_no_request_id() {
+    let doc = rendered(one());
+    let policies = &route(&doc, "a2a.data-team.weather.card")["policies"];
+    let metadata = policies["extAuthz"]["protocol"]["http"]["metadata"]
+        .as_object()
+        .unwrap();
+    let mut asked: Vec<_> = metadata.keys().map(String::as_str).collect();
+    asked.sort_unstable();
+    assert_eq!(asked, ["key", "person", "session", "tool", "tool_version"]);
+    assert!(policies.get("extProc").is_none());
 }
 
 #[test]

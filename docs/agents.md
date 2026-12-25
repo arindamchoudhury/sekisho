@@ -287,9 +287,11 @@ may not use themselves, when a key of the agent is in one.
 
 Each tool request (`tool_grant.requested`), approval (`tool_grant.approved`),
 refusal (`tool_grant.refused`), revocation (`tool_grant.revoked`), grant found
-stale (`tool_grant.stale`, for an MCP tool or an A2A agent's `*`, once when it goes stale), tool first seen read-only (`tool.first_seen_read_only`, which names the entry and the tool only)
-and failed probe (`tool_probe.failed`) is one too, naming the entry, and the agent and the tool where they apply and, for a decision, who made it; no event holds a header or a
+stale (`tool_grant.stale`, for an MCP tool or an A2A agent's `*`, once when it goes stale)
+and tool first seen read-only (`tool.first_seen_read_only`, which names the entry and the tool only) is one too, naming the entry, and the agent and the tool where they apply and, for a decision, who made it; no event holds a header or a
 credential. A repeated request, an approval of a grant that is approved and fresh, and a revocation of one that is gone write nothing.
+A failed probe (`tool_probe.failed`) is an [audit record](audit.md#what-is-recorded) in the
+database, naming the server, with one word for why; the server's log says more in a warning.
 
 Each grant, take, disable, enable, link change, description change, budget
 change, key suspend or resume, and each time an agent joins or leaves a group

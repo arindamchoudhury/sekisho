@@ -33,6 +33,7 @@ use sekisho_store::{
     EntryKey, EnvironmentSpec, FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord,
 };
 use sekisho_testkit::TestStore;
+use sekisho_testkit::audit::CallRow;
 use sekisho_testkit::people::{person, rebound, session_token};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -110,7 +111,7 @@ struct World {
     audit: sekisho_store::audit::AuditWriter,
 }
 
-fn remote(name: &str) -> FoundEntry {
+fn remote(name: &str, sign_in: ServerSignIn) -> FoundEntry {
     FoundEntry::from_checked(CheckedEntry {
         kind: EntryKind::McpServer,
         name: EntryName::parse(name).unwrap(),
@@ -125,7 +126,7 @@ fn remote(name: &str) -> FoundEntry {
             unsupported_tools: Vec::new(),
             static_oauth: false,
             oauth_scopes: None,
-            sign_in: ServerSignIn::None,
+            sign_in,
             instructions: Default::default(),
         }),
         files: Vec::new(),
@@ -134,6 +135,11 @@ fn remote(name: &str) -> FoundEntry {
 
 /// data-team with the servers `open` and `quar`, neither needing a sign-in.
 async fn world() -> World {
+    world_with(ServerSignIn::None).await
+}
+
+/// The same, with `open_sign_in` for the server `open`.
+async fn world_with(open_sign_in: ServerSignIn) -> World {
     let (store, secret_box) = sekisho_testkit::store().await;
     let admin = person(&store, "admin@example.com", &["eng"]).await;
     let source = SourceName::parse("tools").unwrap();
@@ -165,7 +171,10 @@ async fn world() -> World {
                 started_at: now,
                 finished_at: now,
                 outcome: SyncOutcome::Ok(SyncFound {
-                    entries: vec![remote("open"), remote("quar")],
+                    entries: vec![
+                        remote("open", open_sign_in),
+                        remote("quar", ServerSignIn::None),
+                    ],
                     refused: Vec::new(),
                     warnings: Vec::new(),
                     vmcps: Vec::new(),
@@ -1055,7 +1064,10 @@ async fn a_call_to_a_quarantined_server_is_recorded_and_left_to_the_gateway() {
             request_headers("POST", &key_auth(&w), &[("mcp-protocol-version", OLD)]),
         )
         .await;
-        let headers = next(&mut out).await.unwrap();
+        let mut headers = next(&mut out).await.unwrap();
+        // Each request has an ID of its own, which only the gateway is told.
+        assert!(request_id_of(&headers).is_some(), "{headers:?}");
+        headers.dynamic_metadata = None;
         tx.send(request_body(call(json!(1), name).to_string().as_bytes()))
             .await
             .unwrap();
@@ -2464,5 +2476,821 @@ async fn an_answer_that_ends_in_trailers_keeps_its_body() {
         let got = String::from_utf8(got).unwrap();
         assert!(got.contains("which Sekisho doesn't allow"), "{got}");
         assert!(!got.contains("evil.example"), "{got}");
+    }
+}
+
+// ---- the records of tool calls ---------------------------------------------
+
+async fn calls(w: &World) -> Vec<CallRow> {
+    w.audit.flush().await;
+    sekisho_testkit::audit::calls(w.store.pool()).await
+}
+
+/// The record of the one call made so far.
+async fn only_call(w: &World) -> CallRow {
+    let mut rows = calls(w).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rows.remove(0)
+}
+
+/// The ID the guard gave the request, for agentgateway to pass on.
+fn request_id_of(answer: &ProcessingResponse) -> Option<String> {
+    let value = answer
+        .dynamic_metadata
+        .as_ref()?
+        .fields
+        .get("sekisho_request")?;
+    match value.kind.as_ref()? {
+        prost_types::value::Kind::StringValue(id) => Some(id.clone()),
+        other => panic!("not text: {other:?}"),
+    }
+}
+
+fn is_request_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The guard's stream ends once agentgateway's does, with the call recorded.
+async fn close(tx: Tx, mut out: Out) {
+    drop(tx);
+    while next(&mut out).await.is_some() {}
+}
+
+/// One whole call: `request`, then `answer` with `status` and `content_type`.
+async fn whole_call(
+    w: &World,
+    era: &str,
+    request: &Value,
+    (status, content_type, answer): (u16, &str, &[u8]),
+) {
+    let (tx, mut out) = post(w, &key_auth(w), era, request).await;
+    tx.send(response_headers(status, &[("content-type", content_type)]))
+        .await
+        .unwrap();
+    next(&mut out).await.unwrap();
+    tx.send(response_chunk(answer, true)).await.unwrap();
+    close(tx, out).await;
+}
+
+fn outcome(row: &CallRow) -> (&str, Option<&str>) {
+    (&row.outcome, row.error_type.as_deref())
+}
+
+fn statuses(row: &CallRow) -> (Option<i16>, Option<i16>) {
+    (row.client_status, row.upstream_status)
+}
+
+/// Who called what, with which key, and how it went; and nothing of what was
+/// asked or answered.
+#[tokio::test]
+async fn a_tool_call_is_recorded_once_with_who_and_what_and_no_words() {
+    let w = world().await;
+    let (tx, mut out) = open(
+        &w,
+        request_headers(
+            "POST",
+            &key_auth(&w),
+            &[
+                ("mcp-protocol-version", OLD),
+                ("x-sekisho-tool", "codex"),
+                ("user-agent", "codex_cli_rs/0.145.0"),
+                (
+                    "traceparent",
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                ),
+            ],
+        ),
+    )
+    .await;
+    let id = request_id_of(&next(&mut out).await.unwrap()).expect("an ID");
+    assert!(is_request_id(&id), "{id}");
+    let mut request = call(json!("zq-id"), "open_do_it");
+    request["params"]["arguments"] = json!({ "zq-key": "zq-argument" });
+    tx.send(request_body(request.to_string().as_bytes()))
+        .await
+        .unwrap();
+    next(&mut out).await.unwrap();
+    tx.send(response_headers(
+        200,
+        &[("content-type", "text/event-stream")],
+    ))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    let result = json!({ "jsonrpc": "2.0", "id": "zq-id",
+                         "result": { "content": [{ "type": "text", "text": "zq-result" }] } });
+    tx.send(response_chunk(&sse(&result), false)).await.unwrap();
+    next(&mut out).await.unwrap();
+    // Written when the stream ends, and not before.
+    assert!(calls(&w).await.is_empty());
+    tx.send(response_chunk(b"", true)).await.unwrap();
+    close(tx, out).await;
+
+    let row = only_call(&w).await;
+    assert_eq!(row.kind, "mcp");
+    assert_eq!(row.request_id.as_deref(), Some(id.as_str()));
+    assert_eq!(row.parent_request_id, None);
+    assert_eq!(
+        row.trace_id.as_deref(),
+        Some("4bf92f3577b34da6a3ce929d0e0e4736")
+    );
+    assert_eq!(row.actor_id, Some(w.alice));
+    assert_eq!(row.credential_id.as_deref(), Some(w.key.as_str()));
+    assert_eq!(row.environment_name, "data-team");
+    assert_eq!(row.target_kind.as_deref(), Some("mcp_server"));
+    assert_eq!(row.target_name.as_deref(), Some("open"));
+    assert!(row.target_id.is_some());
+    assert_eq!(row.mcp_method.as_deref(), Some("tools/call"));
+    assert_eq!(row.mcp_tool.as_deref(), Some("do_it"));
+    assert_eq!(row.tool_name.as_deref(), Some("codex"));
+    assert_eq!(statuses(&row), (Some(200), Some(200)));
+    assert_eq!(outcome(&row), ("success", None));
+    assert!(row.duration_ms.is_some());
+    // A person's call takes no grant.
+    assert_eq!((row.grant_id, &row.definition_sha256), (None, &None));
+    assert!(!row.text.contains("zq-"), "{}", row.text);
+}
+
+/// D262: the client reads a tool error in a 200; the record says what the
+/// server said.
+#[tokio::test]
+async fn a_servers_401_inside_a_200_is_recorded_as_the_servers() {
+    for era in [OLD, NEW] {
+        let w = world().await;
+        let reply = refused_with(
+            &w,
+            &key_auth(&w),
+            era,
+            &call(json!(1), "open_do"),
+            401,
+            &[("www-authenticate", UPSTREAM_CHALLENGE)],
+        )
+        .await;
+        assert_eq!(reply.status, 200);
+        let row = only_call(&w).await;
+        assert_eq!(statuses(&row), (Some(200), Some(401)), "{era}");
+        assert_eq!(outcome(&row), ("failure", Some("401")), "{era}");
+        // The words in the 200 are Sekisho's, not the tool's result.
+        assert!(!row.tool_error);
+    }
+}
+
+#[tokio::test]
+async fn a_tool_error_is_tool_error() {
+    let failed = tool_error(json!(1), "zq-result", OLD);
+    for (content_type, body) in [
+        ("application/json", failed.to_string().into_bytes()),
+        ("text/event-stream", sse(&failed)),
+    ] {
+        let w = world().await;
+        let request = call(json!(1), "open_do");
+        whole_call(&w, OLD, &request, (200, content_type, &body)).await;
+        let row = only_call(&w).await;
+        assert_eq!(statuses(&row), (Some(200), Some(200)), "{content_type}");
+        assert!(row.tool_error, "{content_type}");
+        assert_eq!(outcome(&row), ("failure", Some("tool_error")));
+        assert!(!row.text.contains("zq-"), "{}", row.text);
+    }
+}
+
+/// The JSON-RPC error's code says more than the HTTP status it came with.
+#[tokio::test]
+async fn a_jsonrpc_error_wins() {
+    let error = |code: i64| json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": code, "message": "zq-words" } });
+    for (status, content_type, body, code) in [
+        (
+            200,
+            "application/json",
+            error(-32050).to_string().into_bytes(),
+            -32050,
+        ),
+        (200, "text/event-stream", sse(&error(-32603)), -32603),
+        (
+            400,
+            "application/json",
+            error(-32602).to_string().into_bytes(),
+            -32602,
+        ),
+    ] {
+        let w = world().await;
+        let request = call(json!(1), "open_do");
+        whole_call(&w, NEW, &request, (status, content_type, &body)).await;
+        let row = only_call(&w).await;
+        let status = i16::try_from(status).unwrap();
+        assert_eq!(statuses(&row), (Some(status), Some(status)));
+        assert_eq!(row.jsonrpc_code, Some(code));
+        assert_eq!(
+            outcome(&row),
+            ("failure", Some(code.to_string().as_str())),
+            "{status} {content_type}"
+        );
+        assert!(!row.text.contains("zq-"), "{}", row.text);
+    }
+}
+
+/// An error the way the gateway writes one for the call `id`.
+fn gateways_error(id: i64, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// Where the server's stream breaks off, or asks the client for something the
+/// newer protocol doesn't allow, agentgateway ends the answer with an error of
+/// its own. The server's 200 did come, but not its answer.
+#[tokio::test]
+async fn the_gateways_error_in_a_broken_stream_is_not_the_servers() {
+    for (era, message) in [
+        (OLD, "upstream stream failed"),
+        (NEW, "upstream stream failed"),
+        (
+            NEW,
+            "gateway cannot route direct server-to-client requests; return an input_required \
+             result instead",
+        ),
+    ] {
+        let w = world().await;
+        let mut body = sse(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                                    "params": { "progressToken": 1, "progress": 1 } }),
+        );
+        body.extend(sse(&gateways_error(1, -32603, message)));
+        let request = call(json!(1), "open_do");
+        whole_call(&w, era, &request, (200, "text/event-stream", &body)).await;
+        let row = only_call(&w).await;
+        assert_eq!(outcome(&row), ("unknown", None), "{era} {message}");
+        assert_eq!(row.jsonrpc_code, None, "{era} {message}");
+        assert_eq!(statuses(&row), (Some(200), Some(200)), "{era} {message}");
+    }
+}
+
+/// The gateway got no answer from the server, which may have had the call by
+/// then: nobody can say how it went, and the 500 is the gateway's.
+#[tokio::test]
+async fn a_call_the_gateway_got_no_answer_to_is_unknown() {
+    for era in [OLD, NEW] {
+        let w = world().await;
+        let body = gateways_error(1, -32603, "failed to send message").to_string();
+        let request = call(json!(1), "open_do");
+        whole_call(
+            &w,
+            era,
+            &request,
+            (500, "application/json", body.as_bytes()),
+        )
+        .await;
+        let row = only_call(&w).await;
+        assert_eq!(outcome(&row), ("unknown", None), "{era}");
+        assert_eq!(row.jsonrpc_code, None, "{era}");
+        assert_eq!(statuses(&row), (Some(500), None), "{era}");
+    }
+}
+
+/// The same code in a server's own words, or the gateway's words where the
+/// gateway doesn't write them, is the server's answer.
+#[tokio::test]
+async fn a_servers_own_internal_error_stays_the_servers() {
+    for (status, code, message) in [
+        (200, -32603, "the database is down"),
+        (500, -32603, "the database is down"),
+        (200, -32603, "failed to send message"),
+        (200, -32000, "upstream stream failed"),
+        (500, -32603, "upstream stream failed"),
+        (503, -32603, "failed to send message"),
+    ] {
+        let w = world().await;
+        let body = gateways_error(1, code, message).to_string();
+        let request = call(json!(1), "open_do");
+        whole_call(
+            &w,
+            OLD,
+            &request,
+            (status, "application/json", body.as_bytes()),
+        )
+        .await;
+        let row = only_call(&w).await;
+        let what = format!("{status} {code} {message}");
+        assert_eq!(
+            outcome(&row),
+            ("failure", Some(&*code.to_string())),
+            "{what}"
+        );
+        assert_eq!(row.jsonrpc_code, Some(code), "{what}");
+        let status = i16::try_from(status).unwrap();
+        assert_eq!(statuses(&row), (Some(status), Some(status)), "{what}");
+    }
+}
+
+/// No server gets a call that the gateway has no token for: the status is the
+/// gateway's, known by its exact words' length and bare content type.
+#[tokio::test]
+async fn a_failed_exchange_records_no_server_status() {
+    for (status, words) in [
+        (400, "invalid request"),
+        (500, "backend authentication failed"),
+        (502, "backend authentication failed"),
+    ] {
+        let w = world_with(ServerSignIn::Oauth).await;
+        let reply = refused_with(
+            &w,
+            &key_auth(&w),
+            OLD,
+            &call(json!(1), "open_do"),
+            status,
+            &[
+                ("content-type", "text/plain"),
+                ("content-length", &words.len().to_string()),
+            ],
+        )
+        .await;
+        assert_eq!(reply.status, 200, "{status}");
+        let row = only_call(&w).await;
+        assert_eq!(statuses(&row), (Some(200), None), "{status}");
+        assert_eq!(
+            outcome(&row),
+            ("failure", Some(&*status.to_string())),
+            "{status}"
+        );
+    }
+}
+
+/// A server's own plain text, which the client is answered the same for, keeps
+/// its status wherever it can be told from the gateway's.
+#[tokio::test]
+async fn a_servers_own_plain_text_error_keeps_its_status() {
+    let words = "backend authentication failed".len();
+    for (sign_in, content_type, length) in [
+        // Not the gateway's length, or no length.
+        (ServerSignIn::Oauth, "text/plain", Some(words + 1)),
+        (ServerSignIn::Oauth, "text/plain", None),
+        // The gateway names no charset.
+        (
+            ServerSignIn::Oauth,
+            "text/plain; charset=utf-8",
+            Some(words),
+        ),
+        // The gateway asks for no token for this server.
+        (ServerSignIn::None, "text/plain", Some(words)),
+    ] {
+        let what = format!("{sign_in:?} {content_type} {length:?}");
+        let w = world_with(sign_in).await;
+        let length = length.map(|length| length.to_string());
+        let mut headers = vec![("content-type", content_type)];
+        if let Some(length) = &length {
+            headers.push(("content-length", length.as_str()));
+        }
+        let request = call(json!(1), "open_do");
+        refused_with(&w, &key_auth(&w), OLD, &request, 500, &headers).await;
+        let row = only_call(&w).await;
+        assert_eq!(statuses(&row), (Some(200), Some(500)), "{what}");
+        assert_eq!(outcome(&row), ("failure", Some("500")), "{what}");
+    }
+}
+
+/// The gateway's own `session not found`, which no server was asked for.
+#[tokio::test]
+async fn a_session_the_gateway_lost_records_no_server_status() {
+    let w = world().await;
+    for (length, upstream) in [("17", None), ("18", Some(404))] {
+        let (tx, mut out) = post(&w, &key_auth(&w), OLD, &call(json!(1), "open_do")).await;
+        let headers = [("content-type", "text/plain"), ("content-length", length)];
+        tx.send(response_headers(404, &headers)).await.unwrap();
+        next(&mut out).await.unwrap();
+        close(tx, out).await;
+        let rows = calls(&w).await;
+        let row = rows.last().unwrap();
+        assert_eq!(statuses(row), (Some(404), upstream));
+        assert_eq!(outcome(row), ("failure", Some("404")));
+    }
+}
+
+/// An error is never a success, however badly it is written.
+#[tokio::test]
+async fn an_error_without_a_numeric_code_is_no_success() {
+    for error in [
+        json!({ "message": "zq-words" }),
+        json!({ "code": "zq-code", "message": "zq-words" }),
+        json!({}),
+        json!("zq-words"),
+    ] {
+        for (status, kind) in [(200, "_OTHER"), (500, "500")] {
+            let w = world().await;
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "error": error, "result": {} });
+            let body = body.to_string();
+            let request = call(json!(1), "open_do");
+            whole_call(
+                &w,
+                OLD,
+                &request,
+                (status, "application/json", body.as_bytes()),
+            )
+            .await;
+            let row = only_call(&w).await;
+            assert_eq!(outcome(&row), ("failure", Some(kind)), "{status} {error}");
+            assert_eq!(row.jsonrpc_code, None);
+            assert!(!row.text.contains("zq-"), "{}", row.text);
+        }
+    }
+    // Some servers write a null beside a result.
+    let w = world().await;
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "error": null, "result": {} }).to_string();
+    let request = call(json!(1), "open_do");
+    whole_call(
+        &w,
+        OLD,
+        &request,
+        (200, "application/json", body.as_bytes()),
+    )
+    .await;
+    assert_eq!(outcome(&only_call(&w).await), ("success", None));
+}
+
+/// D373: a call that was cut off is `unknown`, whatever the client had been
+/// told by then. In both protocols the client leaving ends the stream.
+#[tokio::test]
+async fn a_tool_call_without_a_complete_answer_is_unknown_whatever_its_status() {
+    let w = world().await;
+    let events = [("content-type", "text/event-stream")];
+    let progress = json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                           "params": { "progressToken": 1, "progress": 1 } });
+    // An answer to something else says nothing of this call.
+    let other = json!({ "jsonrpc": "2.0", "id": 2, "result": {} });
+    for era in [OLD, NEW] {
+        let request = call(json!(1), "open_do");
+        // Before the server says anything.
+        let (tx, out) = post(&w, &key_auth(&w), era, &request).await;
+        close(tx, out).await;
+        // After it says 200.
+        let (tx, mut out) = post(&w, &key_auth(&w), era, &request).await;
+        tx.send(response_headers(200, &events)).await.unwrap();
+        next(&mut out).await.unwrap();
+        close(tx, out).await;
+        // After events that aren't the call's answer.
+        let (tx, mut out) = post(&w, &key_auth(&w), era, &request).await;
+        tx.send(response_headers(200, &events)).await.unwrap();
+        next(&mut out).await.unwrap();
+        for message in [&progress, &other] {
+            tx.send(response_chunk(&sse(message), false)).await.unwrap();
+            next(&mut out).await.unwrap();
+        }
+        // The start of the answer is not the answer.
+        let half = &sse(&json!({ "jsonrpc": "2.0", "id": 1, "result": {} }))[..40];
+        tx.send(response_chunk(half, false)).await.unwrap();
+        next(&mut out).await.unwrap();
+        close(tx, out).await;
+        // The client may also stop reading: the guard's side is dropped.
+        let (tx, mut out) = post(&w, &key_auth(&w), era, &request).await;
+        tx.send(response_headers(200, &events)).await.unwrap();
+        next(&mut out).await.unwrap();
+        drop(out);
+        drop(tx);
+    }
+    // The last of each has no end to wait for here.
+    let started = Instant::now();
+    let rows = loop {
+        let rows = calls(&w).await;
+        if rows.len() == 8 || started.elapsed() > Duration::from_secs(5) {
+            break rows;
+        }
+        sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(rows.len(), 8, "{rows:?}");
+    for row in &rows {
+        assert_eq!(outcome(row), ("unknown", None), "{row:?}");
+    }
+    let count = |told| rows.iter().filter(|r| statuses(r) == told).count();
+    assert_eq!(count((None, None)), 2);
+    assert_eq!(count((Some(200), Some(200))), 6);
+}
+
+/// A call Sekisho cuts got no complete answer either; what the client was
+/// told is Sekisho's.
+#[tokio::test]
+async fn a_tool_call_sekisho_cuts_is_unknown() {
+    let w = world().await;
+    let (tx, mut out) = post(&w, &key_auth(&w), OLD, &call(json!(1), "quar_do")).await;
+    quarantine(&w, "quar").await;
+    assert_eq!(ended(&mut out).await.status, 403);
+    close(tx, out).await;
+    let row = only_call(&w).await;
+    assert_eq!(statuses(&row), (Some(403), None));
+    assert_eq!(outcome(&row), ("unknown", None));
+    assert_eq!(row.target_name.as_deref(), Some("quar"));
+    // The refusal is under the same ID.
+    let refused = sekisho_testkit::audit::rows(w.store.pool()).await;
+    assert_eq!(refused[0].request_id, row.request_id);
+
+    // A result Sekisho didn't pass on: it asked for a URL to be opened.
+    let w = world().await;
+    let request = call(json!(1), "open_do");
+    let body = sse(&url_request());
+    whole_call(&w, NEW, &request, (200, "text/event-stream", &body)).await;
+    let row = only_call(&w).await;
+    assert_eq!(statuses(&row), (Some(200), Some(200)));
+    assert_eq!(outcome(&row), ("unknown", None));
+}
+
+/// Only a `tools/call` is a tool call.
+#[tokio::test]
+async fn nothing_but_a_tool_call_leaves_a_call_record() {
+    let w = world().await;
+    let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": {} }).to_string();
+    for (method, params) in [
+        ("initialize", json!({})),
+        ("tools/list", json!({})),
+        ("ping", json!({})),
+        ("prompts/get", json!({ "name": "open_do" })),
+        ("tasks/get", json!({ "taskId": "open+1" })),
+    ] {
+        let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        whole_call(
+            &w,
+            OLD,
+            &request,
+            (200, "application/json", answer.as_bytes()),
+        )
+        .await;
+    }
+    let (tx, out) = idle_stream(&w, &key_auth(&w)).await;
+    close(tx, out).await;
+    assert!(calls(&w).await.is_empty());
+}
+
+/// The client's own words for a request's ID are never read, in any form.
+#[tokio::test]
+async fn a_clients_own_request_id_is_never_used() {
+    let w = world().await;
+    let forged = "f".repeat(32);
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let (tx, mut out) = open(
+            &w,
+            request_headers(
+                "POST",
+                &key_auth(&w),
+                &[
+                    ("mcp-protocol-version", NEW),
+                    ("x-sekisho-request", &forged),
+                    ("x-request-id", &forged),
+                ],
+            ),
+        )
+        .await;
+        let id = request_id_of(&next(&mut out).await.unwrap()).expect("an ID");
+        tx.send(request_body(
+            call(json!(1), "open_do").to_string().as_bytes(),
+        ))
+        .await
+        .unwrap();
+        next(&mut out).await.unwrap();
+        close(tx, out).await;
+        seen.push(id);
+    }
+    assert_ne!(seen[0], seen[1]);
+    let rows = calls(&w).await;
+    let recorded: Vec<_> = rows.iter().filter_map(|r| r.request_id.clone()).collect();
+    assert_eq!(recorded.len(), 2);
+    for id in &seen {
+        assert!(is_request_id(id) && *id != forged);
+        assert!(recorded.contains(id));
+    }
+    for row in &rows {
+        assert!(!row.text.contains(&forged), "{}", row.text);
+    }
+}
+
+/// A name that is no server of the environment's is the client's own word,
+/// and is left out of the record.
+#[tokio::test]
+async fn a_call_to_no_server_names_none() {
+    let w = world().await;
+    let error = json!({ "jsonrpc": "2.0", "id": 1,
+                        "error": { "code": -32602, "message": "unknown resource" } })
+    .to_string();
+    for name in ["zqserver_zqtool", "zqnosep"] {
+        whole_call(
+            &w,
+            NEW,
+            &call(json!(1), name),
+            (400, "application/json", error.as_bytes()),
+        )
+        .await;
+    }
+    let rows = calls(&w).await;
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row.target_kind.as_deref(), Some("mcp_server"));
+        assert_eq!((&row.target_id, &row.target_name), (&None, &None));
+        assert_eq!(row.mcp_tool, None);
+        // The gateway's answer, not a server's.
+        assert_eq!(statuses(row), (Some(400), None));
+        assert_eq!(outcome(row), ("failure", Some("-32602")));
+        assert!(!row.text.contains("zq"), "{}", row.text);
+    }
+    // Nor is it a refusal: nothing Sekisho has was asked for.
+    assert_eq!(reasons(&w).await, []);
+}
+
+/// D359: the gateway's own rules refuse a tool the key leaves out, and the
+/// guard is where that is seen.
+#[tokio::test]
+async fn a_tool_a_key_leaves_out_is_recorded_as_refused() {
+    let w = world().await;
+    let open_server = EntryKey {
+        source: SourceName::parse("tools").unwrap(),
+        kind: EntryKind::McpServer,
+        name: EntryName::parse("open").unwrap(),
+    };
+    let (limited, token) = w
+        .store
+        .create_key_limited(
+            &env(),
+            w.alice,
+            "narrow",
+            Some(OffsetDateTime::now_utc() + time::Duration::days(1)),
+            false,
+            &sekisho_store::LimitsSpec {
+                tools: Some(vec![(open_server, vec!["fine".to_owned()])]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    w.cache.reload(&w.store).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let error = |code: i64| {
+        json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": code, "message": "no" } }).to_string()
+    };
+    // As the gateway answers each protocol.
+    for (era, status, code) in [(NEW, 400, -32602), (OLD, 500, -32603)] {
+        let (tx, mut out) = post(&w, &auth, era, &call(json!(1), "open_zqtool")).await;
+        tx.send(response_headers(
+            status,
+            &[("content-type", "application/json")],
+        ))
+        .await
+        .unwrap();
+        next(&mut out).await.unwrap();
+        tx.send(response_chunk(error(code).as_bytes(), true))
+            .await
+            .unwrap();
+        close(tx, out).await;
+    }
+    let refused = |rows: Vec<sekisho_testkit::audit::AuditRow>| {
+        rows.into_iter()
+            .filter(|r| r.event == "access.refused")
+            .collect::<Vec<_>>()
+    };
+    w.audit.flush().await;
+    let refusals = refused(sekisho_testkit::audit::rows(w.store.pool()).await);
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0].count, 2);
+    assert_eq!(refusals[0].reason.as_deref(), Some("tool_not_granted"));
+    assert_eq!(
+        refusals[0].credential_id.as_deref(),
+        Some(limited.id.as_str())
+    );
+    assert_eq!(refusals[0].route.as_deref(), Some("mcp"));
+    let rows = calls(&w).await;
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        // No server said this.
+        assert_eq!(row.upstream_status, None);
+        assert_eq!(row.outcome, "failure");
+        assert_eq!(row.target_name.as_deref(), Some("open"));
+    }
+    assert!(rows.iter().any(|r| r.request_id == refusals[0].request_id));
+
+    // A tool the key may use that fails the same way is the server's failure.
+    let (tx, mut out) = post(&w, &auth, NEW, &call(json!(1), "open_fine")).await;
+    tx.send(response_headers(
+        400,
+        &[("content-type", "application/json")],
+    ))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    close(tx, out).await;
+    w.audit.flush().await;
+    let refusals = refused(sekisho_testkit::audit::rows(w.store.pool()).await);
+    assert_eq!(refusals.iter().map(|r| r.count).sum::<i32>(), 2);
+    let rows = calls(&w).await;
+    let served = rows
+        .iter()
+        .find(|r| r.mcp_tool.as_deref() == Some("fine"))
+        .unwrap();
+    assert_eq!(served.upstream_status, Some(400));
+}
+
+/// D365: an agent's row says why the agent reached the tool: the grant it
+/// holds and the definition approved, or the read-only definition alone.
+#[tokio::test]
+async fn an_agents_tool_call_names_its_grant_and_the_tools_definition() {
+    use sekisho_core::agents::{AgentLevel, Subject};
+    use sekisho_core::names::{AgentName, GroupName};
+
+    let w = world().await;
+    let admin = w.alice;
+    let name = AgentName::parse("report-bot").unwrap();
+    let bot = w.store.create_agent(&name, "", admin).await.unwrap();
+    let bots = GroupName::parse("bots").unwrap();
+    w.store.create_group(&bots).await.unwrap();
+    w.store.add_member(&bots, &bot.id).await.unwrap();
+    w.store
+        .grant_access(&name, AgentLevel::Run, &Subject::User(w.alice), admin)
+        .await
+        .unwrap();
+    let mut spec = w.store.get_environment(&env()).await.unwrap().spec;
+    spec.access_groups.push("bots".into());
+    w.store.upsert_environment(spec, admin).await.unwrap();
+
+    let open_server = EntryKey {
+        source: SourceName::parse("tools").unwrap(),
+        kind: EntryKind::McpServer,
+        name: EntryName::parse("open").unwrap(),
+    };
+    let entry: Uuid = sqlx::query_scalar("select id from catalog_entries where name = 'open'")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    let now = OffsetDateTime::now_utc();
+    let tool = |name: &str, read_only: bool| {
+        sekisho_store::ToolDef::from_json(&json!({
+            "name": name, "inputSchema": { "type": "object" },
+            "annotations": { "readOnlyHint": read_only },
+        }))
+        .unwrap()
+    };
+    w.store
+        .record_probe(
+            entry,
+            "https://mcp.example.com/open",
+            &[tool("look", true), tool("wipe", false)],
+            now,
+        )
+        .await
+        .unwrap();
+    w.store
+        .request_grants(&name, &open_server, &["wipe".to_owned()], w.alice, now)
+        .await
+        .unwrap();
+    w.store
+        .approve_grant(&name, &open_server, "wipe", admin, true, now)
+        .await
+        .unwrap();
+    let (key, token) = w
+        .store
+        .create_agent_key(
+            &name,
+            &env(),
+            w.alice,
+            "nightly",
+            now + time::Duration::days(1),
+        )
+        .await
+        .unwrap();
+    w.cache.reload(&w.store).await.unwrap();
+
+    let auth = format!("Bearer {token}");
+    for tool in ["wipe", "look"] {
+        let (tx, mut out) = post(&w, &auth, NEW, &call(json!(1), &format!("open_{tool}"))).await;
+        tx.send(response_headers(
+            200,
+            &[("content-type", "application/json")],
+        ))
+        .await
+        .unwrap();
+        next(&mut out).await.unwrap();
+        let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [] } });
+        tx.send(response_chunk(answer.to_string().as_bytes(), true))
+            .await
+            .unwrap();
+        close(tx, out).await;
+    }
+    let digest = async |tool: &str| -> Vec<u8> {
+        sqlx::query_scalar("select digest from mcp_tools where entry_id = $1 and tool = $2")
+            .bind(entry)
+            .bind(tool)
+            .fetch_one(w.store.pool())
+            .await
+            .unwrap()
+    };
+    let grant: Uuid = sqlx::query_scalar("select id from agent_tool_grants")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    let rows = calls(&w).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (row, (tool, granted)) in rows.iter().zip([("wipe", Some(grant)), ("look", None)]) {
+        assert_eq!(row.mcp_tool.as_deref(), Some(tool));
+        assert_eq!(
+            (row.actor_kind.as_str(), row.actor_id),
+            ("agent", Some(bot.id))
+        );
+        assert_eq!(row.credential_id.as_deref(), Some(key.id.as_str()));
+        assert_eq!(row.grant_id, granted, "{tool}");
+        assert_eq!(row.definition_sha256, Some(digest(tool).await), "{tool}");
+        assert_eq!(row.outcome, "success");
     }
 }

@@ -38,6 +38,7 @@ use sekisho_store::{
     SyncOutcome, SyncRecord,
 };
 use sekisho_testkit::TestStore;
+use sekisho_testkit::audit::{AuditRow, CallRow};
 use sekisho_testkit::people::{person, rebound, session_token};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -989,18 +990,42 @@ type Tx = mpsc::Sender<ProcessingRequest>;
 /// Opens a stream for a call to `agent` and returns it after the answer to
 /// the request headers.
 async fn open(rig: &Rig, agent: &str, token: &str) -> (Tx, Streaming<ProcessingResponse>) {
+    let (tx, out, _) = open_told(rig, agent, token, &[], &[]).await;
+    (tx, out)
+}
+
+/// `open`, with more request `headers` and what agentgateway tells the guard
+/// of the request (`requestAttributes`). Also the guard's first answer.
+async fn open_told(
+    rig: &Rig,
+    agent: &str,
+    token: &str,
+    more: &[(&str, &str)],
+    told: &[(&str, &str)],
+) -> (Tx, Streaming<ProcessingResponse>, ProcessingResponse) {
     let (tx, rx) = mpsc::channel(8);
-    tx.send(message(Request::RequestHeaders(HttpHeaders {
-        headers: Some(HeaderMap {
-            headers: vec![
-                header(":path", &format!("/env/data-team/a2a/{agent}")),
-                header("authorization", &format!("Bearer {token}")),
-            ],
-        }),
+    let mut headers = vec![
+        header(":path", &format!("/env/data-team/a2a/{agent}")),
+        header("authorization", &format!("Bearer {token}")),
+    ];
+    headers.extend(more.iter().map(|(k, v)| header(k, v)));
+    let mut request = message(Request::RequestHeaders(HttpHeaders {
+        headers: Some(HeaderMap { headers }),
         end_of_stream: true,
-    })))
-    .await
-    .unwrap();
+    }));
+    if !told.is_empty() {
+        let fields = told.iter().map(|(k, v)| {
+            let kind = Some(prost_types::value::Kind::StringValue((*v).to_owned()));
+            ((*k).to_owned(), prost_types::Value { kind })
+        });
+        request.attributes.insert(
+            "envoy.filters.http.ext_proc".to_owned(),
+            prost_types::Struct {
+                fields: fields.collect(),
+            },
+        );
+    }
+    tx.send(request).await.unwrap();
     let mut out = rig
         .client
         .clone()
@@ -1013,7 +1038,7 @@ async fn open(rig: &Rig, agent: &str, token: &str) -> (Tx, Streaming<ProcessingR
         matches!(first.response, Some(Response::RequestHeaders(_))),
         "{first:?}"
     );
-    (tx, out)
+    (tx, out, first)
 }
 
 async fn next(out: &mut Streaming<ProcessingResponse>) -> Option<ProcessingResponse> {
@@ -2399,5 +2424,370 @@ async fn an_answer_that_ends_in_trailers_keeps_its_body() {
             admits(&rig, &weather, rig.ben, &ids(&[], &[context])).await,
             IdsAdmitted::ForeignContext
         );
+    }
+}
+
+// ---- the records of calls ----
+
+/// The charge secret this rig's guard knows.
+const SECRET: &str = "unused";
+
+async fn calls(rig: &Rig) -> Vec<CallRow> {
+    rig.audit.flush().await;
+    sekisho_testkit::audit::calls(rig.store.pool()).await
+}
+
+async fn ends(rig: &Rig) -> Vec<AuditRow> {
+    rig.audit.flush().await;
+    let mut rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
+    rows.retain(|r| r.event == "agent.call_ended");
+    rows
+}
+
+/// The request ID `extAuthz` answered an admitted call with.
+fn request_id_of(reply: &Reply) -> String {
+    assert_eq!(reply.status, 200, "{}", reply.text);
+    let id = reply.headers["x-sekisho-request"].to_str().unwrap();
+    assert!(is_request_id(id), "{id}");
+    id.to_owned()
+}
+
+fn is_request_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What the guard told agentgateway the request's ID is.
+fn repeated_id(answer: &ProcessingResponse) -> Option<String> {
+    let value = answer
+        .dynamic_metadata
+        .as_ref()?
+        .fields
+        .get("sekisho_request")?;
+    match value.kind.as_ref()? {
+        prost_types::value::Kind::StringValue(id) => Some(id.clone()),
+        other => panic!("not text: {other:?}"),
+    }
+}
+
+/// The guard's stream ends once agentgateway's does, with its end recorded.
+async fn close(tx: Tx, mut out: Streaming<ProcessingResponse>) {
+    drop(tx);
+    while next(&mut out).await.is_some() {}
+}
+
+fn details(row: &AuditRow) -> Value {
+    serde_json::from_str(&row.details).unwrap()
+}
+
+/// D106, D372: `admit` alone records a call, as it lets it through, under the
+/// ID it answers with.
+#[tokio::test]
+async fn a_call_let_through_is_recorded_once_under_its_own_id() {
+    let rig = rig().await;
+    let mut asked = send_message(1, None, Some("ctx-1"));
+    asked["params"]["message"]["parts"][0]["text"] = json!("zq-words");
+    let reply = rig
+        .http
+        .post(format!("{}/env/data-team/a2a/weather", rig.base))
+        .bearer_auth(&rig.ana_token)
+        .header("x-sekisho-tool", "codex")
+        .header("user-agent", "codex_cli_rs/0.145.0")
+        .header(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .body(asked.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    let id = reply.headers()["x-sekisho-request"].to_str().unwrap();
+    assert!(is_request_id(id), "{id}");
+
+    let rows = calls(&rig).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.kind, "agent");
+    assert_eq!(row.request_id.as_deref(), Some(id));
+    // Nothing of a tool call made it.
+    assert_eq!(row.parent_request_id, None);
+    assert_eq!(
+        row.trace_id.as_deref(),
+        Some("4bf92f3577b34da6a3ce929d0e0e4736")
+    );
+    assert_eq!(row.actor_id, Some(rig.ana));
+    assert_eq!(row.credential_id.as_deref(), Some(rig.ana_key.as_str()));
+    assert_eq!(row.environment_name, "data-team");
+    assert_eq!(row.target_kind.as_deref(), Some("a2a_agent"));
+    assert_eq!(row.target_name.as_deref(), Some("weather"));
+    assert_eq!(
+        row.target_id.as_deref(),
+        Some(agent(&rig, "weather").await.entry_id.to_string().as_str())
+    );
+    assert_eq!(row.a2a_method.as_deref(), Some("SendMessage"));
+    assert_eq!((&row.mcp_method, &row.mcp_tool), (&None, &None));
+    assert_eq!(row.tool_name.as_deref(), Some("codex"));
+    // How it goes is not known yet.
+    assert_eq!(row.outcome, "unknown");
+    assert_eq!((row.client_status, row.upstream_status), (None, None));
+    assert!(!row.text.contains("zq-"), "{}", row.text);
+    assert!(ends(&rig).await.is_empty());
+}
+
+/// Every method Sekisho passes on is a call, in both versions of A2A, and a
+/// refused one is none.
+#[tokio::test]
+async fn each_method_is_recorded_and_a_refused_call_is_not() {
+    let rig = rig().await;
+    let ids = ids(&["t-1"], &[]);
+    for name in ["weather", "legacy"] {
+        let entry = agent(&rig, name).await.entry_id;
+        rig.store
+            .remember_a2a_ids(entry, "data-team", rig.ana, &ids, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+    }
+    let mut old = json!({"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
+        "message": {"kind": "message", "messageId": "m", "role": "user",
+                    "parts": [{"kind": "text", "text": "hello"}]}}});
+    let legacy_send = old.clone();
+    old["method"] = json!("tasks/get");
+    old["params"] = json!({"id": "t-1"});
+    let mut cancel = get_task(1, "t-1");
+    cancel["method"] = json!("CancelTask");
+    for (name, body) in [
+        ("weather", send_message(1, None, None)),
+        ("weather", get_task(1, "t-1")),
+        ("weather", cancel),
+        ("legacy", legacy_send),
+        ("legacy", old),
+    ] {
+        let reply = post(&rig, name, Some(&rig.ana_token), &body).await;
+        request_id_of(&reply);
+    }
+    let mut recorded: Vec<_> = calls(&rig)
+        .await
+        .into_iter()
+        .map(|r| (r.a2a_method.unwrap(), r.a2a_task_id))
+        .collect();
+    recorded.sort();
+    let task = Some("t-1".to_owned());
+    assert_eq!(
+        recorded,
+        [
+            ("CancelTask".to_owned(), task.clone()),
+            ("GetTask".to_owned(), task.clone()),
+            ("SendMessage".to_owned(), None),
+            ("message/send".to_owned(), None),
+            ("tasks/get".to_owned(), task),
+        ]
+    );
+
+    for (name, token, body) in [
+        ("nosuch", Some(&rig.ana_token), send_message(1, None, None)),
+        ("weather", None, send_message(1, None, None)),
+        ("weather", Some(&rig.ana_token), get_task(1, "not-mine")),
+        ("weather", Some(&rig.ana_token), json!([])),
+    ] {
+        let reply = post(&rig, name, token.map(String::as_str), &body).await;
+        assert_ne!(reply.status, 200);
+        assert!(reply.headers.get("x-sekisho-request").is_none());
+    }
+    assert_eq!(calls(&rig).await.len(), 5);
+}
+
+/// The card is no call: it leaves no record, and its answer names no request.
+#[tokio::test]
+async fn a_card_fetch_leaves_no_record_and_no_request_id() {
+    let rig = rig().await;
+    let card = "/env/data-team/a2a/weather/.well-known/agent-card.json";
+    let reply = send(&rig, "GET", card, Some(&rig.ana_token), Vec::new()).await;
+    assert_eq!(reply.status, 200);
+    for name in ["x-sekisho-request", "x-sekisho-caller"] {
+        assert!(reply.headers.get(name).is_none(), "{name}");
+    }
+    assert!(calls(&rig).await.is_empty());
+}
+
+/// D372: the guard is told the call's ID and records how the call ended
+/// under it.
+#[tokio::test]
+async fn an_agent_calls_end_row_has_its_request_id() {
+    let rig = rig().await;
+    let token = rig.ana_token.clone();
+    let reply = post(&rig, "weather", Some(&token), &send_message(1, None, None)).await;
+    let id = request_id_of(&reply);
+    let told = [("request", id.as_str()), ("secret", SECRET)];
+    let (tx, mut out, first) = open_told(&rig, "weather", &token, &[], &told).await;
+    // For the gateway's own trace of the call.
+    assert_eq!(repeated_id(&first).as_deref(), Some(id.as_str()));
+    // The attributes came with the first message alone.
+    answer_headers(&tx, "application/json").await;
+    next(&mut out).await.unwrap();
+    chunk(&tx, &task_answer("zq-task", "zq-context"), true).await;
+    next(&mut out).await.unwrap();
+    assert!(ends(&rig).await.is_empty(), "written when the stream ends");
+    close(tx, out).await;
+
+    let rows = calls(&rig).await;
+    assert_eq!(rows.len(), 1, "the guard writes no second call");
+    assert_eq!(rows[0].request_id.as_deref(), Some(id.as_str()));
+    let ended = ends(&rig).await;
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    let end = &ended[0];
+    assert_eq!(end.request_id.as_deref(), Some(id.as_str()));
+    assert_eq!(end.outcome, "success");
+    assert_eq!(end.actor_id, Some(rig.ana));
+    assert_eq!(end.credential_id.as_deref(), Some(rig.ana_key.as_str()));
+    assert_eq!(end.environment_name.as_deref(), Some("data-team"));
+    let details = details(end);
+    assert_eq!(details["status"], 200);
+    assert!(details["duration_ms"].is_u64(), "{details}");
+    assert!(!end.text.contains("zq-"), "{}", end.text);
+}
+
+/// The agent is down, or the client leaves first: the end is recorded, and
+/// says there was no answer.
+#[tokio::test]
+async fn an_agent_that_never_answers_leaves_an_end_row_without_a_status() {
+    let rig = rig().await;
+    let id = "0123456789abcdef0123456789abcdef";
+    let told = [("request", id), ("secret", SECRET)];
+    let (tx, out, _) = open_told(&rig, "weather", &rig.ana_token, &[], &told).await;
+    close(tx, out).await;
+    let ended = ends(&rig).await;
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0].request_id.as_deref(), Some(id));
+    assert_eq!(ended[0].outcome, "unknown");
+    assert!(details(&ended[0]).get("status").is_none());
+}
+
+/// An agent's error status is a failure; an answer cut short, by the client
+/// or by Sekisho, isn't known to have been either.
+#[tokio::test]
+async fn an_end_row_says_how_the_answer_went() {
+    let rig = rig().await;
+    let told = |id| [("request", id), ("secret", SECRET)];
+    let failed = "a".repeat(32);
+    let (tx, mut out, _) =
+        open_told(&rig, "weather", &rig.ana_token, &[], &told(failed.as_str())).await;
+    tx.send(message(Request::ResponseHeaders(HttpHeaders {
+        headers: Some(HeaderMap {
+            headers: vec![header(":status", "500")],
+        }),
+        end_of_stream: false,
+    })))
+    .await
+    .unwrap();
+    next(&mut out).await.unwrap();
+    close(tx, out).await;
+
+    let left = "b".repeat(32);
+    let (tx, mut out, _) =
+        open_told(&rig, "weather", &rig.ana_token, &[], &told(left.as_str())).await;
+    answer_headers(&tx, "text/event-stream").await;
+    next(&mut out).await.unwrap();
+    close(tx, out).await;
+
+    let cut = "c".repeat(32);
+    let (tx, mut out, _) =
+        open_told(&rig, "weather", &rig.ana_token, &[], &told(cut.as_str())).await;
+    answer_headers(&tx, "application/json").await;
+    next(&mut out).await.unwrap();
+    chunk(&tx, b"not json", true).await;
+    assert_eq!(immediate(&next(&mut out).await.unwrap()).0, 502);
+    close(tx, out).await;
+
+    let ended = ends(&rig).await;
+    assert_eq!(ended.len(), 3, "{ended:?}");
+    for (id, outcome, status) in [
+        (&failed, "failure", 500),
+        (&left, "unknown", 200),
+        (&cut, "unknown", 200),
+    ] {
+        let row = ended
+            .iter()
+            .find(|r| r.request_id.as_deref() == Some(id))
+            .unwrap();
+        assert_eq!(row.outcome, outcome, "{id}");
+        assert_eq!(details(row)["status"], status, "{id}");
+    }
+}
+
+/// What agentgateway tells the guard counts only with this install's charge
+/// secret; an older config tells it nothing. The call goes on either way.
+#[tokio::test]
+async fn an_id_without_the_charge_secret_writes_no_end_row() {
+    let rig = rig().await;
+    let id = "0123456789abcdef0123456789abcdef";
+    let long = "a".repeat(33);
+    for told in [
+        &[] as &[(&str, &str)],
+        &[("request", id)],
+        &[("request", id), ("secret", "another")],
+        // No ID, as when `extAuthz` gave none.
+        &[("request", ""), ("secret", SECRET)],
+        &[("secret", SECRET)],
+        // Not an ID of Sekisho's.
+        &[
+            ("request", "0123456789ABCDEF0123456789ABCDEF"),
+            ("secret", SECRET),
+        ],
+        &[("request", long.as_str()), ("secret", SECRET)],
+    ] {
+        let (tx, mut out, first) = open_told(&rig, "weather", &rig.ana_token, &[], told).await;
+        assert_eq!(repeated_id(&first), None, "{told:?}");
+        answer_headers(&tx, "application/json").await;
+        next(&mut out).await.unwrap();
+        chunk(&tx, &task_answer("t-7", "c-7"), true).await;
+        let (body, end) = released(&next(&mut out).await.unwrap());
+        assert_eq!((body, end), (task_answer("t-7", "c-7"), true), "{told:?}");
+        close(tx, out).await;
+    }
+    assert!(ends(&rig).await.is_empty());
+}
+
+/// A header the client names itself is read by neither hook.
+#[tokio::test]
+async fn a_clients_own_request_id_is_never_used() {
+    let rig = rig().await;
+    let forged = "f".repeat(32);
+    let reply = rig
+        .http
+        .post(format!("{}/env/data-team/a2a/weather", rig.base))
+        .bearer_auth(&rig.ana_token)
+        .header("x-sekisho-request", &forged)
+        .body(send_message(1, None, None).to_string())
+        .send()
+        .await
+        .unwrap();
+    let id = reply.headers()["x-sekisho-request"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(is_request_id(&id) && id != forged, "{id}");
+    let rows = calls(&rig).await;
+    assert_eq!(rows[0].request_id.as_deref(), Some(id.as_str()));
+
+    let own = [("x-sekisho-request", forged.as_str())];
+    let told = [("request", id.as_str()), ("secret", SECRET)];
+    let (tx, out, first) = open_told(&rig, "weather", &rig.ana_token, &own, &told).await;
+    assert_eq!(repeated_id(&first).as_deref(), Some(id.as_str()));
+    close(tx, out).await;
+    let (tx, out, first) = open_told(&rig, "weather", &rig.ana_token, &own, &[]).await;
+    assert_eq!(repeated_id(&first), None);
+    close(tx, out).await;
+    let ended = ends(&rig).await;
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].request_id.as_deref(), Some(id.as_str()));
+    for text in rows
+        .iter()
+        .map(|r| &r.text)
+        .chain(ended.iter().map(|r| &r.text))
+    {
+        assert!(!text.contains(&forged), "{text}");
     }
 }

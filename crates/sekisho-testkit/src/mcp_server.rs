@@ -15,7 +15,9 @@
 //!   `pushes-a-page` with a 400 whose body is the error -32042, said to be
 //!   HTML and with the code written -32042.0;
 //! - `busy` answers a `tools/call` with a 429 that says `Retry-After: 7` and
-//!   that its body is compressed, whatever the request accepts.
+//!   that its body is compressed, whatever the request accepts;
+//! - `breaks-off` answers a `tools/call` with a stream of events that sends
+//!   one notice and then breaks the connection.
 //!
 //! - `annotated` lists five tools with annotations: `echo` and `whoami` say
 //!   `readOnlyHint` and nothing else, `count` has none, `wipe` says both
@@ -234,6 +236,10 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
         return (StatusCode::TOO_MANY_REQUESTS, headers, "not really").into_response();
     }
 
+    if modes.contains(&"breaks-off") && is_tool_call(&bytes) {
+        return broken_stream();
+    }
+
     let service = servers
         .services
         .lock()
@@ -275,6 +281,24 @@ fn page_error(call: &[u8]) -> Response {
         }] },
     } });
     (StatusCode::BAD_REQUEST, Html(error.to_string())).into_response()
+}
+
+/// A stream of events that ends without the end HTTP requires: the reader
+/// sees a broken connection, not a short answer.
+fn broken_stream() -> Response {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(1);
+    tokio::spawn(async move {
+        let notice = json!({ "jsonrpc": "2.0", "method": "notifications/message",
+                             "params": { "level": "info", "data": "started" } });
+        let event = format!("event: message\ndata: {notice}\n\n");
+        if tx.send(Ok(event)).await.is_ok() {
+            // The event has to leave first: an error drops what is buffered.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = tx.send(Err(std::io::Error::other("broken off"))).await;
+        }
+    });
+    let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
 }
 
 fn challenge(status: StatusCode, value: String) -> Response {

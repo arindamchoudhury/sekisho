@@ -61,6 +61,12 @@ be passed on, so a refused request gets
 none: it is [recorded](audit.md) as a refusal instead. No token or secret is
 in it.
 
+Each of those requests is also [kept in the
+database](audit.md#mcp-and-agent-calls): one record when it is let through,
+the same whether it came by the agent's address or from a tool, and an
+`agent.call_ended` event when it ends, with the agent's status if it answered.
+Nothing that was asked or answered is kept. Fetching the card isn't recorded.
+
 ### The card Sekisho serves
 
 A card is static text. Sekisho serves its own, made from the card it pinned

@@ -14,7 +14,7 @@ use rmcp::model::{CallToolResult, ErrorCode};
 use sekisho_a2a::client::Settings;
 use sekisho_core::subject_token::{Subject, SubjectCredential};
 use sekisho_hooks::authz::HooksState;
-use sekisho_mcp::tools::{Call, Called, Tools};
+use sekisho_mcp::tools::{Call, Called, Tools, unknown_client};
 use sekisho_store::EntryKey;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -121,7 +121,7 @@ impl Rig {
 
     async fn get(&self, who: &Subject, id: &str) -> Result<Value, rmcp::ErrorData> {
         self.tools
-            .task_get(who, id)
+            .task_get(who, &unknown_client(), id)
             .await
             .map(|got| serde_json::to_value(got).unwrap())
     }
@@ -385,7 +385,10 @@ async fn tasks_cancel_sends_cancel_task_to_the_agent_and_the_task_ends_canceled(
         let id = id_of(&task);
         assert!(!r.methods(name).await.iter().any(|m| m == method));
 
-        r.tools.task_cancel(&ana, &id).await.unwrap();
+        r.tools
+            .task_cancel(&ana, &unknown_client(), &id)
+            .await
+            .unwrap();
         let methods = r.methods(name).await;
         assert!(methods.iter().any(|m| m == method), "{name}: {methods:?}");
         // The agent was told its own task's ID, not Sekisho's.
@@ -412,7 +415,11 @@ async fn a_cancel_the_agent_refuses_is_an_error_and_the_task_goes_on() {
         .task_of(&ana, "weather", "later:60000:nocancel:done:x")
         .await;
     let id = id_of(&task);
-    let error = r.tools.task_cancel(&ana, &id).await.unwrap_err();
+    let error = r
+        .tools
+        .task_cancel(&ana, &unknown_client(), &id)
+        .await
+        .unwrap_err();
     assert!(
         error.message.contains("cannot be canceled"),
         "the person is told why: {}",
@@ -444,7 +451,11 @@ async fn another_persons_task_is_the_same_error_as_one_that_never_was() {
     let never = Uuid::new_v4().to_string();
     for other in [id.as_str(), never.as_str(), "not-an-id"] {
         let get = r.get(&ben, other).await.unwrap_err();
-        let cancel = r.tools.task_cancel(&ben, other).await.unwrap_err();
+        let cancel = r
+            .tools
+            .task_cancel(&ben, &unknown_client(), other)
+            .await
+            .unwrap_err();
         for error in [&get, &cancel] {
             assert_eq!(error.code, ErrorCode::INVALID_PARAMS, "{other}");
             assert_eq!(error.message, "There is no such task.", "{other}");
@@ -496,7 +507,12 @@ async fn a_person_who_lost_access_between_polls_reaches_nothing() {
             .contains("no longer have access"),
         "{got}"
     );
-    assert!(r.tools.task_cancel(&ana, &id).await.is_err());
+    assert!(
+        r.tools
+            .task_cancel(&ana, &unknown_client(), &id)
+            .await
+            .is_err()
+    );
     assert_eq!(
         r.methods("weather").await.len(),
         before,
@@ -512,10 +528,22 @@ async fn a_poll_may_reach_another_replica() {
     let id = id_of(&task);
     let (replica, _stop) = r.replica();
 
-    let working = serde_json::to_value(replica.task_get(&ana, &id).await.unwrap()).unwrap();
+    let working = serde_json::to_value(
+        replica
+            .task_get(&ana, &unknown_client(), &id)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(working["status"], "working");
     wait_ms(900).await;
-    let done = serde_json::to_value(replica.task_get(&ana, &id).await.unwrap()).unwrap();
+    let done = serde_json::to_value(
+        replica
+            .task_get(&ana, &unknown_client(), &id)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(done["status"], "completed", "{done}");
     assert!(result_text(&done).contains("sunny"));
     // The message was sent once, and the answer was asked for with GetTask.
@@ -570,4 +598,52 @@ async fn agent_result_becomes_a_task_too_with_the_same_id() {
         panic!("agent_result with tasks declared didn't become a task");
     };
     assert_eq!(serde_json::to_value(task).unwrap()["taskId"], conversation);
+}
+
+#[tokio::test]
+async fn an_agent_call_for_a_task_poll_or_cancel_has_no_parent() {
+    const PARENT: &str = "0123456789abcdef0123456789abcdef";
+    let r = rig(&[Agent::new("weather")]).await;
+    let ana = r.session(r.w.user);
+    let mut call = Call::new(ana.clone());
+    call.tasks = true;
+    call.parent = Some(PARENT.to_owned());
+    let args = json!({ "message": "later:60000:done:x" });
+    let Called::Task(task) = r
+        .tools
+        .call_or_task(call, "ask_weather", args.as_object().cloned().unwrap())
+        .await
+    else {
+        panic!("a task");
+    };
+    let id = id_of(&serde_json::to_value(task).unwrap());
+    let of_the_call = sekisho_testkit::audit::calls(r.w.store.pool());
+    r.hooks.audit.flush().await;
+    let of_the_call = of_the_call.await;
+    assert!(!of_the_call.is_empty());
+    for call in &of_the_call {
+        assert_eq!(call.parent_request_id.as_deref(), Some(PARENT), "{call:?}");
+    }
+
+    r.get(&ana, &id).await.unwrap();
+    r.tools
+        .task_cancel(&ana, &unknown_client(), &id)
+        .await
+        .unwrap();
+    r.hooks.audit.flush().await;
+    let all = sekisho_testkit::audit::calls(r.w.store.pool()).await;
+    let after = &all[of_the_call.len()..];
+    let methods: Vec<_> = after.iter().map(|c| c.a2a_method.as_deref()).collect();
+    assert!(methods.contains(&Some("GetTask")), "{methods:?}");
+    assert!(methods.contains(&Some("CancelTask")), "{methods:?}");
+    for call in after {
+        assert_eq!(call.parent_request_id, None, "{call:?}");
+    }
+    // Every one of them has its end.
+    let ends = sekisho_testkit::audit::rows(r.w.store.pool()).await;
+    let mut ended: Vec<_> = ends.iter().map(|e| e.request_id.clone()).collect();
+    let mut called: Vec<_> = all.iter().map(|c| c.request_id.clone()).collect();
+    ended.sort();
+    called.sort();
+    assert_eq!(ended, called);
 }

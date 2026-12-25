@@ -4,6 +4,7 @@
 
 use std::net::Ipv6Addr;
 
+use sekisho_core::REQUEST_HEADER;
 use sekisho_core::routes::{mcp_resource, resource_metadata_url};
 use sekisho_store::{EnvServer, ServerSignIn};
 use serde_json::{Map, Value, json};
@@ -32,7 +33,7 @@ pub(super) const INSTRUCTIONS: &str = "x-sekisho-instructions";
 pub(super) const TOOLS: &str = sekisho_core::key_limits::TOOLS_HEADER;
 
 /// Sekisho's own server, on the services listener.
-const OWN: &str = "sekisho";
+const OWN: &str = sekisho_core::OWN_MCP_SERVER;
 const KINDS: [&str; 4] = ["tool", "prompt", "resource", "task"];
 /// The tool names a key's list may hold (and so the header): see
 /// `sekisho_core::key_limits::safe_tool_name`.
@@ -139,7 +140,7 @@ fn path_match(environment: &McpRoute) -> Value {
 fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
     let removed = removed_headers(
         &["cookie", "proxy-authorization"],
-        &[SUBJECT, SERVERS, INSTRUCTIONS, TOOLS],
+        &[SUBJECT, SERVERS, INSTRUCTIONS, TOOLS, REQUEST_HEADER],
     );
     json!({
         "name": format!("mcp-{}", environment.env),
@@ -201,6 +202,10 @@ fn public_route(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
                     SERVERS: "extauthz.mcp",
                     INSTRUCTIONS: "extauthz.instructions",
                     TOOLS: "extauthz.tools",
+                    // The ID the guard gave the request (D373), for
+                    // Sekisho's own server. An older hook gives none, and the
+                    // header is then removed.
+                    REQUEST_HEADER: "extproc.sekisho_request",
                 },
             } },
         },
@@ -336,7 +341,12 @@ fn own_target(snapshot: &GatewaySnapshot, environment: &McpRoute) -> Value {
         "name": OWN,
         "mcp": { "host": format!("http://{}/mcp/{}", snapshot.hooks.services, environment.env) },
         "policies": {
-            "transformations": { "request": { "set": { SUBJECT: request_header(SUBJECT) } } },
+            "transformations": { "request": { "set": {
+                SUBJECT: request_header(SUBJECT),
+                // The request's ID: the calls it makes to agents are recorded
+                // as part of this one (D373).
+                REQUEST_HEADER: request_header(REQUEST_HEADER),
+            } } },
             "requestHeaderModifier": { "remove": [SERVERS, INSTRUCTIONS, TOOLS] },
         },
     })
@@ -355,7 +365,7 @@ fn target(snapshot: &GatewaySnapshot, environment: &McpRoute, server: &EnvServer
     }
     headers.insert(
         "remove".into(),
-        json!([SUBJECT, SERVERS, INSTRUCTIONS, TOOLS]),
+        json!([SUBJECT, SERVERS, INSTRUCTIONS, TOOLS, REQUEST_HEADER]),
     );
     let mut policies = Map::new();
     let location = match &server.sign_in {

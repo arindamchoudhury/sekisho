@@ -78,6 +78,7 @@ use uuid::Uuid;
 
 use crate::authz;
 use crate::cache::AuthCache;
+use crate::calls::is_request_id;
 use crate::drain::Drain;
 use crate::tally::{
     CallContext, REPLICA_DIGITS, Recorded, STALLED, Start, Tallies, Tally, request_id,
@@ -594,6 +595,31 @@ impl Charger {
                 tracing::warn!("the stream hook can't tell whom to charge: {missing}");
             }
         }
+    }
+
+    /// The ID `extAuthz` gave an agent call (D372), from what agentgateway
+    /// told the stream hook of the request. `None`, with a warning, where it
+    /// is told none, as by a config from before there was one, where it isn't
+    /// an ID of Sekisho's, or without this install's charge secret: the
+    /// call's end can then not be recorded under the ID its record has.
+    pub(crate) fn call_id(&self, attributes: &Attributes) -> Option<String> {
+        let fields = attributes.get(ATTRIBUTES).map(|a| &a.fields);
+        let text = |key: &str| match fields?.get(key)?.kind.as_ref()? {
+            Kind::StringValue(value) => Some(value.as_str()),
+            _ => None,
+        };
+        let Some(id) = text("request").filter(|id| is_request_id(id)) else {
+            tracing::warn!("an agent call came with no request ID; its end isn't recorded");
+            return None;
+        };
+        if !text("secret").is_some_and(|s| verify_secret(s, &self.charge_secret_sha256)) {
+            tracing::warn!(
+                "an agent call's attributes lack this install's charge secret; its end isn't \
+                 recorded"
+            );
+            return None;
+        }
+        Some(id.to_owned())
     }
 
     /// Records on the tally `id` what agentgateway had counted when the

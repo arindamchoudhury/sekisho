@@ -68,8 +68,9 @@ and what they carried.
 > servers and agents, **not yet against a real third-party server** such as
 > GitHub ([the check to run by hand](docs/mcp.md#trying-it-with-a-real-server-github)).
 > [Each model call](docs/budgets-and-spend.md#what-is-kept-of-each-call) is
-> recorded with what it cost, and refused requests with why, though
-> [not every refusal yet](docs/audit.md#what-isnt-recorded), and there is no
+> recorded with what it cost, [each MCP tool call and agent
+> call](docs/audit.md#mcp-and-agent-calls) with how it went, and refused
+> requests with why, though [not every refusal yet](docs/audit.md#what-isnt-recorded), and there is no
 > way to read the records yet. The web UI comes next.
 > Everything below describes what release 1 will do; the
 > [documentation](docs/README.md) describes what works today.

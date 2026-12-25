@@ -11,18 +11,22 @@ use std::fmt;
 use std::sync::Arc;
 
 use sekisho_a2a::rules::{A2aRefusal, TaskIds, answer_ids, inspect, named_ids, request_id};
+use sekisho_core::audit::Outcome;
 use sekisho_core::caller_token::{self, CallerClaims, CallerKind};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token::SigningKey;
+use sekisho_store::audit::{CallKind, ToolCall};
 use sekisho_store::{EnvAgent, IdsAdmitted, Store, StoreError};
 use serde_json::Value;
 use time::{Duration, OffsetDateTime};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::calls::{CallOrigin, agent_target};
 use crate::mcp_guard::Caller;
+use crate::tally;
 
 /// The most `extAuthz` is asked for of a request's body. The gateway answers
 /// a larger one with 413 itself; the hook refuses one it is handed anyway.
@@ -52,6 +56,9 @@ pub struct Admitted {
     pub entry: EnvAgent,
     /// What tells the agent who is calling, when its entry says to.
     pub caller_token: Option<String>,
+    /// The ID the call is recorded under. Whoever makes the call records how
+    /// it ends under the same one (D372).
+    pub request_id: String,
 }
 
 /// The signing key in force and when it was read.
@@ -126,11 +133,15 @@ impl CallerSigner {
 /// is there and can be called, the request is one Sekisho passes on, and the
 /// IDs it names are the caller's. Contexts nobody holds become the caller's
 /// here, so two first sends for one context leave it with one person.
+///
+/// This is the one place a call to an agent is recorded (D106), by its route
+/// or by an agent tool: `origin` says who makes it.
 pub async fn admit(
     state: &crate::authz::HooksState,
     env: &EnvName,
     target: &str,
     caller: &Caller,
+    origin: &CallOrigin,
     body: &[u8],
     now: OffsetDateTime,
 ) -> Result<Admitted, A2aDenied> {
@@ -205,9 +216,38 @@ pub async fn admit(
         sekisho_agent = state.cache.linked_agent_name(&agent).unwrap_or_default(),
         "a2a call"
     );
+    let request_id = tally::request_id();
+    let grant = state.cache.a2a_grant(caller.user, agent.entry_id);
+    state.audit.call(ToolCall {
+        kind: CallKind::Agent,
+        request_id: Some(request_id.clone()),
+        parent_request_id: origin.parent.clone(),
+        trace_id: origin.trace_id.clone(),
+        occurred_at: now,
+        actor: origin.actor.clone(),
+        credential: origin.credential.clone(),
+        environment: state.cache.environment_ref(env),
+        entry: agent_target(&agent),
+        method: call.method.to_owned(),
+        tool_name: None,
+        client_status: None,
+        upstream_status: None,
+        jsonrpc_code: None,
+        tool_error: false,
+        // How it goes is known when it ends (`agent.call_ended`).
+        outcome: Outcome::Unknown,
+        error_type: None,
+        duration_ms: None,
+        a2a_task_id: ids.tasks.first().cloned(),
+        grant_id: grant.map(|grant| grant.id),
+        definition_sha256: grant.map(|grant| grant.digest),
+        tool: origin.tool.clone(),
+        user_agent: origin.user_agent.clone(),
+    });
     Ok(Admitted {
         entry: agent,
         caller_token,
+        request_id,
     })
 }
 

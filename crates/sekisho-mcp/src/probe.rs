@@ -4,6 +4,7 @@
 use http::Method;
 use http::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, WWW_AUTHENTICATE};
 use sekisho_catalog::model::SignIn;
+use sekisho_core::audit::{Actor, AuditEvent, Outcome, Target};
 use sekisho_core::tool_defs::ToolDef;
 use sekisho_outbound::{Fetched, is_own_address};
 use sekisho_store::{ProbeTarget, RemoteServer, ServerState, StoreError};
@@ -44,7 +45,7 @@ const PROBES_AT_ONCE: usize = 8;
 /// due (not probed in `every`), and keeps what each lists, all of it or none
 /// (D339). The agents' read-only default and the grants' freshness come from
 /// these probes. A server that fails, or whose result can't be stored, is
-/// logged and counted (a moved one is asked less often); the others go on.
+/// recorded and counted (a moved one is asked less often); the others go on.
 /// Only the claim of the servers that are due is an error.
 pub async fn probe_tools_due(s: &McpState, every: time::Duration) -> Result<(), StoreError> {
     let now = OffsetDateTime::now_utc();
@@ -69,8 +70,10 @@ pub async fn probe_tools_due(s: &McpState, every: time::Duration) -> Result<(), 
 
 /// One server: asks it, keeps what it listed, or says why not.
 async fn probe_one(s: &McpState, target: ProbeTarget) {
+    let mut name = None;
     let outcome = match s.store.remote_server(target.entry_id).await {
         Ok(Some(server)) => {
+            name = Some(server.key.name.to_string());
             let listed = probe_tools(s, &server, &target.headers).await;
             match listed {
                 Ok(tools) => s
@@ -82,21 +85,42 @@ async fn probe_one(s: &McpState, target: ProbeTarget) {
                         OffsetDateTime::now_utc(),
                     )
                     .await
-                    .map_err(|error| format!("what it listed could not be kept: {error}")),
-                Err(reason) => Err(reason),
+                    .map_err(|error| {
+                        let reason = format!("what it listed could not be kept: {error}");
+                        ("not_kept", reason)
+                    }),
+                Err(failed) => Err(failed),
             }
         }
         Ok(None) => return,
-        Err(error) => Err(format!("the server could not be read: {error}")),
+        Err(error) => Err((
+            "entry_unreadable",
+            format!("the server could not be read: {error}"),
+        )),
     };
-    if let Err(reason) = outcome {
+    if let Err((why, reason)) = outcome {
         tracing::warn!(
-            target: "audit",
-            action = "tool_probe.failed",
             entry = %target.entry_id,
             reason = %reason,
             "a server's tools could not be listed; what was kept stays as it was"
         );
+        // The record says why in one word: the reason may quote the server.
+        if let Some(audit) = &s.audit {
+            audit.submit(
+                AuditEvent::new(
+                    "tool_probe.failed",
+                    Outcome::Failure,
+                    Actor::system(),
+                    OffsetDateTime::now_utc(),
+                )
+                .with_target(Target {
+                    kind: "mcp_server",
+                    id: Some(target.entry_id.to_string()),
+                    name,
+                })
+                .with_details(json!({ "why": why })),
+            );
+        }
         if let Err(error) = s
             .store
             .probe_failed(target.entry_id, OffsetDateTime::now_utc())
@@ -111,19 +135,26 @@ async fn probe_tools(
     s: &McpState,
     server: &RemoteServer,
     fixed: &[(String, String)],
-) -> Result<Vec<ToolDef>, String> {
-    let url = reachable(s, server).await?;
+) -> Result<Vec<ToolDef>, (&'static str, String)> {
+    let url = reachable(s, server)
+        .await
+        .map_err(|why| ("unreachable", why))?;
+    let invalid = |what: &str| {
+        (
+            "invalid_header",
+            format!("a fixed header {what} is not valid"),
+        )
+    };
     let mut headers = HeaderMap::new();
     for (name, value) in fixed {
-        let name = http::header::HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| "a fixed header name is not valid".to_owned())?;
-        let value = HeaderValue::from_str(value)
-            .map_err(|_| "a fixed header value is not valid".to_owned())?;
+        let name =
+            http::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid("name"))?;
+        let value = HeaderValue::from_str(value).map_err(|_| invalid("value"))?;
         headers.insert(name, value);
     }
     list_tools(s, &url, server.allow_private, headers)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| (e.word(), e.to_string()))
 }
 
 /// A real call was refused with this `WWW-Authenticate`. Turns sign-in on
@@ -416,6 +447,19 @@ pub enum ToolsError {
     TooManyTools,
     #[error("a page of tools could not be read: {0}")]
     Unreadable(String),
+}
+
+impl ToolsError {
+    /// The same in one word, without anything the server said.
+    fn word(&self) -> &'static str {
+        match self {
+            ToolsError::SignIn => "sign_in",
+            ToolsError::Unreachable => "unreachable",
+            ToolsError::TooManyPages => "too_many_pages",
+            ToolsError::TooManyTools => "too_many_tools",
+            ToolsError::Unreadable(_) => "unreadable",
+        }
+    }
 }
 
 /// Every tool the server lists, page after page by `nextCursor`, asked

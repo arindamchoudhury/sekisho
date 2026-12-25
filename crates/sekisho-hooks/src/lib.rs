@@ -6,6 +6,7 @@ pub mod a2a;
 pub mod a2a_guard;
 pub mod authz;
 pub mod cache;
+pub mod calls;
 pub mod context;
 pub mod credential;
 pub mod drain;

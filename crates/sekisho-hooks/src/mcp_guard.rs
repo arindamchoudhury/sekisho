@@ -13,10 +13,15 @@
 //!   agentgateway said;
 //! - keep URL-mode elicitation from reaching the client or the server
 //!   ([`crate::elicitation`]), nor an answer that can't be read, nor a
-//!   redirect, which a client could follow past the gateway.
+//!   redirect, which a client could follow past the gateway;
+//! - record each `tools/call` once, when its stream ends (D365, D373): what
+//!   the server said, whatever the client was told.
 
 use std::sync::Arc;
+use std::time::Instant;
 
+use sekisho_core::OWN_MCP_SERVER;
+use sekisho_core::audit::{EnvRef, Outcome, Target};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::subject_token::SubjectKey;
@@ -28,6 +33,7 @@ use sekisho_proto::ext_proc::{
     BodyMutation, BodyResponse, CommonResponse, HeaderMutation, HeadersResponse, HttpBody,
     HttpHeaders, ImmediateResponse, ProcessingResponse, TrailersResponse,
 };
+use sekisho_store::audit::{AuditWriter, CallKind, ToolCall, mcp_outcome};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,7 +42,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::authz::QUARANTINED;
-use crate::cache::AuthCache;
+use crate::cache::{AuthCache, ToolReach};
+use crate::calls::{CallOrigin, Clock, elapsed_ms};
 use crate::elicitation::{
     Events, Fields, MOST_READ, asks_for_url, decoded, is_notice, is_other_text, says_other_charset,
     trimmed, without_url_mode,
@@ -99,6 +106,34 @@ const NO_URLS: &str = "An MCP server asked you to open a web page, which Sekisho
 const INTERNAL_ERROR: i32 = -32603;
 /// The first protocol where each request carries what the client can do.
 const NEW_PROTOCOL: &str = "2026-07-28";
+/// The request that calls a tool.
+const TOOLS_CALL: &str = "tools/call";
+/// The pinned agentgateway's own words, exactly as it writes them (v1.8.1,
+/// `mcp/handler.rs`, `mcp/mod.rs` and `proxy/mod.rs`): the only thing that
+/// tells its errors from a server's. Check them on every version bump. They
+/// also need `AGENTGATEWAY_UNSAFE_EXPOSE_ERROR_DETAILS` to be off, as it is
+/// unless someone sets it to `true`: it adds the cause to `SEND_FAILED` and to
+/// `backend authentication failed`, which then no longer match, and the call
+/// is recorded as a failure with the gateway's status as the server's. The
+/// first two are errors -32603 that end a 200 the server did begin, when its
+/// stream breaks off or can't be read, and when it asks the client for
+/// something the newer protocol doesn't allow in a stream.
+const STREAM_FAILED: &str = "upstream stream failed";
+const NO_DIRECT_REQUESTS: &str = "gateway cannot route direct server-to-client requests; return \
+                                  an input_required result instead";
+/// Error -32603 with status 500: no usable answer came. The server is down or
+/// too slow, broke the connection, or answered 2xx with what is no answer. A
+/// server's own error status is passed on as it is, never as this.
+const SEND_FAILED: &str = "failed to send message";
+/// Plain text, with no charset named: no token could be had for the server,
+/// and so no server was asked. By status.
+const NO_TOKEN: [(u16, &str); 3] = [
+    (400, "invalid request"),
+    (500, "backend authentication failed"),
+    (502, "backend authentication failed"),
+];
+/// Plain text too, with 404: the gateway knows no such session.
+const NO_SESSION: &str = "session not found";
 /// Why a stream ended when a server it needs is no longer listed.
 const SERVER_REMOVED: &str = "server_removed";
 
@@ -133,6 +168,8 @@ struct Call {
     /// The target, if it was listed when the request came: a call to it ends
     /// when it is no longer.
     watched: Option<String>,
+    /// Of a `tools/call`: the tool, by its server's own name for it.
+    tool: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -183,7 +220,7 @@ fn is_id(raw: &str) -> bool {
 /// to every server.
 fn target_of(method: &str, params: &Fields) -> Option<String> {
     let (named, server): (String, fn(&str) -> Option<&str>) = match method {
-        "tools/call" | "prompts/get" => (text(params, "name")?, tool_server),
+        TOOLS_CALL | "prompts/get" => (text(params, "name")?, tool_server),
         "resources/read"
         | "resources/subscribe"
         | "resources/unsubscribe"
@@ -244,11 +281,18 @@ fn read_call(body: &[u8]) -> Call {
         .as_deref()
         .zip(envelope.params.as_ref())
         .and_then(|(method, params)| target_of(method, params));
+    let tool = envelope
+        .params
+        .as_ref()
+        .filter(|_| target.is_some() && envelope.method.as_deref() == Some(TOOLS_CALL))
+        .and_then(|params| text(params, "name"))
+        .and_then(|name| name.split_once('_').map(|(_, tool)| tool.to_owned()));
     Call {
         method: envelope.method,
         id: envelope.id.filter(|id| is_id(id.get())),
         target,
         watched: None,
+        tool,
     }
 }
 
@@ -483,16 +527,24 @@ fn single(headers: &HttpHeaders, name: &str) -> Option<String> {
 
 // ---- a message for the client ------------------------------------------------
 
-/// Reads a whole answer or an event's data. Nothing at all is fine.
-fn read(text: &str) -> Read {
+/// Reads a whole answer or an event's data, for `ending` too. Nothing at all
+/// is fine.
+fn read(text: &str, ending: &mut Ending) -> Read {
     if text.trim().is_empty() {
         return Read::Fine;
     }
     match serde_json::from_str::<Value>(text.trim()) {
-        Ok(message) if asks_for_url(&message) => Read::Asks {
-            notice: is_notice(&message),
-        },
-        Ok(_) => Read::Fine,
+        Ok(message) => {
+            let asks = asks_for_url(&message);
+            ending.heard(&message, asks);
+            if asks {
+                Read::Asks {
+                    notice: is_notice(&message),
+                }
+            } else {
+                Read::Fine
+            }
+        }
         Err(_) => Read::Unreadable,
     }
 }
@@ -500,7 +552,7 @@ fn read(text: &str) -> Read {
 /// Reads the body of an error status. Unless it is said to be JSON it may be
 /// text, which is no message; but what a client could take for JSON is read
 /// as JSON, whatever it is said to be.
-fn read_error(content_type: &str, body: &[u8]) -> Read {
+fn read_error(content_type: &str, body: &[u8], ending: &mut Ending) -> Read {
     if body.trim_ascii().is_empty() {
         return Read::Fine;
     }
@@ -513,10 +565,146 @@ fn read_error(content_type: &str, body: &[u8]) -> Read {
     // A message is an object, alone or in an array.
     let may_be_json = text.starts_with(['{', '[']) && text.contains('{');
     if says_json || may_be_json {
-        read(text)
+        read(text, ending)
     } else {
         Read::Fine
     }
+}
+
+// ---- the record of a tool call -------------------------------------------------
+
+/// Who makes a request to the MCP route, and where it is recorded if it calls
+/// a tool.
+pub(crate) struct CallLog {
+    pub(crate) audit: AuditWriter,
+    pub(crate) clock: Clock,
+    pub(crate) origin: CallOrigin,
+    pub(crate) environment: EnvRef,
+    /// The guard's own, which agentgateway passes on (D373).
+    pub(crate) request_id: String,
+    pub(crate) started: Instant,
+}
+
+/// What a tool call is to, as it is recorded.
+struct Called {
+    /// Nameless where the call names no server of the environment's: the
+    /// name is then the client's own words, and so is the tool's.
+    entry: Target,
+    tool: Option<String>,
+    grant_id: Option<Uuid>,
+    definition_sha256: Option<[u8; 32]>,
+}
+
+/// How a tool call went, as far as the guard has seen.
+#[derive(Default)]
+struct Ending {
+    /// The call's JSON-RPC ID. `None` for one that gets no answer, and for
+    /// a request that calls no tool.
+    id: Option<Value>,
+    /// The first status the client was told.
+    client: Option<u16>,
+    /// The status that came back for the call.
+    answered: Option<u16>,
+    /// It is the gateway's own: no server gave one.
+    by_gateway: bool,
+    /// The call's error came, with or without a code.
+    error: bool,
+    jsonrpc_code: Option<i64>,
+    tool_error: bool,
+    /// The call's result or error came, or a refusal by HTTP status.
+    complete: bool,
+}
+
+impl Ending {
+    /// What came back began with `status`. A refusal is whole with its
+    /// status: a server's plain 401 has no JSON-RPC body.
+    fn answered(&mut self, status: u16) {
+        self.answered = Some(status);
+        self.complete = status >= 400;
+    }
+
+    /// Reads a message of the answer, to see if it is the call's own.
+    /// `replaced` is whether Sekisho passes on something else for it, so
+    /// that the client never gets the result. An error is one either way.
+    fn heard(&mut self, message: &Value, replaced: bool) {
+        if let Value::Array(batch) = message {
+            for message in batch {
+                self.heard(message, replaced);
+            }
+            return;
+        }
+        let Some(id) = &self.id else {
+            return;
+        };
+        let to = &message["id"];
+        if let Some(error) = message.get("error").filter(|error| !error.is_null()) {
+            // One that couldn't say which request it is about is about this
+            // one: the stream has no other.
+            if self.error || !(to.is_null() || same_id(to, id)) {
+                return;
+            }
+            let code = code_of(&error["code"]);
+            if self.is_no_answer(code, error["message"].as_str()) {
+                // Of the two statuses this comes with, a server gave the 200.
+                if self.answered == Some(500) {
+                    self.by_gateway = true;
+                    self.complete = false;
+                }
+                return;
+            }
+            self.error = true;
+            self.jsonrpc_code = code;
+            self.complete = true;
+        } else if let Some(result) = message.get("result")
+            && same_id(to, id)
+            && !replaced
+        {
+            self.tool_error = result["isError"] == Value::Bool(true);
+            self.complete = true;
+        }
+    }
+
+    /// Whether an error is the gateway saying that the server gave no whole
+    /// answer. The server may have had the call by then. Where Sekisho knows
+    /// that the gateway refused it, the same words mean just that: an older
+    /// client is told so of a tool that isn't there. A server that is behind
+    /// an agentgateway of its own can answer with these words too, and they
+    /// mean the same there.
+    fn is_no_answer(&self, code: Option<i64>, message: Option<&str>) -> bool {
+        let (Some(status), Some(message)) = (self.answered, message) else {
+            return false;
+        };
+        code == Some(INTERNAL_ERROR.into())
+            && match status {
+                200..=299 => [STREAM_FAILED, NO_DIRECT_REQUESTS].contains(&message),
+                500 => !self.by_gateway && message == SEND_FAILED,
+                _ => false,
+            }
+    }
+
+    /// The outcome and `error.type`. A call without a complete answer is
+    /// `unknown` whatever its status says, which is asked first.
+    fn outcome(&self) -> (Outcome, Option<String>) {
+        if !self.complete {
+            return (Outcome::Unknown, None);
+        }
+        match mcp_outcome(self.answered, self.jsonrpc_code, self.tool_error) {
+            // An error without a code: OpenTelemetry's word for the rest.
+            (Outcome::Success, _) if self.error => (Outcome::Failure, Some("_OTHER".to_owned())),
+            known => known,
+        }
+    }
+}
+
+/// Compared as a client may compare them: 1.0 is the same number as 1.
+fn same_id(a: &Value, b: &Value) -> bool {
+    a == b || (a.is_number() && b.is_number() && a.as_f64() == b.as_f64())
+}
+
+fn code_of(code: &Value) -> Option<i64> {
+    // A code written as -32602.0 is that number too.
+    code.as_i64()
+        .or_else(|| code.as_f64().map(|code| code as i64))
 }
 
 // ---- the stream ---------------------------------------------------------------
@@ -570,12 +758,53 @@ pub(crate) struct McpStream {
     /// The call is to a server Sekisho knows is quarantined, and nothing
     /// says yet whether the gateway answered it.
     asked_quarantined: bool,
-    /// Why the guard itself refused the caller, for the record of it.
+    /// Why the caller was refused, for the record of it.
     refused: Option<&'static str>,
+    log: CallLog,
+    /// What the request calls, if it calls a tool.
+    called: Option<Called>,
+    ending: Ending,
+}
+
+/// Records a tool call when its stream ends, however it ends: whole, cut off,
+/// or with the guard's task cancelled.
+impl Drop for McpStream {
+    fn drop(&mut self) {
+        let Some(called) = self.called.take() else {
+            return;
+        };
+        let (outcome, error_type) = self.ending.outcome();
+        let CallLog { audit, origin, .. } = &self.log;
+        audit.call(ToolCall {
+            kind: CallKind::Mcp,
+            request_id: Some(self.log.request_id.clone()),
+            parent_request_id: None,
+            trace_id: origin.trace_id.clone(),
+            occurred_at: (self.log.clock)(),
+            actor: origin.actor.clone(),
+            credential: origin.credential.clone(),
+            environment: self.log.environment.clone(),
+            entry: called.entry,
+            method: TOOLS_CALL.to_owned(),
+            tool_name: called.tool,
+            client_status: self.ending.client,
+            upstream_status: self.ending.answered.filter(|_| !self.ending.by_gateway),
+            jsonrpc_code: self.ending.jsonrpc_code,
+            tool_error: self.ending.tool_error,
+            outcome,
+            error_type,
+            duration_ms: Some(elapsed_ms(self.log.started)),
+            a2a_task_id: None,
+            grant_id: called.grant_id,
+            definition_sha256: called.definition_sha256,
+            tool: origin.tool.clone(),
+            user_agent: origin.user_agent.clone(),
+        });
+    }
 }
 
 impl McpStream {
-    pub(crate) fn new(env: EnvName, caller: Caller, personal: bool) -> Self {
+    pub(crate) fn new(env: EnvName, caller: Caller, personal: bool, log: CallLog) -> Self {
         Self {
             env,
             caller,
@@ -587,10 +816,18 @@ impl McpStream {
             body: Body::Pass,
             asked_quarantined: false,
             refused: None,
+            log,
+            called: None,
+            ending: Ending::default(),
         }
     }
 
-    /// Why the guard refused the caller, once.
+    /// The client was told `status`, unless it had been told another before.
+    pub(crate) fn told(&mut self, status: u16) {
+        self.ending.client.get_or_insert(status);
+    }
+
+    /// Why the caller was refused, once.
     pub(crate) fn take_refused(&mut self) -> Option<&'static str> {
         self.refused.take()
     }
@@ -614,6 +851,25 @@ impl McpStream {
         cache: &AuthCache,
         message: Message,
     ) -> Step {
+        let step = self.answer(guard, cache, message).await;
+        for response in step.responses() {
+            let told = match &response.response {
+                Some(Answer::ImmediateResponse(said)) => said
+                    .status
+                    .as_ref()
+                    .and_then(|status| u16::try_from(status.code).ok()),
+                // The status goes on as it came.
+                Some(Answer::ResponseHeaders(_)) => self.ending.answered,
+                _ => None,
+            };
+            if let Some(status) = told {
+                self.told(status);
+            }
+        }
+        step
+    }
+
+    async fn answer(&mut self, guard: &McpGuard, cache: &AuthCache, message: Message) -> Step {
         match message {
             Message::RequestHeaders(headers) => self.request_headers(guard, cache, &headers),
             Message::RequestBody(body) => self.request_body(cache, body),
@@ -715,6 +971,13 @@ impl McpStream {
                 .target
                 .as_deref()
                 .is_some_and(|t| cache.mcp_quarantined(&self.env, t));
+            if call.method.as_deref() == Some(TOOLS_CALL) {
+                self.called = Some(self.called(cache, &call));
+                self.ending.id = call
+                    .id
+                    .as_deref()
+                    .and_then(|id| serde_json::from_str(id.get()).ok());
+            }
             self.call = Some(call);
             mutated = changed.map(|changed| BodyMutation {
                 mutation: Some(Mutation::Body(changed)),
@@ -728,6 +991,90 @@ impl McpStream {
         })))
     }
 
+    /// What a `tools/call` is to, for its record.
+    fn called(&self, cache: &AuthCache, call: &Call) -> Called {
+        let entry = |id: Option<Uuid>, name: Option<&str>| Target {
+            kind: "mcp_server",
+            id: id.map(|id| id.to_string()),
+            name: name.map(str::to_owned),
+        };
+        let nameless = Called {
+            entry: entry(None, None),
+            tool: None,
+            grant_id: None,
+            definition_sha256: None,
+        };
+        let (Some(target), Some(tool)) = (&call.target, &call.tool) else {
+            return nameless;
+        };
+        let id = cache.mcp_entry(&self.env, target);
+        // Sekisho's own server is in no catalog. A quarantined one is known,
+        // though it is not listed.
+        if id.is_none() && target != OWN_MCP_SERVER && !cache.mcp_quarantined(&self.env, target) {
+            return nameless;
+        }
+        let (grant_id, definition_sha256) =
+            cache.mcp_grant(&self.env, self.caller.user, target, tool);
+        Called {
+            entry: entry(id, Some(target)),
+            tool: Some(tool.clone()),
+            grant_id,
+            definition_sha256,
+        }
+    }
+
+    /// Whether the gateway answered a `tools/call` itself, with `status`: its
+    /// rules or its config keep the tool from the caller. agentgateway v1.8.1
+    /// answers 400, or 500 to an older client, as if there were no such tool.
+    /// Where it is the caller's limits or grants that leave the tool out, it
+    /// is a refusal (D359), and here is the one place that sees it.
+    fn refused_by_gateway(&mut self, cache: &AuthCache, status: u16) {
+        let Some(call) = self.call.as_ref().filter(|call| {
+            call.method.as_deref() == Some(TOOLS_CALL) && matches!(status, 400 | 500)
+        }) else {
+            return;
+        };
+        let (Some(target), Some(tool)) = (&call.target, &call.tool) else {
+            self.ending.by_gateway = true;
+            return;
+        };
+        if target == OWN_MCP_SERVER {
+            return;
+        }
+        let key = self.caller.key.as_ref().and_then(|id| cache.key(id));
+        let caller = (self.caller.user, self.personal);
+        match cache.mcp_tool_reach(key.as_ref(), &self.env, caller, (target, tool)) {
+            ToolReach::Reached => {}
+            ToolReach::NoServer => self.ending.by_gateway = true,
+            ToolReach::NotGranted => {
+                self.ending.by_gateway = true;
+                self.refused = Some("tool_not_granted");
+            }
+        }
+    }
+
+    /// Whether an error in plain text is the gateway's own, for the record
+    /// alone: such an answer isn't read, so its headers have to tell. The
+    /// gateway names no charset and its words have a fixed length; and it
+    /// gets a token only for a server that people sign in to. A server that
+    /// people sign in to is taken for the gateway if its own error has that
+    /// status, that length and a bare `text/plain`; any server is if its 404
+    /// has.
+    fn is_gateways_text(&self, cache: &AuthCache, status: u16, headers: &HttpHeaders) -> bool {
+        let says = |words: &str| {
+            single(headers, "content-type").as_deref() == Some("text/plain")
+                && single(headers, "content-length") == Some(words.len().to_string())
+        };
+        if status == 404 {
+            return says(NO_SESSION);
+        }
+        let target = self.call.as_ref().and_then(|call| call.target.as_deref());
+        target.is_some_and(|target| cache.mcp_signed_in_to(&self.env, target))
+            && NO_TOKEN
+                .iter()
+                .any(|(s, words)| *s == status && says(words))
+    }
+
     async fn response_headers(
         &mut self,
         guard: &McpGuard,
@@ -737,6 +1084,7 @@ impl McpStream {
         let status: u16 = single(headers, ":status")
             .and_then(|s| s.parse().ok())
             .unwrap_or(200);
+        self.ending.answered(status);
         let said_type = content_type(headers);
         let content_type = said_type.as_deref().unwrap_or_default();
         // A 2xx means the gateway passed the call on: its config still had the
@@ -764,6 +1112,7 @@ impl McpStream {
                     if passed_on {
                         return Step::last(immediate(403, "forbidden", SERVER_REMOVED));
                     }
+                    self.ending.by_gateway = true;
                 }
             }
         }
@@ -774,8 +1123,15 @@ impl McpStream {
             return Step::last(bad_gateway());
         }
         let refused = matches!(status, 401 | 403);
-        // agentgateway's own failure to get a token for the server.
+        // agentgateway's own failure to get a token for the server, as far as
+        // the client is concerned.
         let failed = matches!(status, 400 | 500 | 502) && content_type.starts_with("text/plain");
+        if self.is_gateways_text(cache, status, headers) {
+            self.ending.by_gateway = true;
+        }
+        if !refused && !failed && !self.ending.by_gateway {
+            self.refused_by_gateway(cache, status);
+        }
         if refused || failed {
             let www = if refused {
                 single(headers, "www-authenticate")
@@ -866,8 +1222,10 @@ impl McpStream {
                     return Ok(Vec::new());
                 } else {
                     match &said {
-                        Said::Json => read(&decoded(&held)),
-                        Said::Error(content_type) => read_error(content_type, &held),
+                        Said::Json => read(&decoded(&held), &mut self.ending),
+                        Said::Error(content_type) => {
+                            read_error(content_type, &held, &mut self.ending)
+                        }
                         Said::UnreadableError => Read::Fine,
                     }
                 };
@@ -890,7 +1248,8 @@ impl McpStream {
                     cut.extend(events.finish());
                 }
                 for event in cut {
-                    let ask = match read(event.data.as_deref().unwrap_or_default()) {
+                    let data = event.data.as_deref().unwrap_or_default();
+                    let ask = match read(data, &mut self.ending) {
                         Read::Fine => {
                             ready.extend_from_slice(&event.raw);
                             continue;
@@ -985,7 +1344,7 @@ impl McpStream {
             },
         };
         let text = render(message);
-        Some(if call.method.as_deref() == Some("tools/call") {
+        Some(if call.method.as_deref() == Some(TOOLS_CALL) {
             tool_error(self.era, id, &text)
         } else {
             rpc_error(id, &text)

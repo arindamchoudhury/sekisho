@@ -31,6 +31,7 @@ use rmcp::model::{
 };
 use sekisho_a2a::client::{Client, ClientError, Outcome, State, permanent};
 use sekisho_core::subject_token::Subject;
+use sekisho_hooks::context::RequestContext;
 use sekisho_store::{Conversation, EnvAgent};
 use serde_json::json;
 use time::OffsetDateTime;
@@ -206,6 +207,7 @@ impl Tools {
     pub async fn task_get(
         &self,
         subject: &Subject,
+        context: &RequestContext,
         task_id: &str,
     ) -> Result<GetTaskResult, McpError> {
         let found = self.find(subject, task_id).await?;
@@ -224,6 +226,8 @@ impl Tools {
             tools: self,
             who: &found.who,
             target: &agent.target,
+            // A poll or a cancel belongs to no tool call (D373).
+            origin: found.who.origin(&self.hooks.cache, context),
         };
         let client = Client {
             version: interface.version,
@@ -269,7 +273,12 @@ impl Tools {
     }
 
     /// `tasks/cancel`: sends `CancelTask`, because the person asked for it.
-    pub async fn task_cancel(&self, subject: &Subject, task_id: &str) -> Result<(), McpError> {
+    pub async fn task_cancel(
+        &self,
+        subject: &Subject,
+        context: &RequestContext,
+        task_id: &str,
+    ) -> Result<(), McpError> {
         let found = self.find(subject, task_id).await?;
         if let Some(reason) = self.gone(&found) {
             return Err(McpError::invalid_request(reason, None));
@@ -284,6 +293,8 @@ impl Tools {
             tools: self,
             who: &found.who,
             target: &agent.target,
+            // A poll or a cancel belongs to no tool call (D373).
+            origin: found.who.origin(&self.hooks.cache, context),
         };
         let client = Client {
             version: interface.version,

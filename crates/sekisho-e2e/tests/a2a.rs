@@ -465,6 +465,139 @@ async fn an_agent_told_who_calls_gets_a_token_that_verifies_and_one_that_isnt_ge
     assert!(claims.get("key").is_none_or(Value::is_null), "{claims}");
 }
 
+/// The record of an agent call, and its end: whether the call came by the
+/// agent's route or as an MCP tool, it is one record, with an end that has
+/// its request ID (D372). None of what was said is in either.
+#[tokio::test]
+#[ignore]
+async fn an_agent_call_by_route_and_by_tool_is_one_record_each() {
+    let w = world(&[("asked", Version::V10, false)]).await;
+    let ana = person().await;
+    let (key_id, key) = ana.key(&w.env).await;
+    let agent = &w.agents[0];
+    w.ready(agent, &key).await;
+    let marker = unique("said-to-the-agent").replace('-', "");
+
+    // By its route, with an ID of the client's own.
+    let forged = "f".repeat(32);
+    let response = http()
+        .post(w.target(agent))
+        .bearer_auth(&key)
+        .header("x-sekisho-request", &forged)
+        .json(&rpc("SendMessage", text(&format!("done:{marker}"))))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let answer = response.text().await.unwrap();
+    assert!(answer.contains(&marker), "{answer}");
+    let by_route = wait_tool_calls(&w.env, 1).await;
+    assert_eq!(by_route.len(), 1, "{by_route:#?}");
+
+    // And as a tool: a record of the tool call too, which the agent's names.
+    let tools = Tools::start(&w.env, &key).await;
+    tools
+        .listed(&["sekisho_agent_result", "sekisho_ask_asked"])
+        .await;
+    let (error, said) = tools
+        .call(
+            "sekisho_ask_asked",
+            json!({ "message": format!("done:{marker}") }),
+        )
+        .await;
+    assert!(!error && said.contains(&marker), "{said}");
+    wait_tool_calls(&w.env, 3).await;
+    let ends = wait_audit_events(&w.env, "agent.call_ended", 2).await;
+    // A second record of either would have come by now.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let rows = wait_tool_calls(&w.env, 3).await;
+    assert_eq!(rows.len(), 3, "{rows:#?}");
+    assert_eq!(ends.len(), 2, "{ends:#?}");
+
+    let agents: Vec<&Value> = rows.iter().filter(|r| r["kind"] == "agent").collect();
+    let tool = rows
+        .iter()
+        .find(|r| r["kind"] == "mcp")
+        .expect("the tool call");
+    assert_eq!(agents.len(), 2, "{rows:#?}");
+    // The tool asks for a stream, as the agent's card offers one.
+    for (row, method) in agents.iter().zip(["SendMessage", "SendStreamingMessage"]) {
+        assert_eq!(row["a2a_method"], method, "{row}");
+        assert_eq!(row["target_name"], "asked", "{row}");
+        assert_eq!(row["credential_id"], key_id, "{row}");
+        assert_eq!(row["outcome"], "unknown", "the record of a request: {row}");
+        let id = row["request_id"].as_str().expect("a request ID");
+        assert_eq!(id.len(), 32, "{row}");
+        assert_ne!(id, forged);
+        let end: Vec<_> = ends.iter().filter(|e| e["request_id"] == id).collect();
+        assert_eq!(end.len(), 1, "{ends:#?}");
+        assert_eq!(end[0]["outcome"], "success", "{end:?}");
+        assert_eq!(end[0]["details"]["status"], 200, "{end:?}");
+    }
+    assert_eq!(agents[0]["request_id"], by_route[0]["request_id"]);
+    assert_eq!(agents[0]["parent_request_id"], Value::Null);
+    assert_eq!(agents[1]["parent_request_id"], tool["request_id"]);
+    assert!(tool["request_id"].is_string(), "{tool}");
+    assert_eq!(tool["mcp_tool"], "ask_asked");
+    assert_eq!(tool["outcome"], "success", "{tool}");
+    // The client is the tool call's, on both.
+    for row in [tool, agents[1]] {
+        assert_eq!(row["user_agent"], CLIENT, "{row}");
+        assert_eq!(row["trace_id"], TRACE, "{row}");
+    }
+
+    // The agent was sent no ID, and nothing kept what was said.
+    for call in w.calls(agent).await {
+        assert_eq!(header(&call, "x-sekisho-request"), None, "{call}");
+    }
+    assert_nowhere_in_the_database(&marker, &w.env);
+}
+
+/// The gateway logs an error for each `extauthz` value it can't work out, so
+/// a route asks only for what its hook answers.
+#[tokio::test]
+#[ignore]
+async fn a_card_fetch_leaves_no_record_and_no_gateway_error() {
+    let failed = || {
+        compose_output(&["logs", "--no-color", "agentgateway"])
+            .lines()
+            .filter(|line| line.contains("failed to evaluate"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let before = failed().len();
+    let w = world(&[("carded", Version::V10, false)]).await;
+    let ana = person().await;
+    let (_, key) = ana.key(&w.env).await;
+    let agent = &w.agents[0];
+    w.ready(agent, &key).await;
+    let (s, card) = w.card(agent, &key).await;
+    assert_eq!(s, StatusCode::OK, "{card}");
+    // A call to an agent that isn't told who calls: the hook answers no
+    // caller, and the client's own goes no further.
+    let response = http()
+        .post(w.target(agent))
+        .bearer_auth(&key)
+        .header("x-sekisho-caller", "forged")
+        .json(&rpc("SendMessage", text("hi")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.bytes().await.unwrap();
+    let ends = wait_audit_events(&w.env, "agent.call_ended", 1).await;
+    assert_eq!(ends.len(), 1, "{ends:#?}");
+
+    let rows = wait_tool_calls(&w.env, 1).await;
+    assert_eq!(rows.len(), 1, "only the call is recorded: {rows:#?}");
+    let received = w.received(agent).await;
+    let calls = w.calls(agent).await;
+    assert_eq!(calls.len(), 1, "{received:#?}");
+    assert_eq!(header(&calls[0], "x-sekisho-caller"), None);
+    let errors = failed();
+    assert_eq!(errors.len(), before, "{:#?}", errors.last());
+}
+
 #[tokio::test]
 #[ignore]
 async fn an_admins_credential_replaces_the_callers_and_goes_when_removed() {
@@ -929,6 +1062,9 @@ async fn ben_cannot_use_anas_task_or_context_even_from_a_streams_first_event() {
 // --- The agents as tools of Sekisho's own MCP server ---
 
 const PROTOCOL: &str = "2025-11-25";
+/// What the client says it is, and the trace its calls are part of.
+const CLIENT: &str = "e2e-client/1";
+const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 
 /// A session on `env`'s MCP endpoint with a key, calling Sekisho's tools.
 struct Tools {
@@ -1004,6 +1140,8 @@ impl Tools {
             .header("accept", "application/json, text/event-stream")
             .header("mcp-protocol-version", PROTOCOL)
             .header("mcp-method", method)
+            .header("user-agent", CLIENT)
+            .header("traceparent", format!("00-{TRACE}-00f067aa0ba902b7-01"))
             .json(&message);
         if let Some(session) = &self.session {
             request = request.header("mcp-session-id", session);

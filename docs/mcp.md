@@ -660,6 +660,21 @@ like the one above, so they arrive in the session after the first:
   space put before it. The whole is at most 4,096 UTF-16 units. A text
   that doesn't fit whole is left out, not cut, and a last line names it.
 
+## What is recorded
+
+Each `tools/call` on the endpoint is [one record](audit.md#mcp-and-agent-calls):
+who called which tool of which server, and how it went. It keeps the status
+the server sent, also where Sekisho answers the client in other words
+([below](#when-a-server-says-no)), and never the arguments or the result.
+Where the server is down or Sekisho had no token for it, the record has no
+server status. Where the gateway refuses a request itself because it isn't
+well-formed MCP, the record usually shows the gateway's status as the server's
+([the known cases](audit.md#mcp-and-agent-calls)). A call to a tool that the
+caller isn't granted is recorded as a refusal too. A call that ends without a
+complete answer, because the server is down, its stream broke off or the client
+left, is `unknown`. Lists, prompts, resources and starting a session aren't
+recorded.
+
 ## When a server says no
 
 When a server refuses a call, or Sekisho can't get the token the server

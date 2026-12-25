@@ -228,3 +228,44 @@ async fn a_probe_pass_stores_what_a_server_lists_and_a_failed_one_changes_nothin
         .unwrap();
     assert!(asked.is_empty(), "{asked:?}");
 }
+
+#[tokio::test]
+async fn a_failed_probe_is_an_audit_event_without_the_servers_words() {
+    let mut w = world(
+        vec![
+            ("hints", "/mcp/hints/annotated".to_owned(), &open),
+            ("twice", "/mcp/twice/duplicate".to_owned(), &open),
+            ("closed", "/mcp/closed/auth-oauth".to_owned(), &open),
+        ],
+        true,
+    )
+    .await;
+    let audit = sekisho_store::audit::AuditWriter::start((*w.store).clone(), 100).0;
+    w.state = w.state.clone().with_audit(audit.clone());
+    probe::probe_tools_due(&w.state, time::Duration::minutes(10))
+        .await
+        .unwrap();
+    audit.flush().await;
+    let mut rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    rows.retain(|row| row.event == "tool_probe.failed");
+    let mut seen: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let whole: serde_json::Value = serde_json::from_str(&row.text).unwrap();
+            assert_eq!(row.outcome, "failure");
+            assert_eq!(row.actor_kind, "system");
+            assert_eq!(whole["target_kind"], "mcp_server");
+            assert!(whole["target_id"].is_string(), "{whole}");
+            let details: serde_json::Value = serde_json::from_str(&row.details).unwrap();
+            (whole["target_name"].clone(), details["why"].clone())
+        })
+        .collect();
+    seen.sort_by_key(|(name, _)| name.to_string());
+    assert_eq!(
+        seen,
+        [
+            (json!("closed"), json!("sign_in")),
+            (json!("twice"), json!("unreadable")),
+        ]
+    );
+}

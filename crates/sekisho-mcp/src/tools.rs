@@ -39,6 +39,9 @@ use sekisho_core::names::EnvName;
 use sekisho_core::subject_token::{Subject, SubjectCredential};
 use sekisho_hooks::a2a::{A2aDenied, admit, remember_ids};
 use sekisho_hooks::authz::{HooksState, QUARANTINED, actor};
+use sekisho_hooks::cache::AuthCache;
+use sekisho_hooks::calls::{AgentCallEnd, CallOrigin, agent_target};
+use sekisho_hooks::context::{RequestContext, request_context};
 use sekisho_hooks::mcp_guard::Caller;
 use sekisho_store::{EnvAgent, ServerSignIn, StoreError};
 use serde_json::{Value, json};
@@ -67,6 +70,8 @@ const UNKNOWN_CONVERSATION: &str =
     "There is no such conversation. Start one by calling an ask tool without a conversation_id.";
 const NO_AGENT: &str = "There is no such agent in this environment.";
 const UNAVAILABLE: &str = "Sekisho couldn't do this just now. Try again.";
+/// The route these calls come by, in the audit.
+const ROUTE: &str = "mcp";
 const LOST_AGENT: &str = "The agent is no longer available in this environment.";
 
 /// Sekisho's tools for one server.
@@ -94,6 +99,12 @@ pub struct Call {
     pub cancelled: Pin<Box<dyn Future<Output = ()> + Send>>,
     /// The client declared `io.modelcontextprotocol/tasks` on this request.
     pub tasks: bool,
+    /// The call's own request ID, which the public route's guard made: the
+    /// records of the agent requests it leads to name it (D373). `None` when
+    /// the gateway didn't say.
+    pub parent: Option<String>,
+    /// What the request says about its client, for the same records.
+    pub client: RequestContext,
 }
 
 impl Call {
@@ -103,8 +114,15 @@ impl Call {
             progress: None,
             cancelled: Box::pin(std::future::pending()),
             tasks: false,
+            parent: None,
+            client: unknown_client(),
         }
     }
+}
+
+/// A request that says nothing about its client.
+pub fn unknown_client() -> RequestContext {
+    request_context(&HeaderMap::new(), &[], ROUTE)
 }
 
 /// The caller, as the tools need them.
@@ -119,6 +137,33 @@ struct Who {
 impl Who {
     fn env(&self) -> &EnvName {
         &self.subject.env
+    }
+
+    /// Who a record says is calling, and with what.
+    fn named(&self, cache: &AuthCache) -> (Actor, Credential) {
+        let (kind, id, behind) = match &self.subject.credential {
+            SubjectCredential::Session(id) => (CredentialKind::Session, id.to_string(), None),
+            // The token's `jti` isn't known here; the person's session is.
+            SubjectCredential::Delegated { session, person } => {
+                (CredentialKind::Session, session.to_string(), Some(*person))
+            }
+            SubjectCredential::Key { id, .. } => (
+                CredentialKind::Key,
+                id.to_string(),
+                cache.key(id).and_then(|key| key.creator),
+            ),
+        };
+        let actor = cache
+            .user(&self.caller.user)
+            .map_or_else(Actor::anonymous, |user| actor(cache, &user, behind));
+        (actor, Credential { kind, id })
+    }
+
+    /// The same, with the client's `context`, for the records of the agent
+    /// requests made for them.
+    fn origin(&self, cache: &AuthCache, context: &RequestContext) -> CallOrigin {
+        let (actor, credential) = self.named(cache);
+        CallOrigin::new(actor, Some(credential), context)
     }
 }
 
@@ -449,26 +494,12 @@ impl Tools {
         if !cache.a2a_quarantined(who.env(), target) {
             return;
         }
-        let (kind, id, behind) = match &who.subject.credential {
-            SubjectCredential::Session(id) => (CredentialKind::Session, id.to_string(), None),
-            // The token's `jti` isn't known here; the person's session is.
-            SubjectCredential::Delegated { session, person } => {
-                (CredentialKind::Session, session.to_string(), Some(*person))
-            }
-            SubjectCredential::Key { id, .. } => (
-                CredentialKind::Key,
-                id.to_string(),
-                cache.key(id).and_then(|key| key.creator),
-            ),
-        };
-        let named = cache
-            .user(&who.caller.user)
-            .map_or_else(Actor::anonymous, |user| actor(cache, &user, behind));
+        let (named, credential) = who.named(cache);
         let mut record =
             AuditEvent::new("access.refused", audit::Outcome::Failure, named, self.now())
                 .with_reason(QUARANTINED)
-                .with_route("mcp")
-                .with_credential(Credential { kind, id });
+                .with_route(ROUTE)
+                .with_credential(credential);
         if let Some(environment) = cache.environment(who.env()) {
             record = record.with_environment(EnvRef {
                 id: environment.id,
@@ -658,6 +689,10 @@ impl Tools {
             tools: self,
             who,
             target: &agent.target,
+            origin: CallOrigin {
+                parent: call.parent.clone(),
+                ..who.origin(&self.hooks.cache, &call.client)
+            },
         };
         let client = Client {
             version: interface.version,
@@ -995,6 +1030,8 @@ struct Via<'a> {
     tools: &'a Tools,
     who: &'a Who,
     target: &'a str,
+    /// Who the records of its requests name.
+    origin: CallOrigin,
 }
 
 #[async_trait]
@@ -1006,12 +1043,22 @@ impl Transport for Via<'_> {
             self.who.env(),
             self.target,
             &self.who.caller,
+            &self.origin,
             &body,
             tools.now(),
         )
         .await
         .map_err(|why| Failure::Refused(denied(why)))?;
         let entry = admitted.entry;
+        // The call is recorded, so its end is too, however it ends: dropped
+        // on the way out of here, with the answer, or with a cancelled call.
+        let mut end = AgentCallEnd::new(
+            (tools.hooks.audit.clone(), tools.hooks.clock.clone()),
+            self.origin.clone(),
+            Some(tools.hooks.cache.environment_ref(self.who.env())),
+            agent_target(&entry),
+            admitted.request_id,
+        );
         let unavailable = |error: StoreError| {
             warn!(%error, "preparing a call to an agent failed");
             Failure::Refused(UNAVAILABLE.to_owned())
@@ -1065,6 +1112,7 @@ impl Transport for Via<'_> {
             .open(Method::POST, &url, allow_private, headers, Some(body))
             .await
             .map_err(Failure::Unreachable)?;
+        end.answered(streamed.status);
         let events = streamed
             .headers
             .get(CONTENT_TYPE)
@@ -1073,16 +1121,24 @@ impl Transport for Via<'_> {
         Ok(Reply {
             status: streamed.status,
             events,
-            body: Box::new(Opened(streamed)),
+            body: Box::new(Opened { streamed, end }),
         })
     }
 }
 
-struct Opened(sekisho_outbound::Streamed);
+/// An agent's answer, being read.
+struct Opened {
+    streamed: sekisho_outbound::Streamed,
+    end: AgentCallEnd,
+}
 
 #[async_trait]
 impl client::Body for Opened {
     async fn chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
-        self.0.chunk().await
+        let chunk = self.streamed.chunk().await?;
+        if chunk.is_none() {
+            self.end.whole();
+        }
+        Ok(chunk)
     }
 }

@@ -15,6 +15,9 @@
 //! The stream also ends when the agent stops being listed or callable (a
 //! quarantine, a changed card) or its interface changes, or when the caller
 //! no longer holds Call on the Sekisho agent the entry is the address of.
+//!
+//! How the call ended is recorded when the stream ends, however it ends
+//! ([`AgentCallEnd`]).
 
 use sekisho_a2a::rules::{A2aVersion, parse_answer};
 use sekisho_core::keys::EnvKeyId;
@@ -28,9 +31,10 @@ use uuid::Uuid;
 
 use crate::a2a::{NotRemembered, remember_ids};
 use crate::cache::AuthCache;
+use crate::calls::AgentCallEnd;
 use crate::elicitation::{Events, decoded};
 use crate::extproc::{
-    Cut, Step, answer, content_type, immediate, is_encoded, is_redirect, streamed,
+    Cut, Step, answer, content_type, header, immediate, is_encoded, is_redirect, streamed,
 };
 use crate::mcp_guard::Caller;
 
@@ -106,7 +110,39 @@ impl A2aStream {
         (!(same && cache.may_call(&caller, &current))).then(|| cut(false))
     }
 
-    pub async fn handle(&mut self, store: &Store, now: OffsetDateTime, message: Message) -> Step {
+    /// What the guard answers to `message`. `end` learns how the call goes,
+    /// where its end is recorded.
+    pub async fn handle(
+        &mut self,
+        store: &Store,
+        now: OffsetDateTime,
+        message: Message,
+        end: Option<&mut AgentCallEnd>,
+    ) -> Step {
+        let mut whole = false;
+        let mut status = None;
+        match &message {
+            Message::ResponseHeaders(headers) => {
+                status = header(headers, ":status").and_then(|s| s.parse().ok());
+                whole = headers.end_of_stream;
+            }
+            Message::ResponseBody(body) => whole = body.end_of_stream,
+            Message::ResponseTrailers(_) => whole = true,
+            _ => {}
+        }
+        let step = self.answer(store, now, message).await;
+        if let Some(end) = end {
+            if let Some(status) = status {
+                end.answered(status);
+            }
+            if whole && !step.is_last() {
+                end.whole();
+            }
+        }
+        step
+    }
+
+    async fn answer(&mut self, store: &Store, now: OffsetDateTime, message: Message) -> Step {
         match message {
             Message::ResponseHeaders(headers) => {
                 if is_redirect(&headers) {

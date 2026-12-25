@@ -249,6 +249,8 @@ fn an_environment_has_a_public_and_an_inner_route() {
             "x-sekisho-mcp": "extauthz.mcp",
             "x-sekisho-instructions": "extauthz.instructions",
             "x-sekisho-mcp-tools": "extauthz.tools",
+            // The ID the guard gave the request (D373), whatever the client sent.
+            "x-sekisho-request": "extproc.sekisho_request",
         })
     );
     // The guard sees the whole request and every chunk of the answer (D262).
@@ -286,7 +288,8 @@ fn every_kind_of_target() {
         "x-sekisho-subject",
         "x-sekisho-mcp",
         "x-sekisho-instructions",
-        "x-sekisho-mcp-tools"
+        "x-sekisho-mcp-tools",
+        "x-sekisho-request"
     ]);
 
     let sekisho = &targets[0];
@@ -297,6 +300,7 @@ fn every_kind_of_target() {
         json!({
             "transformations": { "request": { "set": {
                 "x-sekisho-subject": "request.headers[\"x-sekisho-subject\"]",
+                "x-sekisho-request": "request.headers[\"x-sekisho-request\"]",
             } } },
             "requestHeaderModifier": {
                 "remove": ["x-sekisho-mcp", "x-sekisho-instructions", "x-sekisho-mcp-tools"],
@@ -369,6 +373,35 @@ fn the_route_removes_the_clients_credentials_for_every_target() {
         let removed =
             &route_named(&doc, "mcp-team")["policies"]["transformations"]["request"]["remove"];
         assert_eq!(removed, &json!(REMOVED));
+    }
+}
+
+/// D373: the request's ID is for Sekisho's own server, which names it as the
+/// parent of the agent calls it makes. Another server gets none, whatever
+/// the client sent.
+#[test]
+fn only_sekishos_own_server_gets_the_request_header() {
+    const HEADER: &str = sekisho_core::REQUEST_HEADER;
+    let doc = rendered(vec![route("team", every_kind())]);
+    let transformation = &route_named(&doc, "mcp-team")["policies"]["transformations"]["request"];
+    assert_eq!(transformation["set"][HEADER], "extproc.sekisho_request");
+    // agentgateway removes after it sets, so the route that sets it must not
+    // list it.
+    let removed = transformation["remove"].as_array().unwrap();
+    assert!(!removed.contains(&json!(HEADER)), "{removed:?}");
+    for target in targets(&doc, "team") {
+        let own = target["name"] == "sekisho";
+        let policies = &target["policies"];
+        let set = &policies["transformations"]["request"]["set"][HEADER];
+        assert_eq!(
+            set.as_str(),
+            own.then_some("request.headers[\"x-sekisho-request\"]"),
+            "{target}"
+        );
+        let removed = policies["requestHeaderModifier"]["remove"]
+            .as_array()
+            .unwrap();
+        assert_eq!(removed.contains(&json!(HEADER)), !own, "{target}");
     }
 }
 

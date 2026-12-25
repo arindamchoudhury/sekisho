@@ -34,8 +34,8 @@ caller with one. Those headers are `x-sekisho-env`, `x-sekisho-model`,
 `x-sekisho-caller`, `x-sekisho-mcp`, `x-sekisho-mcp-tools`,
 `x-sekisho-instructions`, `x-sekisho-tool`, `x-sekisho-tool-version`,
 `x-sekisho-session`, `x-sekisho-user-agent`, `x-sekisho-trace`,
-`x-sekisho-on-behalf-of` and `x-sekisho-peer`. Sekisho and agentgateway use
-them between themselves, but for `x-sekisho-tool`, which names the coding tool
+`x-sekisho-on-behalf-of`, `x-sekisho-peer` and `x-sekisho-request`. Sekisho
+and agentgateway use them between themselves, but for `x-sekisho-tool`, which names the coding tool
 that made the call ([below](#which-coding-tool-made-a-call)). An
 `x-sekisho-*` header by any other name isn't Sekisho's, and goes on.
 
@@ -179,7 +179,10 @@ or the provider, as agentgateway relays it.
 Sekisho [records](audit.md) the requests it refuses, on this route and on
 the MCP and agent routes, with the reason and without any credential. What
 agentgateway refuses by itself
-[isn't recorded](audit.md#what-isnt-recorded), nor are some other refusals.
+[isn't recorded](audit.md#what-isnt-recorded), but for a call to a tool that the
+caller isn't granted; some other refusals aren't either.
+Calls it lets through to a [model](audit.md#model-calls), an MCP server's tool
+or [an agent](audit.md#mcp-and-agent-calls) are recorded too.
 agentgateway's access log writes each request's path without its query, so
 a key put in `?key=` isn't logged there.
 

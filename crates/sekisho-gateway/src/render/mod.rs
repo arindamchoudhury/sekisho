@@ -19,8 +19,8 @@ use sekisho_core::money::MicroUsd;
 use sekisho_core::names::ModelName;
 use sekisho_core::pricing::Measure;
 use sekisho_core::{
-    ON_BEHALF_OF_HEADER, PEER_HEADER, SESSION_HEADER, TOOL_HEADER, TOOL_VERSION_HEADER,
-    TRACE_HEADER, USER_AGENT_HEADER,
+    ON_BEHALF_OF_HEADER, PEER_HEADER, REQUEST_HEADER, SESSION_HEADER, TOOL_HEADER,
+    TOOL_VERSION_HEADER, TRACE_HEADER, USER_AGENT_HEADER,
 };
 use sekisho_store::address::read_saved_base_url;
 use sekisho_store::{ProviderCredential, ProviderOptions};
@@ -102,7 +102,7 @@ const CLIENT_CONTEXT_HEADERS: [&str; 5] = [
 ];
 /// Every header name Sekisho uses. No upstream gets a client's copy of one:
 /// see [`removed_headers`].
-const SEKISHO_HEADERS: [&str; 16] = [
+const SEKISHO_HEADERS: [&str; 17] = [
     ENV_HEADER,
     MODEL_HEADER,
     "x-sekisho-key",
@@ -121,6 +121,7 @@ const SEKISHO_HEADERS: [&str; 16] = [
     mcp::SERVERS,
     mcp::INSTRUCTIONS,
     mcp::TOOLS,
+    REQUEST_HEADER,
 ];
 
 /// The longest agentgateway keeps a DNS answer, whatever its TTL.

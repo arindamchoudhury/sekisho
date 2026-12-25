@@ -20,6 +20,10 @@
 //! (`extproc.sekisho_request` in agentgateway's CEL), and counts the answer
 //! text of every chunk it relays, for the spend estimate when a stream ends
 //! before the provider reports its usage.
+//!
+//! An MCP request gets an ID the same way, and each `tools/call` is recorded
+//! under it when its stream ends (D373). An A2A call already has one, from
+//! `extAuthz`: the guard repeats it and records how the call ended (D372).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +32,7 @@ use axum::http::{HeaderMap, HeaderValue};
 use prost_types::value::Kind;
 use sekisho_a2a::rules::A2aVersion;
 use sekisho_core::TOOL_HEADER;
-use sekisho_core::audit::EnvRef;
+use sekisho_core::audit::{EnvRef, Target};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::routes::{RouteKind, mcp_resource};
@@ -55,12 +59,13 @@ use uuid::Uuid;
 use crate::a2a_guard::A2aStream;
 use crate::authz::{QUARANTINED, Who, record_stream_refusal};
 use crate::cache::AuthCache;
+use crate::calls::{AgentCallEnd, agent_target};
 use crate::context::{RequestContext, request_context};
 use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate, refusal};
 use crate::drain::Drain;
-use crate::mcp_guard::{Caller, McpGuard, McpStream};
+use crate::mcp_guard::{CallLog, Caller, McpGuard, McpStream};
 use crate::ratelimit::Charger;
-use crate::tally::{AnswerText, Tallies};
+use crate::tally::{self, AnswerText, Tallies};
 
 /// The dynamic-metadata field holding the request's tally ID.
 const REQUEST_FIELD: &str = "sekisho_request";
@@ -211,7 +216,7 @@ impl Seen {
         &self,
         audit: &AuditWriter,
         reason: &'static str,
-        request: Option<&OpenTally>,
+        request: Option<&str>,
         now: OffsetDateTime,
     ) {
         record_stream_refusal(
@@ -220,7 +225,7 @@ impl Seen {
             &self.context,
             self.who.clone(),
             self.environment.clone(),
-            request.map(|tally| tally.id.clone()),
+            request.map(str::to_owned),
             now,
         );
     }
@@ -293,6 +298,11 @@ async fn guard(
     idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Finished when this function ends, however it ends.
     let mut tally: Option<OpenTally> = None;
+    // The request's ID, whichever route it is on.
+    let mut request: Option<String> = None;
+    // Set for an A2A call that came with its ID. Recorded when this function
+    // ends, however it ends.
+    let mut call_end: Option<AgentCallEnd> = None;
     let mut text = AnswerText::default();
     tokio::pin!(ending);
     loop {
@@ -302,6 +312,9 @@ async fn guard(
             // stream as a revocation does, or refuse a new one. Never
             // waits, so a client that stopped reading can't hold it.
             _ = &mut ending => {
+                if let Some(stream) = &mut mcp {
+                    stream.told(503);
+                }
                 let _ = tx.try_send(Ok(immediate(503, "unavailable", "shutting_down")));
                 return;
             }
@@ -313,7 +326,10 @@ async fn guard(
                     .and_then(|c| stopped(&cache, c, now));
                 if let Some((reason, recorded)) = cut(&cache, stop, mcp.as_ref(), a2a.as_ref()) {
                     if let (Some(recorded), Some(seen)) = (recorded, &seen) {
-                        seen.record(&audit, recorded, tally.as_ref(), now);
+                        seen.record(&audit, recorded, request.as_deref(), now);
+                    }
+                    if let Some(stream) = &mut mcp {
+                        stream.told(403);
                     }
                     let _ = tx.try_send(Ok(refuse(reason)));
                     return;
@@ -347,7 +363,7 @@ async fn guard(
             let now = clock();
             let authenticated =
                 authenticate(&cache, &store, authorization, now, accept, delegation).await;
-            seen = Some(Seen {
+            let shown = Seen {
                 context: stream_context(
                     headers,
                     match (&endpoint, &a2a_target) {
@@ -358,7 +374,37 @@ async fn guard(
                 ),
                 environment: stream_environment(&cache, headers),
                 who: Who::of(&cache, &authenticated, authorization, now, accept),
+            };
+            // Before the guard may refuse the call: it was let through, so
+            // its record is there and gets its end.
+            if let Some(target) = &a2a_target {
+                request = charger.call_id(&attributes);
+                call_end = request.clone().map(|id| {
+                    AgentCallEnd::new(
+                        (audit.clone(), Arc::clone(&clock)),
+                        shown.who.origin(&shown.context),
+                        shown.environment.clone(),
+                        target.entry(),
+                        id,
+                    )
+                });
+            }
+            // The log of an MCP request, should it be a tool call.
+            let log = endpoint.as_ref().map(|(env, _)| {
+                let id = tally::request_id();
+                request = Some(id.clone());
+                CallLog {
+                    audit: audit.clone(),
+                    clock: Arc::clone(&clock),
+                    origin: shown.who.origin(&shown.context),
+                    environment: cache.environment_ref(env),
+                    request_id: id,
+                    started: std::time::Instant::now(),
+                }
             });
+            let mcp_stream =
+                |env, caller, personal| log.map(|log| McpStream::new(env, caller, personal, log));
+            seen = Some(shown);
             let user = match authenticated {
                 Authenticated::Key { key, owner } => {
                     caller_key = Some(key.id.clone());
@@ -367,7 +413,7 @@ async fn guard(
                             user: owner.id,
                             key: Some(key.id.clone()),
                         };
-                        mcp = Some(McpStream::new(env, caller, key.personal_connections));
+                        mcp = mcp_stream(env, caller, key.personal_connections);
                     }
                     credential = Some(Credential::Key(key.id));
                     owner.id
@@ -378,7 +424,7 @@ async fn guard(
                             user: user.id,
                             key: None,
                         };
-                        mcp = Some(McpStream::new(env, caller, true));
+                        mcp = mcp_stream(env, caller, true);
                     }
                     credential = Some(Credential::Session {
                         user: user.id,
@@ -398,7 +444,7 @@ async fn guard(
                             user: agent.id,
                             key: None,
                         };
-                        mcp = Some(McpStream::new(env, caller, false));
+                        mcp = mcp_stream(env, caller, false);
                     }
                     credential = Some(Credential::Delegated {
                         agent: agent.id,
@@ -415,7 +461,7 @@ async fn guard(
                         other => other.reason(),
                     };
                     if let Some(seen) = &seen {
-                        seen.record(&audit, reason, tally.as_ref(), now);
+                        seen.record(&audit, reason, request.as_deref(), now);
                     }
                     let _ = tx.send(Ok(refuse(reason))).await;
                     return;
@@ -432,14 +478,14 @@ async fn guard(
                     ));
                 }
                 // The agent was removed since the hook let the call in.
-                Some(A2aEndpoint::Missing { quarantined }) => {
+                Some(A2aEndpoint::Missing { quarantined, .. }) => {
                     if let Some(seen) = &seen {
                         let reason = if quarantined {
                             QUARANTINED
                         } else {
                             "not_found"
                         };
-                        seen.record(&audit, reason, None, now);
+                        seen.record(&audit, reason, request.as_deref(), now);
                     }
                     let _ = tx
                         .send(Ok(immediate(404, "not_found", "no_such_agent")))
@@ -457,14 +503,23 @@ async fn guard(
         };
         if let Some((reason, recorded)) = cut(&cache, stop, mcp.as_ref(), a2a.as_ref()) {
             if let (Some(recorded), Some(seen)) = (recorded, &seen) {
-                seen.record(&audit, recorded, tally.as_ref(), now);
+                seen.record(&audit, recorded, request.as_deref(), now);
+            }
+            if let Some(stream) = &mut mcp {
+                stream.told(403);
             }
             let _ = tx.send(Ok(refuse(reason))).await;
             return; // ending the stream tells agentgateway nothing more comes
         }
+        // A route's first answer tells agentgateway the request's ID.
+        let opens = matches!(message, Message::RequestHeaders(_));
+        let metadata = request.as_deref().filter(|_| opens).map(request_metadata);
         if let Some(stream) = &mut a2a {
             // An A2A route has no spend to tally.
-            let step = stream.handle(&store, clock(), message).await;
+            let step = stream
+                .handle(&store, clock(), message, call_end.as_mut())
+                .await
+                .with_metadata(metadata);
             if !step.take(&tx).await {
                 return;
             }
@@ -472,9 +527,12 @@ async fn guard(
         }
         if let Some(stream) = &mut mcp {
             // An MCP route has no spend to tally.
-            let step = stream.handle(&mcp_guard, &cache, message).await;
+            let step = stream
+                .handle(&mcp_guard, &cache, message)
+                .await
+                .with_metadata(metadata);
             if let (Some(reason), Some(seen)) = (stream.take_refused(), &seen) {
-                seen.record(&audit, reason, None, clock());
+                seen.record(&audit, reason, request.as_deref(), clock());
             }
             if !step.take(&tx).await {
                 return;
@@ -493,6 +551,7 @@ async fn guard(
                     charger.begin(&opened.id, &attributes);
                 }
                 metadata = Some(request_metadata(&opened.id));
+                request = Some(opened.id.clone());
                 tally = Some(opened);
             }
             (Message::ResponseHeaders(headers), Some(t)) => {
@@ -546,6 +605,22 @@ impl Step {
             self.responses.insert(0, streamed(body, false));
         }
         self
+    }
+
+    /// The first response also carries `metadata`, if there is any.
+    fn with_metadata(mut self, metadata: Option<prost_types::Struct>) -> Self {
+        if let (Some(first), Some(metadata)) = (self.responses.first_mut(), metadata) {
+            first.dynamic_metadata = Some(metadata);
+        }
+        self
+    }
+
+    pub(crate) fn responses(&self) -> &[ProcessingResponse] {
+        &self.responses
+    }
+
+    pub(crate) fn is_last(&self) -> bool {
+        self.last
     }
 
     /// Sends it all. Whether the stream goes on.
@@ -608,10 +683,26 @@ fn mcp_endpoint(cache: &AuthCache, headers: &HttpHeaders) -> Option<(EnvName, St
 /// What an A2A route's request is for.
 enum A2aEndpoint {
     Agent(EnvName, Box<EnvAgent>, A2aVersion),
-    /// The agent isn't listed, or has no interface, now.
+    /// The agent `name` isn't listed, or has no interface, now.
     Missing {
+        name: String,
         quarantined: bool,
     },
+}
+
+impl A2aEndpoint {
+    /// What the records of a call to it name.
+    fn entry(&self) -> Target {
+        match self {
+            A2aEndpoint::Agent(_, agent, _) => agent_target(agent),
+            // It was there when `extAuthz` let the call through.
+            A2aEndpoint::Missing { name, .. } => Target {
+                kind: "a2a_agent",
+                id: None,
+                name: Some(name.clone()),
+            },
+        }
+    }
 }
 
 /// The agent the request is for, if it is for an A2A route (not a card).
@@ -632,6 +723,7 @@ fn a2a_endpoint(cache: &AuthCache, headers: &HttpHeaders) -> Option<A2aEndpoint>
     Some(match found {
         Some((agent, version)) => A2aEndpoint::Agent(env, Box::new(agent), version),
         None => A2aEndpoint::Missing {
+            name: agent.as_str().to_owned(),
             quarantined: cache.a2a_quarantined(&env, agent.as_str()),
         },
     })

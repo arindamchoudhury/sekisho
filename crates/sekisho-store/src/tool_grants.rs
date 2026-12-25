@@ -17,7 +17,7 @@
 //!
 //! Locks are taken as everywhere: users, then agents, then entries.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sekisho_catalog::names::EntryKind;
 use sekisho_core::key_limits::{
@@ -122,7 +122,15 @@ pub struct ToolAccess {
     /// By MCP entry: what the last successful probe found.
     pub probed: HashMap<Uuid, ProbedTools>,
     /// The A2A entries each agent holds a fresh `*` grant for: (agent, entry).
-    pub a2a: HashSet<(Uuid, Uuid)>,
+    pub a2a: HashMap<(Uuid, Uuid), GrantRef>,
+}
+
+/// What a call's record says of the grant it was made with (D365).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrantRef {
+    pub id: Uuid,
+    /// The SHA-256 of the definition approved, which is the one there now.
+    pub digest: [u8; 32],
 }
 
 /// What a probe of one server found, for agents.
@@ -131,9 +139,10 @@ pub struct ProbedTools {
     /// The URL the tools were read at.
     pub url: String,
     /// The tools every agent reaches: read-only now and never anything else.
-    pub read_only: BTreeSet<String>,
+    /// Each with the SHA-256 of its definition.
+    pub read_only: BTreeMap<String, [u8; 32]>,
     /// By agent, the tools of its approved grants that are fresh.
-    pub granted: HashMap<Uuid, BTreeSet<String>>,
+    pub granted: HashMap<Uuid, BTreeMap<String, GrantRef>>,
 }
 
 impl ToolAccess {
@@ -144,16 +153,35 @@ impl ToolAccess {
         let Some(probed) = self.probed.get(&entry).filter(|p| p.url == url) else {
             return BTreeSet::new();
         };
-        let mut tools = probed.read_only.clone();
+        let mut tools: BTreeSet<String> = probed.read_only.keys().cloned().collect();
         if let Some(granted) = probed.granted.get(&agent) {
-            tools.extend(granted.iter().cloned());
+            tools.extend(granted.keys().cloned());
         }
         tools
     }
 
+    /// Why an agent reaches `tool` on the server `entry` at `url`, for the
+    /// call's record: the grant it holds, and the definition's SHA-256. A tool
+    /// in the read-only default has a definition and no grant.
+    pub fn granted_by(
+        &self,
+        agent: Uuid,
+        entry: Uuid,
+        url: &str,
+        tool: &str,
+    ) -> (Option<Uuid>, Option<[u8; 32]>) {
+        let Some(probed) = self.probed.get(&entry).filter(|p| p.url == url) else {
+            return (None, None);
+        };
+        match probed.granted.get(&agent).and_then(|tools| tools.get(tool)) {
+            Some(grant) => (Some(grant.id), Some(grant.digest)),
+            None => (None, probed.read_only.get(tool).copied()),
+        }
+    }
+
     /// Whether the agent holds a fresh grant to call the A2A entry.
     pub fn may_call(&self, agent: Uuid, entry: Uuid) -> bool {
-        self.a2a.contains(&(agent, entry))
+        self.a2a.contains_key(&(agent, entry))
     }
 }
 
@@ -235,6 +263,13 @@ macro_rules! fresh {
     };
 }
 
+/// A digest column, which the table's check keeps at 32 bytes.
+fn sha256(bytes: Vec<u8>) -> Result<[u8; 32]> {
+    bytes
+        .try_into()
+        .map_err(|_| bad_column("definition digest", "not 32 bytes"))
+}
+
 /// Everything the auth cache holds of the probes and the grants.
 pub(crate) async fn tool_access_in(conn: &mut PgConnection) -> Result<ToolAccess> {
     let mut access = ToolAccess::default();
@@ -251,19 +286,20 @@ pub(crate) async fn tool_access_in(conn: &mut PgConnection) -> Result<ToolAccess
             },
         );
     }
-    let defaults: Vec<(Uuid, String)> = sqlx::query_as(
-        "select entry_id, tool from mcp_tools \
+    let defaults: Vec<(Uuid, String, Vec<u8>)> = sqlx::query_as(
+        "select entry_id, tool, digest from mcp_tools \
          where present and read_only and not ever_not_read_only",
     )
     .fetch_all(&mut *conn)
     .await?;
-    for (entry, tool) in defaults {
+    for (entry, tool, digest) in defaults {
         if let Some(probed) = access.probed.get_mut(&entry) {
-            probed.read_only.insert(tool);
+            probed.read_only.insert(tool, sha256(digest)?);
         }
     }
-    let grants: Vec<(Uuid, Uuid, String)> = sqlx::query_as(concat!(
-        "select g.agent_id, g.entry_id, g.tool from agent_tool_grants g \
+    let grants: Vec<(Uuid, Uuid, String, Uuid, Vec<u8>)> = sqlx::query_as(concat!(
+        "select g.agent_id, g.entry_id, g.tool, g.id, g.approved_digest \
+         from agent_tool_grants g \
          join catalog_entries e on e.id = g.entry_id \
          left join catalog_revisions r on r.id = e.applied_revision_id \
          left join mcp_tools t on t.entry_id = g.entry_id and t.tool = g.tool \
@@ -272,11 +308,15 @@ pub(crate) async fn tool_access_in(conn: &mut PgConnection) -> Result<ToolAccess
     ))
     .fetch_all(&mut *conn)
     .await?;
-    for (agent, entry, tool) in grants {
+    for (agent, entry, tool, id, digest) in grants {
+        let grant = GrantRef {
+            id,
+            digest: sha256(digest)?,
+        };
         if tool == "*" {
-            access.a2a.insert((agent, entry));
+            access.a2a.insert((agent, entry), grant);
         } else if let Some(probed) = access.probed.get_mut(&entry) {
-            probed.granted.entry(agent).or_default().insert(tool);
+            probed.granted.entry(agent).or_default().insert(tool, grant);
         }
     }
     Ok(access)

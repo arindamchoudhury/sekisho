@@ -1310,6 +1310,19 @@ async fn sekishos_own_tools_say_what_they_do() {
 
 impl Rig {
     async fn records(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
+        let mut rows = self.events().await;
+        rows.retain(|row| row.event != "agent.call_ended");
+        rows
+    }
+
+    /// The end rows of the calls to agents.
+    async fn ends(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
+        let mut rows = self.events().await;
+        rows.retain(|row| row.event == "agent.call_ended");
+        rows
+    }
+
+    async fn events(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
         self.hooks.audit.flush().await;
         sekisho_testkit::audit::rows(self.w.store.pool()).await
     }
@@ -1431,4 +1444,264 @@ async fn a_poll_refused_for_a_quarantine_is_recorded() {
     let rows = r.records().await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].reason.as_deref(), Some("server_quarantined"));
+}
+
+// ---- The records of the agent requests a tool call makes (D372, D373) ----
+
+/// The request ID a tool call has, as the public route's guard makes them.
+const PARENT: &str = "0123456789abcdef0123456789abcdef";
+const LATER_PARENT: &str = "fedcba9876543210fedcba9876543210";
+
+impl Rig {
+    /// A call the gateway said the request ID of.
+    async fn call_as_part_of(
+        &self,
+        parent: &str,
+        who: &Subject,
+        name: &str,
+        args: Value,
+    ) -> CallToolResult {
+        let mut call = Call::new(who.clone());
+        call.parent = Some(parent.to_owned());
+        let args = args.as_object().cloned().unwrap_or_default();
+        self.tools.call(call, name, args).await
+    }
+
+    async fn calls(&self) -> Vec<sekisho_testkit::audit::CallRow> {
+        self.hooks.audit.flush().await;
+        sekisho_testkit::audit::calls(self.w.store.pool()).await
+    }
+}
+
+#[tokio::test]
+async fn every_agent_request_of_a_tool_call_names_it_as_parent() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    let ana = r.session(r.w.user);
+    // The stream breaks, so Sekisho asks the agent again for the same call.
+    let answer = r
+        .call_as_part_of(PARENT, &ana, "ask_weather", json!({"message": "drop"}))
+        .await;
+    assert!(!is_error(&answer), "{}", text(&answer));
+    let first = r.calls().await;
+    let methods: Vec<_> = first.iter().map(|c| c.a2a_method.as_deref()).collect();
+    assert_eq!(
+        methods[..2],
+        [Some("SendStreamingMessage"), Some("SubscribeToTask")],
+        "{methods:?}"
+    );
+    for call in &first {
+        assert_eq!(call.kind, "agent");
+        assert_eq!(call.parent_request_id.as_deref(), Some(PARENT), "{call:?}");
+        assert_eq!(call.actor_id, Some(r.w.user));
+        assert_eq!(call.credential_kind.as_deref(), Some("session"));
+        assert_eq!(call.target_name.as_deref(), Some("weather"));
+    }
+    // Each has an ID of its own.
+    let ids: std::collections::HashSet<_> = first.iter().map(|c| &c.request_id).collect();
+    assert_eq!(ids.len(), first.len());
+
+    // The answer fetched later is another tool call.
+    let fetched = r
+        .call_as_part_of(
+            LATER_PARENT,
+            &ana,
+            "agent_result",
+            json!({"conversation_id": conversation_id(&answer)}),
+        )
+        .await;
+    assert!(!is_error(&fetched), "{}", text(&fetched));
+    let all = r.calls().await;
+    assert!(all.len() > first.len(), "{all:?}");
+    for call in &all[first.len()..] {
+        assert_eq!(call.a2a_method.as_deref(), Some("GetTask"));
+        assert_eq!(call.parent_request_id.as_deref(), Some(LATER_PARENT));
+    }
+}
+
+#[tokio::test]
+async fn a_tool_call_whose_id_isnt_known_gives_its_agent_requests_no_parent() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let ana = r.session(r.w.user);
+    r.call(&ana, "ask_weather", json!({"message": "say:hi"}))
+        .await;
+    let calls = r.calls().await;
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].parent_request_id, None);
+}
+
+#[tokio::test]
+async fn an_agent_calls_end_row_has_its_request_id() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let ana = r.session(r.w.user);
+    let said = json!({"message": "say:zq4711 answered"});
+    let answer = r.call_as_part_of(PARENT, &ana, "ask_weather", said).await;
+    assert!(!is_error(&answer), "{}", text(&answer));
+    let calls = r.calls().await;
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let ends = r.ends().await;
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    let end = &ends[0];
+    assert_eq!(end.event, "agent.call_ended");
+    assert_eq!(end.request_id, calls[0].request_id);
+    assert_ne!(end.request_id.as_deref(), Some(PARENT));
+    assert_eq!(end.outcome, "success");
+    assert_eq!(end.actor_id, Some(r.w.user));
+    let details: Value = serde_json::from_str(&end.details).unwrap();
+    assert_eq!(details["status"], 200);
+    assert!(details["duration_ms"].is_u64(), "{details}");
+    // Neither row holds what was asked or answered.
+    for text in [&end.text, &calls[0].text] {
+        assert!(!text.contains("zq4711"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_never_answers_leaves_an_end_row_without_a_status() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let mut call = Call::new(r.session(r.w.user));
+    // The person gives up before the agent says anything.
+    call.cancelled = Box::pin(tokio::time::sleep(Duration::from_millis(400)));
+    let args = json!({"message": "wait:20000:say:late"});
+    r.tools
+        .call(call, "ask_weather", args.as_object().cloned().unwrap())
+        .await;
+    let calls = r.calls().await;
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let ends = r.ends().await;
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0].event, "agent.call_ended");
+    assert_eq!(ends[0].request_id, calls[0].request_id);
+    assert_eq!(ends[0].outcome, "unknown");
+    let details: Value = serde_json::from_str(&ends[0].details).unwrap();
+    assert!(details.get("status").is_none(), "{details}");
+}
+
+#[tokio::test]
+async fn an_agents_answer_cut_off_ends_unknown_with_its_status() {
+    let r = rig(vec![], &[Agent::new("weather").streaming()], quick()).await;
+    let ana = r.session(r.w.user);
+    r.call(&ana, "ask_weather", json!({"message": "drop"}))
+        .await;
+    let calls = r.calls().await;
+    let ends = r.ends().await;
+    // One end for each request, whatever became of it.
+    assert_eq!(ends.len(), calls.len(), "{ends:?}");
+    let of = |method: &str| {
+        let call = calls
+            .iter()
+            .find(|c| c.a2a_method.as_deref() == Some(method))
+            .unwrap();
+        let end = ends
+            .iter()
+            .find(|e| e.request_id == call.request_id)
+            .unwrap();
+        let details: Value = serde_json::from_str(&end.details).unwrap();
+        (end.outcome.clone(), details["status"].clone())
+    };
+    assert_eq!(
+        of("SendStreamingMessage"),
+        ("unknown".to_owned(), json!(200))
+    );
+    assert_eq!(of("SubscribeToTask"), ("success".to_owned(), json!(200)));
+}
+
+#[tokio::test]
+async fn the_record_of_an_agent_acting_for_someone_names_both() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let (bot, _) = agent_key_made_by(&r, r.w.user).await;
+    allow_a2a(&r, "bot", "weather").await;
+    let SubjectCredential::Key { id, .. } = &bot.credential else {
+        panic!("a key");
+    };
+    let answer = r
+        .call(&bot, "ask_weather", json!({"message": "say:hi"}))
+        .await;
+    assert!(!is_error(&answer), "{}", text(&answer));
+    let calls = r.calls().await;
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].actor_kind, "agent");
+    assert_eq!(calls[0].actor_id, Some(bot.user));
+    assert_eq!(calls[0].on_behalf_of_id, Some(r.w.user));
+    assert_eq!(calls[0].credential_kind.as_deref(), Some("key"));
+    assert_eq!(calls[0].credential_id, Some(id.to_string()));
+    // And the grant that let it call the agent.
+    assert!(calls[0].grant_id.is_some(), "{:?}", calls[0]);
+}
+
+/// Calls `ask_weather` through the services listener, with `ids` as the
+/// request ID headers.
+async fn ask_over_http(router: &axum::Router, subject: &str, ids: &[&str]) {
+    use tower::ServiceExt;
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri("/mcp/dev")
+        .header("host", "sekisho:9082")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .header("x-sekisho-subject", subject)
+        .header("user-agent", "claude-cli/2.1.300 (external, cli)")
+        .header(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        );
+    for id in ids {
+        request = request.header("x-sekisho-request", *id);
+    }
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "ask_weather", "arguments": { "message": "say:hi" } },
+    });
+    let request = request
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("\"text\":\"hi\""), "{text}");
+}
+
+#[tokio::test]
+async fn a_tool_calls_id_is_taken_only_when_it_is_one_sekisho_made() {
+    let r = rig(vec![], &[Agent::new("weather")], quick()).await;
+    let secrets = r.w.store.gateway_secrets(&r.w.sb).await.unwrap();
+    let subject = sekisho_core::subject_token::issue(
+        &secrets.subject_key,
+        &r.session(r.w.user),
+        OffsetDateTime::now_utc(),
+    );
+    let router = sekisho_mcp::services::router(
+        r.w.state.clone(),
+        std::sync::Arc::new(secrets),
+        r.tools.clone(),
+    );
+    ask_over_http(&router, &subject, &[PARENT]).await;
+    for ids in [
+        &[][..],
+        &[PARENT, LATER_PARENT],
+        &[PARENT, PARENT],
+        &["0123456789ABCDEF0123456789ABCDEF"],
+        &["0123456789abcdef"],
+        &["my-own-id"],
+        &[""],
+    ] {
+        ask_over_http(&router, &subject, ids).await;
+    }
+    let calls = r.calls().await;
+    let parents: Vec<_> = calls.iter().map(|c| c.parent_request_id.clone()).collect();
+    let mut expected = vec![None; 8];
+    expected[0] = Some(PARENT.to_owned());
+    assert_eq!(parents, expected);
+    // What the request says about its client is recorded too.
+    assert_eq!(
+        calls[0].user_agent.as_deref(),
+        Some("claude-cli/2.1.300 (external, cli)")
+    );
+    assert_eq!(
+        calls[0].trace_id.as_deref(),
+        Some("4bf92f3577b34da6a3ce929d0e0e4736")
+    );
 }

@@ -14,13 +14,15 @@ use sekisho_core::audit::EnvRef;
 use sekisho_core::caller_token::CallerKind;
 use sekisho_core::delegated_token::DelegatedClaims;
 use sekisho_core::formats::ProviderKind;
-use sekisho_core::key_limits::{AgentReachable, KeyLimits, Reach, Reachable, agent_reach, reach};
+use sekisho_core::key_limits::{
+    AgentReachable, KeyLimits, Reach, Reachable, Tools, agent_reach, reach,
+};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{PublicKey, SessionClaims};
 use sekisho_store::{
-    AuthSnapshot, ChangeKind, ConnectionKey, EnvAgent, EnvServer, QuarantinedTargets, ServerSignIn,
-    Store, StoreError, ToolAccess,
+    AuthSnapshot, ChangeKind, ConnectionKey, EnvAgent, EnvServer, GrantRef, QuarantinedTargets,
+    ServerSignIn, Store, StoreError, ToolAccess,
 };
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
@@ -137,6 +139,17 @@ struct VerifiedToken {
 struct VerifiedDelegated {
     kid: String,
     claims: DelegatedClaims,
+}
+
+/// What a caller reaches of one tool, for the record of a call to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolReach {
+    Reached,
+    /// The server is there for them, and the tool isn't: the key's limits,
+    /// the agent's grants or the environment's list of tools leave it out.
+    NotGranted,
+    /// No such server for this caller: not listed, or they aren't connected.
+    NoServer,
 }
 
 /// When a reload began, from [`AuthCache::begin_reload`].
@@ -360,6 +373,20 @@ impl AuthCache {
 
     pub fn environment(&self, name: &EnvName) -> Option<CachedEnvironment> {
         self.data().environments.get(name).cloned()
+    }
+
+    /// The environment as a record names it. A replica that hasn't read an
+    /// environment yet knows its name alone, and then the ID is nil: no
+    /// record is lost for it.
+    pub fn environment_ref(&self, name: &EnvName) -> EnvRef {
+        EnvRef {
+            id: self
+                .data()
+                .environments
+                .get(name)
+                .map_or(Uuid::nil(), |env| env.id),
+            name: name.to_string(),
+        }
     }
 
     /// The environment as the record of a model call keeps it: what it is
@@ -786,6 +813,80 @@ impl AuthCache {
         reach(key.map(|k| &*k.limits), &servers)
     }
 
+    /// Whether `user` reaches `tool` of `env`'s server `target` now, as the
+    /// gateway's rules judge it. For the record of a call alone: nothing is
+    /// allowed by it.
+    pub(crate) fn mcp_tool_reach(
+        &self,
+        key: Option<&CachedKey>,
+        env: &EnvName,
+        (user, personal): (Uuid, bool),
+        (target, tool): (&str, &str),
+    ) -> ToolReach {
+        let usable = self.usable_servers(env, user, personal, |server| {
+            (server.target == target).then(|| server.tools.clone())
+        });
+        let Some((_, listed)) = usable.into_iter().next() else {
+            return ToolReach::NoServer;
+        };
+        let reach = self.mcp_reach(key, env, user, personal);
+        let granted = if reach.unlimited {
+            listed.is_none_or(|tools| tools.iter().any(|name| name == tool))
+        } else {
+            match reach.servers.get(target) {
+                Some(Tools::All) => true,
+                Some(Tools::Only(tools)) => tools.contains(tool),
+                None => false,
+            }
+        };
+        if granted {
+            ToolReach::Reached
+        } else {
+            ToolReach::NotGranted
+        }
+    }
+
+    /// The entry behind `env`'s server `target`, while it is listed.
+    pub(crate) fn mcp_entry(&self, env: &EnvName, target: &str) -> Option<Uuid> {
+        self.data()
+            .mcp_servers
+            .get(env)?
+            .iter()
+            .find(|server| server.target == target)
+            .map(|server| server.entry_id)
+    }
+
+    /// The grant `user`, an agent, holds for `tool` of `env`'s server
+    /// `target`, and the SHA-256 of the tool's definition (D365). Nothing for
+    /// a person, who needs neither.
+    pub(crate) fn mcp_grant(
+        &self,
+        env: &EnvName,
+        user: Uuid,
+        target: &str,
+        tool: &str,
+    ) -> (Option<Uuid>, Option<[u8; 32]>) {
+        if self.user(&user).is_none_or(|user| user.agent.is_none()) {
+            return (None, None);
+        }
+        let data = self.data();
+        data.mcp_servers
+            .get(env)
+            .into_iter()
+            .flatten()
+            .find(|server| server.target == target)
+            .map_or((None, None), |server| {
+                data.tools
+                    .granted_by(user, server.entry_id, &server.url, tool)
+            })
+    }
+
+    /// The grant the agent `user` calls the A2A entry with, and the SHA-256
+    /// of the revision it was approved for.
+    pub(crate) fn a2a_grant(&self, user: Uuid, entry: Uuid) -> Option<GrantRef> {
+        self.data().tools.a2a.get(&(user, entry)).copied()
+    }
+
     /// The names of the environment's MCP servers `user` can use now, sorted:
     /// those that need no sign-in and, where `personal` allows the person's
     /// own accounts, those they are connected to.
@@ -834,6 +935,19 @@ impl AuthCache {
             .into_iter()
             .flatten()
             .any(|server| server.target == target)
+    }
+
+    /// Whether people sign in to `env`'s server `target`, so that the gateway
+    /// gets a token for each call to it.
+    pub(crate) fn mcp_signed_in_to(&self, env: &EnvName, target: &str) -> bool {
+        let data = self.data();
+        let servers = data.mcp_servers.get(env).into_iter().flatten();
+        servers.filter(|s| s.target == target).any(|s| {
+            matches!(
+                s.sign_in,
+                ServerSignIn::OAuth | ServerSignIn::PersonalHeader { .. }
+            )
+        })
     }
 
     /// The agent `env` lists as `target`: not one quarantined or removed. It

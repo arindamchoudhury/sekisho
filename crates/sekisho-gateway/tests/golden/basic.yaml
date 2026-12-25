@@ -453,6 +453,7 @@ llm:
         - x-sekisho-mcp
         - x-sekisho-instructions
         - x-sekisho-mcp-tools
+        - x-sekisho-request
         metadata:
           sekisho_env: request.path.split("/")[2]
           sekisho_path: request.path

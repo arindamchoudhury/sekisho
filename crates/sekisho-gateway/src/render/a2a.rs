@@ -6,7 +6,8 @@
 //! gets up to [`MAX_BODY`] bytes of the request, since the hook reads what it
 //! asks for and whose tasks it names, and a larger body is answered 413 by the
 //! gateway itself. The route's `ext_proc` reads each answer to record the task
-//! and context IDs it names before releasing it. The client's credentials
+//! and context IDs it names before releasing it, and records how the call
+//! ended under the ID the hook gave it (D372). The client's credentials
 //! never reach the agent; the admin's credential for it, if any, is added at
 //! the backend, after they are removed.
 //!
@@ -14,12 +15,13 @@
 //! behind the same `extAuthz`: nothing of the agent's own card is passed on.
 
 use sekisho_a2a::rules::MAX_BODY;
+use sekisho_core::REQUEST_HEADER;
 use serde_json::{Map, Value, json};
 
 use super::mcp::refusal;
 use super::{
-    CLIENT_PATH, GATEWAY, PATH_METADATA, Upstream, cel_string, hook_headers, removed_headers,
-    with_client_address, with_tool_metadata,
+    CLIENT_PATH, GATEWAY, PATH_METADATA, Upstream, cel_string, from_hook, from_hook_if_any,
+    hook_headers, removed_headers, with_client_address, with_tool_metadata,
 };
 use crate::{A2aAgentRoute, A2aRoute, GatewaySnapshot};
 
@@ -86,26 +88,44 @@ fn route_name(environment: &A2aRoute, agent: &A2aAgentRoute) -> String {
     format!("a2a.{}.{}", environment.env, agent.target)
 }
 
-/// What the hook tells the gateway about who is calling. The caller token is
-/// asked for on every route, so the hooks alone decide whether an agent gets
-/// one (D266, D341): it is absent from the metadata when the hook sends none,
-/// as an expression that finds no header is left out.
+/// What the hook tells the gateway about who is calling.
 fn metadata() -> Value {
     json!({
-        "key": "response.headers[\"x-sekisho-key\"]",
-        "person": "response.headers[\"x-sekisho-person\"]",
-        "caller": format!("response.headers[{}]", cel_string(CALLER)),
+        "key": from_hook("x-sekisho-key"),
+        "person": from_hook("x-sekisho-person"),
+    })
+}
+
+/// The same for a call, with what the hook answers for calls alone. The
+/// caller token is asked for on every call route, so the hooks alone decide
+/// whether an agent gets one (D266, D341): it is null when the hook sends
+/// none. The request's ID is the one its record has (D372), and empty from an
+/// older hook. Both have defaults because the gateway logs an error for an
+/// expression that finds nothing.
+fn call_metadata() -> Value {
+    let mut metadata = metadata();
+    metadata["caller"] = json!(format!("default({}, null)", from_hook(CALLER)));
+    metadata["request"] = json!(from_hook_if_any(REQUEST_HEADER));
+    metadata
+}
+
+/// What the call route's guard is told: the ID the call is recorded under,
+/// and the charge secret, which shows that this config said so (D372).
+fn call_attributes(charge_secret: &str) -> Value {
+    json!({
+        "request": "default(extauthz.request, \"\")",
+        "secret": cel_string(charge_secret),
     })
 }
 
 /// Checks the request with Sekisho, which never fails open here (D293): the
-/// hook's answer must have named a person.
-fn authz(snapshot: &GatewaySnapshot, body: bool) -> Value {
+/// hook's answer must have named a person. Only a call has a `body` to read.
+fn authz(snapshot: &GatewaySnapshot, metadata: Value, body: bool) -> Value {
     let mut authz = json!({
         "host": snapshot.hooks.authz_http,
         "protocol": { "http": {
             "addRequestHeaders": with_client_address(json!({})),
-            "metadata": with_tool_metadata(metadata()),
+            "metadata": with_tool_metadata(metadata),
         } },
         "includeRequestHeaders": hook_headers(&["authorization", "origin"]),
         "failureMode": "deny",
@@ -128,9 +148,10 @@ fn call_route(
     // a compressed one: ask the agent for none, whatever the client asked.
     set.insert("accept-encoding".into(), json!("'identity'"));
     // The token the hooks signed for this call, whatever the client sent. When
-    // the hooks sent none, the expression fails and the gateway removes the
-    // header (a `set` that fails never leaves the client's copy), so an agent
-    // that isn't told who calls, or isn't yet, never sees one.
+    // the hooks sent none, it is null, which is no header's value, and the
+    // gateway removes the header (a `set` that fails never leaves the client's
+    // copy), so an agent that isn't told who calls, or isn't yet, never sees
+    // one.
     set.insert(CALLER.into(), json!("extauthz.caller"));
     let mut transformation = Map::new();
     transformation.insert("remove".into(), json!(removed));
@@ -157,16 +178,18 @@ fn call_route(
         "gateways": GATEWAY,
         "matches": [{ "path": { "exact": path(environment, agent) }, "method": "POST" }],
         "policies": {
-            "extAuthz": authz(snapshot, true),
+            "extAuthz": authz(snapshot, call_metadata(), true),
             "authorization": { "rules": [{
                 "require": "request.method == 'POST' && has(extauthz.person)",
             }] },
-            // Records the IDs each answer names before releasing it, and ends
-            // the answer when the credential or the agent goes. Never fails
-            // open: an answer nobody read could name another person's task.
+            // Records the IDs each answer names before releasing it, ends the
+            // answer when the credential or the agent goes, and records how
+            // the call ended. Never fails open: an answer nobody read could
+            // name another person's task.
             "extProc": {
                 "host": snapshot.hooks.grpc,
                 "failureMode": "failClosed",
+                "requestAttributes": call_attributes(&snapshot.hooks.charge_secret),
                 "processingOptions": {
                     "requestBodyMode": "none",
                     "responseBodyMode": "fullDuplexStreamed",
@@ -209,7 +232,7 @@ fn card_route(
             "method": "GET",
         }],
         "policies": {
-            "extAuthz": authz(snapshot, false),
+            "extAuthz": authz(snapshot, metadata(), false),
             "authorization": { "rules": [{
                 "require": "request.method == 'GET' && has(extauthz.person)",
             }] },

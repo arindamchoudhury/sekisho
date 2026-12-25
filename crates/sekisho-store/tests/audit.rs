@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use sekisho_core::audit::{Actor, AuditEvent, Credential, CredentialKind, EnvRef, Outcome, Target};
 use sekisho_core::coding_tool::{ToolInfo, ToolName};
 use sekisho_core::semconv::{SCHEMA_VERSION, field_name};
-use sekisho_store::audit::{self, AuditWriter, WriterOptions};
+use sekisho_store::audit::{self, AuditWriter, CallKind, ToolCall, WriterOptions, mcp_outcome};
 use sekisho_store::{Store, StoreOptions};
 use serde_json::json;
 use sqlx::Row;
@@ -1132,4 +1132,217 @@ async fn a_loss_report_that_committed_late_is_not_counted_twice() {
     assert_eq!(reported().await, 4, "each loss is reported once");
     drop(writer);
     handle.abort();
+}
+
+// ---- MCP tool calls and agent calls (Task 7) ----
+
+fn tool_call(at: OffsetDateTime) -> ToolCall {
+    ToolCall {
+        kind: CallKind::Mcp,
+        request_id: Some("0123456789abcdef0123456789abcdef".into()),
+        parent_request_id: None,
+        trace_id: Some("4bf92f3577b34da6a3ce929d0e0e4736".into()),
+        occurred_at: at,
+        actor: Actor {
+            kind: sekisho_core::audit::ActorKind::Agent,
+            id: Some(Uuid::from_u128(1)),
+            name: Some("report-bot".into()),
+            on_behalf_of: Some((Uuid::from_u128(2), "Ada".into())),
+        },
+        credential: Some(Credential {
+            kind: CredentialKind::Key,
+            id: "k1".into(),
+        }),
+        environment: EnvRef {
+            id: Uuid::from_u128(3),
+            name: "prod".into(),
+        },
+        entry: Target {
+            kind: "mcp_server",
+            id: Some(Uuid::from_u128(4).to_string()),
+            name: Some("github".into()),
+        },
+        method: "tools/call".into(),
+        tool_name: Some("create_issue".into()),
+        client_status: Some(200),
+        upstream_status: Some(401),
+        jsonrpc_code: Some(-32602),
+        tool_error: true,
+        outcome: Outcome::Failure,
+        error_type: Some("-32602".into()),
+        duration_ms: Some(1234),
+        a2a_task_id: None,
+        grant_id: Some(Uuid::from_u128(5)),
+        definition_sha256: Some([7; 32]),
+        tool: ToolInfo {
+            name: ToolName::ClaudeCode,
+            version: Some("2.1.0".into()),
+            session: Some("s-1".into()),
+        },
+        user_agent: Some("claude-cli/2.1.0".into()),
+    }
+}
+
+#[tokio::test]
+async fn a_recorded_call_reads_back_whole() {
+    let (store, _) = common::store().await;
+    let at = now();
+    store.ensure_partitions(at).await.unwrap();
+    let (writer, handle) = AuditWriter::start(store.clone(), 100);
+    let mcp = tool_call(at);
+    let agent = ToolCall {
+        kind: CallKind::Agent,
+        parent_request_id: mcp.request_id.clone(),
+        request_id: Some("fedcba9876543210fedcba9876543210".into()),
+        occurred_at: at + Duration::from_millis(1),
+        method: "message/send".into(),
+        tool_name: None,
+        client_status: None,
+        upstream_status: None,
+        jsonrpc_code: None,
+        tool_error: false,
+        outcome: Outcome::Unknown,
+        error_type: None,
+        duration_ms: None,
+        a2a_task_id: Some("t-1".into()),
+        ..mcp.clone()
+    };
+    writer.call(mcp);
+    writer.call(agent);
+    // Both kinds of record share the queue and a batch.
+    writer.submit(refusal("198.51.100.7", at));
+    writer.flush().await;
+    assert_eq!(writer.lost(), 0);
+    assert_eq!(writer.pending(), 0);
+    assert_eq!(count(&store, "access.refused").await, 1);
+
+    let rows = sekisho_testkit::audit::calls(store.pool()).await;
+    let [mcp, agent] = rows.as_slice() else {
+        panic!("{rows:?}")
+    };
+    let stored: serde_json::Value = serde_json::from_str(&mcp.text).unwrap();
+    for (column, value) in [
+        ("kind", json!("mcp")),
+        ("schema_version", json!(SCHEMA_VERSION)),
+        ("request_id", json!("0123456789abcdef0123456789abcdef")),
+        ("parent_request_id", json!(null)),
+        ("trace_id", json!("4bf92f3577b34da6a3ce929d0e0e4736")),
+        ("actor_kind", json!("agent")),
+        ("actor_id", json!(Uuid::from_u128(1))),
+        ("actor_name", json!("report-bot")),
+        ("on_behalf_of_id", json!(Uuid::from_u128(2))),
+        ("on_behalf_of_name", json!("Ada")),
+        ("credential_kind", json!("key")),
+        ("credential_id", json!("k1")),
+        ("environment_id", json!(Uuid::from_u128(3))),
+        ("environment_name", json!("prod")),
+        ("target_kind", json!("mcp_server")),
+        ("target_id", json!(Uuid::from_u128(4))),
+        ("target_name", json!("github")),
+        ("mcp_method", json!("tools/call")),
+        ("a2a_method", json!(null)),
+        ("mcp_tool", json!("create_issue")),
+        ("client_status", json!(200)),
+        ("upstream_status", json!(401)),
+        ("jsonrpc_code", json!(-32602)),
+        ("tool_error", json!(true)),
+        ("outcome", json!("failure")),
+        ("error_type", json!("-32602")),
+        ("duration_ms", json!(1234)),
+        ("a2a_task_id", json!(null)),
+        ("grant_id", json!(Uuid::from_u128(5))),
+        (
+            "definition_sha256",
+            json!(format!("\\x{}", "07".repeat(32))),
+        ),
+        ("tool_name", json!("claude-code")),
+        ("tool_version", json!("2.1.0")),
+        ("tool_session", json!("s-1")),
+        ("user_agent", json!("claude-cli/2.1.0")),
+    ] {
+        assert_eq!(stored[column], value, "{column}");
+    }
+    assert_eq!(agent.kind, "agent");
+    assert_eq!(agent.parent_request_id, mcp.request_id);
+    assert_eq!(agent.a2a_method.as_deref(), Some("message/send"));
+    assert_eq!(agent.mcp_method, None);
+    assert_eq!(agent.a2a_task_id.as_deref(), Some("t-1"));
+    assert_eq!(agent.outcome, "unknown");
+    drop(writer);
+    handle.await.unwrap();
+}
+
+/// What a client chose is cut or cleaned, so its call is never left out: a
+/// long name, and a NUL, which PostgreSQL takes in no text.
+#[tokio::test]
+async fn an_odd_name_never_loses_a_call() {
+    let (store, _) = common::store().await;
+    let at = now();
+    store.ensure_partitions(at).await.unwrap();
+    let (writer, handle) = AuditWriter::start(store.clone(), 100);
+    writer.call(ToolCall {
+        method: "m".repeat(5000),
+        tool_name: Some(format!("a\0b{}", "é".repeat(5000))),
+        a2a_task_id: Some("t\0".repeat(5000)),
+        user_agent: Some("é".repeat(5000)),
+        ..tool_call(at)
+    });
+    writer.flush().await;
+    assert_eq!(writer.lost(), 0);
+    let rows = sekisho_testkit::audit::calls(store.pool()).await;
+    let row = &rows[0];
+    let length = |text: &Option<String>| text.as_ref().unwrap().chars().count();
+    assert_eq!(length(&row.mcp_method), 256);
+    assert_eq!(length(&row.mcp_tool), 256);
+    assert!(row.mcp_tool.as_ref().unwrap().starts_with("abé"));
+    assert_eq!(length(&row.a2a_task_id), 128);
+    assert_eq!(length(&row.user_agent), 256);
+    drop(writer);
+    handle.await.unwrap();
+}
+
+/// A call no partition takes is lost alone and counted, as an event is.
+#[tokio::test]
+async fn a_call_that_cannot_be_written_is_lost_alone() {
+    let (store, _) = common::store().await;
+    let at = now();
+    store.ensure_partitions(at).await.unwrap();
+    let (writer, handle) = AuditWriter::start(store.clone(), 100);
+    writer.call(tool_call(at));
+    writer.call(tool_call(utc(1999, Month::January, 1, 0, 0, 0, 0)));
+    writer.submit(refusal("198.51.100.7", at));
+    writer.flush().await;
+    assert_eq!(writer.lost(), 1);
+    assert_eq!(sekisho_testkit::audit::calls(store.pool()).await.len(), 1);
+    assert_eq!(count(&store, "access.refused").await, 1);
+    assert_eq!(count(&store, "audit.records_lost").await, 1);
+    drop(writer);
+    handle.await.unwrap();
+}
+
+/// OpenTelemetry's MCP rule: the JSON-RPC error's code, else the server's
+/// status from 400, else `tool_error`.
+#[test]
+fn a_calls_outcome_follows_the_servers_answer() {
+    let failure = |of: &str| (Outcome::Failure, Some(of.to_owned()));
+    assert_eq!(
+        mcp_outcome(Some(200), None, false),
+        (Outcome::Success, None)
+    );
+    assert_eq!(mcp_outcome(None, None, false), (Outcome::Success, None));
+    assert_eq!(
+        mcp_outcome(Some(399), None, false),
+        (Outcome::Success, None)
+    );
+    assert_eq!(mcp_outcome(Some(400), None, false), failure("400"));
+    assert_eq!(mcp_outcome(Some(200), None, true), failure("tool_error"));
+    assert_eq!(mcp_outcome(Some(401), None, true), failure("401"));
+    assert_eq!(
+        mcp_outcome(Some(200), Some(-32602), false),
+        failure("-32602")
+    );
+    assert_eq!(
+        mcp_outcome(Some(401), Some(-32001), true),
+        failure("-32001")
+    );
 }

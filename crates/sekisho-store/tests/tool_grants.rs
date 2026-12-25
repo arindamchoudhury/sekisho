@@ -876,6 +876,53 @@ async fn the_snapshot_carries_the_probes_and_the_grants() {
     );
 }
 
+/// What a call's record names: the grant and the definition approved, and for
+/// a tool in the default its definition alone (D365).
+#[tokio::test]
+async fn a_calls_grant_and_definition_can_be_told() {
+    let w = world().await;
+    let (read, write) = (tool("read", true, 1), tool("write", false, 1));
+    w.probe(&[read, write]).await;
+    w.request(&["write"]).await;
+    let told = async |tool: &str| {
+        let access = w.store.tool_access().await.unwrap();
+        access.granted_by(w.bot.id, w.alpha, URL, tool)
+    };
+    let digest = async |tool: &str| -> [u8; 32] {
+        let bytes: Vec<u8> =
+            sqlx::query_scalar("select digest from mcp_tools where entry_id = $1 and tool = $2")
+                .bind(w.alpha)
+                .bind(tool)
+                .fetch_one(w.store.pool())
+                .await
+                .unwrap();
+        bytes.try_into().unwrap()
+    };
+    assert_eq!(told("write").await, (None, None), "not approved yet");
+    w.approve("write", w.owen, false).await;
+    assert_eq!(told("read").await, (None, Some(digest("read").await)));
+    let (grant, definition) = told("write").await;
+    assert!(grant.is_some());
+    assert_eq!(definition, Some(digest("write").await));
+    assert_eq!(told("other").await, (None, None));
+    let access = w.store.tool_access().await.unwrap();
+    assert_eq!(
+        access.granted_by(w.bot.id, w.alpha, "https://moved.example.com", "write"),
+        (None, None)
+    );
+
+    // Approved again for a new definition: the same grant, the new digest.
+    w.probe(&[tool("read", true, 1), tool("write", false, 2)])
+        .await;
+    assert_eq!(told("write").await, (None, None), "stale");
+    w.request(&["write"]).await;
+    w.approve("write", w.owen, false).await;
+    let (again, new) = told("write").await;
+    assert_eq!(again, grant);
+    assert_eq!(new, Some(digest("write").await));
+    assert_ne!(new, definition);
+}
+
 // ---- who is probed ----
 
 #[tokio::test]

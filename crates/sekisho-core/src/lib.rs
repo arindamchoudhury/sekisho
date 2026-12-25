@@ -46,3 +46,12 @@ pub const SESSION_HEADER: &str = "x-sekisho-session";
 pub const USER_AGENT_HEADER: &str = "x-sekisho-user-agent";
 pub const TRACE_HEADER: &str = "x-sekisho-trace";
 pub const ON_BEHALF_OF_HEADER: &str = "x-sekisho-on-behalf-of";
+
+/// A call's request ID (plan 6). `extAuthz` answers an agent call's in it, for
+/// the route's metadata (D372), and the public MCP route hands a tool call's
+/// to Sekisho's own MCP server in it (D373). No other server, no agent and no
+/// provider gets it, and a client's own copy is never read.
+pub const REQUEST_HEADER: &str = "x-sekisho-request";
+
+/// The name of Sekisho's own server on each environment's MCP endpoint.
+pub const OWN_MCP_SERVER: &str = "sekisho";

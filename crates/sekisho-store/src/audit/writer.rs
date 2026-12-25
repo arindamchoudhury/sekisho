@@ -40,7 +40,8 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{Row, insert_rows};
+use super::calls::insert_calls;
+use super::{Row, ToolCall, insert_rows};
 use crate::{Store, StoreError};
 
 /// How many records the queue holds, which is what `serve` asks for.
@@ -87,6 +88,7 @@ const BACKOFF_MAX: Duration = Duration::from_secs(5);
 
 enum Message {
     Event(Box<AuditEvent>),
+    Call(Box<ToolCall>),
     /// Write everything held, then answer.
     Flush(oneshot::Sender<()>),
 }
@@ -170,7 +172,18 @@ impl AuditWriter {
     /// Queues `event`. Never waits: with the queue full, the record is
     /// dropped and counted in [`lost`](Self::lost).
     pub fn submit(&self, event: AuditEvent) {
-        match self.tx.try_send(Message::Event(Box::new(event))) {
+        self.send(Message::Event(Box::new(event)));
+    }
+
+    /// Queues the record of an MCP tool call or an agent call (D365), as
+    /// [`submit`](Self::submit) does an event: it never waits, and one that
+    /// doesn't fit is counted.
+    pub fn call(&self, call: ToolCall) {
+        self.send(Message::Call(Box::new(call)));
+    }
+
+    fn send(&self, message: Message) {
+        match self.tx.try_send(message) {
             Ok(()) => {}
             Err(TrySendError::Closed(_)) => {
                 // The task is gone: nothing will ever write this.
@@ -269,6 +282,19 @@ impl Held {
     }
 }
 
+/// A row to write now.
+enum Ready {
+    Event(Box<Held>),
+    /// Under an ID chosen when it was taken, as [`Held`]'s is.
+    Call(Uuid, Box<ToolCall>),
+}
+
+impl Ready {
+    fn event(event: AuditEvent) -> Self {
+        Self::Event(Box::new(Held::single(event)))
+    }
+}
+
 /// What makes two refusals one (D359).
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
@@ -339,7 +365,7 @@ struct Task {
     counters: Arc<Counters>,
     groups: HashMap<Key, Group>,
     /// Rows to write now.
-    ready: Vec<Held>,
+    ready: Vec<Ready>,
     /// Flushes to answer once everything is written.
     acks: Vec<oneshot::Sender<()>>,
     /// What `audit.records_lost` has reported so far (queue full, write
@@ -351,7 +377,7 @@ struct Task {
     saturated_logged: Option<Instant>,
     /// The report being tried, with the counts it covers. Kept, unchanged,
     /// until the database confirms it (see `report_lost`).
-    report: Option<((u64, u64), Held)>,
+    report: Option<((u64, u64), Ready)>,
 }
 
 impl Task {
@@ -416,13 +442,14 @@ impl Task {
         match message {
             Message::Flush(ack) => self.acks.push(ack),
             Message::Event(event) => self.add(*event),
+            Message::Call(call) => self.ready.push(Ready::Call(Uuid::now_v7(), call)),
         }
     }
 
     /// Holds a refusal in its group, or readies any other record.
     fn add(&mut self, event: AuditEvent) {
         if !event.collapses() {
-            self.ready.push(Held::single(event));
+            self.ready.push(Ready::event(event));
             return;
         }
         let key = Key::of(&event);
@@ -444,7 +471,7 @@ impl Task {
                      written one row each"
                 );
             }
-            self.ready.push(Held::single(event));
+            self.ready.push(Ready::event(event));
         } else {
             let deadline = Instant::now() + self.options.collapse_window;
             self.groups.insert(
@@ -467,7 +494,7 @@ impl Task {
             .collect();
         for key in due {
             if let Some(group) = self.groups.remove(&key) {
-                self.ready.push(group.held);
+                self.ready.push(Ready::Event(Box::new(group.held)));
             }
         }
     }
@@ -475,7 +502,8 @@ impl Task {
     fn release_all(&mut self) {
         let mut held: Vec<Held> = self.groups.drain().map(|(_, group)| group.held).collect();
         held.sort_by_key(|held| held.first_seen);
-        self.ready.extend(held);
+        self.ready
+            .extend(held.into_iter().map(|held| Ready::Event(Box::new(held))));
     }
 
     /// When the loop must wake without a message: a group's end, or the next
@@ -540,7 +568,7 @@ impl Task {
     }
 
     /// One batch, tried again with backoff while the failures are transient.
-    async fn write_chunk(&self, chunk: &[Held]) -> Result<(), Failure> {
+    async fn write_chunk(&self, chunk: &[Ready]) -> Result<(), Failure> {
         let started = Instant::now();
         let mut wait = BACKOFF_START;
         loop {
@@ -560,11 +588,21 @@ impl Task {
     }
 
     /// One try, bounded in time.
-    async fn attempt(&self, chunk: &[Held]) -> Result<(), Failure> {
+    async fn attempt(&self, chunk: &[Ready]) -> Result<(), Failure> {
         let work = async {
             let mut conn = self.store.pool.acquire().await?;
-            let rows: Vec<Row<'_>> = chunk.iter().map(Held::row).collect();
+            let mut rows: Vec<Row<'_>> = Vec::new();
+            let mut calls: Vec<(Uuid, &ToolCall)> = Vec::new();
+            for ready in chunk {
+                match ready {
+                    Ready::Event(held) => rows.push(held.row()),
+                    Ready::Call(id, call) => calls.push((*id, call)),
+                }
+            }
+            // Two statements: when the second fails, the next try skips what
+            // the first wrote, by its IDs.
             insert_rows(&mut conn, &rows).await?;
+            insert_calls(&mut conn, &calls).await?;
             Ok::<(), StoreError>(())
         };
         match tokio::time::timeout(self.options.attempt_timeout, work).await {
@@ -616,7 +654,7 @@ impl Task {
                 "queue_full": full,
                 "write_failed": failed,
             }));
-            self.report = Some(((queue_full, write_failed), Held::single(event)));
+            self.report = Some(((queue_full, write_failed), Ready::event(event)));
         }
         let Some((counts, held)) = self.report.take() else {
             return;

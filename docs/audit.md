@@ -3,12 +3,13 @@
 Sekisho keeps a record of the requests it refuses, and why. Not every
 refusal is recorded yet: [What isn't recorded](#what-isnt-recorded) lists
 those that aren't. Each model call it lets through is recorded too, in
-another form ([Model calls](#model-calls)). The records are stored in
-PostgreSQL. **There is no
+another form ([Model calls](#model-calls)), and so is each call to an MCP
+server's tool or to an agent ([MCP and agent calls](#mcp-and-agent-calls)).
+The records are stored in PostgreSQL. **There is no
 command, API or page to read them yet**, and Sekisho doesn't delete them.
 
 No record, and no `audit` line in the server's log, holds a token, a key's
-secret, a cookie, a prompt, an answer or a tool's arguments. agentgateway's
+secret, a cookie, a prompt, an answer, or a tool's arguments or result. agentgateway's
 log is its own: at its `TRACE` level it writes whole requests, query
 included, so a token can appear there. A record can't be changed or deleted
 in place: its tables are append-only, and the database refuses `UPDATE`,
@@ -19,10 +20,12 @@ in place: its tables are append-only, and the database refuses `UPDATE`,
 | Event | Recorded when | `reason` |
 |---|---|---|
 | `auth.refused` | A credential doesn't authenticate, or a model, MCP or agent request has none. Also an A2A request that spells a JSON key in another way (`respelled_key`) | `no_credential`, `malformed_credential`, `unknown_key`, `revoked`, `expired`, `suspended`, `invalid`, `invalid_token`, `token_expired`, `session_ended`, `user_disabled`, `invalid_client`, `invalid_grant`, `respelled_key`, `unavailable` |
-| `access.refused` | A caller whose credential passed is refused; also a request refused for what it is or asks for, whoever sends it (`bad_origin`, `not_found`) | `wrong_environment`, `no_access`, `delegation_refused`, `not_admin`, `forbidden`, `bad_origin`, `not_found`, `server_quarantined`, `model_not_found`, `model_not_allowed`, `api_not_served`, `budget_exhausted`, `key_limits`, `limits_too_large`, `agent_tools_too_many`, `wrong_person`, `invalid_target`, `unauthorized_client`, `not_json`, `batch`, `duplicate_key`, `method_not_allowed`, `push_notifications`, `list_tasks`, `too_large`, `invalid_request`, `unavailable` |
+| `access.refused` | A caller whose credential passed is refused; also a request refused for what it is or asks for, whoever sends it (`bad_origin`, `not_found`) | `wrong_environment`, `no_access`, `delegation_refused`, `not_admin`, `forbidden`, `bad_origin`, `not_found`, `server_quarantined`, `tool_not_granted`, `model_not_found`, `model_not_allowed`, `api_not_served`, `budget_exhausted`, `key_limits`, `limits_too_large`, `agent_tools_too_many`, `wrong_person`, `invalid_target`, `unauthorized_client`, `not_json`, `batch`, `duplicate_key`, `method_not_allowed`, `push_notifications`, `list_tasks`, `too_large`, `invalid_request`, `unavailable` |
 | `token.refresh_refused` | A refresh token is refused | `session_expired`, `session_ended`, `refresh_reused`, `invalid_grant`, `invalid_target`, `idp_refused`, `user_disabled`, `no_access`, `unavailable` |
 | `token.exchange_refused` | An exchange for a token [for an MCP endpoint](people-and-sign-in.md#a-token-for-one-mcp-endpoint) or [for an agent](people-and-sign-in.md#a-token-for-an-agent) is refused | `invalid_token`, `token_expired`, `session_ended`, `user_disabled`, `no_access`, `delegation_refused`, `invalid_target` |
 | `mcp.scope_beyond_cap` | A call to an MCP server needs more than its [scope cap](mcp.md#scope-caps) allows | `scope_beyond_cap` |
+| `agent.call_ended` | A call to an agent that was let through ends ([MCP and agent calls](#mcp-and-agent-calls)) | |
+| `tool_probe.failed` | A [probe](agents.md#what-an-agent-may-call) of an MCP server's tools fails. It names the server, and one word says why: `sign_in`, `unreachable`, `too_many_pages`, `too_many_tools`, `unreadable`, `invalid_header`, `not_kept` or `entry_unreadable` | |
 | `audit.started` | A `serve` replica starts, with its version and an ID for this run | |
 | `audit.records_lost` | Records were lost ([below](#when-records-are-lost)), with how many | |
 
@@ -46,12 +49,22 @@ cover more than their name says:
   it, and when the server answers it in the moment before the gateway has
   taken the quarantine, which Sekisho cuts, unless the quarantine is lifted
   before that answer comes.
+- `tool_not_granted`: a call to a tool of an MCP server the caller can use,
+  when the tool itself is left out by their key's
+  [limits](environments-and-keys.md#narrower-keys), by an agent's
+  [grants](agents.md#what-an-agent-may-call) or by the environment's list of
+  tools. The gateway refuses it, as a tool that isn't there. The refusal
+  doesn't name the tool; the [record of the call](#mcp-and-agent-calls), which
+  has the same request ID, does.
 
 A refusal can come after the request was let through: a key revoked or a
 session ended while an answer is streaming cuts the stream, and that is
 recorded too.
 
 ## What a record holds
+
+This is for the events above. Model, MCP and agent calls have records of their
+own, described below.
 
 - When it happened, the event, the reason, and the outcome (`failure` for a
   refusal).
@@ -68,7 +81,9 @@ recorded too.
   with its version and session where it says, and the trace ID of a
   `traceparent` header. A refusal that comes from the stream check, after
   the request was let through (a cut stream, for one), has no client address.
-- The request ID, only for a model request the gateway had already given one.
+- The request ID, where the request has one: a model request that the gateway
+  had already given one, and a request to the MCP endpoint or a call to an
+  agent that was let through at first and refused later.
 - The route: `model`, `mcp`, `a2a`, `a2a_card` (an agent's card), `api`,
   `oauth` or `internal`.
 - For `budget_exhausted`, the budget's name.
@@ -88,6 +103,8 @@ trace ID or a request ID. Also:
 What a client chooses is cut to a fixed length before it is stored. The name
 of a model, an agent or a tool that was asked for is not recorded, nor is the
 name of an environment that doesn't exist.
+
+An event that isn't a refusal is never merged with another.
 
 Each refusal is also a line in the server's log at `info`, target `audit`,
 with the event, the reason and the request ID where there is one.
@@ -124,6 +141,10 @@ batch is tried again for 30 seconds and then dropped; a record that finds the
 queue full is dropped at once. Each loss is counted and logged, and once the
 database answers, an `audit.records_lost` record says how many.
 
+MCP and agent calls go through the same queue. An MCP call is recorded when it
+ends, so a replica that is killed in the middle of one leaves no record of it;
+of a call to an agent it leaves the first record and no `agent.call_ended`.
+
 Model calls don't go through this queue: they are saved with their charge,
 and lost only [with it](budgets-and-spend.md#how-a-request-is-charged).
 
@@ -137,22 +158,121 @@ and those no provider answered. A model request that Sekisho refuses is a
 refusal, as above, and one agentgateway refuses by itself is neither. Counting
 tokens isn't a model call and isn't recorded.
 
+## MCP and agent calls
+
+Each `tools/call` on an environment's [MCP endpoint](mcp.md) is one record,
+Sekisho's [own tools](mcp.md#sekishos-own-tools) included, and so is each
+request to an [agent](a2a-agents.md) that is let through: a message, or a
+request about one of its tasks. Starting a session, listing tools and pinging
+aren't recorded, nor are prompts, resources, an MCP client's `tasks/get` and
+`tasks/cancel`, or fetching an agent's card.
+
+A record holds:
+
+- the time, and a request ID that Sekisho makes, never one that a client
+  sent. In one case, during an upgrade, a client's ID can be recorded as the
+  parent of other records: see the end of this section;
+- who called, with which credential, for which environment, with the coding
+  tool, its `User-Agent` and trace ID, as in
+  [What a record holds](#what-a-record-holds) but without the client's
+  address;
+- the server or the agent called, and the tool or the A2A method. The tool's
+  name is kept as the client wrote it (at most 256 characters, without control
+  characters), even if there is no such tool. That goes for a server the
+  environment lists, for one of its servers that is quarantined and for
+  Sekisho's own tools. Where a call names any other server, neither the server
+  nor the tool is kept, because both are only what the client wrote;
+- where the caller is one of Sekisho's [agents](agents.md), with its own key
+  or as a person acting as the agent, the
+  [grant](agents.md#what-an-agent-may-call) it used and the SHA-256 of the
+  definition approved. A tool it may call because the tool is read-only has
+  the SHA-256 alone;
+- for an agent, the task that the request names, if any.
+
+**How an MCP call went** is what the server said, not what the client was
+told. Sekisho answers some of a server's refusals
+[in its own words](mcp.md#when-a-server-says-no), with status 200; the record
+keeps both statuses, and it is the server's 401 or 403 that makes the call a
+failure. The outcome is:
+
+| Outcome | When | Kind of error |
+|---|---|---|
+| `success` | The tool's result came | |
+| `failure` | The server answered with a JSON-RPC error, whatever the status, or the gateway refused the call with one | the error's code |
+| `failure` | The server answered with an HTTP error status and no such code, or the gateway answered with one: it had no token for the server, it no longer knew the session, or the request wasn't well-formed MCP | the status, such as `401` |
+| `failure` | The server answered with status 200 and an error that has no numeric code | `_OTHER` |
+| `failure` | The result says it is an error (`isError`) | `tool_error` |
+| `unknown` | No complete answer came, whatever the status: the server was down, too slow or answered with something that is no answer, its stream broke off, the client left, or Sekisho cut the call. Also when Sekisho couldn't read the result, or replaced one that asked for a web page to be opened | |
+
+An `unknown` call may have been carried out: the server may have had it
+before the connection broke. It stays `unknown` even if its result reaches the
+client later on another stream.
+
+**The server's status** is the one the server sent; a stream that broke off
+keeps the 200 it began with. A record has none where Sekisho can tell that no
+server got the call, or that the gateway got no answer it could use: the
+client may then have been told a status, such as 500, that is the gateway's
+own. The gateway doesn't say which errors are its own. Sekisho knows some of
+them by their exact form, and what it doesn't know it records as the server's.
+These are the known cases where the record is wrong:
+
+- a request that isn't well-formed MCP. The gateway refuses it itself, and no
+  server gets it, but the gateway's status is usually recorded as the
+  server's. Examples are a call without a session from a client of the older
+  protocol (400), missing headers or headers that don't match the body on the
+  newer one (400), and a wrong `Accept` (406) or `Content-Type` (415);
+- a server that people sign in to answers 400, 500 or 502, or any server 404,
+  with a content type of `text/plain` without a charset and a body exactly as
+  long as the gateway's own message for that status. It is recorded without
+  the server's status;
+- a server behind an agentgateway of its own passes on that gateway's words
+  for a call that got no answer. The record is `unknown`, which is true of
+  such a call too;
+- for a moment after a change to what a caller may use, the gateway may
+  refuse a call that Sekisho still counts as allowed, or the other way round.
+  The gateway's status is then recorded as the server's, or the server's is
+  left out.
+
+The time is when the call ended, with how long it took.
+
+**A call to an agent** is recorded when it is let through, with the outcome
+`unknown`. How it went is a second record, the event `agent.call_ended`, with
+the same request ID. It holds how long the call took and the agent's status, or
+no status if the agent never answered. Its outcome is `success` for a whole
+answer, `failure` for an HTTP error status and `unknown` for an answer that
+broke off or never came. An error that an agent words in an answer with
+status 200 is not told apart from any other answer.
+
+A call is recorded the same way whether it comes by the agent's address or as
+one of [Sekisho's tools](mcp.md#asking-an-agent). A tool call that asks an
+agent leaves a record of its own, and one for each request it makes to the
+agent: `ask_<agent>` sends the message and may then ask for the task several
+times. Each of those has the tool call's request ID as its parent. Those made
+for an MCP client's `tasks/get` or `tasks/cancel` have no parent. The coding
+tool is named on the tool call's record; on the requests to the agent it is
+`unknown`. There, a person acting as an agent has the credential `session`,
+not `delegated`.
+
+While Sekisho is upgraded, a gateway that still has the older version's
+configuration doesn't tell Sekisho which agent call ended. Such a call has no
+`agent.call_ended`, and the server logs a warning. The calls themselves go on.
+Nor does such a gateway remove an `x-sekisho-request` header that a client
+sends with a tool call. If the client makes up an ID in Sekisho's form (32
+lowercase hexadecimal digits) and the tool asks an agent, the client's ID is
+recorded as the parent of those requests. The tool call's own ID is always
+Sekisho's.
+
 ## What isn't recorded
 
-- MCP tool calls and agent calls that are allowed. Some are in the server's
-  log, with target `audit`
-  ([acting as an agent](agents.md#acting-as-an-agent),
-  [agents' keys](environments-and-keys.md#keys-an-agent-owns),
-  [calls to agents](a2a-agents.md)).
 - Sign-ins, admin changes and connected accounts.
 - A request to Sekisho's API with no credential at all, which is only asked
   to sign in, and a 404 for something the caller may not see.
 - A device sign-in that is pending or that the person denied.
 - What the sign-in, consent and connect pages refuse.
 - What Sekisho's services listener refuses, which only the gateway calls.
-- What agentgateway refuses by itself, such as a query it doesn't pass.
-- A refused tool: a call to a tool that the caller isn't granted or that
-  their key doesn't list isn't recorded yet.
+- What agentgateway refuses by itself, such as a query it doesn't pass. A
+  call to a tool the caller isn't granted is the exception
+  (`tool_not_granted`).
 - Asking for the answer to an earlier call of a quarantined agent
   (`agent_result`, or a long call's `tasks/get` and `tasks/cancel`): it is
   answered as for an agent that is gone.

@@ -513,7 +513,8 @@ fn client_credentials_are_removed_before_the_provider() {
             "x-sekisho-caller",
             "x-sekisho-mcp",
             "x-sekisho-instructions",
-            "x-sekisho-mcp-tools"
+            "x-sekisho-mcp-tools",
+            "x-sekisho-request"
         ])
     );
 }
