@@ -264,6 +264,9 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/j
 - `DELETE /api/v1/connectors/{id}` deletes one. Everyone whose latest
   sign-in came through it is treated as refused by their provider: their
   sessions end, and their keys stop working until they sign in another way.
+  If it answers 5xx, send it again: that ends their access even when Dex has
+  already deleted the connector. A 404 then means that nobody is left with
+  access through it.
 
 An identity provider's groups are named `<connector>/<group>` in Sekisho,
 such as `github/acme:platform`, so they can never be mistaken for a Sekisho

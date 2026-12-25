@@ -7,8 +7,9 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use sekisho_auth::dex::DexError;
+use sekisho_auth::dex::{Dex, DexError};
 use sekisho_core::audit::AuditContext;
+use sekisho_core::names::ConnectorId;
 use sekisho_testkit::FakeDex;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -930,7 +931,7 @@ async fn a_connector_changed_by_someone_who_hangs_up_is_recorded() {
 async fn a_connector_change_dex_never_answers_is_recorded_as_unknown() {
     let app = app().await;
     someone_through(&app, "was").await;
-    someone_through(&app, "gone").await;
+    let gone = someone_through(&app, "gone").await;
     let n = app.audit_rows().await.len();
     app.dex
         .stall_after_changes(sekisho_auth::dex::DEX_TIMEOUT + Duration::from_secs(5));
@@ -968,6 +969,96 @@ async fn a_connector_change_dex_never_answers_is_recorded_as_unknown() {
     }
     // Those three and nothing else: no session has ended.
     assert_eq!(app.audit_rows().await.len(), n + 3);
+
+    // Dex had deleted it. Asking again ends the access of its people.
+    app.dex.stall_after_changes(Duration::ZERO);
+    let again = app.admin("DELETE", "/api/v1/connectors/gone", None).await;
+    assert_eq!(again.status, 204, "{}", again.text);
+    let ended = app.events("session.ended").await;
+    assert_eq!(ended.len(), 1, "{ended:#?}");
+    assert_eq!(ended[0].target_id, Some(gone.to_string()));
+}
+
+/// Dex deleted the connector and Sekisho couldn't finish: a deletion of what
+/// is no longer there still ends its people's access, once.
+#[tokio::test]
+async fn deleting_a_connector_dex_no_longer_has_ends_its_peoples_access() {
+    let app = app().await;
+    let kim = someone_through(&app, "gone").await;
+    let lee = someone_through(&app, "kept").await;
+    let id = ConnectorId::parse("gone").unwrap();
+    assert!(app.dex.delete_connector(&id).await.unwrap());
+
+    let path = "/api/v1/connectors/gone";
+    // While Dex can't say whether it has the connector, nothing changes.
+    app.dex
+        .fail_grpc(Some(DexError::Unavailable("gRPC Internal".into())));
+    assert_eq!(app.admin("DELETE", path, None).await.status, 503);
+    app.dex.fail_grpc(None);
+    let refused = async |user: Uuid| {
+        let user = app.store.user(&user).await.unwrap();
+        user.idp_refused_at.is_some()
+    };
+    assert!(!refused(kim).await);
+
+    let reply = app.admin("DELETE", path, None).await;
+    assert_eq!(reply.status, 204, "{}", reply.text);
+    assert!(refused(kim).await);
+    assert!(!refused(lee).await);
+    let ended = app.events("session.ended").await;
+    assert_eq!(ended.len(), 1, "{ended:#?}");
+    assert_eq!(ended[0].target_id, Some(kim.to_string()));
+    assert_eq!(ended[0].reason.as_deref(), Some("connector_deleted"));
+    assert_eq!(ended[0].actor_id, Some(app.owner));
+    let deleted = app.events("connector.deleted").await;
+    assert_eq!(deleted.len(), 1, "{deleted:#?}");
+    assert_eq!(deleted[0].target_id.as_deref(), Some("gone"));
+    assert_eq!((&deleted[0].before, &deleted[0].after), (&None, &None));
+    assert_eq!(
+        deleted[0].detail(),
+        json!({ "already_gone": true, "people": 1, "sessions": 1 })
+    );
+
+    // Someone with no session may still have keys: theirs are refused too.
+    sqlx::query("update users set dex_connector = 'gone' where id = $1")
+        .bind(lee)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("delete from sessions where user_id = $1")
+        .bind(lee)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(app.admin("DELETE", path, None).await.status, 204);
+    assert!(refused(lee).await);
+    let deleted = app.events("connector.deleted").await;
+    assert_eq!(
+        deleted.last().unwrap().detail(),
+        json!({ "already_gone": true, "people": 1, "sessions": 0 })
+    );
+
+    // Nobody is left: it is an unknown connector, and nothing is written.
+    let n = app.audit_rows().await.len();
+    assert_eq!(app.admin("DELETE", path, None).await.status, 404);
+    assert_eq!(app.audit_rows().await.len(), n);
+}
+
+/// Dex's own password sign-in is no connector to delete, though local
+/// accounts sign in through it.
+#[tokio::test]
+async fn local_sign_in_cannot_be_deleted_as_a_connector() {
+    let app = app().await;
+    let kim = someone_through(&app, "github").await;
+    sqlx::query("update users set dex_connector = 'local' where id = $1")
+        .bind(kim)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let reply = app.admin("DELETE", "/api/v1/connectors/local", None).await;
+    assert_eq!(reply.status, 404);
+    let user = app.store.user(&kim).await.unwrap();
+    assert!(user.idp_refused_at.is_none());
 }
 
 /// Dex refused a change, or was never asked: nothing changed.

@@ -5,6 +5,8 @@
 //! Connectors live at Dex, so there is no transaction for the record of a
 //! change to join: once Dex has answered, it goes through the audit writer. If
 //! Dex may have made a change and never answered, the record says `unknown`.
+//! Only the deletion of a connector Dex no longer has is recorded in the
+//! store's own transaction.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -198,7 +200,9 @@ pub async fn put(
 
 /// Deletes the connector. The people whose latest sign-in came through it
 /// are treated as refused at their identity provider: their sessions end and
-/// their keys are invalid until they sign in another way.
+/// their keys are invalid until they sign in another way. That is done too
+/// when Dex no longer has the connector but some of them still have access:
+/// an earlier deletion got no answer, or failed after it.
 pub async fn delete(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
@@ -214,12 +218,15 @@ pub async fn delete(
              first"
         )));
     }
-    let before = as_it_is(&state, &id).await?.ok_or(ApiError::NotFound)?;
+    let before = as_it_is(&state, &id).await?;
     on_task(async move {
+        let Some(before) = before else {
+            return already_gone(&state, &id, &ctx).await;
+        };
         let answer = dex(state.dex().delete_connector(&id)).await;
         let (outcome, unanswered) = match answer {
             Ok(true) => (Outcome::Success, None),
-            Ok(false) => return Err(ApiError::NotFound),
+            Ok(false) => return already_gone(&state, &id, &ctx).await,
             Err(e @ DexError::NoAnswer(_)) => (Outcome::Unknown, Some(e)),
             Err(e) => return Err(failed(e)),
         };
@@ -246,4 +253,24 @@ pub async fn delete(
         Ok(StatusCode::NO_CONTENT)
     })
     .await
+}
+
+/// Ends the access of the people of a connector Dex no longer has. Without
+/// any it is an unknown connector. Only Sekisho changes here, so the record
+/// commits with it.
+async fn already_gone(
+    state: &AppState,
+    id: &ConnectorId,
+    ctx: &AuditContext,
+) -> Result<StatusCode, ApiError> {
+    let now = OffsetDateTime::now_utc();
+    if !state
+        .store()
+        .connector_already_gone(id.as_str(), now, ctx)
+        .await?
+    {
+        return Err(ApiError::NotFound);
+    }
+    tracing::info!(connector = %id, "ended the access of a deleted connector's people");
+    Ok(StatusCode::NO_CONTENT)
 }

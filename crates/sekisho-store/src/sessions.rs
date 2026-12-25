@@ -572,32 +572,80 @@ impl Store {
         ctx: &AuditContext,
     ) -> Result<u64> {
         let mut tx = self.pool.begin().await?;
-        // The people first, in ID order, then their sessions and Dex tokens,
-        // as everywhere.
-        let people: Vec<Uuid> = sqlx::query_scalar(
-            "select id from users where dex_connector = $1 order by id for update",
-        )
-        .bind(connector_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        if people.is_empty() {
-            return Ok(0);
-        }
-        sqlx::query(
-            "update users set idp_refused_at = coalesce(idp_refused_at, $2) where id = any($1)",
-        )
-        .bind(&people)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-        let ended = end_sessions_of(&mut tx, &people, "connector_deleted", now, ctx).await?;
-        sqlx::query("delete from dex_tokens where user_id = any($1)")
-            .bind(&people)
-            .execute(&mut *tx)
-            .await?;
-        crate::mcp::forget_users(&mut tx, &people, "connector_deleted", ctx, now).await?;
-        notify(&mut tx, ChangeKind::Users).await?;
+        let (_, ended) = end_connector_access(&mut tx, connector_id, now, ctx).await?;
         tx.commit().await?;
         Ok(ended)
     }
+
+    /// [`Store::connector_deleted`] for a connector Dex no longer has, whose
+    /// deletion was never finished here. It is recorded as
+    /// `connector.deleted`. Returns whether anybody was left to refuse;
+    /// otherwise nothing changes.
+    pub async fn connector_already_gone(
+        &self,
+        connector_id: &str,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let (people, sessions) = end_connector_access(&mut tx, connector_id, now, ctx).await?;
+        if people == 0 && sessions == 0 {
+            return Ok(false);
+        }
+        // Dex no longer knows its type and name.
+        let event = ctx
+            .event("connector.deleted", Outcome::Success, now)
+            .with_target(Target {
+                kind: "connector",
+                id: Some(connector_id.to_owned()),
+                name: None,
+            })
+            .with_details(json!({
+                "already_gone": true,
+                "people": people,
+                "sessions": sessions,
+            }));
+        audit::record(&mut tx, &event).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+}
+
+/// Refuses the people whose latest sign-in came through `connector_id`.
+/// Returns how many weren't refused before, and how many sessions ended.
+async fn end_connector_access(
+    conn: &mut PgConnection,
+    connector_id: &str,
+    now: OffsetDateTime,
+    ctx: &AuditContext,
+) -> Result<(u64, u64)> {
+    // The people first, in ID order, then their sessions and Dex tokens, as
+    // everywhere.
+    let found: Vec<(Uuid, bool)> = sqlx::query_as(
+        "select id, idp_refused_at is null from users where dex_connector = $1 \
+         order by id for update",
+    )
+    .bind(connector_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    if found.is_empty() {
+        return Ok((0, 0));
+    }
+    let refused = found.iter().filter(|(_, newly)| *newly).count() as u64;
+    let people: Vec<Uuid> = found.into_iter().map(|(id, _)| id).collect();
+    sqlx::query(
+        "update users set idp_refused_at = coalesce(idp_refused_at, $2) where id = any($1)",
+    )
+    .bind(&people)
+    .bind(now)
+    .execute(&mut *conn)
+    .await?;
+    let ended = end_sessions_of(&mut *conn, &people, "connector_deleted", now, ctx).await?;
+    sqlx::query("delete from dex_tokens where user_id = any($1)")
+        .bind(&people)
+        .execute(&mut *conn)
+        .await?;
+    crate::mcp::forget_users(&mut *conn, &people, "connector_deleted", ctx, now).await?;
+    notify(&mut *conn, ChangeKind::Users).await?;
+    Ok((refused, ended))
 }

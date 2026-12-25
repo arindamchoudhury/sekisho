@@ -165,7 +165,7 @@ or a person with their own keys.
 | `tool.first_seen_read_only` | Sekisho finds tools that a server says are read-only, and that it hadn't seen before; one record per check of a server | The entry, the tools and how many |
 | `budget.created`, `budget.deleted` | A [budget](budgets-and-spend.md) is made or deleted | |
 | `agent_budget.created`, `agent_budget.deleted` | The same for a budget on an agent | |
-| `connector.created`, `connector.updated`, `connector.deleted` | An [identity provider](people-and-sign-in.md#identity-providers) is set or deleted | For an update, `config_replaced` |
+| `connector.created`, `connector.updated`, `connector.deleted` | An [identity provider](people-and-sign-in.md#identity-providers) is set or deleted | For an update, `config_replaced`; for a deletion that found the connector gone at Dex, `already_gone`, `people` and `sessions` |
 | `signing_key.rotated` | Sekisho makes a new key to sign session tokens with, by itself (`system`) or because an admin asks | |
 
 **Whom it is about.** A record has who did it as its actor, and as its target
@@ -202,7 +202,11 @@ what Dex had, so Sekisho asks Dex first, and changes nothing if it can't be
 asked. A record shows a connector's ID, type and name. Because the `config`
 isn't shown, an update that changed only a client secret would look like no
 change: `config_replaced` is `true` on every update, and nothing of the
-`config` is kept.
+`config` is kept. When Dex no longer had a connector that is deleted, but
+some of its people hadn't been refused yet or still had a session,
+`connector.deleted` holds `already_gone`, how many `people` were refused now
+(disabled ones too) and how many `sessions` ended. The type and name are no
+longer known. That record is written with the change, not through the queue.
 
 **What changes nothing is not recorded:** disabling someone who is disabled,
 revoking a revoked key, adding someone to a group they are in, giving a level
@@ -300,7 +304,8 @@ connected account, and each of the [changes](#changes) above, is saved
 together with its record, or not at all. If the
 record can't be written, the change isn't made. The exceptions are
 `token.delegated_issued`, a device that is turned down or refused, and a
-change to a connector, which go through the queue.
+change to a connector (except the deletion of one Dex no longer had), which
+go through the queue.
 
 Connectors and local accounts' passwords are kept by Dex, which has no part in
 that. Sekisho finishes the change and its record even if whoever asked for it
@@ -309,8 +314,8 @@ done again). If Dex may have made the change but never answered, the caller gets
 503 and the record of a connector's change, or of a password set with a setup
 link, has the outcome `unknown`: its `after` is then what was asked for. After
 an `unknown` deletion of a connector nobody's sessions are ended, since it may
-still be there. If deleting it again answers 404, Dex had deleted it: save the
-connector again under the same ID and delete it once more, which ends them. An admin's reset or deletion of a password that Dex didn't
+still be there. Delete it again: that ends them, also when Dex no longer has
+the connector. An admin's reset or deletion of a password that Dex didn't
 answer for has no record until it is tried again and works. What Dex refused,
 or was never reached for, changed nothing and has no record.
 
