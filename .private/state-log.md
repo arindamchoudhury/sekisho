@@ -1219,3 +1219,12 @@ needed.
   people 14/14, audit 4/4, a2a 21/21. Waiting on the owner: a connector Dex
   deleted without answering leaves people's sessions and keys working
   (older than this task, in the ledger). Committed as `d406382`.
+
+- **2026-12-26, the connector gap closed (before plan 6 Task 10, the
+  owner's word):** deleting a connector that Dex no longer has now ends its
+  people's access (204), and answers 404 only when nobody is left; before,
+  a retry after a lost answer or a failed database answered 404 and left
+  sessions and keys working. The record commits with the change and holds
+  `already_gone`, `people` and `sessions` (design 9.1, 9.11; D378). Built by
+  the orchestrator, reviewed by an Opus agent: approved, minors fixed. WSL2:
+  workspace 1984 passed, e2e people 14/14, audit 4/4. Committed as `1581a60`.

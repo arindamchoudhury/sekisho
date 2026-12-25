@@ -1,0 +1,644 @@
+diff --git a/crates/sekisho-server/src/api/connectors.rs b/crates/sekisho-server/src/api/connectors.rs
+index 89116cf..2106525 100644
+--- a/crates/sekisho-server/src/api/connectors.rs
++++ b/crates/sekisho-server/src/api/connectors.rs
+@@ -3,24 +3,25 @@
+ //! recorded.
+ //!
+ //! Connectors live at Dex, so there is no transaction for the record of a
+ //! change to join: once Dex has answered, it goes through the audit writer. If
+ //! Dex may have made a change and never answered, the record says `unknown`.
+ 
+ use axum::extract::{Path, State};
+ use axum::http::StatusCode;
+ use axum::{Extension, Json};
+ use sekisho_auth::dex::{DEX_TIMEOUT, DexConnector, DexError};
+ use sekisho_core::audit::{AuditContext, Outcome, Target};
+ use sekisho_core::names::ConnectorId;
++use sekisho_store::ConnectorEnded;
+ use sekisho_store::audit::change::{ConnectorRecord, change_event};
+ use serde::{Deserialize, Serialize};
+ use serde_json::{Value, json};
+ use time::OffsetDateTime;
+ use tokio::time::timeout;
+ 
+ use super::{ApiError, ApiJson, Fields};
+ use crate::app::AppState;
+ use crate::auth::Caller;
+ 
+ /// The connector types Sekisho supports (design 9.1). No SAML in release 1
+ /// (D123): Dex v2.46.1 gives a SAML sign-in no refresh token, so it couldn't
+@@ -189,61 +190,104 @@ pub async fn put(
+         state.audit().submit(event);
+         if let Some(e) = unanswered {
+             return Err(failed(e));
+         }
+         tracing::info!(connector = %connector.id, by = %caller.user.id, "saved a connector");
+         Ok(Json(connector.into()))
+     })
+     .await
+ }
+ 
+ /// Deletes the connector. The people whose latest sign-in came through it
+ /// are treated as refused at their identity provider: their sessions end and
+-/// their keys are invalid until they sign in another way.
++/// their keys are invalid until they sign in another way. That is done too
++/// when Dex no longer has the connector but some of them still have access:
++/// an earlier deletion got no answer, or failed after it.
+ pub async fn delete(
+     State(state): State<AppState>,
+     Extension(caller): Extension<Caller>,
+     ctx: AuditContext,
+     Path(id): Path<String>,
+ ) -> Result<StatusCode, ApiError> {
+     let id = connector_id(&id)?;
+     // It would end the admin's own session, and could leave them no way to
+     // sign in.
+     if caller.user.dex_connector.as_deref() == Some(id.as_str()) {
+         return Err(ApiError::Conflict(format!(
+             "you signed in through {id}; another admin can delete it, or sign in another way \
+              first"
+         )));
+     }
+-    let before = as_it_is(&state, &id).await?.ok_or(ApiError::NotFound)?;
++    let before = as_it_is(&state, &id).await?;
+     on_task(async move {
++        let Some(before) = before else {
++            return already_gone(&state, &id, &ctx).await;
++        };
+         let answer = dex(state.dex().delete_connector(&id)).await;
+         let (outcome, unanswered) = match answer {
+             Ok(true) => (Outcome::Success, None),
+-            Ok(false) => return Err(ApiError::NotFound),
++            Ok(false) => return already_gone(&state, &id, &ctx).await,
+             Err(e @ DexError::NoAnswer(_)) => (Outcome::Unknown, Some(e)),
+             Err(e) => return Err(failed(e)),
+         };
+         let now = OffsetDateTime::now_utc();
+         let mut event = change_event(
+             &ctx,
+             "connector.deleted",
+             target(&before),
+             Some(&before),
+             None,
+             now,
+         );
+         event.outcome = outcome;
+         state.audit().submit(event);
+         // It may still be there, so nobody's sessions end.
+         if let Some(e) = unanswered {
+             return Err(failed(e));
+         }
+         let ended = state
+             .store()
+             .connector_deleted(id.as_str(), now, &ctx)
+             .await?;
+-        tracing::info!(connector = %id, by = %caller.user.id, ended, "deleted a connector");
++        tracing::info!(
++            connector = %id,
++            by = %caller.user.id,
++            ended = ended.sessions,
++            "deleted a connector"
++        );
+         Ok(StatusCode::NO_CONTENT)
+     })
+     .await
+ }
++
++/// Ends the access of the people of a connector Dex has no more. Without any
++/// it is an unknown connector.
++async fn already_gone(
++    state: &AppState,
++    id: &ConnectorId,
++    ctx: &AuditContext,
++) -> Result<StatusCode, ApiError> {
++    let now = OffsetDateTime::now_utc();
++    let ended = state
++        .store()
++        .connector_deleted(id.as_str(), now, ctx)
++        .await?;
++    if ended == ConnectorEnded::default() {
++        return Err(ApiError::NotFound);
++    }
++    // Its type and name went with it.
++    let target = Target {
++        kind: "connector",
++        id: Some(id.to_string()),
++        name: None,
++    };
++    state.audit().submit(
++        change_event::<ConnectorRecord>(ctx, "connector.deleted", target, None, None, now)
++            .with_details(json!({ "already_gone": true, "people": ended.people })),
++    );
++    tracing::info!(
++        connector = %id,
++        ended = ended.sessions,
++        "ended the access of a deleted connector's people"
++    );
++    Ok(StatusCode::NO_CONTENT)
++}
+diff --git a/crates/sekisho-server/tests/people.rs b/crates/sekisho-server/tests/people.rs
+index 6ee5067..7186fb1 100644
+--- a/crates/sekisho-server/tests/people.rs
++++ b/crates/sekisho-server/tests/people.rs
+@@ -1,23 +1,24 @@
+ //! People through the API: who may call it, their own environments and
+ //! keys, users, groups, local accounts, connectors, signing keys and
+ //! offboarding.
+ 
+ mod common;
+ 
+ use std::time::{Duration, Instant};
+ 
+ use common::*;
+-use sekisho_auth::dex::DexError;
++use sekisho_auth::dex::{Dex, DexError};
+ use sekisho_core::audit::AuditContext;
++use sekisho_core::names::ConnectorId;
+ use sekisho_testkit::FakeDex;
+ use serde_json::{Value, json};
+ use uuid::Uuid;
+ 
+ fn field(reply: &Reply) -> &Value {
+     &reply.body["fields"][0]["field"]
+ }
+ 
+ #[tokio::test]
+ async fn admin_routes_need_an_admin_session() {
+     let app = app().await;
+     let path = "/api/v1/environments";
+@@ -921,25 +922,25 @@ async fn a_connector_changed_by_someone_who_hangs_up_is_recorded() {
+         tokio::time::sleep(Duration::from_millis(50)).await;
+     }
+     let ended = app.events("session.ended").await;
+     assert_eq!(ended[0].target_id, Some(kim.to_string()));
+ }
+ 
+ /// Dex makes the change and doesn't answer in time: what is known is
+ /// recorded, and nobody's sessions end for a deletion that may not have been.
+ #[tokio::test]
+ async fn a_connector_change_dex_never_answers_is_recorded_as_unknown() {
+     let app = app().await;
+     someone_through(&app, "was").await;
+-    someone_through(&app, "gone").await;
++    let gone = someone_through(&app, "gone").await;
+     let n = app.audit_rows().await.len();
+     app.dex
+         .stall_after_changes(sekisho_auth::dex::DEX_TIMEOUT + Duration::from_secs(5));
+     let put = |id: &str| {
+         let body = json!({ "type": "oidc", "name": "Now", "config": { "clientSecret": "x" } });
+         let path = format!("/api/v1/connectors/{id}");
+         let app = &app;
+         async move { app.admin("PUT", &path, Some(body)).await }
+     };
+     let (created, updated, deleted) = tokio::join!(
+         put("made"),
+         put("was"),
+@@ -959,24 +960,95 @@ async fn a_connector_change_dex_never_answers_is_recorded_as_unknown() {
+         ),
+         ("connector.deleted", "gone", state("gone", "gone"), None),
+     ] {
+         let mut rows = app.events(event).await;
+         rows.retain(|row| row.target_id.as_deref() == Some(id));
+         assert_eq!(rows.len(), 1, "{event}: {rows:#?}");
+         assert_eq!(rows[0].outcome, "unknown");
+         assert_eq!((&rows[0].before, &rows[0].after), (&before, &after));
+         assert_eq!(rows[0].actor_id, Some(app.owner));
+     }
+     // Those three and nothing else: no session has ended.
+     assert_eq!(app.audit_rows().await.len(), n + 3);
++
++    // Dex had deleted it. Asking again ends the access of its people.
++    app.dex.stall_after_changes(Duration::ZERO);
++    let again = app.admin("DELETE", "/api/v1/connectors/gone", None).await;
++    assert_eq!(again.status, 204, "{}", again.text);
++    let ended = app.events("session.ended").await;
++    assert_eq!(ended.len(), 1, "{ended:#?}");
++    assert_eq!(ended[0].target_id, Some(gone.to_string()));
++}
++
++/// Dex deleted the connector and Sekisho couldn't finish: a deletion of what
++/// is no longer there still ends its people's access, once.
++#[tokio::test]
++async fn deleting_a_connector_dex_no_longer_has_ends_its_peoples_access() {
++    let app = app().await;
++    let kim = someone_through(&app, "gone").await;
++    let lee = someone_through(&app, "kept").await;
++    let id = ConnectorId::parse("gone").unwrap();
++    assert!(app.dex.delete_connector(&id).await.unwrap());
++
++    let path = "/api/v1/connectors/gone";
++    // While Dex can't say whether it has the connector, nothing changes.
++    app.dex
++        .fail_grpc(Some(DexError::Unavailable("gRPC Internal".into())));
++    assert_eq!(app.admin("DELETE", path, None).await.status, 503);
++    app.dex.fail_grpc(None);
++    let refused = async |user: Uuid| {
++        let user = app.store.user(&user).await.unwrap();
++        user.idp_refused_at.is_some()
++    };
++    assert!(!refused(kim).await);
++
++    let reply = app.admin("DELETE", path, None).await;
++    assert_eq!(reply.status, 204, "{}", reply.text);
++    assert!(refused(kim).await);
++    assert!(!refused(lee).await);
++    let ended = app.events("session.ended").await;
++    assert_eq!(ended.len(), 1, "{ended:#?}");
++    assert_eq!(ended[0].target_id, Some(kim.to_string()));
++    assert_eq!(ended[0].reason.as_deref(), Some("connector_deleted"));
++    assert_eq!(ended[0].actor_id, Some(app.owner));
++    let deleted = app.events("connector.deleted").await;
++    assert_eq!(deleted.len(), 1, "{deleted:#?}");
++    assert_eq!(deleted[0].target_id.as_deref(), Some("gone"));
++    assert_eq!((&deleted[0].before, &deleted[0].after), (&None, &None));
++    assert_eq!(
++        deleted[0].detail(),
++        json!({ "already_gone": true, "people": 1 })
++    );
++
++    // Nobody is left: it is an unknown connector, and nothing is written.
++    let n = app.audit_rows().await.len();
++    assert_eq!(app.admin("DELETE", path, None).await.status, 404);
++    assert_eq!(app.audit_rows().await.len(), n);
++}
++
++/// Dex's own password sign-in is no connector to delete, though local
++/// accounts sign in through it.
++#[tokio::test]
++async fn local_sign_in_cannot_be_deleted_as_a_connector() {
++    let app = app().await;
++    let kim = someone_through(&app, "github").await;
++    sqlx::query("update users set dex_connector = 'local' where id = $1")
++        .bind(kim)
++        .execute(app.store.pool())
++        .await
++        .unwrap();
++    let reply = app.admin("DELETE", "/api/v1/connectors/local", None).await;
++    assert_eq!(reply.status, 404);
++    let user = app.store.user(&kim).await.unwrap();
++    assert!(user.idp_refused_at.is_none());
+ }
+ 
+ /// Dex refused a change, or was never asked: nothing changed.
+ #[tokio::test]
+ async fn a_connector_change_dex_didnt_make_is_not_recorded() {
+     let app = app().await;
+     someone_through(&app, "gitlab").await;
+     let n = app.audit_rows().await.len();
+     let path = "/api/v1/connectors/gitlab";
+     let body = json!({ "type": "oidc", "name": "x", "config": {} });
+     for (error, put, delete) in [
+         (DexError::Invalid("gRPC Unknown".into()), 422, 422),
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index 21dfd57..46720e2 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -66,25 +66,25 @@ pub use mcp::{
+ pub use models::{Model, ModelPricing, NewModel};
+ pub use notify::ChangeKind;
+ pub use oauth_clients::{McpSettings, OAuthClient};
+ pub use oauth_state::{
+     AUTH_REQUEST_LIFETIME, AuthFlow, AuthRequest, CODE_LIFETIME, CodeGrant, DEVICE_CODE_LIFETIME,
+     DEVICE_INTERVAL, Device, DevicePoll, DeviceStart, NewAuthRequest, NewCode, SLOW_DOWN_STEP,
+ };
+ pub use offboarding::{AgentCover, Offboarded};
+ pub use providers::{
+     CredentialKind, NewProvider, Provider, ProviderCredential, ProviderOptions, ProviderUpdate,
+ };
+ pub use sessions::{
+-    ENDED_SESSIONS_KEPT, REUSE_GRACE, RefreshCheck, RefreshLock, SESSION_IDLE,
++    ConnectorEnded, ENDED_SESSIONS_KEPT, REUSE_GRACE, RefreshCheck, RefreshLock, SESSION_IDLE,
+     SIGN_IN_RECORDS_KEPT, Session,
+ };
+ pub use setup_links::{SETUP_LINK_LIFETIME, SetupClaim};
+ pub use signing_keys::{KEY_LEAD, KEY_ROTATION, KEY_TAIL};
+ pub use tool_grants::{
+     Decided, Grant, GrantRef, GrantState, ProbeTarget, ProbedTool, ProbedTools, ToolAccess, ToolDef,
+ };
+ pub use users::{AdminVia, Confirmation, LOCAL_CONNECTOR, SignIn, SignInOutcome, User, UserAccess};
+ 
+ pub type Result<T, E = StoreError> = std::result::Result<T, E>;
+ 
+ /// How Sekisho connects to PostgreSQL.
+diff --git a/crates/sekisho-store/src/sessions.rs b/crates/sekisho-store/src/sessions.rs
+index 24bc218..e72abfd 100644
+--- a/crates/sekisho-store/src/sessions.rs
++++ b/crates/sekisho-store/src/sessions.rs
+@@ -89,24 +89,32 @@ pub enum RefreshCheck {
+     OtherClient,
+     /// Its session has ended.
+     Ended,
+     /// Its session went 30 days without a refresh, and has now ended.
+     Idle,
+     /// The previous token, presented again within the grace: refused.
+     ReusedInGrace,
+     /// The previous token, presented again after the grace: the session has
+     /// ended.
+     Reused,
+ }
+ 
++/// Whose access ended because their connector is gone.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct ConnectorEnded {
++    /// The people who weren't yet refused at their identity provider.
++    pub people: u64,
++    pub sessions: u64,
++}
++
+ /// A live session's row, locked (`FOR UPDATE`) in a transaction of its own.
+ /// Dropping it without [`RefreshLock::commit`] changes nothing.
+ pub struct RefreshLock {
+     tx: Transaction<'static, Postgres>,
+     session: Session,
+ }
+ 
+ /// Shows the session only.
+ impl fmt::Debug for RefreshLock {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("RefreshLock")
+             .field("session", &self.session)
+@@ -555,49 +563,56 @@ impl Store {
+             .bind(user)
+             .execute(&mut *tx)
+             .await?;
+         let ended = end_user_sessions(&mut tx, user, reason, now, ctx).await?;
+         tx.commit().await?;
+         Ok(ended)
+     }
+ 
+     /// The connector is gone, so the people whose latest sign-in came
+     /// through it can't be checked at their identity provider again. As for
+     /// a refusal there, their sessions end (`connector_deleted`), their Dex
+     /// tokens go and their keys are invalid until they sign in another way.
+-    /// Returns how many sessions ended.
++    /// Asked again, it finishes what a failure left and otherwise changes
++    /// nobody.
+     pub async fn connector_deleted(
+         &self,
+         connector_id: &str,
+         now: OffsetDateTime,
+         ctx: &AuditContext,
+-    ) -> Result<u64> {
++    ) -> Result<ConnectorEnded> {
+         let mut tx = self.pool.begin().await?;
+         // The people first, in ID order, then their sessions and Dex tokens,
+         // as everywhere.
+-        let people: Vec<Uuid> = sqlx::query_scalar(
+-            "select id from users where dex_connector = $1 order by id for update",
++        let found: Vec<(Uuid, bool)> = sqlx::query_as(
++            "select id, idp_refused_at is null from users where dex_connector = $1 \
++             order by id for update",
+         )
+         .bind(connector_id)
+         .fetch_all(&mut *tx)
+         .await?;
+-        if people.is_empty() {
+-            return Ok(0);
++        if found.is_empty() {
++            return Ok(ConnectorEnded::default());
+         }
++        let refused = found.iter().filter(|(_, newly)| *newly).count() as u64;
++        let people: Vec<Uuid> = found.into_iter().map(|(id, _)| id).collect();
+         sqlx::query(
+             "update users set idp_refused_at = coalesce(idp_refused_at, $2) where id = any($1)",
+         )
+         .bind(&people)
+         .bind(now)
+         .execute(&mut *tx)
+         .await?;
+         let ended = end_sessions_of(&mut tx, &people, "connector_deleted", now, ctx).await?;
+         sqlx::query("delete from dex_tokens where user_id = any($1)")
+             .bind(&people)
+             .execute(&mut *tx)
+             .await?;
+         crate::mcp::forget_users(&mut tx, &people, "connector_deleted", ctx, now).await?;
+         notify(&mut tx, ChangeKind::Users).await?;
+         tx.commit().await?;
+-        Ok(ended)
++        Ok(ConnectorEnded {
++            people: refused,
++            sessions: ended,
++        })
+     }
+ }
+diff --git a/crates/sekisho-store/tests/account_events.rs b/crates/sekisho-store/tests/account_events.rs
+index 787161c..59a29a6 100644
+--- a/crates/sekisho-store/tests/account_events.rs
++++ b/crates/sekisho-store/tests/account_events.rs
+@@ -132,28 +132,26 @@ async fn each_way_a_session_ends_is_recorded_once() {
+             "password_reset" => {
+                 store
+                     .end_user_sessions(&user, reason, t, &admins)
+                     .await
+                     .unwrap();
+             }
+             "connector_deleted" => {
+                 sqlx::query("update users set dex_connector = 'gone' where id = $1")
+                     .bind(user)
+                     .execute(store.pool())
+                     .await
+                     .unwrap();
+-                assert_eq!(
+-                    store.connector_deleted("gone", t, &admins).await.unwrap(),
+-                    1
+-                );
++                let ended = store.connector_deleted("gone", t, &admins).await.unwrap();
++                assert_eq!(ended.sessions, 1);
+             }
+             "idp_refused" => store.mark_idp_refused(user, t, &system).await.unwrap(),
+             "idle" => assert!(matches!(
+                 store.begin_refresh(&token, CLI, t, &system).await.unwrap(),
+                 RefreshCheck::Idle
+             )),
+             "reused" => {
+                 let check = store
+                     .begin_refresh(&token, CLI, t - Duration::minutes(1), &system)
+                     .await
+                     .unwrap();
+                 let RefreshCheck::Live(mut lock) = check else {
+@@ -331,25 +329,25 @@ async fn ending_3000_sessions_at_once_records_each() {
+         .bind(user)
+         .bind(t + Duration::days(1))
+         .bind(t)
+         .execute(store.pool())
+         .await
+         .unwrap();
+     }
+     let admin = common::admin(&store).await;
+     let ended = store
+         .connector_deleted("github", t, &by(admin, "admin@example.com"))
+         .await
+         .unwrap();
+-    assert_eq!(ended, 3000);
++    assert_eq!(ended.sessions, 3000);
+     let ended = events(&store, "session.ended").await;
+     let sessions: HashSet<String> = ended
+         .iter()
+         .map(|r| details(r)["session"].as_str().unwrap().to_owned())
+         .collect();
+     assert_eq!((ended.len(), sessions.len()), (3000, 3000));
+     let ada = ada.to_string();
+     let hers = ended
+         .iter()
+         .filter(|r| r.target_id.as_ref() == Some(&ada))
+         .count();
+     assert_eq!(hers, 1500);
+diff --git a/crates/sekisho-store/tests/people.rs b/crates/sekisho-store/tests/people.rs
+index 1db78bb..b95493a 100644
+--- a/crates/sekisho-store/tests/people.rs
++++ b/crates/sekisho-store/tests/people.rs
+@@ -931,25 +931,31 @@ async fn disabling_ends_sessions() {
+             local.id,
+             "carol-dex",
+             None,
+             now(),
+             &AuditContext::system(),
+         )
+         .await
+         .unwrap();
+     let n = store
+         .connector_deleted("github", now(), &AuditContext::system())
+         .await
+         .unwrap();
+-    assert_eq!(n, 1);
++    assert_eq!((n.people, n.sessions), (1, 1));
++    // Asked again, it changes nobody.
++    let again = store
++        .connector_deleted("github", now(), &AuditContext::system())
++        .await
++        .unwrap();
++    assert_eq!((again.people, again.sessions), (0, 0));
+     assert_eq!(
+         ended(&store, b2).await.as_deref(),
+         Some("connector_deleted")
+     );
+     assert_eq!(ended(&store, c1).await, None);
+     assert!(store.user(&bob.id).await.unwrap().idp_refused_at.is_some());
+     assert_eq!(
+         store.lock_dex_token(&sb, bob.id).await.unwrap().token(),
+         None
+     );
+     assert!(
+         store
+diff --git a/docs/audit.md b/docs/audit.md
+index 6e58d76..0e81e56 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -156,25 +156,25 @@ or a person with their own keys.
+ | `local_account.password_set` | A setup link is used to set a password. The actor is `anonymous`: whoever has the link can use it | |
+ | `local_account.admin_link_created` | `sekisho admin-link` makes a link | When the link expires |
+ | `local_account.deleted` | An admin deletes a local account's password. `user.disabled` is there too, unless the person was disabled already | |
+ | `key.created`, `key.suspended`, `key.resumed`, `key.revoked` | A person's [key](environments-and-keys.md) changes. Offboarding records each key it revokes, with the reason `offboarded` | The key's ID and name; whether it may use personal connections; for a suspension, whether an admin made it |
+ | `agent.created`, `agent.updated`, `agent.disabled`, `agent.enabled`, `agent.linked`, `agent.unlinked` | An [agent](agents.md) changes: its description, or the A2A entry that is its address | |
+ | `agent_access.granted`, `agent_access.taken` | A person or a group gets or loses a level on an agent | The level, and the person or group |
+ | `agent_key.created`, `agent_key.suspended`, `agent_key.resumed`, `agent_key.revoked`, `agent_key.rotated` | An agent's key changes. A rotation is one record | As for a person's key, with the person who made it. For a rotation, also the key replaced, who made that one and when it ends |
+ | `tool_grant.requested`, `tool_grant.approved`, `tool_grant.refused`, `tool_grant.revoked` | A [tool for an agent](agents.md#what-an-agent-may-call) is asked for or decided; one record per tool | The grant's ID, the entry, the tool, and who asked |
+ | `tool_grant.stale` | What was approved has changed, so the approval no longer counts; one record per grant | The same |
+ | `tool.first_seen_read_only` | Sekisho finds tools that a server says are read-only, and that it hadn't seen before; one record per check of a server | The entry, the tools and how many |
+ | `budget.created`, `budget.deleted` | A [budget](budgets-and-spend.md) is made or deleted | |
+ | `agent_budget.created`, `agent_budget.deleted` | The same for a budget on an agent | |
+-| `connector.created`, `connector.updated`, `connector.deleted` | An [identity provider](people-and-sign-in.md#identity-providers) is set or deleted | For an update, `config_replaced` |
++| `connector.created`, `connector.updated`, `connector.deleted` | An [identity provider](people-and-sign-in.md#identity-providers) is set or deleted | For an update, `config_replaced`; for a deletion that found the connector gone at Dex, `already_gone` and `people` |
+ | `signing_key.rotated` | Sekisho makes a new key to sign session tokens with, by itself (`system`) or because an admin asks | |
+ 
+ **Whom it is about.** A record has who did it as its actor, and as its target
+ whom or what the change is about:
+ 
+ - For a person, their account, or whether they are in a group: the person.
+ - For a person's key: **the person who owns the key**, whoever changed it. So
+   when an admin revokes someone's key, the actor is the admin and the target is
+   the key's owner. The key is in `details`, and the record's environment is the
+   key's.
+ - For an agent, its levels, its keys and its grants, or an agent joining or
+   leaving a group: the agent.
+@@ -193,25 +193,27 @@ out; a person's identity provider groups are cut only past about 14 KB, which is
+ a few hundred groups. A state over 16 KiB is replaced by its size. Some records
+ have neither,
+ because `details` says it all: joining a group, getting a level, and what
+ happens to a local account's password and links.
+ 
+ **Connectors.** They live at Dex, so a connector's record is written once Dex
+ has taken the change, or [may have](#when-records-are-lost), through the queue.
+ `before` is
+ what Dex had, so Sekisho asks Dex first, and changes nothing if it can't be
+ asked. A record shows a connector's ID, type and name. Because the `config`
+ isn't shown, an update that changed only a client secret would look like no
+ change: `config_replaced` is `true` on every update, and nothing of the
+-`config` is kept.
++`config` is kept. When Dex no longer had a connector that is deleted, but
++people still had access through it, `connector.deleted` holds `already_gone`
++and how many `people` lost it; the type and name are no longer known.
+ 
+ **What changes nothing is not recorded:** disabling someone who is disabled,
+ revoking a revoked key, adding someone to a group they are in, giving a level
+ that is already held, asking for a tool again, or saving the same description.
+ Nor is a change that is refused or that fails. (Deleting or resetting a local
+ account is recorded each time.)
+ 
+ ## What a record holds
+ 
+ This is for the events above. Model, MCP and agent calls have records of their
+ own, described below.
+ 
+@@ -300,26 +302,26 @@ connected account, and each of the [changes](#changes) above, is saved
+ together with its record, or not at all. If the
+ record can't be written, the change isn't made. The exceptions are
+ `token.delegated_issued`, a device that is turned down or refused, and a
+ change to a connector, which go through the queue.
+ 
+ Connectors and local accounts' passwords are kept by Dex, which has no part in
+ that. Sekisho finishes the change and its record even if whoever asked for it
+ hangs up (only `/setup`, for the first admin, can stop halfway, and is then
+ done again). If Dex may have made the change but never answered, the caller gets a
+ 503 and the record of a connector's change, or of a password set with a setup
+ link, has the outcome `unknown`: its `after` is then what was asked for. After
+ an `unknown` deletion of a connector nobody's sessions are ended, since it may
+-still be there. If deleting it again answers 404, Dex had deleted it: save the
+-connector again under the same ID and delete it once more, which ends them. An admin's reset or deletion of a password that Dex didn't
++still be there. Delete it again: that ends them, also when Dex no longer has
++the connector. An admin's reset or deletion of a password that Dex didn't
+ answer for has no record until it is tried again and works. What Dex refused,
+ or was never reached for, changed nothing and has no record.
+ 
+ MCP and agent calls go through the same queue. An MCP call is recorded when it
+ ends, so a replica that is killed in the middle of one leaves no record of it;
+ of a call to an agent it leaves the first record and no `agent.call_ended`.
+ 
+ Model calls don't go through this queue: they are saved with their charge,
+ and lost only [with it](budgets-and-spend.md#how-a-request-is-charged).
+ 
+ ## Model calls
+ 
+diff --git a/docs/people-and-sign-in.md b/docs/people-and-sign-in.md
+index 53b029e..336a2cd 100644
+--- a/docs/people-and-sign-in.md
++++ b/docs/people-and-sign-in.md
+@@ -255,24 +255,27 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/j
+ ```
+ 
+ - The ID (`github` above) is 1–63 lowercase letters, digits or hyphens;
+   `local` is Dex's own.
+ - `config` is the connector's Dex configuration, as Dex's documentation
+   gives it for the connector's type; its `redirectURI` is Dex's callback,
+   `SEKISHO_DEX_ISSUER` followed by `/callback`. It holds secrets, so it
+   goes to Dex and is never answered back or logged.
+ - `GET /api/v1/connectors` lists the connectors by ID, kind and name.
+ - `DELETE /api/v1/connectors/{id}` deletes one. Everyone whose latest
+   sign-in came through it is treated as refused by their provider: their
+   sessions end, and their keys stop working until they sign in another way.
++  If it answers 5xx, send it again: that ends their access even when Dex has
++  already deleted the connector. A 404 means there is no such connector and
++  nobody left with access through it.
+ 
+ An identity provider's groups are named `<connector>/<group>` in Sekisho,
+ such as `github/acme:platform`, so they can never be mistaken for a Sekisho
+ group or another provider's group of the same name. Sekisho asks Dex for
+ the scopes `openid email profile groups offline_access federated:id`, but a
+ person's groups arrive only if the connector sends them, which some need
+ set in their `config` (Dex's documentation for each type says how).
+ 
+ ## People
+ 
+ `GET /api/v1/users` lists everyone who has signed in or has a local
+ account, and `GET /api/v1/users/{id}` reads one: email, name, whether

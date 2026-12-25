@@ -477,7 +477,9 @@ migrations **(our call** on the libraries).
     couldn't, which is why release 1 has none). Deleting a connector treats
     the people who signed in through it as refused there: their sessions end
     and their keys are `invalid` until they sign in another way (our call,
-    2026-11-14).
+    2026-11-14). Deleting it again does this too when Dex no longer has the
+    connector but some of them still have access, because the first deletion
+    got no answer or failed after Dex's (our call, 2026-12-25).
   - **What Dex v2.46.1 lets the check see (decided, 2026-11-12, after plan
     2's Dex tests).** Dex v2.46.1 answers a connector's refusal at refresh
     (a deleted local password, a person the identity provider dropped) with
@@ -2879,7 +2881,10 @@ migrations **(our call** on the libraries).
     at Dex, so their records go through the bounded writer once Dex has
     answered, and say that the config was replaced, never what it holds;
     when Dex may have made the change but never answered, the record's
-    outcome is `unknown` (after Task 9's review). A person's identity
+    outcome is `unknown` (after Task 9's review). Deleting a connector Dex
+    no longer has still ends its people's access, so a deletion that
+    failed halfway is finished by sending it again; that record commits
+    with its change and says `already_gone`. A person's identity
     provider groups get about 14 KiB in a state, not a list's usual 2 KiB,
     so the group that made someone an admin isn't cut off (same review).
     One exception to "nothing changed, no record": deleting a local account
