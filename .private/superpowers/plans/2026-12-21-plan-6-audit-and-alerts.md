@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
-> **Who does what (the owner's rule, 2026-12-14):** every task below is
-> done by a **Sonnet 5.6 subagent at high effort** (`model: "sonnet"`,
-> `effort: "high"`). Research a task finds it needs is done by an **Opus
-> 5.6 subagent at high effort**. (The owner moved both to 5.6 on
-> 2026-12-22; Tasks 1-3 ran on 5.5.) The orchestrator gives each task agent the
+> **Who does what (the owner's rule, 2026-12-25):** every task below, and
+> any research a task finds it needs, is done by an **Opus 5.6 subagent
+> at high effort** (`model: "opus"`, `effort: "high"`). (Until then tasks
+> ran on Sonnet: 5.5 for Tasks 1-3, 5.6 for Tasks 4 and 5; Task 6 ran on
+> Opus 5.6.) The orchestrator gives each task agent the
 > task's text, Global Constraints, Review Focus and the research notes it
 > names; checks the result in the code (never from the agent's report)
 > before ticking a box; and asks the user before every commit. Task agents
@@ -128,6 +128,7 @@ and `decisions.tsv` when this plan was written.
 | D371 | Added in Task 6 (our call, 2026-12-24): unpriced, uncounted and failed calls are rows without a cost, never 0; unknown cost parts are null; the replica that relays an answer charges it, told whom by `requestAttributes`; a `finished` measure marks complete reports; another replica keeps an incomplete one (at most 4,096) and charges it only when the relaying replica is gone (table `replicas`); charges use at most a quarter of the database pool |
 | D372 | The owner's (2026-12-25, before Task 7): an agent call's request ID is made by `admit` (32 random hex digits, never the client's) and written with the call's record, by route or by tool; `extAuthz` returns it as `extauthz.request`, `requestAttributes` hands it with the charge secret to the stream guard, which sets `extproc.sekisho_request` and writes `agent.call_ended` under it. The guard makes no ID of its own on A2A routes |
 | D373 | The owner's (2026-12-25, before Task 7): an MCP tool call's request ID is made by the public route's stream guard, which writes one record when the call ends, `unknown` without a complete answer whatever its status. `x-sekisho-request` takes the ID to Sekisho's own MCP server alone; each agent call made under the tool call keeps its own ID and stores that one as `parent_request_id`, beside the trace ID if any. Agent calls for `tasks/get` and `tasks/cancel` have no parent; a card fetch has no ID and no record |
+| D374 | Added in Task 7 (our call, 2026-12-25): agentgateway's own errors are told from a server's by their exact words or form; a broken stream or a call it couldn't send is `unknown`, no token or no session is a failure without a server status, a tool not granted is also an `access.refused`; `agent_tool_grants.id` names the grant |
 
 ## Global Constraints
 
@@ -888,9 +889,17 @@ response phase). That guard and the A2A call guard must be taught to set
   it ends: no status if the agent never answered.
 - Without an ID (a gateway on an older config) or the secret, the guard
   writes no end row and logs a warning.
-- Prove first, end to end: at v1.8.1 `extAuthz` runs before `ext_proc`
-  (`httpproxy.rs`, read in the source), so `requestAttributes` should see
-  `extauthz.request` on an A2A route; the spike didn't test that.
+- Proved on 2026-12-25 on the pinned gateway, with stand-in hooks and a
+  mock agent: `requestAttributes` sees `extauthz.request` on an A2A route.
+  In 60 of 60 calls (both A2A versions, plain and streamed, up to 20 at
+  once, each with a forged `x-sekisho-request`) the guard got the hook's
+  own ID and the secret, and the trace carried the ID it repeated; the
+  agent received neither. A hook that sends no ID gives `""` through
+  `default(extauthz.request, "")`. A refused call opens no guard stream.
+  With the agent down (503) the guard gets the request headers only, then
+  its stream ends. The attributes come with the first message alone, so
+  the guard must keep them. Not tried: Sekisho's real hooks, and writing
+  the row.
 
 **The MCP request ID and record (D373, decided 2026-12-25):**
 - The guard makes the ID on the request headers of the public MCP route
@@ -968,7 +977,7 @@ response phase). That guard and the A2A call guard must be taught to set
   append-only, so when the call ends after it was written, its status is
   a second row, `agent.call_ended`, with the same request ID.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   `a_servers_401_inside_a_200_is_recorded_as_the_servers` (D262:
   `client_status` 200, `upstream_status` 401, outcome failure,
   `error_type` `401`); `a_tool_error_is_tool_error`;
@@ -988,11 +997,24 @@ response phase). That guard and the A2A call guard must be taught to set
   `a_step_up_beyond_the_cap_is_recorded` (Task 5's event, end to end);
   no row holds a tool argument or result (a marker string sent as an
   argument is found nowhere).
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the tests and e2e `mcp` and `a2a` once. PASS.
-- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): MCP tool
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** the tests and e2e `mcp` and `a2a` once. PASS.
+- [x] **Step 5: Docs** as listed. Ask, then commit `feat(audit): MCP tool
   calls with the server's status, agent calls once (D365)`.
+
+**As built (2026-12-25, `3a7a710`):** as planned, with these additions. Migration 0028
+also adds `agent_tool_grants.id`: `tool_calls.grant_id` had nothing to name.
+The writer's calls are in `audit/calls.rs`, the hooks' in `calls.rs`; both
+records are written when a value is dropped, so once however a call ends.
+The candidate for `caller` holds: a null value removes the header. The review
+found that agentgateway's own errors were recorded as the server's; they are
+now told apart by their exact form (D374). An agent request made for a tool
+call has the coding tool `unknown` and, for a person acting as an agent, the
+credential `session`; the tool call's own record has the tool. Not
+test-first: the store's code and one hooks test. Left: the JSON-RPC code of
+an agent's error inside a 200 isn't recorded; a revoked grant's ID leads
+nowhere until grants are audit events. The scale test wasn't run.
 
 ---
 

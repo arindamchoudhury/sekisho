@@ -1,0 +1,952 @@
+ crates/sekisho-e2e/tests/mcp.rs          |  67 +++++++++
+ crates/sekisho-hooks/src/cache.rs        |  13 ++
+ crates/sekisho-hooks/src/mcp_guard.rs    | 102 ++++++++++++--
+ crates/sekisho-hooks/tests/mcp_guard.rs  | 229 ++++++++++++++++++++++++++++++-
+ crates/sekisho-testkit/src/mcp_server.rs |  26 +++-
+ docs/audit.md                            |  56 ++++++--
+ docs/mcp.md                              |  15 +-
+ 7 files changed, 475 insertions(+), 33 deletions(-)
+diff --git a/crates/sekisho-e2e/tests/mcp.rs b/crates/sekisho-e2e/tests/mcp.rs
+index 56c1ed7..10d7ec0 100644
+--- a/crates/sekisho-e2e/tests/mcp.rs
++++ b/crates/sekisho-e2e/tests/mcp.rs
+@@ -1509,20 +1509,80 @@ async fn a_tool_call_whose_client_leaves_is_unknown() {
+             gone.elapsed() < Duration::from_secs(10),
+             "{era}: recorded only when the server was done"
+         );
+         assert_eq!(rows.len(), n + 1, "{era}: {rows:#?}");
+         assert_eq!(rows[n]["outcome"], "unknown", "{era}: {rows:#?}");
+         assert_eq!(rows[n]["mcp_tool"], "slow", "{era}: {rows:#?}");
+         mcp.session = None;
+     }
+ }
+ 
++/// `tool` called on both protocols: the record of each call, in order.
++async fn recorded_on_both(env: &str, mut mcp: Mcp, tool: &str) -> Vec<Value> {
++    let params = json!({ "name": tool, "arguments": {} });
++    let old = mcp.request("tools/call", params.clone()).await;
++    println!("{OLD}: {} {}", old.status, old.body);
++    wait_tool_calls(env, 1).await;
++    mcp.session = None;
++    let new = mcp.modern("tools/call", params).await;
++    println!("{NEW}: {} {}", new.status, new.body);
++    let rows = wait_tool_calls(env, 2).await;
++    assert_eq!(rows.len(), 2, "{rows:#?}");
++    rows
++}
++
++/// A server that breaks the connection in the middle of its answer: the
++/// gateway ends the answer with an error of its own, which the server never
++/// gave. Its 200 did come.
++#[tokio::test]
++#[ignore]
++async fn a_tool_call_whose_server_breaks_off_is_unknown() {
++    let name = unique("breaks");
++    let path = format!("{name}/breaks-off");
++    let source = source(&[item("breaks", &path, "  sign_in: none\n")]).await;
++    let env = environment(json!([format!("breaks@{source}")])).await;
++    let key = person().await.key(&env).await;
++    let mcp = session_with(&env, &key, &["breaks"]).await;
++    for row in recorded_on_both(&env, mcp, "breaks_whoami").await {
++        assert_eq!(row["target_name"], "breaks", "{row}");
++        assert_eq!(row["outcome"], "unknown", "{row}");
++        assert_eq!(row["jsonrpc_code"], Value::Null, "{row}");
++        assert_eq!(row["error_type"], Value::Null, "{row}");
++        assert_eq!(row["client_status"], 200, "{row}");
++        assert_eq!(row["upstream_status"], 200, "{row}");
++    }
++}
++
++/// A listed server that is down gave no answer, so no status either: what the
++/// client is told is the gateway's.
++#[tokio::test]
++#[ignore]
++async fn a_tool_call_to_a_server_that_is_down_is_unknown() {
++    let up = unique("up");
++    // Nothing listens there.
++    let down = item("down", "down", "  sign_in: none\n").replace(UPSTREAM, "mock-model:9");
++    let source = source(&[item("up", &up, "  sign_in: none\n"), down]).await;
++    let env = environment(json!([format!("up@{source}"), format!("down@{source}")])).await;
++    let key = person().await.key(&env).await;
++    // Its tools aren't listed, but the server is in the same config.
++    let mcp = session_with(&env, &key, &["up"]).await;
++    for row in recorded_on_both(&env, mcp, "down_whoami").await {
++        assert_eq!(row["target_name"], "down", "{row}");
++        assert_eq!(row["mcp_tool"], "whoami", "{row}");
++        assert_eq!(row["outcome"], "unknown", "{row}");
++        assert_eq!(row["jsonrpc_code"], Value::Null, "{row}");
++        assert_eq!(row["error_type"], Value::Null, "{row}");
++        assert_eq!(row["client_status"], 500, "{row}");
++        assert_eq!(row["upstream_status"], Value::Null, "{row}");
++    }
++}
++
+ /// What the mock's authorization server was asked for, in order.
+ async fn authorizations() -> Vec<Value> {
+     http()
+         .get(format!("{MOCK}/upstream-oauth/log"))
+         .send()
+         .await
+         .unwrap()
+         .json()
+         .await
+         .unwrap()
+@@ -1756,20 +1816,27 @@ async fn an_expired_token_with_no_refresh_token_gives_a_link_not_a_400() {
+     let tokens = anna.tool(&env).await;
+     let mcp = session_with(&env, &tokens.access, &["github"]).await;
+     mcp.whoami("github").await;
+ 
+     // Past its end, with nothing to renew it.
+     let wait = Duration::from_secs(10).saturating_sub(since.elapsed());
+     tokio::time::sleep(wait).await;
+     let (reply, said) = mcp.call_said("github_whoami").await;
+     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+     assert!(said.contains("needs you to sign in again"), "{said}");
++    // The server never got the call: the failure is the gateway's.
++    let rows = wait_tool_calls(&env, 2).await;
++    let failed = rows.last().unwrap();
++    assert_eq!(failed["outcome"], "failure", "{failed}");
++    assert_eq!(failed["error_type"], "400", "{failed}");
++    assert_eq!(failed["client_status"], 200, "{failed}");
++    assert_eq!(failed["upstream_status"], Value::Null, "{failed}");
+     let link = link_in(&said).unwrap_or_else(|| panic!("no link: {said}"));
+     let (status, page) = anna.connect_via(link).await;
+     assert_eq!(status, StatusCode::OK, "{page}");
+     whoami_when_ready(&env, &tokens.access, "github").await;
+ }
+ 
+ #[tokio::test]
+ #[ignore]
+ async fn a_server_cannot_send_a_client_to_a_web_page() {
+     let ask = unique("ask");
+diff --git a/crates/sekisho-hooks/src/cache.rs b/crates/sekisho-hooks/src/cache.rs
+index 7135063..987dac0 100644
+--- a/crates/sekisho-hooks/src/cache.rs
++++ b/crates/sekisho-hooks/src/cache.rs
+@@ -930,20 +930,33 @@ impl AuthCache {
+     /// Whether `env` lists a server called `target`.
+     pub fn mcp_server_listed(&self, env: &EnvName, target: &str) -> bool {
+         self.data()
+             .mcp_servers
+             .get(env)
+             .into_iter()
+             .flatten()
+             .any(|server| server.target == target)
+     }
+ 
++    /// Whether people sign in to `env`'s server `target`, so that the gateway
++    /// gets a token for each call to it.
++    pub(crate) fn mcp_signed_in_to(&self, env: &EnvName, target: &str) -> bool {
++        let data = self.data();
++        let servers = data.mcp_servers.get(env).into_iter().flatten();
++        servers.filter(|s| s.target == target).any(|s| {
++            matches!(
++                s.sign_in,
++                ServerSignIn::OAuth | ServerSignIn::PersonalHeader { .. }
++            )
++        })
++    }
++
+     /// The agent `env` lists as `target`: not one quarantined or removed. It
+     /// may have no interface (see [`EnvAgent::interface`]).
+     pub fn a2a_agent(&self, env: &EnvName, target: &str) -> Option<EnvAgent> {
+         self.data()
+             .a2a_agents
+             .get(env)
+             .into_iter()
+             .flatten()
+             .find(|agent| agent.target == target)
+             .cloned()
+diff --git a/crates/sekisho-hooks/src/mcp_guard.rs b/crates/sekisho-hooks/src/mcp_guard.rs
+index c212460..e5ffeea 100644
+--- a/crates/sekisho-hooks/src/mcp_guard.rs
++++ b/crates/sekisho-hooks/src/mcp_guard.rs
+@@ -101,20 +101,42 @@ const REFUSED: &str = "An MCP server refused this request. Ask an admin to check
+ const FAILED: &str = "Sekisho couldn't get an answer from the MCP server. Try again, and ask an \
+                       admin if it keeps failing.";
+ const NO_URLS: &str = "An MCP server asked you to open a web page, which Sekisho doesn't allow. \
+                        Ask an admin.";
+ /// JSON-RPC's internal error.
+ const INTERNAL_ERROR: i32 = -32603;
+ /// The first protocol where each request carries what the client can do.
+ const NEW_PROTOCOL: &str = "2026-07-28";
+ /// The request that calls a tool.
+ const TOOLS_CALL: &str = "tools/call";
++/// The pinned agentgateway's own words, exactly as it writes them (v1.8.1,
++/// `mcp/handler.rs`, `mcp/mod.rs` and `proxy/mod.rs`): the only thing that
++/// tells its errors from a server's. Check them on every version bump. The
++/// first two are errors -32603 that end a 200 the server did begin, when its
++/// stream breaks off or can't be read, and when it asks the client for
++/// something the newer protocol doesn't allow in a stream.
++const STREAM_FAILED: &str = "upstream stream failed";
++const NO_DIRECT_REQUESTS: &str = "gateway cannot route direct server-to-client requests; return \
++                                  an input_required result instead";
++/// Error -32603 with status 500: no usable answer came. The server is down or
++/// too slow, broke the connection, or answered 2xx with what is no answer. A
++/// server's own error status is passed on as it is, never as this.
++const SEND_FAILED: &str = "failed to send message";
++/// Plain text, with no charset named: no token could be had for the server,
++/// and so no server was asked. By status.
++const NO_TOKEN: [(u16, &str); 3] = [
++    (400, "invalid request"),
++    (500, "backend authentication failed"),
++    (502, "backend authentication failed"),
++];
++/// Plain text too, with 404: the gateway knows no such session.
++const NO_SESSION: &str = "session not found";
+ /// Why a stream ended when a server it needs is no longer listed.
+ const SERVER_REMOVED: &str = "server_removed";
+ 
+ /// Which protocol a request speaks, from its `mcp-protocol-version`.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum Era {
+     /// 2025-11-25 and before, and a request that doesn't say.
+     Old,
+     /// 2026-07-28.
+     New,
+@@ -572,22 +594,24 @@ struct Called {
+ /// How a tool call went, as far as the guard has seen.
+ #[derive(Default)]
+ struct Ending {
+     /// The call's JSON-RPC ID. `None` for one that gets no answer, and for
+     /// a request that calls no tool.
+     id: Option<Value>,
+     /// The first status the client was told.
+     client: Option<u16>,
+     /// The status that came back for the call.
+     answered: Option<u16>,
+-    /// The gateway gave it, having sent no server the call.
++    /// It is the gateway's own: no server gave one.
+     by_gateway: bool,
++    /// The call's error came, with or without a code.
++    error: bool,
+     jsonrpc_code: Option<i64>,
+     tool_error: bool,
+     /// The call's result or error came, or a refusal by HTTP status.
+     complete: bool,
+ }
+ 
+ impl Ending {
+     /// What came back began with `status`. A refusal is whole with its
+     /// status: a server's plain 401 has no JSON-RPC body.
+     fn answered(&mut self, status: u16) {
+@@ -602,43 +626,75 @@ impl Ending {
+         if let Value::Array(batch) = message {
+             for message in batch {
+                 self.heard(message, replaced);
+             }
+             return;
+         }
+         let Some(id) = &self.id else {
+             return;
+         };
+         let to = &message["id"];
+-        if let Some(error) = message.get("error").filter(|error| error.is_object()) {
++        if let Some(error) = message.get("error").filter(|error| !error.is_null()) {
+             // One that couldn't say which request it is about is about this
+             // one: the stream has no other.
+-            if self.jsonrpc_code.is_none() && (to.is_null() || same_id(to, id)) {
+-                self.jsonrpc_code = code_of(&error["code"]);
+-                self.complete = true;
++            if self.error || !(to.is_null() || same_id(to, id)) {
++                return;
+             }
++            let code = code_of(&error["code"]);
++            if self.is_no_answer(code, error["message"].as_str()) {
++                // Of the two statuses this comes with, a server gave the 200.
++                if self.answered == Some(500) {
++                    self.by_gateway = true;
++                    self.complete = false;
++                }
++                return;
++            }
++            self.error = true;
++            self.jsonrpc_code = code;
++            self.complete = true;
+         } else if let Some(result) = message.get("result")
+             && same_id(to, id)
+             && !replaced
+         {
+             self.tool_error = result["isError"] == Value::Bool(true);
+             self.complete = true;
+         }
+     }
+ 
++    /// Whether an error is the gateway saying that the server gave no whole
++    /// answer. The server may have had the call by then. Where Sekisho knows
++    /// that the gateway refused it, the same words mean just that: an older
++    /// client is told so of a tool that isn't there. A server that is behind
++    /// an agentgateway of its own can answer with these words too, and they
++    /// mean the same there.
++    fn is_no_answer(&self, code: Option<i64>, message: Option<&str>) -> bool {
++        let (Some(status), Some(message)) = (self.answered, message) else {
++            return false;
++        };
++        code == Some(INTERNAL_ERROR.into())
++            && match status {
++                200..=299 => [STREAM_FAILED, NO_DIRECT_REQUESTS].contains(&message),
++                500 => !self.by_gateway && message == SEND_FAILED,
++                _ => false,
++            }
++    }
++
+     /// The outcome and `error.type`. A call without a complete answer is
+     /// `unknown` whatever its status says, which is asked first.
+     fn outcome(&self) -> (Outcome, Option<String>) {
+-        if self.complete {
+-            mcp_outcome(self.answered, self.jsonrpc_code, self.tool_error)
+-        } else {
+-            (Outcome::Unknown, None)
++        if !self.complete {
++            return (Outcome::Unknown, None);
++        }
++        match mcp_outcome(self.answered, self.jsonrpc_code, self.tool_error) {
++            // An error without a code: OpenTelemetry's word for the rest.
++            (Outcome::Success, _) if self.error => (Outcome::Failure, Some("_OTHER".to_owned())),
++            known => known,
+         }
+     }
+ }
+ 
+ /// Compared as a client may compare them: 1.0 is the same number as 1.
+ fn same_id(a: &Value, b: &Value) -> bool {
+     a == b || (a.is_number() && b.is_number() && a.as_f64() == b.as_f64())
+ }
+ 
+ fn code_of(code: &Value) -> Option<i64> {
+@@ -986,20 +1042,42 @@ impl McpStream {
+         match cache.mcp_tool_reach(key.as_ref(), &self.env, caller, (target, tool)) {
+             ToolReach::Reached => {}
+             ToolReach::NoServer => self.ending.by_gateway = true,
+             ToolReach::NotGranted => {
+                 self.ending.by_gateway = true;
+                 self.refused = Some("tool_not_granted");
+             }
+         }
+     }
+ 
++    /// Whether an error in plain text is the gateway's own, for the record
++    /// alone: such an answer isn't read, so its headers have to tell. The
++    /// gateway names no charset and its words have a fixed length; and it
++    /// gets a token only for a server that people sign in to. A server that
++    /// people sign in to is taken for the gateway if its own error has that
++    /// status, that length and a bare `text/plain`; any server is if its 404
++    /// has.
++    fn is_gateways_text(&self, cache: &AuthCache, status: u16, headers: &HttpHeaders) -> bool {
++        let says = |words: &str| {
++            single(headers, "content-type").as_deref() == Some("text/plain")
++                && single(headers, "content-length") == Some(words.len().to_string())
++        };
++        if status == 404 {
++            return says(NO_SESSION);
++        }
++        let target = self.call.as_ref().and_then(|call| call.target.as_deref());
++        target.is_some_and(|target| cache.mcp_signed_in_to(&self.env, target))
++            && NO_TOKEN
++                .iter()
++                .any(|(s, words)| *s == status && says(words))
++    }
++
+     async fn response_headers(
+         &mut self,
+         guard: &McpGuard,
+         cache: &AuthCache,
+         headers: &HttpHeaders,
+     ) -> Step {
+         let status: u16 = single(headers, ":status")
+             .and_then(|s| s.parse().ok())
+             .unwrap_or(200);
+         self.ending.answered(status);
+@@ -1034,22 +1112,26 @@ impl McpStream {
+                 }
+             }
+         }
+         // agentgateway forwards a server's redirect, and a client that
+         // follows one leaves the gateway with what it sent.
+         if is_redirect(headers) {
+             tracing::warn!(env = %self.env, status, "ended an MCP server's redirect");
+             return Step::last(bad_gateway());
+         }
+         let refused = matches!(status, 401 | 403);
+-        // agentgateway's own failure to get a token for the server.
++        // agentgateway's own failure to get a token for the server, as far as
++        // the client is concerned.
+         let failed = matches!(status, 400 | 500 | 502) && content_type.starts_with("text/plain");
++        if self.is_gateways_text(cache, status, headers) {
++            self.ending.by_gateway = true;
++        }
+         if !refused && !failed && !self.ending.by_gateway {
+             self.refused_by_gateway(cache, status);
+         }
+         if refused || failed {
+             let www = if refused {
+                 single(headers, "www-authenticate")
+             } else {
+                 None
+             };
+             let ask = Ask::Refused {
+diff --git a/crates/sekisho-hooks/tests/mcp_guard.rs b/crates/sekisho-hooks/tests/mcp_guard.rs
+index 53b8555..205369d 100644
+--- a/crates/sekisho-hooks/tests/mcp_guard.rs
++++ b/crates/sekisho-hooks/tests/mcp_guard.rs
+@@ -104,44 +104,49 @@ struct World {
+     cache: Arc<AuthCache>,
+     alice: Uuid,
+     /// alice's key in data-team.
+     token: String,
+     key: EnvKeyId,
+     subject_key: SubjectKey,
+     stub: Arc<Stub>,
+     audit: sekisho_store::audit::AuditWriter,
+ }
+ 
+-fn remote(name: &str) -> FoundEntry {
++fn remote(name: &str, sign_in: ServerSignIn) -> FoundEntry {
+     FoundEntry::from_checked(CheckedEntry {
+         kind: EntryKind::McpServer,
+         name: EntryName::parse(name).unwrap(),
+         path: format!("{name}.yaml"),
+         spec: EntrySpec::McpServer(McpServerSpec {
+             description: String::new(),
+             runtime: McpRuntime::Remote {
+                 url: format!("https://mcp.example.com/{name}"),
+             },
+             config: Vec::new(),
+             tool_preview: Vec::new(),
+             unsupported_tools: Vec::new(),
+             static_oauth: false,
+             oauth_scopes: None,
+-            sign_in: ServerSignIn::None,
++            sign_in,
+             instructions: Default::default(),
+         }),
+         files: Vec::new(),
+     })
+ }
+ 
+ /// data-team with the servers `open` and `quar`, neither needing a sign-in.
+ async fn world() -> World {
++    world_with(ServerSignIn::None).await
++}
++
++/// The same, with `open_sign_in` for the server `open`.
++async fn world_with(open_sign_in: ServerSignIn) -> World {
+     let (store, secret_box) = sekisho_testkit::store().await;
+     let admin = person(&store, "admin@example.com", &["eng"]).await;
+     let source = SourceName::parse("tools").unwrap();
+     store
+         .add_source(
+             &secret_box,
+             NewSource {
+                 name: source.clone(),
+                 kind: SourceKind::Catalog,
+                 url: SourceUrl::parse("https://git.example.com/tools.git", false).unwrap(),
+@@ -159,21 +164,24 @@ async fn world() -> World {
+     let report = store
+         .record_sync(
+             &secret_box,
+             &source,
+             SyncRecord {
+                 settings_at: None,
+                 commit: Some("c1".into()),
+                 started_at: now,
+                 finished_at: now,
+                 outcome: SyncOutcome::Ok(SyncFound {
+-                    entries: vec![remote("open"), remote("quar")],
++                    entries: vec![
++                        remote("open", open_sign_in),
++                        remote("quar", ServerSignIn::None),
++                    ],
+                     refused: Vec::new(),
+                     warnings: Vec::new(),
+                     vmcps: Vec::new(),
+                     environments: Value::Null,
+                 }),
+             },
+             now + time::Duration::HOUR,
+         )
+         .await
+         .unwrap();
+@@ -2676,20 +2684,235 @@ async fn a_jsonrpc_error_wins() {
+         assert_eq!(row.jsonrpc_code, Some(code));
+         assert_eq!(
+             outcome(&row),
+             ("failure", Some(code.to_string().as_str())),
+             "{status} {content_type}"
+         );
+         assert!(!row.text.contains("zq-"), "{}", row.text);
+     }
+ }
+ 
++/// An error the way the gateway writes one for the call `id`.
++fn gateways_error(id: i64, code: i64, message: &str) -> Value {
++    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
++}
++
++/// Where the server's stream breaks off, or asks the client for something the
++/// newer protocol doesn't allow, agentgateway ends the answer with an error of
++/// its own. The server's 200 did come, but not its answer.
++#[tokio::test]
++async fn the_gateways_error_in_a_broken_stream_is_not_the_servers() {
++    for (era, message) in [
++        (OLD, "upstream stream failed"),
++        (NEW, "upstream stream failed"),
++        (
++            NEW,
++            "gateway cannot route direct server-to-client requests; return an input_required \
++             result instead",
++        ),
++    ] {
++        let w = world().await;
++        let mut body = sse(
++            &json!({ "jsonrpc": "2.0", "method": "notifications/progress",
++                                    "params": { "progressToken": 1, "progress": 1 } }),
++        );
++        body.extend(sse(&gateways_error(1, -32603, message)));
++        let request = call(json!(1), "open_do");
++        whole_call(&w, era, &request, (200, "text/event-stream", &body)).await;
++        let row = only_call(&w).await;
++        assert_eq!(outcome(&row), ("unknown", None), "{era} {message}");
++        assert_eq!(row.jsonrpc_code, None, "{era} {message}");
++        assert_eq!(statuses(&row), (Some(200), Some(200)), "{era} {message}");
++    }
++}
++
++/// The gateway got no answer from the server, which may have had the call by
++/// then: nobody can say how it went, and the 500 is the gateway's.
++#[tokio::test]
++async fn a_call_the_gateway_got_no_answer_to_is_unknown() {
++    for era in [OLD, NEW] {
++        let w = world().await;
++        let body = gateways_error(1, -32603, "failed to send message").to_string();
++        let request = call(json!(1), "open_do");
++        whole_call(
++            &w,
++            era,
++            &request,
++            (500, "application/json", body.as_bytes()),
++        )
++        .await;
++        let row = only_call(&w).await;
++        assert_eq!(outcome(&row), ("unknown", None), "{era}");
++        assert_eq!(row.jsonrpc_code, None, "{era}");
++        assert_eq!(statuses(&row), (Some(500), None), "{era}");
++    }
++}
++
++/// The same code in a server's own words, or the gateway's words where the
++/// gateway doesn't write them, is the server's answer.
++#[tokio::test]
++async fn a_servers_own_internal_error_stays_the_servers() {
++    for (status, code, message) in [
++        (200, -32603, "the database is down"),
++        (500, -32603, "the database is down"),
++        (200, -32603, "failed to send message"),
++        (200, -32000, "upstream stream failed"),
++        (500, -32603, "upstream stream failed"),
++        (503, -32603, "failed to send message"),
++    ] {
++        let w = world().await;
++        let body = gateways_error(1, code, message).to_string();
++        let request = call(json!(1), "open_do");
++        whole_call(
++            &w,
++            OLD,
++            &request,
++            (status, "application/json", body.as_bytes()),
++        )
++        .await;
++        let row = only_call(&w).await;
++        let what = format!("{status} {code} {message}");
++        assert_eq!(
++            outcome(&row),
++            ("failure", Some(&*code.to_string())),
++            "{what}"
++        );
++        assert_eq!(row.jsonrpc_code, Some(code), "{what}");
++        let status = i16::try_from(status).unwrap();
++        assert_eq!(statuses(&row), (Some(status), Some(status)), "{what}");
++    }
++}
++
++/// No server gets a call that the gateway has no token for: the status is the
++/// gateway's, known by its exact words' length and bare content type.
++#[tokio::test]
++async fn a_failed_exchange_records_no_server_status() {
++    for (status, words) in [
++        (400, "invalid request"),
++        (500, "backend authentication failed"),
++        (502, "backend authentication failed"),
++    ] {
++        let w = world_with(ServerSignIn::Oauth).await;
++        let reply = refused_with(
++            &w,
++            &key_auth(&w),
++            OLD,
++            &call(json!(1), "open_do"),
++            status,
++            &[
++                ("content-type", "text/plain"),
++                ("content-length", &words.len().to_string()),
++            ],
++        )
++        .await;
++        assert_eq!(reply.status, 200, "{status}");
++        let row = only_call(&w).await;
++        assert_eq!(statuses(&row), (Some(200), None), "{status}");
++        assert_eq!(
++            outcome(&row),
++            ("failure", Some(&*status.to_string())),
++            "{status}"
++        );
++    }
++}
++
++/// A server's own plain text, which the client is answered the same for, keeps
++/// its status wherever it can be told from the gateway's.
++#[tokio::test]
++async fn a_servers_own_plain_text_error_keeps_its_status() {
++    let words = "backend authentication failed".len();
++    for (sign_in, content_type, length) in [
++        // Not the gateway's length, or no length.
++        (ServerSignIn::Oauth, "text/plain", Some(words + 1)),
++        (ServerSignIn::Oauth, "text/plain", None),
++        // The gateway names no charset.
++        (
++            ServerSignIn::Oauth,
++            "text/plain; charset=utf-8",
++            Some(words),
++        ),
++        // The gateway asks for no token for this server.
++        (ServerSignIn::None, "text/plain", Some(words)),
++    ] {
++        let what = format!("{sign_in:?} {content_type} {length:?}");
++        let w = world_with(sign_in).await;
++        let length = length.map(|length| length.to_string());
++        let mut headers = vec![("content-type", content_type)];
++        if let Some(length) = &length {
++            headers.push(("content-length", length.as_str()));
++        }
++        let request = call(json!(1), "open_do");
++        refused_with(&w, &key_auth(&w), OLD, &request, 500, &headers).await;
++        let row = only_call(&w).await;
++        assert_eq!(statuses(&row), (Some(200), Some(500)), "{what}");
++        assert_eq!(outcome(&row), ("failure", Some("500")), "{what}");
++    }
++}
++
++/// The gateway's own `session not found`, which no server was asked for.
++#[tokio::test]
++async fn a_session_the_gateway_lost_records_no_server_status() {
++    let w = world().await;
++    for (length, upstream) in [("17", None), ("18", Some(404))] {
++        let (tx, mut out) = post(&w, &key_auth(&w), OLD, &call(json!(1), "open_do")).await;
++        let headers = [("content-type", "text/plain"), ("content-length", length)];
++        tx.send(response_headers(404, &headers)).await.unwrap();
++        next(&mut out).await.unwrap();
++        close(tx, out).await;
++        let rows = calls(&w).await;
++        let row = rows.last().unwrap();
++        assert_eq!(statuses(row), (Some(404), upstream));
++        assert_eq!(outcome(row), ("failure", Some("404")));
++    }
++}
++
++/// An error is never a success, however badly it is written.
++#[tokio::test]
++async fn an_error_without_a_numeric_code_is_no_success() {
++    for error in [
++        json!({ "message": "zq-words" }),
++        json!({ "code": "zq-code", "message": "zq-words" }),
++        json!({}),
++        json!("zq-words"),
++    ] {
++        for (status, kind) in [(200, "_OTHER"), (500, "500")] {
++            let w = world().await;
++            let body = json!({ "jsonrpc": "2.0", "id": 1, "error": error, "result": {} });
++            let body = body.to_string();
++            let request = call(json!(1), "open_do");
++            whole_call(
++                &w,
++                OLD,
++                &request,
++                (status, "application/json", body.as_bytes()),
++            )
++            .await;
++            let row = only_call(&w).await;
++            assert_eq!(outcome(&row), ("failure", Some(kind)), "{status} {error}");
++            assert_eq!(row.jsonrpc_code, None);
++            assert!(!row.text.contains("zq-"), "{}", row.text);
++        }
++    }
++    // Some servers write a null beside a result.
++    let w = world().await;
++    let body = json!({ "jsonrpc": "2.0", "id": 1, "error": null, "result": {} }).to_string();
++    let request = call(json!(1), "open_do");
++    whole_call(
++        &w,
++        OLD,
++        &request,
++        (200, "application/json", body.as_bytes()),
++    )
++    .await;
++    assert_eq!(outcome(&only_call(&w).await), ("success", None));
++}
++
+ /// D373: a call that was cut off is `unknown`, whatever the client had been
+ /// told by then. In both protocols the client leaving ends the stream.
+ #[tokio::test]
+ async fn a_tool_call_without_a_complete_answer_is_unknown_whatever_its_status() {
+     let w = world().await;
+     let events = [("content-type", "text/event-stream")];
+     let progress = json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                            "params": { "progressToken": 1, "progress": 1 } });
+     // An answer to something else says nothing of this call.
+     let other = json!({ "jsonrpc": "2.0", "id": 2, "result": {} });
+diff --git a/crates/sekisho-testkit/src/mcp_server.rs b/crates/sekisho-testkit/src/mcp_server.rs
+index 2dad48c..937b244 100644
+--- a/crates/sekisho-testkit/src/mcp_server.rs
++++ b/crates/sekisho-testkit/src/mcp_server.rs
+@@ -8,21 +8,23 @@
+ //!   anyone, as some servers do;
+ //! - `scope-a.b` answers 403 `insufficient_scope` to a token without both;
+ //! - `fake-heading` adds a `[github]` line to the instructions;
+ //! - `no-list-changed` offers no notice when its tools change;
+ //! - `broken` answers 500 and `hang` never answers, to a request that
+ //!   passed the checks above;
+ //! - `moved` answers a `tools/call` with a redirect to another host, and
+ //!   `pushes-a-page` with a 400 whose body is the error -32042, said to be
+ //!   HTML and with the code written -32042.0;
+ //! - `busy` answers a `tools/call` with a 429 that says `Retry-After: 7` and
+-//!   that its body is compressed, whatever the request accepts.
++//!   that its body is compressed, whatever the request accepts;
++//! - `breaks-off` answers a `tools/call` with a stream of events that sends
++//!   one notice and then breaks the connection.
+ //!
+ //! - `annotated` lists five tools with annotations: `echo` and `whoami` say
+ //!   `readOnlyHint` and nothing else, `count` has none, `wipe` says both
+ //!   `readOnlyHint` and `destructiveHint` (so it is not read-only) and `save`
+ //!   says `readOnlyHint` false. `wipe` and `save` can be called; the request
+ //!   log shows whether a call reached the server;
+ //! - `many-<total>-<per page>` lists `total` read-only tools named `g0`,
+ //!   `g1`, …, in pages of `per page` with a `nextCursor`; `big-page` lists
+ //!   one whose description is over 1 MiB, and `duplicate` lists a tool named
+ //!   `twice` twice, which a probe refuses.
+@@ -227,20 +229,24 @@ async fn serve(State(servers): State<Servers>, Path(path): Path<String>, req: Re
+     }
+     if modes.contains(&"busy") && is_tool_call(&bytes) {
+         let headers = [
+             (header::CONTENT_TYPE, "application/json"),
+             (header::CONTENT_ENCODING, "gzip"),
+             (header::RETRY_AFTER, "7"),
+         ];
+         return (StatusCode::TOO_MANY_REQUESTS, headers, "not really").into_response();
+     }
+ 
++    if modes.contains(&"breaks-off") && is_tool_call(&bytes) {
++        return broken_stream();
++    }
++
+     let service = servers
+         .services
+         .lock()
+         .unwrap()
+         .entry(path.clone())
+         .or_insert_with(|| {
+             let changes = servers
+                 .changes
+                 .lock()
+                 .unwrap()
+@@ -270,20 +276,38 @@ fn page_error(call: &[u8]) -> Response {
+     let error = json!({ "jsonrpc": "2.0", "id": id, "error": {
+         "code": -32042.0, "message": "URL elicitation required",
+         "data": { "elicitations": [{
+             "mode": "url", "message": "Connect your account",
+             "url": "https://example.com/connect", "elicitationId": "ask-1",
+         }] },
+     } });
+     (StatusCode::BAD_REQUEST, Html(error.to_string())).into_response()
+ }
+ 
++/// A stream of events that ends without the end HTTP requires: the reader
++/// sees a broken connection, not a short answer.
++fn broken_stream() -> Response {
++    let (tx, rx) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(1);
++    tokio::spawn(async move {
++        let notice = json!({ "jsonrpc": "2.0", "method": "notifications/message",
++                             "params": { "level": "info", "data": "started" } });
++        let event = format!("event: message\ndata: {notice}\n\n");
++        if tx.send(Ok(event)).await.is_ok() {
++            // The event has to leave first: an error drops what is buffered.
++            tokio::time::sleep(Duration::from_millis(300)).await;
++            let _ = tx.send(Err(std::io::Error::other("broken off"))).await;
++        }
++    });
++    let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
++    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
++}
++
+ fn challenge(status: StatusCode, value: String) -> Response {
+     (status, [(header::WWW_AUTHENTICATE, value)]).into_response()
+ }
+ 
+ fn header_map(headers: &HeaderMap) -> BTreeMap<String, String> {
+     headers
+         .iter()
+         .map(|(k, v)| {
+             (
+                 k.to_string(),
+diff --git a/docs/audit.md b/docs/audit.md
+index 95d73f8..44e29e0 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -168,44 +168,71 @@ aren't recorded, nor are prompts, resources, an MCP client's `tasks/get` and
+ `tasks/cancel`, or fetching an agent's card.
+ 
+ A record holds:
+ 
+ - the time, and a request ID that Sekisho makes. An ID that a client sends is
+   never used;
+ - who called, with which credential, for which environment, with the coding
+   tool, its `User-Agent` and trace ID, as in
+   [What a record holds](#what-a-record-holds) but without the client's
+   address;
+-- the server or the agent called, and the tool or the A2A method. Where a call
+-  names no server the environment has, neither the server nor the tool is
+-  kept, because both are only what the client wrote;
+-- for an agent's own key, the [grant](agents.md#what-an-agent-may-call) it
+-  used and the SHA-256 of the definition approved. A tool it may call because
+-  the tool is read-only has the SHA-256 alone;
++- the server or the agent called, and the tool or the A2A method. A tool of a
++  server the environment lists is kept as the client wrote it (at most 256
++  characters, without control characters), even if the server has no such
++  tool. Where a call names no server the environment has, neither the server
++  nor the tool is kept, because both are only what the client wrote;
++- where the caller is one of Sekisho's [agents](agents.md), with its own key
++  or as a person acting as the agent, the
++  [grant](agents.md#what-an-agent-may-call) it used and the SHA-256 of the
++  definition approved. A tool it may call because the tool is read-only has
++  the SHA-256 alone;
+ - for an agent, the task that the request names, if any.
+ 
+ **How an MCP call went** is what the server said, not what the client was
+ told. Sekisho answers some of a server's refusals
+ [in its own words](mcp.md#when-a-server-says-no), with status 200; the record
+ keeps both statuses, and it is the server's 401 or 403 that makes the call a
+ failure. The outcome is:
+ 
+ | Outcome | When | Kind of error |
+ |---|---|---|
+ | `success` | The tool's result came | |
+-| `failure` | The server answered with a JSON-RPC error, whatever the status | the error's code |
+-| `failure` | The server, or the gateway in its place, answered with an HTTP error status | the status, such as `401` |
++| `failure` | The server answered with a JSON-RPC error, whatever the status, or the gateway refused the call with one | the error's code |
++| `failure` | The server answered with an HTTP error status and no such code, or the gateway answered with one because it had no token for the server or no longer knew the session | the status, such as `401` |
++| `failure` | The server answered with status 200 and an error that has no numeric code | `_OTHER` |
+ | `failure` | The result says it is an error (`isError`) | `tool_error` |
+-| `unknown` | No complete answer came, whatever the status: the client left, the server's stream broke off, or Sekisho cut the call. Also when Sekisho couldn't read the result, or replaced one that asked for a web page to be opened | |
+-
+-A record without a server's status is of a call that no server got, or that
+-none answered. The time is when the call ended, with how long it took.
++| `unknown` | No complete answer came, whatever the status: the server was down, too slow or answered with something that is no answer, its stream broke off, the client left, or Sekisho cut the call. Also when Sekisho couldn't read the result, or replaced one that asked for a web page to be opened | |
++
++An `unknown` call may have been carried out: the server may have had it
++before the connection broke. It stays `unknown` even if its result reaches the
++client later on another stream.
++
++**The server's status** is the one the server sent; a stream that broke off
++keeps the 200 it began with. A record has none where no server got the call, or
++where the gateway got no answer from it that it could use: the client may then
++have been told a status, such as 500, that is the gateway's own. The gateway
++doesn't say which errors are its own, so Sekisho knows them by their exact
++form, and can be wrong in these cases:
++
++- a server that people sign in to answers 400, 500 or 502, or any server 404,
++  with a content type of `text/plain` without a charset and a body exactly as
++  long as the gateway's own message for that status. It is recorded without
++  the server's status;
++- a server behind an agentgateway of its own passes on that gateway's words
++  for a call that got no answer. The record is `unknown`, which is true of
++  such a call too;
++- for a moment after a change to what a caller may use, the gateway may
++  refuse a call that Sekisho still counts as allowed, or the other way round.
++  The gateway's status is then recorded as the server's, or the server's is
++  left out.
++
++The time is when the call ended, with how long it took.
+ 
+ **A call to an agent** is recorded when it is let through, with the outcome
+ `unknown`. How it went is a second record, the event `agent.call_ended`, with
+ the same request ID. It holds how long the call took and the agent's status, or
+ no status if the agent never answered. Its outcome is `success` for a whole
+ answer, `failure` for an HTTP error status and `unknown` for an answer that
+ broke off or never came. An error that an agent words in an answer with
+ status 200 is not told apart from any other answer.
+ 
+ A call is recorded the same way whether it comes by the agent's address or as
+@@ -214,20 +241,25 @@ agent leaves a record of its own, and one for each request it makes to the
+ agent: `ask_<agent>` sends the message and may then ask for the task several
+ times. Each of those has the tool call's request ID as its parent. Those made
+ for an MCP client's `tasks/get` or `tasks/cancel` have no parent. The coding
+ tool is named on the tool call's record; on the requests to the agent it is
+ `unknown`. There, a person acting as an agent has the credential `session`,
+ not `delegated`.
+ 
+ While Sekisho is upgraded, a gateway that still has the older version's
+ configuration doesn't tell Sekisho which agent call ended. Such a call has no
+ `agent.call_ended`, and the server logs a warning. The calls themselves go on.
++Nor does such a gateway remove an `x-sekisho-request` header that a client
++sends with a tool call. If the client makes up an ID in Sekisho's form (32
++lowercase hexadecimal digits) and the tool asks an agent, the client's ID is
++recorded as the parent of those requests. The tool call's own ID is always
++Sekisho's.
+ 
+ ## What isn't recorded
+ 
+ - Sign-ins, admin changes and connected accounts.
+ - A request to Sekisho's API with no credential at all, which is only asked
+   to sign in, and a 404 for something the caller may not see.
+ - A device sign-in that is pending or that the person denied.
+ - What the sign-in, consent and connect pages refuse.
+ - What Sekisho's services listener refuses, which only the gateway calls.
+ - What agentgateway refuses by itself, such as a query it doesn't pass. A
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 596a598..2df371b 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -656,27 +656,28 @@ like the one above, so they arrive in the session after the first:
+   bidirectional or tag characters), is kept as nothing.
+ - The answer to `initialize` puts each kept server's text under a
+   `[<server>]` heading, in the order of the names, so a server can't pass
+   its text off as another's: a line of its own that starts with `[` gets a
+   space put before it. The whole is at most 4,096 UTF-16 units. A text
+   that doesn't fit whole is left out, not cut, and a last line names it.
+ 
+ ## What is recorded
+ 
+ Each `tools/call` on the endpoint is [one record](audit.md#mcp-and-agent-calls):
+-who called which tool of which server, and how it went. It keeps the server's
+-own status, also where Sekisho answers the client in other words
+-([below](#when-a-server-says-no)), and never the arguments or the result. A
+-call to a tool that the caller isn't granted is recorded as a refusal too. A
+-call that ends without a complete answer, because the client left or the stream
+-broke off, is `unknown`. Lists, prompts, resources and starting a session
+-aren't recorded.
++who called which tool of which server, and how it went. It keeps the status
++the server sent, also where Sekisho answers the client in other words
++([below](#when-a-server-says-no)), and never the arguments or the result.
++Where no server sent one, because the server is down or Sekisho had no token
++for it, the record says so by having none. A call to a tool that the caller
++isn't granted is recorded as a refusal too. A call that ends without a complete
++answer, because the server is down, its stream broke off or the client left, is
++`unknown`. Lists, prompts, resources and starting a session aren't recorded.
+ 
+ ## When a server says no
+ 
+ When a server refuses a call, or Sekisho can't get the token the server
+ needs, the tool gets an error written by Sekisho, never what the server said.
+ It is the tool's own error (HTTP status 200: the call failed, not the
+ session), so a model reads it and can tell you what to do.
+ 
+ A tool you signed in is you, so it gets a link where one helps. A key can't
+ sign in: it gets the same news without a link, and says that the key's owner

@@ -1,0 +1,164 @@
+ crates/sekisho-hooks/src/mcp_guard.rs |  6 +++++-
+ docs/audit.md                         | 35 ++++++++++++++++++++++-------------
+ docs/mcp.md                           | 13 ++++++++-----
+ 3 files changed, 35 insertions(+), 19 deletions(-)
+diff --git a/crates/sekisho-hooks/src/mcp_guard.rs b/crates/sekisho-hooks/src/mcp_guard.rs
+index e5ffeea..7b24876 100644
+--- a/crates/sekisho-hooks/src/mcp_guard.rs
++++ b/crates/sekisho-hooks/src/mcp_guard.rs
+@@ -103,21 +103,25 @@ const FAILED: &str = "Sekisho couldn't get an answer from the MCP server. Try ag
+ const NO_URLS: &str = "An MCP server asked you to open a web page, which Sekisho doesn't allow. \
+                        Ask an admin.";
+ /// JSON-RPC's internal error.
+ const INTERNAL_ERROR: i32 = -32603;
+ /// The first protocol where each request carries what the client can do.
+ const NEW_PROTOCOL: &str = "2026-07-28";
+ /// The request that calls a tool.
+ const TOOLS_CALL: &str = "tools/call";
+ /// The pinned agentgateway's own words, exactly as it writes them (v1.8.1,
+ /// `mcp/handler.rs`, `mcp/mod.rs` and `proxy/mod.rs`): the only thing that
+-/// tells its errors from a server's. Check them on every version bump. The
++/// tells its errors from a server's. Check them on every version bump. They
++/// also need `AGENTGATEWAY_UNSAFE_EXPOSE_ERROR_DETAILS` to be off, as it is
++/// unless someone sets it to `true`: it adds the cause to `SEND_FAILED` and to
++/// `backend authentication failed`, which then no longer match, and the call
++/// is recorded as a failure with the gateway's status as the server's. The
+ /// first two are errors -32603 that end a 200 the server did begin, when its
+ /// stream breaks off or can't be read, and when it asks the client for
+ /// something the newer protocol doesn't allow in a stream.
+ const STREAM_FAILED: &str = "upstream stream failed";
+ const NO_DIRECT_REQUESTS: &str = "gateway cannot route direct server-to-client requests; return \
+                                   an input_required result instead";
+ /// Error -32603 with status 500: no usable answer came. The server is down or
+ /// too slow, broke the connection, or answered 2xx with what is no answer. A
+ /// server's own error status is passed on as it is, never as this.
+ const SEND_FAILED: &str = "failed to send message";
+diff --git a/docs/audit.md b/docs/audit.md
+index 44e29e0..7fdafa3 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -162,64 +162,73 @@ tokens isn't a model call and isn't recorded.
+ 
+ Each `tools/call` on an environment's [MCP endpoint](mcp.md) is one record,
+ Sekisho's [own tools](mcp.md#sekishos-own-tools) included, and so is each
+ request to an [agent](a2a-agents.md) that is let through: a message, or a
+ request about one of its tasks. Starting a session, listing tools and pinging
+ aren't recorded, nor are prompts, resources, an MCP client's `tasks/get` and
+ `tasks/cancel`, or fetching an agent's card.
+ 
+ A record holds:
+ 
+-- the time, and a request ID that Sekisho makes. An ID that a client sends is
+-  never used;
++- the time, and a request ID that Sekisho makes, never one that a client
++  sent. In one case, during an upgrade, a client's ID can be recorded as the
++  parent of other records: see the end of this section;
+ - who called, with which credential, for which environment, with the coding
+   tool, its `User-Agent` and trace ID, as in
+   [What a record holds](#what-a-record-holds) but without the client's
+   address;
+-- the server or the agent called, and the tool or the A2A method. A tool of a
+-  server the environment lists is kept as the client wrote it (at most 256
+-  characters, without control characters), even if the server has no such
+-  tool. Where a call names no server the environment has, neither the server
++- the server or the agent called, and the tool or the A2A method. The tool's
++  name is kept as the client wrote it (at most 256 characters, without control
++  characters), even if there is no such tool. That goes for a server the
++  environment lists, for one of its servers that is quarantined and for
++  Sekisho's own tools. Where a call names any other server, neither the server
+   nor the tool is kept, because both are only what the client wrote;
+ - where the caller is one of Sekisho's [agents](agents.md), with its own key
+   or as a person acting as the agent, the
+   [grant](agents.md#what-an-agent-may-call) it used and the SHA-256 of the
+   definition approved. A tool it may call because the tool is read-only has
+   the SHA-256 alone;
+ - for an agent, the task that the request names, if any.
+ 
+ **How an MCP call went** is what the server said, not what the client was
+ told. Sekisho answers some of a server's refusals
+ [in its own words](mcp.md#when-a-server-says-no), with status 200; the record
+ keeps both statuses, and it is the server's 401 or 403 that makes the call a
+ failure. The outcome is:
+ 
+ | Outcome | When | Kind of error |
+ |---|---|---|
+ | `success` | The tool's result came | |
+ | `failure` | The server answered with a JSON-RPC error, whatever the status, or the gateway refused the call with one | the error's code |
+-| `failure` | The server answered with an HTTP error status and no such code, or the gateway answered with one because it had no token for the server or no longer knew the session | the status, such as `401` |
++| `failure` | The server answered with an HTTP error status and no such code, or the gateway answered with one: it had no token for the server, it no longer knew the session, or the request wasn't well-formed MCP | the status, such as `401` |
+ | `failure` | The server answered with status 200 and an error that has no numeric code | `_OTHER` |
+ | `failure` | The result says it is an error (`isError`) | `tool_error` |
+ | `unknown` | No complete answer came, whatever the status: the server was down, too slow or answered with something that is no answer, its stream broke off, the client left, or Sekisho cut the call. Also when Sekisho couldn't read the result, or replaced one that asked for a web page to be opened | |
+ 
+ An `unknown` call may have been carried out: the server may have had it
+ before the connection broke. It stays `unknown` even if its result reaches the
+ client later on another stream.
+ 
+ **The server's status** is the one the server sent; a stream that broke off
+-keeps the 200 it began with. A record has none where no server got the call, or
+-where the gateway got no answer from it that it could use: the client may then
+-have been told a status, such as 500, that is the gateway's own. The gateway
+-doesn't say which errors are its own, so Sekisho knows them by their exact
+-form, and can be wrong in these cases:
+-
++keeps the 200 it began with. A record has none where Sekisho can tell that no
++server got the call, or that the gateway got no answer it could use: the
++client may then have been told a status, such as 500, that is the gateway's
++own. The gateway doesn't say which errors are its own. Sekisho knows some of
++them by their exact form, and what it doesn't know it records as the server's.
++These are the known cases where the record is wrong:
++
++- a request that isn't well-formed MCP, for a tool the caller may use. The
++  gateway refuses it itself, and no server gets it, but the gateway's status is
++  recorded as the server's. Examples are a call without a session from a
++  client of the older protocol (400), missing headers or headers that don't
++  match the body on the newer one (400), and a wrong `Accept` (406) or
++  `Content-Type` (415);
+ - a server that people sign in to answers 400, 500 or 502, or any server 404,
+   with a content type of `text/plain` without a charset and a body exactly as
+   long as the gateway's own message for that status. It is recorded without
+   the server's status;
+ - a server behind an agentgateway of its own passes on that gateway's words
+   for a call that got no answer. The record is `unknown`, which is true of
+   such a call too;
+ - for a moment after a change to what a caller may use, the gateway may
+   refuse a call that Sekisho still counts as allowed, or the other way round.
+   The gateway's status is then recorded as the server's, or the server's is
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 2df371b..b21b27a 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -659,25 +659,28 @@ like the one above, so they arrive in the session after the first:
+   its text off as another's: a line of its own that starts with `[` gets a
+   space put before it. The whole is at most 4,096 UTF-16 units. A text
+   that doesn't fit whole is left out, not cut, and a last line names it.
+ 
+ ## What is recorded
+ 
+ Each `tools/call` on the endpoint is [one record](audit.md#mcp-and-agent-calls):
+ who called which tool of which server, and how it went. It keeps the status
+ the server sent, also where Sekisho answers the client in other words
+ ([below](#when-a-server-says-no)), and never the arguments or the result.
+-Where no server sent one, because the server is down or Sekisho had no token
+-for it, the record says so by having none. A call to a tool that the caller
+-isn't granted is recorded as a refusal too. A call that ends without a complete
+-answer, because the server is down, its stream broke off or the client left, is
+-`unknown`. Lists, prompts, resources and starting a session aren't recorded.
++Where the server is down or Sekisho had no token for it, the record has no
++server status. Where the gateway refuses a request itself because it isn't
++well-formed MCP, the record shows the gateway's status as the server's
++([the known cases](audit.md#mcp-and-agent-calls)). A call to a tool that the
++caller isn't granted is recorded as a refusal too. A call that ends without a
++complete answer, because the server is down, its stream broke off or the client
++left, is `unknown`. Lists, prompts, resources and starting a session aren't
++recorded.
+ 
+ ## When a server says no
+ 
+ When a server refuses a call, or Sekisho can't get the token the server
+ needs, the tool gets an error written by Sekisho, never what the server said.
+ It is the tool's own error (HTTP status 200: the call failed, not the
+ session), so a model reads it and can tell you what to do.
+ 
+ A tool you signed in is you, so it gets a link where one helps. A key can't
+ sign in: it gets the same news without a link, and says that the key's owner

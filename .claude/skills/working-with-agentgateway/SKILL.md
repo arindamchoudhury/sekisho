@@ -70,6 +70,12 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
     first with a key share. Drop the fork's cherry-pick of #4670 at the
     first release that carries it (check with `git merge-base --is-ancestor
     bb98295b <tag>` in the agentgateway clone);
+  - check the gateway's own error texts, which Sekisho matches exactly to
+    tell them from a server's (D374): the constants `STREAM_FAILED`,
+    `NO_DIRECT_REQUESTS`, `SEND_FAILED`, `NO_TOKEN` and `NO_SESSION` in
+    `crates/sekisho-hooks/src/mcp_guard.rs`, against `mcp/handler.rs`,
+    `mcp/mod.rs` and `proxy/mod.rs` in `crates/agentgateway/src/`. Two of
+    them match only while `AGENTGATEWAY_UNSAFE_EXPOSE_ERROR_DETAILS` is off;
   - re-validate every config and re-run every e2e suite (`e2e`, `hosts`,
     `people`, then `scale` last on a fresh stack).
 
@@ -132,6 +138,8 @@ Run against mock servers and stand-in hooks, on both MCP protocols
 | `mcpAuthorization` | Rules hide and refuse tools, prompts, resources and tasks; refused calls never reach the server |
 | Fail closed | With `failureMode: deny` and `failClosed`, stopped hooks give 403 or 500 on MCP routes while a fail-open `llm:` block keeps serving |
 | Request IDs on MCP | `extproc.sekisho_request` exists only on a route that runs an `ext_proc` guard that sets it. On the two-hop MCP layout that is the public hop only (it also sees the server's real status, e.g. 401); the inner hop has no ID. Both hops are one trace: the inner span has the public span's trace ID and the public hop's outbound `Http` span as parent, and is named after the MCP method. A route that answers with `directResponse` (the A2A card) has no guard and so no ID |
+| A null header value | In a request transformation's `set`, an expression that gives `null` removes the header, a client's copy included, and logs nothing; one that fails removes it too but logs an error. So `default(response.headers["x"], null)` in `extAuthz` metadata suits a header the hook may leave out |
+| Errors of its own | Not marked as the gateway's. A server's non-2xx is passed on with its status and body; a server that is down is 500 with -32603 `failed to send message`; a stream that breaks ends its 200 with -32603 `upstream stream failed`; no token is `text/plain` 400, 500 or 502 |
 | Headers to `extAuthz` on MCP and A2A | `includeRequestHeaders` delivers `user-agent`, `x-claude-code-session-id`, `session-id`, `x-forwarded-for`, `traceparent` and custom headers as on the model route. `addRequestHeaders` `x-sekisho-peer: source.address` gives the connection IP (no port) and overwrites a client's copy for the hook only: the client's copy still goes upstream and into descriptors unless the route's `transformations.request.remove` names it |
 
 ## Answers to the design's MCP risks (plan 5, task 17)

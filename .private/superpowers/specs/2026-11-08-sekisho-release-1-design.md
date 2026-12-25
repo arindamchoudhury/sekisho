@@ -2786,6 +2786,25 @@ migrations **(our call** on the libraries).
       call made for one has no parent, rather than one that isn't there;
     - fetching an agent's card has no ID and no record: the gateway
       answers it and no agent runs.
+  - **D374:** whose answer an MCP call's record shows (plan 6, Task 7).
+    agentgateway writes errors of its own where a server gave none, and
+    nothing marks them, so the guard knows them by their exact words or
+    form (constants in `mcp_guard.rs`, checked at every version bump):
+    - a stream that broke off, or a call the gateway couldn't send, is
+      `unknown` with no JSON-RPC code: the server may have had the call.
+      The first keeps the 200 it began with, the second has no server
+      status;
+    - no token for the server, or a session the gateway doesn't know, is a
+      failure with no server status, since no server got the call;
+    - a tool the caller's limits or grants leave out has no server status
+      and is also an `access.refused` with `tool_not_granted`;
+    - known limits: a malformed MCP request the gateway refuses is
+      recorded with the gateway's status as the server's; a server's error
+      of the very same form is taken for the gateway's; and an error an
+      agent words in a 200 is `success` in `agent.call_ended`.
+    A tool grant has an ID of its own (`agent_tool_grants.id`), which stays
+    when the tool's definition changes; the record's `definition_sha256`
+    says which definition was approved.
 - **M3 (decided, 2026-12-21, D354):** refusals are recorded (failed key
   use, `delegation_refused`, refused exchanges, refused gateway
   requests), and the server's log level becomes a setting
@@ -4299,7 +4318,9 @@ Each joins the later item it extends, so it shares that item's design work:
   incomplete report only when that replica is gone, and unpriced calls
   recorded without a cost (D371); an MCP
   call's status is the server's, by OpenTelemetry's rule, and an agent
-  call is recorded once (D365); how the absolute session lifetime is
+  call is recorded once (D365), with agentgateway's own errors told from a
+  server's by their exact form and a call it couldn't deliver `unknown`
+  (D374); how the absolute session lifetime is
   built (D366); plan 6 is split into plan 6 and plan 6b (D367); the
   display currency's rate, rounding and labels (D368); the OTLP
   receiver's listeners, secret, limits and sampling (D369).

@@ -124,3 +124,22 @@ Task 6 round 2: minor (deferred): no test for a 0-output report that reaches a r
 Task 6 round 2: minor (deferred): a buffered answer from a host that sends no usage is charged its prompt only (older than the task; the docs describe streams only).
 Task 6 round 2: orchestrator's WSL2 run of tree ff924353: fmt and clippy clean, sekisho-hooks and sekisho-server 575 passed, 0 failed. Task 6: complete, review clean, 2 minors and 1 older gap deferred; waiting for the user's yes to commit.
 Task 6: committed as d4af1c7
+- 2026-12-25: the user moved every task to Opus 5.6; from Task 7 on, builders, reviews and research are all Opus 5.6 at high effort.
+- Task 7 dispatched 2026-12-25 (Opus 5.6, high); BASE c6ecb24 plus uncommitted private notes; brief task-7-brief.md, constraints global-constraints.md, report task-7-report.md.
+Task 7: builder reported DONE_WITH_CONCERNS (tree f973a8f8..847c4857, uncommitted, diff task-7-review-package.diff); claims 1343 passed, 1 failed (git_mode_applies_the_repository, known flaky), e2e mcp 36, a2a 21 (second run), audit 3.
+Task 7: review (claude-opus-5-6): needs fixes. 0 Critical, 2 Important: the gateway's own "upstream stream failed" error is recorded as the server's (D373); upstream_status holds the gateway's status when no server answered (D365). Both confirmed by the orchestrator in agentgateway ac3c24da (mcp/handler.rs:2196, mcp/mod.rs:288). 8 Minor.
+Task 7: Ruling: a call the gateway couldn't send ("failed to send message") is `unknown` with no server status and no code - the server may have got it before the connection broke, and D373 calls a call without a complete answer unknown - costs an operator the certainty that a server that was down did nothing.
+Task 7: Ruling: minors 1, 2, 3, 6 and 7 go into fix round 1 - one guards against a false success, the others are doc sentences - costs a slightly larger re-review.
+Task 7: minor (deferred): an agent's JSON-RPC error inside a 200 is `success` in agent.call_ended (documented; the owner may want the code recorded).
+Task 7: minor (deferred): a revoked grant's ID leads nowhere: put the grant ID in the grant's audit events when they are built.
+Task 7: minor (deferred): the store's `kept` (audit/calls.rs) nearly repeats core's `cut` (core/src/audit.rs).
+Task 7: orchestrator's WSL2 run of tree 847c4857 (before fix round 1): fmt and clippy clean; core, store, testkit, hooks, gateway, mcp and server 1344 passed, 0 failed, 1 ignored (the scale test); git_mode_applies_the_repository passed. Fix round 1 is with the builder.
+Task 7: fix round 1 reported done (tree 847c4857..a3554538, uncommitted, diff task-7-fix1-review-package.diff); claims hooks and testkit 468 passed, e2e mcp 38, audit 3. Minor 7 disputed with evidence. Re-review and the orchestrator's run (with e2e a2a, which the builder skipped) next.
+Task 7: fix round 1/5 (7 addressed or withdrawn, 1 open - docs/audit.md lists the cases of a wrong server status as if complete; tree 847c4857..a3554538, uncommitted). Minor 7 withdrawn by the reviewer. The two unasked additions (direct requests, session not found) judged right.
+Task 7: Ruling: the open finding is fixed in the docs only - the gateway refuses only malformed MCP requests that way, which no coding tool sends, and matching more of its texts means more to check on every version bump - costs a wrong server status on such a row.
+Task 7: fix round 2 reported done (tree a3554538..d0eb050b, uncommitted, diff task-7-fix2-review-package.diff): docs and one code comment.
+Task 7: fix round 2/5 (1 addressed, 0 open; tree a3554538..d0eb050b, uncommitted); re-review (claude-opus-5-6) approved: no Critical or Important, 1 Minor.
+Task 7: Ruling: the last minor (how far the malformed-request case reaches) is corrected by the orchestrator, wording only ("usually" on both pages) - the reviewer proposed the wording and asked for no further round - costs nothing if wrong but a doc edit.
+Task 7: orchestrator's WSL2 run of the round-1 code (tree a3554538; round 2 changed only docs and a comment): fmt and clippy clean; hooks, testkit and mcp 600 passed, 0 failed; e2e a2a 21/21 on a fresh stack, then down -v. The builder's e2e on the same code: mcp 38/38, audit 3/3. Not run: the gateway scale test.
+Task 7: the rulings on failed calls are D374 (our call); audit 374/374.
+Task 7: complete (commits c6ecb24..3a7a710, review clean, 3 minors deferred).

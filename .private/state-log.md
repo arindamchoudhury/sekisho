@@ -1171,3 +1171,8 @@ needed.
   WSL2 on the pinned gateway. The trace ID can't link a tool call to its agent calls: with tracing off and none sent by
   the client there is none (`spike-plan-6.md` corrected). `x-sekisho-request` can: 37 of 37 calls with the real own
   server, then several agent requests per call, cancels and a client that left. No code kept; Task 7 builds it.
+- Plan 6 Task 7 (MCP and agent call records, 2026-12-25): built test-first by an Opus 5.6 agent, reviewed by another
+  (0 Critical, 2 Important: agentgateway's own errors were recorded as the server's). Two fix rounds, then approved; how
+  failed calls are recorded is D374. Migration 0028; audit 374/374. WSL2: seven crates 1344 passed before the fixes;
+  after them hooks, testkit and mcp 600 passed, e2e a2a 21/21, and the builder's e2e mcp 38/38 and audit 3/3. The
+  scale test wasn't run. Three deferred minors are in the ledger. Committed as `3a7a710`.
