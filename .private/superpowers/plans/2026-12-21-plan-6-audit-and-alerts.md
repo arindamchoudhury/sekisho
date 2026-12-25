@@ -132,7 +132,7 @@ and `decisions.tsv` when this plan was written.
 | D375 | The owner's (2026-12-25, before Task 8): when someone else ends a person's session or connected account, the record's actor is who did it (an admin, or `system`) and its target is the person; a person reads the records where they are the actor, the `on_behalf_of` or the target |
 | D376 | Before Task 8 (our call, 2026-12-25): a change's record commits with it, and what changes nothing (a refused sign-in or connection, a delegated token) goes through the writer; refused sign-ins, approvals and connections collapse like refusals, `account.*` ones per target too; `session.opened` is recorded; a session's reason is its `end_reason`; idle sessions are ended and recorded before the purge deletes them; a person who is only a record's target doesn't see the actor's address, User-Agent, credential, coding tool or request ID |
 | D377 | The owner's (2026-12-25, before Task 9): people see what an admin changes in their environment keys and their group memberships. The record of such a change targets the person, with the key or the group in `details`, so D375 lets them read it, without the admin's address (D376) |
-| D378 | Before Task 9 (our call, 2026-12-25): the store records changes in types made for it, field by field, without secrets, `before` and `after` at most 16,384 bytes each; a call that changes nothing writes no record; a group's changes are one record per person or agent, never the member list; one probe's new read-only tools are one record; connector changes go through the writer, since they live at Dex, and say only that the config was replaced; a change of someone's identity provider groups or email is recorded; events nothing writes leave the list; `agent_key.used`, `delegated_token.used` and `a2a.call` become `debug` lines |
+| D378 | Before Task 9 (our call, 2026-12-25): the store records changes in types made for it, field by field, without secrets, `before` and `after` at most 16,384 bytes each; a call that changes nothing writes no record; a group's changes are one record per person or agent, never the member list; one probe's new read-only tools are one record; connector changes go through the writer, since they live at Dex, and say only that the config was replaced, with outcome `unknown` when Dex may have made the change but never answered; identity provider groups have about 14 KiB in a state, not `listed`'s 2,048 bytes; deleting a local account again is recorded again, for retries (these three after Task 9's review); a change of someone's identity provider groups or email is recorded; events nothing writes leave the list; `agent_key.used`, `delegated_token.used` and `a2a.call` become `debug` lines |
 
 ## Global Constraints
 
@@ -1334,8 +1334,9 @@ is ours.
   recorded by accident. None has a password, hash, ciphertext, key or link
   token, client secret or connector config. Times that only show use
   (`last_sign_in_at`) and spend are left out.
-- Lists someone else chooses the length of (identity provider groups, a
-  key's models, entries and tools) go through `listed`. As a last guard,
+- Lists someone else chooses the length of (a key's models, entries and
+  tools) go through `listed`; identity provider groups have sizes of their
+  own, about 14 KiB in a state and 1.5 KiB for each list in `details`. As a last guard,
   `insert_rows` replaces a `before` or `after` over 16,384 bytes of JSON
   with `{"dropped": true, "bytes": n}`, as it does for `details`.
 - **A call that changes nothing writes no record:** marking an admin who
@@ -1425,7 +1426,7 @@ target: the hook's two refusals are Task 5's records, and the store's two
 are an admin's edit turned down as invalid, which changes nothing. The
 rest go.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - Store, `admin_changes.rs`: one test per event family for the row, its
     actor, target, `before` and `after`;
     `a_rolled_back_change_leaves_no_row`;
@@ -1457,21 +1458,31 @@ rest go.
     `crates/*/src` except the three `debug` lines and `audit/writer.rs`.
   - e2e `audit`: an admin revokes a person's key; the row targets the
     person and names the admin.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement** in this order, compiling after each: core and
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement** in this order, compiling after each: core and
   `change.rs`; people, groups and local accounts; keys and budgets; agents,
   agent keys and grants; connectors and signing keys; log lines and
   coverage.
-- [ ] **Step 4: Run** in WSL2: fmt, clippy, `cargo test --workspace` (the
+- [x] **Step 4: Run** in WSL2: fmt, clippy, `cargo test --workspace` (the
   new parameters reach the hooks, mcp, cli and auth tests), then e2e
   `people` and `audit` once each. PASS.
-- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): admin
+- [x] **Step 5: Docs** as listed. Ask, then commit `feat(audit): admin
   changes to people, keys, agents, budgets and sign-in, with before and
   after`.
 
 **Left as it is:** when Dex has deleted a connector and the database then
 fails, a second try gets 404, so the people who used it keep their sessions
 until their next check at Dex. Older than this task; in the ledger.
+
+**As built (2026-12-25):** by an Opus 5.6 agent, reviewed by another: 0
+Critical, 2 Important, fixed in one round. A connector change, and a setup
+link's password, now finish on a task of their own, with outcome `unknown`
+when Dex never answered (`DexError::NoAnswer`, a 503); identity provider
+groups got sizes of their own. `audited.rs` has a second table,
+`ELSEWHERE`, for events no route here writes: Task 10 moves its own out of
+`Pending`. Deleting a connector reads Dex's list first (404, or 503 when
+Dex can't be asked). A call that changes nothing no longer notifies the
+other replicas. `rows_but_changes` (testkit) leaves out change records.
 
 ---
 

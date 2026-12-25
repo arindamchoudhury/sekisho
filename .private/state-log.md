@@ -1208,3 +1208,14 @@ needed.
   keys; Task 13 gains a `key` filter. The owner decided that people see
   admin changes to their keys and groups (D377); D378 is how admin changes
   are recorded. No code changed.
+
+- **2026-12-25, plan 6 Task 9 built (admin changes, part 1):** by an Opus
+  5.6 agent, reviewed by another: 0 Critical, 2 Important (a connector
+  could change with no record when the caller hung up or Dex didn't answer;
+  long group lists could hide the group that made someone an admin), fixed
+  with 7 of 8 minors; re-review approved, D378 amended. WSL2 on the final
+  code: fmt and clippy clean, workspace 1981 passed and 1 failed (an older
+  race in an MCP test helper, fixed; sekisho-mcp then passed whole), e2e
+  people 14/14, audit 4/4, a2a 21/21. Waiting on the owner: a connector Dex
+  deleted without answering leaves people's sessions and keys working
+  (older than this task, in the ledger). Committed as `d406382`.

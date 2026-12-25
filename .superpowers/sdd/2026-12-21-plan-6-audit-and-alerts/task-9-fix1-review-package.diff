@@ -1,0 +1,2118 @@
+ crates/sekisho-auth/src/dex.rs                  |  35 ++++--
+ crates/sekisho-auth/src/local.rs                |  77 ++++++++----
+ crates/sekisho-auth/src/oauth.rs                |   4 +-
+ crates/sekisho-auth/src/revalidate.rs           |   2 +-
+ crates/sekisho-auth/tests/dex.rs                |  28 ++++-
+ crates/sekisho-auth/tests/local.rs              |  68 +++++++++++
+ crates/sekisho-core/src/audit.rs                |   8 +-
+ crates/sekisho-core/tests/audit.rs              |  16 ++-
+ crates/sekisho-server/src/api/agent_grants.rs   |   4 +-
+ crates/sekisho-server/src/api/agents.rs         |   6 +-
+ crates/sekisho-server/src/api/audited.rs        |   4 +-
+ crates/sekisho-server/src/api/connectors.rs     | 155 +++++++++++++++---------
+ crates/sekisho-server/src/api/local_accounts.rs |   5 +
+ crates/sekisho-server/tests/audit_coverage.rs   |  76 ++++++++++--
+ crates/sekisho-server/tests/common/mod.rs       |  25 ++++
+ crates/sekisho-server/tests/people.rs           | 130 +++++++++++++++++++-
+ crates/sekisho-store/src/audit/change.rs        |  22 +++-
+ crates/sekisho-store/src/audit/mod.rs           |   2 +-
+ crates/sekisho-store/src/users.rs               |  11 +-
+ crates/sekisho-store/tests/admin_changes.rs     |  73 +++++++++++
+ crates/sekisho-store/tests/audit.rs             |  24 +++-
+ crates/sekisho-testkit/src/fake_dex.rs          |  47 ++++++-
+ docs/agents.md                                  |  12 +-
+ docs/audit.md                                   |  21 +++-
+ 24 files changed, 717 insertions(+), 138 deletions(-)
+diff --git a/crates/sekisho-auth/src/dex.rs b/crates/sekisho-auth/src/dex.rs
+index 6e0aa01..24b8580 100644
+--- a/crates/sekisho-auth/src/dex.rs
++++ b/crates/sekisho-auth/src/dex.rs
+@@ -1,18 +1,19 @@
+ //! Sekisho's client for Dex: sign-in and refresh over Dex's OAuth endpoints,
+ //! and passwords, connectors, refresh tokens and Sekisho's own client
+ //! registration over Dex's gRPC API.
+ //!
+ //! Every call has a [`DEX_TIMEOUT`]. [`DexError::Refused`] means Dex refused
+ //! the person (its token endpoint answered 400). Dex not answering is
+-//! [`DexError::Unreachable`]; an answer that is Dex's or Sekisho's own problem
+-//! is [`DexError::Unavailable`]. Neither ever ends a session.
++//! [`DexError::Unreachable`], or [`DexError::NoAnswer`] for a management call
++//! that it may have carried out; an answer that is Dex's or Sekisho's own
++//! problem is [`DexError::Unavailable`]. None of them ever ends a session.
+ 
+ use std::fmt;
+ use std::future::Future;
+ use std::sync::Arc;
+ use std::time::Duration;
+ 
+ use async_trait::async_trait;
+ use jsonwebtoken::jwk::JwkSet;
+ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+ use sekisho_core::names::ConnectorId;
+@@ -127,23 +128,28 @@ pub struct DexConnector {
+ pub enum DexError {
+     /// Dex refused the person: its token endpoint answered 400
+     /// (`invalid_grant`, `invalid_request`).
+     #[error("Dex refused: {0}")]
+     Refused(String),
+     /// Dex answered, but failed on its side (5xx, which in v2.46.1 includes
+     /// a connector's refusal, or a 4xx that is about Sekisho's client rather
+     /// than the person).
+     #[error("Dex is unavailable: {0}")]
+     Unavailable(String),
+-    /// Dex couldn't be reached or didn't answer within [`DEX_TIMEOUT`].
++    /// Dex couldn't be reached, or its HTTP endpoints didn't answer within
++    /// [`DEX_TIMEOUT`].
+     #[error("Dex is unreachable: {0}")]
+     Unreachable(String),
++    /// A management call may have reached Dex, but its answer never came: Dex
++    /// may have made the change or not.
++    #[error("Dex didn't answer: {0}")]
++    NoAnswer(String),
+     /// Dex's answer failed Sekisho's checks, or Dex refused a management call.
+     #[error("Dex's answer is invalid: {0}")]
+     Invalid(String),
+ }
+ 
+ /// What Sekisho asks of Dex.
+ #[async_trait]
+ pub trait Dex: Send + Sync {
+     /// Where to send a browser to sign in, with PKCE `S256`.
+     fn authorize_url(&self, state: &str, nonce: &str, code_challenge: &str) -> Url;
+@@ -290,28 +296,41 @@ fn token_error(status: u16, body: &[u8]) -> DexError {
+         .unwrap_or_else(|_| "no OAuth error in the answer".to_owned());
+     let said: String = said.chars().take(200).collect();
+     if status == 400 {
+         DexError::Refused(said)
+     } else {
+         DexError::Unavailable(format!("HTTP {status} from the token endpoint: {said}"))
+     }
+ }
+ 
+ /// What a failed gRPC call means. Dex answers its own refusals (a missing
+-/// field, a feature flag that is off) as `Unknown`; tonic reports a
+-/// connection that fails as `Unavailable`.
++/// field, a feature flag that is off) as `Unknown`. A failure that tonic saw
++/// itself has a source: a [`tonic::ConnectError`] came before the call was
++/// sent, and anything else may have come after Dex carried it out. So may the
++/// codes Dex never answers with, which something between the two may.
+ fn grpc_error(status: &tonic::Status) -> DexError {
+     use tonic::Code;
+     let said = format!("gRPC {:?}: {}", status.code(), status.message());
++    let mut cause = std::error::Error::source(status);
++    let seen_here = cause.is_some();
++    while let Some(e) = cause {
++        if e.is::<tonic::ConnectError>() {
++            return DexError::Unreachable(said);
++        }
++        cause = e.source();
++    }
+     match status.code() {
+-        Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled => DexError::Unreachable(said),
+-        Code::ResourceExhausted | Code::Aborted | Code::Internal => DexError::Unavailable(said),
++        _ if seen_here => DexError::NoAnswer(said),
++        Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled | Code::Internal => {
++            DexError::NoAnswer(said)
++        }
++        Code::ResourceExhausted | Code::Aborted => DexError::Unavailable(said),
+         _ => DexError::Invalid(said),
+     }
+ }
+ 
+ /// An error and its causes, for a message that says what went wrong.
+ fn chain(e: &dyn std::error::Error) -> String {
+     let mut said = e.to_string();
+     let mut cause = e.source();
+     while let Some(c) = cause {
+         said.push_str(": ");
+@@ -370,21 +389,21 @@ impl DexClient {
+     }
+ 
+     /// One gRPC call, with Dex's timeout.
+     async fn call<T, F, Fut>(&self, f: F) -> Result<T, DexError>
+     where
+         F: FnOnce(Grpc<Channel>) -> Fut,
+         Fut: Future<Output = Result<tonic::Response<T>, tonic::Status>>,
+     {
+         let client = self.grpc.clone().map_err(DexError::Invalid)?;
+         match tokio::time::timeout(DEX_TIMEOUT, f(client)).await {
+-            Err(_) => Err(DexError::Unreachable("gRPC call timed out".to_owned())),
++            Err(_) => Err(DexError::NoAnswer("gRPC call timed out".to_owned())),
+             Ok(Err(status)) => Err(grpc_error(&status)),
+             Ok(Ok(response)) => Ok(response.into_inner()),
+         }
+     }
+ 
+     /// One call to Dex's token endpoint, and the identity in its answer.
+     async fn token(
+         &self,
+         form: &[(&str, &str)],
+         nonce: Option<&str>,
+diff --git a/crates/sekisho-auth/src/local.rs b/crates/sekisho-auth/src/local.rs
+index e503961..eaedad6 100644
+--- a/crates/sekisho-auth/src/local.rs
++++ b/crates/sekisho-auth/src/local.rs
+@@ -7,23 +7,23 @@
+ //! runs `sekisho admin-link`. Passwords are never stored or logged, and
+ //! neither are setup links.
+ 
+ use std::fmt;
+ use std::time::Duration;
+ 
+ use axum::body::Bytes;
+ use axum::extract::{Path, State};
+ use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
+ use axum::response::Response;
+-use sekisho_core::audit::AuditContext;
++use sekisho_core::audit::{AuditContext, Outcome, Target};
+ use sekisho_core::keys::verify_secret;
+-use sekisho_store::{AdminVia, Store, StoreError, User};
++use sekisho_store::{AdminVia, SetupClaim, Store, StoreError, User};
+ use time::OffsetDateTime;
+ use tokio::time::timeout;
+ use tracing::{error, info, warn};
+ use url::Url;
+ use uuid::Uuid;
+ 
+ use crate::AuthState;
+ use crate::dex::{DEX_TIMEOUT, DexError, DexPassword};
+ use crate::pages::{self, alert, escape, field};
+ use crate::refusals::visitor;
+@@ -149,25 +149,23 @@ pub enum LocalError {
+ fn setup_url(public_url: &Url, token: &str) -> Url {
+     Url::parse(&format!(
+         "{}/setup/{token}",
+         public_url.as_str().trim_end_matches('/')
+     ))
+     .expect("the public URL with a path is a URL")
+ }
+ 
+ /// A Dex call with Dex's timeout.
+ async fn dex_call<T>(call: impl Future<Output = Result<T, DexError>>) -> Result<T, DexError> {
+-    timeout(DEX_TIMEOUT, call).await.unwrap_or_else(|_| {
+-        Err(DexError::Unreachable(
+-            "Dex didn't answer in time".to_owned(),
+-        ))
+-    })
++    timeout(DEX_TIMEOUT, call)
++        .await
++        .unwrap_or_else(|_| Err(DexError::NoAnswer("gRPC call timed out".to_owned())))
+ }
+ 
+ /// Runs `work` on a task of its own, so a caller that hangs up can't leave
+ /// Dex and Sekisho half changed.
+ async fn on_task<T: Send + 'static>(
+     work: impl Future<Output = Result<T, LocalError>> + Send + 'static,
+ ) -> Result<T, LocalError> {
+     tokio::spawn(work).await.unwrap_or_else(|e| {
+         error!(error = %e, "a local account change failed");
+         Err(LocalError::Interrupted)
+@@ -308,33 +306,37 @@ fn password_problem(password: &str, confirm: &str, email: &str, name: &str) -> O
+     if let Err(e) = check_password(password, &context_words(email, name)) {
+         return Some(e.to_string());
+     }
+     (password != confirm).then(|| MISMATCH.to_owned())
+ }
+ 
+ /// The form answer for Dex failing to take a password.
+ fn dex_failed(e: &DexError) -> (StatusCode, &'static str) {
+     warn!(error = %e, "Dex didn't take a local account's password");
+     match e {
+-        DexError::Unavailable(_) | DexError::Unreachable(_) => (
++        DexError::Unavailable(_) | DexError::Unreachable(_) | DexError::NoAnswer(_) => (
+             StatusCode::SERVICE_UNAVAILABLE,
+             "The sign-in service can't be reached right now. Try again in a minute.",
+         ),
+         DexError::Refused(_) | DexError::Invalid(_) => (
+             StatusCode::INTERNAL_SERVER_ERROR,
+             "Sekisho couldn't save the password. Try again, or ask an admin.",
+         ),
+     }
+ }
+ 
+ fn store_failed(e: &StoreError) -> Response {
+     error!(error = %e, "the store failed on a setup page");
++    unfinished()
++}
++
++fn unfinished() -> Response {
+     pages::error(
+         StatusCode::INTERNAL_SERVER_ERROR,
+         "Something went wrong",
+         "Sekisho couldn't finish this step. Try again.",
+     )
+ }
+ 
+ fn password_fields() -> String {
+     field("Password", "password", "password", "", "new-password")
+         + &field("Password again", "confirm", "password", "", "new-password")
+@@ -422,49 +424,80 @@ pub(crate) async fn set_link_password(
+     let confirm = params.get("confirm").unwrap_or("");
+     if let Some(problem) = password_problem(password, confirm, &user.email, &user.name) {
+         return link_form(
+             &state,
+             &token,
+             &user,
+             StatusCode::BAD_REQUEST,
+             Some(&problem),
+         );
+     }
+-    if let Err(e) = put_password(&state, &user, password).await {
+-        let (status, message) = dex_failed(&e);
+-        return link_form(&state, &token, &user, status, Some(message));
+-    }
+     // Whoever holds the link, not the account's person: holding it proves
+     // nothing more.
+     let ctx = visitor(&state, &headers, &extensions);
+-    if let Err(e) = claim.use_up(state.now(), &ctx).await {
+-        return store_failed(&e);
+-    }
+-    if make_admin
+-        && let Err(e) = state
+-            .store
+-            .set_admin(&user.id, true, AdminVia::SetupLink, &ctx)
+-            .await
+-    {
+-        return store_failed(&e);
++    match use_link(&state, claim, password.to_owned(), ctx).await {
++        Ok(()) => {}
++        Err(LocalError::Dex(e)) => {
++            let (status, message) = dex_failed(&e);
++            return link_form(&state, &token, &user, status, Some(message));
++        }
++        Err(LocalError::Store(e)) => return store_failed(&e),
++        Err(LocalError::NotLocal | LocalError::Interrupted) => return unfinished(),
+     }
+     info!(user = %user.id, admin = make_admin, "a local account's password was set");
+     pages::page(
+         StatusCode::OK,
+         "Your password is set",
+         &format!(
+             "<p>Sign in to Sekisho as <strong>{}</strong> from your application or terminal.</p>",
+             escape(&user.email)
+         ),
+     )
+ }
+ 
++/// The password to Dex, then the link used up and, if it makes one, the
++/// admin marked. If Dex may have taken a password it never answered for, that
++/// is recorded, as unknown, and the link still works.
++async fn use_link(
++    state: &AuthState,
++    claim: SetupClaim,
++    password: String,
++    ctx: AuditContext,
++) -> Result<(), LocalError> {
++    let state = state.clone();
++    on_task(async move {
++        let (user, make_admin) = (claim.user.clone(), claim.make_admin);
++        if let Err(e) = put_password(&state, &user, &password).await {
++            if matches!(e, DexError::NoAnswer(_)) {
++                let event = ctx
++                    .event("local_account.password_set", Outcome::Unknown, state.now())
++                    .with_target(Target {
++                        kind: "person",
++                        id: Some(user.id.to_string()),
++                        name: Some(user.email),
++                    });
++                state.audit.submit(event);
++            }
++            return Err(e.into());
++        }
++        claim.use_up(state.now(), &ctx).await?;
++        if make_admin {
++            state
++                .store
++                .set_admin(&user.id, true, AdminVia::SetupLink, &ctx)
++                .await?;
++        }
++        Ok(())
++    })
++    .await
++}
++
+ // ---- /setup
+ 
+ fn set_up() -> Response {
+     pages::error(
+         StatusCode::NOT_FOUND,
+         "Sekisho is set up",
+         "Sekisho is set up; sign in.",
+     )
+ }
+ 
+diff --git a/crates/sekisho-auth/src/oauth.rs b/crates/sekisho-auth/src/oauth.rs
+index 1b2547b..1fdcf62 100644
+--- a/crates/sekisho-auth/src/oauth.rs
++++ b/crates/sekisho-auth/src/oauth.rs
+@@ -699,21 +699,23 @@ pub(crate) async fn finish_sign_in(
+         DEX_TIMEOUT,
+         state.dex.sign_in(dex_code, dex_verifier, nonce),
+     )
+     .await
+     {
+         Ok(Ok(identity)) => identity,
+         Ok(Err(e @ (DexError::Refused(_) | DexError::Invalid(_)))) => {
+             warn!(error = %e, "Dex's sign-in was refused");
+             return Err(failed("access_denied", Some("idp_refused")));
+         }
+-        Ok(Err(e @ (DexError::Unavailable(_) | DexError::Unreachable(_)))) => {
++        Ok(Err(
++            e @ (DexError::Unavailable(_) | DexError::Unreachable(_) | DexError::NoAnswer(_)),
++        )) => {
+             warn!(error = %e, "Dex couldn't finish a sign-in");
+             return Err(failed("temporarily_unavailable", Some("unavailable")));
+         }
+         Err(_) => {
+             warn!("Dex didn't finish a sign-in within {DEX_TIMEOUT:?}");
+             return Err(failed("temporarily_unavailable", Some("unavailable")));
+         }
+     };
+     let Some(dex_token) = identity.refresh_token.as_deref() else {
+         warn!("Dex signed someone in without a refresh token");
+diff --git a/crates/sekisho-auth/src/revalidate.rs b/crates/sekisho-auth/src/revalidate.rs
+index 6d30591..a5b18e3 100644
+--- a/crates/sekisho-auth/src/revalidate.rs
++++ b/crates/sekisho-auth/src/revalidate.rs
+@@ -225,21 +225,21 @@ async fn ask_dex(state: &AuthState, user: Uuid) -> Result<DexIdentity, Revalidat
+                 // before concluding.
+                 info!(%user, %why, "Dex refused the person's refresh token; looking again");
+                 refused = Some(token);
+                 drop(lock);
+                 continue;
+             }
+             Err(DexError::Refused(why)) => {
+                 info!(%user, %why, "Dex refused the person's new refresh token too");
+                 return Err(Revalidation::Refused);
+             }
+-            Err(e @ DexError::Unreachable(_)) => {
++            Err(e @ (DexError::Unreachable(_) | DexError::NoAnswer(_))) => {
+                 warn!(%user, error = %e, "Dex couldn't be asked about the person");
+                 return Err(Revalidation::Unreachable);
+             }
+             Err(e @ (DexError::Unavailable(_) | DexError::Invalid(_))) => {
+                 warn!(%user, error = %e, "Dex failed while asked about the person");
+                 return Err(Revalidation::Unavailable);
+             }
+         };
+         // Dex has rotated its token: keep the new one before anything else.
+         if let Some(next) = &identity.refresh_token {
+diff --git a/crates/sekisho-auth/tests/dex.rs b/crates/sekisho-auth/tests/dex.rs
+index 9fa61e2..a28a14c 100644
+--- a/crates/sekisho-auth/tests/dex.rs
++++ b/crates/sekisho-auth/tests/dex.rs
+@@ -2,20 +2,21 @@
+ //! Docker.
+ 
+ mod common;
+ 
+ use std::time::{Duration, Instant};
+ 
+ use common::{PASSWORD, PAST_REUSE, REDIRECT_URI, TestDex, browse_sign_in, pkce, pw};
+ use sekisho_auth::dex::{Dex, DexClient, DexConnector, DexError, DexIdentity};
+ use sekisho_core::names::ConnectorId;
+ use serde_json::json;
++use tokio::io::AsyncReadExt;
+ 
+ /// Signs `email` in through Dex's login form as `client`.
+ async fn sign_in_as(dex: &TestDex, client: &DexClient, email: &str) -> DexIdentity {
+     let (verifier, challenge) = pkce();
+     let url = client.authorize_url("s", "n", &challenge);
+     let code = browse_sign_in(dex, url, email, PASSWORD).await;
+     client.sign_in(&code, &verifier, "n").await.unwrap()
+ }
+ 
+ /// A Dex with Sekisho's client and ada's local account, and ada signed in.
+@@ -224,33 +225,54 @@ async fn a_closed_port_is_unreachable() {
+     let dex = DexClient::new(common::config_for(port, port, "s", REDIRECT_URI));
+     let started = Instant::now();
+     let r = dex.refresh("refresh-token").await;
+     assert!(matches!(r, Err(DexError::Unreachable(_))), "{r:?}");
+     let r = dex.put_password(&pw("ada@example.com", "u-ada")).await;
+     assert!(matches!(r, Err(DexError::Unreachable(_))), "{r:?}");
+     assert!(started.elapsed() < Duration::from_secs(11));
+ }
+ 
+ #[tokio::test]
+-async fn a_silent_dex_times_out_as_unreachable() {
++async fn a_silent_dex_times_out() {
+     // Accepts connections and never answers.
+     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+     let port = listener.local_addr().unwrap().port();
+     let dex = DexClient::new(common::config_for(port, port, "s", REDIRECT_URI));
+     let ada = pw("ada@example.com", "u-ada");
+     let started = Instant::now();
+     let (refresh, password) = tokio::join!(dex.refresh("refresh-token"), dex.put_password(&ada));
+     assert!(
+         matches!(refresh, Err(DexError::Unreachable(_))),
+         "{refresh:?}"
+     );
+     assert!(
+-        matches!(password, Err(DexError::Unreachable(_))),
+-        "{password:?}"
++        matches!(password, Err(DexError::NoAnswer(_))),
++        "it may have been put: {password:?}"
+     );
+     let took = started.elapsed();
+     assert!(
+         took >= Duration::from_secs(9) && took < Duration::from_secs(11),
+         "{took:?}"
+     );
+     drop(listener);
+ }
++
++/// The connection goes away once Dex has the call: it may have made the
++/// change, which is not the same as never having been reached.
++#[tokio::test]
++async fn a_connection_lost_during_a_change_is_no_answer() {
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let port = listener.local_addr().unwrap().port();
++    tokio::spawn(async move {
++        loop {
++            let (mut connection, _) = listener.accept().await.unwrap();
++            let mut said = [0; 4096];
++            let _ = connection.read(&mut said).await;
++            tokio::time::sleep(Duration::from_millis(200)).await;
++        }
++    });
++    let dex = DexClient::new(common::config_for(port, port, "s", REDIRECT_URI));
++    let started = Instant::now();
++    let r = dex.put_password(&pw("ada@example.com", "u-ada")).await;
++    assert!(matches!(r, Err(DexError::NoAnswer(_))), "{r:?}");
++    assert!(started.elapsed() < Duration::from_secs(5));
++}
+diff --git a/crates/sekisho-auth/tests/local.rs b/crates/sekisho-auth/tests/local.rs
+index 6733308..c789da1 100644
+--- a/crates/sekisho-auth/tests/local.rs
++++ b/crates/sekisho-auth/tests/local.rs
+@@ -457,20 +457,88 @@ async fn a_dex_failure_keeps_the_link() {
+         .fail_grpc(Some(DexError::Unavailable("gRPC Internal".into())));
+     let reply = first_admin(&t, BOOTSTRAP, "root@example.com", PASSWORD, PASSWORD).await;
+     assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+     assert!(!t.store.setup_completed().await.unwrap());
+     t.dex.fail_grpc(None);
+     let reply = first_admin(&t, BOOTSTRAP, "root@example.com", PASSWORD, PASSWORD).await;
+     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+     assert!(t.store.setup_completed().await.unwrap());
+ }
+ 
++/// The password is at Dex when the person's browser goes away: the link is
++/// used up all the same, and the records are there.
++#[tokio::test]
++async fn a_password_set_by_someone_who_hangs_up_is_recorded() {
++    let t = setup().await;
++    let public = Url::parse(ISSUER).unwrap();
++    let link = local::admin_link(&t.store, &public, "root@example.com", t.now())
++        .await
++        .unwrap();
++    t.dex.stall_after_changes(StdDuration::from_millis(500));
++    let at_dex = async {
++        while t.dex.password("root@example.com").is_none() {
++            tokio::time::sleep(StdDuration::from_millis(10)).await;
++        }
++    };
++    tokio::select! {
++        reply = set_password(&t, &link, PASSWORD, PASSWORD) => panic!("{}", reply.text()),
++        () = at_dex => {}
++    }
++    let deadline = Instant::now() + StdDuration::from_secs(5);
++    while t.events("user.admin_granted").await.is_empty() {
++        assert!(Instant::now() < deadline, "the change wasn't finished");
++        tokio::time::sleep(StdDuration::from_millis(50)).await;
++    }
++    let set = t.events("local_account.password_set").await;
++    assert_eq!(set.len(), 1, "{set:#?}");
++    assert_eq!(set[0].outcome, "success");
++    t.dex.stall_after_changes(StdDuration::ZERO);
++    let again = set_password(&t, &link, PASSWORD, PASSWORD).await;
++    assert_eq!(again.status, StatusCode::NOT_FOUND, "the link is used");
++}
++
++/// Dex may have taken a password it never answered for, so that is recorded,
++/// as unknown. One it was never asked for, or refused, is not.
++#[tokio::test]
++async fn a_password_dex_never_answered_for_is_recorded_as_unknown() {
++    let t = setup().await;
++    let (ada, link) = invited(&t, "ada@example.com").await;
++    for unmade in [
++        DexError::Unreachable("connection refused".into()),
++        DexError::Unavailable("gRPC ResourceExhausted".into()),
++        DexError::Invalid("gRPC Unknown".into()),
++    ] {
++        t.dex.fail_grpc(Some(unmade));
++        let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
++        assert!(reply.status.is_server_error(), "{}", reply.status);
++    }
++    assert!(t.events("local_account.password_set").await.is_empty());
++
++    t.dex
++        .fail_grpc(Some(DexError::NoAnswer("gRPC call timed out".into())));
++    let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
++    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
++    t.dex.fail_grpc(None);
++    // The link still works, and its use is a record of its own.
++    let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
++    assert_eq!(reply.status, StatusCode::OK);
++    let set = t.events("local_account.password_set").await;
++    assert_eq!(set.len(), 2, "{set:#?}");
++    assert_eq!((&*set[0].outcome, &*set[1].outcome), ("unknown", "success"));
++    for row in &set {
++        assert_eq!(row.actor_kind, "anonymous");
++        assert_eq!(row.target_kind.as_deref(), Some("person"));
++        assert_eq!(row.target_id, Some(ada.id.to_string()));
++        assert_eq!(row.target_name.as_deref(), Some("ada@example.com"));
++    }
++}
++
+ #[tokio::test]
+ async fn the_password_never_reaches_the_database_or_the_log() {
+     let logs = logs();
+     let t = setup().await;
+     let secret = "a password nobody would ever log 7f3a";
+     let (ada, link) = invited(&t, "ada@example.com").await;
+     let setup_token = path(&link)["/setup/".len()..].to_owned();
+     assert_eq!(
+         set_password(&t, &link, secret, secret).await.status,
+         StatusCode::OK
+diff --git a/crates/sekisho-core/src/audit.rs b/crates/sekisho-core/src/audit.rs
+index 89c2f62..1687aa0 100644
+--- a/crates/sekisho-core/src/audit.rs
++++ b/crates/sekisho-core/src/audit.rs
+@@ -192,21 +192,27 @@ pub const URL_MAX: usize = 1024;
+ 
+ /// How many bytes of JSON [`listed`] takes at most: half of what a record's
+ /// `details` may hold.
+ const LISTED_MAX_BYTES: usize = 2048;
+ 
+ /// A list someone else chose the length of (the scopes a server granted), for
+ /// a record's `details`: the first of it, then how many more there were. A
+ /// `details` past its limit would be dropped whole. So would one with a NUL,
+ /// which `jsonb` refuses: control characters are left out.
+ pub fn listed(list: &[String]) -> Value {
+-    let mut room = LISTED_MAX_BYTES;
++    listed_within(list, LISTED_MAX_BYTES)
++}
++
++/// [`listed`], taking at most `max_bytes` of JSON, escapes included, and then
++/// the note of how many more there were.
++pub fn listed_within(list: &[String], max_bytes: usize) -> Value {
++    let mut room = max_bytes;
+     let mut out: Vec<Value> = Vec::new();
+     for item in list {
+         let item: String = item.chars().filter(|c| !c.is_control()).collect();
+         let item = Value::from(item);
+         let size = item.to_string().len() + 1;
+         if size > room {
+             out.push(format!("… and {} more", list.len() - out.len()).into());
+             break;
+         }
+         room -= size;
+diff --git a/crates/sekisho-core/tests/audit.rs b/crates/sekisho-core/tests/audit.rs
+index e04ab8c..0e3cd30 100644
+--- a/crates/sekisho-core/tests/audit.rs
++++ b/crates/sekisho-core/tests/audit.rs
+@@ -1,18 +1,18 @@
+ //! The audit record's closed lists and the one place its field names live
+ //! (plan 6, Task 3; D357, D359).
+ 
+ use std::collections::HashSet;
+ 
+ use sekisho_core::audit::{
+     Actor, ActorKind, AuditEvent, COLLAPSING, Credential, CredentialKind, EVENTS, Outcome, REASONS,
+-    listed,
++    listed, listed_within,
+ };
+ use sekisho_core::semconv::{SCHEMA_VERSION, SEMCONV, SEMCONV_GENAI, field_name};
+ use time::OffsetDateTime;
+ 
+ /// `a.b` or `a.b.c`: lowercase words of letters, digits and underscores,
+ /// joined by dots, each starting with a letter.
+ fn dotted_lowercase(name: &str) -> bool {
+     let words: Vec<&str> = name.split('.').collect();
+     words.len() >= 2
+         && words.iter().all(|word| {
+@@ -223,10 +223,24 @@ fn a_long_list_is_cut_and_says_how_much_is_missing() {
+     assert_eq!(kept[0], "scope-0000");
+     assert_eq!(*kept.last().unwrap(), format!("… and {missing} more"));
+ }
+ 
+ /// `jsonb` refuses a NUL, so one in a scope would lose the whole record.
+ #[test]
+ fn a_list_keeps_no_control_characters() {
+     let scopes = ["ad\0min".to_owned(), "\u{1b}[2Jwrite\u{7f}".to_owned()];
+     assert_eq!(listed(&scopes), serde_json::json!(["admin", "[2Jwrite"]));
+ }
++
++/// The size is that of the JSON, where a quote or a backslash takes two bytes.
++#[test]
++fn a_list_given_a_size_stays_within_it_escaped() {
++    let groups: Vec<String> = (0..1000).map(|i| format!(r#""\"\{i:04}"#)).collect();
++    for size in [100, 1_536, 14_000] {
++        let cut = listed_within(&groups, size);
++        let mut kept = cut.as_array().unwrap().clone();
++        assert!(kept.pop().unwrap().as_str().unwrap().ends_with(" more"));
++        let bytes = serde_json::Value::from(kept).to_string().len();
++        assert!(bytes <= size + 1, "{bytes} for {size}");
++        assert!(bytes > size - 20, "{bytes} for {size}: room left unused");
++    }
++}
+diff --git a/crates/sekisho-server/src/api/agent_grants.rs b/crates/sekisho-server/src/api/agent_grants.rs
+index e9a8996..248b2af 100644
+--- a/crates/sekisho-server/src/api/agent_grants.rs
++++ b/crates/sekisho-server/src/api/agent_grants.rs
+@@ -2,22 +2,22 @@
+ //! D346).
+ //!
+ //! An agent starts with the read-only tools of the servers its environments
+ //! list, as the probes saw them. Anything more is a grant: a Manager of the
+ //! agent asks for a tool, and the owner of the server's entry (or an admin)
+ //! approves it, for the definition the probe saw then. A person who asked for
+ //! a tool can't approve it unless they are an admin. Everything here answers
+ //! a caller with no standing as if the thing weren't there: the agent, the
+ //! entry and the grant are indistinguishable from ones that don't exist.
+ //!
+-//! The store emits the audit events (target `audit`, D345) for each request,
+-//! approval, refusal and revocation; none carries a secret.
++//! The store records each request, approval, refusal and revocation with the
++//! change itself (D345, D377); no record carries a secret.
+ 
+ use std::collections::HashMap;
+ 
+ use axum::extract::{Path, State};
+ use axum::http::StatusCode;
+ use axum::{Extension, Json};
+ use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+ use sekisho_core::agents::AgentLevel;
+ use sekisho_core::audit::AuditContext;
+ use sekisho_core::names::AgentName;
+diff --git a/crates/sekisho-server/src/api/agents.rs b/crates/sekisho-server/src/api/agents.rs
+index 9f2f3a1..b97ceed 100644
+--- a/crates/sekisho-server/src/api/agents.rs
++++ b/crates/sekisho-server/src/api/agents.rs
+@@ -5,23 +5,23 @@
+ //! Manage, and sets its budgets. A Run holder makes and rotates its keys
+ //! (`agent_keys`). Every route but the admin's own works out from the
+ //! caller's levels what they may do ([`levels`]): a person with no level on
+ //! an agent gets the answer for one that isn't there, so the answer names no
+ //! agent, and admins hold every level.
+ //!
+ //! What an agent reaches is not set here: only admins put an agent in a
+ //! group (the groups routes) and so give it environments, and nothing here
+ //! takes an environment or a group as a field.
+ //!
+-//! Each grant, take, disable, enable, link and budget change is a `tracing`
+-//! event of target `audit` (D345) naming the actor and the agent; plan 6 turns
+-//! them into records. They never carry a secret.
++//! The store records each change with the change itself (D345, D377): who made
++//! it, the agent it is about, and the state before and after. No record
++//! carries a secret.
+ 
+ use std::collections::{BTreeSet, HashMap};
+ 
+ use axum::extract::{Path, State};
+ use axum::http::StatusCode;
+ use axum::{Extension, Json};
+ use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+ use sekisho_core::agents::{AccessGrant, AgentLevel, Subject, held};
+ use sekisho_core::audit::AuditContext;
+ use sekisho_core::names::{AgentName, EnvName};
+diff --git a/crates/sekisho-server/src/api/audited.rs b/crates/sekisho-server/src/api/audited.rs
+index 1c93446..d4bfc5f 100644
+--- a/crates/sekisho-server/src/api/audited.rs
++++ b/crates/sekisho-server/src/api/audited.rs
+@@ -147,22 +147,20 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
+     ),
+     // People, groups and local accounts.
+     (
+         "PATCH",
+         "/api/v1/users/{id}",
+         Events(&[
+             "user.admin_granted",
+             "user.admin_revoked",
+             "user.disabled",
+             "user.enabled",
+-            "agent.disabled",
+-            "agent.enabled",
+             "session.ended",
+             "account.disconnected",
+         ]),
+     ),
+     (
+         "POST",
+         "/api/v1/users/{id}/offboard",
+         Events(&[
+             "user.offboarded",
+             "key.revoked",
+@@ -345,21 +343,21 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
+         "agent.call_ended",
+         Writer::By("the hooks, when what admitted a call is gone"),
+     ),
+     ("tool_probe.failed", Writer::By("a probe of an MCP server")),
+     (
+         "user.updated",
+         Writer::By("a sign-in, and a check of a session at Dex"),
+     ),
+     (
+         "local_account.password_set",
+-        Writer::By("`/setup` and a setup link's page"),
++        Writer::By("a setup link's page"),
+     ),
+     (
+         "local_account.admin_link_created",
+         Writer::By("`sekisho admin-link`"),
+     ),
+     (
+         "tool_grant.stale",
+         Writer::By("a probe of an MCP server, and a catalog sync being applied"),
+     ),
+     (
+diff --git a/crates/sekisho-server/src/api/connectors.rs b/crates/sekisho-server/src/api/connectors.rs
+index 6971b8f..89116cf 100644
+--- a/crates/sekisho-server/src/api/connectors.rs
++++ b/crates/sekisho-server/src/api/connectors.rs
+@@ -1,22 +1,23 @@
+ //! Identity providers' connectors at Dex, for admins. A connector's config
+ //! holds its secrets, so it goes to Dex and is never returned, logged or
+ //! recorded.
+ //!
+ //! Connectors live at Dex, so there is no transaction for the record of a
+-//! change to join: once Dex has answered, it goes through the audit writer.
++//! change to join: once Dex has answered, it goes through the audit writer. If
++//! Dex may have made a change and never answered, the record says `unknown`.
+ 
+ use axum::extract::{Path, State};
+ use axum::http::StatusCode;
+ use axum::{Extension, Json};
+ use sekisho_auth::dex::{DEX_TIMEOUT, DexConnector, DexError};
+-use sekisho_core::audit::{AuditContext, Target};
++use sekisho_core::audit::{AuditContext, Outcome, Target};
+ use sekisho_core::names::ConnectorId;
+ use sekisho_store::audit::change::{ConnectorRecord, change_event};
+ use serde::{Deserialize, Serialize};
+ use serde_json::{Value, json};
+ use time::OffsetDateTime;
+ use tokio::time::timeout;
+ 
+ use super::{ApiError, ApiJson, Fields};
+ use crate::app::AppState;
+ use crate::auth::Caller;
+@@ -47,47 +48,63 @@ impl From<DexConnector> for ConnectorBody {
+ 
+ #[derive(Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct ConnectorPut {
+     #[serde(rename = "type")]
+     kind: String,
+     name: String,
+     config: Value,
+ }
+ 
+-/// A Dex call with Dex's timeout; its errors never quote what was sent.
+-async fn dex<T>(call: impl Future<Output = Result<T, DexError>>) -> Result<T, ApiError> {
+-    match timeout(DEX_TIMEOUT, call).await {
+-        Ok(Ok(value)) => Ok(value),
+-        Ok(Err(DexError::Invalid(_))) => {
++/// A Dex call with Dex's timeout.
++async fn dex<T>(call: impl Future<Output = Result<T, DexError>>) -> Result<T, DexError> {
++    timeout(DEX_TIMEOUT, call)
++        .await
++        .unwrap_or_else(|_| Err(DexError::NoAnswer("gRPC call timed out".to_owned())))
++}
++
++/// The answer for a Dex call that failed; it never quotes what was sent.
++fn failed(error: DexError) -> ApiError {
++    match error {
++        DexError::Invalid(_) => {
+             // Dex's message may quote the config, so it stays out of the log.
+             tracing::warn!("Dex refused a connector change");
+             let mut fields = Fields::default();
+             fields.push("config", "Dex refused this connector's config");
+-            Err(fields.fail())
++            fields.fail()
++        }
++        DexError::NoAnswer(_) => {
++            tracing::warn!(%error, "Dex didn't answer about connectors");
++            ApiError::Unavailable("the sign-in service didn't answer; try again".into())
+         }
+-        Ok(Err(error)) => {
++        DexError::Refused(_) | DexError::Unavailable(_) | DexError::Unreachable(_) => {
+             tracing::warn!(%error, "Dex couldn't be asked about connectors");
+-            Err(ApiError::Unavailable(
+-                "the sign-in service can't be reached; try again".into(),
+-            ))
++            ApiError::Unavailable("the sign-in service can't be reached; try again".into())
+         }
+-        Err(_) => Err(ApiError::Unavailable(
+-            "the sign-in service didn't answer; try again".into(),
+-        )),
+     }
+ }
+ 
++/// Runs `work` on a task of its own, so a caller that hangs up can't leave a
++/// connector changed at Dex with no record of it and its people signed in.
++async fn on_task<T: Send + 'static>(
++    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
++) -> Result<T, ApiError> {
++    tokio::spawn(work).await.unwrap_or_else(|error| {
++        tracing::error!(%error, "a connector change failed");
++        Err(ApiError::Internal)
++    })
++}
++
+ /// The connector as Dex has it, for its record. Read before a change: when
+ /// Dex can't say, nothing is changed.
+ async fn as_it_is(state: &AppState, id: &ConnectorId) -> Result<Option<ConnectorRecord>, ApiError> {
+-    let connectors = dex(state.dex().connectors()).await?;
++    let connectors = dex(state.dex().connectors()).await.map_err(failed)?;
+     Ok(connectors.iter().find(|c| c.id == *id).map(described))
+ }
+ 
+ fn described(c: &DexConnector) -> ConnectorRecord {
+     ConnectorRecord {
+         id: c.id.to_string(),
+         kind: c.kind.clone(),
+         name: c.name.clone(),
+     }
+ }
+@@ -99,21 +116,21 @@ fn target(connector: &ConnectorRecord) -> Target {
+         id: Some(connector.id.clone()),
+         name: Some(connector.name.clone()),
+     }
+ }
+ 
+ fn connector_id(id: &str) -> Result<ConnectorId, ApiError> {
+     ConnectorId::parse(id).map_err(|_| ApiError::NotFound)
+ }
+ 
+ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ConnectorBody>>, ApiError> {
+-    let connectors = dex(state.dex().connectors()).await?;
++    let connectors = dex(state.dex().connectors()).await.map_err(failed)?;
+     Ok(Json(connectors.into_iter().map(Into::into).collect()))
+ }
+ 
+ /// Creates the connector or replaces it.
+ pub async fn put(
+     State(state): State<AppState>,
+     Extension(caller): Extension<Caller>,
+     ctx: AuditContext,
+     Path(id): Path<String>,
+     ApiJson(body): ApiJson<ConnectorPut>,
+@@ -136,41 +153,54 @@ pub async fn put(
+     let Some(id) = id else {
+         return Err(fields.fail());
+     };
+     fields.finish()?;
+     let connector = DexConnector {
+         id,
+         kind: body.kind,
+         name: name.to_owned(),
+     };
+     let before = as_it_is(&state, &connector.id).await?;
+-    let created = dex(state.dex().put_connector(&connector, &body.config)).await?;
+-    let after = described(&connector);
+-    let now = OffsetDateTime::now_utc();
+-    let target = target(&after);
+-    state.audit().submit(if created {
+-        change_event(&ctx, "connector.created", target, None, Some(&after), now)
+-    } else {
+-        // The states leave the config out, so a new client secret alone
+-        // would look like no change.
+-        change_event(
+-            &ctx,
+-            "connector.updated",
+-            target,
+-            before.as_ref(),
+-            Some(&after),
+-            now,
+-        )
+-        .with_details(json!({ "config_replaced": true }))
+-    });
+-    tracing::info!(connector = %connector.id, by = %caller.user.id, "saved a connector");
+-    Ok(Json(connector.into()))
++    on_task(async move {
++        let answer = dex(state.dex().put_connector(&connector, &body.config)).await;
++        let (created, outcome, unanswered) = match answer {
++            Ok(created) => (created, Outcome::Success, None),
++            Err(e @ DexError::NoAnswer(_)) => (before.is_none(), Outcome::Unknown, Some(e)),
++            Err(e) => return Err(failed(e)),
++        };
++        let after = described(&connector);
++        let now = OffsetDateTime::now_utc();
++        let target = target(&after);
++        let mut event = if created {
++            change_event(&ctx, "connector.created", target, None, Some(&after), now)
++        } else {
++            // The states leave the config out, so a new client secret alone
++            // would look like no change.
++            change_event(
++                &ctx,
++                "connector.updated",
++                target,
++                before.as_ref(),
++                Some(&after),
++                now,
++            )
++            .with_details(json!({ "config_replaced": true }))
++        };
++        event.outcome = outcome;
++        state.audit().submit(event);
++        if let Some(e) = unanswered {
++            return Err(failed(e));
++        }
++        tracing::info!(connector = %connector.id, by = %caller.user.id, "saved a connector");
++        Ok(Json(connector.into()))
++    })
++    .await
+ }
+ 
+ /// Deletes the connector. The people whose latest sign-in came through it
+ /// are treated as refused at their identity provider: their sessions end and
+ /// their keys are invalid until they sign in another way.
+ pub async fn delete(
+     State(state): State<AppState>,
+     Extension(caller): Extension<Caller>,
+     ctx: AuditContext,
+     Path(id): Path<String>,
+@@ -178,29 +208,42 @@ pub async fn delete(
+     let id = connector_id(&id)?;
+     // It would end the admin's own session, and could leave them no way to
+     // sign in.
+     if caller.user.dex_connector.as_deref() == Some(id.as_str()) {
+         return Err(ApiError::Conflict(format!(
+             "you signed in through {id}; another admin can delete it, or sign in another way \
+              first"
+         )));
+     }
+     let before = as_it_is(&state, &id).await?.ok_or(ApiError::NotFound)?;
+-    if !dex(state.dex().delete_connector(&id)).await? {
+-        return Err(ApiError::NotFound);
+-    }
+-    let now = OffsetDateTime::now_utc();
+-    state.audit().submit(change_event(
+-        &ctx,
+-        "connector.deleted",
+-        target(&before),
+-        Some(&before),
+-        None,
+-        now,
+-    ));
+-    let ended = state
+-        .store()
+-        .connector_deleted(id.as_str(), now, &ctx)
+-        .await?;
+-    tracing::info!(connector = %id, by = %caller.user.id, ended, "deleted a connector");
+-    Ok(StatusCode::NO_CONTENT)
++    on_task(async move {
++        let answer = dex(state.dex().delete_connector(&id)).await;
++        let (outcome, unanswered) = match answer {
++            Ok(true) => (Outcome::Success, None),
++            Ok(false) => return Err(ApiError::NotFound),
++            Err(e @ DexError::NoAnswer(_)) => (Outcome::Unknown, Some(e)),
++            Err(e) => return Err(failed(e)),
++        };
++        let now = OffsetDateTime::now_utc();
++        let mut event = change_event(
++            &ctx,
++            "connector.deleted",
++            target(&before),
++            Some(&before),
++            None,
++            now,
++        );
++        event.outcome = outcome;
++        state.audit().submit(event);
++        // It may still be there, so nobody's sessions end.
++        if let Some(e) = unanswered {
++            return Err(failed(e));
++        }
++        let ended = state
++            .store()
++            .connector_deleted(id.as_str(), now, &ctx)
++            .await?;
++        tracing::info!(connector = %id, by = %caller.user.id, ended, "deleted a connector");
++        Ok(StatusCode::NO_CONTENT)
++    })
++    .await
+ }
+diff --git a/crates/sekisho-server/src/api/local_accounts.rs b/crates/sekisho-server/src/api/local_accounts.rs
+index f311b1e..f05263f 100644
+--- a/crates/sekisho-server/src/api/local_accounts.rs
++++ b/crates/sekisho-server/src/api/local_accounts.rs
+@@ -1,17 +1,18 @@
+ //! Local accounts, for admins: invitations, password resets and deletion.
+ //! The setup links in the answers are shown to the admin once and never
+ //! logged.
+ 
+ use axum::extract::{Path, State};
+ use axum::http::StatusCode;
+ use axum::{Extension, Json};
++use sekisho_auth::dex::DexError;
+ use sekisho_auth::local::{self, LocalError, SetupLink};
+ use sekisho_core::audit::AuditContext;
+ use sekisho_store::StoreError;
+ use serde::{Deserialize, Serialize};
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+ 
+ use super::users::UserBody;
+ use super::{ApiError, ApiJson};
+ use crate::app::AppState;
+@@ -46,20 +47,24 @@ pub struct InvitedBody {
+     user: UserBody,
+     #[serde(flatten)]
+     link: LinkBody,
+ }
+ 
+ impl From<LocalError> for ApiError {
+     fn from(e: LocalError) -> Self {
+         match e {
+             LocalError::NotLocal | LocalError::Store(StoreError::NotFound) => ApiError::NotFound,
+             LocalError::Store(e) => e.into(),
++            LocalError::Dex(error @ DexError::NoAnswer(_)) => {
++                tracing::warn!(%error, "Dex may not have changed a local account");
++                ApiError::Unavailable("the sign-in service didn't answer; try again".into())
++            }
+             LocalError::Dex(error) => {
+                 tracing::warn!(%error, "Dex couldn't change a local account");
+                 ApiError::Unavailable(
+                     "the sign-in service can't be reached; nothing was changed, try again".into(),
+                 )
+             }
+             LocalError::Interrupted => ApiError::Internal,
+         }
+     }
+ }
+diff --git a/crates/sekisho-server/tests/audit_coverage.rs b/crates/sekisho-server/tests/audit_coverage.rs
+index f25021b..f50172f 100644
+--- a/crates/sekisho-server/tests/audit_coverage.rs
++++ b/crates/sekisho-server/tests/audit_coverage.rs
+@@ -32,28 +32,28 @@ fn inside(text: &str) -> &str {
+     panic!("a route without an end: {}", &text[..80.min(text.len())]);
+ }
+ 
+ /// Every method and path that changes something, from the router's source.
+ fn changing_routes(source: &str) -> BTreeSet<(String, String)> {
+     let mut routes = BTreeSet::new();
+     for (at, call) in source.match_indices(".route(") {
+         let route = inside(&source[at + call.len()..]);
+         let path = route.split('"').nth(1).expect("a route has a path");
+         let handlers = &route[route.find(path).unwrap() + path.len()..];
+-        // `post(…)` alone or `.post(…)` chained, never `x::post(` or `my_post(`.
++        // `post(…)` alone or `.post(…)` chained. `x::post(` and `my_post(`
++        // could be either a route's method or something else, so they fail.
+         for method in CHANGES {
+             let call = format!("{method}(");
+-            let found = handlers.match_indices(&call).any(|(at, _)| {
++            for (at, _) in handlers.match_indices(&call) {
+                 let before = handlers[..at].chars().next_back();
+-                !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':')
+-            });
+-            if found {
++                let part = before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':');
++                assert!(!part, "{path}: write `{call}` by its own name");
+                 routes.insert((method.to_uppercase(), path.to_owned()));
+             }
+         }
+         for other in ["any(", "on(", "MethodRouter", "method_routing"] {
+             assert!(!handlers.contains(other), "{path}: unread method {other}");
+         }
+     }
+     routes
+ }
+ 
+@@ -70,26 +70,44 @@ fn the_reader_finds_routes_over_many_lines() {
+         .route("/three", get(c::post))
+         .route_layer(middleware::from_fn(check))
+     "#;
+     let routes: Vec<String> = changing_routes(source)
+         .into_iter()
+         .map(|(method, path)| format!("{method} {path}"))
+         .collect();
+     assert_eq!(routes, ["DELETE /two/{id}", "POST /one", "PUT /two/{id}"]);
+ }
+ 
++#[test]
++#[should_panic(expected = "/one: write `post(` by its own name")]
++fn the_reader_refuses_a_method_by_its_path() {
++    changing_routes(r#".route("/one", axum::routing::post(a::create))"#);
++}
++
+ #[test]
+ fn every_route_that_changes_something_says_what_it_records() {
+     // The three other ways a route could be added go unseen: none is used.
+     for unread in [".nest(", ".route_service(", ".fallback("] {
+         assert!(!ROUTER.contains(unread), "api/mod.rs uses {unread}");
+     }
++    // The routers it merges are those it builds itself, read here too.
++    let merged: Vec<&str> = ROUTER
++        .match_indices(".merge(")
++        .map(|(at, call)| inside(&ROUTER[at + call.len()..]))
++        .collect();
++    assert_eq!(merged, ["agents", "machines", "admin", "internal"]);
++    for router in merged {
++        assert!(
++            ROUTER.contains(&format!("let {router} = Router::new()")),
++            "{router} isn't built here"
++        );
++    }
+     let routes = changing_routes(ROUTER);
+     assert!(routes.len() > 60, "found only {} routes", routes.len());
+     let mut listed = BTreeSet::new();
+     for (method, path, audit) in AUDITED {
+         let route = ((*method).to_owned(), (*path).to_owned());
+         assert!(listed.insert(route), "{method} {path} is listed twice");
+         match audit {
+             Audit::Events(events) => assert!(!events.is_empty(), "{method} {path}: no event"),
+             Audit::None(why) => assert!(!why.is_empty(), "{method} {path}: no reason"),
+             Audit::Pending(task) => assert_eq!(*task, 10, "{method} {path}"),
+@@ -131,43 +149,79 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+     for entry in std::fs::read_dir(dir).unwrap() {
+         let path = entry.unwrap().path();
+         if path.is_dir() {
+             sources(&path, found);
+         } else if path.extension().is_some_and(|e| e == "rs") {
+             found.push(path);
+         }
+     }
+ }
+ 
+-/// An audit record is a row. The log keeps three `debug` lines about a call's
+-/// credential, whose record is the call's, and the writer's own line for each
+-/// refusal it takes.
+-#[test]
+-fn no_change_is_only_a_log_line() {
++/// Every source file of the workspace.
++fn all_sources() -> (PathBuf, Vec<PathBuf>) {
+     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+     let mut files = Vec::new();
+     for entry in std::fs::read_dir(crates).unwrap() {
+         let src = entry.unwrap().path().join("src");
+         if src.is_dir() {
+             sources(&src, &mut files);
+         }
+     }
+     assert!(files.len() > 100, "found only {} files", files.len());
++    (crates.to_owned(), files)
++}
++
++/// The tables say what should be written; this, that some code outside them
++/// and the list of events names each event that isn't still to come.
++#[test]
++fn every_event_is_named_by_some_code() {
++    let pending = |event: &str| {
++        let mut elsewhere = ELSEWHERE.iter();
++        elsewhere.any(|(e, writer)| *e == event && matches!(writer, Writer::Pending(_)))
++    };
++    let (crates, files) = all_sources();
++    let lists = [
++        crates.join("sekisho-core").join("src").join("audit.rs"),
++        crates.join("sekisho-server/src/api/audited.rs"),
++    ];
++    let mut code = String::new();
++    let mut skipped = 0;
++    for file in files {
++        if lists.contains(&file) {
++            skipped += 1;
++            continue;
++        }
++        code += &std::fs::read_to_string(&file).unwrap();
++    }
++    assert_eq!(skipped, lists.len());
++    let unwritten: Vec<_> = EVENTS
++        .iter()
++        .filter(|event| !pending(event) && !code.contains(&format!("\"{event}\"")))
++        .collect();
++    assert!(unwritten.is_empty(), "no code writes {unwritten:?}");
++}
++
++/// An audit record is a row. The log keeps three `debug` lines about a call's
++/// credential, whose record is the call's, and the writer's own line for each
++/// refusal it takes.
++#[test]
++fn no_change_is_only_a_log_line() {
++    let (crates, files) = all_sources();
+     let mut lines = Vec::new();
+     for file in files {
+         let text = std::fs::read_to_string(&file).unwrap();
+         for (at, _) in text.match_indices("target: \"audit\"") {
+             let macro_name = text[..at].rsplit("tracing::").next().unwrap();
+             let macro_name = macro_name.split('!').next().unwrap();
+             let action = text[at..].split("action = \"").nth(1);
+             let action = action.and_then(|rest| rest.split('"').next());
+-            let file = file.strip_prefix(crates).unwrap();
++            let file = file.strip_prefix(&crates).unwrap();
+             let file = file.to_string_lossy().replace('\\', "/");
+             lines.push((file, macro_name.to_owned(), action.unwrap_or("").to_owned()));
+         }
+     }
+     lines.retain(|(file, ..)| file != "sekisho-store/src/audit/writer.rs");
+     lines.sort();
+     let debug = |file: &str, action: &str| (file.to_owned(), "debug".to_owned(), action.to_owned());
+     assert_eq!(
+         lines,
+         [
+diff --git a/crates/sekisho-server/tests/common/mod.rs b/crates/sekisho-server/tests/common/mod.rs
+index acbbff5..c1ae7c3 100644
+--- a/crates/sekisho-server/tests/common/mod.rs
++++ b/crates/sekisho-server/tests/common/mod.rs
+@@ -173,40 +173,65 @@ impl TestApp {
+     /// The session `user` holds, their only one.
+     pub async fn session_of(&self, user: Uuid) -> String {
+         let id: Uuid = sqlx::query_scalar("select id from sessions where user_id = $1")
+             .bind(user)
+             .fetch_one(self.store.pool())
+             .await
+             .unwrap();
+         id.to_string()
+     }
+ 
++    /// How many records say that a caller did something, of those saved with
++    /// what they are about. The others go through the writer, which isn't
++    /// flushed here: that would end the minute in which refusals are one row.
++    async fn deeds(&self) -> usize {
++        let mut rows = sekisho_testkit::audit::rows(self.store.pool()).await;
++        rows.retain(|row| {
++            let queued =
++                row.event.starts_with("connector.") || row.event == "token.delegated_issued";
++            row.outcome != "failure" && row.actor_kind != "system" && !queued
++        });
++        rows.len()
++    }
++
++    /// One request. A change that is refused must leave no record of having
++    /// been made, which is checked here for every test.
+     pub async fn call(
+         &self,
+         method: &str,
+         path: &str,
+         token: Option<&str>,
+         body: Option<Value>,
+     ) -> Reply {
+         let mut req = self
+             .http
+             .request(method.parse().unwrap(), format!("{}{path}", self.base));
+         if let Some(token) = token {
+             req = req.bearer_auth(token);
+         }
+         if let Some(body) = body {
+             req = req.json(&body);
+         }
++        let deeds = match method {
++            "GET" => None,
++            _ => Some(self.deeds().await),
++        };
+         let resp = req.send().await.unwrap();
+         let status = resp.status().as_u16();
+         let headers = resp.headers().clone();
+         let text = resp.text().await.unwrap();
++        if let Some(before) = deeds
++            && (400..500).contains(&status)
++        {
++            let after = self.deeds().await;
++            assert_eq!(after, before, "{method} {path}: {status}, yet recorded");
++        }
+         let body = if text.is_empty() {
+             Value::Null
+         } else {
+             serde_json::from_str(&text).unwrap_or(Value::Null)
+         };
+         Reply {
+             status,
+             headers,
+             body,
+             text,
+diff --git a/crates/sekisho-server/tests/people.rs b/crates/sekisho-server/tests/people.rs
+index 62bc6eb..6ee5067 100644
+--- a/crates/sekisho-server/tests/people.rs
++++ b/crates/sekisho-server/tests/people.rs
+@@ -1,17 +1,17 @@
+ //! People through the API: who may call it, their own environments and
+ //! keys, users, groups, local accounts, connectors, signing keys and
+ //! offboarding.
+ 
+ mod common;
+ 
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ use common::*;
+ use sekisho_auth::dex::DexError;
+ use sekisho_core::audit::AuditContext;
+ use sekisho_testkit::FakeDex;
+ use serde_json::{Value, json};
+ use uuid::Uuid;
+ 
+ fn field(reply: &Reply) -> &Value {
+     &reply.body["fields"][0]["field"]
+@@ -856,20 +856,148 @@ async fn a_connectors_changes_are_recorded_without_its_config() {
+     let down = app.admin("DELETE", "/api/v1/connectors/gitlab", None).await;
+     assert_eq!(down.status, 503);
+     app.dex.fail_grpc(None);
+     let missing = app.admin("DELETE", "/api/v1/connectors/gitlab", None).await;
+     assert_eq!(missing.status, 404);
+     let refused = put("keystone", "x", "x").await;
+     assert_eq!(refused.status, 422);
+     assert_eq!(app.audit_rows().await.len(), n);
+ }
+ 
++/// `app` with someone signed in through `id`, a connector that is there.
++async fn someone_through(app: &TestApp, id: &str) -> Uuid {
++    let path = format!("/api/v1/connectors/{id}");
++    let body = json!({ "type": "oidc", "name": id, "config": {} });
++    let saved = app.admin("PUT", &path, Some(body)).await;
++    assert_eq!(saved.status, 200, "{}", saved.text);
++    let (user, _) = app.sign_in(&format!("{id}@example.com"), &["eng"]).await;
++    sqlx::query("update users set dex_connector = $2 where id = $1")
++        .bind(user)
++        .bind(id)
++        .execute(app.store.pool())
++        .await
++        .unwrap();
++    user
++}
++
++/// Whoever asks for a change and hangs up once Dex has it leaves its record
++/// and all it entails.
++#[tokio::test]
++async fn a_connector_changed_by_someone_who_hangs_up_is_recorded() {
++    let app = app().await;
++    let kim = someone_through(&app, "old").await;
++    app.dex.stall_after_changes(Duration::from_millis(500));
++    let config = json!({ "clientSecret": "x" });
++    let body = json!({ "type": "oidc", "name": "New", "config": config });
++    let changes = [
++        ("PUT", "new", Some(body), "connector.created"),
++        ("DELETE", "old", None, "connector.deleted"),
++    ];
++    for (method, id, body, event) in changes {
++        let path = format!("/api/v1/connectors/{id}");
++        let changed = async {
++            while app.dex.has_connector(id) != (method == "PUT") {
++                tokio::time::sleep(Duration::from_millis(10)).await;
++            }
++        };
++        tokio::select! {
++            reply = app.admin(method, &path, body) => panic!("{method}: {}", reply.text),
++            () = changed => {}
++        }
++        let deadline = Instant::now() + Duration::from_secs(5);
++        loop {
++            let rows: Vec<_> = app.events(event).await;
++            if let Some(row) = rows.iter().find(|r| r.target_id.as_deref() == Some(id)) {
++                assert_eq!(row.outcome, "success");
++                assert_eq!(row.actor_id, Some(app.owner));
++                break;
++            }
++            assert!(Instant::now() < deadline, "no {event}");
++            tokio::time::sleep(Duration::from_millis(50)).await;
++        }
++    }
++    let deadline = Instant::now() + Duration::from_secs(5);
++    while app.events("session.ended").await.is_empty() {
++        assert!(Instant::now() < deadline, "the session wasn't ended");
++        tokio::time::sleep(Duration::from_millis(50)).await;
++    }
++    let ended = app.events("session.ended").await;
++    assert_eq!(ended[0].target_id, Some(kim.to_string()));
++}
++
++/// Dex makes the change and doesn't answer in time: what is known is
++/// recorded, and nobody's sessions end for a deletion that may not have been.
++#[tokio::test]
++async fn a_connector_change_dex_never_answers_is_recorded_as_unknown() {
++    let app = app().await;
++    someone_through(&app, "was").await;
++    someone_through(&app, "gone").await;
++    let n = app.audit_rows().await.len();
++    app.dex
++        .stall_after_changes(sekisho_auth::dex::DEX_TIMEOUT + Duration::from_secs(5));
++    let put = |id: &str| {
++        let body = json!({ "type": "oidc", "name": "Now", "config": { "clientSecret": "x" } });
++        let path = format!("/api/v1/connectors/{id}");
++        let app = &app;
++        async move { app.admin("PUT", &path, Some(body)).await }
++    };
++    let (created, updated, deleted) = tokio::join!(
++        put("made"),
++        put("was"),
++        app.admin("DELETE", "/api/v1/connectors/gone", None)
++    );
++    for reply in [created, updated, deleted] {
++        assert_eq!(reply.status, 503, "{}", reply.text);
++    }
++    let state = |id: &str, name: &str| Some(json!({ "id": id, "type": "oidc", "name": name }));
++    for (event, id, before, after) in [
++        ("connector.created", "made", None, state("made", "Now")),
++        (
++            "connector.updated",
++            "was",
++            state("was", "was"),
++            state("was", "Now"),
++        ),
++        ("connector.deleted", "gone", state("gone", "gone"), None),
++    ] {
++        let mut rows = app.events(event).await;
++        rows.retain(|row| row.target_id.as_deref() == Some(id));
++        assert_eq!(rows.len(), 1, "{event}: {rows:#?}");
++        assert_eq!(rows[0].outcome, "unknown");
++        assert_eq!((&rows[0].before, &rows[0].after), (&before, &after));
++        assert_eq!(rows[0].actor_id, Some(app.owner));
++    }
++    // Those three and nothing else: no session has ended.
++    assert_eq!(app.audit_rows().await.len(), n + 3);
++}
++
++/// Dex refused a change, or was never asked: nothing changed.
++#[tokio::test]
++async fn a_connector_change_dex_didnt_make_is_not_recorded() {
++    let app = app().await;
++    someone_through(&app, "gitlab").await;
++    let n = app.audit_rows().await.len();
++    let path = "/api/v1/connectors/gitlab";
++    let body = json!({ "type": "oidc", "name": "x", "config": {} });
++    for (error, put, delete) in [
++        (DexError::Invalid("gRPC Unknown".into()), 422, 422),
++        (DexError::Unavailable("gRPC Aborted".into()), 503, 503),
++        (DexError::Unreachable("connection refused".into()), 503, 503),
++    ] {
++        app.dex.fail_connector_changes(Some(error));
++        let reply = app.admin("PUT", path, Some(body.clone())).await;
++        assert_eq!(reply.status, put, "{}", reply.text);
++        assert_eq!(app.admin("DELETE", path, None).await.status, delete);
++    }
++    assert_eq!(app.audit_rows().await.len(), n);
++}
++
+ /// A `PATCH` is one change: each field it changed is a row, and one that is
+ /// refused changes and records nothing.
+ #[tokio::test]
+ async fn a_persons_patch_writes_a_row_for_each_change() {
+     let app = app().await;
+     let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
+     let path = format!("/api/v1/users/{ada}");
+     let n = app.audit_rows().await.len();
+     let both = json!({ "admin": true, "disabled": true });
+     let r = app.admin("PATCH", &path, Some(both.clone())).await;
+diff --git a/crates/sekisho-store/src/audit/change.rs b/crates/sekisho-store/src/audit/change.rs
+index e1c213d..e14a3f9 100644
+--- a/crates/sekisho-store/src/audit/change.rs
++++ b/crates/sekisho-store/src/audit/change.rs
+@@ -6,21 +6,21 @@
+ //! isn't recorded by accident. None has a password, a hash, a ciphertext, a
+ //! key's or a link's token, a client secret or a connector's config, and
+ //! none says when something was last used or what it spent.
+ //!
+ //! A change is recorded in its own transaction (D358), except a connector's,
+ //! which lives at Dex: [`change_event`] makes that one for the writer. A call
+ //! that changes nothing records nothing.
+ 
+ use std::collections::HashMap;
+ 
+-use sekisho_core::audit::{AuditContext, AuditEvent, Outcome, Target, listed};
++use sekisho_core::audit::{AuditContext, AuditEvent, Outcome, Target, cut, listed, listed_within};
+ use serde::Serialize;
+ use serde_json::Value;
+ use sqlx::PgConnection;
+ use time::OffsetDateTime;
+ use time::format_description::well_known::Rfc3339;
+ use uuid::Uuid;
+ 
+ use crate::Result;
+ use crate::agents::Agent;
+ use crate::audit::record;
+@@ -76,42 +76,56 @@ pub(crate) fn at(time: OffsetDateTime) -> String {
+ /// An entry as people name it, such as `mcp-servers/tools/github`.
+ pub(crate) fn entry_path(entry: &EntryKey) -> String {
+     format!(
+         "{}/{}/{}",
+         entry.kind.path_segment(),
+         entry.source,
+         entry.name
+     )
+ }
+ 
++/// How many bytes of JSON a person's identity provider groups take at most.
++/// They can make someone an admin, so as many are kept as a state has room
++/// for ([`super`]'s limit, 16 KiB) beside the longest name and email.
++const IDP_GROUPS_MAX_BYTES: usize = 14_000;
++
++/// How many bytes of JSON the groups that came, and those that went, take at
++/// most in a record's `details`: both always fit.
++pub(crate) const GROUPS_CHANGED_MAX_BYTES: usize = 1_536;
++
++/// The longest email and name in a [`PersonRecord`], in characters: those of
++/// a local account. An identity provider's have no limit of their own.
++const PERSON_EMAIL_MAX: usize = 254;
++const PERSON_NAME_MAX: usize = 100;
++
+ /// A person: their account and what decides their access. Their groups are
+ /// the identity provider's; the Sekisho groups they join or leave are
+ /// changes of their own.
+ #[derive(Clone, Debug, Serialize)]
+ pub struct PersonRecord {
+     pub(crate) email: String,
+     pub(crate) name: String,
+     pub(crate) local: bool,
+     pub(crate) admin: bool,
+     pub(crate) disabled: bool,
+     pub(crate) idp_groups: Value,
+ }
+ 
+ impl From<&User> for PersonRecord {
+     fn from(user: &User) -> Self {
+         Self {
+-            email: user.email.clone(),
+-            name: user.name.clone(),
++            email: cut(&user.email, PERSON_EMAIL_MAX).to_owned(),
++            name: cut(&user.name, PERSON_NAME_MAX).to_owned(),
+             local: user.local,
+             admin: user.admin,
+             disabled: user.disabled_at.is_some(),
+-            idp_groups: listed(&user.idp_groups),
++            idp_groups: listed_within(&user.idp_groups, IDP_GROUPS_MAX_BYTES),
+         }
+     }
+ }
+ 
+ /// A Sekisho group: how many are in it, never who.
+ #[derive(Clone, Debug, Serialize)]
+ pub struct GroupRecord {
+     pub(crate) name: String,
+     pub(crate) members: usize,
+ }
+diff --git a/crates/sekisho-store/src/audit/mod.rs b/crates/sekisho-store/src/audit/mod.rs
+index a732f50..1fb08aa 100644
+--- a/crates/sekisho-store/src/audit/mod.rs
++++ b/crates/sekisho-store/src/audit/mod.rs
+@@ -30,21 +30,21 @@ use uuid::Uuid;
+ pub use calls::{CallKind, ToolCall, mcp_outcome};
+ pub use writer::{AuditWriter, QUEUE_CAPACITY, WriterOptions};
+ 
+ use crate::Result;
+ 
+ /// The largest `details`, as JSON text. The column holds 8 KiB, which JSON
+ /// text of about half the size stays under.
+ const DETAILS_MAX_BYTES: usize = 4096;
+ 
+ /// The largest `before` or `after`, as JSON text. The records of [`change`]
+-/// cut their lists and stay far below it.
++/// cut their lists and stay below it.
+ const STATE_MAX_BYTES: usize = 16_384;
+ 
+ /// How many rows [`record_many`] puts in one statement.
+ const RECORDS_AT_ONCE: usize = 500;
+ 
+ /// What goes into one row of `audit_events`: an event, and how many identical
+ /// ones it stands for (D359).
+ pub(crate) struct Row<'a> {
+     /// Made here, not by the database, so that a batch written twice (a try
+     /// that timed out after the server had committed it) leaves one row.
+diff --git a/crates/sekisho-store/src/users.rs b/crates/sekisho-store/src/users.rs
+index 654154a..e6f4876 100644
+--- a/crates/sekisho-store/src/users.rs
++++ b/crates/sekisho-store/src/users.rs
+@@ -1,28 +1,30 @@
+ //! People: users signed in through Dex, and local accounts.
+ //!
+ //! A user is found by Dex's subject, or, for a local account, by the Dex user
+ //! ID Sekisho gave it; never by email. Their groups are the identity
+ //! provider's, from the latest sign-in, plus the Sekisho groups they're in.
+ 
+ use std::collections::{BTreeSet, HashMap};
+ 
+ use sekisho_core::access::{Access, idp_group};
+-use sekisho_core::audit::{AuditContext, Outcome, listed};
++use sekisho_core::audit::{AuditContext, Outcome, listed_within};
+ use sekisho_core::names::GroupName;
+ use serde_json::json;
+ use sqlx::postgres::PgRow;
+ use sqlx::{PgConnection, Row};
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+ 
+-use crate::audit::change::{AgentRecord, PersonRecord, Who, at, change_event};
++use crate::audit::change::{
++    AgentRecord, GROUPS_CHANGED_MAX_BYTES, PersonRecord, Who, at, change_event,
++};
+ use crate::audit::record;
+ use crate::error::{FieldError, bad_column, check, is_unique_violation};
+ use crate::notify::{ChangeKind, notify};
+ use crate::sessions::end_user_sessions;
+ use crate::setup_links;
+ use crate::{Result, Store, StoreError};
+ 
+ /// Dex's connector for local accounts.
+ pub const LOCAL_CONNECTOR: &str = "local";
+ 
+@@ -319,31 +321,32 @@ async fn record_identity(
+     before: Option<&User>,
+     after: &User,
+     now: OffsetDateTime,
+ ) -> Result<()> {
+     let none = Vec::new();
+     let was = before.map_or(&none, |user| &user.idp_groups);
+     let not_in = |list: &[String], other: &[String]| -> Vec<String> {
+         let new = list.iter().filter(|g| !other.contains(g));
+         new.cloned().collect()
+     };
++    let some = |groups: Vec<String>| listed_within(&groups, GROUPS_CHANGED_MAX_BYTES);
+     let event = change_event(
+         &AuditContext::system(),
+         "user.updated",
+         Who::from(after).target(),
+         before.map(PersonRecord::from).as_ref(),
+         Some(&PersonRecord::from(after)),
+         now,
+     )
+     .with_details(json!({
+-        "groups_added": listed(&not_in(&after.idp_groups, was)),
+-        "groups_removed": listed(&not_in(was, &after.idp_groups)),
++        "groups_added": some(not_in(&after.idp_groups, was)),
++        "groups_removed": some(not_in(was, &after.idp_groups)),
+     }));
+     record(conn, &event).await?;
+     Ok(())
+ }
+ 
+ /// Marks or unmarks the user as an admin, disables or enables them, or both,
+ /// on `conn`, and records what of it is a change.
+ ///
+ /// Locks the user's row first, then what disabling ends: their sessions,
+ /// their unused setup links and their connected accounts.
+diff --git a/crates/sekisho-store/tests/admin_changes.rs b/crates/sekisho-store/tests/admin_changes.rs
+index 4360f92..c658b68 100644
+--- a/crates/sekisho-store/tests/admin_changes.rs
++++ b/crates/sekisho-store/tests/admin_changes.rs
+@@ -537,20 +537,93 @@ async fn idp_groups_that_change_are_recorded() {
+     );
+     for row in &rows {
+         acted(row, "system", None);
+     }
+ 
+     // Someone who brings no groups is no change to record.
+     common::person(&store, "lee@example.com", &[]).await;
+     assert_eq!(of(store.pool(), "user.updated").await.len(), 5);
+ }
+ 
++/// The groups an identity provider sends can make someone an admin, so a
++/// record has to say which: however many there are, up to what a state holds.
++#[tokio::test]
++async fn a_long_list_of_idp_groups_is_recorded_whole() {
++    let (store, _) = common::store().await;
++    let team = |i: usize| format!("engineering-platform-{i:03}");
++    let mut who = sekisho_store::SignIn {
++        subject: "test|kim".into(),
++        email: "kim@example.com".into(),
++        name: "kim".into(),
++        groups: (0..199).map(team).collect(),
++        connector_id: "microsoft".into(),
++        connector_user_id: "kim".into(),
++    };
++    who.groups.push("sekisho-admins".into());
++    store.sign_in(&who, now()).await.unwrap();
++    let first = one(&store, "user.updated").await;
++    let groups = &first.after.as_ref().unwrap()["idp_groups"];
++    let groups = groups.as_array().expect("a list of groups");
++    assert_eq!(groups.len(), 200);
++    assert_eq!(groups[199], "microsoft/sekisho-admins");
++
++    // Every one of them for another: `details` has room for some of both.
++    who.groups = (0..100).map(team).collect();
++    store.sign_in(&who, now()).await.unwrap();
++    who.groups = (100..200).map(team).collect();
++    store.sign_in(&who, now()).await.unwrap();
++    let rows = of(store.pool(), "user.updated").await;
++    assert_eq!(rows.len(), 3);
++    let details = rows[2].detail();
++    for (list, first) in [("groups_added", 100), ("groups_removed", 0)] {
++        let some = details[list].as_array().expect(list);
++        assert!(some.len() > 30, "{list}: {}", some.len());
++        assert_eq!(some[0], format!("microsoft/{}", team(first)));
++        let more = 100 - (some.len() - 1);
++        assert_eq!(some[some.len() - 1], format!("… and {more} more"));
++    }
++    let (was, is) = change(&rows[2], "idp_groups");
++    assert_eq!(was.as_array().map(Vec::len), Some(100));
++    assert_eq!(is.as_array().map(Vec::len), Some(100));
++}
++
++/// Nothing an identity provider sends makes a record too big to keep: not
++/// thousands of groups, names JSON writes twice as long, or a huge name.
++#[tokio::test]
++async fn no_identity_is_too_big_for_its_record() {
++    let (store, _) = common::store().await;
++    let groups = |from: usize| -> Vec<String> {
++        (from..from + 2_000)
++            .map(|i| format!("\"\\\"\\é-{i:04}"))
++            .collect()
++    };
++    let mut who = sekisho_store::SignIn {
++        subject: "test|kim".into(),
++        email: format!("{}@example.com", "\u{1}".repeat(3_000)),
++        name: "\u{1}".repeat(20_000),
++        groups: groups(0),
++        connector_id: "microsoft".into(),
++        connector_user_id: "kim".into(),
++    };
++    store.sign_in(&who, now()).await.unwrap();
++    who.groups = groups(2_000);
++    store.sign_in(&who, now()).await.unwrap();
++    let rows = of(store.pool(), "user.updated").await;
++    assert_eq!(rows.len(), 2);
++    let kept = |list: &Value| list.as_array().map_or(0, Vec::len);
++    let (was, is) = change(&rows[1], "idp_groups");
++    assert!(kept(&was) > 300 && kept(&is) > 300, "{was} {is}");
++    let details = rows[1].detail();
++    assert!(kept(&details["groups_added"]) > 30, "{details}");
++    assert!(kept(&details["groups_removed"]) > 30, "{details}");
++}
++
+ #[tokio::test]
+ async fn offboarding_records_each_key() {
+     let w = world().await;
+     let own = [w.key("one").await, w.key("two").await];
+     let theirs = w.agent_key("deploys").await;
+     let gone = w.key("three").await;
+     w.store.revoke_key(&gone.id, &w.adas).await.unwrap();
+     let before = w.count().await;
+     let owner = Some(w.owen);
+     w.store
+diff --git a/crates/sekisho-store/tests/audit.rs b/crates/sekisho-store/tests/audit.rs
+index d223903..60a737a 100644
+--- a/crates/sekisho-store/tests/audit.rs
++++ b/crates/sekisho-store/tests/audit.rs
+@@ -1133,27 +1133,43 @@ async fn a_loss_report_that_committed_late_is_not_counted_twice() {
+     let (writer, handle) = AuditWriter::start_with(store.clone(), 10, options);
+ 
+     // Three records are given up while the database is away.
+     proxy.down();
+     for i in 0..3 {
+         writer.submit(
+             AuditEvent::new("auth.succeeded", Outcome::Success, Actor::system(), base)
+                 .with_request_id(format!("req-{i}")),
+         );
+     }
+-    tokio::time::sleep(Duration::from_millis(1200)).await;
++    // In one batch or two: the writer may take the first one alone.
++    let deadline = Instant::now() + Duration::from_secs(20);
++    while writer.lost() < 3 {
++        assert!(Instant::now() < deadline, "the records were never given up");
++        tokio::time::sleep(Duration::from_millis(20)).await;
++    }
+     assert_eq!(writer.lost(), 3);
+     proxy.up();
+ 
+-    // The first report is tried at about 2.2 s and times out. While it is
+-    // pending, one more record is lost: its month has no partition.
+-    tokio::time::sleep(Duration::from_millis(1500)).await;
++    // The first report reaches the server, whose trigger holds it, so its try
++    // times out. While it is pending, one more record is lost: its month has
++    // no partition.
++    let deadline = Instant::now() + Duration::from_secs(20);
++    while !sqlx::query_scalar::<_, bool>(
++        "select exists (select 1 from pg_stat_activity where wait_event = 'PgSleep')",
++    )
++    .fetch_one(db.pool())
++    .await
++    .unwrap()
++    {
++        assert!(Instant::now() < deadline, "the loss was never reported");
++        tokio::time::sleep(Duration::from_millis(20)).await;
++    }
+     writer.submit(AuditEvent::new(
+         "auth.succeeded",
+         Outcome::Success,
+         Actor::system(),
+         utc(2020, Month::January, 5, 0, 0, 0, 0),
+     ));
+ 
+     let reported = || async {
+         sqlx::query_scalar::<_, i64>(
+             "select coalesce(sum((details->>'lost')::bigint), 0)::bigint \
+diff --git a/crates/sekisho-testkit/src/fake_dex.rs b/crates/sekisho-testkit/src/fake_dex.rs
+index 7208c25..07f4f2c 100644
+--- a/crates/sekisho-testkit/src/fake_dex.rs
++++ b/crates/sekisho-testkit/src/fake_dex.rs
+@@ -40,20 +40,25 @@ struct Inner {
+     password_delay: Duration,
+     /// Dex's `reuseInterval`.
+     reuse_interval: Duration,
+     /// Each rotated-away token, the token it was rotated to, and when.
+     obsolete: HashMap<String, (String, Instant)>,
+     /// How many more refreshes lose their answer.
+     lost_answers: u32,
+     sign_in_delay: Duration,
+     sign_in_failure: Option<DexError>,
+     grpc_failure: Option<DexError>,
++    /// Changes to connectors fail this way, unmade; reading them works.
++    connector_failure: Option<DexError>,
++    /// How long the answer takes to come once a password or a connector has
++    /// been changed.
++    change_stall: Duration,
+     withhold_refresh_tokens: bool,
+     shown: Vec<String>,
+     minted: u64,
+     passwords: HashMap<String, DexPassword>,
+     connectors: HashMap<String, (DexConnector, serde_json::Value)>,
+     revoked: Vec<String>,
+ }
+ 
+ impl Inner {
+     /// A new refresh token for `subject`, replacing any earlier one.
+@@ -191,20 +196,37 @@ impl FakeDex {
+     pub fn fail_sign_in(&self, error: Option<DexError>) {
+         self.inner().sign_in_failure = error;
+     }
+ 
+     /// Every gRPC call (passwords, connectors, revocation, the client) fails
+     /// this way, until `None`.
+     pub fn fail_grpc(&self, error: Option<DexError>) {
+         self.inner().grpc_failure = error;
+     }
+ 
++    /// Making, changing and deleting a connector fail this way, until `None`,
++    /// and change nothing; listing them works.
++    pub fn fail_connector_changes(&self, error: Option<DexError>) {
++        self.inner().connector_failure = error;
++    }
++
++    /// From now on Dex puts a password, or puts or deletes a connector, at
++    /// once, and only then takes this long to answer.
++    pub fn stall_after_changes(&self, stall: Duration) {
++        self.inner().change_stall = stall;
++    }
++
++    /// Whether Dex has a connector with this ID.
++    pub fn has_connector(&self, id: &str) -> bool {
++        self.inner().connectors.contains_key(id)
++    }
++
+     /// Sign-ins answer without a refresh token, as without `offline_access`.
+     pub fn withhold_refresh_tokens(&self, withhold: bool) {
+         self.inner().withhold_refresh_tokens = withhold;
+     }
+ 
+     /// Ends the subject's sign-in at Dex: its refresh token is refused from
+     /// now on.
+     pub fn revoke(&self, subject: &str) {
+         self.inner().tokens.retain(|_, s| s != subject);
+     }
+@@ -233,20 +255,36 @@ impl FakeDex {
+         self.inner().revoked.clone()
+     }
+ 
+     fn grpc(&self) -> Result<MutexGuard<'_, Inner>, DexError> {
+         let inner = self.inner();
+         match &inner.grpc_failure {
+             Some(e) => Err(e.clone()),
+             None => Ok(inner),
+         }
+     }
++
++    /// [`Self::grpc`], for a change to a connector.
++    fn connector_change(&self) -> Result<MutexGuard<'_, Inner>, DexError> {
++        let inner = self.grpc()?;
++        match &inner.connector_failure {
++            Some(e) => Err(e.clone()),
++            None => Ok(inner),
++        }
++    }
++
++    /// Dex has made a change; its answer is on its way.
++    async fn answer<T>(&self, answer: T) -> Result<T, DexError> {
++        let stall = self.inner().change_stall;
++        tokio::time::sleep(stall).await;
++        Ok(answer)
++    }
+ }
+ 
+ #[async_trait]
+ impl Dex for FakeDex {
+     fn authorize_url(&self, state: &str, nonce: &str, code_challenge: &str) -> Url {
+         self.inner()
+             .challenges
+             .insert(nonce.to_owned(), code_challenge.to_owned());
+         let mut url = Url::parse(&format!("{FAKE_DEX_ISSUER}/auth")).expect("a URL");
+         url.query_pairs_mut()
+@@ -308,21 +346,21 @@ impl Dex for FakeDex {
+             refresh_now(&mut inner.lock().expect("FakeDex's lock"), &token)
+         })
+         .await
+         .expect("FakeDex's refresh")
+     }
+ 
+     async fn put_password(&self, p: &DexPassword) -> Result<(), DexError> {
+         let delay = self.inner().password_delay;
+         tokio::time::sleep(delay).await;
+         self.grpc()?.passwords.insert(p.email.clone(), p.clone());
+-        Ok(())
++        self.answer(()).await
+     }
+ 
+     async fn delete_password(&self, email: &str) -> Result<(), DexError> {
+         self.grpc()?.passwords.remove(email);
+         Ok(())
+     }
+ 
+     async fn revoke_refresh(&self, subject: &str) -> Result<(), DexError> {
+         let mut inner = self.grpc()?;
+         inner.tokens.retain(|_, s| s != subject);
+@@ -340,24 +378,25 @@ impl Dex for FakeDex {
+         listed.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+         Ok(listed)
+     }
+ 
+     async fn put_connector(
+         &self,
+         c: &DexConnector,
+         config: &serde_json::Value,
+     ) -> Result<bool, DexError> {
+         let replaced = self
+-            .grpc()?
++            .connector_change()?
+             .connectors
+             .insert(c.id.as_str().to_owned(), (c.clone(), config.clone()));
+-        Ok(replaced.is_none())
++        self.answer(replaced.is_none()).await
+     }
+ 
+     async fn delete_connector(&self, id: &ConnectorId) -> Result<bool, DexError> {
+-        Ok(self.grpc()?.connectors.remove(id.as_str()).is_some())
++        let deleted = self.connector_change()?.connectors.remove(id.as_str());
++        self.answer(deleted.is_some()).await
+     }
+ 
+     async fn ensure_client(&self) -> Result<(), DexError> {
+         self.grpc().map(drop)
+     }
+ }
+diff --git a/docs/agents.md b/docs/agents.md
+index 3900fb7..ad9007c 100644
+--- a/docs/agents.md
++++ b/docs/agents.md
+@@ -281,29 +281,31 @@ isn't.
+ ## What a Run holder sees
+ 
+ `GET /agents/{name}/keys` shows every key of the agent, whatever its
+ environment, so a person who holds Run sees the names of environments they
+ may not use themselves, when a key of the agent is in one.
+ 
+ ## Audit
+ 
+ Each change to an agent is an [audit record](audit.md#changes) about the agent,
+ saved with the change: making it, its description, its A2A link, disabling and
+-enabling it, a level given or taken, joining or leaving a group, a budget on
+-it, and its keys being made, rotated, suspended, resumed or revoked. A record
+-says who made the change and what the agent, the key or the grant was before
+-and after.
++enabling it, a level given or taken, joining or leaving a group, and its keys
++being made, rotated, suspended, resumed or revoked. A record says who made the
++change and what the agent, the key or the grant was before and after. The
++record of a budget on an agent is about the budget, and names the agent in its
++`details`.
+ 
+ So is each tool request (`tool_grant.requested`), approval
+ (`tool_grant.approved`), refusal (`tool_grant.refused`) and revocation
+ (`tool_grant.revoked`), and a grant found stale (`tool_grant.stale`, for an MCP
+-tool or an A2A agent's `*`, once when it goes stale). Each names the entry, the
++tool or an A2A agent's `*`, once when it goes stale and again if its server
++then moves). Each names the entry, the
+ tool, who asked and the grant's ID, by which the
+ [records of calls](audit.md#mcp-and-agent-calls) name it too. Tools first seen
+ read-only (`tool.first_seen_read_only`) are one record for each check of a
+ server, about the server.
+ 
+ Only a change is recorded: a level that was already held, a take of one that
+ wasn't, the same link or description again, a key suspended that already was, a
+ group an agent is already in, a repeated request, an approval of a grant that
+ is approved and fresh, and a refusal of one already refused write nothing. No
+ record holds a token, a secret or a header.
+diff --git a/docs/audit.md b/docs/audit.md
+index dc47b79..559e50e 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -182,45 +182,49 @@ whom or what the change is about:
+ - For a tool first seen: the MCP server.
+ 
+ **Before and after.** `before` and `after` hold what the change is about as it
+ was and as it is: what was made has only `after`, what is gone only `before`.
+ They hold what decides access, such as a person's admin mark and their identity
+ provider's groups, a key's expiry and [limits](environments-and-keys.md#narrower-keys),
+ or a budget's limit and window. They never hold a password, a key's secret or
+ its hash, a link, a client secret or any of a connector's `config`, and they
+ leave out when something was last used and what was spent. A group shows how
+ many are in it, not who. A long list is cut, with a note of how many were left
+-out, and a state over 16 KiB is replaced by its size. Some records have neither,
++out; a person's identity provider groups are cut only past about 14 KB, which is
++a few hundred groups. A state over 16 KiB is replaced by its size. Some records
++have neither,
+ because `details` says it all: joining a group, getting a level, and what
+ happens to a local account's password and links.
+ 
+ **Connectors.** They live at Dex, so a connector's record is written once Dex
+-has taken the change, through [the queue](#when-records-are-lost). `before` is
++has taken the change, or [may have](#when-records-are-lost), through the queue.
++`before` is
+ what Dex had, so Sekisho asks Dex first, and changes nothing if it can't be
+ asked. A record shows a connector's ID, type and name. Because the `config`
+ isn't shown, an update that changed only a client secret would look like no
+ change: `config_replaced` is `true` on every update, and nothing of the
+ `config` is kept.
+ 
+ **What changes nothing is not recorded:** disabling someone who is disabled,
+ revoking a revoked key, adding someone to a group they are in, giving a level
+ that is already held, asking for a tool again, or saving the same description.
+ Nor is a change that is refused or that fails. (Deleting or resetting a local
+ account is recorded each time.)
+ 
+ ## What a record holds
+ 
+ This is for the events above. Model, MCP and agent calls have records of their
+ own, described below.
+ 
+ - When it happened, the event, the reason, and the outcome (`failure` for a
+-  refusal).
++  refusal, `unknown` for a change Dex [never answered
++  for](#when-records-are-lost)).
+ - Who: a person or an agent, with their ID and their name or email as they
+   were, and who was behind an agent (the person acting as it, or its key's
+   creator). Otherwise `anonymous`: a token that doesn't verify names nobody,
+   and only its `kid` is kept. An agent key's secret presented wrongly names
+   nobody either.
+ - The credential's kind and public ID: a key's ID, a session's ID or a
+   token's ID. A key ID Sekisho never issued is not kept.
+ - The environment asked for, if one has that name.
+ - The client's address, behind the
+   [proxies you trust](running.md#settings), the `User-Agent`, the coding tool
+@@ -291,20 +295,31 @@ batch is tried again for 30 seconds and then dropped; a record that finds the
+ queue full is dropped at once. Each loss is counted and logged, and once the
+ database answers, an `audit.records_lost` record says how many.
+ 
+ What changes something is different: a sign-in, a session, an approval or a
+ connected account, and each of the [changes](#changes) above, is saved
+ together with its record, or not at all. If the
+ record can't be written, the change isn't made. The exceptions are
+ `token.delegated_issued`, a device that is turned down or refused, and a
+ change to a connector, which go through the queue.
+ 
++Connectors and local accounts' passwords are kept by Dex, which has no part in
++that. Sekisho finishes the change and its record even if whoever asked for it
++hangs up (only `/setup`, for the first admin, can stop halfway, and is then
++done again). If Dex may have made the change but never answered, the caller gets a
++503 and the record of a connector's change, or of a password set with a setup
++link, has the outcome `unknown`: its `after` is then what was asked for. After
++an `unknown` deletion of a connector nobody's sessions are ended, since it may
++still be there. An admin's reset or deletion of a password that Dex didn't
++answer for has no record until it is tried again and works. What Dex refused,
++or was never reached for, changed nothing and has no record.
++
+ MCP and agent calls go through the same queue. An MCP call is recorded when it
+ ends, so a replica that is killed in the middle of one leaves no record of it;
+ of a call to an agent it leaves the first record and no `agent.call_ended`.
+ 
+ Model calls don't go through this queue: they are saved with their charge,
+ and lost only [with it](budgets-and-spend.md#how-a-request-is-charged).
+ 
+ ## Model calls
+ 
+ A model request that is let through is one record of its own kind: who made

@@ -2877,7 +2877,13 @@ migrations **(our call** on the libraries).
     someone an admin; so are the ways to become an admin outside the API
     (the first setup, a setup link, `sekisho admin-link`). Connectors live
     at Dex, so their records go through the bounded writer once Dex has
-    answered, and say that the config was replaced, never what it holds.
+    answered, and say that the config was replaced, never what it holds;
+    when Dex may have made the change but never answered, the record's
+    outcome is `unknown` (after Task 9's review). A person's identity
+    provider groups get about 14 KiB in a state, not a list's usual 2 KiB,
+    so the group that made someone an admin isn't cut off (same review).
+    One exception to "nothing changed, no record": deleting a local account
+    again is recorded again, so a retry after a database failure is.
     The use of an agent's key, of a delegated token and of an agent is in
     the call records, so its log lines drop to `debug`.
 - Prompt and response contents are not recorded in release 1.
