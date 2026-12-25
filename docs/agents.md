@@ -131,7 +131,7 @@ agent, and the refusal is [recorded](audit.md)) until grants are revoked, the ke
 whose limits make a list that large gets `limits_too_large`. The list is never cut.
 
 Each request, approval, refusal, revocation and stale grant is an
-[audit event](#audit).
+[audit record](#audit).
 
 ## The routes
 
@@ -229,11 +229,11 @@ person as `act.sub`.
   the agent's own [budgets](#budgets), whether they cover all environments or
   only this one, and the environment's; a person's budget doesn't see it. There
   is no key, so no key limits apply.
-- **The audit log names both.** Issuing a token is an [audit record](audit.md),
-  `token.delegated_issued`, and each request writes a `delegated_token.used`
-  line to the server's log. Both have the agent, the person, the session, the
-  environment and the token's `jti`, which ties each use to its issue. Never
-  the token.
+- **The audit records name both.** Issuing a token is an [audit record](audit.md),
+  `token.delegated_issued`, and each model call and MCP tool call has its own
+  record, which names the agent, the person behind it and the token's `jti`. At
+  its `debug` level the server's log has a `delegated_token.used` line for each
+  request too. Never the token.
 - **Everyone acting as the agent is the agent.** People who act as it, and its
   own keys, share its conversations and A2A contexts: they can read and
   continue one another's `ask_*` tasks. Separate work is separate agents.
@@ -286,26 +286,33 @@ may not use themselves, when a key of the agent is in one.
 
 ## Audit
 
-Each tool request (`tool_grant.requested`), approval (`tool_grant.approved`),
-refusal (`tool_grant.refused`), revocation (`tool_grant.revoked`), grant found
-stale (`tool_grant.stale`, for an MCP tool or an A2A agent's `*`, once when it goes stale)
-and tool first seen read-only (`tool.first_seen_read_only`, which names the entry and the tool only) is one too, naming the entry, and the agent and the tool where they apply and, for a decision, who made it; no event holds a header or a
-credential. A repeated request, an approval of a grant that is approved and fresh, and a revocation of one that is gone write nothing.
-A failed probe (`tool_probe.failed`) is an [audit record](audit.md#what-is-recorded) in the
-database, naming the server, with one word for why; the server's log says more in a warning.
+Each change to an agent is an [audit record](audit.md#changes) about the agent,
+saved with the change: making it, its description, its A2A link, disabling and
+enabling it, a level given or taken, joining or leaving a group, and its keys
+being made, rotated, suspended, resumed or revoked. A record says who made the
+change and what the agent, the key or the grant was before and after. The
+record of a budget on an agent is about the budget, and names the agent in its
+`details`.
 
-Each grant, take, disable, enable, link change, description change, budget
-change, key suspend or resume, and each time an agent joins or leaves a group
-(`agent_group.joined`, `agent_group.left`, with the actor, the group and the
-agent) is written to the server's log as an event with target `audit`
-(`agent_access.granted`, `agent_access.taken`, `agent.created`,
-`agent.disabled`, `agent.enabled`, and so on), naming the actor, the agent and,
-for a level, its subject. Only a change is an event: a grant that was already
-held, a take of one that wasn't, the same link or description again, a key
-suspended that already was, and a group an agent is already in write nothing.
-People joining or leaving groups write no event. No event holds a token or a
-secret. Key creation, rotation and revocation are written by the store as
-[described](environments-and-keys.md#keys-an-agent-owns).
+So is each tool request (`tool_grant.requested`), approval
+(`tool_grant.approved`), refusal (`tool_grant.refused`) and revocation
+(`tool_grant.revoked`), and a grant found stale (`tool_grant.stale`, for an MCP
+tool or an A2A agent's `*`, once when it goes stale and again if its server
+then moves). Each names the entry, the
+tool, who asked and the grant's ID, by which the
+[records of calls](audit.md#mcp-and-agent-calls) name it too. Tools first seen
+read-only (`tool.first_seen_read_only`) are one record for each check of a
+server, about the server.
+
+Only a change is recorded: a level that was already held, a take of one that
+wasn't, the same link or description again, a key suspended that already was, a
+group an agent is already in, a repeated request, an approval of a grant that
+is approved and fresh, and a refusal of one already refused write nothing. No
+record holds a token, a secret or a header.
+
+A failed probe (`tool_probe.failed`) is an [audit record](audit.md#what-is-recorded)
+too, naming the server, with one word for why; the server's log says more in a
+warning.
 
 ## On the command line
 

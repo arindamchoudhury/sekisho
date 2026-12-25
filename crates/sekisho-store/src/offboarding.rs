@@ -5,9 +5,10 @@
 
 use sekisho_catalog::names::SourceName;
 use sekisho_core::agents::Subject;
-use sekisho_core::audit::AuditContext;
+use sekisho_core::audit::{AuditContext, listed};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::{AgentName, EnvName};
+use serde_json::json;
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -17,8 +18,11 @@ use std::collections::BTreeSet;
 use sekisho_core::agents::AgentLevel;
 
 use crate::agents::grants_by_agent;
+use crate::audit::change::{HandedOverRecord, change_event, entry_path, who};
+use crate::audit::record_many;
 use crate::catalog::{EntryKey, entry_kind, entry_name, source_name};
 use crate::error::{FieldError, bad_column};
+use crate::keys::about_keys;
 use crate::notify::{ChangeKind, notify};
 use crate::sessions::end_user_sessions;
 use crate::users::{accesses, agent_cannot};
@@ -85,13 +89,13 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         // Users are locked before environments and keys everywhere, in ID
         // order, so concurrent saves and offboardings can't deadlock.
-        let mut ids = vec![*user];
-        ids.extend(new_owner.filter(|n| n != user));
+        let mut named = vec![*user];
+        named.extend(new_owner.filter(|n| n != user));
         let people: Vec<(Uuid, Option<String>, bool, bool)> = sqlx::query_as(
             "select id, dex_subject, disabled_at is not null, kind = 'agent' from users \
              where id = any($1) order by id for update",
         )
-        .bind(&ids)
+        .bind(&named)
         .fetch_all(&mut *tx)
         .await?;
         let this = people
@@ -193,6 +197,7 @@ impl Store {
         }
 
         let covers = agent_covers(&mut tx, user).await?;
+        let was_disabled = this.2;
         sqlx::query("update users set disabled_at = coalesce(disabled_at, $2) where id = $1")
             .bind(user)
             .bind(now)
@@ -213,10 +218,10 @@ impl Store {
         .await?;
         // The agents' keys they made: revoked for good (D336), so a person
         // who returns doesn't revive the copy of a secret they made.
-        let agent_keys: Vec<(String, String, String)> = sqlx::query_as(
-            "update env_keys k set revoked_at = $2 from agents a, environments e \
+        let agent_keys: Vec<(String, String)> = sqlx::query_as(
+            "update env_keys k set revoked_at = $2 from agents a \
              where k.created_by = $1 and k.revoked_at is null and a.id = k.owner_id \
-             and e.id = k.environment_id returning k.id, a.name, e.name",
+             returning k.id, a.name",
         )
         .bind(user)
         .bind(now)
@@ -268,14 +273,59 @@ impl Store {
         if !handed.is_empty() {
             notify(&mut tx, ChangeKind::Environments).await?;
         }
+        let ids: Vec<String> = revoked
+            .iter()
+            .chain(agent_keys.iter().map(|(id, _)| id))
+            .cloned()
+            .collect();
+        let keys = about_keys(&mut tx, &ids).await?;
+        let mut events: Vec<_> = keys
+            .iter()
+            .map(|key| key.revoked(ctx, "offboarded", now))
+            .collect();
+        // Everything they owned went to the new owner, or they owned nothing.
+        let entries: Vec<String> = handed_entries.iter().map(entry_path).collect();
+        let sources: Vec<String> = added_sources.iter().map(ToString::to_string).collect();
+        let handed_any =
+            !handed.is_empty() || !entries.is_empty() || !sources.is_empty() || git_mode;
+        if !was_disabled || ended_sessions > 0 || !events.is_empty() || handed_any {
+            let after = HandedOverRecord {
+                environments: listed(&handed),
+                entries: listed(&entries),
+                sources: listed(&sources),
+                git_mode,
+            };
+            let known = who(&mut tx, &named).await?;
+            let person = known.get(user).ok_or(StoreError::NotFound)?;
+            let new_owner = new_owner.and_then(|id| known.get(&id));
+            let event = change_event(
+                ctx,
+                "user.offboarded",
+                person.target(),
+                None,
+                Some(&after),
+                now,
+            )
+            .with_details(json!({
+                "new_owner": new_owner.map(|who| who.id),
+                "new_owner_email": new_owner.map(|who| &who.name),
+                "environments": handed.len(),
+                "entries": entries.len(),
+                "sources": sources.len(),
+                "revoked_keys": revoked.len(),
+                "revoked_agent_keys": agent_keys.len(),
+                "ended_sessions": ended_sessions,
+            }));
+            events.push(event);
+        }
+        record_many(&mut tx, &events).await?;
         tx.commit().await?;
         let mut agent_keys = agent_keys
             .into_iter()
-            .map(|(key, agent, environment)| {
+            .map(|(key, agent)| {
                 let id = EnvKeyId::parse(&key).ok_or_else(|| bad_column("key id", &key))?;
                 let name =
                     AgentName::parse(&agent).map_err(|_| bad_column("agent name", &agent))?;
-                crate::agent_keys::audit_revoked(&agent, &id, *user, &environment, "offboarded");
                 Ok((id, name))
             })
             .collect::<Result<Vec<_>>>()?;

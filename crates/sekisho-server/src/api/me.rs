@@ -6,6 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use sekisho_core::access::can_use;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_store::{BudgetScope, FieldError, StoreError};
@@ -113,6 +114,7 @@ pub(super) fn not_usable(environment: &str) -> ApiError {
 pub async fn create_key(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     ApiJson(body): ApiJson<NewKeyBody>,
 ) -> Result<(StatusCode, Json<CreatedKeyBody>), ApiError> {
     let Ok(environment) = EnvName::parse(&body.environment) else {
@@ -128,6 +130,7 @@ pub async fn create_key(
             body.expires_at,
             body.personal_connections,
             &limits,
+            &ctx,
         )
         .await;
     let (key, token) = match made {
@@ -158,6 +161,7 @@ pub async fn create_key(
 pub async fn act(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((id, action)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let id = EnvKeyId::parse(&id).ok_or(ApiError::NotFound)?;
@@ -167,9 +171,9 @@ pub async fn act(
         _ => return Err(ApiError::NotFound),
     }
     match action.as_str() {
-        "suspend" => store.set_suspended_by_owner(&id, true).await?,
-        "resume" => store.set_suspended_by_owner(&id, false).await?,
-        "revoke" => store.revoke_key(&id).await?,
+        "suspend" => store.set_suspended_by_owner(&id, true, &ctx).await?,
+        "resume" => store.set_suspended_by_owner(&id, false, &ctx).await?,
+        "revoke" => store.revoke_key(&id, &ctx).await?,
         _ => return Err(ApiError::NotFound),
     }
     Ok(StatusCode::NO_CONTENT)

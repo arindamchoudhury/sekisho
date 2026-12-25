@@ -2,19 +2,21 @@ use std::collections::HashMap;
 
 use sekisho_core::access::{Access, can_use};
 use sekisho_core::agents::AccessGrant;
+use sekisho_core::audit::{AuditContext, AuditEvent, EnvRef};
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::key_limits::KeyLimits;
 use sekisho_core::keys::{EnvKeyId, KeyState, effective_state, generate_key, with_access};
 use sekisho_core::names::{EnvName, ModelName};
 use sekisho_core::session_token::PublicKey;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::agent_keys;
 use crate::agents::grants_by_agent;
+use crate::audit::change::{KeyRecord, Who, change_event, who};
+use crate::audit::record;
 use crate::error::{FieldError, bad_column, check, check_label, violates};
 use crate::key_limits::{self, LimitsSpec};
 use crate::mcp::{
@@ -127,7 +129,7 @@ pub struct AuthSnapshot {
 /// Expands to the key query up to its filter.
 macro_rules! select_keys {
     () => {
-        "select k.id, e.name as environment, e.access_groups, k.owner_id, k.name, k.expires_at, \
+        "select k.id, k.environment_id, e.name as environment, e.access_groups, k.owner_id, k.name, k.expires_at, \
          k.suspended, k.suspended_by_admin, k.revoked_at, k.created_at, k.secret_sha256, \
          k.personal_connections, k.created_by, k.models, k.entries, k.tools_limited \
          from env_keys k join environments e on e.id = k.environment_id"
@@ -223,9 +225,143 @@ pub(crate) async fn read_key(conn: &mut PgConnection, id: &EnvKeyId) -> Result<E
         .ok_or(StoreError::NotFound)
 }
 
-/// A key's `revoked_at`, `created_by`, its agent's name if an agent owns it,
-/// and its environment's name: what revoking it audits.
-type RevokeRow = (Option<OffsetDateTime>, Option<Uuid>, Option<String>, String);
+/// What a change to a key records: whose it is, who made it, and the key as
+/// it stands.
+pub(crate) struct KeyAbout {
+    pub id: String,
+    pub name: String,
+    /// The person or the agent the key belongs to, whom the record is about.
+    pub owner: Who,
+    /// For an agent's key, the person who made it.
+    pub creator: Option<Who>,
+    pub expires_at: Option<OffsetDateTime>,
+    environment: EnvRef,
+    pub state: KeyRecord,
+}
+
+/// What happens to a key: a person's is recorded as `key.*`, an agent's as
+/// `agent_key.*`.
+#[derive(Clone, Copy)]
+pub(crate) enum KeyChange {
+    Created,
+    Suspended,
+    Resumed,
+    Revoked,
+    Rotated,
+}
+
+impl KeyAbout {
+    /// The record of `change`, made by `ctx`, with `before` as the key was
+    /// and `extra` beside what every key's record says.
+    pub fn event(
+        &self,
+        ctx: &AuditContext,
+        change: KeyChange,
+        before: Option<&KeyRecord>,
+        extra: Value,
+        now: OffsetDateTime,
+    ) -> AuditEvent {
+        let agent = self.owner.agent;
+        let name = match change {
+            KeyChange::Created if agent => "agent_key.created",
+            KeyChange::Created => "key.created",
+            KeyChange::Suspended if agent => "agent_key.suspended",
+            KeyChange::Suspended => "key.suspended",
+            KeyChange::Resumed if agent => "agent_key.resumed",
+            KeyChange::Resumed => "key.resumed",
+            KeyChange::Revoked if agent => "agent_key.revoked",
+            KeyChange::Revoked => "key.revoked",
+            // Only an agent's key is rotated.
+            KeyChange::Rotated => "agent_key.rotated",
+        };
+        let mut details = serde_json::Map::new();
+        details.insert("key_id".into(), self.id.as_str().into());
+        details.insert("key_name".into(), self.name.as_str().into());
+        if let Some(creator) = &self.creator {
+            details.insert("created_by".into(), creator.id.to_string().into());
+            details.insert("creator".into(), creator.name.as_str().into());
+        }
+        if let Value::Object(extra) = extra {
+            details.extend(extra);
+        }
+        change_event(
+            ctx,
+            name,
+            self.owner.target(),
+            before,
+            Some(&self.state),
+            now,
+        )
+        .with_environment(self.environment.clone())
+        .with_details(Value::Object(details))
+    }
+
+    /// The record of its revocation, for `reason`, once it is revoked.
+    pub fn revoked(
+        &self,
+        ctx: &AuditContext,
+        reason: &'static str,
+        now: OffsetDateTime,
+    ) -> AuditEvent {
+        let before = KeyRecord {
+            revoked: false,
+            ..self.state.clone()
+        };
+        self.event(ctx, KeyChange::Revoked, Some(&before), Value::Null, now)
+            .with_reason(reason)
+    }
+}
+
+/// The keys as they stand on `conn`, for their records.
+pub(crate) async fn about_keys(conn: &mut PgConnection, ids: &[String]) -> Result<Vec<KeyAbout>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(concat!(
+        select_keys!(),
+        " where k.id = any($1) order by k.created_at, k.id"
+    ))
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut keys = Vec::with_capacity(rows.len());
+    let mut environments: Vec<Uuid> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        keys.push(from_row(row)?.key);
+        environments.push(row.try_get("environment_id")?);
+    }
+    key_limits::fill_tools(conn, keys.iter_mut()).await?;
+    let limits = key_limits::views_in(conn, &keys).await?;
+    let mut people: Vec<Uuid> = keys.iter().map(|k| k.owner).collect();
+    people.extend(keys.iter().filter_map(|k| k.creator));
+    let known = who(conn, &people).await?;
+    keys.iter()
+        .zip(&limits)
+        .zip(environments)
+        .map(|((key, limits), environment)| {
+            Ok(KeyAbout {
+                id: key.id.to_string(),
+                name: key.name.clone(),
+                owner: known.get(&key.owner).cloned().ok_or(StoreError::NotFound)?,
+                creator: key.creator.and_then(|id| known.get(&id).cloned()),
+                expires_at: key.expires_at,
+                environment: EnvRef {
+                    id: environment,
+                    name: key.environment.to_string(),
+                },
+                state: KeyRecord::new(key, limits),
+            })
+        })
+        .collect()
+}
+
+/// [`about_keys`] for one key.
+pub(crate) async fn about_key(conn: &mut PgConnection, id: &EnvKeyId) -> Result<KeyAbout> {
+    about_keys(conn, &[id.to_string()])
+        .await?
+        .pop()
+        .ok_or(StoreError::NotFound)
+}
 
 /// An environment's ID, name, access groups, owner and labels.
 type EnvironmentRow = (Uuid, String, Vec<String>, Option<Uuid>, Value);
@@ -240,8 +376,9 @@ impl Store {
         owner: Uuid,
         name: &str,
         expires_at: Option<OffsetDateTime>,
+        ctx: &AuditContext,
     ) -> Result<(EnvKey, String)> {
-        self.create_key_with(environment, owner, name, expires_at, false)
+        self.create_key_with(environment, owner, name, expires_at, false, ctx)
             .await
     }
 
@@ -254,6 +391,7 @@ impl Store {
         name: &str,
         expires_at: Option<OffsetDateTime>,
         personal_connections: bool,
+        ctx: &AuditContext,
     ) -> Result<(EnvKey, String)> {
         self.create_key_inner(
             environment,
@@ -262,10 +400,12 @@ impl Store {
             expires_at,
             personal_connections,
             &LimitsSpec::default(),
+            ctx,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_key_inner(
         &self,
         environment: &EnvName,
@@ -274,6 +414,7 @@ impl Store {
         expires_at: Option<OffsetDateTime>,
         personal_connections: bool,
         limits: &LimitsSpec,
+        ctx: &AuditContext,
     ) -> Result<(EnvKey, String)> {
         check(validate(name, expires_at))?;
         let mut tx = self.pool.begin().await?;
@@ -358,6 +499,11 @@ impl Store {
             .await?
             .pop()
             .ok_or(StoreError::NotFound)?;
+        let extra = json!({ "personal_connections": personal_connections });
+        let now = OffsetDateTime::now_utc();
+        let made = about_key(&mut tx, &key.id).await?;
+        let event = made.event(ctx, KeyChange::Created, None, extra, now);
+        record(&mut tx, &event).await?;
         tx.commit().await?;
         Ok((key, generated.token))
     }
@@ -520,25 +666,43 @@ impl Store {
     /// An admin suspends or resumes a key. An admin's suspension holds
     /// against the key's owner ([`Store::set_suspended_by_owner`]). A revoked
     /// key stays revoked: `Conflict("revoked")`.
-    pub async fn set_suspended(&self, id: &EnvKeyId, suspended: bool) -> Result<()> {
-        self.suspend(id, suspended, true).await
+    pub async fn set_suspended(
+        &self,
+        id: &EnvKeyId,
+        suspended: bool,
+        ctx: &AuditContext,
+    ) -> Result<()> {
+        self.suspend(id, suspended, true, ctx).await
     }
 
     /// The key's owner suspends or resumes it. A key an admin suspended stays
     /// suspended: `Conflict`.
-    pub async fn set_suspended_by_owner(&self, id: &EnvKeyId, suspended: bool) -> Result<()> {
-        self.suspend(id, suspended, false).await
+    pub async fn set_suspended_by_owner(
+        &self,
+        id: &EnvKeyId,
+        suspended: bool,
+        ctx: &AuditContext,
+    ) -> Result<()> {
+        self.suspend(id, suspended, false, ctx).await
     }
 
-    async fn suspend(&self, id: &EnvKeyId, suspended: bool, by_admin: bool) -> Result<()> {
+    async fn suspend(
+        &self,
+        id: &EnvKeyId,
+        suspended: bool,
+        by_admin: bool,
+        ctx: &AuditContext,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let (revoked_at, admin_suspended): (Option<OffsetDateTime>, bool) = sqlx::query_as(
-            "select revoked_at, suspended_by_admin from env_keys where id = $1 for update",
-        )
-        .bind(id.as_str())
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(StoreError::NotFound)?;
+        let (revoked_at, was_suspended, admin_suspended): (Option<OffsetDateTime>, bool, bool) =
+            sqlx::query_as(
+                "select revoked_at, suspended, suspended_by_admin from env_keys \
+                 where id = $1 for update",
+            )
+            .bind(id.as_str())
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(StoreError::NotFound)?;
         if revoked_at.is_some() {
             return Err(StoreError::Conflict("revoked".into()));
         }
@@ -549,39 +713,55 @@ impl Store {
         }
         // An admin's suspension is kept when the owner suspends the key too.
         let by_admin_now = if by_admin { suspended } else { admin_suspended };
+        if (suspended, by_admin_now) == (was_suspended, admin_suspended) {
+            return Ok(());
+        }
         sqlx::query("update env_keys set suspended = $2, suspended_by_admin = $3 where id = $1")
             .bind(id.as_str())
             .bind(suspended)
             .bind(by_admin_now)
             .execute(&mut *tx)
             .await?;
+        let key = about_key(&mut tx, id).await?;
+        let before = KeyRecord {
+            suspended: was_suspended,
+            suspended_by_admin: admin_suspended,
+            ..key.state.clone()
+        };
+        let change = if suspended {
+            KeyChange::Suspended
+        } else {
+            KeyChange::Resumed
+        };
+        let extra = json!({ "by_admin": by_admin });
+        let now = OffsetDateTime::now_utc();
+        record(&mut tx, &key.event(ctx, change, Some(&before), extra, now)).await?;
         notify(&mut tx, ChangeKind::Keys).await?;
         tx.commit().await?;
         Ok(())
     }
 
-    /// Revokes a key for good. Revoking again keeps the first time. The
-    /// revocation of an agent's key is audited (D345).
-    pub async fn revoke_key(&self, id: &EnvKeyId) -> Result<()> {
+    /// Revokes a key for good. Revoking again changes nothing.
+    pub async fn revoke_key(&self, id: &EnvKeyId, ctx: &AuditContext) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let found: Option<RevokeRow> = sqlx::query_as(
-            "select k.revoked_at, k.created_by, a.name, e.name \
-                 from env_keys k join environments e on e.id = k.environment_id \
-                 left join agents a on a.id = k.owner_id where k.id = $1 for update of k",
-        )
-        .bind(id.as_str())
-        .fetch_optional(&mut *tx)
-        .await?;
-        let (revoked_at, creator, agent, environment) = found.ok_or(StoreError::NotFound)?;
-        sqlx::query("update env_keys set revoked_at = coalesce(revoked_at, now()) where id = $1")
+        let revoked_at: Option<OffsetDateTime> =
+            sqlx::query_scalar("select revoked_at from env_keys where id = $1 for update")
+                .bind(id.as_str())
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(StoreError::NotFound)?;
+        if revoked_at.is_some() {
+            return Ok(());
+        }
+        sqlx::query("update env_keys set revoked_at = now() where id = $1")
             .bind(id.as_str())
             .execute(&mut *tx)
             .await?;
+        let key = about_key(&mut tx, id).await?;
+        let now = OffsetDateTime::now_utc();
+        record(&mut tx, &key.revoked(ctx, "revoked", now)).await?;
         notify(&mut tx, ChangeKind::Keys).await?;
         tx.commit().await?;
-        if let (None, Some(creator), Some(agent)) = (revoked_at, creator, agent) {
-            agent_keys::audit_revoked(&agent, id, creator, &environment, "revoked");
-        }
         Ok(())
     }
 }

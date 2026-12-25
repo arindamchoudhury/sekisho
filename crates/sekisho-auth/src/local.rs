@@ -12,11 +12,11 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
-use sekisho_core::audit::AuditContext;
+use sekisho_core::audit::{AuditContext, Outcome, Target};
 use sekisho_core::keys::verify_secret;
-use sekisho_store::{Store, StoreError, User};
+use sekisho_store::{AdminVia, SetupClaim, Store, StoreError, User};
 use time::OffsetDateTime;
 use tokio::time::timeout;
 use tracing::{error, info, warn};
@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::AuthState;
 use crate::dex::{DEX_TIMEOUT, DexError, DexPassword};
 use crate::pages::{self, alert, escape, field};
+use crate::refusals::visitor;
 use crate::tokens::form as form_params;
 
 /// The shortest password, in characters: NIST SP 800-63B-4's minimum for a
@@ -155,11 +156,9 @@ fn setup_url(public_url: &Url, token: &str) -> Url {
 
 /// A Dex call with Dex's timeout.
 async fn dex_call<T>(call: impl Future<Output = Result<T, DexError>>) -> Result<T, DexError> {
-    timeout(DEX_TIMEOUT, call).await.unwrap_or_else(|_| {
-        Err(DexError::Unreachable(
-            "Dex didn't answer in time".to_owned(),
-        ))
-    })
+    timeout(DEX_TIMEOUT, call)
+        .await
+        .unwrap_or_else(|_| Err(DexError::NoAnswer("gRPC call timed out".to_owned())))
 }
 
 /// Runs `work` on a task of its own, so a caller that hangs up can't leave
@@ -187,11 +186,11 @@ pub async fn invite(
     state: &AuthState,
     email: &str,
     name: &str,
+    ctx: &AuditContext,
 ) -> Result<(User, SetupLink), LocalError> {
-    let user = state.store.create_local_user(email, name).await?;
-    let (token, expires_at) = state
+    let (user, token, expires_at) = state
         .store
-        .create_setup_link(user.id, false, state.now())
+        .create_invited_account(email, name, state.now(), ctx)
         .await?;
     info!(user = %user.id, "invited a local account");
     let link = SetupLink {
@@ -213,14 +212,10 @@ pub async fn reset(
     on_task(async move {
         let user = local_account(&state.store, &id).await?;
         dex_call(state.dex.delete_password(&user.email)).await?;
-        let now = state.now();
-        // Sessions before the Dex token, as everywhere.
-        state
+        let (token, expires_at) = state
             .store
-            .end_user_sessions(&id, "password_reset", now, &ctx)
+            .reset_local_account(&id, state.now(), &ctx)
             .await?;
-        state.store.delete_dex_token(&id).await?;
-        let (token, expires_at) = state.store.create_setup_link(id, false, now).await?;
         info!(user = %id, "reset a local account's password");
         Ok(SetupLink {
             url: setup_url(&state.public_url, &token),
@@ -239,7 +234,7 @@ pub async fn delete(state: &AuthState, user: &Uuid, ctx: &AuditContext) -> Resul
         dex_call(state.dex.delete_password(&user.email)).await?;
         state
             .store
-            .set_disabled(&id, true, state.now(), &ctx)
+            .delete_local_account(&id, state.now(), &ctx)
             .await?;
         info!(user = %id, "deleted a local account");
         Ok(())
@@ -256,11 +251,12 @@ pub async fn admin_link(
     email: &str,
     now: OffsetDateTime,
 ) -> Result<SetupLink, StoreError> {
+    let ctx = AuditContext::system();
     let user = match store.local_user_by_email(email).await? {
         Some(user) => user,
         None => {
             let name = email.trim().split('@').next().unwrap_or_default();
-            match store.create_local_user(email, name).await {
+            match store.create_local_user(email, name, &ctx).await {
                 Ok(user) => user,
                 // Made meanwhile.
                 Err(StoreError::Conflict(_)) => store
@@ -272,12 +268,9 @@ pub async fn admin_link(
         }
     };
     if user.disabled_at.is_some() {
-        // Enabling ends nothing, so it has nothing to record here.
-        store
-            .set_disabled(&user.id, false, now, &AuditContext::system())
-            .await?;
+        store.set_disabled(&user.id, false, now, &ctx).await?;
     }
-    let (token, expires_at) = store.create_setup_link(user.id, true, now).await?;
+    let (token, expires_at) = store.create_setup_link(user.id, true, now, &ctx).await?;
     info!(user = %user.id, "made an admin setup link");
     Ok(SetupLink {
         url: setup_url(public_url, &token),
@@ -320,7 +313,7 @@ fn password_problem(password: &str, confirm: &str, email: &str, name: &str) -> O
 fn dex_failed(e: &DexError) -> (StatusCode, &'static str) {
     warn!(error = %e, "Dex didn't take a local account's password");
     match e {
-        DexError::Unavailable(_) | DexError::Unreachable(_) => (
+        DexError::Unavailable(_) | DexError::Unreachable(_) | DexError::NoAnswer(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             "The sign-in service can't be reached right now. Try again in a minute.",
         ),
@@ -333,6 +326,10 @@ fn dex_failed(e: &DexError) -> (StatusCode, &'static str) {
 
 fn store_failed(e: &StoreError) -> Response {
     error!(error = %e, "the store failed on a setup page");
+    unfinished()
+}
+
+fn unfinished() -> Response {
     pages::error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "Something went wrong",
@@ -405,6 +402,7 @@ pub(crate) async fn set_link_password(
     State(state): State<AuthState>,
     Path(token): Path<String>,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
     let claim = match state.store.claim_setup_link(&token, state.now()).await {
@@ -433,15 +431,17 @@ pub(crate) async fn set_link_password(
             Some(&problem),
         );
     }
-    if let Err(e) = put_password(&state, &user, password).await {
-        let (status, message) = dex_failed(&e);
-        return link_form(&state, &token, &user, status, Some(message));
-    }
-    if let Err(e) = claim.use_up(state.now()).await {
-        return store_failed(&e);
-    }
-    if make_admin && let Err(e) = state.store.set_admin(&user.id, true).await {
-        return store_failed(&e);
+    // Whoever holds the link, not the account's person: holding it proves
+    // nothing more.
+    let ctx = visitor(&state, &headers, &extensions);
+    match use_link(&state, claim, password.to_owned(), ctx).await {
+        Ok(()) => {}
+        Err(LocalError::Dex(e)) => {
+            let (status, message) = dex_failed(&e);
+            return link_form(&state, &token, &user, status, Some(message));
+        }
+        Err(LocalError::Store(e)) => return store_failed(&e),
+        Err(LocalError::NotLocal | LocalError::Interrupted) => return unfinished(),
     }
     info!(user = %user.id, admin = make_admin, "a local account's password was set");
     pages::page(
@@ -452,6 +452,43 @@ pub(crate) async fn set_link_password(
             escape(&user.email)
         ),
     )
+}
+
+/// The password to Dex, then the link used up and, if it makes one, the
+/// admin marked. If Dex may have taken a password it never answered for, that
+/// is recorded, as unknown, and the link still works.
+async fn use_link(
+    state: &AuthState,
+    claim: SetupClaim,
+    password: String,
+    ctx: AuditContext,
+) -> Result<(), LocalError> {
+    let state = state.clone();
+    on_task(async move {
+        let (user, make_admin) = (claim.user.clone(), claim.make_admin);
+        if let Err(e) = put_password(&state, &user, &password).await {
+            if matches!(e, DexError::NoAnswer(_)) {
+                let event = ctx
+                    .event("local_account.password_set", Outcome::Unknown, state.now())
+                    .with_target(Target {
+                        kind: "person",
+                        id: Some(user.id.to_string()),
+                        name: Some(user.email),
+                    });
+                state.audit.submit(event);
+            }
+            return Err(e.into());
+        }
+        claim.use_up(state.now(), &ctx).await?;
+        if make_admin {
+            state
+                .store
+                .set_admin(&user.id, true, AdminVia::SetupLink, &ctx)
+                .await?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 // ---- /setup
@@ -504,6 +541,7 @@ pub(crate) async fn setup_page(State(state): State<AuthState>) -> Response {
 pub(crate) async fn first_admin(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
     match state.store.setup_completed().await {
@@ -544,8 +582,10 @@ pub(crate) async fn first_admin(
     if let Some(problem) = password_problem(&password, &get("confirm"), &email, &name) {
         return form(StatusCode::BAD_REQUEST, &problem);
     }
+    // Whoever holds the bootstrap token: nobody has signed in yet.
+    let ctx = visitor(&state, &headers, &extensions);
     // A local account left by an earlier try (Dex was down) is used again.
-    let user = match state.store.create_local_user(&email, &name).await {
+    let user = match state.store.create_local_user(&email, &name, &ctx).await {
         Ok(user) => user,
         Err(StoreError::Conflict(_)) => match state.store.local_user_by_email(&email).await {
             Ok(Some(user)) => user,
@@ -568,14 +608,15 @@ pub(crate) async fn first_admin(
     }
     let now = state.now();
     if user.disabled_at.is_some()
-        && let Err(e) = state
-            .store
-            .set_disabled(&user.id, false, now, &AuditContext::system())
-            .await
+        && let Err(e) = state.store.set_disabled(&user.id, false, now, &ctx).await
     {
         return store_failed(&e);
     }
-    if let Err(e) = state.store.set_admin(&user.id, true).await {
+    if let Err(e) = state
+        .store
+        .set_admin(&user.id, true, AdminVia::Setup, &ctx)
+        .await
+    {
         return store_failed(&e);
     }
     match state.store.complete_setup(now).await {

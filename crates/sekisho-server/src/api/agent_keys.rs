@@ -11,6 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use sekisho_core::agents::{AGENT_KEY_MAX_LIFE, AgentLevel};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_store::StoreError;
@@ -102,6 +103,7 @@ fn refused(e: StoreError, environment: &str) -> ApiError {
 pub async fn create(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(name): Path<String>,
     ApiJson(body): ApiJson<NewAgentKeyBody>,
 ) -> Result<(StatusCode, Json<CreatedKeyBody>), ApiError> {
@@ -120,6 +122,7 @@ pub async fn create(
             &body.name,
             expiry(body.expires_at),
             &limits,
+            &ctx,
         )
         .await
         .map_err(|e| refused(e, &body.environment))?;
@@ -147,6 +150,7 @@ pub async fn create(
 pub async fn act(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((name, id, action)): Path<(String, String, String)>,
     body: axum::body::Bytes,
 ) -> Result<axum::response::Response, ApiError> {
@@ -159,36 +163,18 @@ pub async fn act(
         Some((key, _)) if key.owner == standing.agent.id => key,
         _ => return Err(ApiError::NotFound),
     };
-    let audit = |action: &'static str| {
-        tracing::info!(
-            target: "audit",
-            action,
-            actor = %caller.user.id,
-            agent = %standing.agent.name,
-            key = %id,
-            "an agent's key was changed"
-        );
-    };
     match action.as_str() {
         "suspend" | "resume" => {
             let suspended = action == "suspend";
             if caller.admin {
-                store.set_suspended(&id, suspended).await?;
+                store.set_suspended(&id, suspended, &ctx).await?;
             } else {
-                store.set_suspended_by_owner(&id, suspended).await?;
-            }
-            // Only a change is an event: the key as read above.
-            if key.suspended != suspended {
-                audit(if suspended {
-                    "agent_key.suspended"
-                } else {
-                    "agent_key.resumed"
-                });
+                store.set_suspended_by_owner(&id, suspended, &ctx).await?;
             }
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         "revoke" => {
-            store.revoke_key(&id).await?;
+            store.revoke_key(&id, &ctx).await?;
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         "rotate" => {
@@ -202,6 +188,7 @@ pub async fn act(
                     &body.name,
                     expiry(body.expires_at),
                     OffsetDateTime::now_utc(),
+                    &ctx,
                 )
                 .await
                 .map_err(|e| refused(e, &environment))?;

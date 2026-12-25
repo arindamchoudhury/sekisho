@@ -5,6 +5,7 @@
 mod common;
 
 use common::*;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_testkit::audit::AuditRow;
 use serde_json::json;
@@ -27,7 +28,7 @@ async fn a_non_admins_403_is_recorded() {
         (403, &json!("forbidden"))
     );
 
-    let rows = app.records_but_sessions().await;
+    let rows = app.records_but_changes().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let row = &rows[0];
     assert_eq!(row.event, "access.refused");
@@ -51,10 +52,13 @@ async fn a_presented_credential_refused_with_401_is_recorded() {
     let env = EnvName::parse("team").unwrap();
     let (key, token) = app
         .store
-        .create_key(&env, app.owner, "ci", None)
+        .create_key(&env, app.owner, "ci", None, &AuditContext::system())
         .await
         .unwrap();
-    app.store.revoke_key(&key.id).await.unwrap();
+    app.store
+        .revoke_key(&key.id, &AuditContext::system())
+        .await
+        .unwrap();
 
     // No credential at all is a sign-in prompt, not a refusal to record.
     let none = app.call("GET", "/api/v1/me/spend", None, None).await;
@@ -75,7 +79,7 @@ async fn a_presented_credential_refused_with_401_is_recorded() {
         .await;
     assert_eq!(gateway.status, 401);
 
-    let rows = app.records_but_sessions().await;
+    let rows = app.records_but_changes().await;
     let seen: Vec<_> = rows
         .iter()
         .map(|r| {
@@ -134,9 +138,11 @@ async fn a_handlers_403_is_recorded() {
         .await;
     assert_eq!(refused.status, 403, "{}", refused.text);
 
-    let rows = app.records_but_sessions().await;
+    let rows = app.records_but_changes().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     assert_eq!(rows[0].event, "access.refused");
     assert_eq!(rows[0].reason.as_deref(), Some("forbidden"));
     assert_eq!(rows[0].actor_id, Some(mia));
+    // What was refused is not a change.
+    assert!(app.events("agent.updated").await.is_empty());
 }

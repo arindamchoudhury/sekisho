@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::key_limits::{
     KeyLimits, MAX_TOOLS_HEADER, Reachable, reach, safe_tool_name, tools_header,
 };
@@ -218,12 +219,11 @@ pub(crate) async fn environments_listing(
 }
 
 /// What an edit of an environment's servers or toolkits that would take a
-/// live key's tools past the cap is told: how many keys, and the cap. It is
-/// audited too. The edit is refused whole, never cut (D338).
+/// live key's tools past the cap is told: how many keys, and the cap. The
+/// edit is refused whole, never cut (D338); a log line tells the operator.
 pub(crate) fn refused(over: &[Over]) -> String {
     for o in over {
         tracing::warn!(
-            target: "audit",
             action = "key_limits.refused",
             environment = %o.environment,
             keys = o.keys,
@@ -378,7 +378,6 @@ pub(crate) async fn resolve(
             .unwrap_or_default();
         if header_size(&limits, &servers) > MAX_TOOLS_HEADER {
             tracing::warn!(
-                target: "audit",
                 action = "key_limits.refused",
                 environment = %environment_name,
                 limit = %MAX_TOOLS_HEADER,
@@ -513,10 +512,109 @@ pub(crate) async fn fill_tools<'a>(
     Ok(())
 }
 
+/// Each key's limits as the API shows them, in order: see
+/// [`Store::limits_views`].
+pub(crate) async fn views_in(conn: &mut PgConnection, keys: &[EnvKey]) -> Result<Vec<LimitsView>> {
+    let mut views = Vec::with_capacity(keys.len());
+    // What each environment lists now, read once.
+    let mut listed: HashMap<EnvName, Vec<EntryKey>> = HashMap::new();
+    for key in keys {
+        if key.limits.entries.is_none() && key.limits.tools.is_none() {
+            continue;
+        }
+        if listed.contains_key(&key.environment) {
+            continue;
+        }
+        let id: Option<Uuid> = sqlx::query_scalar("select id from environments where name = $1")
+            .bind(key.environment.as_str())
+            .fetch_optional(&mut *conn)
+            .await?;
+        let now = match id {
+            Some(id) => listed_entries(conn, id).await?,
+            None => Vec::new(),
+        };
+        listed.insert(key.environment.clone(), now);
+    }
+    // How each entry the keys name is addressed.
+    let mut wanted: BTreeSet<Uuid> = BTreeSet::new();
+    for key in keys {
+        wanted.extend(key.limits.entries.iter().flatten());
+        wanted.extend(key.limits.tools.iter().flat_map(|t| t.keys()));
+    }
+    let wanted: Vec<Uuid> = wanted.into_iter().collect();
+    let rows: Vec<(Uuid, String, String, String, Option<OffsetDateTime>)> = sqlx::query_as(
+        "select e.id, e.kind, s.name, e.name, e.removed_at from catalog_entries e \
+         join catalog_sources s on s.id = e.source_id where e.id = any($1)",
+    )
+    .bind(&wanted)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut known: HashMap<Uuid, (EntryKey, bool)> = HashMap::new();
+    for (id, kind, source, name, removed_at) in rows {
+        let key = EntryKey {
+            kind: EntryKind::parse(&kind).ok_or_else(|| bad_column("entry kind", &kind))?,
+            source: SourceName::parse(&source).map_err(|_| bad_column("source", &source))?,
+            name: EntryName::parse(&name).map_err(|_| bad_column("entry name", &name))?,
+        };
+        known.insert(id, (key, removed_at.is_some()));
+    }
+    for key in keys {
+        let now = listed.get(&key.environment);
+        let shown = |id: &Uuid| -> (String, bool) {
+            match known.get(id) {
+                Some((entry, gone)) => (
+                    format!(
+                        "{}/{}/{}",
+                        entry.kind.path_segment(),
+                        entry.source,
+                        entry.name
+                    ),
+                    *gone || !now.is_some_and(|l| l.contains(entry)),
+                ),
+                None => (id.to_string(), true),
+            }
+        };
+        views.push(LimitsView {
+            models: key
+                .limits
+                .models
+                .as_ref()
+                .map(|m| m.iter().map(|m| m.as_str().to_owned()).collect()),
+            entries: key.limits.entries.as_ref().map(|ids| {
+                ids.iter()
+                    .map(|id| {
+                        let (entry, removed) = shown(id);
+                        LimitEntry { entry, removed }
+                    })
+                    .collect()
+            }),
+            tools: key.limits.tools.as_ref().map(|tools| {
+                let mut list: Vec<LimitTools> = tools
+                    .iter()
+                    .map(|(id, names)| {
+                        let (entry, removed) = shown(id);
+                        let mut names = names.clone();
+                        names.sort();
+                        LimitTools {
+                            entry,
+                            tools: names,
+                            removed,
+                        }
+                    })
+                    .collect();
+                list.sort_by(|a, b| a.entry.cmp(&b.entry));
+                list
+            }),
+        });
+    }
+    Ok(views)
+}
+
 impl Store {
     /// [`Store::create_key_with`] with limits (D337). The limits are checked
     /// against the environment's models, servers and agents, and the header
     /// they could ever make against the 64 KiB cap.
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_key_limited(
         &self,
         environment: &EnvName,
@@ -525,6 +623,7 @@ impl Store {
         expires_at: Option<OffsetDateTime>,
         personal_connections: bool,
         limits: &LimitsSpec,
+        ctx: &AuditContext,
     ) -> Result<(EnvKey, String)> {
         self.create_key_inner(
             environment,
@@ -533,12 +632,14 @@ impl Store {
             expires_at,
             personal_connections,
             limits,
+            ctx,
         )
         .await
     }
 
     /// An agent's key with limits: [`Store::create_agent_key`] and
     /// [`Store::create_key_limited`].
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_agent_key_limited(
         &self,
         agent: &AgentName,
@@ -547,107 +648,15 @@ impl Store {
         name: &str,
         expires_at: OffsetDateTime,
         limits: &LimitsSpec,
+        ctx: &AuditContext,
     ) -> Result<(EnvKey, String)> {
-        self.create_agent_key_inner(agent, environment, creator, name, expires_at, limits)
+        self.create_agent_key_inner(agent, environment, creator, name, expires_at, limits, ctx)
             .await
     }
 
     /// Each key's limits as the API shows them, in order.
     pub async fn limits_views(&self, keys: &[EnvKey]) -> Result<Vec<LimitsView>> {
         let mut conn = self.pool.acquire().await?;
-        let mut views = Vec::with_capacity(keys.len());
-        // What each environment lists now, read once.
-        let mut listed: HashMap<EnvName, Vec<EntryKey>> = HashMap::new();
-        for key in keys {
-            if key.limits.entries.is_none() && key.limits.tools.is_none() {
-                continue;
-            }
-            if listed.contains_key(&key.environment) {
-                continue;
-            }
-            let id: Option<Uuid> =
-                sqlx::query_scalar("select id from environments where name = $1")
-                    .bind(key.environment.as_str())
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            let now = match id {
-                Some(id) => listed_entries(&mut conn, id).await?,
-                None => Vec::new(),
-            };
-            listed.insert(key.environment.clone(), now);
-        }
-        // How each entry the keys name is addressed.
-        let mut wanted: BTreeSet<Uuid> = BTreeSet::new();
-        for key in keys {
-            wanted.extend(key.limits.entries.iter().flatten());
-            wanted.extend(key.limits.tools.iter().flat_map(|t| t.keys()));
-        }
-        let wanted: Vec<Uuid> = wanted.into_iter().collect();
-        let rows: Vec<(Uuid, String, String, String, Option<OffsetDateTime>)> = sqlx::query_as(
-            "select e.id, e.kind, s.name, e.name, e.removed_at from catalog_entries e \
-             join catalog_sources s on s.id = e.source_id where e.id = any($1)",
-        )
-        .bind(&wanted)
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut known: HashMap<Uuid, (EntryKey, bool)> = HashMap::new();
-        for (id, kind, source, name, removed_at) in rows {
-            let key = EntryKey {
-                kind: EntryKind::parse(&kind).ok_or_else(|| bad_column("entry kind", &kind))?,
-                source: SourceName::parse(&source).map_err(|_| bad_column("source", &source))?,
-                name: EntryName::parse(&name).map_err(|_| bad_column("entry name", &name))?,
-            };
-            known.insert(id, (key, removed_at.is_some()));
-        }
-        for key in keys {
-            let now = listed.get(&key.environment);
-            let shown = |id: &Uuid| -> (String, bool) {
-                match known.get(id) {
-                    Some((entry, gone)) => (
-                        format!(
-                            "{}/{}/{}",
-                            entry.kind.path_segment(),
-                            entry.source,
-                            entry.name
-                        ),
-                        *gone || !now.is_some_and(|l| l.contains(entry)),
-                    ),
-                    None => (id.to_string(), true),
-                }
-            };
-            views.push(LimitsView {
-                models: key
-                    .limits
-                    .models
-                    .as_ref()
-                    .map(|m| m.iter().map(|m| m.as_str().to_owned()).collect()),
-                entries: key.limits.entries.as_ref().map(|ids| {
-                    ids.iter()
-                        .map(|id| {
-                            let (entry, removed) = shown(id);
-                            LimitEntry { entry, removed }
-                        })
-                        .collect()
-                }),
-                tools: key.limits.tools.as_ref().map(|tools| {
-                    let mut list: Vec<LimitTools> = tools
-                        .iter()
-                        .map(|(id, names)| {
-                            let (entry, removed) = shown(id);
-                            let mut names = names.clone();
-                            names.sort();
-                            LimitTools {
-                                entry,
-                                tools: names,
-                                removed,
-                            }
-                        })
-                        .collect();
-                    list.sort_by(|a, b| a.entry.cmp(&b.entry));
-                    list
-                }),
-            });
-        }
-        Ok(views)
+        views_in(&mut conn, keys).await
     }
 }

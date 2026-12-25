@@ -181,6 +181,7 @@ async fn rig_waiting(tally_wait: Duration) -> Rig {
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -205,7 +206,12 @@ async fn rig_waiting(tally_wait: Duration) -> Rig {
                 calendar: true,
             },
         };
-        budgets.push(store.create_budget(budget).await.unwrap());
+        budgets.push(
+            store
+                .create_budget(budget, &AuditContext::system())
+                .await
+                .unwrap(),
+        );
     }
 
     let cache = AuthCache::load(
@@ -471,7 +477,10 @@ async fn always_ok_but_charges_only_known_keys() {
 #[tokio::test]
 async fn a_revoked_key_is_still_charged_for_its_last_request() {
     let mut rig = rig().await;
-    rig.store.revoke_key(&rig.key).await.unwrap();
+    rig.store
+        .revoke_key(&rig.key, &AuditContext::system())
+        .await
+        .unwrap();
     rig.rls
         .should_rate_limit(catalog((rig.key.as_str(), rig.person.as_str()), 4500))
         .await
@@ -2157,10 +2166,20 @@ async fn labels_are_kept_as_they_were() {
 async fn agent(rig: &Rig) -> (uuid::Uuid, uuid::Uuid) {
     let bob = sekisho_testkit::people::person(&rig.store, "bob@example.com", &["eng"]).await;
     let name = AgentName::parse("reviewer").unwrap();
-    let agent = rig.store.create_agent(&name, "", bob).await.unwrap();
+    let agent = rig
+        .store
+        .create_agent(&name, "", bob, &AuditContext::system())
+        .await
+        .unwrap();
     let bots = GroupName::parse("bots").unwrap();
-    rig.store.create_group(&bots).await.unwrap();
-    rig.store.add_member(&bots, &agent.id).await.unwrap();
+    rig.store
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
+    rig.store
+        .add_member(&bots, &agent.id, &AuditContext::system())
+        .await
+        .unwrap();
     (agent.id, bob)
 }
 
@@ -2198,6 +2217,7 @@ async fn an_agent_key_call_names_the_agent_and_its_creator() {
             bob,
             "reviewer-ci",
             OffsetDateTime::now_utc() + time::Duration::days(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

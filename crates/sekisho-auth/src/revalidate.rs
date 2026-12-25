@@ -232,7 +232,7 @@ async fn ask_dex(state: &AuthState, user: Uuid) -> Result<DexIdentity, Revalidat
                 info!(%user, %why, "Dex refused the person's new refresh token too");
                 return Err(Revalidation::Refused);
             }
-            Err(e @ DexError::Unreachable(_)) => {
+            Err(e @ (DexError::Unreachable(_) | DexError::NoAnswer(_))) => {
                 warn!(%user, error = %e, "Dex couldn't be asked about the person");
                 return Err(Revalidation::Unreachable);
             }

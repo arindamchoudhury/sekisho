@@ -175,17 +175,23 @@ async fn rig() -> Rig {
         .await
         .unwrap();
     let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
-    let (key, token) = store.create_key(&env, alice, "ci", None).await.unwrap();
+    let (key, token) = store
+        .create_key(&env, alice, "ci", None, &AuditContext::system())
+        .await
+        .unwrap();
     let budget = store
-        .create_budget(NewBudget {
-            name: "team".into(),
-            scope: BudgetScope::Environment(env),
-            limit: MicroUsd::from_usd_str("1").unwrap(),
-            window: BudgetWindow {
-                kind: WindowKind::Month,
-                calendar: true,
+        .create_budget(
+            NewBudget {
+                name: "team".into(),
+                scope: BudgetScope::Environment(env),
+                limit: MicroUsd::from_usd_str("1").unwrap(),
+                window: BudgetWindow {
+                    kind: WindowKind::Month,
+                    calendar: true,
+                },
             },
-        })
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let url = || "https://sekisho.test".to_owned();

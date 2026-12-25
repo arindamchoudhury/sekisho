@@ -1,7 +1,9 @@
 # Audit records
 
 Sekisho keeps a record of the requests it refuses, and why, and of
-[sign-ins, sessions and connected accounts](#sign-ins-sessions-and-accounts).
+[sign-ins, sessions and connected accounts](#sign-ins-sessions-and-accounts),
+and of [changes to people, keys, agents, budgets and how people sign
+in](#changes).
 Not every refusal is recorded: [What isn't recorded](#what-isnt-recorded)
 lists those that aren't. Each model call it lets through is recorded too, in
 another form ([Model calls](#model-calls)), and so is each call to an MCP
@@ -135,13 +137,87 @@ is no record of it here. Sekisho then
 [refuses their requests there](mcp.md#connecting-your-accounts), but keeps the account
 and its tokens. Disabling or offboarding the person does remove them.
 
+## Changes
+
+A change to a person, a group, a key, an agent, a budget or how people sign in
+is a record, whoever made it: an admin, someone who holds Manage on an agent,
+or a person with their own keys.
+
+| Event | Recorded when | What `details` holds |
+|---|---|---|
+| `user.admin_granted`, `user.admin_revoked` | A person gets or loses the admin mark | `via`: `api`, `setup` (the [first admin](people-and-sign-in.md#the-first-admin)) or `setup_link` (a link from `sekisho admin-link`) |
+| `user.disabled`, `user.enabled` | A person is disabled or enabled | |
+| `user.updated` | The identity provider sends other groups or another email than Sekisho has, at a sign-in or when Sekisho checks a session. The first sign-in is recorded if it brings groups | The groups added and removed |
+| `user.offboarded` | A person is [offboarded](people-and-sign-in.md#offboarding) | The new owner, and how many environments, entries, sources, keys and sessions it touched. `after` lists what was handed over |
+| `group.created`, `group.deleted` | A Sekisho group is made or deleted | |
+| `group.members_changed` | Someone joins or leaves a group; one record per person. Deleting a group records each member it had | The group, and `joined` or `left` |
+| `local_account.created` | A local account is made: by an admin, by `sekisho admin-link` or as the first admin | |
+| `local_account.password_reset` | An admin resets a password | When the new link expires |
+| `local_account.password_set` | A setup link is used to set a password. The actor is `anonymous`: whoever has the link can use it | |
+| `local_account.admin_link_created` | `sekisho admin-link` makes a link | When the link expires |
+| `local_account.deleted` | An admin deletes a local account's password. `user.disabled` is there too, unless the person was disabled already | |
+| `key.created`, `key.suspended`, `key.resumed`, `key.revoked` | A person's [key](environments-and-keys.md) changes. Offboarding records each key it revokes, with the reason `offboarded` | The key's ID and name; whether it may use personal connections; for a suspension, whether an admin made it |
+| `agent.created`, `agent.updated`, `agent.disabled`, `agent.enabled`, `agent.linked`, `agent.unlinked` | An [agent](agents.md) changes: its description, or the A2A entry that is its address | |
+| `agent_access.granted`, `agent_access.taken` | A person or a group gets or loses a level on an agent | The level, and the person or group |
+| `agent_key.created`, `agent_key.suspended`, `agent_key.resumed`, `agent_key.revoked`, `agent_key.rotated` | An agent's key changes. A rotation is one record | As for a person's key, with the person who made it. For a rotation, also the key replaced, who made that one and when it ends |
+| `tool_grant.requested`, `tool_grant.approved`, `tool_grant.refused`, `tool_grant.revoked` | A [tool for an agent](agents.md#what-an-agent-may-call) is asked for or decided; one record per tool | The grant's ID, the entry, the tool, and who asked |
+| `tool_grant.stale` | What was approved has changed, so the approval no longer counts; one record per grant | The same |
+| `tool.first_seen_read_only` | Sekisho finds tools that a server says are read-only, and that it hadn't seen before; one record per check of a server | The entry, the tools and how many |
+| `budget.created`, `budget.deleted` | A [budget](budgets-and-spend.md) is made or deleted | |
+| `agent_budget.created`, `agent_budget.deleted` | The same for a budget on an agent | |
+| `connector.created`, `connector.updated`, `connector.deleted` | An [identity provider](people-and-sign-in.md#identity-providers) is set or deleted | For an update, `config_replaced` |
+| `signing_key.rotated` | Sekisho makes a new key to sign session tokens with, by itself (`system`) or because an admin asks | |
+
+**Whom it is about.** A record has who did it as its actor, and as its target
+whom or what the change is about:
+
+- For a person, their account, or whether they are in a group: the person.
+- For a person's key: **the person who owns the key**, whoever changed it. So
+  when an admin revokes someone's key, the actor is the admin and the target is
+  the key's owner. The key is in `details`, and the record's environment is the
+  key's.
+- For an agent, its levels, its keys and its grants, or an agent joining or
+  leaving a group: the agent.
+- For a group made or deleted, a budget, a connector or a signing key: itself.
+- For a tool first seen: the MCP server.
+
+**Before and after.** `before` and `after` hold what the change is about as it
+was and as it is: what was made has only `after`, what is gone only `before`.
+They hold what decides access, such as a person's admin mark and their identity
+provider's groups, a key's expiry and [limits](environments-and-keys.md#narrower-keys),
+or a budget's limit and window. They never hold a password, a key's secret or
+its hash, a link, a client secret or any of a connector's `config`, and they
+leave out when something was last used and what was spent. A group shows how
+many are in it, not who. A long list is cut, with a note of how many were left
+out; a person's identity provider groups are cut only past about 14 KB, which is
+a few hundred groups. A state over 16 KiB is replaced by its size. Some records
+have neither,
+because `details` says it all: joining a group, getting a level, and what
+happens to a local account's password and links.
+
+**Connectors.** They live at Dex, so a connector's record is written once Dex
+has taken the change, or [may have](#when-records-are-lost), through the queue.
+`before` is
+what Dex had, so Sekisho asks Dex first, and changes nothing if it can't be
+asked. A record shows a connector's ID, type and name. Because the `config`
+isn't shown, an update that changed only a client secret would look like no
+change: `config_replaced` is `true` on every update, and nothing of the
+`config` is kept.
+
+**What changes nothing is not recorded:** disabling someone who is disabled,
+revoking a revoked key, adding someone to a group they are in, giving a level
+that is already held, asking for a tool again, or saving the same description.
+Nor is a change that is refused or that fails. (Deleting or resetting a local
+account is recorded each time.)
+
 ## What a record holds
 
 This is for the events above. Model, MCP and agent calls have records of their
 own, described below.
 
 - When it happened, the event, the reason, and the outcome (`failure` for a
-  refusal).
+  refusal, `unknown` for a change Dex [never answered
+  for](#when-records-are-lost)).
 - Who: a person or an agent, with their ID and their name or email as they
   were, and who was behind an agent (the person acting as it, or its key's
   creator). Otherwise `anonymous`: a token that doesn't verify names nobody,
@@ -220,10 +296,23 @@ queue full is dropped at once. Each loss is counted and logged, and once the
 database answers, an `audit.records_lost` record says how many.
 
 What changes something is different: a sign-in, a session, an approval or a
-connected account is saved together with its record, or not at all. If the
+connected account, and each of the [changes](#changes) above, is saved
+together with its record, or not at all. If the
 record can't be written, the change isn't made. The exceptions are
-`token.delegated_issued` and a device that is turned down or refused, which go
-through the queue.
+`token.delegated_issued`, a device that is turned down or refused, and a
+change to a connector, which go through the queue.
+
+Connectors and local accounts' passwords are kept by Dex, which has no part in
+that. Sekisho finishes the change and its record even if whoever asked for it
+hangs up (only `/setup`, for the first admin, can stop halfway, and is then
+done again). If Dex may have made the change but never answered, the caller gets a
+503 and the record of a connector's change, or of a password set with a setup
+link, has the outcome `unknown`: its `after` is then what was asked for. After
+an `unknown` deletion of a connector nobody's sessions are ended, since it may
+still be there. If deleting it again answers 404, Dex had deleted it: save the
+connector again under the same ID and delete it once more, which ends them. An admin's reset or deletion of a password that Dex didn't
+answer for has no record until it is tried again and works. What Dex refused,
+or was never reached for, changed nothing and has no record.
 
 MCP and agent calls go through the same queue. An MCP call is recorded when it
 ends, so a replica that is killed in the middle of one leaves no record of it;
@@ -358,7 +447,10 @@ Sekisho's.
   connector's required groups that reason is `user not a member of allowed
   groups`, which doesn't say who it was. Dex's metrics count its 401 answers
   by route.
-- Admin changes, except for the sessions and connected accounts they end.
+- Changes to providers, models, prices, environments, catalogs and their
+  sources, quarantines, Git mode, and the credentials Sekisho holds for MCP
+  servers and agents, except for the sessions, connected accounts and tool
+  approvals they end.
 - A request to Sekisho's API with no credential at all, which is only asked
   to sign in, and a 404 for something the caller may not see.
 - A device's request for its tokens while its sign-in is pending or was

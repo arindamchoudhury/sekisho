@@ -193,6 +193,11 @@ Sign-ins, failed sign-ins, and every session that starts or ends are
 and why. A wrong password isn't: Dex refuses it on its own page, and only
 [Dex's log](audit.md#what-isnt-recorded) has it.
 
+Changes to people, local accounts, groups, connectors and signing keys are
+[audit records](audit.md#changes) too, with what was there before and after.
+So is a change that comes from the identity provider: when a person's groups or
+email there are not what Sekisho had, `user.updated` says what changed.
+
 ## The first admin
 
 A new install has no one. Open `/setup`, give the bootstrap token
@@ -202,6 +207,9 @@ local account becomes the first admin. `/setup` works only until then.
 An operator who has lost every admin can run `sekisho admin-link --email
 <email>` on a machine with the database settings. It prints a one-time
 link that makes that local account an admin, and needs nothing from Dex.
+Making the link is [recorded](audit.md#changes), with `system` as the actor
+because the command knows no person, and so is using it. The link itself is in
+no record.
 
 ## Local accounts
 
@@ -229,6 +237,10 @@ few unrelated words make one.
 - `DELETE /api/v1/local-accounts/{id}` deletes the password and disables
   them.
 
+Each of these is [recorded](audit.md#changes), and so is setting a password
+with the link: whoever has the link can use it, so that record names the
+account but nobody as the one who did it.
+
 ## Identity providers
 
 People can sign in through GitHub, GitLab, Google, Microsoft, LDAP or any
@@ -239,7 +251,7 @@ Connect such a provider through OIDC instead.
 ```bash
 curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   https://sekisho.example.com/api/v1/connectors/github \
-  -d '{"kind": "github", "name": "GitHub", "config": {"clientID": "...", "clientSecret": "...", "redirectURI": "https://sekisho.example.com/dex/callback"}}'
+  -d '{"type": "github", "name": "GitHub", "config": {"clientID": "...", "clientSecret": "...", "redirectURI": "https://sekisho.example.com/dex/callback"}}'
 ```
 
 - The ID (`github` above) is 1–63 lowercase letters, digits or hyphens;
@@ -271,7 +283,8 @@ latest sign-in, and when they last signed in.
 `PATCH /api/v1/users/{id}` with `admin` (`true` or `false`) sets or removes
 the admin mark, and with `disabled` disables or enables them. Disabling
 ends their sessions and stops their keys. Nobody can remove their own mark
-or disable themselves, so there is always an admin left.
+or disable themselves, so there is always an admin left. A `PATCH` with both
+is all or nothing.
 
 ### You
 
@@ -300,6 +313,9 @@ agent can't be added to a group named in `SEKISHO_ADMIN_GROUPS`: 422 on
 Admins are the people with the admin mark, and the members of the groups
 in `SEKISHO_ADMIN_GROUPS`. An admin can't remove themselves from, or
 delete, the group that alone makes them an admin (409): another admin can.
+
+Each person who joins or leaves a group is an [audit
+record](audit.md#changes) about that person, also when the group is deleted.
 
 ## Offboarding
 

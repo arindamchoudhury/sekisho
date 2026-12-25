@@ -2,7 +2,7 @@
 
 #![allow(unused_imports)] // each test file uses a different part
 
-pub mod audit;
+pub mod log;
 
 pub use sekisho_testkit::people::person;
 pub use sekisho_testkit::{TEST_ENCRYPTION_KEY, TestStore, store};

@@ -45,15 +45,13 @@ const MCP: &str = "/env/team/mcp";
 const CARD: &str = "/env/team/a2a/weather/.well-known/agent-card.json";
 const GPT5: &str = "gpt-5";
 
-// ---- the audit events of the current thread ----
-
-// ---- the audit events of the current thread ----
+// ---- the log lines of the current thread that name an action ----
 
 type Fields = BTreeMap<String, String>;
 
 #[derive(Clone, Default)]
-struct Audit {
-    events: Arc<Mutex<Vec<Fields>>>,
+struct Log {
+    lines: Arc<Mutex<Vec<Fields>>>,
 }
 
 struct Collect<'a>(&'a mut Fields);
@@ -68,14 +66,14 @@ impl Visit for Collect<'_> {
 }
 
 thread_local! {
-    static SINK: RefCell<Option<Audit>> = const { RefCell::new(None) };
+    static SINK: RefCell<Option<Log>> = const { RefCell::new(None) };
 }
 
 struct Router;
 
 impl Subscriber for Router {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target() == "audit"
+        metadata.fields().field("action").is_some()
     }
     fn new_span(&self, _: &Attributes<'_>) -> Id {
         Id::from_u64(1)
@@ -84,10 +82,10 @@ impl Subscriber for Router {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
     fn event(&self, event: &Event<'_>) {
         SINK.with(|sink| {
-            if let Some(audit) = sink.borrow().as_ref() {
+            if let Some(log) = sink.borrow().as_ref() {
                 let mut fields = Fields::new();
                 event.record(&mut Collect(&mut fields));
-                audit.events.lock().unwrap().push(fields);
+                log.lines.lock().unwrap().push(fields);
             }
         });
     }
@@ -103,19 +101,19 @@ impl Drop for Capture {
     }
 }
 
-impl Audit {
+impl Log {
     fn capture() -> (Self, Capture) {
         static INSTALL: Once = Once::new();
         INSTALL.call_once(|| {
             let _ = tracing::subscriber::set_global_default(Router);
         });
-        let audit = Self::default();
-        SINK.with(|sink| *sink.borrow_mut() = Some(audit.clone()));
-        (audit, Capture)
+        let log = Self::default();
+        SINK.with(|sink| *sink.borrow_mut() = Some(log.clone()));
+        (log, Capture)
     }
 
     fn of(&self, action: &str) -> Vec<Fields> {
-        self.events
+        self.lines
             .lock()
             .unwrap()
             .iter()
@@ -353,6 +351,7 @@ impl World {
                 &format!("https://mcp.example.com/{name}"),
                 tools,
                 OffsetDateTime::now_utc(),
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -363,12 +362,27 @@ impl World {
     async fn grant(&self, name: &str, tool: &str) {
         let key = server(name);
         self.store
-            .request_grants(&self.bot.name, &key, &[tool.to_owned()], self.ada, now())
+            .request_grants(
+                &self.bot.name,
+                &key,
+                &[tool.to_owned()],
+                self.ada,
+                now(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         let done = self
             .store
-            .approve_grant(&self.bot.name, &key, tool, self.owen, false, now())
+            .approve_grant(
+                &self.bot.name,
+                &key,
+                tool,
+                self.owen,
+                false,
+                now(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         assert!(matches!(done, Decided::Done(_)));
@@ -412,6 +426,7 @@ impl World {
                 Some(OffsetDateTime::now_utc() + time::Duration::days(1)),
                 false,
                 &limits,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -430,6 +445,7 @@ impl World {
                 &format!("k-{}", Uuid::new_v4().simple()),
                 OffsetDateTime::now_utc() + time::Duration::days(1),
                 &limits,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -502,12 +518,27 @@ async fn world() -> World {
         .await
         .unwrap();
     let name = AgentName::parse("report-bot").unwrap();
-    let bot = store.create_agent(&name, "", admin).await.unwrap();
+    let bot = store
+        .create_agent(&name, "", admin, &AuditContext::system())
+        .await
+        .unwrap();
     let bots = GroupName::parse("bots").unwrap();
-    store.create_group(&bots).await.unwrap();
-    store.add_member(&bots, &bot.id).await.unwrap();
     store
-        .grant_access(&name, AgentLevel::Run, &Subject::User(ada), admin)
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&bots, &bot.id, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .grant_access(
+            &name,
+            AgentLevel::Run,
+            &Subject::User(ada),
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
@@ -577,6 +608,7 @@ async fn world() -> World {
             ada,
             "nightly",
             now() + time::Duration::days(30),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -608,6 +640,7 @@ async fn an_agent_key_reaches_only_read_only_tools_and_fresh_grants() {
             &["write".to_owned()],
             w.ada,
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -660,6 +693,7 @@ async fn a_server_never_probed_or_needing_a_sign_in_reaches_nothing_for_an_agent
             "https://mcp.example.com/signin",
             &[tool("peek", true, 1)],
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -684,6 +718,7 @@ async fn a_probe_at_another_url_gives_an_agent_nothing() {
             "https://elsewhere.example.com/alpha",
             &[tool("read", true, 1)],
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -753,7 +788,7 @@ async fn a_key_of_an_agent_can_only_narrow_what_the_agent_reaches() {
 
 #[tokio::test]
 async fn an_agent_whose_tool_list_would_pass_64_kib_is_refused_never_cut() {
-    let (audit, _guard) = Audit::capture();
+    let (log, _guard) = Log::capture();
     let w = world().await;
     let names: Vec<ToolDef> = (0..700)
         .map(|i| tool(&format!("{i:04}{}", "t".repeat(116)), true, 1))
@@ -776,7 +811,7 @@ async fn an_agent_whose_tool_list_would_pass_64_kib_is_refused_never_cut() {
         "{}",
         reply.text
     );
-    let refused = audit.of("key_limits.refused");
+    let refused = log.of("key_limits.refused");
     assert_eq!(refused.len(), 1);
     assert!(
         refused[0]["message"].contains("allowed tools")
@@ -790,7 +825,7 @@ async fn an_agent_whose_tool_list_would_pass_64_kib_is_refused_never_cut() {
     assert_eq!(header(&w.mcp(&person).await, "x-sekisho-mcp-tools"), ",*,");
 
     w.records.flush().await;
-    let rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_changes(w.store.pool()).await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let row = &rows[0];
     assert_eq!(
@@ -828,7 +863,14 @@ async fn an_agent_calls_another_agent_only_with_a_fresh_grant_and_otherwise_gets
     );
 
     w.store
-        .request_grants(&w.bot.name, &weather, &["*".to_owned()], w.ada, now())
+        .request_grants(
+            &w.bot.name,
+            &weather,
+            &["*".to_owned()],
+            w.ada,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.reload().await;
@@ -837,7 +879,15 @@ async fn an_agent_calls_another_agent_only_with_a_fresh_grant_and_otherwise_gets
         404
     );
     w.store
-        .approve_grant(&w.bot.name, &weather, "*", w.owen, false, now())
+        .approve_grant(
+            &w.bot.name,
+            &weather,
+            "*",
+            w.owen,
+            false,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.reload().await;

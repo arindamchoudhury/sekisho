@@ -10,6 +10,7 @@
 //! knows it first; a retired key stays published for [`KEY_TAIL`], until the
 //! last token it signed has expired.
 
+use sekisho_core::audit::{AuditContext, Target};
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token::{
     PublicKey, SIGNING_ALGORITHM, SigningAlgorithm, SigningKey, Zeroizing,
@@ -17,6 +18,7 @@ use sekisho_core::session_token::{
 use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 
+use crate::audit::change::{SigningKeyRecord, at, record_change};
 use crate::error::bad_column;
 use crate::notify::{ChangeKind, notify};
 use crate::{Result, Store};
@@ -59,20 +61,30 @@ async fn insert(
     conn: &mut PgConnection,
     secret_box: &SecretBox,
     not_before: OffsetDateTime,
-) -> Result<()> {
+) -> Result<SigningKeyRecord> {
     let key = SigningKey::generate();
-    sqlx::query(
+    // Read back so the record carries the database's precision.
+    let not_before: OffsetDateTime = sqlx::query_scalar(
         "insert into signing_keys (kid, alg, seed_ciphertext, public_x, not_before) \
-         values ($1, $2, $3, $4, $5)",
+         values ($1, $2, $3, $4, $5) returning not_before",
     )
     .bind(key.kid())
     .bind(key.alg().as_str())
     .bind(secret_box.seal(&key.private_bytes()))
     .bind(key.public().key)
     .bind(not_before)
-    .execute(conn)
+    .fetch_one(conn)
     .await?;
-    Ok(())
+    Ok(described(key.kid(), key.alg().as_str(), not_before))
+}
+
+/// A signing key in a record: its ID, algorithm and first moment.
+fn described(kid: &str, alg: &str, not_before: OffsetDateTime) -> SigningKeyRecord {
+    SigningKeyRecord {
+        kid: kid.to_owned(),
+        alg: alg.to_owned(),
+        signs_from: at(not_before),
+    }
 }
 
 impl Store {
@@ -87,6 +99,7 @@ impl Store {
         secret_box: &SecretBox,
         now: OffsetDateTime,
         force: bool,
+        ctx: &AuditContext,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("select pg_advisory_xact_lock($1)")
@@ -98,35 +111,50 @@ impl Store {
             .execute(&mut *tx)
             .await?
             .rows_affected();
-        let newest: Option<(OffsetDateTime, String)> = sqlx::query_as(
-            "select not_before, alg from signing_keys where retired_at is null \
+        let newest: Option<(String, OffsetDateTime, String)> = sqlx::query_as(
+            "select kid, not_before, alg from signing_keys where retired_at is null \
              order by not_before desc limit 1",
         )
         .fetch_optional(&mut *tx)
         .await?;
-        let made = match newest {
-            None => {
-                insert(&mut tx, secret_box, now).await?;
-                true
-            }
-            Some((newest, alg))
-                if force || now - newest >= KEY_ROTATION || alg != SIGNING_ALGORITHM.as_str() =>
+        let made = match &newest {
+            None => Some(insert(&mut tx, secret_box, now).await?),
+            Some((_, newest, alg))
+                if force || now - *newest >= KEY_ROTATION || alg != SIGNING_ALGORITHM.as_str() =>
             {
                 let switch = now + KEY_LEAD;
                 sqlx::query("update signing_keys set retired_at = $1 where retired_at is null")
                     .bind(switch)
                     .execute(&mut *tx)
                     .await?;
-                insert(&mut tx, secret_box, switch).await?;
-                true
+                Some(insert(&mut tx, secret_box, switch).await?)
             }
-            Some(_) => false,
+            Some(_) => None,
         };
-        if made || deleted > 0 {
+        if let Some(after) = &made {
+            let before = newest.map(|(kid, since, alg)| described(&kid, &alg, since));
+            let target = Target {
+                kind: "signing_key",
+                id: Some(after.kid.clone()),
+                name: Some(after.kid.clone()),
+            };
+            let event = "signing_key.rotated";
+            record_change(
+                &mut tx,
+                ctx,
+                event,
+                target,
+                before.as_ref(),
+                made.as_ref(),
+                now,
+            )
+            .await?;
+        }
+        if made.is_some() || deleted > 0 {
             notify(&mut tx, ChangeKind::SigningKeys).await?;
         }
         tx.commit().await?;
-        Ok(made)
+        Ok(made.is_some())
     }
 
     /// The key that signs at `now`: the newest whose time has come.

@@ -246,7 +246,7 @@ async fn a_failed_probe_is_an_audit_event_without_the_servers_words() {
         .await
         .unwrap();
     audit.flush().await;
-    let mut rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    let mut rows = sekisho_testkit::audit::rows_but_changes(w.store.pool()).await;
     rows.retain(|row| row.event == "tool_probe.failed");
     let mut seen: Vec<_> = rows
         .iter()

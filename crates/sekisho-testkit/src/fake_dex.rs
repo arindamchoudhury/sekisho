@@ -47,6 +47,11 @@ struct Inner {
     sign_in_delay: Duration,
     sign_in_failure: Option<DexError>,
     grpc_failure: Option<DexError>,
+    /// Changes to connectors fail this way, unmade; reading them works.
+    connector_failure: Option<DexError>,
+    /// How long the answer takes to come once a password or a connector has
+    /// been changed.
+    change_stall: Duration,
     withhold_refresh_tokens: bool,
     shown: Vec<String>,
     minted: u64,
@@ -198,6 +203,23 @@ impl FakeDex {
         self.inner().grpc_failure = error;
     }
 
+    /// Making, changing and deleting a connector fail this way, until `None`,
+    /// and change nothing; listing them works.
+    pub fn fail_connector_changes(&self, error: Option<DexError>) {
+        self.inner().connector_failure = error;
+    }
+
+    /// From now on Dex puts a password, or puts or deletes a connector, at
+    /// once, and only then takes this long to answer.
+    pub fn stall_after_changes(&self, stall: Duration) {
+        self.inner().change_stall = stall;
+    }
+
+    /// Whether Dex has a connector with this ID.
+    pub fn has_connector(&self, id: &str) -> bool {
+        self.inner().connectors.contains_key(id)
+    }
+
     /// Sign-ins answer without a refresh token, as without `offline_access`.
     pub fn withhold_refresh_tokens(&self, withhold: bool) {
         self.inner().withhold_refresh_tokens = withhold;
@@ -239,6 +261,22 @@ impl FakeDex {
             Some(e) => Err(e.clone()),
             None => Ok(inner),
         }
+    }
+
+    /// [`Self::grpc`], for a change to a connector.
+    fn connector_change(&self) -> Result<MutexGuard<'_, Inner>, DexError> {
+        let inner = self.grpc()?;
+        match &inner.connector_failure {
+            Some(e) => Err(e.clone()),
+            None => Ok(inner),
+        }
+    }
+
+    /// Dex has made a change; its answer is on its way.
+    async fn answer<T>(&self, answer: T) -> Result<T, DexError> {
+        let stall = self.inner().change_stall;
+        tokio::time::sleep(stall).await;
+        Ok(answer)
     }
 }
 
@@ -315,7 +353,7 @@ impl Dex for FakeDex {
         let delay = self.inner().password_delay;
         tokio::time::sleep(delay).await;
         self.grpc()?.passwords.insert(p.email.clone(), p.clone());
-        Ok(())
+        self.answer(()).await
     }
 
     async fn delete_password(&self, email: &str) -> Result<(), DexError> {
@@ -345,15 +383,17 @@ impl Dex for FakeDex {
         &self,
         c: &DexConnector,
         config: &serde_json::Value,
-    ) -> Result<(), DexError> {
-        self.grpc()?
+    ) -> Result<bool, DexError> {
+        let replaced = self
+            .connector_change()?
             .connectors
             .insert(c.id.as_str().to_owned(), (c.clone(), config.clone()));
-        Ok(())
+        self.answer(replaced.is_none()).await
     }
 
     async fn delete_connector(&self, id: &ConnectorId) -> Result<bool, DexError> {
-        Ok(self.grpc()?.connectors.remove(id.as_str()).is_some())
+        let deleted = self.connector_change()?.connectors.remove(id.as_str());
+        self.answer(deleted.is_some()).await
     }
 
     async fn ensure_client(&self) -> Result<(), DexError> {

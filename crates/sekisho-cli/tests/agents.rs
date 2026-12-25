@@ -80,12 +80,20 @@ async fn world(h: &Harness, actor: Uuid) {
     for name in ["bot", "other"] {
         let agent = h
             .store
-            .create_agent(&AgentName::parse(name).unwrap(), "Writes reports", actor)
+            .create_agent(
+                &AgentName::parse(name).unwrap(),
+                "Writes reports",
+                actor,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         let group = GroupName::parse("bots").unwrap();
-        let _ = h.store.create_group(&group).await;
-        h.store.add_member(&group, &agent.id).await.unwrap();
+        let _ = h.store.create_group(&group, &AuditContext::system()).await;
+        h.store
+            .add_member(&group, &agent.id, &AuditContext::system())
+            .await
+            .unwrap();
     }
     for name in ["pay", "ops"] {
         let mut spec = EnvironmentSpec::new(EnvName::parse(name).unwrap());
@@ -105,6 +113,7 @@ async fn give(h: &Harness, agent: &str, level: AgentLevel, who: Uuid, by: Uuid) 
             level,
             &Subject::User(who),
             by,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

@@ -1,14 +1,18 @@
 use std::collections::HashMap;
 
+use sekisho_core::audit::{AuditContext, Target};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::EnvName;
 use sekisho_core::window::{BudgetWindow, WindowKind};
+use serde_json::json;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::audit::change::{BudgetRecord, change_event, who};
+use crate::audit::record;
 use crate::error::{FieldError, bad_column, check, check_label};
 use crate::notify::{ChangeKind, notify};
 use crate::{Result, Store, StoreError};
@@ -144,8 +148,49 @@ async fn environment_id(conn: &mut PgConnection, name: &EnvName) -> Result<Uuid>
         })
 }
 
+/// What happens to a budget in its record.
+#[derive(Clone, Copy)]
+enum BudgetChange {
+    Created,
+    Deleted,
+}
+
+/// Records that `budget` was made or deleted: as `agent_budget.*` when it
+/// limits an agent, whichever way it was made.
+async fn record_budget(
+    conn: &mut PgConnection,
+    ctx: &AuditContext,
+    budget: &Budget,
+    change: BudgetChange,
+) -> Result<()> {
+    let of = match &budget.scope {
+        BudgetScope::Person { person, .. } => who(conn, &[*person]).await?.remove(person),
+        BudgetScope::Environment(_) | BudgetScope::Key(_) => None,
+    };
+    let state = BudgetRecord::from(budget);
+    let agent = of.as_ref().is_some_and(|who| who.agent);
+    let (event, before, after) = match change {
+        BudgetChange::Created if agent => ("agent_budget.created", None, Some(&state)),
+        BudgetChange::Created => ("budget.created", None, Some(&state)),
+        BudgetChange::Deleted if agent => ("agent_budget.deleted", Some(&state), None),
+        BudgetChange::Deleted => ("budget.deleted", Some(&state), None),
+    };
+    let target = Target {
+        kind: "budget",
+        id: Some(budget.id.to_string()),
+        name: Some(budget.name.clone()),
+    };
+    let now = OffsetDateTime::now_utc();
+    let mut event = change_event(ctx, event, target, before, after, now);
+    if let Some(who) = of {
+        event = event.with_details(json!({ "person_name": who.name }));
+    }
+    record(conn, &event).await?;
+    Ok(())
+}
+
 impl Store {
-    pub async fn create_budget(&self, new: NewBudget) -> Result<Budget> {
+    pub async fn create_budget(&self, new: NewBudget, ctx: &AuditContext) -> Result<Budget> {
         check(validate(&new))?;
         let mut tx = self.pool.begin().await?;
         let (scope, environment, key, person) = match &new.scope {
@@ -206,16 +251,18 @@ impl Store {
         .bind(new.window.calendar)
         .fetch_one(&mut *tx)
         .await?;
-        notify(&mut tx, ChangeKind::Budgets).await?;
-        tx.commit().await?;
-        Ok(Budget {
+        let budget = Budget {
             id: row.try_get("id")?,
             name: new.name,
             scope: new.scope,
             limit: new.limit,
             window: new.window,
             created_at: row.try_get("created_at")?,
-        })
+        };
+        record_budget(&mut tx, ctx, &budget, BudgetChange::Created).await?;
+        notify(&mut tx, ChangeKind::Budgets).await?;
+        tx.commit().await?;
+        Ok(budget)
     }
 
     /// All budgets, sorted by name.
@@ -238,16 +285,22 @@ impl Store {
     }
 
     /// Deletes a budget and its spend history.
-    pub async fn delete_budget(&self, id: Uuid) -> Result<()> {
+    pub async fn delete_budget(&self, id: Uuid, ctx: &AuditContext) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let deleted = sqlx::query("delete from budgets where id = $1")
+        let row = sqlx::query(concat!(
+            select_budgets!(),
+            " where b.id = $1 for update of b"
+        ))
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        let budget = from_row(&row)?;
+        sqlx::query("delete from budgets where id = $1")
             .bind(id)
             .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        if deleted == 0 {
-            return Err(StoreError::NotFound);
-        }
+            .await?;
+        record_budget(&mut tx, ctx, &budget, BudgetChange::Deleted).await?;
         notify(&mut tx, ChangeKind::Budgets).await?;
         tx.commit().await?;
         Ok(())

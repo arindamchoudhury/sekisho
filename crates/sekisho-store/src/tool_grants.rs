@@ -20,17 +20,21 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sekisho_catalog::names::EntryKind;
+use sekisho_core::audit::{AuditContext, AuditEvent, Outcome, Target, listed};
 use sekisho_core::key_limits::{
     AgentReachable, KeyLimits, MAX_TOOLS_HEADER, Reachable, agent_reach, safe_tool_name,
     tools_header,
 };
 use sekisho_core::names::AgentName;
 pub use sekisho_core::tool_defs::ToolDef;
+use serde_json::json;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::audit::change::{GrantRecord, change_event, entry_path, who};
+use crate::audit::{record, record_many};
 use crate::catalog::{EntryKey, entry_kind, entry_name, source_name};
 use crate::error::{FieldError, bad_column};
 use crate::mcp::{ServerSignIn, probe_candidates};
@@ -71,6 +75,7 @@ impl GrantState {
 /// One tool of a server (or `*` of an A2A agent) granted to an agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
+    pub id: Uuid,
     pub agent: AgentName,
     pub agent_id: Uuid,
     pub entry: EntryKey,
@@ -189,7 +194,7 @@ impl ToolAccess {
 /// description.
 macro_rules! select_grants {
     () => {
-        "select g.agent_id, a.name as agent, g.entry_id, e.kind, s.name as source, \
+        "select g.id, g.agent_id, a.name as agent, g.entry_id, e.kind, s.name as source, \
          e.name as entry, g.tool, g.state, g.requested_by, g.requested_at, g.approved_by, \
          g.approved_at, coalesce(t.description, '') as description, \
          coalesce(case when g.tool = '*' then r.digest else encode(t.digest, 'hex') end, '') \
@@ -213,6 +218,7 @@ fn grant_from_row(row: &PgRow) -> Result<Grant> {
     let entry: String = row.try_get("entry")?;
     let state: String = row.try_get("state")?;
     Ok(Grant {
+        id: row.try_get("id")?,
         agent: AgentName::parse(&agent).map_err(|_| bad_column("agent name", &agent))?,
         agent_id: row.try_get("agent_id")?,
         entry: EntryKey {
@@ -240,6 +246,18 @@ async fn read_grant(
     entry: Uuid,
     tool: &str,
 ) -> Result<Grant> {
+    find_grant(conn, agent, entry, tool)
+        .await?
+        .ok_or(StoreError::NotFound)
+}
+
+/// [`read_grant`], or `None` when nobody asked for that one.
+async fn find_grant(
+    conn: &mut PgConnection,
+    agent: Uuid,
+    entry: Uuid,
+    tool: &str,
+) -> Result<Option<Grant>> {
     let row = sqlx::query(concat!(
         select_grants!(),
         " where g.agent_id = $1 and g.entry_id = $2 and g.tool = $3"
@@ -248,9 +266,69 @@ async fn read_grant(
     .bind(entry)
     .bind(tool)
     .fetch_optional(conn)
-    .await?
-    .ok_or(StoreError::NotFound)?;
-    grant_from_row(&row)
+    .await?;
+    row.as_ref().map(grant_from_row).transpose()
+}
+
+/// The grants with these IDs, by agent and tool.
+async fn grants_by_id(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Grant>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(concat!(
+        select_grants!(),
+        " where g.id = any($1) order by a.name, g.tool"
+    ))
+    .bind(ids)
+    .fetch_all(conn)
+    .await?;
+    rows.iter().map(grant_from_row).collect()
+}
+
+/// A change to a grant: its event, and the grant before and after, one of
+/// which is there.
+type GrantChange = (&'static str, Option<Grant>, Option<Grant>);
+
+/// Records each change about the agent, naming the grant as the records of
+/// the calls made with it do (D365).
+async fn record_grants(
+    conn: &mut PgConnection,
+    ctx: &AuditContext,
+    changes: Vec<GrantChange>,
+    now: OffsetDateTime,
+) -> Result<()> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let requesters: Vec<Uuid> = changes
+        .iter()
+        .filter_map(|(_, before, after)| after.as_ref().or(before.as_ref()))
+        .map(|grant| grant.requested_by)
+        .collect();
+    let known = who(conn, &requesters).await?;
+    let events: Vec<AuditEvent> = changes
+        .iter()
+        .filter_map(|(event, before, after)| {
+            let grant = after.as_ref().or(before.as_ref())?;
+            let target = Target {
+                kind: "agent",
+                id: Some(grant.agent_id.to_string()),
+                name: Some(grant.agent.to_string()),
+            };
+            let before = before.as_ref().map(GrantRecord::from);
+            let after = after.as_ref().map(GrantRecord::from);
+            let event = change_event(ctx, event, target, before.as_ref(), after.as_ref(), now);
+            Some(event.with_details(json!({
+                "grant_id": grant.id,
+                "entry": entry_path(&grant.entry),
+                "tool": grant.tool,
+                "requested_by": grant.requested_by,
+                "requester": known.get(&grant.requested_by).map(|who| &who.name),
+            })))
+        })
+        .collect();
+    record_many(conn, &events).await?;
+    Ok(())
 }
 
 /// The fresh part of `agent_tool_grants`: approved, and the digest approved
@@ -490,15 +568,19 @@ impl Store {
     /// Keeps what a successful probe of the entry's server at `url` found,
     /// all of it or (on an error) none. A tool seen not read-only stays out
     /// of the default for good; one the server no longer lists is kept and
-    /// reached by no one. A tool seen read-only for the first time is an
-    /// audit event; an approved grant whose tool changed or vanished, or
-    /// whose server moved, is one too, and stops working.
+    /// reached by no one. An approved grant whose tool changed or vanished,
+    /// or whose server moved, stops working.
+    ///
+    /// Each such grant is recorded, and the tools first seen as read-only,
+    /// all in one record: a server that renames its tools can't make one for
+    /// each.
     pub async fn record_probe(
         &self,
         entry: Uuid,
         url: &str,
         tools: &[ToolDef],
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<()> {
         let mut seen: BTreeMap<&str, &ToolDef> = BTreeMap::new();
         for tool in tools {
@@ -536,20 +618,16 @@ impl Store {
         let mut changed = moved;
         let mut write: Vec<&ToolDef> = Vec::new();
         let mut unchanged: Vec<&str> = Vec::new();
-        let mut first_read_only: Vec<&str> = Vec::new();
-        let mut stale_tools: Vec<&str> = Vec::new();
+        let mut first_read_only: Vec<String> = Vec::new();
         for (name, tool) in &seen {
             match old.get(*name) {
                 None => {
                     if tool.read_only {
-                        first_read_only.push(name);
+                        first_read_only.push((*name).to_owned());
                     }
                     write.push(tool);
                 }
                 Some((digest, read_only, ever, present)) => {
-                    if digest.as_slice() != tool.digest.as_slice() {
-                        stale_tools.push(name);
-                    }
                     if digest.as_slice() != tool.digest.as_slice()
                         || *read_only != tool.read_only
                         || (!tool.read_only && !*ever)
@@ -568,6 +646,21 @@ impl Store {
             .map(|(name, _)| name.as_str())
             .collect();
         changed |= !write.is_empty() || !vanished.is_empty();
+        // The approvals as they are before any of that is written.
+        let mut approved: HashMap<Uuid, Grant> = HashMap::new();
+        if changed {
+            let rows = sqlx::query(concat!(
+                select_grants!(),
+                " where g.entry_id = $1 and g.state = 'approved'"
+            ))
+            .bind(entry)
+            .fetch_all(&mut *tx)
+            .await?;
+            for row in &rows {
+                let grant = grant_from_row(row)?;
+                approved.insert(grant.id, grant);
+            }
+        }
 
         if !write.is_empty() {
             let names: Vec<&str> = write.iter().map(|t| t.name.as_str()).collect();
@@ -615,30 +708,56 @@ impl Store {
         }
         // A server that moved is another server as far as an approval goes:
         // the owner approved the tools of the one they saw.
-        let mut stale_grants: Vec<(String, String)> = Vec::new();
         if moved {
-            stale_grants = sqlx::query_as(
-                "update agent_tool_grants g set state = 'requested', approved_by = null, \
+            sqlx::query(
+                "update agent_tool_grants set state = 'requested', approved_by = null, \
                  approved_at = null, approved_digest = null \
-                 from agents a where g.entry_id = $1 and g.state = 'approved' and g.tool <> '*' \
-                 and a.id = g.agent_id returning a.name, g.tool",
+                 where entry_id = $1 and state = 'approved' and tool <> '*'",
             )
             .bind(entry)
-            .fetch_all(&mut *tx)
+            .execute(&mut *tx)
             .await?;
         }
-        let mut gone: Vec<&str> = stale_tools;
-        gone.extend(vanished.iter().copied());
-        if !gone.is_empty() {
-            let found: Vec<(String, String)> = sqlx::query_as(
-                "select a.name, g.tool from agent_tool_grants g join agents a on a.id = g.agent_id \
-                 where g.entry_id = $1 and g.state = 'approved' and g.tool = any($2)",
+        // The grants this ended: fresh until now, or taken back because the
+        // server moved.
+        let mut ended = Vec::new();
+        let ids: Vec<Uuid> = approved.keys().copied().collect();
+        for after in grants_by_id(&mut tx, &ids).await? {
+            let before = approved.remove(&after.id);
+            if before
+                .as_ref()
+                .is_some_and(|b| b.state != after.state || (after.stale && !b.stale))
+            {
+                ended.push(("tool_grant.stale", before, Some(after)));
+            }
+        }
+        record_grants(&mut tx, ctx, ended, now).await?;
+        if !first_read_only.is_empty() {
+            let (kind, source, name): (String, String, String) = sqlx::query_as(
+                "select e.kind, s.name, e.name from catalog_entries e \
+                 join catalog_sources s on s.id = e.source_id where e.id = $1",
             )
             .bind(entry)
-            .bind(&gone)
-            .fetch_all(&mut *tx)
+            .fetch_one(&mut *tx)
             .await?;
-            stale_grants.extend(found);
+            let key = EntryKey {
+                kind: entry_kind(&kind)?,
+                source: source_name(&source)?,
+                name: entry_name(&name)?,
+            };
+            let event = ctx
+                .event("tool.first_seen_read_only", Outcome::Success, now)
+                .with_target(Target {
+                    kind: "mcp_server",
+                    id: Some(entry.to_string()),
+                    name: Some(name),
+                })
+                .with_details(json!({
+                    "entry": entry_path(&key),
+                    "tools": listed(&first_read_only),
+                    "count": first_read_only.len(),
+                }));
+            record(&mut tx, &event).await?;
         }
         sqlx::query(
             "insert into mcp_tool_probes (entry_id, url, claimed_at, probed_at) \
@@ -655,25 +774,6 @@ impl Store {
             notify(&mut tx, ChangeKind::Agents).await?;
         }
         tx.commit().await?;
-        for tool in first_read_only {
-            tracing::info!(
-                target: "audit",
-                action = "tool.first_seen_read_only",
-                entry = %entry,
-                tool = %tool,
-                "a tool was first seen read-only and is now in agents' default"
-            );
-        }
-        for (agent, tool) in stale_grants {
-            tracing::warn!(
-                target: "audit",
-                action = "tool_grant.stale",
-                agent = %agent,
-                entry = %entry,
-                tool = %tool,
-                "an approved grant is no longer for the tool as it is; it needs approval again"
-            );
-        }
         Ok(())
     }
 
@@ -691,6 +791,7 @@ impl Store {
         tools: &[String],
         by: Uuid,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<Vec<Grant>> {
         let mut errors = Vec::new();
         if tools.is_empty() {
@@ -766,8 +867,10 @@ impl Store {
         if !errors.is_empty() {
             return Err(StoreError::Validation(errors));
         }
-        let mut made = Vec::new();
+        let mut made: Vec<GrantChange> = Vec::new();
+        let mut grants = Vec::new();
         for tool in &wanted {
+            let before = find_grant(&mut tx, agent_id, entry_id, tool).await?;
             // An approval that went stale asks for a new one.
             let renewed = sqlx::query(
                 "update agent_tool_grants g set state = 'requested', approved_by = null, \
@@ -805,26 +908,14 @@ impl Store {
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
+            let grant = read_grant(&mut tx, agent_id, entry_id, tool).await?;
             if wrote > 0 {
-                made.push(*tool);
+                made.push(("tool_grant.requested", before, Some(grant.clone())));
             }
+            grants.push(grant);
         }
-        let mut grants = Vec::new();
-        for tool in &wanted {
-            grants.push(read_grant(&mut tx, agent_id, entry_id, tool).await?);
-        }
+        record_grants(&mut tx, ctx, made, now).await?;
         tx.commit().await?;
-        for tool in made {
-            tracing::info!(
-                target: "audit",
-                action = "tool_grant.requested",
-                agent = %agent,
-                entry = %entry_id,
-                tool = %tool,
-                by = %by,
-                "an agent was asked a tool for"
-            );
-        }
         Ok(grants)
     }
 
@@ -835,6 +926,7 @@ impl Store {
     /// approved grant that went stale renews it. A grant for a tool that
     /// isn't on the server now, or that would make an agent key's tool list
     /// past the cap, is refused.
+    #[allow(clippy::too_many_arguments)]
     pub async fn approve_grant(
         &self,
         agent: &AgentName,
@@ -843,8 +935,9 @@ impl Store {
         by: Uuid,
         by_admin: bool,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<Decided> {
-        self.approve_grant_seen(agent, entry, tool, by, by_admin, None, now)
+        self.approve_grant_seen(agent, entry, tool, by, by_admin, None, now, ctx)
             .await
     }
 
@@ -862,6 +955,7 @@ impl Store {
         by_admin: bool,
         seen: Option<&str>,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<Decided> {
         let mut tx = self.pool.begin().await?;
         let agent_id = agent_of(&mut tx, agent).await?;
@@ -913,10 +1007,10 @@ impl Store {
                 return Ok(Decided::Changed);
             }
         }
+        let before = read_grant(&mut tx, agent_id, entry_id, tool).await?;
         // Already approved for this definition: nothing to change or say.
         if state == "approved" && approved_digest.as_deref() == Some(digest.as_slice()) {
-            let grant = read_grant(&mut tx, agent_id, entry_id, tool).await?;
-            return Ok(Decided::Done(Box::new(grant)));
+            return Ok(Decided::Done(Box::new(before)));
         }
         sqlx::query(
             "update agent_tool_grants set state = 'approved', approved_by = $4, \
@@ -948,18 +1042,10 @@ impl Store {
             ]));
         }
         let grant = read_grant(&mut tx, agent_id, entry_id, tool).await?;
+        let change = ("tool_grant.approved", Some(before), Some(grant.clone()));
+        record_grants(&mut tx, ctx, vec![change], now).await?;
         notify(&mut tx, ChangeKind::Agents).await?;
         tx.commit().await?;
-        tracing::info!(
-            target: "audit",
-            action = "tool_grant.approved",
-            agent = %agent,
-            entry = %entry_id,
-            tool = %tool,
-            by = %by,
-            requested_by = %requested_by,
-            "an agent was given a tool"
-        );
         Ok(Decided::Done(Box::new(grant)))
     }
 
@@ -972,22 +1058,18 @@ impl Store {
         tool: &str,
         by: Uuid,
         by_admin: bool,
+        ctx: &AuditContext,
     ) -> Result<Decided> {
         let mut tx = self.pool.begin().await?;
         let agent_id = agent_of(&mut tx, agent).await?;
         let (entry_id, _, owner) = lock_entry(&mut tx, entry).await?;
-        let found: Option<String> = sqlx::query_scalar(
-            "select state from agent_tool_grants \
-             where agent_id = $1 and entry_id = $2 and tool = $3 for update",
-        )
-        .bind(agent_id)
-        .bind(entry_id)
-        .bind(tool)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let before = found.ok_or(StoreError::NotFound)?;
+        // The entry's lock keeps the grant as it is read.
+        let before = read_grant(&mut tx, agent_id, entry_id, tool).await?;
         if !by_admin && owner != by {
             return Ok(Decided::NotOwner);
+        }
+        if before.state == GrantState::Refused {
+            return Ok(Decided::Done(Box::new(before)));
         }
         sqlx::query(
             "update agent_tool_grants set state = 'refused', approved_by = null, \
@@ -1000,19 +1082,12 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         let grant = read_grant(&mut tx, agent_id, entry_id, tool).await?;
-        if before == "approved" {
+        if before.state == GrantState::Approved {
             notify(&mut tx, ChangeKind::Agents).await?;
         }
+        let change = ("tool_grant.refused", Some(before), Some(grant.clone()));
+        record_grants(&mut tx, ctx, vec![change], OffsetDateTime::now_utc()).await?;
         tx.commit().await?;
-        tracing::info!(
-            target: "audit",
-            action = "tool_grant.refused",
-            agent = %agent,
-            entry = %entry_id,
-            tool = %tool,
-            by = %by,
-            "a tool for an agent was refused"
-        );
         Ok(Decided::Done(Box::new(grant)))
     }
 
@@ -1022,34 +1097,22 @@ impl Store {
         agent: &AgentName,
         entry: &EntryKey,
         tool: &str,
-        by: Uuid,
+        ctx: &AuditContext,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let agent_id = agent_of(&mut tx, agent).await?;
         let (entry_id, ..) = lock_entry(&mut tx, entry).await?;
-        let removed: Option<String> = sqlx::query_scalar(
-            "delete from agent_tool_grants where agent_id = $1 and entry_id = $2 and tool = $3 \
-             returning state",
-        )
-        .bind(agent_id)
-        .bind(entry_id)
-        .bind(tool)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let state = removed.ok_or(StoreError::NotFound)?;
-        if state == "approved" {
+        let grant = read_grant(&mut tx, agent_id, entry_id, tool).await?;
+        sqlx::query("delete from agent_tool_grants where id = $1")
+            .bind(grant.id)
+            .execute(&mut *tx)
+            .await?;
+        if grant.state == GrantState::Approved {
             notify(&mut tx, ChangeKind::Agents).await?;
         }
+        let change = ("tool_grant.revoked", Some(grant), None);
+        record_grants(&mut tx, ctx, vec![change], OffsetDateTime::now_utc()).await?;
         tx.commit().await?;
-        tracing::info!(
-            target: "audit",
-            action = "tool_grant.revoked",
-            agent = %agent,
-            entry = %entry_id,
-            tool = %tool,
-            by = %by,
-            "a tool was taken from an agent"
-        );
         Ok(())
     }
 
@@ -1149,24 +1212,17 @@ async fn lock_entry_read(
     Ok((id, entry_kind(&kind)?, owner))
 }
 
-/// An approved `*` grant of an A2A agent that a new applied revision made
-/// stale, to be said once after the transaction commits (D345).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StaleGrant {
-    agent: String,
-    entry: Uuid,
-}
-
-/// The agents whose approved `*` grant on the A2A entry `entry` was fresh for
-/// the revision `old`, the one in use until now, and is not for the one in
-/// use now. A grant that was already stale is not named again.
-pub(crate) async fn a2a_gone_stale(
+/// Records the approved `*` grants on the A2A entry `entry` that were fresh
+/// for the revision `old`, the one in use until now, and aren't for the one
+/// in use now. A grant that was already stale is not named again.
+pub(crate) async fn record_a2a_gone_stale(
     conn: &mut PgConnection,
     entry: Uuid,
     old: Uuid,
-) -> Result<Vec<StaleGrant>> {
-    let agents: Vec<String> = sqlx::query_scalar(
-        "select a.name from agent_tool_grants g join agents a on a.id = g.agent_id \
+    ctx: &AuditContext,
+) -> Result<()> {
+    let gone: Vec<(Uuid, String)> = sqlx::query_as(
+        "select g.id, was.digest from agent_tool_grants g \
          join catalog_entries e on e.id = g.entry_id \
          join catalog_revisions was on was.id = $2 \
          left join catalog_revisions now on now.id = e.applied_revision_id \
@@ -1178,24 +1234,21 @@ pub(crate) async fn a2a_gone_stale(
     .bind(old)
     .fetch_all(&mut *conn)
     .await?;
-    Ok(agents
+    let was: HashMap<Uuid, String> = gone.into_iter().collect();
+    let ids: Vec<Uuid> = was.keys().copied().collect();
+    let changes = grants_by_id(conn, &ids)
+        .await?
         .into_iter()
-        .map(|agent| StaleGrant { agent, entry })
-        .collect())
-}
-
-/// Writes the audit events of the grants an apply made stale.
-pub(crate) fn say_stale(grants: Vec<StaleGrant>) {
-    for StaleGrant { agent, entry } in grants {
-        tracing::warn!(
-            target: "audit",
-            action = "tool_grant.stale",
-            agent = %agent,
-            entry = %entry,
-            tool = "*",
-            "an approved grant is no longer for the agent as it is; it needs approval again"
-        );
-    }
+        .map(|after| {
+            let before = Grant {
+                stale: false,
+                digest: was.get(&after.id).cloned().unwrap_or_default(),
+                ..after.clone()
+            };
+            ("tool_grant.stale", Some(before), Some(after))
+        })
+        .collect();
+    record_grants(conn, ctx, changes, OffsetDateTime::now_utc()).await
 }
 
 fn to_hex(bytes: &[u8]) -> String {

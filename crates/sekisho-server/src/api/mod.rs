@@ -10,6 +10,7 @@
 mod agent_grants;
 mod agent_keys;
 mod agents;
+pub mod audited;
 mod budgets;
 mod catalog_entries;
 mod catalog_sources;

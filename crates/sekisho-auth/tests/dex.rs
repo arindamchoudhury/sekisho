@@ -9,6 +9,7 @@ use common::{PASSWORD, PAST_REUSE, REDIRECT_URI, TestDex, browse_sign_in, pkce, 
 use sekisho_auth::dex::{Dex, DexClient, DexConnector, DexError, DexIdentity};
 use sekisho_core::names::ConnectorId;
 use serde_json::json;
+use tokio::io::AsyncReadExt;
 
 /// Signs `email` in through Dex's login form as `client`.
 async fn sign_in_as(dex: &TestDex, client: &DexClient, email: &str) -> DexIdentity {
@@ -155,11 +156,13 @@ async fn connectors_round_trip() {
     });
     // Dex's own `local` connector is never listed.
     assert_eq!(dex.connectors().await.unwrap(), vec![]);
-    dex.put_connector(&github("GitHub"), &config).await.unwrap();
+    assert!(dex.put_connector(&github("GitHub"), &config).await.unwrap());
     assert_eq!(dex.connectors().await.unwrap(), vec![github("GitHub")]);
-    dex.put_connector(&github("GitHub Enterprise"), &config)
-        .await
-        .unwrap();
+    assert!(
+        !dex.put_connector(&github("GitHub Enterprise"), &config)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         dex.connectors().await.unwrap(),
         vec![github("GitHub Enterprise")]
@@ -229,7 +232,7 @@ async fn a_closed_port_is_unreachable() {
 }
 
 #[tokio::test]
-async fn a_silent_dex_times_out_as_unreachable() {
+async fn a_silent_dex_times_out() {
     // Accepts connections and never answers.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -242,8 +245,8 @@ async fn a_silent_dex_times_out_as_unreachable() {
         "{refresh:?}"
     );
     assert!(
-        matches!(password, Err(DexError::Unreachable(_))),
-        "{password:?}"
+        matches!(password, Err(DexError::NoAnswer(_))),
+        "it may have been put: {password:?}"
     );
     let took = started.elapsed();
     assert!(
@@ -251,4 +254,25 @@ async fn a_silent_dex_times_out_as_unreachable() {
         "{took:?}"
     );
     drop(listener);
+}
+
+/// The connection goes away once Dex has the call: it may have made the
+/// change, which is not the same as never having been reached.
+#[tokio::test]
+async fn a_connection_lost_during_a_change_is_no_answer() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            let mut said = [0; 4096];
+            let _ = connection.read(&mut said).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    let dex = DexClient::new(common::config_for(port, port, "s", REDIRECT_URI));
+    let started = Instant::now();
+    let r = dex.put_password(&pw("ada@example.com", "u-ada")).await;
+    assert!(matches!(r, Err(DexError::NoAnswer(_))), "{r:?}");
+    assert!(started.elapsed() < Duration::from_secs(5));
 }

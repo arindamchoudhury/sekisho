@@ -106,7 +106,9 @@ async fn first_admin(t: &T, token: &str, email: &str, password: &str, confirm: &
 
 /// A local account invited by an admin, and its link.
 async fn invited(t: &T, email: &str) -> (sekisho_store::User, SetupLink) {
-    local::invite(&t.state, email, "Ada").await.unwrap()
+    local::invite(&t.state, email, "Ada", &AuditContext::system())
+        .await
+        .unwrap()
 }
 
 #[test]
@@ -462,6 +464,74 @@ async fn a_dex_failure_keeps_the_link() {
     assert!(t.store.setup_completed().await.unwrap());
 }
 
+/// The password is at Dex when the person's browser goes away: the link is
+/// used up all the same, and the records are there.
+#[tokio::test]
+async fn a_password_set_by_someone_who_hangs_up_is_recorded() {
+    let t = setup().await;
+    let public = Url::parse(ISSUER).unwrap();
+    let link = local::admin_link(&t.store, &public, "root@example.com", t.now())
+        .await
+        .unwrap();
+    t.dex.stall_after_changes(StdDuration::from_millis(500));
+    let at_dex = async {
+        while t.dex.password("root@example.com").is_none() {
+            tokio::time::sleep(StdDuration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        reply = set_password(&t, &link, PASSWORD, PASSWORD) => panic!("{}", reply.text()),
+        () = at_dex => {}
+    }
+    let deadline = Instant::now() + StdDuration::from_secs(5);
+    while t.events("user.admin_granted").await.is_empty() {
+        assert!(Instant::now() < deadline, "the change wasn't finished");
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+    }
+    let set = t.events("local_account.password_set").await;
+    assert_eq!(set.len(), 1, "{set:#?}");
+    assert_eq!(set[0].outcome, "success");
+    t.dex.stall_after_changes(StdDuration::ZERO);
+    let again = set_password(&t, &link, PASSWORD, PASSWORD).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND, "the link is used");
+}
+
+/// Dex may have taken a password it never answered for, so that is recorded,
+/// as unknown. One it was never asked for, or refused, is not.
+#[tokio::test]
+async fn a_password_dex_never_answered_for_is_recorded_as_unknown() {
+    let t = setup().await;
+    let (ada, link) = invited(&t, "ada@example.com").await;
+    for unmade in [
+        DexError::Unreachable("connection refused".into()),
+        DexError::Unavailable("gRPC ResourceExhausted".into()),
+        DexError::Invalid("gRPC Unknown".into()),
+    ] {
+        t.dex.fail_grpc(Some(unmade));
+        let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
+        assert!(reply.status.is_server_error(), "{}", reply.status);
+    }
+    assert!(t.events("local_account.password_set").await.is_empty());
+
+    t.dex
+        .fail_grpc(Some(DexError::NoAnswer("gRPC call timed out".into())));
+    let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    t.dex.fail_grpc(None);
+    // The link still works, and its use is a record of its own.
+    let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let set = t.events("local_account.password_set").await;
+    assert_eq!(set.len(), 2, "{set:#?}");
+    assert_eq!((&*set[0].outcome, &*set[1].outcome), ("unknown", "success"));
+    for row in &set {
+        assert_eq!(row.actor_kind, "anonymous");
+        assert_eq!(row.target_kind.as_deref(), Some("person"));
+        assert_eq!(row.target_id, Some(ada.id.to_string()));
+        assert_eq!(row.target_name.as_deref(), Some("ada@example.com"));
+    }
+}
+
 #[tokio::test]
 async fn the_password_never_reaches_the_database_or_the_log() {
     let logs = logs();
@@ -743,6 +813,125 @@ async fn admin_link_recovers_a_local_admin() {
         .unwrap();
     assert_ne!(eve.id, github);
     assert!(!t.store.user(&github).await.unwrap().admin);
+}
+
+/// The one record of `event`, which is about `user`.
+async fn recorded(t: &T, event: &str, user: Uuid) -> sekisho_testkit::audit::AuditRow {
+    let mut rows = t.events(event).await;
+    assert_eq!(rows.len(), 1, "{event}: {rows:#?}");
+    let row = rows.remove(0);
+    assert_eq!(row.target_kind.as_deref(), Some("person"));
+    assert_eq!(row.target_id, Some(user.to_string()));
+    assert_eq!(row.outcome, "success");
+    row
+}
+
+/// Nothing recorded has a setup link, whole or its token.
+async fn no_link_is_recorded(t: &T, link: &SetupLink) {
+    let token = path(link)["/setup/".len()..].to_owned();
+    assert!(token.len() > 20);
+    for row in t.audit_rows().await {
+        assert!(!row.text.contains(&token), "{} has the link", row.event);
+    }
+}
+
+#[tokio::test]
+async fn the_first_admin_is_recorded() {
+    let t = setup().await;
+    first_admin(&t, BOOTSTRAP, "root@example.com", PASSWORD, PASSWORD).await;
+    let root = t
+        .store
+        .local_user_by_email("root@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    // The bootstrap token proves nobody's name: whoever had it did this.
+    let made = recorded(&t, "local_account.created", root.id).await;
+    assert_eq!(made.actor_kind, "anonymous");
+    assert_eq!(made.target_name.as_deref(), Some("root@example.com"));
+    let marked = recorded(&t, "user.admin_granted", root.id).await;
+    assert_eq!(marked.actor_kind, "anonymous");
+    assert_eq!(marked.detail(), serde_json::json!({"via": "setup"}));
+    assert_eq!(marked.before.unwrap()["admin"], false);
+    assert_eq!(marked.after.unwrap()["admin"], true);
+    for row in t.audit_rows().await {
+        for secret in [PASSWORD, BOOTSTRAP] {
+            assert!(!row.text.contains(secret), "{}", row.event);
+        }
+    }
+
+    // A second try makes nothing and records nothing.
+    let n = t.audit_rows().await.len();
+    first_admin(&t, BOOTSTRAP, "second@example.com", PASSWORD, PASSWORD).await;
+    assert_eq!(t.audit_rows().await.len(), n);
+}
+
+#[tokio::test]
+async fn a_setup_link_that_makes_an_admin_is_recorded() {
+    let t = setup().await;
+    let public = Url::parse(ISSUER).unwrap();
+    let link = local::admin_link(&t.store, &public, "root@example.com", t.now())
+        .await
+        .unwrap();
+    let root = t
+        .store
+        .local_user_by_email("root@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(t.events("user.admin_granted").await.is_empty());
+    set_password(&t, &link, PASSWORD, PASSWORD).await;
+    let set = recorded(&t, "local_account.password_set", root.id).await;
+    let marked = recorded(&t, "user.admin_granted", root.id).await;
+    assert_eq!(marked.detail(), serde_json::json!({"via": "setup_link"}));
+    // Holding the link proves nothing more.
+    for row in [&set, &marked] {
+        assert_eq!((row.actor_kind.as_str(), row.actor_id), ("anonymous", None));
+    }
+    no_link_is_recorded(&t, &link).await;
+
+    // An invitation's link sets a password and makes nobody an admin.
+    let (ada, link) = invited(&t, "ada@example.com").await;
+    set_password(&t, &link, PASSWORD, PASSWORD).await;
+    let set = t.events("local_account.password_set").await;
+    assert_eq!(set.len(), 2);
+    assert_eq!(set[1].target_id, Some(ada.id.to_string()));
+    assert_eq!(t.events("user.admin_granted").await.len(), 1);
+    no_link_is_recorded(&t, &link).await;
+}
+
+#[tokio::test]
+async fn admin_link_is_recorded() {
+    let t = setup().await;
+    let public = Url::parse(ISSUER).unwrap();
+    let link = local::admin_link(&t.store, &public, "root@example.com", t.now())
+        .await
+        .unwrap();
+    let root = t
+        .store
+        .local_user_by_email("root@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    for event in ["local_account.created", "local_account.admin_link_created"] {
+        let row = recorded(&t, event, root.id).await;
+        assert_eq!(row.actor_kind, "system");
+        assert_eq!(row.target_name.as_deref(), Some("root@example.com"));
+    }
+    no_link_is_recorded(&t, &link).await;
+
+    // For an account that is there, and disabled: enabled again.
+    t.store
+        .set_disabled(&root.id, true, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
+    let link = local::admin_link(&t.store, &public, "root@example.com", t.now())
+        .await
+        .unwrap();
+    assert_eq!(t.events("local_account.created").await.len(), 1);
+    recorded(&t, "user.enabled", root.id).await;
+    assert_eq!(t.events("local_account.admin_link_created").await.len(), 2);
+    no_link_is_recorded(&t, &link).await;
 }
 
 #[tokio::test]

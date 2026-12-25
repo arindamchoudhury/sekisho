@@ -180,7 +180,10 @@ async fn with_entries(store: &Store, sb: &SecretBox) {
 }
 
 async fn make(store: &Store, agent: &str, by: Uuid) -> Agent {
-    store.create_agent(&name(agent), "", by).await.unwrap()
+    store
+        .create_agent(&name(agent), "", by, &AuditContext::system())
+        .await
+        .unwrap()
 }
 
 /// Reads notifications until `kind` arrives, then lets any others queued
@@ -206,7 +209,12 @@ async fn an_agent_is_made_with_a_user_row_of_its_own_kind() {
     let (store, _sb) = common::store().await;
     let admin = common::admin(&store).await;
     let created = store
-        .create_agent(&name("report-writer"), "Writes the weekly report.", admin)
+        .create_agent(
+            &name("report-writer"),
+            "Writes the weekly report.",
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(created.name, name("report-writer"));
@@ -251,26 +259,31 @@ async fn an_agent_is_made_by_a_person_and_described_within_limits() {
 
     // An agent can't make agents; nor can a user that doesn't exist.
     let err = store
-        .create_agent(&name("second"), "", first.id)
+        .create_agent(&name("second"), "", first.id, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["created_by"]);
     let err = store
-        .create_agent(&name("second"), "", Uuid::nil())
+        .create_agent(&name("second"), "", Uuid::nil(), &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["created_by"]);
 
     for bad in ["x".repeat(501), "line\u{7}bell".to_owned()] {
         let err = store
-            .create_agent(&name("second"), &bad, admin)
+            .create_agent(&name("second"), &bad, admin, &AuditContext::system())
             .await
             .unwrap_err();
         assert_eq!(fields(err), ["description"]);
     }
     // A few lines are fine.
     store
-        .create_agent(&name("second"), "Does this.\nAnd that.", admin)
+        .create_agent(
+            &name("second"),
+            "Does this.\nAnd that.",
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     // Nothing was left behind by the refusals.
@@ -290,19 +303,34 @@ async fn an_agent_is_made_by_a_person_and_described_within_limits() {
 
     // Updating the description keeps what isn't named.
     let updated = store
-        .update_agent(&name("second"), Some("Does something else."))
+        .update_agent(
+            &name("second"),
+            Some("Does something else."),
+            None,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(updated.description, "Does something else.");
-    let kept = store.update_agent(&name("second"), None).await.unwrap();
+    let kept = store
+        .update_agent(&name("second"), None, None, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(kept.description, "Does something else.");
     let err = store
-        .update_agent(&name("second"), Some(&"x".repeat(501)))
+        .update_agent(
+            &name("second"),
+            Some(&"x".repeat(501)),
+            None,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["description"]);
     assert!(matches!(
-        store.update_agent(&name("nobody"), Some("x")).await,
+        store
+            .update_agent(&name("nobody"), Some("x"), None, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -330,7 +358,15 @@ async fn an_agent_cannot_be_made_an_admin() {
     let (store, _sb) = common::store().await;
     let admin = common::admin(&store).await;
     let agent = make(&store, "bot", admin).await;
-    let err = store.set_admin(&agent.id, true).await.unwrap_err();
+    let err = store
+        .set_admin(
+            &agent.id,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap_err();
     assert_eq!(fields(err), ["admin"]);
     assert!(!store.user(&agent.id).await.unwrap().admin);
     // The database refuses it too, whatever writes it.
@@ -341,7 +377,15 @@ async fn an_agent_cannot_be_made_an_admin() {
     assert!(raw.is_err(), "the CHECK refuses an admin agent");
     assert!(!store.user(&agent.id).await.unwrap().admin);
     // People are unaffected.
-    store.set_admin(&admin, true).await.unwrap();
+    store
+        .set_admin(
+            &admin,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -379,7 +423,7 @@ async fn an_agent_cannot_sign_in() {
     );
     // A setup link would make a local account of it.
     let err = store
-        .create_setup_link(agent.id, false, now())
+        .create_setup_link(agent.id, false, now(), &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["user"]);
@@ -534,6 +578,7 @@ async fn an_agent_cannot_be_given_access_to_an_agent() {
             AgentLevel::Run,
             &Subject::User(other.id),
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -545,6 +590,7 @@ async fn an_agent_cannot_be_given_access_to_an_agent() {
             AgentLevel::Run,
             &Subject::User(admin),
             other.id,
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -556,6 +602,7 @@ async fn an_agent_cannot_be_given_access_to_an_agent() {
             AgentLevel::Manage,
             &Subject::User(target.id),
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -578,7 +625,13 @@ async fn access_is_granted_to_people_and_groups_and_revoked() {
     let bot = name("bot");
 
     store
-        .grant_access(&bot, AgentLevel::Run, &Subject::User(ada), admin)
+        .grant_access(
+            &bot,
+            AgentLevel::Run,
+            &Subject::User(ada),
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
@@ -587,6 +640,7 @@ async fn access_is_granted_to_people_and_groups_and_revoked() {
             AgentLevel::Run,
             &Subject::Group("github/acme:eng".into()),
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -596,16 +650,29 @@ async fn access_is_granted_to_people_and_groups_and_revoked() {
             AgentLevel::Manage,
             &Subject::Group("eng".into()),
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     store
-        .grant_access(&bot, AgentLevel::Call, &Subject::Group("eng".into()), admin)
+        .grant_access(
+            &bot,
+            AgentLevel::Call,
+            &Subject::Group("eng".into()),
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     // Granting again changes nothing.
     store
-        .grant_access(&bot, AgentLevel::Run, &Subject::User(ada), admin)
+        .grant_access(
+            &bot,
+            AgentLevel::Run,
+            &Subject::User(ada),
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let mut got = store.agent_grants(&bot).await.unwrap();
@@ -634,24 +701,48 @@ async fn access_is_granted_to_people_and_groups_and_revoked() {
     // What a grant may name.
     for bad in ["", "Eng", "github/", "/eng", "local/eng", "a:b", "eng\n"] {
         let err = store
-            .grant_access(&bot, AgentLevel::Run, &Subject::Group(bad.into()), admin)
+            .grant_access(
+                &bot,
+                AgentLevel::Run,
+                &Subject::Group(bad.into()),
+                admin,
+                &AuditContext::system(),
+            )
             .await
             .unwrap_err();
         assert_eq!(fields(err), ["group"], "{bad:?}");
     }
     let err = store
-        .grant_access(&bot, AgentLevel::Run, &Subject::User(Uuid::nil()), admin)
+        .grant_access(
+            &bot,
+            AgentLevel::Run,
+            &Subject::User(Uuid::nil()),
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["user"]);
     let err = store
-        .grant_access(&bot, AgentLevel::Run, &Subject::User(ada), Uuid::nil())
+        .grant_access(
+            &bot,
+            AgentLevel::Run,
+            &Subject::User(ada),
+            Uuid::nil(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["granted_by"]);
     assert!(matches!(
         store
-            .grant_access(&name("nobody"), AgentLevel::Run, &Subject::User(ada), admin)
+            .grant_access(
+                &name("nobody"),
+                AgentLevel::Run,
+                &Subject::User(ada),
+                admin,
+                &AuditContext::system()
+            )
             .await,
         Err(StoreError::NotFound)
     ));
@@ -659,15 +750,30 @@ async fn access_is_granted_to_people_and_groups_and_revoked() {
 
     // Revoking takes one row, and what isn't there is fine.
     store
-        .revoke_access(&bot, AgentLevel::Run, &Subject::User(ada))
+        .revoke_access(
+            &bot,
+            AgentLevel::Run,
+            &Subject::User(ada),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
-        .revoke_access(&bot, AgentLevel::Run, &Subject::User(ada))
+        .revoke_access(
+            &bot,
+            AgentLevel::Run,
+            &Subject::User(ada),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
-        .revoke_access(&bot, AgentLevel::Call, &Subject::Group("eng".into()))
+        .revoke_access(
+            &bot,
+            AgentLevel::Call,
+            &Subject::Group("eng".into()),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let mut left = store.agent_grants(&bot).await.unwrap();
@@ -676,7 +782,12 @@ async fn access_is_granted_to_people_and_groups_and_revoked() {
     assert!(left.iter().all(|g| g.level != AgentLevel::Call));
     assert!(matches!(
         store
-            .revoke_access(&name("nobody"), AgentLevel::Run, &Subject::User(ada))
+            .revoke_access(
+                &name("nobody"),
+                AgentLevel::Run,
+                &Subject::User(ada),
+                &AuditContext::system()
+            )
             .await,
         Err(StoreError::NotFound)
     ));
@@ -692,7 +803,7 @@ async fn two_agents_cannot_share_a_name_or_an_entry() {
 
     // A name is taken once, and the refused one leaves no user row behind.
     let err = store
-        .create_agent(&name("first"), "again", admin)
+        .create_agent(&name("first"), "again", admin, &AuditContext::system())
         .await
         .unwrap_err();
     assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
@@ -705,26 +816,29 @@ async fn two_agents_cannot_share_a_name_or_an_entry() {
     // An entry is one agent's address.
     let weather = a2a_key("agents", "weather");
     let linked = store
-        .set_agent_link(&name("first"), Some(&weather))
+        .set_agent_link(&name("first"), Some(&weather), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(linked.entry, Some(weather.clone()));
     let err = store
-        .set_agent_link(&name("second"), Some(&weather))
+        .set_agent_link(&name("second"), Some(&weather), &AuditContext::system())
         .await
         .unwrap_err();
     assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
     assert_eq!(store.agent(&name("second")).await.unwrap().entry, None);
     // Linking the same entry again to the same agent is fine.
     store
-        .set_agent_link(&name("first"), Some(&weather))
+        .set_agent_link(&name("first"), Some(&weather), &AuditContext::system())
         .await
         .unwrap();
     // Unlinking frees it.
-    let unlinked = store.set_agent_link(&name("first"), None).await.unwrap();
+    let unlinked = store
+        .set_agent_link(&name("first"), None, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(unlinked.entry, None);
     let moved = store
-        .set_agent_link(&name("second"), Some(&weather))
+        .set_agent_link(&name("second"), Some(&weather), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(moved.entry, Some(weather));
@@ -743,7 +857,11 @@ async fn the_link_must_be_an_a2a_entry() {
 
     // A skill that exists is no address.
     let err = store
-        .set_agent_link(&bot, Some(&skill_key("skills", "pdf")))
+        .set_agent_link(
+            &bot,
+            Some(&skill_key("skills", "pdf")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["entry"]);
@@ -754,25 +872,40 @@ async fn the_link_must_be_an_a2a_entry() {
         a2a_key("skills", "pdf"),
         a2a_key("nosuch", "weather"),
     ] {
-        let err = store.set_agent_link(&bot, Some(&key)).await.unwrap_err();
+        let err = store
+            .set_agent_link(&bot, Some(&key), &AuditContext::system())
+            .await
+            .unwrap_err();
         assert_eq!(fields(err), ["entry"], "{key:?}");
     }
     assert_eq!(store.agent(&bot).await.unwrap().entry, None);
     assert!(matches!(
         store
-            .set_agent_link(&name("nobody"), Some(&a2a_key("agents", "weather")))
+            .set_agent_link(
+                &name("nobody"),
+                Some(&a2a_key("agents", "weather")),
+                &AuditContext::system()
+            )
             .await,
         Err(StoreError::NotFound)
     ));
     // A real one links.
     let linked = store
-        .set_agent_link(&bot, Some(&a2a_key("agents", "planner")))
+        .set_agent_link(
+            &bot,
+            Some(&a2a_key("agents", "planner")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(linked.entry, Some(a2a_key("agents", "planner")));
     // And a refused change leaves the link as it was.
     let err = store
-        .set_agent_link(&bot, Some(&skill_key("skills", "pdf")))
+        .set_agent_link(
+            &bot,
+            Some(&skill_key("skills", "pdf")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["entry"]);
@@ -799,15 +932,23 @@ async fn disabling_an_agent_is_not_offboarding_it() {
     assert_eq!(store.user(&agent.id).await.unwrap().disabled_at, None);
 
     // Disabling the agent is how it is stopped, and it can be undone.
-    let off = store.set_agent_disabled(&name("bot"), true).await.unwrap();
+    let off = store
+        .set_agent_disabled(&name("bot"), true, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(off.disabled);
     assert!(store.user(&agent.id).await.unwrap().disabled_at.is_some());
     assert!(store.agent(&name("bot")).await.unwrap().disabled);
-    let on = store.set_agent_disabled(&name("bot"), false).await.unwrap();
+    let on = store
+        .set_agent_disabled(&name("bot"), false, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(!on.disabled);
     assert_eq!(store.user(&agent.id).await.unwrap().disabled_at, None);
     assert!(matches!(
-        store.set_agent_disabled(&name("nobody"), true).await,
+        store
+            .set_agent_disabled(&name("nobody"), true, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -818,16 +959,25 @@ async fn an_agent_may_join_a_group() {
     let admin = common::admin(&store).await;
     let agent = make(&store, "bot", admin).await;
     let eng = GroupName::parse("eng").unwrap();
-    store.create_group(&eng).await.unwrap();
+    store
+        .create_group(&eng, &AuditContext::system())
+        .await
+        .unwrap();
     // The store allows it; only the API restricts who adds one (Task 5).
-    store.add_member(&eng, &agent.id).await.unwrap();
+    store
+        .add_member(&eng, &agent.id, &AuditContext::system())
+        .await
+        .unwrap();
     let members = store.list_groups().await.unwrap();
     assert_eq!(members, vec![(eng.clone(), vec![agent.id])]);
     assert_eq!(
         store.user(&agent.id).await.unwrap().groups,
         vec![eng.clone()]
     );
-    store.remove_member(&eng, &agent.id).await.unwrap();
+    store
+        .remove_member(&eng, &agent.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(store.user(&agent.id).await.unwrap().groups.is_empty());
 }
 
@@ -846,31 +996,61 @@ async fn every_write_announces_a_change_to_agents() {
     assert!(ChangeKind::ALL.contains(&ChangeKind::Agents));
 
     let bot = name("bot");
-    store.create_agent(&bot, "", admin).await.unwrap();
-    saw(&mut rx, ChangeKind::Agents).await;
-    store.update_agent(&bot, Some("changed")).await.unwrap();
-    saw(&mut rx, ChangeKind::Agents).await;
     store
-        .set_agent_link(&bot, Some(&a2a_key("agents", "weather")))
-        .await
-        .unwrap();
-    saw(&mut rx, ChangeKind::Agents).await;
-    store.set_agent_link(&bot, None).await.unwrap();
-    saw(&mut rx, ChangeKind::Agents).await;
-    store
-        .grant_access(&bot, AgentLevel::Run, &Subject::Group("eng".into()), admin)
+        .create_agent(&bot, "", admin, &AuditContext::system())
         .await
         .unwrap();
     saw(&mut rx, ChangeKind::Agents).await;
     store
-        .revoke_access(&bot, AgentLevel::Run, &Subject::Group("eng".into()))
+        .update_agent(&bot, Some("changed"), None, &AuditContext::system())
+        .await
+        .unwrap();
+    saw(&mut rx, ChangeKind::Agents).await;
+    store
+        .set_agent_link(
+            &bot,
+            Some(&a2a_key("agents", "weather")),
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+    saw(&mut rx, ChangeKind::Agents).await;
+    store
+        .set_agent_link(&bot, None, &AuditContext::system())
+        .await
+        .unwrap();
+    saw(&mut rx, ChangeKind::Agents).await;
+    store
+        .grant_access(
+            &bot,
+            AgentLevel::Run,
+            &Subject::Group("eng".into()),
+            admin,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+    saw(&mut rx, ChangeKind::Agents).await;
+    store
+        .revoke_access(
+            &bot,
+            AgentLevel::Run,
+            &Subject::Group("eng".into()),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     saw(&mut rx, ChangeKind::Agents).await;
     // Disabling changes who the hooks admit as well.
-    store.set_agent_disabled(&bot, true).await.unwrap();
+    store
+        .set_agent_disabled(&bot, true, &AuditContext::system())
+        .await
+        .unwrap();
     saw(&mut rx, ChangeKind::Agents).await;
-    store.set_agent_disabled(&bot, false).await.unwrap();
+    store
+        .set_agent_disabled(&bot, false, &AuditContext::system())
+        .await
+        .unwrap();
     saw(&mut rx, ChangeKind::Agents).await;
 }
 
@@ -900,7 +1080,11 @@ async fn a_source_holding_an_agents_address_cannot_be_deleted() {
     with_entries(&store, &sb).await;
     make(&store, "bot", admin).await;
     store
-        .set_agent_link(&name("bot"), Some(&a2a_key("agents", "weather")))
+        .set_agent_link(
+            &name("bot"),
+            Some(&a2a_key("agents", "weather")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     // Deleting the source would open the entry to anyone its environments
@@ -916,7 +1100,10 @@ async fn a_source_holding_an_agents_address_cannot_be_deleted() {
         matches!(&err, StoreError::InUse(what) if what.contains("agent bot")),
         "{err:?}"
     );
-    store.set_agent_link(&name("bot"), None).await.unwrap();
+    store
+        .set_agent_link(&name("bot"), None, &AuditContext::system())
+        .await
+        .unwrap();
     store
         .delete_source(
             &SourceName::parse("agents").unwrap(),

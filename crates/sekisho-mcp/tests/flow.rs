@@ -313,7 +313,7 @@ async fn two_entries_at_one_url_keep_their_connections_apart() {
 /// The refusals recorded so far, oldest first.
 async fn refused(w: &world::World, audit: &AuditWriter) -> Vec<AuditRow> {
     audit.flush().await;
-    let mut rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    let mut rows = sekisho_testkit::audit::rows_but_changes(w.store.pool()).await;
     rows.retain(|row| row.event == "account.connect_refused");
     for row in &rows {
         assert_eq!(row.outcome, "failure");

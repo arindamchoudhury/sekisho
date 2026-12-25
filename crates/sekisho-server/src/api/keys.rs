@@ -8,6 +8,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::{EnvKeyId, KeyState};
 use sekisho_core::names::{EnvName, ModelName};
 use sekisho_store::{EntryKey, EnvKey, FieldError, LimitsSpec, LimitsView};
@@ -317,14 +318,15 @@ pub(crate) async fn emails(state: &AppState) -> Result<HashMap<Uuid, String>, Ap
 /// `suspend`, `resume` or `revoke`.
 pub async fn act(
     State(state): State<AppState>,
+    ctx: AuditContext,
     Path((id, action)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let id = EnvKeyId::parse(&id).ok_or(ApiError::NotFound)?;
     let store = state.store();
     match action.as_str() {
-        "suspend" => store.set_suspended(&id, true).await?,
-        "resume" => store.set_suspended(&id, false).await?,
-        "revoke" => store.revoke_key(&id).await?,
+        "suspend" => store.set_suspended(&id, true, &ctx).await?,
+        "resume" => store.set_suspended(&id, false, &ctx).await?,
+        "revoke" => store.revoke_key(&id, &ctx).await?,
         _ => return Err(ApiError::NotFound),
     }
     Ok(StatusCode::NO_CONTENT)

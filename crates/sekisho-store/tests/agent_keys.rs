@@ -5,13 +5,13 @@ mod common;
 
 use std::time::Duration as StdDuration;
 
-use common::audit::Audit;
 use sekisho_core::agents::{AccessGrant, AgentLevel, Subject};
 use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::{EnvKeyId, KeyState, parse_token, verify_secret};
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::{Agent, ChangeKind, EnvironmentSpec, FieldError, Store, StoreError};
 use sekisho_testkit::TestStore;
+use sekisho_testkit::audit::{of, rows};
 use time::{Duration, OffsetDateTime};
 use tokio_stream::StreamExt;
 use uuid::Uuid;
@@ -71,12 +71,18 @@ async fn world() -> World {
     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
     let bob = common::person(&store, "bob@example.com", &["eng"]).await;
     let agent = store
-        .create_agent(&agent_name("report-bot"), "", ada)
+        .create_agent(&agent_name("report-bot"), "", ada, &AuditContext::system())
         .await
         .unwrap();
     let bots = GroupName::parse("bots").unwrap();
-    store.create_group(&bots).await.unwrap();
-    store.add_member(&bots, &agent.id).await.unwrap();
+    store
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&bots, &agent.id, &AuditContext::system())
+        .await
+        .unwrap();
     let team = environment(&store, "team", &["github/eng", "bots"], ada).await;
     World {
         store,
@@ -96,6 +102,7 @@ impl World {
                 who,
                 name,
                 now() + Duration::days(30),
+                &AuditContext::system(),
             )
             .await
             .unwrap()
@@ -115,6 +122,7 @@ async fn an_agent_key_expires_within_90_days() {
                 w.ada,
                 "too-long",
                 made + Duration::days(days),
+                &AuditContext::system(),
             )
             .await
             .unwrap_err();
@@ -124,7 +132,14 @@ async fn an_agent_key_expires_within_90_days() {
     for at in [made - Duration::hours(1), made] {
         let err = w
             .store
-            .create_agent_key(&w.agent.name, &w.team, w.ada, "late", at)
+            .create_agent_key(
+                &w.agent.name,
+                &w.team,
+                w.ada,
+                "late",
+                at,
+                &AuditContext::system(),
+            )
             .await
             .unwrap_err();
         assert_eq!(fields(err), ["expires_at"]);
@@ -136,7 +151,14 @@ async fn an_agent_key_expires_within_90_days() {
     let at = made + Duration::days(90);
     let (key, token) = w
         .store
-        .create_agent_key(&w.agent.name, &w.team, w.ada, "longest", at)
+        .create_agent_key(
+            &w.agent.name,
+            &w.team,
+            w.ada,
+            "longest",
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let kept = key.expires_at.unwrap();
@@ -183,7 +205,7 @@ async fn an_agent_key_expires_within_90_days() {
     // A person's key is as before: no expiry needed.
     let (plain, _) = w
         .store
-        .create_key(&w.team, w.ada, "mine", None)
+        .create_key(&w.team, w.ada, "mine", None, &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(plain.creator, None);
@@ -216,6 +238,7 @@ async fn a_key_cannot_be_made_for_an_environment_the_agent_cannot_use() {
             w.ada,
             "no",
             now() + Duration::days(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -229,6 +252,7 @@ async fn a_key_cannot_be_made_for_an_environment_the_agent_cannot_use() {
             w.ada,
             "no",
             now() + Duration::days(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -242,6 +266,7 @@ async fn a_key_cannot_be_made_for_an_environment_the_agent_cannot_use() {
             w.ada,
             "no",
             now() + Duration::days(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -257,20 +282,34 @@ async fn a_key_cannot_be_made_by_someone_who_cannot_use_the_environment() {
     let at = now() + Duration::days(1);
     let err = w
         .store
-        .create_agent_key(&w.agent.name, &bots_only, w.ada, "no", at)
+        .create_agent_key(
+            &w.agent.name,
+            &bots_only,
+            w.ada,
+            "no",
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["creator"]);
     // Someone who doesn't exist, an agent and a disabled person.
     let other = w
         .store
-        .create_agent(&agent_name("other-bot"), "", w.ada)
+        .create_agent(&agent_name("other-bot"), "", w.ada, &AuditContext::system())
         .await
         .unwrap();
     for creator in [Uuid::nil(), other.id] {
         let err = w
             .store
-            .create_agent_key(&w.agent.name, &w.team, creator, "no", at)
+            .create_agent_key(
+                &w.agent.name,
+                &w.team,
+                creator,
+                "no",
+                at,
+                &AuditContext::system(),
+            )
             .await
             .unwrap_err();
         assert_eq!(fields(err), ["creator"], "{creator}");
@@ -281,7 +320,14 @@ async fn a_key_cannot_be_made_by_someone_who_cannot_use_the_environment() {
         .unwrap();
     let err = w
         .store
-        .create_agent_key(&w.agent.name, &w.team, w.bob, "no", at)
+        .create_agent_key(
+            &w.agent.name,
+            &w.team,
+            w.bob,
+            "no",
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["creator"]);
@@ -294,21 +340,35 @@ async fn a_disabled_agent_gets_no_new_keys() {
     let w = world().await;
     let at = now() + Duration::days(1);
     w.store
-        .set_agent_disabled(&w.agent.name, true)
+        .set_agent_disabled(&w.agent.name, true, &AuditContext::system())
         .await
         .unwrap();
     let err = w
         .store
-        .create_agent_key(&w.agent.name, &w.team, w.ada, "no", at)
+        .create_agent_key(
+            &w.agent.name,
+            &w.team,
+            w.ada,
+            "no",
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["agent"]);
     w.store
-        .set_agent_disabled(&w.agent.name, false)
+        .set_agent_disabled(&w.agent.name, false, &AuditContext::system())
         .await
         .unwrap();
     w.store
-        .create_agent_key(&w.agent.name, &w.team, w.ada, "yes", at)
+        .create_agent_key(
+            &w.agent.name,
+            &w.team,
+            w.ada,
+            "yes",
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 }
@@ -320,7 +380,14 @@ async fn rotating_makes_a_new_key_and_ends_the_old_one_within_24_hours() {
     let at = now();
     let (new, new_token) = w
         .store
-        .rotate_agent_key(&old.id, w.bob, "ci-2", at + Duration::days(60), at)
+        .rotate_agent_key(
+            &old.id,
+            w.bob,
+            "ci-2",
+            at + Duration::days(60),
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     // The new key is the agent's, made by whoever rotated it.
@@ -355,12 +422,20 @@ async fn rotating_makes_a_new_key_and_ends_the_old_one_within_24_hours() {
             w.ada,
             "short",
             at + Duration::hours(2),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     let (_, _) = w
         .store
-        .rotate_agent_key(&soon.id, w.ada, "short-2", at + Duration::days(1), at)
+        .rotate_agent_key(
+            &soon.id,
+            w.ada,
+            "short-2",
+            at + Duration::days(1),
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (soon_after, _) = w.store.find_key(&soon.id).await.unwrap().unwrap();
@@ -370,13 +445,27 @@ async fn rotating_makes_a_new_key_and_ends_the_old_one_within_24_hours() {
     // the same name is taken.
     let err = w
         .store
-        .rotate_agent_key(&new.id, w.ada, "ci-2", at + Duration::days(60), at)
+        .rotate_agent_key(
+            &new.id,
+            w.ada,
+            "ci-2",
+            at + Duration::days(60),
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
     let (_, _) = w
         .store
-        .rotate_agent_key(&new.id, w.ada, "ci-3", at + Duration::days(60), at)
+        .rotate_agent_key(
+            &new.id,
+            w.ada,
+            "ci-3",
+            at + Duration::days(60),
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 }
@@ -388,14 +477,28 @@ async fn a_person_cannot_rotate_into_a_longer_life_than_90_days() {
     let at = now();
     let err = w
         .store
-        .rotate_agent_key(&old.id, w.ada, "ci-2", at + Duration::days(91), at)
+        .rotate_agent_key(
+            &old.id,
+            w.ada,
+            "ci-2",
+            at + Duration::days(91),
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["expires_at"]);
     // Nor into the past.
     let err = w
         .store
-        .rotate_agent_key(&old.id, w.ada, "ci-2", at - Duration::hours(1), at)
+        .rotate_agent_key(
+            &old.id,
+            w.ada,
+            "ci-2",
+            at - Duration::hours(1),
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["expires_at"]);
@@ -405,7 +508,14 @@ async fn a_person_cannot_rotate_into_a_longer_life_than_90_days() {
     assert_eq!(keys[0], old);
     // 90 days from `now` is the longest.
     w.store
-        .rotate_agent_key(&old.id, w.ada, "ci-2", at + Duration::days(90), at)
+        .rotate_agent_key(
+            &old.id,
+            w.ada,
+            "ci-2",
+            at + Duration::days(90),
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 }
@@ -419,19 +529,26 @@ async fn only_an_agents_key_that_works_can_be_rotated_by_someone_who_can_use_it(
     // A person's own key isn't an agent key; one that doesn't exist isn't a key.
     let (mine, _) = w
         .store
-        .create_key(&w.team, w.ada, "mine", None)
+        .create_key(&w.team, w.ada, "mine", None, &AuditContext::system())
         .await
         .unwrap();
     let err = w
         .store
-        .rotate_agent_key(&mine.id, w.ada, "mine-2", later, at)
+        .rotate_agent_key(
+            &mine.id,
+            w.ada,
+            "mine-2",
+            later,
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["id"]);
     let ghost = EnvKeyId::parse("ghostghostab").unwrap();
     let err = w
         .store
-        .rotate_agent_key(&ghost, w.ada, "x", later, at)
+        .rotate_agent_key(&ghost, w.ada, "x", later, at, &AuditContext::system())
         .await
         .unwrap_err();
     assert!(matches!(err, StoreError::NotFound), "{err:?}");
@@ -440,29 +557,39 @@ async fn only_an_agents_key_that_works_can_be_rotated_by_someone_who_can_use_it(
     let outsider = common::person(&w.store, "carol@example.com", &["ops"]).await;
     let err = w
         .store
-        .rotate_agent_key(&old.id, outsider, "ci-2", later, at)
+        .rotate_agent_key(
+            &old.id,
+            outsider,
+            "ci-2",
+            later,
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["creator"]);
     w.store
-        .set_agent_disabled(&w.agent.name, true)
+        .set_agent_disabled(&w.agent.name, true, &AuditContext::system())
         .await
         .unwrap();
     let err = w
         .store
-        .rotate_agent_key(&old.id, w.ada, "ci-2", later, at)
+        .rotate_agent_key(&old.id, w.ada, "ci-2", later, at, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["agent"]);
     w.store
-        .set_agent_disabled(&w.agent.name, false)
+        .set_agent_disabled(&w.agent.name, false, &AuditContext::system())
         .await
         .unwrap();
     // A revoked key stays revoked: it isn't replaced into life.
-    w.store.revoke_key(&old.id).await.unwrap();
+    w.store
+        .revoke_key(&old.id, &AuditContext::system())
+        .await
+        .unwrap();
     let err = w
         .store
-        .rotate_agent_key(&old.id, w.ada, "ci-2", later, at)
+        .rotate_agent_key(&old.id, w.ada, "ci-2", later, at, &AuditContext::system())
         .await
         .unwrap_err();
     assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
@@ -482,7 +609,13 @@ async fn the_auth_snapshot_carries_creators_grants_and_agents() {
     let w = world().await;
     let (key, _) = w.key(w.ada, "ci").await;
     w.store
-        .grant_access(&w.agent.name, AgentLevel::Run, &Subject::User(w.ada), w.ada)
+        .grant_access(
+            &w.agent.name,
+            AgentLevel::Run,
+            &Subject::User(w.ada),
+            w.ada,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let snapshot = w.store.auth_snapshot(now()).await.unwrap();
@@ -513,10 +646,9 @@ async fn the_auth_snapshot_carries_creators_grants_and_agents() {
 }
 
 #[tokio::test]
-async fn making_rotating_and_revoking_agent_keys_are_announced_and_audited() {
+async fn making_rotating_and_revoking_agent_keys_are_announced_and_recorded() {
     let w = world().await;
     let mut changes = w.store.listen().await.unwrap();
-    let (audit, _guard) = Audit::capture();
     let (key, token) = w.key(w.ada, "ci").await;
     let (_, secret) = parse_token(&token).unwrap();
     let kind = tokio::time::timeout(StdDuration::from_secs(5), changes.next())
@@ -527,42 +659,69 @@ async fn making_rotating_and_revoking_agent_keys_are_announced_and_audited() {
     let at = now();
     let (new, _) = w
         .store
-        .rotate_agent_key(&key.id, w.bob, "ci-2", at + Duration::days(30), at)
+        .rotate_agent_key(
+            &key.id,
+            w.bob,
+            "ci-2",
+            at + Duration::days(30),
+            at,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
-    w.store.revoke_key(&new.id).await.unwrap();
+    w.store
+        .revoke_key(&new.id, &AuditContext::system())
+        .await
+        .unwrap();
     // Revoking again is not a second revocation.
-    w.store.revoke_key(&new.id).await.unwrap();
-    // A person's own key is not an agent's: no event.
+    w.store
+        .revoke_key(&new.id, &AuditContext::system())
+        .await
+        .unwrap();
+    // A person's own key is not an agent's: its records are of its own events.
     let (mine, _) = w
         .store
-        .create_key(&w.team, w.ada, "mine", None)
+        .create_key(&w.team, w.ada, "mine", None, &AuditContext::system())
         .await
         .unwrap();
-    w.store.revoke_key(&mine.id).await.unwrap();
+    w.store
+        .revoke_key(&mine.id, &AuditContext::system())
+        .await
+        .unwrap();
 
-    let created = audit.of("agent_key.created");
-    assert_eq!(created.len(), 2, "made, and made by rotating: {created:?}");
+    let bot = Some(w.agent.id.to_string());
+    let pool = w.store.pool();
+    let created = of(pool, "agent_key.created").await;
+    assert_eq!(
+        created.len(),
+        1,
+        "made, and not again by rotating: {created:?}"
+    );
     let first = &created[0];
-    assert_eq!(first["agent"], "report-bot");
-    assert_eq!(first["key"], key.id.as_str());
-    assert_eq!(first["creator"], w.ada.to_string());
-    assert_eq!(first["environment"], "team");
-    let rotated = audit.of("agent_key.rotated");
+    assert_eq!(first.target_id, bot);
+    assert_eq!(first.target_name.as_deref(), Some("report-bot"));
+    assert_eq!(first.detail()["key_id"], key.id.as_str());
+    assert_eq!(first.detail()["created_by"], w.ada.to_string());
+    assert_eq!(first.environment_name.as_deref(), Some("team"));
+    let rotated = of(pool, "agent_key.rotated").await;
     assert_eq!(rotated.len(), 1);
-    assert_eq!(rotated[0]["agent"], "report-bot");
-    assert_eq!(rotated[0]["key"], new.id.as_str());
-    assert_eq!(rotated[0]["replaces"], key.id.as_str());
-    assert_eq!(rotated[0]["creator"], w.bob.to_string());
-    let revoked = audit.of("agent_key.revoked");
+    assert_eq!(rotated[0].target_id, bot);
+    assert_eq!(rotated[0].detail()["key_id"], new.id.as_str());
+    assert_eq!(rotated[0].detail()["replaces"], key.id.as_str());
+    assert_eq!(rotated[0].detail()["created_by"], w.bob.to_string());
+    let revoked = of(pool, "agent_key.revoked").await;
     assert_eq!(revoked.len(), 1, "{revoked:?}");
-    assert_eq!(revoked[0]["agent"], "report-bot");
-    assert_eq!(revoked[0]["key"], new.id.as_str());
-    assert_eq!(revoked[0]["creator"], w.bob.to_string());
+    assert_eq!(revoked[0].target_id, bot);
+    assert_eq!(revoked[0].detail()["key_id"], new.id.as_str());
+    assert_eq!(revoked[0].detail()["created_by"], w.bob.to_string());
+    for event in ["key.created", "key.revoked"] {
+        let own = of(pool, event).await;
+        assert_eq!(own.len(), 1, "{event}: {own:?}");
+        assert_eq!(own[0].target_id, Some(w.ada.to_string()));
+        assert_eq!(own[0].detail()["key_id"], mine.id.as_str());
+    }
     // Nothing says the secret.
-    for event in audit.events() {
-        for value in event.values() {
-            assert!(!value.contains(&secret), "{event:?}");
-        }
+    for row in rows(pool).await {
+        assert!(!row.text.contains(&secret), "{row:?}");
     }
 }

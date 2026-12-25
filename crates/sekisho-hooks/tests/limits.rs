@@ -43,13 +43,13 @@ const CARD: &str = "/env/team/a2a/news/.well-known/agent-card.json";
 const GPT5: &str = "gpt-5";
 const GPT4O: &str = "gpt-4o";
 
-// ---- the audit events of the current thread ----
+// ---- the log lines of the current thread that name an action ----
 
 type Fields = BTreeMap<String, String>;
 
 #[derive(Clone, Default)]
-struct Audit {
-    events: Arc<Mutex<Vec<Fields>>>,
+struct Log {
+    lines: Arc<Mutex<Vec<Fields>>>,
 }
 
 struct Collect<'a>(&'a mut Fields);
@@ -64,14 +64,14 @@ impl Visit for Collect<'_> {
 }
 
 thread_local! {
-    static SINK: RefCell<Option<Audit>> = const { RefCell::new(None) };
+    static SINK: RefCell<Option<Log>> = const { RefCell::new(None) };
 }
 
 struct Router;
 
 impl Subscriber for Router {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target() == "audit"
+        metadata.fields().field("action").is_some()
     }
     fn new_span(&self, _: &Attributes<'_>) -> Id {
         Id::from_u64(1)
@@ -80,10 +80,10 @@ impl Subscriber for Router {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
     fn event(&self, event: &Event<'_>) {
         SINK.with(|sink| {
-            if let Some(audit) = sink.borrow().as_ref() {
+            if let Some(log) = sink.borrow().as_ref() {
                 let mut fields = Fields::new();
                 event.record(&mut Collect(&mut fields));
-                audit.events.lock().unwrap().push(fields);
+                log.lines.lock().unwrap().push(fields);
             }
         });
     }
@@ -99,19 +99,19 @@ impl Drop for Capture {
     }
 }
 
-impl Audit {
+impl Log {
     fn capture() -> (Self, Capture) {
         static INSTALL: Once = Once::new();
         INSTALL.call_once(|| {
             let _ = tracing::subscriber::set_global_default(Router);
         });
-        let audit = Self::default();
-        SINK.with(|sink| *sink.borrow_mut() = Some(audit.clone()));
-        (audit, Capture)
+        let log = Self::default();
+        SINK.with(|sink| *sink.borrow_mut() = Some(log.clone()));
+        (log, Capture)
     }
 
     fn of(&self, action: &str) -> Vec<Fields> {
-        self.events
+        self.lines
             .lock()
             .unwrap()
             .iter()
@@ -381,7 +381,15 @@ impl World {
         let name = format!("k-{}", Uuid::new_v4().simple());
         let (_, token) = self
             .store
-            .create_key_limited(&env(), self.ada, &name, tomorrow(), false, &limits)
+            .create_key_limited(
+                &env(),
+                self.ada,
+                &name,
+                tomorrow(),
+                false,
+                &limits,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         self.cache.reload(&self.store).await.unwrap();
@@ -811,10 +819,14 @@ async fn a_header_the_client_sends_changes_nothing() {
             tomorrow(),
             false,
             &LimitsSpec::default(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
-    w.store.revoke_key(&revoked.id).await.unwrap();
+    w.store
+        .revoke_key(&revoked.id, &AuditContext::system())
+        .await
+        .unwrap();
     w.cache.reload(&w.store).await.unwrap();
     let refused = w.mcp_with(&token, &[("x-sekisho-mcp-tools", ",*,")]).await;
     assert_eq!(refused.status, 403);
@@ -824,7 +836,7 @@ async fn a_header_the_client_sends_changes_nothing() {
 #[tokio::test]
 async fn an_answer_past_64_kib_is_refused_never_cut() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
+    let (log, _guard) = Log::capture();
     let token = {
         let (key, token) = w
             .store
@@ -835,6 +847,7 @@ async fn an_answer_past_64_kib_is_refused_never_cut() {
                 tomorrow(),
                 false,
                 &LimitsSpec::default(),
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -876,9 +889,9 @@ async fn an_answer_past_64_kib_is_refused_never_cut() {
         reply.text
     );
     assert!(reply.headers.get("x-sekisho-mcp-tools").is_none());
-    assert_eq!(audit.of("key_limits.refused").len(), 1);
+    assert_eq!(log.of("key_limits.refused").len(), 1);
     w.records.flush().await;
-    let rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_changes(w.store.pool()).await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let row = &rows[0];
     assert_eq!(
@@ -931,10 +944,14 @@ async fn a_model_outside_the_keys_list_is_404_model_not_found() {
                 models: only(&[GPT5]),
                 ..LimitsSpec::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
-    w.store.revoke_key(&revoked.id).await.unwrap();
+    w.store
+        .revoke_key(&revoked.id, &AuditContext::system())
+        .await
+        .unwrap();
     w.cache.reload(&w.store).await.unwrap();
     let reply = w.model(&token, GPT4O).await;
     assert_eq!(

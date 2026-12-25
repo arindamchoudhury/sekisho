@@ -199,7 +199,13 @@ const LISTED_MAX_BYTES: usize = 2048;
 /// `details` past its limit would be dropped whole. So would one with a NUL,
 /// which `jsonb` refuses: control characters are left out.
 pub fn listed(list: &[String]) -> Value {
-    let mut room = LISTED_MAX_BYTES;
+    listed_within(list, LISTED_MAX_BYTES)
+}
+
+/// [`listed`], taking at most `max_bytes` of JSON, escapes included, and then
+/// the note of how many more there were.
+pub fn listed_within(list: &[String], max_bytes: usize) -> Value {
+    let mut room = max_bytes;
     let mut out: Vec<Value> = Vec::new();
     for item in list {
         let item: String = item.chars().filter(|c| !c.is_control()).collect();
@@ -478,23 +484,29 @@ pub const EVENTS: &[&str] = &[
     "user.admin_revoked",
     "user.offboarded",
     "group.created",
-    "group.updated",
     "group.deleted",
     "group.members_changed",
     "local_account.created",
     "local_account.password_reset",
+    "local_account.password_set",
+    "local_account.admin_link_created",
+    "local_account.deleted",
     // Keys, agents, grants and budgets.
     "key.created",
+    "key.suspended",
+    "key.resumed",
     "key.revoked",
-    "key.rotated",
-    "key.limits_changed",
     "agent.created",
     "agent.updated",
     "agent.disabled",
     "agent.enabled",
     "agent.linked",
-    "agent.deleted",
+    "agent.unlinked",
+    "agent_access.granted",
+    "agent_access.taken",
     "agent_key.created",
+    "agent_key.suspended",
+    "agent_key.resumed",
     "agent_key.revoked",
     "agent_key.rotated",
     "agent_budget.created",
@@ -506,7 +518,6 @@ pub const EVENTS: &[&str] = &[
     "tool_grant.stale",
     "tool.first_seen_read_only",
     "budget.created",
-    "budget.updated",
     "budget.deleted",
     // Sign-in setup and signing keys.
     "connector.created",

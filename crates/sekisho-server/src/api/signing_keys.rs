@@ -3,6 +3,7 @@
 use axum::Extension;
 use axum::extract::State;
 use axum::http::StatusCode;
+use sekisho_core::audit::AuditContext;
 use time::OffsetDateTime;
 
 use super::ApiError;
@@ -15,10 +16,11 @@ use crate::auth::Caller;
 pub async fn rotate(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
 ) -> Result<StatusCode, ApiError> {
     state
         .store()
-        .rotate_signing_key(state.secret_box(), OffsetDateTime::now_utc(), true)
+        .rotate_signing_key(state.secret_box(), OffsetDateTime::now_utc(), true, &ctx)
         .await?;
     tracing::info!(by = %caller.user.id, "rotated the signing key");
     Ok(StatusCode::NO_CONTENT)

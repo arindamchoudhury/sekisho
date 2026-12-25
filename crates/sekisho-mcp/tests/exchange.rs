@@ -181,7 +181,7 @@ async fn only_the_gateway_may_ask_and_only_with_a_subject_token() {
     // upstream token out with one.
     let (_, key) =
         x.w.store
-            .create_key_with(&env(), x.w.user, "ci", None, true)
+            .create_key_with(&env(), x.w.user, "ci", None, true, &AuditContext::system())
             .await
             .unwrap();
     for subject in [key.as_str(), "eyJhbGciOiJub25lIn0.e30.", ""] {
@@ -266,7 +266,14 @@ async fn the_credential_is_checked_again() {
     // A key counts as the store has it, whatever its subject token says.
     let (plain_key, _) =
         x.w.store
-            .create_key_with(&env(), x.w.user, "plain", None, false)
+            .create_key_with(
+                &env(),
+                x.w.user,
+                "plain",
+                None,
+                false,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     let by_key = |id: &EnvKeyId| {
@@ -279,12 +286,15 @@ async fn the_credential_is_checked_again() {
         .await;
     let (allowed, _) =
         x.w.store
-            .create_key_with(&env(), x.w.user, "own", None, true)
+            .create_key_with(&env(), x.w.user, "own", None, true, &AuditContext::system())
             .await
             .unwrap();
     let subject = by_key(&allowed.id);
     assert_eq!(x.exchange(&subject, "a", A).await.0, StatusCode::OK);
-    x.w.store.revoke_key(&allowed.id).await.unwrap();
+    x.w.store
+        .revoke_key(&allowed.id, &AuditContext::system())
+        .await
+        .unwrap();
     x.refused(&subject, "a", A, "invalid_grant").await;
 
     // Disabled people get nothing.

@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::EnvName;
@@ -171,6 +172,7 @@ pub(super) fn limit_and_window(
 
 pub async fn create(
     State(state): State<AppState>,
+    ctx: AuditContext,
     ApiJson(body): ApiJson<NewBudgetBody>,
 ) -> Result<(StatusCode, Json<BudgetBody>), ApiError> {
     let mut fields = Fields::default();
@@ -182,15 +184,18 @@ pub async fn create(
     fields.finish()?;
     let budget = state
         .store()
-        .create_budget(NewBudget {
-            name: body.name,
-            scope,
-            limit,
-            window: BudgetWindow {
-                kind,
-                calendar: body.calendar,
+        .create_budget(
+            NewBudget {
+                name: body.name,
+                scope,
+                limit,
+                window: BudgetWindow {
+                    kind,
+                    calendar: body.calendar,
+                },
             },
-        })
+            &ctx,
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(budget.into())))
 }
@@ -206,9 +211,10 @@ fn path_id(id: &str) -> Result<Uuid, ApiError> {
 
 pub async fn delete(
     State(state): State<AppState>,
+    ctx: AuditContext,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    state.store().delete_budget(path_id(&id)?).await?;
+    state.store().delete_budget(path_id(&id)?, &ctx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

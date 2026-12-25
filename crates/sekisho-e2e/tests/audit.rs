@@ -79,6 +79,56 @@ async fn refusals_are_recorded() {
     }
 }
 
+/// What an admin does to a person's key is about the person: they are the
+/// target, the admin the actor, and the row has the key before and after.
+#[tokio::test]
+#[ignore]
+async fn an_admin_revoking_a_persons_key_is_recorded() {
+    seed().await;
+    let env = unique("audit-key");
+    put_env(&env).await;
+    let address = format!("{}@example.com", unique("audited"));
+    let (person, password) = invite(&admin_token().await, &address, &[GROUP]).await;
+    let theirs = sign_in(&address, &password).await;
+    let body = json!({"environment": env, "name": "laptop"});
+    let (status, made) = by(&theirs.access, "POST", "/api/v1/me/keys", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let (key, token) = (
+        made["id"].as_str().unwrap(),
+        made["token"].as_str().unwrap(),
+    );
+    let (_, me) = admin("GET", "/api/v1/me", None).await;
+    // Revoking it again changes nothing, so it is one record.
+    for _ in 0..2 {
+        let (status, body) = admin("POST", &format!("/api/v1/keys/{key}/revoke"), None).await;
+        assert!(status.is_success(), "{status} {body}");
+    }
+
+    // A change is recorded with the change: there is nothing to wait for.
+    let rows = audit_rows("target_id", &person.to_string());
+    let of = |event: &str| -> Vec<&Value> { rows.iter().filter(|r| r["event"] == event).collect() };
+    let (created, revoked) = (of("key.created"), of("key.revoked"));
+    assert_eq!((created.len(), revoked.len()), (1, 1), "{rows:#?}");
+    assert_eq!(created[0]["actor_id"], json!(person));
+    let row = revoked[0];
+    assert_eq!(row["target_kind"], "person");
+    assert_eq!(row["target_name"], json!(address));
+    assert_eq!(row["actor_kind"], "person");
+    assert_eq!(row["actor_id"], me["id"]);
+    assert_eq!(row["actor_name"], me["email"]);
+    assert_eq!(row["credential_kind"], "session");
+    assert_eq!(row["environment_name"], json!(env));
+    assert_eq!(row["details"]["key_id"], json!(key));
+    assert_eq!(row["details"]["key_name"], "laptop");
+    assert_eq!(row["before"]["revoked"], false);
+    assert_eq!(row["after"]["revoked"], true);
+    for row in &rows {
+        for secret in [secret_of(token), password.as_str()] {
+            assert!(!row.to_string().contains(secret), "{}", row["event"]);
+        }
+    }
+}
+
 /// agentgateway's access log writes each request's path; a `?key=` must not
 /// be in any line of its log, on an answered request or a refused one.
 #[tokio::test]

@@ -146,14 +146,22 @@ async fn sign_in_creates_then_finds_by_subject() {
 async fn sign_in_never_links_by_email() {
     let (store, _) = common::store().await;
     let admin = store
-        .create_local_user(" Ada@Example.com ", "Ada")
+        .create_local_user(" Ada@Example.com ", "Ada", &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(
         (admin.email.as_str(), admin.local),
         ("ada@example.com", true)
     );
-    store.set_admin(&admin.id, true).await.unwrap();
+    store
+        .set_admin(
+            &admin.id,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     assert!(store.user(&admin.id).await.unwrap().admin);
 
     let gh = signed_in(&store, &github("gh|ada", "ada@example.com", &[])).await;
@@ -166,7 +174,7 @@ async fn sign_in_never_links_by_email() {
 async fn local_accounts_sign_in_by_their_dex_user_id() {
     let (store, _) = common::store().await;
     let local = store
-        .create_local_user("ada@example.com", "Ada")
+        .create_local_user("ada@example.com", "Ada", &AuditContext::system())
         .await
         .unwrap();
     let dex_user_id = local.local_dex_user_id.clone().expect("a Dex user ID");
@@ -196,7 +204,9 @@ async fn local_accounts_sign_in_by_their_dex_user_id() {
 
     // One local account per email, whatever its case.
     assert!(matches!(
-        store.create_local_user(" ADA@example.com", "x").await,
+        store
+            .create_local_user(" ADA@example.com", "x", &AuditContext::system())
+            .await,
         Err(StoreError::Conflict(_))
     ));
     let found = store.local_user_by_email("Ada@Example.com").await.unwrap();
@@ -207,7 +217,10 @@ async fn local_accounts_sign_in_by_their_dex_user_id() {
         None
     );
     for bad in ["", "not-an-email", "two@@example.com", "a b@example.com"] {
-        let err = store.create_local_user(bad, "").await.unwrap_err();
+        let err = store
+            .create_local_user(bad, "", &AuditContext::system())
+            .await
+            .unwrap_err();
         assert_eq!(fields(err), ["email"], "{bad:?}");
     }
 }
@@ -230,7 +243,7 @@ async fn a_disabled_user_cannot_sign_in() {
     ));
 
     let local = store
-        .create_local_user("bob@example.com", "")
+        .create_local_user("bob@example.com", "", &AuditContext::system())
         .await
         .unwrap();
     store
@@ -268,8 +281,14 @@ async fn a_disabled_user_cannot_sign_in() {
 async fn sign_in_replaces_idp_groups_and_keeps_sekisho_groups() {
     let (store, _) = common::store().await;
     let u = signed_in(&store, &github("gh|1", "ada@example.com", &["eng", "ops"])).await;
-    store.create_group(&group("data-team")).await.unwrap();
-    store.add_member(&group("data-team"), &u.id).await.unwrap();
+    store
+        .create_group(&group("data-team"), &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&group("data-team"), &u.id, &AuditContext::system())
+        .await
+        .unwrap();
 
     let again = signed_in(&store, &github("gh|1", "ada@example.com", &["eng"])).await;
     assert_eq!(again.idp_groups, ["github/eng"]);
@@ -404,7 +423,10 @@ async fn keys_need_an_owner_who_can_use_the_environment() {
         .await
         .unwrap();
     let data = env("data-team");
-    let (key, _token) = store.create_key(&data, ada.id, "ci", None).await.unwrap();
+    let (key, _token) = store
+        .create_key(&data, ada.id, "ci", None, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(key.owner, ada.id);
     assert_eq!(key.state(now()), KeyState::Active);
     assert_eq!(
@@ -414,12 +436,12 @@ async fn keys_need_an_owner_who_can_use_the_environment() {
     assert!(store.list_user_keys(&bob.id).await.unwrap().is_empty());
 
     let err = store
-        .create_key(&data, bob.id, "ci2", None)
+        .create_key(&data, bob.id, "ci2", None, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["environment"]);
     let err = store
-        .create_key(&data, Uuid::nil(), "ci3", None)
+        .create_key(&data, Uuid::nil(), "ci3", None, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["owner"]);
@@ -428,12 +450,14 @@ async fn keys_need_an_owner_who_can_use_the_environment() {
         .await
         .unwrap();
     let err = store
-        .create_key(&data, ada.id, "ci4", None)
+        .create_key(&data, ada.id, "ci4", None, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["environment"]);
     assert!(matches!(
-        store.create_key(&env("nowhere"), bob.id, "ci", None).await,
+        store
+            .create_key(&env("nowhere"), bob.id, "ci", None, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -442,8 +466,14 @@ async fn keys_need_an_owner_who_can_use_the_environment() {
 async fn a_key_is_invalid_while_its_owner_lacks_access() {
     let (store, _) = common::store().await;
     let ada = signed_in(&store, &github("gh|ada", "ada@example.com", &[])).await;
-    store.create_group(&group("data")).await.unwrap();
-    store.add_member(&group("data"), &ada.id).await.unwrap();
+    store
+        .create_group(&group("data"), &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&group("data"), &ada.id, &AuditContext::system())
+        .await
+        .unwrap();
     store
         .upsert_environment(
             spec("data-team", &["data"]),
@@ -453,12 +483,18 @@ async fn a_key_is_invalid_while_its_owner_lacks_access() {
         .await
         .unwrap();
     let data = env("data-team");
-    let (key, _) = store.create_key(&data, ada.id, "ci", None).await.unwrap();
-    let (paused, _) = store
-        .create_key(&data, ada.id, "paused", None)
+    let (key, _) = store
+        .create_key(&data, ada.id, "ci", None, &AuditContext::system())
         .await
         .unwrap();
-    store.set_suspended(&paused.id, true).await.unwrap();
+    let (paused, _) = store
+        .create_key(&data, ada.id, "paused", None, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .set_suspended(&paused.id, true, &AuditContext::system())
+        .await
+        .unwrap();
     let states = || async {
         let listed = store.list_keys(&data).await.unwrap();
         let mine = store.list_user_keys(&ada.id).await.unwrap();
@@ -469,9 +505,15 @@ async fn a_key_is_invalid_while_its_owner_lacks_access() {
     };
     assert_eq!(states().await, [KeyState::Active, KeyState::Suspended]);
 
-    store.remove_member(&group("data"), &ada.id).await.unwrap();
+    store
+        .remove_member(&group("data"), &ada.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(states().await, [KeyState::Invalid, KeyState::Suspended]);
-    store.add_member(&group("data"), &ada.id).await.unwrap();
+    store
+        .add_member(&group("data"), &ada.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(states().await, [KeyState::Active, KeyState::Suspended]);
     store
         .set_disabled(&ada.id, true, now(), &AuditContext::system())
@@ -586,7 +628,13 @@ async fn person_budgets_name_a_user() {
         .await
         .unwrap();
     let (key, _) = store
-        .create_key(&env("data-team"), ada.id, "ci", None)
+        .create_key(
+            &env("data-team"),
+            ada.id,
+            "ci",
+            None,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let window = BudgetWindow {
@@ -600,28 +648,37 @@ async fn person_budgets_name_a_user() {
         window,
     };
     let person = store
-        .create_budget(budget(
-            "ada",
-            BudgetScope::Person {
-                person: ada.id,
-                environment: None,
-            },
-        ))
+        .create_budget(
+            budget(
+                "ada",
+                BudgetScope::Person {
+                    person: ada.id,
+                    environment: None,
+                },
+            ),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let err = store
-        .create_budget(budget(
-            "nobody",
-            BudgetScope::Person {
-                person: Uuid::nil(),
-                environment: None,
-            },
-        ))
+        .create_budget(
+            budget(
+                "nobody",
+                BudgetScope::Person {
+                    person: Uuid::nil(),
+                    environment: None,
+                },
+            ),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["person"]);
     let keyed = store
-        .create_budget(budget("ci", BudgetScope::Key(key.id.clone())))
+        .create_budget(
+            budget("ci", BudgetScope::Key(key.id.clone())),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(store.get_budget(person.id).await.unwrap(), person);
@@ -659,13 +716,22 @@ async fn offboarding_hands_over_revokes_and_ends() {
         .await
         .unwrap();
     let data = env("data-team");
-    let (k1, _) = store.create_key(&data, ada.id, "ci", None).await.unwrap();
-    let (k2, _) = store
-        .create_key(&data, ada.id, "paused", None)
+    let (k1, _) = store
+        .create_key(&data, ada.id, "ci", None, &AuditContext::system())
         .await
         .unwrap();
-    store.set_suspended(&k2.id, true).await.unwrap();
-    let (k3, _) = store.create_key(&data, bob.id, "bob", None).await.unwrap();
+    let (k2, _) = store
+        .create_key(&data, ada.id, "paused", None, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .set_suspended(&k2.id, true, &AuditContext::system())
+        .await
+        .unwrap();
+    let (k3, _) = store
+        .create_key(&data, bob.id, "bob", None, &AuditContext::system())
+        .await
+        .unwrap();
     let (s1, s2, s3) = (
         session(&store, ada.id).await,
         session(&store, ada.id).await,
@@ -754,7 +820,13 @@ async fn offboarding_refuses_a_bad_new_owner() {
         .await
         .unwrap();
     let (key, _) = store
-        .create_key(&env("data-team"), ada.id, "ci", None)
+        .create_key(
+            &env("data-team"),
+            ada.id,
+            "ci",
+            None,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let s = session(&store, ada.id).await;
@@ -800,7 +872,7 @@ async fn disabling_ends_sessions() {
     let ada = signed_in(&store, &github("gh|ada", "ada@example.com", &[])).await;
     let bob = signed_in(&store, &github("gh|bob", "bob@example.com", &[])).await;
     let local = store
-        .create_local_user("carol@example.com", "")
+        .create_local_user("carol@example.com", "", &AuditContext::system())
         .await
         .unwrap();
     let (a1, a2, b1, c1) = (
@@ -930,20 +1002,36 @@ async fn groups_and_members() {
     let ada = signed_in(&store, &github("gh|ada", "ada@example.com", &[])).await;
     let data = group("data-team");
     let mut rx = store.listen().await.unwrap();
-    store.create_group(&data).await.unwrap();
+    store
+        .create_group(&data, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Users);
     assert!(matches!(
-        store.create_group(&data).await,
+        store.create_group(&data, &AuditContext::system()).await,
         Err(StoreError::Conflict(_))
     ));
-    store.add_member(&data, &ada.id).await.unwrap();
-    store.add_member(&data, &ada.id).await.unwrap(); // already a member
+    store
+        .add_member(&data, &ada.id, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&data, &ada.id, &AuditContext::system())
+        .await
+        .unwrap(); // already a member
     assert!(matches!(
-        store.add_member(&group("nowhere"), &ada.id).await,
+        store
+            .add_member(&group("nowhere"), &ada.id, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
     assert_eq!(
-        fields(store.add_member(&data, &Uuid::nil()).await.unwrap_err()),
+        fields(
+            store
+                .add_member(&data, &Uuid::nil(), &AuditContext::system())
+                .await
+                .unwrap_err()
+        ),
         ["user"]
     );
     assert_eq!(
@@ -956,18 +1044,27 @@ async fn groups_and_members() {
     );
 
     while !quiet(&mut rx).await {}
-    store.remove_member(&data, &ada.id).await.unwrap();
+    store
+        .remove_member(&data, &ada.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Users);
     assert_eq!(store.list_groups().await.unwrap(), [(data.clone(), vec![])]);
 
-    store.add_member(&data, &ada.id).await.unwrap();
+    store
+        .add_member(&data, &ada.id, &AuditContext::system())
+        .await
+        .unwrap();
     while !quiet(&mut rx).await {}
-    store.delete_group(&data).await.unwrap();
+    store
+        .delete_group(&data, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Users);
     assert!(store.user(&ada.id).await.unwrap().groups.is_empty());
     assert!(store.list_groups().await.unwrap().is_empty());
     assert!(matches!(
-        store.delete_group(&data).await,
+        store.delete_group(&data, &AuditContext::system()).await,
         Err(StoreError::NotFound)
     ));
 }
@@ -978,13 +1075,27 @@ async fn auth_snapshot_lists_people() {
     let ada = signed_in(&store, &github("gh|ada", "ada@example.com", &["eng"])).await;
     let bob = signed_in(&store, &github("gh|bob", "bob@example.com", &[])).await;
     let carol = signed_in(&store, &github("gh|carol", "carol@example.com", &[])).await;
-    store.create_group(&group("data")).await.unwrap();
-    store.add_member(&group("data"), &ada.id).await.unwrap();
+    store
+        .create_group(&group("data"), &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&group("data"), &ada.id, &AuditContext::system())
+        .await
+        .unwrap();
     store
         .set_disabled(&bob.id, true, now(), &AuditContext::system())
         .await
         .unwrap();
-    store.set_admin(&carol.id, true).await.unwrap();
+    store
+        .set_admin(
+            &carol.id,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     store
         .upsert_environment(
             spec("data-team", &["data"]),
@@ -994,7 +1105,13 @@ async fn auth_snapshot_lists_people() {
         .await
         .unwrap();
     let (key, _) = store
-        .create_key(&env("data-team"), ada.id, "ci", None)
+        .create_key(
+            &env("data-team"),
+            ada.id,
+            "ci",
+            None,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (recent, old, active) = (

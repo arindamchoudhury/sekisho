@@ -203,9 +203,10 @@ pub async fn admit(
     } else {
         None
     };
-    // One event per admitted call (D345): who, of what kind, with which key,
-    // and the agent. Never a token or a secret.
-    tracing::info!(
+    // One line per admitted call, at `debug`: who, of what kind, with which
+    // key, and the agent. Never a token or a secret. The record is the call's
+    // own, below.
+    tracing::debug!(
         target: "audit",
         action = "a2a.call",
         caller = %caller.user,

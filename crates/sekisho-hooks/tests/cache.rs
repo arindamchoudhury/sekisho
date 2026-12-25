@@ -56,6 +56,7 @@ async fn revocation_reaches_other_replica_within_one_second() {
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -70,7 +71,10 @@ async fn revocation_reaches_other_replica_within_one_second() {
     // Let both refresh tasks subscribe and do their first reload, so the
     // revocation below can only reach them by notification.
     sleep(Duration::from_millis(500)).await;
-    store.revoke_key(&key.id).await.unwrap();
+    store
+        .revoke_key(&key.id, &AuditContext::system())
+        .await
+        .unwrap();
     let start = Instant::now();
     while !(a.key(&key.id).unwrap().revoked && b.key(&key.id).unwrap().revoked) {
         assert!(start.elapsed() < Duration::from_secs(1));
@@ -89,6 +93,7 @@ async fn load_reflects_the_store() {
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             Some(expires),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -98,11 +103,18 @@ async fn load_reflects_the_store() {
             sekisho_testkit::people::person(&store, "bob@example.com", &["eng"]).await,
             "old",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
-    store.set_suspended(&ci.id, true).await.unwrap();
-    store.revoke_key(&old.id).await.unwrap();
+    store
+        .set_suspended(&ci.id, true, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .revoke_key(&old.id, &AuditContext::system())
+        .await
+        .unwrap();
 
     let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
         .await
@@ -146,16 +158,23 @@ async fn changes_reach_the_cache() {
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     eventually(second, "new key", || cache.key(&key.id).is_some()).await;
-    store.set_suspended(&key.id, true).await.unwrap();
+    store
+        .set_suspended(&key.id, true, &AuditContext::system())
+        .await
+        .unwrap();
     eventually(second, "suspension", || {
         cache.key(&key.id).is_some_and(|k| k.suspended)
     })
     .await;
-    store.set_suspended(&key.id, false).await.unwrap();
+    store
+        .set_suspended(&key.id, false, &AuditContext::system())
+        .await
+        .unwrap();
     eventually(second, "resumption", || {
         cache.key(&key.id).is_some_and(|k| !k.suspended)
     })
@@ -180,6 +199,7 @@ async fn safety_net_catches_unannounced_changes() {
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

@@ -5,6 +5,7 @@
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
+use sekisho_auth::dex::DexError;
 use sekisho_auth::local::{self, LocalError, SetupLink};
 use sekisho_core::audit::AuditContext;
 use sekisho_store::StoreError;
@@ -53,6 +54,10 @@ impl From<LocalError> for ApiError {
         match e {
             LocalError::NotLocal | LocalError::Store(StoreError::NotFound) => ApiError::NotFound,
             LocalError::Store(e) => e.into(),
+            LocalError::Dex(error @ DexError::NoAnswer(_)) => {
+                tracing::warn!(%error, "Dex may not have changed a local account");
+                ApiError::Unavailable("the sign-in service didn't answer; try again".into())
+            }
             LocalError::Dex(error) => {
                 tracing::warn!(%error, "Dex couldn't change a local account");
                 ApiError::Unavailable(
@@ -71,9 +76,10 @@ fn account(id: &str) -> Result<Uuid, ApiError> {
 /// Makes a local account and the link where its person sets their password.
 pub async fn create(
     State(state): State<AppState>,
+    ctx: AuditContext,
     ApiJson(body): ApiJson<NewLocalAccountBody>,
 ) -> Result<(StatusCode, Json<InvitedBody>), ApiError> {
-    let (user, link) = local::invite(state.auth(), &body.email, &body.name).await?;
+    let (user, link) = local::invite(state.auth(), &body.email, &body.name, &ctx).await?;
     Ok((
         StatusCode::CREATED,
         Json(InvitedBody {

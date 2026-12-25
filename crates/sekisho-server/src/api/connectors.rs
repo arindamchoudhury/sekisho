@@ -1,14 +1,20 @@
 //! Identity providers' connectors at Dex, for admins. A connector's config
-//! holds its secrets, so it goes to Dex and is never returned or logged.
+//! holds its secrets, so it goes to Dex and is never returned, logged or
+//! recorded.
+//!
+//! Connectors live at Dex, so there is no transaction for the record of a
+//! change to join: once Dex has answered, it goes through the audit writer. If
+//! Dex may have made a change and never answered, the record says `unknown`.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use sekisho_auth::dex::{DEX_TIMEOUT, DexConnector, DexError};
-use sekisho_core::audit::AuditContext;
+use sekisho_core::audit::{AuditContext, Outcome, Target};
 use sekisho_core::names::ConnectorId;
+use sekisho_store::audit::change::{ConnectorRecord, change_event};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::time::timeout;
 
@@ -49,26 +55,66 @@ pub struct ConnectorPut {
     config: Value,
 }
 
-/// A Dex call with Dex's timeout; its errors never quote what was sent.
-async fn dex<T>(call: impl Future<Output = Result<T, DexError>>) -> Result<T, ApiError> {
-    match timeout(DEX_TIMEOUT, call).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(DexError::Invalid(_))) => {
+/// A Dex call with Dex's timeout.
+async fn dex<T>(call: impl Future<Output = Result<T, DexError>>) -> Result<T, DexError> {
+    timeout(DEX_TIMEOUT, call)
+        .await
+        .unwrap_or_else(|_| Err(DexError::NoAnswer("gRPC call timed out".to_owned())))
+}
+
+/// The answer for a Dex call that failed; it never quotes what was sent.
+fn failed(error: DexError) -> ApiError {
+    match error {
+        DexError::Invalid(_) => {
             // Dex's message may quote the config, so it stays out of the log.
             tracing::warn!("Dex refused a connector change");
             let mut fields = Fields::default();
             fields.push("config", "Dex refused this connector's config");
-            Err(fields.fail())
+            fields.fail()
         }
-        Ok(Err(error)) => {
+        DexError::NoAnswer(_) => {
+            tracing::warn!(%error, "Dex didn't answer about connectors");
+            ApiError::Unavailable("the sign-in service didn't answer; try again".into())
+        }
+        DexError::Refused(_) | DexError::Unavailable(_) | DexError::Unreachable(_) => {
             tracing::warn!(%error, "Dex couldn't be asked about connectors");
-            Err(ApiError::Unavailable(
-                "the sign-in service can't be reached; try again".into(),
-            ))
+            ApiError::Unavailable("the sign-in service can't be reached; try again".into())
         }
-        Err(_) => Err(ApiError::Unavailable(
-            "the sign-in service didn't answer; try again".into(),
-        )),
+    }
+}
+
+/// Runs `work` on a task of its own, so a caller that hangs up can't leave a
+/// connector changed at Dex with no record of it and its people signed in.
+async fn on_task<T: Send + 'static>(
+    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(work).await.unwrap_or_else(|error| {
+        tracing::error!(%error, "a connector change failed");
+        Err(ApiError::Internal)
+    })
+}
+
+/// The connector as Dex has it, for its record. Read before a change: when
+/// Dex can't say, nothing is changed.
+async fn as_it_is(state: &AppState, id: &ConnectorId) -> Result<Option<ConnectorRecord>, ApiError> {
+    let connectors = dex(state.dex().connectors()).await.map_err(failed)?;
+    Ok(connectors.iter().find(|c| c.id == *id).map(described))
+}
+
+fn described(c: &DexConnector) -> ConnectorRecord {
+    ConnectorRecord {
+        id: c.id.to_string(),
+        kind: c.kind.clone(),
+        name: c.name.clone(),
+    }
+}
+
+/// The connector a record is about, as people see it on the sign-in page.
+fn target(connector: &ConnectorRecord) -> Target {
+    Target {
+        kind: "connector",
+        id: Some(connector.id.clone()),
+        name: Some(connector.name.clone()),
     }
 }
 
@@ -77,7 +123,7 @@ fn connector_id(id: &str) -> Result<ConnectorId, ApiError> {
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ConnectorBody>>, ApiError> {
-    let connectors = dex(state.dex().connectors()).await?;
+    let connectors = dex(state.dex().connectors()).await.map_err(failed)?;
     Ok(Json(connectors.into_iter().map(Into::into).collect()))
 }
 
@@ -85,6 +131,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ConnectorBod
 pub async fn put(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(id): Path<String>,
     ApiJson(body): ApiJson<ConnectorPut>,
 ) -> Result<Json<ConnectorBody>, ApiError> {
@@ -112,9 +159,41 @@ pub async fn put(
         kind: body.kind,
         name: name.to_owned(),
     };
-    dex(state.dex().put_connector(&connector, &body.config)).await?;
-    tracing::info!(connector = %connector.id, by = %caller.user.id, "saved a connector");
-    Ok(Json(connector.into()))
+    let before = as_it_is(&state, &connector.id).await?;
+    on_task(async move {
+        let answer = dex(state.dex().put_connector(&connector, &body.config)).await;
+        let (created, outcome, unanswered) = match answer {
+            Ok(created) => (created, Outcome::Success, None),
+            Err(e @ DexError::NoAnswer(_)) => (before.is_none(), Outcome::Unknown, Some(e)),
+            Err(e) => return Err(failed(e)),
+        };
+        let after = described(&connector);
+        let now = OffsetDateTime::now_utc();
+        let target = target(&after);
+        let mut event = if created {
+            change_event(&ctx, "connector.created", target, None, Some(&after), now)
+        } else {
+            // The states leave the config out, so a new client secret alone
+            // would look like no change.
+            change_event(
+                &ctx,
+                "connector.updated",
+                target,
+                before.as_ref(),
+                Some(&after),
+                now,
+            )
+            .with_details(json!({ "config_replaced": true }))
+        };
+        event.outcome = outcome;
+        state.audit().submit(event);
+        if let Some(e) = unanswered {
+            return Err(failed(e));
+        }
+        tracing::info!(connector = %connector.id, by = %caller.user.id, "saved a connector");
+        Ok(Json(connector.into()))
+    })
+    .await
 }
 
 /// Deletes the connector. The people whose latest sign-in came through it
@@ -135,13 +214,36 @@ pub async fn delete(
              first"
         )));
     }
-    if !dex(state.dex().delete_connector(&id)).await? {
-        return Err(ApiError::NotFound);
-    }
-    let ended = state
-        .store()
-        .connector_deleted(id.as_str(), OffsetDateTime::now_utc(), &ctx)
-        .await?;
-    tracing::info!(connector = %id, by = %caller.user.id, ended, "deleted a connector");
-    Ok(StatusCode::NO_CONTENT)
+    let before = as_it_is(&state, &id).await?.ok_or(ApiError::NotFound)?;
+    on_task(async move {
+        let answer = dex(state.dex().delete_connector(&id)).await;
+        let (outcome, unanswered) = match answer {
+            Ok(true) => (Outcome::Success, None),
+            Ok(false) => return Err(ApiError::NotFound),
+            Err(e @ DexError::NoAnswer(_)) => (Outcome::Unknown, Some(e)),
+            Err(e) => return Err(failed(e)),
+        };
+        let now = OffsetDateTime::now_utc();
+        let mut event = change_event(
+            &ctx,
+            "connector.deleted",
+            target(&before),
+            Some(&before),
+            None,
+            now,
+        );
+        event.outcome = outcome;
+        state.audit().submit(event);
+        // It may still be there, so nobody's sessions end.
+        if let Some(e) = unanswered {
+            return Err(failed(e));
+        }
+        let ended = state
+            .store()
+            .connector_deleted(id.as_str(), now, &ctx)
+            .await?;
+        tracing::info!(connector = %id, by = %caller.user.id, ended, "deleted a connector");
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }

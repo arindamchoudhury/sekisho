@@ -185,23 +185,41 @@ async fn world(h: &Harness, admin: Uuid, owner: Uuid, manager: Uuid) {
         })
         .collect();
     h.store
-        .record_probe(due[0].entry_id, &due[0].url, &tools, now)
+        .record_probe(
+            due[0].entry_id,
+            &due[0].url,
+            &tools,
+            now,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let bot = h
         .store
-        .create_agent(&AgentName::parse("bot").unwrap(), "", admin)
+        .create_agent(
+            &AgentName::parse("bot").unwrap(),
+            "",
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let group = GroupName::parse("bots").unwrap();
-    h.store.create_group(&group).await.unwrap();
-    h.store.add_member(&group, &bot.id).await.unwrap();
+    h.store
+        .create_group(&group, &AuditContext::system())
+        .await
+        .unwrap();
+    h.store
+        .add_member(&group, &bot.id, &AuditContext::system())
+        .await
+        .unwrap();
     h.store
         .grant_access(
             &AgentName::parse("bot").unwrap(),
             AgentLevel::Manage,
             &Subject::User(manager),
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

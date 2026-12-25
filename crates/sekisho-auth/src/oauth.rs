@@ -706,7 +706,9 @@ pub(crate) async fn finish_sign_in(
             warn!(error = %e, "Dex's sign-in was refused");
             return Err(failed("access_denied", Some("idp_refused")));
         }
-        Ok(Err(e @ (DexError::Unavailable(_) | DexError::Unreachable(_)))) => {
+        Ok(Err(
+            e @ (DexError::Unavailable(_) | DexError::Unreachable(_) | DexError::NoAnswer(_)),
+        )) => {
             warn!(error = %e, "Dex couldn't finish a sign-in");
             return Err(failed("temporarily_unavailable", Some("unavailable")));
         }

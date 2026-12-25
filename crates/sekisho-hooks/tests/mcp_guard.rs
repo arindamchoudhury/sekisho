@@ -215,6 +215,7 @@ async fn world_with(open_sign_in: ServerSignIn) -> World {
             person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             Some(now + time::Duration::days(1)),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -635,7 +636,7 @@ async fn anyone_else_using_a_session_id_gets_not_found() {
     assert_eq!(reply.status, 404);
     assert!(next(&mut out).await.is_none(), "the guard ends the stream");
     w.audit.flush().await;
-    let rows = sekisho_testkit::audit::rows_but_sessions(w.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_changes(w.store.pool()).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].event, "access.refused");
     assert_eq!(rows[0].reason.as_deref(), Some("wrong_person"));
@@ -678,7 +679,7 @@ async fn a_repeated_session_id_is_recorded() {
     assert_eq!(reply.status, 404);
     assert!(next(&mut out).await.is_none(), "the guard ends the stream");
     w.audit.flush().await;
-    let rows = sekisho_testkit::audit::rows_but_sessions(w.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_changes(w.store.pool()).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].event, "access.refused");
     assert_eq!(rows[0].reason.as_deref(), Some("invalid_request"));
@@ -1003,7 +1004,10 @@ async fn alive(tx: &Tx, out: &mut Out) {
 async fn an_idle_stream_ends_when_its_key_is_revoked() {
     let w = world().await;
     let (_tx, mut out) = idle_stream(&w, &key_auth(&w)).await;
-    w.store.revoke_key(&w.key).await.unwrap();
+    w.store
+        .revoke_key(&w.key, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(ended(&mut out).await.status, 403);
 }
 
@@ -1050,7 +1054,7 @@ async fn an_idle_stream_ends_when_its_session_ends_or_its_person_is_disabled() {
 /// Each row's reason and count, oldest first.
 async fn reasons(w: &World) -> Vec<(String, i32)> {
     w.audit.flush().await;
-    sekisho_testkit::audit::rows_but_sessions(w.store.pool())
+    sekisho_testkit::audit::rows_but_changes(w.store.pool())
         .await
         .into_iter()
         .map(|r| (r.reason.unwrap_or_default(), r.count))
@@ -1098,7 +1102,7 @@ async fn a_call_to_a_quarantined_server_is_recorded_and_left_to_the_gateway() {
     assert_eq!(answers[0], answers[2]);
 
     assert_eq!(reasons(&w).await, [("server_quarantined".into(), 1)]);
-    let row = sekisho_testkit::audit::rows_but_sessions(w.store.pool())
+    let row = sekisho_testkit::audit::rows_but_changes(w.store.pool())
         .await
         .remove(0);
     assert_eq!(row.event, "access.refused");
@@ -1133,7 +1137,7 @@ async fn an_idle_stream_cut_by_a_quarantine_is_recorded() {
     quarantine(&w, "quar").await;
     assert_eq!(ended(&mut idle).await.status, 403);
     assert_eq!(reasons(&w).await, [("server_quarantined".into(), 1)]);
-    let row = sekisho_testkit::audit::rows_but_sessions(w.store.pool())
+    let row = sekisho_testkit::audit::rows_but_changes(w.store.pool())
         .await
         .remove(0);
     assert_eq!(row.event, "access.refused");
@@ -1466,7 +1470,7 @@ async fn an_unrelated_change_ends_no_stream() {
     // Someone else's key, a new person, an environment nobody here uses.
     let ben = person(&w.store, "ben@example.com", &["eng"]).await;
     w.store
-        .create_key(&env(), ben, "other", None)
+        .create_key(&env(), ben, "other", None, &AuditContext::system())
         .await
         .unwrap();
     w.store
@@ -2997,7 +3001,7 @@ async fn a_tool_call_sekisho_cuts_is_unknown() {
     assert_eq!(outcome(&row), ("unknown", None));
     assert_eq!(row.target_name.as_deref(), Some("quar"));
     // The refusal is under the same ID.
-    let refused = sekisho_testkit::audit::rows_but_sessions(w.store.pool()).await;
+    let refused = sekisho_testkit::audit::rows_but_changes(w.store.pool()).await;
     assert_eq!(refused[0].request_id, row.request_id);
 
     // A result Sekisho didn't pass on: it asked for a URL to be opened.
@@ -3133,6 +3137,7 @@ async fn a_tool_a_key_leaves_out_is_recorded_as_refused() {
                 tools: Some(vec![(open_server, vec!["fine".to_owned()])]),
                 ..Default::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -3162,7 +3167,7 @@ async fn a_tool_a_key_leaves_out_is_recorded_as_refused() {
             .collect::<Vec<_>>()
     };
     w.audit.flush().await;
-    let refusals = refused(sekisho_testkit::audit::rows_but_sessions(w.store.pool()).await);
+    let refusals = refused(sekisho_testkit::audit::rows_but_changes(w.store.pool()).await);
     assert_eq!(refusals.len(), 1, "{refusals:?}");
     assert_eq!(refusals[0].count, 2);
     assert_eq!(refusals[0].reason.as_deref(), Some("tool_not_granted"));
@@ -3192,7 +3197,7 @@ async fn a_tool_a_key_leaves_out_is_recorded_as_refused() {
     next(&mut out).await.unwrap();
     close(tx, out).await;
     w.audit.flush().await;
-    let refusals = refused(sekisho_testkit::audit::rows_but_sessions(w.store.pool()).await);
+    let refusals = refused(sekisho_testkit::audit::rows_but_changes(w.store.pool()).await);
     assert_eq!(refusals.iter().map(|r| r.count).sum::<i32>(), 2);
     let rows = calls(&w).await;
     let served = rows
@@ -3212,12 +3217,28 @@ async fn an_agents_tool_call_names_its_grant_and_the_tools_definition() {
     let w = world().await;
     let admin = w.alice;
     let name = AgentName::parse("report-bot").unwrap();
-    let bot = w.store.create_agent(&name, "", admin).await.unwrap();
+    let bot = w
+        .store
+        .create_agent(&name, "", admin, &AuditContext::system())
+        .await
+        .unwrap();
     let bots = GroupName::parse("bots").unwrap();
-    w.store.create_group(&bots).await.unwrap();
-    w.store.add_member(&bots, &bot.id).await.unwrap();
     w.store
-        .grant_access(&name, AgentLevel::Run, &Subject::User(w.alice), admin)
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
+    w.store
+        .add_member(&bots, &bot.id, &AuditContext::system())
+        .await
+        .unwrap();
+    w.store
+        .grant_access(
+            &name,
+            AgentLevel::Run,
+            &Subject::User(w.alice),
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let mut spec = w.store.get_environment(&env()).await.unwrap().spec;
@@ -3250,15 +3271,31 @@ async fn an_agents_tool_call_names_its_grant_and_the_tools_definition() {
             "https://mcp.example.com/open",
             &[tool("look", true), tool("wipe", false)],
             now,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     w.store
-        .request_grants(&name, &open_server, &["wipe".to_owned()], w.alice, now)
+        .request_grants(
+            &name,
+            &open_server,
+            &["wipe".to_owned()],
+            w.alice,
+            now,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.store
-        .approve_grant(&name, &open_server, "wipe", admin, true, now)
+        .approve_grant(
+            &name,
+            &open_server,
+            "wipe",
+            admin,
+            true,
+            now,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (key, token) = w
@@ -3269,6 +3306,7 @@ async fn an_agents_tool_call_names_its_grant_and_the_tools_definition() {
             w.alice,
             "nightly",
             now + time::Duration::days(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

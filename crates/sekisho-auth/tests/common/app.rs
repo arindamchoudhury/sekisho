@@ -138,7 +138,10 @@ pub async fn setup_with(access_lifetime: time::Duration) -> T {
     // A whole second: PostgreSQL keeps microseconds, so limits fall exactly
     // where the tests put them.
     let start = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
-    store.rotate_signing_key(&sb, start, false).await.unwrap();
+    store
+        .rotate_signing_key(&sb, start, false, &AuditContext::system())
+        .await
+        .unwrap();
     let cache = AuthCache::load(&store, ISSUER.to_owned(), ISSUER.to_owned())
         .await
         .unwrap();
@@ -238,6 +241,15 @@ impl T {
     pub async fn audit_rows(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
         self.state.audit.flush().await;
         sekisho_testkit::audit::rows(self.store.pool()).await
+    }
+
+    /// [`Self::audit_rows`], but for what every setup and every first
+    /// sign-in leaves too: the first signing key, and the groups the identity
+    /// provider gave.
+    pub async fn sign_in_rows(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
+        let mut rows = self.audit_rows().await;
+        rows.retain(|row| !["signing_key.rotated", "user.updated"].contains(&row.event.as_str()));
+        rows
     }
 
     pub async fn get(&self, uri: &str) -> Reply {
@@ -468,7 +480,7 @@ impl T {
             .spec
             .name;
         self.store
-            .create_key(&name, owner, "laptop", None)
+            .create_key(&name, owner, "laptop", None, &AuditContext::system())
             .await
             .unwrap()
             .0

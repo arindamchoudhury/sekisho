@@ -954,7 +954,7 @@ async fn a_session_started_before_the_switch_keeps_working() {
     // The first start after the upgrade publishes an ES384 key at once...
     assert!(
         t.store
-            .rotate_signing_key(&t.sb, t.now(), false)
+            .rotate_signing_key(&t.sb, t.now(), false, &AuditContext::system())
             .await
             .unwrap()
     );
@@ -1250,7 +1250,7 @@ async fn a_session_leads_to_its_sign_in() {
     let user = t.user_of(&tokens.access).await;
     let session = t.claims(&tokens.access).await.sid;
 
-    let rows = t.audit_rows().await;
+    let rows = t.sign_in_rows().await;
     let seen: Vec<_> = rows
         .iter()
         .map(|r| (r.event.as_str(), r.outcome.as_str(), r.actor_id))
@@ -1333,7 +1333,7 @@ async fn a_sign_in_whose_dex_token_isnt_kept_is_not_a_success() {
         .unwrap();
     let (reply, _) = t.browse(ada()).await;
     assert_eq!(query(&reply.location())["error"], "server_error");
-    let rows = t.audit_rows().await;
+    let rows = t.sign_in_rows().await;
     assert!(rows.is_empty(), "{rows:#?}");
 }
 
@@ -1430,7 +1430,7 @@ async fn a_callback_without_a_state_is_not_recorded() {
     let t = setup().await;
     let reply = t.get("/oauth/callback?code=x").await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert!(t.audit_rows().await.is_empty());
+    assert!(t.sign_in_rows().await.is_empty());
 }
 
 #[tokio::test]
@@ -1442,7 +1442,7 @@ async fn refused_sign_ins_collapse() {
             StatusCode::FOUND
         );
     }
-    let rows = t.audit_rows().await;
+    let rows = t.sign_in_rows().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     assert_eq!(rows[0].event, "auth.failed");
     assert_eq!(rows[0].reason.as_deref(), Some("idp_refused"));

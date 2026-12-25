@@ -927,7 +927,12 @@ async fn serve() -> anyhow::Result<()> {
 
     // A key signs from the start, before any replica answers a sign-in.
     store
-        .rotate_signing_key(&config.secret_box, OffsetDateTime::now_utc(), false)
+        .rotate_signing_key(
+            &config.secret_box,
+            OffsetDateTime::now_utc(),
+            false,
+            &sekisho_core::audit::AuditContext::system(),
+        )
         .await
         .context("making the first signing key")?;
     // Session tokens name SEKISHO_PUBLIC_URL, without a trailing slash.

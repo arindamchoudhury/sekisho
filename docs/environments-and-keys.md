@@ -554,9 +554,10 @@ Someone who holds Run on the agent makes them, with
 ([Agents](agents.md#keys)). When an admin lists an
 environment's keys, an agent's key shows `agent` (the agent's name) where a
 person's shows `owner_email`, with `creator` (the creator's user ID) and
-`creator_email`. Each creation, rotation, revocation and use of an agent key
-is written to the server's log as an event with target `audit`, naming the
-agent, the key and its creator, and never the secret.
+`creator_email`. Each creation, rotation, suspension and revocation of an agent
+key is an [audit record](audit.md#changes) about the agent, naming the key and
+its creator, and never the secret. Each request the key makes is recorded as
+what it is: a model call, a tool call or a call to an agent.
 
 ### Keys for admins
 
@@ -566,3 +567,7 @@ creator instead) and the key's `state`, which for an agent's key takes its
 creator's standing into account. `POST /api/v1/keys/{id}/suspend`,
 `…/resume` or `…/revoke` changes anyone's key. Admins don't make keys for
 other people: each person makes their own.
+
+A key being made, suspended, resumed or revoked is an [audit
+record](audit.md#changes) about the key's owner, whether they did it or an
+admin did, with the key's limits and state before and after.

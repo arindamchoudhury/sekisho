@@ -4,7 +4,6 @@
 
 mod common;
 
-use common::audit::Audit;
 use sekisho_catalog::environment::McpServerUse;
 use sekisho_catalog::model::{
     A2aAgentSpec, CheckedEntry, EntrySpec, McpRuntime, McpServerSpec, ServerInstructions, SignIn,
@@ -21,6 +20,7 @@ use sekisho_store::{
     NewProvider, NewSource, StoreError, SyncFound, SyncOutcome, SyncRecord, ToolDef,
 };
 use sekisho_testkit::TestStore;
+use sekisho_testkit::audit::of;
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -208,12 +208,23 @@ async fn world() -> World {
         .await
         .unwrap();
     let bot = store
-        .create_agent(&AgentName::parse("report-bot").unwrap(), "", ada)
+        .create_agent(
+            &AgentName::parse("report-bot").unwrap(),
+            "",
+            ada,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let bots = GroupName::parse("bots").unwrap();
-    store.create_group(&bots).await.unwrap();
-    store.add_member(&bots, &bot.id).await.unwrap();
+    store
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&bots, &bot.id, &AuditContext::system())
+        .await
+        .unwrap();
     store
         .upsert_environment(
             EnvironmentSpec {
@@ -277,7 +288,7 @@ fn fields(err: StoreError) -> Vec<String> {
 impl World {
     async fn probe(&self, tools: &[ToolDef]) {
         self.store
-            .record_probe(self.alpha, URL, tools, now())
+            .record_probe(self.alpha, URL, tools, now(), &AuditContext::system())
             .await
             .unwrap();
     }
@@ -285,14 +296,29 @@ impl World {
     async fn request(&self, tools: &[&str]) {
         let tools: Vec<String> = tools.iter().map(|t| (*t).to_owned()).collect();
         self.store
-            .request_grants(&self.bot.name, &server("alpha"), &tools, self.ada, now())
+            .request_grants(
+                &self.bot.name,
+                &server("alpha"),
+                &tools,
+                self.ada,
+                now(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
 
     async fn approve(&self, tool: &str, by: Uuid, admin: bool) -> Decided {
         self.store
-            .approve_grant(&self.bot.name, &server("alpha"), tool, by, admin, now())
+            .approve_grant(
+                &self.bot.name,
+                &server("alpha"),
+                tool,
+                by,
+                admin,
+                now(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap()
     }
@@ -319,16 +345,15 @@ async fn a_server_never_probed_reaches_nothing() {
 }
 
 #[tokio::test]
-async fn only_read_only_tools_are_in_the_default_and_the_first_is_audited_once() {
+async fn only_read_only_tools_are_in_the_default_and_the_first_is_recorded_once() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
     let tools = [tool("read", true, 1), tool("write", false, 1)];
     w.probe(&tools).await;
     w.probe(&tools).await;
     assert_eq!(w.reached().await, ["read"]);
-    let first = audit.of("tool.first_seen_read_only");
+    let first = of(w.store.pool(), "tool.first_seen_read_only").await;
     assert_eq!(first.len(), 1, "{first:?}");
-    assert_eq!(first[0]["tool"], "read");
+    assert_eq!(first[0].detail()["tools"], json!(["read"]));
     // A probe at another URL gives nothing at this one.
     let access = w.store.tool_access().await.unwrap();
     assert!(
@@ -382,6 +407,7 @@ async fn a_probe_that_lists_a_name_twice_stores_nothing() {
             URL,
             &[tool("read", true, 1), tool("read", true, 2)],
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -401,9 +427,8 @@ async fn a_grant_needs_the_owners_or_an_admins_approval() {
         tool("drop", false, 1),
     ])
     .await;
-    let (audit, _guard) = Audit::capture();
     w.request(&["write", "drop"]).await;
-    assert_eq!(audit.of("tool_grant.requested").len(), 2);
+    assert_eq!(of(w.store.pool(), "tool_grant.requested").await.len(), 2);
     // Asking gives nothing.
     assert_eq!(w.reached().await, ["read"]);
     let pending = w.store.pending_grants(None).await.unwrap();
@@ -430,13 +455,9 @@ async fn a_grant_needs_the_owners_or_an_admins_approval() {
         Decided::Done(_)
     ));
     assert_eq!(w.reached().await, ["drop", "read", "write"]);
-    let approved = audit.of("tool_grant.approved");
+    let approved = of(w.store.pool(), "tool_grant.approved").await;
     assert_eq!(approved.len(), 2);
-    assert!(
-        approved
-            .iter()
-            .all(|e| !format!("{e:?}").contains("digest"))
-    );
+    assert!(approved.iter().all(|row| !row.text.contains("digest")));
 }
 
 #[tokio::test]
@@ -451,6 +472,7 @@ async fn a_requester_cannot_approve_their_own_request() {
             &["write".to_owned()],
             w.owen,
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -467,7 +489,6 @@ async fn a_requester_cannot_approve_their_own_request() {
 async fn approval_stores_the_definition_seen_then_and_a_change_makes_it_stale_until_approved_again()
 {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
     w.probe(&[tool("write", false, 1)]).await;
     w.request(&["write"]).await;
     w.approve("write", w.owen, false).await;
@@ -480,10 +501,10 @@ async fn approval_stores_the_definition_seen_then_and_a_change_makes_it_stale_un
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].state, GrantState::Approved);
     assert!(grants[0].stale);
-    assert_eq!(audit.of("tool_grant.stale").len(), 1);
+    assert_eq!(of(w.store.pool(), "tool_grant.stale").await.len(), 1);
     // A later probe of the same definition doesn't say it again.
     w.probe(&[tool("write", false, 2)]).await;
-    assert_eq!(audit.of("tool_grant.stale").len(), 1);
+    assert_eq!(of(w.store.pool(), "tool_grant.stale").await.len(), 1);
 
     // Asking again puts it among those waiting; approval makes it fresh for
     // the definition seen now.
@@ -517,6 +538,7 @@ async fn a_tool_that_vanished_cannot_be_granted_and_a_grant_on_it_waits() {
             &["write".to_owned(), "never-seen".to_owned()],
             w.ada,
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -539,7 +561,7 @@ async fn what_cannot_be_asked_for_is_refused() {
         let ada = w.ada;
         async move {
             store
-                .request_grants(&agent, &entry, &tools, ada, now())
+                .request_grants(&agent, &entry, &tools, ada, now(), &AuditContext::system())
                 .await
         }
     };
@@ -555,11 +577,15 @@ async fn what_cannot_be_asked_for_is_refused() {
     assert!(ask(weather.clone(), &["*"]).await.is_ok());
     // An entry that is another agent's address isn't for agents to call.
     w.store
-        .set_agent_link(&AgentName::parse("report-bot").unwrap(), Some(&weather))
+        .set_agent_link(
+            &AgentName::parse("report-bot").unwrap(),
+            Some(&weather),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.store
-        .revoke_grant(&w.bot.name, &weather, "*", w.admin)
+        .revoke_grant(&w.bot.name, &weather, "*", &AuditContext::system())
         .await
         .unwrap();
     assert!(ask(weather, &["*"]).await.is_err());
@@ -573,10 +599,16 @@ async fn what_cannot_be_asked_for_is_refused() {
 #[tokio::test]
 async fn an_a2a_grant_is_for_the_revision_approved() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
     let weather = entry(EntryKind::A2aAgent, "weather");
     w.store
-        .request_grants(&w.bot.name, &weather, &["*".to_owned()], w.ada, now())
+        .request_grants(
+            &w.bot.name,
+            &weather,
+            &["*".to_owned()],
+            w.ada,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(
@@ -588,7 +620,15 @@ async fn an_a2a_grant_is_for_the_revision_approved() {
     );
     let done = w
         .store
-        .approve_grant(&w.bot.name, &weather, "*", w.owen, false, now())
+        .approve_grant(
+            &w.bot.name,
+            &weather,
+            "*",
+            w.owen,
+            false,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(matches!(done, Decided::Done(_)));
@@ -618,14 +658,24 @@ async fn an_a2a_grant_is_for_the_revision_approved() {
         .unwrap();
     assert!(!w.store.tool_access().await.unwrap().may_call(w.bot.id, id));
     assert!(w.store.grants(&w.bot.name).await.unwrap()[0].stale);
-    // The grant going stale is one audit event, once (D345).
-    let stale = audit.of("tool_grant.stale");
+    // The grant going stale is one record, once (D345).
+    let stale = of(w.store.pool(), "tool_grant.stale").await;
     assert_eq!(stale.len(), 1, "{stale:?}");
-    assert_eq!(stale[0]["tool"], "*");
-    assert_eq!(stale[0]["entry"], id.to_string());
-    assert_eq!(stale[0]["agent"], w.bot.name.to_string());
+    let details = stale[0].detail();
+    assert_eq!(details["tool"], "*");
+    assert_eq!(details["entry"], "a2a-agents/tools/weather");
+    assert_eq!(stale[0].target_id, Some(w.bot.id.to_string()));
+    assert_eq!(stale[0].target_name, Some(w.bot.name.to_string()));
     w.store
-        .approve_grant(&w.bot.name, &weather, "*", w.owen, false, now())
+        .approve_grant(
+            &w.bot.name,
+            &weather,
+            "*",
+            w.owen,
+            false,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(w.store.tool_access().await.unwrap().may_call(w.bot.id, id));
@@ -657,7 +707,7 @@ async fn an_a2a_grant_is_for_the_revision_approved() {
             .await
             .unwrap();
         assert_eq!(
-            audit.of("tool_grant.stale").len(),
+            of(w.store.pool(), "tool_grant.stale").await.len(),
             stale_events,
             "after {commit}"
         );
@@ -674,7 +724,6 @@ impl World {
 #[tokio::test]
 async fn a_server_that_moved_asks_for_approval_again() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
     w.probe(&[tool("read", true, 1), tool("write", false, 1)])
         .await;
     w.request(&["write"]).await;
@@ -689,6 +738,7 @@ async fn a_server_that_moved_asks_for_approval_again() {
             moved,
             &[tool("read", true, 1), tool("write", false, 1)],
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -703,13 +753,12 @@ async fn a_server_that_moved_asks_for_approval_again() {
     );
     let grants = w.store.grants(&w.bot.name).await.unwrap();
     assert_eq!(grants[0].state, GrantState::Requested);
-    assert_eq!(audit.of("tool_grant.stale").len(), 1);
+    assert_eq!(of(w.store.pool(), "tool_grant.stale").await.len(), 1);
 }
 
 #[tokio::test]
 async fn refusing_and_revoking_take_a_grant_away() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
     w.probe(&[tool("write", false, 1), tool("drop", false, 1)])
         .await;
     w.request(&["write", "drop"]).await;
@@ -721,28 +770,42 @@ async fn refusing_and_revoking_take_a_grant_away() {
     let key = server("alpha");
     let done = w
         .store
-        .refuse_grant(&w.bot.name, &key, "write", w.owen, false)
+        .refuse_grant(
+            &w.bot.name,
+            &key,
+            "write",
+            w.owen,
+            false,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(matches!(done, Decided::Done(g) if g.state == GrantState::Refused));
     let eve = common::person(&w.store, "eve@example.com", &["eng"]).await;
     assert_eq!(
         w.store
-            .refuse_grant(&w.bot.name, &key, "drop", eve, false)
+            .refuse_grant(
+                &w.bot.name,
+                &key,
+                "drop",
+                eve,
+                false,
+                &AuditContext::system()
+            )
             .await
             .unwrap(),
         Decided::NotOwner
     );
     w.store
-        .revoke_grant(&w.bot.name, &key, "drop", w.admin)
+        .revoke_grant(&w.bot.name, &key, "drop", &AuditContext::system())
         .await
         .unwrap();
     assert!(w.reached().await.is_empty());
-    assert_eq!(audit.of("tool_grant.refused").len(), 1);
-    assert_eq!(audit.of("tool_grant.revoked").len(), 1);
+    assert_eq!(of(w.store.pool(), "tool_grant.refused").await.len(), 1);
+    assert_eq!(of(w.store.pool(), "tool_grant.revoked").await.len(), 1);
     assert!(matches!(
         w.store
-            .revoke_grant(&w.bot.name, &key, "drop", w.admin)
+            .revoke_grant(&w.bot.name, &key, "drop", &AuditContext::system())
             .await,
         Err(StoreError::NotFound)
     ));
@@ -764,6 +827,7 @@ async fn pending_grants_are_the_owners_own_and_an_admins_all() {
             "https://mcp.example.com/beta",
             &[tool("send", false, 1)],
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -777,6 +841,7 @@ async fn pending_grants_are_the_owners_own_and_an_admins_all() {
             &["send".to_owned()],
             w.ada,
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -819,11 +884,19 @@ async fn grants_and_tools_are_removed_with_the_entry() {
             "https://mcp.example.com/junk",
             &[tool("write", false, 1)],
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     w.store
-        .request_grants(&w.bot.name, &junk, &["write".to_owned()], w.ada, now())
+        .request_grants(
+            &w.bot.name,
+            &junk,
+            &["write".to_owned()],
+            w.ada,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(w.store.grants(&w.bot.name).await.unwrap().len(), 1);
@@ -851,7 +924,12 @@ async fn an_agent_without_a_grant_gets_nothing_beyond_the_default() {
         .await;
     let other = w
         .store
-        .create_agent(&AgentName::parse("other-bot").unwrap(), "", w.ada)
+        .create_agent(
+            &AgentName::parse("other-bot").unwrap(),
+            "",
+            w.ada,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.request(&["write"]).await;
@@ -980,6 +1058,7 @@ async fn a_grant_that_would_make_a_key_s_tool_list_too_long_is_refused() {
             w.ada,
             "bot-key",
             now() + Duration::days(30),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -990,7 +1069,14 @@ async fn a_grant_that_would_make_a_key_s_tool_list_too_long_is_refused() {
     tools.extend(writers.iter().map(|n| tool(n, false, 1)));
     w.probe(&tools).await;
     w.store
-        .request_grants(&w.bot.name, &server("alpha"), &writers, w.ada, now())
+        .request_grants(
+            &w.bot.name,
+            &server("alpha"),
+            &writers,
+            w.ada,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let mut approved = 0;
@@ -998,7 +1084,15 @@ async fn a_grant_that_would_make_a_key_s_tool_list_too_long_is_refused() {
     for writer in &writers {
         match w
             .store
-            .approve_grant(&w.bot.name, &server("alpha"), writer, w.owen, false, now())
+            .approve_grant(
+                &w.bot.name,
+                &server("alpha"),
+                writer,
+                w.owen,
+                false,
+                now(),
+                &AuditContext::system(),
+            )
             .await
         {
             Ok(Decided::Done(_)) => approved += 1,
@@ -1033,6 +1127,7 @@ async fn a_moved_server_that_keeps_failing_is_asked_less_and_less_often() {
             "https://mcp.example.com/elsewhere",
             &[tool("read", true, 1)],
             t0,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1116,6 +1211,7 @@ async fn an_approval_can_name_the_definition_the_owner_read() {
             false,
             Some(&seen),
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1136,6 +1232,7 @@ async fn an_approval_can_name_the_definition_the_owner_read() {
             false,
             Some(&now_digest.to_uppercase()),
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1152,6 +1249,7 @@ async fn an_approval_can_name_the_definition_the_owner_read() {
             false,
             Some("not-a-digest"),
             now(),
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -1161,7 +1259,6 @@ async fn an_approval_can_name_the_definition_the_owner_read() {
 #[tokio::test]
 async fn approving_what_is_approved_and_fresh_changes_and_says_nothing() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
     w.probe(&[tool("write", false, 1)]).await;
     w.request(&["write"]).await;
     let first = w.approve("write", w.owen, false).await;
@@ -1175,17 +1272,27 @@ async fn approving_what_is_approved_and_fresh_changes_and_says_nothing() {
     };
     assert_eq!(again.approved_by, Some(w.owen));
     assert_eq!(again.approved_at, first.approved_at);
-    assert_eq!(audit.of("tool_grant.approved").len(), 1);
+    assert_eq!(of(w.store.pool(), "tool_grant.approved").await.len(), 1);
     // Revoking what is gone is not found, and says nothing more.
     w.store
-        .revoke_grant(&w.bot.name, &server("alpha"), "write", w.owen)
+        .revoke_grant(
+            &w.bot.name,
+            &server("alpha"),
+            "write",
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let err = w
         .store
-        .revoke_grant(&w.bot.name, &server("alpha"), "write", w.owen)
+        .revoke_grant(
+            &w.bot.name,
+            &server("alpha"),
+            "write",
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, StoreError::NotFound), "{err:?}");
-    assert_eq!(audit.of("tool_grant.revoked").len(), 1);
+    assert_eq!(of(w.store.pool(), "tool_grant.revoked").await.len(), 1);
 }

@@ -652,7 +652,7 @@ async fn each_refused_device_sign_in_has_its_reason() {
 
 /// The `count` of the only `auth.failed` row, which is for `reason`.
 async fn collapsed(t: &T, reason: &str) -> i64 {
-    let rows = t.audit_rows().await;
+    let rows = t.sign_in_rows().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     assert_eq!(rows[0].event, "auth.failed");
     assert_eq!(rows[0].reason.as_deref(), Some(reason));
@@ -734,7 +734,7 @@ async fn a_device_sign_in_is_one_success() {
     let t = setup().await;
     let s = start(&t).await;
     approve(&t, &s.user_code, ada()).await;
-    let rows = t.audit_rows().await;
+    let rows = t.sign_in_rows().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     assert_eq!(rows[0].event, "auth.succeeded");
     assert_eq!(rows[0].actor_name.as_deref(), Some("ada@example.com"));

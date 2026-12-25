@@ -40,12 +40,29 @@ async fn world() -> World {
     let cli = t.session(ada()).await;
     let ada = t.user_of(&cli.access).await;
     let name = AgentName::parse("report-bot").unwrap();
-    let bot = t.store.create_agent(&name, "", ada).await.unwrap().id;
+    let bot = t
+        .store
+        .create_agent(&name, "", ada, &AuditContext::system())
+        .await
+        .unwrap()
+        .id;
     let bots = GroupName::parse("bots").unwrap();
-    t.store.create_group(&bots).await.unwrap();
-    t.store.add_member(&bots, &bot).await.unwrap();
     t.store
-        .grant_access(&name, AgentLevel::Run, &Subject::User(ada), ada)
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
+    t.store
+        .add_member(&bots, &bot, &AuditContext::system())
+        .await
+        .unwrap();
+    t.store
+        .grant_access(
+            &name,
+            AgentLevel::Run,
+            &Subject::User(ada),
+            ada,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     for (env, groups) in [
@@ -180,7 +197,13 @@ async fn a_stranger_a_call_only_holder_and_an_unknown_agent_are_refused_alike() 
     let grace_id = w.t.user_of(&grace.access).await;
     for level in [AgentLevel::Call, AgentLevel::Manage] {
         w.t.store
-            .grant_access(&name, level, &Subject::User(grace_id), w.ada)
+            .grant_access(
+                &name,
+                level,
+                &Subject::User(grace_id),
+                w.ada,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -198,7 +221,13 @@ async fn a_stranger_a_call_only_holder_and_an_unknown_agent_are_refused_alike() 
     }
     // Run does it, and only Run: the same person, once granted.
     w.t.store
-        .grant_access(&name, AgentLevel::Run, &Subject::User(grace_id), w.ada)
+        .grant_access(
+            &name,
+            AgentLevel::Run,
+            &Subject::User(grace_id),
+            w.ada,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.t.state.cache.reload(&w.t.store).await.unwrap();
@@ -235,7 +264,10 @@ async fn an_environment_either_may_not_use_or_that_is_missing_is_refused_alike()
 async fn a_disabled_agent_is_refused_like_the_rest() {
     let w = world().await;
     let name = AgentName::parse("report-bot").unwrap();
-    w.t.store.set_agent_disabled(&name, true).await.unwrap();
+    w.t.store
+        .set_agent_disabled(&name, true, &AuditContext::system())
+        .await
+        .unwrap();
     w.t.state.cache.reload(&w.t.store).await.unwrap();
     let reply = exchange(&w.t, &ask(&w.cli.access, "report-bot", "dev")).await;
     let unknown = exchange(&w.t, &ask(&w.cli.access, "no-such-bot", "dev")).await;

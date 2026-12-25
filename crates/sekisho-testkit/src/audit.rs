@@ -1,5 +1,7 @@
 //! Reading the audit records a test made, straight from the database.
 
+use serde_json::Value;
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -22,11 +24,21 @@ pub struct AuditRow {
     pub client_address: Option<String>,
     pub request_id: Option<String>,
     pub route: Option<String>,
+    /// The target's state before and after a change.
+    pub before: Option<Value>,
+    pub after: Option<Value>,
     /// The `details` object, as JSON text.
     pub details: String,
     pub count: i32,
     /// The whole row as JSON text, for asserting that a secret is nowhere in it.
     pub text: String,
+}
+
+impl AuditRow {
+    /// The `details` object.
+    pub fn detail(&self) -> Value {
+        serde_json::from_str(&self.details).expect("details are JSON")
+    }
 }
 
 /// Every audit record, oldest first. Flush the writer before asking.
@@ -35,7 +47,8 @@ pub async fn rows(pool: &PgPool) -> Vec<AuditRow> {
         "select event, reason, outcome, actor_kind, actor_id, actor_name, on_behalf_of_id, \
          credential_kind, credential_id, environment_name, target_kind, target_id, target_name, \
          host(client_address) as client_address, \
-         request_id, route, details::text as details, count, row_to_json(a)::text as text \
+         request_id, route, before::text as before, after::text as after, \
+         details::text as details, count, row_to_json(a)::text as text \
          from audit_events a order by occurred_at, id",
     )
     .fetch_all(pool)
@@ -59,6 +72,8 @@ pub async fn rows(pool: &PgPool) -> Vec<AuditRow> {
             client_address: row.get("client_address"),
             request_id: row.get("request_id"),
             route: row.get("route"),
+            before: state(row, "before"),
+            after: state(row, "after"),
             details: row.get("details"),
             count: row.get("count"),
             text: row.get("text"),
@@ -66,10 +81,51 @@ pub async fn rows(pool: &PgPool) -> Vec<AuditRow> {
         .collect()
 }
 
+fn state(row: &PgRow, column: &str) -> Option<Value> {
+    let text: Option<String> = row.get(column);
+    text.map(|text| serde_json::from_str(&text).expect("a state is JSON"))
+}
+
+/// The records of one event, oldest first.
+pub async fn of(pool: &PgPool, event: &str) -> Vec<AuditRow> {
+    let mut rows = rows(pool).await;
+    rows.retain(|row| row.event == event);
+    rows
+}
+
 /// [`rows`], but for those of the sessions a test itself opens and ends.
 pub async fn rows_but_sessions(pool: &PgPool) -> Vec<AuditRow> {
     let mut rows = rows(pool).await;
     rows.retain(|row| !row.event.starts_with("session."));
+    rows
+}
+
+/// The starts of the names of the events that record a change: to a person, a
+/// group, a key, an agent, a grant, a budget or how people sign in.
+const CHANGES: &[&str] = &[
+    "user.",
+    "group.",
+    "local_account.",
+    "key.",
+    "agent.",
+    "agent_access.",
+    "agent_key.",
+    "agent_budget.",
+    "tool_grant.",
+    "tool.",
+    "budget.",
+    "connector.",
+    "signing_key.",
+];
+
+/// [`rows_but_sessions`], but for those of the people, keys and agents a test
+/// sets up: what the calls it then makes recorded.
+pub async fn rows_but_changes(pool: &PgPool) -> Vec<AuditRow> {
+    let mut rows = rows_but_sessions(pool).await;
+    rows.retain(|row| {
+        // The one `agent.` event that records a call and not a change.
+        row.event == "agent.call_ended" || !CHANGES.iter().any(|c| row.event.starts_with(c))
+    });
     rows
 }
 

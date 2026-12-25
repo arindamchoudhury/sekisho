@@ -12,22 +12,25 @@
 //! key while they don't (`AuthCache::key_refusal`), and offboarding revokes
 //! the keys a person made ([`Store::offboard`]).
 //!
-//! Each creation, rotation and revocation is a `tracing` event of target
-//! `audit` (D345), naming the agent, the key and its maker; plan 6 turns
-//! them into records. They never carry a secret.
+//! Every change to a key is recorded about its agent, naming the key and
+//! its maker and never a secret (D345, D377).
 
 use sekisho_core::access::{Access, can_use};
 use sekisho_core::agents::{AGENT_KEY_MAX_LIFE, ROTATION_OVERLAP};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::{EnvKeyId, generate_key};
 use sekisho_core::names::{AgentName, EnvName};
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::agents::lock_users;
+use crate::audit::change::at;
+use crate::audit::record;
 use crate::error::{FieldError, bad_column, check, check_label, violates};
 use crate::key_limits::{self, LimitsSpec};
-use crate::keys::{EnvKey, read_key};
+use crate::keys::{EnvKey, KeyChange, about_key, read_key};
 use crate::notify::{ChangeKind, notify};
 use crate::users::accesses;
 use crate::{Result, Store, StoreError};
@@ -178,6 +181,7 @@ impl Store {
         creator: Uuid,
         name: &str,
         expires_at: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<(EnvKey, String)> {
         self.create_agent_key_inner(
             agent,
@@ -186,10 +190,12 @@ impl Store {
             name,
             expires_at,
             &LimitsSpec::default(),
+            ctx,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_agent_key_inner(
         &self,
         agent: &AgentName,
@@ -198,6 +204,7 @@ impl Store {
         name: &str,
         expires_at: OffsetDateTime,
         limits: &LimitsSpec,
+        ctx: &AuditContext,
     ) -> Result<(EnvKey, String)> {
         let now = OffsetDateTime::now_utc();
         check(validate(name, expires_at, now))?;
@@ -221,16 +228,10 @@ impl Store {
             key_limits::write(&mut tx, &key.id, &resolved).await?;
             read_key(&mut tx, &key.id).await?
         };
+        let made = about_key(&mut tx, &key.id).await?;
+        let event = made.event(ctx, KeyChange::Created, None, Value::Null, now);
+        record(&mut tx, &event).await?;
         tx.commit().await?;
-        tracing::info!(
-            target: "audit",
-            action = "agent_key.created",
-            agent = %agent,
-            key = %key.id,
-            creator = %creator,
-            environment = %environment,
-            "an agent key was made"
-        );
         Ok((key, token))
     }
 
@@ -253,21 +254,22 @@ impl Store {
         name: &str,
         expires_at: OffsetDateTime,
         _now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<(EnvKey, String)> {
         let now = OffsetDateTime::now_utc();
         check(validate(name, expires_at, now))?;
         let mut tx = self.pool.begin().await?;
         // Who and where, read before anything is locked: users come first.
-        let found: Option<(Option<Uuid>, Option<String>, String)> = sqlx::query_as(
-            "select k.created_by, a.name, e.name from env_keys k \
+        let found: Option<(Option<String>, String)> = sqlx::query_as(
+            "select a.name, e.name from env_keys k \
              join environments e on e.id = k.environment_id \
              left join agents a on a.id = k.owner_id where k.id = $1",
         )
         .bind(id.as_str())
         .fetch_optional(&mut *tx)
         .await?;
-        let (made_by, agent, environment) = found.ok_or(StoreError::NotFound)?;
-        let (Some(old_creator), Some(agent)) = (made_by, agent) else {
+        let (agent, environment) = found.ok_or(StoreError::NotFound)?;
+        let Some(agent) = agent else {
             return Err(StoreError::Validation(vec![FieldError::new(
                 "id",
                 "that is not an agent's key",
@@ -286,6 +288,7 @@ impl Store {
         if revoked.ok_or(StoreError::NotFound)?.is_some() {
             return Err(StoreError::Conflict("revoked".into()));
         }
+        let replaced = about_key(&mut tx, id).await?;
         let (key, token) = insert(
             &mut tx,
             &target,
@@ -305,47 +308,19 @@ impl Store {
         .bind(now + ROTATION_OVERLAP)
         .execute(&mut *tx)
         .await?;
+        let ends_at = about_key(&mut tx, id).await?.expires_at;
+        let extra = json!({
+            "replaces": replaced.id,
+            "replaced_name": replaced.name,
+            "replaced_created_by": replaced.creator.as_ref().map(|who| who.id),
+            "replaced_creator": replaced.creator.as_ref().map(|who| &who.name),
+            "replaced_ends_at": ends_at.map(at),
+        });
+        let made = about_key(&mut tx, &key.id).await?;
+        let before = Some(&replaced.state);
+        let event = made.event(ctx, KeyChange::Rotated, before, extra, now);
+        record(&mut tx, &event).await?;
         tx.commit().await?;
-        tracing::info!(
-            target: "audit",
-            action = "agent_key.created",
-            agent = %agent,
-            key = %key.id,
-            creator = %creator,
-            environment = %environment,
-            "an agent key was made"
-        );
-        tracing::info!(
-            target: "audit",
-            action = "agent_key.rotated",
-            agent = %agent,
-            key = %key.id,
-            replaces = %id,
-            creator = %creator,
-            previous_creator = %old_creator,
-            environment = %environment,
-            "an agent key was rotated"
-        );
         Ok((key, token))
     }
-}
-
-/// The audit event of an agent key's revocation.
-pub(crate) fn audit_revoked(
-    agent: &str,
-    key: &EnvKeyId,
-    creator: Uuid,
-    environment: &str,
-    reason: &str,
-) {
-    tracing::info!(
-        target: "audit",
-        action = "agent_key.revoked",
-        agent = %agent,
-        key = %key,
-        creator = %creator,
-        environment = %environment,
-        reason = %reason,
-        "an agent key was revoked"
-    );
 }

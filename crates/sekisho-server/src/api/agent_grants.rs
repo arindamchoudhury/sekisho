@@ -9,8 +9,8 @@
 //! a caller with no standing as if the thing weren't there: the agent, the
 //! entry and the grant are indistinguishable from ones that don't exist.
 //!
-//! The store emits the audit events (target `audit`, D345) for each request,
-//! approval, refusal and revocation; none carries a secret.
+//! The store records each request, approval, refusal and revocation with the
+//! change itself (D345, D377); no record carries a secret.
 
 use std::collections::HashMap;
 
@@ -19,6 +19,7 @@ use axum::http::StatusCode;
 use axum::{Extension, Json};
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
 use sekisho_core::agents::AgentLevel;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::AgentName;
 use sekisho_store::{Decided, EntryKey, FieldError, Grant, StoreError};
 use serde::{Deserialize, Serialize};
@@ -122,6 +123,7 @@ pub struct RequestBody {
 pub async fn request(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(name): Path<String>,
     ApiJson(body_in): ApiJson<RequestBody>,
 ) -> Result<(StatusCode, Json<Vec<GrantBody>>), ApiError> {
@@ -136,6 +138,7 @@ pub async fn request(
             &body_in.tools,
             caller.user.id,
             OffsetDateTime::now_utc(),
+            &ctx,
         )
         .await
         .map_err(|e| match e {
@@ -215,6 +218,7 @@ pub struct DecideBody {
 pub async fn decide(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((agent, kind, source, entry, tool, action)): Path<(
         String,
         String,
@@ -244,11 +248,12 @@ pub async fn decide(
                 caller.admin,
                 seen.as_deref(),
                 OffsetDateTime::now_utc(),
+                &ctx,
             )
             .await?
     } else {
         store
-            .refuse_grant(&agent, &entry, &tool, caller.user.id, caller.admin)
+            .refuse_grant(&agent, &entry, &tool, caller.user.id, caller.admin, &ctx)
             .await?
     };
     match decided {
@@ -274,6 +279,7 @@ pub async fn decide(
 pub async fn revoke(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((agent, kind, source, entry, tool)): Path<(String, String, String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let agent = agent_in_path(&agent)?;
@@ -292,8 +298,6 @@ pub async fn revoke(
     if !(manages || owns || caller.admin) {
         return Err(ApiError::NotFound);
     }
-    store
-        .revoke_grant(&agent, &entry, &tool, caller.user.id)
-        .await?;
+    store.revoke_grant(&agent, &entry, &tool, &ctx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -417,7 +417,7 @@ async fn a_scope_beyond_the_cap_is_recorded() {
         .await;
     audit.flush().await;
 
-    let mut rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    let mut rows = sekisho_testkit::audit::rows_but_changes(w.store.pool()).await;
     // Connecting is a record of its own.
     rows.retain(|row| row.event != "account.connected");
     assert_eq!(rows.len(), 1, "{rows:?}");

@@ -55,9 +55,11 @@ its auth cache stops reloading and it keeps honouring revoked keys, offboarded
 people and ended sessions as of its last good load; stop every old replica
 before the first new `serve`, [Running Sekisho](running.md)); a delegated
 token being exchanged again a few minutes before its hour ends (no test waits
-that hour); the audit events in the server's log, which are checked inside
-Sekisho's tests, never read back through a running stack; the
-[records of refusals](audit.md), read from a running stack's database only
+that hour); the `audit` lines in the server's log, which are checked inside
+Sekisho's tests, never read back through a running stack; the [records of
+changes](audit.md#changes), read from a running stack's database only for a
+person's key that they made and an admin revoked; the [records of
+refusals](audit.md), read from a running stack's database only
 for a revoked key and another environment's key on the model route and a
 scope beyond its cap (the
 rest inside Sekisho's tests), with no way to read them yet; and
@@ -78,7 +80,7 @@ documentation.
 | Page | What it covers |
 |---|---|
 | [Running Sekisho](running.md) | The `sekisho` binary's commands, its settings, and what it needs from PostgreSQL, Dex and agentgateway |
-| [Audit records](audit.md) | What Sekisho records when it refuses a request, what a record holds, and what is kept of model, MCP and agent calls |
+| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, and what is kept of model, MCP and agent calls |
 | [The API](api.md) | Who may call what, JSON conventions, error answers, and every route |
 | [Providers and models](providers-and-models.md) | Model providers, their credentials, OpenAI-compatible hosts and presets, models and their prices |
 | [Environments and keys](environments-and-keys.md) | Environments, who may use them, their catalog entries and toolkits, default models, labels, YAML, what machines read to install one, and environment keys |

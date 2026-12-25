@@ -3,11 +3,15 @@
 
 use std::fmt;
 
+use sekisho_core::audit::{AuditContext, Outcome};
 use sekisho_core::keys::{hash_secret, random_secret};
+use serde_json::json;
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::audit::change::{Who, at};
+use crate::audit::record;
 use crate::users::{User, read_user};
 use crate::{Result, Store, StoreError};
 
@@ -32,20 +36,25 @@ impl fmt::Debug for SetupClaim {
 }
 
 impl SetupClaim {
-    /// Uses the link up.
-    pub async fn use_up(mut self, now: OffsetDateTime) -> Result<()> {
+    /// Uses the link up, and records that the person's password was set: by
+    /// whoever held the link, which names nobody.
+    pub async fn use_up(mut self, now: OffsetDateTime, ctx: &AuditContext) -> Result<()> {
         sqlx::query("update setup_links set used_at = $2 where token_sha256 = $1")
             .bind(&self.token_sha256[..])
             .bind(now)
             .execute(&mut *self.tx)
             .await?;
+        let event = ctx
+            .event("local_account.password_set", Outcome::Success, now)
+            .with_target(Who::from(&self.user).target());
+        record(&mut self.tx, &event).await?;
         self.tx.commit().await?;
         Ok(())
     }
 }
 
 /// Deletes the user's unused links, inside the caller's transaction: when
-/// they are disabled, after their sessions.
+/// they are disabled, after their sessions, or get a new one.
 pub(crate) async fn delete_unused_in(conn: &mut PgConnection, user: &Uuid) -> Result<()> {
     sqlx::query("delete from setup_links where user_id = $1 and used_at is null")
         .bind(user)
@@ -54,51 +63,69 @@ pub(crate) async fn delete_unused_in(conn: &mut PgConnection, user: &Uuid) -> Re
     Ok(())
 }
 
+/// Makes a setup link on `conn`: see [`Store::create_setup_link`].
+pub(crate) async fn make(
+    conn: &mut PgConnection,
+    user: Uuid,
+    make_admin: bool,
+    now: OffsetDateTime,
+) -> Result<(String, OffsetDateTime)> {
+    let token = random_secret();
+    let expires_at = now + SETUP_LINK_LIFETIME;
+    let kind: Option<String> = sqlx::query_scalar("select kind from users where id = $1 for share")
+        .bind(user)
+        .fetch_optional(&mut *conn)
+        .await?;
+    match kind.as_deref() {
+        None => return Err(StoreError::NotFound),
+        // A link makes a local account, and an agent has no sign-in.
+        Some("agent") => {
+            return Err(StoreError::Validation(vec![crate::users::agent_cannot(
+                "user", "sign in",
+            )]));
+        }
+        Some(_) => {}
+    }
+    delete_unused_in(conn, &user).await?;
+    sqlx::query(
+        "insert into setup_links (token_sha256, user_id, make_admin, expires_at, created_at) \
+         values ($1, $2, $3, $4, $5)",
+    )
+    .bind(&hash_secret(&token)[..])
+    .bind(user)
+    .bind(make_admin)
+    .bind(expires_at)
+    .bind(now)
+    .execute(&mut *conn)
+    .await?;
+    Ok((token, expires_at))
+}
+
 /// How long a setup link works, once.
 pub const SETUP_LINK_LIFETIME: Duration = Duration::days(7);
 
 impl Store {
     /// Makes a setup link for `user`, replacing their unused ones. Returns the
-    /// token, shown once, and when the link expires.
+    /// token, shown once, and when the link expires. One that makes its user
+    /// an admin is recorded; an invitation's or a reset's is part of that
+    /// change's record.
     pub async fn create_setup_link(
         &self,
         user: Uuid,
         make_admin: bool,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<(String, OffsetDateTime)> {
-        let token = random_secret();
-        let expires_at = now + SETUP_LINK_LIFETIME;
         let mut tx = self.pool.begin().await?;
-        let kind: Option<String> =
-            sqlx::query_scalar("select kind from users where id = $1 for share")
-                .bind(user)
-                .fetch_optional(&mut *tx)
-                .await?;
-        match kind.as_deref() {
-            None => return Err(StoreError::NotFound),
-            // A link makes a local account, and an agent has no sign-in.
-            Some("agent") => {
-                return Err(StoreError::Validation(vec![crate::users::agent_cannot(
-                    "user", "sign in",
-                )]));
-            }
-            Some(_) => {}
+        let (token, expires_at) = make(&mut tx, user, make_admin, now).await?;
+        if make_admin {
+            let who = Who::from(&read_user(&mut tx, &user).await?);
+            let event = ctx
+                .event("local_account.admin_link_created", Outcome::Success, now)
+                .with_target(who.target())
+                .with_details(json!({ "link_expires_at": at(expires_at) }));
+            record(&mut tx, &event).await?;
         }
-        sqlx::query("delete from setup_links where user_id = $1 and used_at is null")
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "insert into setup_links (token_sha256, user_id, make_admin, expires_at, created_at) \
-             values ($1, $2, $3, $4, $5)",
-        )
-        .bind(&hash_secret(&token)[..])
-        .bind(user)
-        .bind(make_admin)
-        .bind(expires_at)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
         tx.commit().await?;
         Ok((token, expires_at))
     }

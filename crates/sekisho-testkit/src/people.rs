@@ -31,7 +31,15 @@ pub async fn person(store: &Store, email: &str, groups: &[&str]) -> Uuid {
 /// A person marked as an admin.
 pub async fn admin(store: &Store, email: &str) -> Uuid {
     let id = person(store, email, &[]).await;
-    store.set_admin(&id, true).await.expect("mark the admin");
+    store
+        .set_admin(
+            &id,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .expect("mark the admin");
     id
 }
 
@@ -77,7 +85,7 @@ pub async fn session_token_at(
     now: OffsetDateTime,
 ) -> (String, Uuid) {
     store
-        .rotate_signing_key(secret_box, now, false)
+        .rotate_signing_key(secret_box, now, false, &AuditContext::system())
         .await
         .expect("a signing key");
     let key = store

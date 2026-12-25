@@ -180,6 +180,7 @@ async fn hook_without_refresh() -> Hook {
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -189,6 +190,7 @@ async fn hook_without_refresh() -> Hook {
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -198,6 +200,7 @@ async fn hook_without_refresh() -> Hook {
             sekisho_testkit::people::person(&store, "bob@example.com", &["eng"]).await,
             "short",
             Some(*NOW),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -446,14 +449,20 @@ async fn authz_rejects_malformed_and_foreign_credentials() {
 async fn suspended_and_revoked_keys_are_refused() {
     let app = hook().await;
     let token = bearer(&app.token);
-    app.store.set_suspended(&app.key, true).await.unwrap();
+    app.store
+        .set_suspended(&app.key, true, &AuditContext::system())
+        .await
+        .unwrap();
     wait_for("suspension", || app.cache.key(&app.key).unwrap().suspended).await;
     let r = call(&app, PATH, Some(&token)).await;
     assert_eq!(
         (r.status, &r.json["reason"]),
         (403, &Value::from("suspended"))
     );
-    app.store.set_suspended(&app.key, false).await.unwrap();
+    app.store
+        .set_suspended(&app.key, false, &AuditContext::system())
+        .await
+        .unwrap();
     wait_for("resumption", || !app.cache.key(&app.key).unwrap().suspended).await;
     assert_eq!(call(&app, PATH, Some(&token)).await.status, 200);
 }
@@ -461,7 +470,10 @@ async fn suspended_and_revoked_keys_are_refused() {
 #[tokio::test]
 async fn revoked_key_is_403_reason_revoked() {
     let app = hook().await;
-    app.store.revoke_key(&app.key).await.unwrap();
+    app.store
+        .revoke_key(&app.key, &AuditContext::system())
+        .await
+        .unwrap();
     wait_for("revocation", || app.cache.key(&app.key).unwrap().revoked).await;
     let r = call(&app, PATH, Some(&bearer(&app.token))).await;
     assert_eq!(r.status, 403);
@@ -473,15 +485,18 @@ async fn revoked_key_is_403_reason_revoked() {
 
 async fn budget(store: &Store, name: &str, scope: BudgetScope, usd: &str) -> uuid::Uuid {
     store
-        .create_budget(NewBudget {
-            name: name.into(),
-            scope,
-            limit: MicroUsd::from_usd_str(usd).unwrap(),
-            window: BudgetWindow {
-                kind: WindowKind::Month,
-                calendar: true,
+        .create_budget(
+            NewBudget {
+                name: name.into(),
+                scope,
+                limit: MicroUsd::from_usd_str(usd).unwrap(),
+                window: BudgetWindow {
+                    kind: WindowKind::Month,
+                    calendar: true,
+                },
             },
-        })
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
         .id
@@ -1512,6 +1527,7 @@ async fn x_sekisho_mcp_lists_the_servers_the_caller_can_use_now() {
             "agent",
             None,
             true,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

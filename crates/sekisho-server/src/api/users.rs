@@ -121,14 +121,15 @@ pub async fn patch(
     if store.user(&id).await?.agent {
         return Err(ApiError::NotFound);
     }
-    if let Some(admin) = body.admin {
-        store.set_admin(&id, admin).await?;
-    }
-    if let Some(disabled) = body.disabled {
-        store
-            .set_disabled(&id, disabled, OffsetDateTime::now_utc(), &ctx)
-            .await?;
-    }
+    store
+        .update_user(
+            &id,
+            body.admin,
+            body.disabled,
+            OffsetDateTime::now_utc(),
+            &ctx,
+        )
+        .await?;
     tracing::info!(user = %id, by = %caller.user.id, admin = ?body.admin, disabled = ?body.disabled, "changed a user");
     Ok(Json(UserBody::new(
         store.user(&id).await?,

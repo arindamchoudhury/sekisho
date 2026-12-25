@@ -57,7 +57,12 @@ async fn rig(servers: Vec<world::Server<'_>>, agents: &[Agent<'_>], settings: Se
     let ben = sekisho_testkit::people::person(&w.store, "ben@example.com", &["eng"]).await;
     // Agents that are told who calls are sent a token signed with this.
     w.store
-        .rotate_signing_key(&w.sb, OffsetDateTime::now_utc(), false)
+        .rotate_signing_key(
+            &w.sb,
+            OffsetDateTime::now_utc(),
+            false,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let hooks = w.hooks().await;
@@ -93,6 +98,7 @@ impl Rig {
                 &format!("k-{}", Uuid::new_v4().simple()),
                 Some(expires),
                 personal,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -187,8 +193,11 @@ fn is_error(r: &CallToolResult) -> bool {
     r.is_error == Some(true)
 }
 
+/// The methods asked for. The mock also logs a stream that closed, which has
+/// no body and can come at any time.
 fn rpc_methods(log: &[Value]) -> Vec<String> {
     log.iter()
+        .filter(|entry| entry.get("stream_closed").is_none())
         .map(|entry| {
             let body: Value = serde_json::from_str(entry["body"].as_str().unwrap()).unwrap();
             body["method"].as_str().unwrap_or_default().to_owned()
@@ -748,7 +757,10 @@ async fn a_key_revoked_during_a_call_ends_it_within_two_seconds() {
         panic!("a key");
     };
     let (took, answer) = call_ended_by(&r, &key, async {
-        r.w.store.revoke_key(id).await.unwrap();
+        r.w.store
+            .revoke_key(id, &AuditContext::system())
+            .await
+            .unwrap();
     })
     .await;
     assert!(took < Duration::from_millis(500 + 2000), "{took:?}");
@@ -768,20 +780,34 @@ async fn agent_key_made_by(r: &Rig, maker: Uuid) -> (Subject, sekisho_core::name
     use sekisho_core::names::{AgentName, GroupName};
 
     let name = AgentName::parse("bot").unwrap();
-    let agent = r.w.store.create_agent(&name, "", maker).await.unwrap();
+    let agent =
+        r.w.store
+            .create_agent(&name, "", maker, &AuditContext::system())
+            .await
+            .unwrap();
     let bots = GroupName::parse("bots").unwrap();
     let runners = GroupName::parse("runners").unwrap();
     for group in [&bots, &runners] {
-        r.w.store.create_group(group).await.unwrap();
+        r.w.store
+            .create_group(group, &AuditContext::system())
+            .await
+            .unwrap();
     }
-    r.w.store.add_member(&bots, &agent.id).await.unwrap();
-    r.w.store.add_member(&runners, &maker).await.unwrap();
+    r.w.store
+        .add_member(&bots, &agent.id, &AuditContext::system())
+        .await
+        .unwrap();
+    r.w.store
+        .add_member(&runners, &maker, &AuditContext::system())
+        .await
+        .unwrap();
     r.w.store
         .grant_access(
             &name,
             AgentLevel::Run,
             &Who::Group(runners.as_str().to_owned()),
             maker,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -799,6 +825,7 @@ async fn agent_key_made_by(r: &Rig, maker: Uuid) -> (Subject, sekisho_core::name
                 maker,
                 "nightly",
                 OffsetDateTime::now_utc() + time::Duration::days(30),
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -825,11 +852,26 @@ async fn allow_a2a(r: &Rig, agent: &str, entry: &str) {
     };
     let now = OffsetDateTime::now_utc();
     r.w.store
-        .request_grants(&name, &key, &["*".to_owned()], r.w.user, now)
+        .request_grants(
+            &name,
+            &key,
+            &["*".to_owned()],
+            r.w.user,
+            now,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     r.w.store
-        .approve_grant(&name, &key, "*", r.w.user, true, now)
+        .approve_grant(
+            &name,
+            &key,
+            "*",
+            r.w.user,
+            true,
+            now,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     r.hooks.cache.reload(&r.w.store).await.unwrap();
@@ -845,7 +887,10 @@ async fn an_agents_key_call_ends_when_its_creator_loses_run() {
     // It works while the creator may run the agent.
     assert!(r.names(&key).await.contains(&"ask_weather".to_owned()));
     let (took, answer) = call_ended_by(&r, &key, async {
-        r.w.store.remove_member(&runners, &r.w.user).await.unwrap();
+        r.w.store
+            .remove_member(&runners, &r.w.user, &AuditContext::system())
+            .await
+            .unwrap();
     })
     .await;
     assert!(took < Duration::from_millis(500 + 2000), "{took:?}");
@@ -958,7 +1003,7 @@ impl Rig {
         let name = AgentName::parse(name).unwrap();
         self.w
             .store
-            .create_agent(&name, "", self.w.user)
+            .create_agent(&name, "", self.w.user, &AuditContext::system())
             .await
             .unwrap();
         let key = EntryKey {
@@ -968,7 +1013,7 @@ impl Rig {
         };
         self.w
             .store
-            .set_agent_link(&name, Some(&key))
+            .set_agent_link(&name, Some(&key), &AuditContext::system())
             .await
             .unwrap();
         self.hooks.cache.reload(&self.w.store).await.unwrap();
@@ -980,13 +1025,19 @@ impl Rig {
         if give {
             self.w
                 .store
-                .grant_access(&name, AgentLevel::Call, &subject, self.w.user)
+                .grant_access(
+                    &name,
+                    AgentLevel::Call,
+                    &subject,
+                    self.w.user,
+                    &AuditContext::system(),
+                )
                 .await
                 .unwrap();
         } else {
             self.w
                 .store
-                .revoke_access(&name, AgentLevel::Call, &subject)
+                .revoke_access(&name, AgentLevel::Call, &subject, &AuditContext::system())
                 .await
                 .unwrap();
         }
@@ -1100,7 +1151,15 @@ async fn an_admin_is_offered_a_linked_agent_without_a_grant() {
     r.link("forecaster", "weather").await;
     let ana = r.session(r.w.user);
     assert!(r.names(&ana).await.is_empty());
-    r.w.store.set_admin(&r.w.user, true).await.unwrap();
+    r.w.store
+        .set_admin(
+            &r.w.user,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     r.hooks.cache.reload(&r.w.store).await.unwrap();
     assert_eq!(r.names(&ana).await, ["ask_weather", "agent_result"]);
 }
@@ -1118,6 +1177,7 @@ async fn losing_call_ends_a_running_call_within_two_seconds() {
                 &AgentName::parse("forecaster").unwrap(),
                 AgentLevel::Call,
                 &Grantee::User(r.w.user),
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -1163,6 +1223,7 @@ impl Rig {
                 Some(expires),
                 false,
                 limits,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -1338,7 +1399,7 @@ impl Rig {
 
     async fn events(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
         self.hooks.audit.flush().await;
-        sekisho_testkit::audit::rows(self.w.store.pool()).await
+        sekisho_testkit::audit::rows_but_changes(self.w.store.pool()).await
     }
 }
 

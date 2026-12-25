@@ -7,13 +7,18 @@
 use std::collections::{BTreeSet, HashMap};
 
 use sekisho_core::access::{Access, idp_group};
-use sekisho_core::audit::AuditContext;
+use sekisho_core::audit::{AuditContext, Outcome, listed_within};
 use sekisho_core::names::GroupName;
+use serde_json::json;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::audit::change::{
+    AgentRecord, GROUPS_CHANGED_MAX_BYTES, PersonRecord, Who, at, change_event,
+};
+use crate::audit::record;
 use crate::error::{FieldError, bad_column, check, is_unique_violation};
 use crate::notify::{ChangeKind, notify};
 use crate::sessions::end_user_sessions;
@@ -77,6 +82,27 @@ fn access<'a>(
         disabled,
         idp_refused,
         groups: all,
+    }
+}
+
+/// How a person came to be marked as an admin, for the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdminVia {
+    /// An admin did it through the API.
+    Api,
+    /// The first admin, on `/setup`.
+    Setup,
+    /// A setup link that `sekisho admin-link` made.
+    SetupLink,
+}
+
+impl AdminVia {
+    fn as_str(self) -> &'static str {
+        match self {
+            AdminVia::Api => "api",
+            AdminVia::Setup => "setup",
+            AdminVia::SetupLink => "setup_link",
+        }
     }
 }
 
@@ -286,6 +312,170 @@ fn check_name(errors: &mut Vec<FieldError>, name: &str) {
     }
 }
 
+/// Records that the identity provider changed what is stored of a person.
+/// `before` is `None` for someone it brought. Their groups can make them an
+/// admin (`SEKISHO_ADMIN_GROUPS`), so which came and went is told apart from
+/// the states, whose lists are cut.
+async fn record_identity(
+    conn: &mut PgConnection,
+    before: Option<&User>,
+    after: &User,
+    now: OffsetDateTime,
+) -> Result<()> {
+    let none = Vec::new();
+    let was = before.map_or(&none, |user| &user.idp_groups);
+    let not_in = |list: &[String], other: &[String]| -> Vec<String> {
+        let new = list.iter().filter(|g| !other.contains(g));
+        new.cloned().collect()
+    };
+    let some = |groups: Vec<String>| listed_within(&groups, GROUPS_CHANGED_MAX_BYTES);
+    let event = change_event(
+        &AuditContext::system(),
+        "user.updated",
+        Who::from(after).target(),
+        before.map(PersonRecord::from).as_ref(),
+        Some(&PersonRecord::from(after)),
+        now,
+    )
+    .with_details(json!({
+        "groups_added": some(not_in(&after.idp_groups, was)),
+        "groups_removed": some(not_in(was, &after.idp_groups)),
+    }));
+    record(conn, &event).await?;
+    Ok(())
+}
+
+/// Marks or unmarks the user as an admin, disables or enables them, or both,
+/// on `conn`, and records what of it is a change.
+///
+/// Locks the user's row first, then what disabling ends: their sessions,
+/// their unused setup links and their connected accounts.
+async fn change_user(
+    conn: &mut PgConnection,
+    id: &Uuid,
+    admin: Option<(bool, AdminVia)>,
+    disabled: Option<bool>,
+    now: OffsetDateTime,
+    ctx: &AuditContext,
+) -> Result<()> {
+    sqlx::query("select 1 from users where id = $1 for no key update")
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+    let user = read_user(conn, id).await?;
+    let target = Who::from(&user).target();
+    let mut state = PersonRecord::from(&user);
+    if let Some((admin, via)) = admin {
+        if admin && user.agent {
+            return Err(StoreError::Validation(vec![agent_cannot(
+                "admin",
+                "be an admin",
+            )]));
+        }
+        if admin != user.admin {
+            sqlx::query("update users set admin = $2 where id = $1")
+                .bind(id)
+                .bind(admin)
+                .execute(&mut *conn)
+                .await?;
+            let before = state.clone();
+            state.admin = admin;
+            let name = if admin {
+                "user.admin_granted"
+            } else {
+                "user.admin_revoked"
+            };
+            let event = change_event(ctx, name, target.clone(), Some(&before), Some(&state), now)
+                .with_details(json!({ "via": via.as_str() }));
+            record(conn, &event).await?;
+        }
+    }
+    if let Some(disabled) = disabled {
+        if disabled != user.disabled_at.is_some() {
+            sqlx::query("update users set disabled_at = $2 where id = $1")
+                .bind(id)
+                .bind(disabled.then_some(now))
+                .execute(&mut *conn)
+                .await?;
+            let event = if user.agent {
+                let agent = crate::agents::agent_by_id(conn, id).await?;
+                let after = AgentRecord::from(&agent);
+                let before = AgentRecord {
+                    disabled: !disabled,
+                    ..after.clone()
+                };
+                let name = disabling(disabled, "agent.disabled", "agent.enabled");
+                change_event(ctx, name, target, Some(&before), Some(&after), now)
+            } else {
+                let before = state.clone();
+                state.disabled = disabled;
+                let name = disabling(disabled, "user.disabled", "user.enabled");
+                change_event(ctx, name, target, Some(&before), Some(&state), now)
+            };
+            record(conn, &event).await?;
+        }
+        if disabled {
+            end_user_sessions(conn, id, "disabled", now, ctx).await?;
+            setup_links::delete_unused_in(conn, id).await?;
+            crate::mcp::forget_users(conn, &[*id], "disabled", ctx, now).await?;
+        }
+    }
+    notify(conn, ChangeKind::Users).await
+}
+
+/// `yes` for disabling, `no` for enabling.
+pub(crate) fn disabling(disabled: bool, yes: &'static str, no: &'static str) -> &'static str {
+    if disabled { yes } else { no }
+}
+
+/// Makes a local account on `conn` and records it: see
+/// [`Store::create_local_user`].
+async fn create_local(
+    conn: &mut PgConnection,
+    email: &str,
+    name: &str,
+    ctx: &AuditContext,
+) -> Result<User> {
+    let id: Uuid = sqlx::query_scalar(
+        "insert into users (email, name, local, local_dex_user_id) \
+         values ($1, $2, true, gen_random_uuid()::text) returning id",
+    )
+    .bind(email)
+    .bind(name)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| {
+        if is_unique_violation(&e) {
+            StoreError::Conflict(format!("a local account for {email} already exists"))
+        } else {
+            e.into()
+        }
+    })?;
+    notify(conn, ChangeKind::Users).await?;
+    let user = read_user(conn, &id).await?;
+    let event = change_event(
+        ctx,
+        "local_account.created",
+        Who::from(&user).target(),
+        None,
+        Some(&PersonRecord::from(&user)),
+        OffsetDateTime::now_utc(),
+    );
+    record(conn, &event).await?;
+    Ok(user)
+}
+
+/// A new local account's email, trimmed and lowercased, or every field that
+/// is wrong.
+fn check_local(email: &str, name: &str) -> Result<String> {
+    let mut errors = Vec::new();
+    let email = local_email(email).map_err(|e| errors.push(e)).ok();
+    check_name(&mut errors, name);
+    check(errors)?;
+    Ok(email.expect("checked above"))
+}
+
 impl Store {
     /// Finds or creates the user Dex signed in, and records the sign-in.
     ///
@@ -299,7 +489,9 @@ impl Store {
         let groups = connector_groups(s);
         let mut tx = self.pool.begin().await?;
         let mut attempts = 0;
-        let (id, changed) = loop {
+        // Whether the caches must know, and whether it is a change to record,
+        // with the user as they were (`None` for a new one).
+        let (id, changed, was) = loop {
             attempts += 1;
             let found: Option<(Uuid, bool, Vec<String>, bool, String)> = sqlx::query_as(if local {
                 "select id, disabled_at is not null, idp_groups, idp_refused_at is not null, \
@@ -319,7 +511,12 @@ impl Store {
                 Some((user, true, _, _, email)) => {
                     return Ok(SignInOutcome::Disabled { user, email });
                 }
-                Some((id, false, idp_groups, refused, _)) => {
+                Some((id, false, idp_groups, refused, email)) => {
+                    let updated = idp_groups != groups || (!local && email != s.email);
+                    let was = match updated {
+                        true => Some(Some(read_user(&mut tx, &id).await?)),
+                        false => None,
+                    };
                     sqlx::query(
                         "update users set email = case when local then email else $2 end, \
                          name = $3, idp_groups = $4, dex_subject = $5, dex_connector = $6, \
@@ -334,7 +531,7 @@ impl Store {
                     .bind(now)
                     .execute(&mut *tx)
                     .await?;
-                    break (id, idp_groups != groups || refused);
+                    break (id, idp_groups != groups || refused, was);
                 }
                 None if local => return Ok(SignInOutcome::UnknownLocalAccount),
                 None => {
@@ -352,7 +549,7 @@ impl Store {
                     .fetch_optional(&mut *tx)
                     .await?;
                     if let Some(id) = inserted {
-                        break (id, true);
+                        break (id, true, (!groups.is_empty()).then_some(None));
                     }
                     // The same person's first sign-in on another request
                     // committed meanwhile: find it on the next pass.
@@ -368,6 +565,9 @@ impl Store {
             notify(&mut tx, ChangeKind::Users).await?;
         }
         let user = read_user(&mut tx, &id).await?;
+        if let Some(was) = was {
+            record_identity(&mut tx, was.as_ref(), &user, now).await?;
+        }
         tx.commit().await?;
         Ok(SignInOutcome::User(Box::new(user)))
     }
@@ -387,23 +587,23 @@ impl Store {
         now: OffsetDateTime,
     ) -> Result<Confirmation> {
         let mut tx = self.pool.begin().await?;
-        let found: Option<(Option<String>, bool, bool, Vec<String>)> = sqlx::query_as(
-            "select dex_subject, disabled_at is not null, idp_refused_at is not null, idp_groups \
-             from users where id = $1 for update",
-        )
-        .bind(user)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let stored = match found {
-            None | Some((_, true, _, _)) => return Ok(Confirmation::Disabled),
-            Some((_, false, true, _)) => return Ok(Confirmation::Refused),
-            Some((subject, false, false, groups)) => {
-                if subject.as_deref() != Some(s.subject.as_str()) {
-                    return Ok(Confirmation::OtherSubject);
-                }
-                groups
-            }
-        };
+        let there = sqlx::query("select 1 from users where id = $1 for update")
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if there.is_none() {
+            return Ok(Confirmation::Disabled);
+        }
+        let stored = read_user(&mut tx, user).await?;
+        if stored.disabled_at.is_some() {
+            return Ok(Confirmation::Disabled);
+        }
+        if stored.idp_refused_at.is_some() {
+            return Ok(Confirmation::Refused);
+        }
+        if stored.dex_subject.as_deref() != Some(s.subject.as_str()) {
+            return Ok(Confirmation::OtherSubject);
+        }
         let groups = connector_groups(s);
         sqlx::query(
             "update users set email = case when local then email else $2 end, \
@@ -416,8 +616,12 @@ impl Store {
         .bind(now)
         .execute(&mut *tx)
         .await?;
-        if stored != groups {
+        if stored.idp_groups != groups {
             notify(&mut tx, ChangeKind::Users).await?;
+        }
+        if stored.idp_groups != groups || (!stored.local && stored.email != s.email) {
+            let now_stored = read_user(&mut tx, user).await?;
+            record_identity(&mut tx, Some(&stored), &now_stored, now).await?;
         }
         tx.commit().await?;
         Ok(Confirmation::Confirmed)
@@ -442,27 +646,36 @@ impl Store {
         .collect()
     }
 
+    /// Changes the admin mark, disabling, or both, in one transaction; `None`
+    /// leaves one as it is. Validation on `admin` for an agent, and then
+    /// nothing is changed.
+    pub async fn update_user(
+        &self,
+        id: &Uuid,
+        admin: Option<bool>,
+        disabled: Option<bool>,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let admin = admin.map(|admin| (admin, AdminVia::Api));
+        change_user(&mut tx, id, admin, disabled, now, ctx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Marks or unmarks the user as an admin. Validation on `admin` for an
     /// agent, which is never one (D334).
-    pub async fn set_admin(&self, id: &Uuid, admin: bool) -> Result<()> {
+    pub async fn set_admin(
+        &self,
+        id: &Uuid,
+        admin: bool,
+        via: AdminVia,
+        ctx: &AuditContext,
+    ) -> Result<()> {
+        let now = OffsetDateTime::now_utc();
         let mut tx = self.pool.begin().await?;
-        let kind: String = sqlx::query_scalar("select kind from users where id = $1 for update")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(StoreError::NotFound)?;
-        if admin && kind == "agent" {
-            return Err(StoreError::Validation(vec![agent_cannot(
-                "admin",
-                "be an admin",
-            )]));
-        }
-        sqlx::query("update users set admin = $2 where id = $1")
-            .bind(id)
-            .bind(admin)
-            .execute(&mut *tx)
-            .await?;
-        notify(&mut tx, ChangeKind::Users).await?;
+        change_user(&mut tx, id, Some((admin, via)), None, now, ctx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -477,57 +690,103 @@ impl Store {
         ctx: &AuditContext,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let updated = sqlx::query(
-            "update users set disabled_at = case when $2 then coalesce(disabled_at, $3) end \
-             where id = $1",
-        )
-        .bind(id)
-        .bind(disabled)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if updated == 0 {
-            return Err(StoreError::NotFound);
-        }
-        if disabled {
-            end_user_sessions(&mut tx, id, "disabled", now, ctx).await?;
-            setup_links::delete_unused_in(&mut tx, id).await?;
-            crate::mcp::forget_users(&mut tx, &[*id], "disabled", ctx, now).await?;
-        }
-        notify(&mut tx, ChangeKind::Users).await?;
+        change_user(&mut tx, id, None, Some(disabled), now, ctx).await?;
         tx.commit().await?;
         Ok(())
     }
 
     /// Makes a local account: its email trimmed and lowercased, and a new Dex
     /// user ID for its password entry. One local account per email.
-    pub async fn create_local_user(&self, email: &str, name: &str) -> Result<User> {
-        let mut errors = Vec::new();
-        let email = local_email(email).map_err(|e| errors.push(e)).ok();
-        check_name(&mut errors, name);
-        check(errors)?;
-        let email = email.expect("checked above");
+    pub async fn create_local_user(
+        &self,
+        email: &str,
+        name: &str,
+        ctx: &AuditContext,
+    ) -> Result<User> {
+        let email = check_local(email, name)?;
         let mut tx = self.pool.begin().await?;
-        let id: Uuid = sqlx::query_scalar(
-            "insert into users (email, name, local, local_dex_user_id) \
-             values ($1, $2, true, gen_random_uuid()::text) returning id",
-        )
-        .bind(&email)
-        .bind(name)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| {
-            if is_unique_violation(&e) {
-                StoreError::Conflict(format!("a local account for {email} already exists"))
-            } else {
-                e.into()
-            }
-        })?;
-        notify(&mut tx, ChangeKind::Users).await?;
-        let user = read_user(&mut tx, &id).await?;
+        let user = create_local(&mut tx, &email, name, ctx).await?;
         tx.commit().await?;
         Ok(user)
+    }
+
+    /// Makes a local account ([`Store::create_local_user`]) and the link its
+    /// password is set with ([`Store::create_setup_link`]), together: the
+    /// account, the link's token, shown once, and when the link expires.
+    pub async fn create_invited_account(
+        &self,
+        email: &str,
+        name: &str,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<(User, String, OffsetDateTime)> {
+        let email = check_local(email, name)?;
+        let mut tx = self.pool.begin().await?;
+        let user = create_local(&mut tx, &email, name, ctx).await?;
+        let (token, expires_at) = setup_links::make(&mut tx, user.id, false, now).await?;
+        tx.commit().await?;
+        Ok((user, token, expires_at))
+    }
+
+    /// What a reset of a local account's password changes here, together:
+    /// the person's sessions end (`password_reset`), the refresh token Dex
+    /// gave for them is forgotten, and there is a new setup link, replacing
+    /// their unused ones. Returns its token, shown once, and when it expires.
+    /// The password itself is Dex's.
+    pub async fn reset_local_account(
+        &self,
+        user: &Uuid,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<(String, OffsetDateTime)> {
+        let mut tx = self.pool.begin().await?;
+        // Users, sessions, Dex tokens, links: the order everywhere.
+        sqlx::query("select 1 from users where id = $1 for no key update")
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        end_user_sessions(&mut tx, user, "password_reset", now, ctx).await?;
+        crate::dex_tokens::delete_in(&mut tx, user).await?;
+        let (token, expires_at) = setup_links::make(&mut tx, *user, false, now).await?;
+        let who = Who::from(&read_user(&mut tx, user).await?);
+        let event = ctx
+            .event("local_account.password_reset", Outcome::Success, now)
+            .with_target(who.target())
+            .with_details(json!({ "link_expires_at": at(expires_at) }));
+        record(&mut tx, &event).await?;
+        tx.commit().await?;
+        Ok((token, expires_at))
+    }
+
+    /// Records that a local account's password is gone from Dex, and
+    /// disables the person ([`Store::set_disabled`]), who stays for what
+    /// names them.
+    pub async fn delete_local_account(
+        &self,
+        user: &Uuid,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("select 1 from users where id = $1 for no key update")
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        let account = read_user(&mut tx, user).await?;
+        let event = change_event(
+            ctx,
+            "local_account.deleted",
+            Who::from(&account).target(),
+            Some(&PersonRecord::from(&account)),
+            None,
+            now,
+        );
+        record(&mut tx, &event).await?;
+        change_user(&mut tx, user, None, Some(true), now, ctx).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// The local account with this email, in any case.

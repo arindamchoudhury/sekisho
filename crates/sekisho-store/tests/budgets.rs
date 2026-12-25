@@ -53,7 +53,10 @@ fn new_budget(
 
 async fn budget(store: &Store, scope: BudgetScope, usd: &str, kind: WindowKind) -> Budget {
     store
-        .create_budget(new_budget("team", scope, usd, kind, true))
+        .create_budget(
+            new_budget("team", scope, usd, kind, true),
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
 }
@@ -88,6 +91,7 @@ async fn applicable_budgets_by_scope() {
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -97,6 +101,7 @@ async fn applicable_budgets_by_scope() {
             common::person(&store, "bob@example.com", &["eng"]).await,
             "ci-2",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -111,7 +116,10 @@ async fn applicable_budgets_by_scope() {
         ("other-person", person(bob_id, None)),
     ] {
         store
-            .create_budget(new_budget(name, scope, "10", WindowKind::Month, true))
+            .create_budget(
+                new_budget(name, scope, "10", WindowKind::Month, true),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -296,13 +304,16 @@ async fn rolling_window_counts_from_creation() {
     let (store, _sb) = common::store().await;
     let env = env(&store, "data-team").await;
     let b = store
-        .create_budget(new_budget(
-            "daily",
-            BudgetScope::Environment(env),
-            "1",
-            WindowKind::Day,
-            false,
-        ))
+        .create_budget(
+            new_budget(
+                "daily",
+                BudgetScope::Environment(env),
+                "1",
+                WindowKind::Day,
+                false,
+            ),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let hour = time::Duration::HOUR;
@@ -339,6 +350,7 @@ async fn budget_crud_validation_and_notifications() {
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -347,14 +359,22 @@ async fn budget_crud_validation_and_notifications() {
     let mut bad = new_budget("", person(alice_id, None), "1", WindowKind::Week, true);
     bad.limit = MicroUsd(-1);
     assert_eq!(
-        fields(store.create_budget(bad).await.unwrap_err()),
+        fields(
+            store
+                .create_budget(bad, &AuditContext::system())
+                .await
+                .unwrap_err()
+        ),
         ["name", "limit"]
     );
     let unknown_env = BudgetScope::Environment(EnvName::parse("nope").unwrap());
     assert_eq!(
         fields(
             store
-                .create_budget(new_budget("x", unknown_env, "1", WindowKind::Week, true))
+                .create_budget(
+                    new_budget("x", unknown_env, "1", WindowKind::Week, true),
+                    &AuditContext::system()
+                )
                 .await
                 .unwrap_err()
         ),
@@ -364,13 +384,10 @@ async fn budget_crud_validation_and_notifications() {
     assert_eq!(
         fields(
             store
-                .create_budget(new_budget(
-                    "x",
-                    unknown_person_env,
-                    "1",
-                    WindowKind::Week,
-                    true
-                ))
+                .create_budget(
+                    new_budget("x", unknown_person_env, "1", WindowKind::Week, true),
+                    &AuditContext::system()
+                )
                 .await
                 .unwrap_err()
         ),
@@ -380,7 +397,10 @@ async fn budget_crud_validation_and_notifications() {
     assert_eq!(
         fields(
             store
-                .create_budget(new_budget("x", unknown_key, "1", WindowKind::Week, true))
+                .create_budget(
+                    new_budget("x", unknown_key, "1", WindowKind::Week, true),
+                    &AuditContext::system()
+                )
                 .await
                 .unwrap_err()
         ),
@@ -388,13 +408,16 @@ async fn budget_crud_validation_and_notifications() {
     );
 
     let weekly = store
-        .create_budget(new_budget(
-            "weekly",
-            BudgetScope::Key(key.id.clone()),
-            "5",
-            WindowKind::Week,
-            false,
-        ))
+        .create_budget(
+            new_budget(
+                "weekly",
+                BudgetScope::Key(key.id.clone()),
+                "5",
+                WindowKind::Week,
+                false,
+            ),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -415,23 +438,29 @@ async fn budget_crud_validation_and_notifications() {
         }
     );
     let alice = store
-        .create_budget(new_budget(
-            "alice",
-            person(alice_id, Some(&data)),
-            "2",
-            WindowKind::Day,
-            true,
-        ))
+        .create_budget(
+            new_budget(
+                "alice",
+                person(alice_id, Some(&data)),
+                "2",
+                WindowKind::Day,
+                true,
+            ),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let team = store
-        .create_budget(new_budget(
-            "team",
-            BudgetScope::Environment(data.clone()),
-            "0",
-            WindowKind::Month,
-            true,
-        ))
+        .create_budget(
+            new_budget(
+                "team",
+                BudgetScope::Environment(data.clone()),
+                "0",
+                WindowKind::Month,
+                true,
+            ),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -447,14 +476,21 @@ async fn budget_crud_validation_and_notifications() {
             .exhausted()
     );
 
-    store.delete_budget(weekly.id).await.unwrap();
+    store
+        .delete_budget(weekly.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(store.list_budgets().await.unwrap(), vec![alice, team]);
     assert!(matches!(
-        store.delete_budget(weekly.id).await,
+        store
+            .delete_budget(weekly.id, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
     assert!(matches!(
-        store.delete_budget(Uuid::nil()).await,
+        store
+            .delete_budget(Uuid::nil(), &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -488,7 +524,10 @@ async fn charge_edge_cases() {
         fields(store.charge(&[a.id], MicroUsd(-1), NOW).await.unwrap_err()),
         ["amount"]
     );
-    store.delete_budget(b.id).await.unwrap();
+    store
+        .delete_budget(b.id, &AuditContext::system())
+        .await
+        .unwrap();
     let after_delete = store
         .charge(&[b.id, a.id], MicroUsd(50), NOW)
         .await

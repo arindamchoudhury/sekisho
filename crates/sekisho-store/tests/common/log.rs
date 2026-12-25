@@ -1,6 +1,7 @@
-//! Captures the `tracing` events of target `audit` (D345) that the current
-//! thread emits, for tests. Written with `tracing` alone: `tracing-subscriber`
-//! is not a dependency of this crate.
+//! Captures the log lines that name an `action` which the current thread
+//! emits, for tests of what tells the operator and is no audit record.
+//! Written with `tracing` alone: `tracing-subscriber` is not a dependency of
+//! this crate.
 
 #![allow(dead_code)] // each test file uses a different part
 
@@ -13,12 +14,12 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
 
-/// One audit event: its fields, by name, as text.
+/// One line: its fields, by name, as text.
 pub type Fields = BTreeMap<String, String>;
 
 #[derive(Clone, Default)]
-pub struct Audit {
-    events: Arc<Mutex<Vec<Fields>>>,
+pub struct Log {
+    lines: Arc<Mutex<Vec<Fields>>>,
 }
 
 struct Collect<'a>(&'a mut Fields);
@@ -34,18 +35,18 @@ impl Visit for Collect<'_> {
 
 thread_local! {
     /// Where this thread's events go, while a test captures.
-    static SINK: RefCell<Option<Audit>> = const { RefCell::new(None) };
+    static SINK: RefCell<Option<Log>> = const { RefCell::new(None) };
 }
 
-/// The one subscriber of the test binary: it hands each `audit` event to the
-/// capture of the thread that emitted it. A scoped subscriber per test
+/// The one subscriber of the test binary: it hands each line that names an
+/// `action` to the capture of the thread that emitted it. A scoped subscriber per test
 /// (`set_default`) loses events while other tests run, because `tracing`
 /// caches whether a call site is enabled across threads.
 struct Router;
 
 impl Subscriber for Router {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target() == "audit"
+        metadata.fields().field("action").is_some()
     }
     fn new_span(&self, _: &Attributes<'_>) -> Id {
         Id::from_u64(1)
@@ -54,10 +55,10 @@ impl Subscriber for Router {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
     fn event(&self, event: &Event<'_>) {
         SINK.with(|sink| {
-            if let Some(audit) = sink.borrow().as_ref() {
+            if let Some(log) = sink.borrow().as_ref() {
                 let mut fields = Fields::new();
                 event.record(&mut Collect(&mut fields));
-                audit.events.lock().unwrap().push(fields);
+                log.lines.lock().unwrap().push(fields);
             }
         });
     }
@@ -74,26 +75,26 @@ impl Drop for Capture {
     }
 }
 
-impl Audit {
+impl Log {
     /// Starts capturing what this thread emits until the guard is dropped.
     pub fn capture() -> (Self, Capture) {
         static INSTALL: Once = Once::new();
         INSTALL.call_once(|| {
             let _ = tracing::subscriber::set_global_default(Router);
         });
-        let audit = Self::default();
-        SINK.with(|sink| *sink.borrow_mut() = Some(audit.clone()));
-        (audit, Capture)
+        let log = Self::default();
+        SINK.with(|sink| *sink.borrow_mut() = Some(log.clone()));
+        (log, Capture)
     }
 
     /// Everything captured so far.
-    pub fn events(&self) -> Vec<Fields> {
-        self.events.lock().unwrap().clone()
+    pub fn lines(&self) -> Vec<Fields> {
+        self.lines.lock().unwrap().clone()
     }
 
-    /// The captured events of this `action`.
+    /// The captured lines of this `action`.
     pub fn of(&self, action: &str) -> Vec<Fields> {
-        self.events()
+        self.lines()
             .into_iter()
             .filter(|f| f.get("action").is_some_and(|a| a == action))
             .collect()

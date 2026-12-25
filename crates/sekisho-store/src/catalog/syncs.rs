@@ -20,7 +20,7 @@ use super::{
 use super::{holders, toolkits};
 use crate::error::bad_column;
 use crate::notify::{ChangeKind, notify};
-use crate::tool_grants::StaleGrant;
+use crate::tool_grants::record_a2a_gone_stale;
 use crate::{Result, Store, StoreError};
 
 /// A stored error is cut to this many bytes.
@@ -168,7 +168,6 @@ impl Store {
 
         let mut report = StoredReport::default();
         let mut applied = false;
-        let mut stale_grants = Vec::new();
         if let Some(mut found) = found {
             holders::lock(&mut tx).await?;
             let commit = commit.clone().unwrap_or_default();
@@ -278,9 +277,7 @@ impl Store {
         // (D175).
         let environments = row.try_get::<String, _>("kind")? == "environments";
         if outcome == SyncOutcomeKind::Ok && (first || environments) {
-            stale_grants = apply_in(&mut tx, source_id, sync_id, record.finished_at)
-                .await?
-                .1;
+            apply_in(&mut tx, source_id, sync_id, record.finished_at, ctx).await?;
             applied = true;
         }
         sqlx::query(
@@ -298,7 +295,6 @@ impl Store {
             notify(&mut tx, ChangeKind::Environments).await?;
         }
         tx.commit().await?;
-        crate::tool_grants::say_stale(stale_grants);
 
         let report: StoredReport = serde_json::from_value(stored).unwrap_or_default();
         Ok(SyncReport {
@@ -417,12 +413,11 @@ impl Store {
             }
         };
         holders::lock(&mut tx).await?;
-        let (applied, stale_grants) = apply_in(&mut tx, source_id, sync_id, now).await?;
+        let applied = apply_in(&mut tx, source_id, sync_id, now, ctx).await?;
         crate::mcp::prune(&mut tx, ctx, OffsetDateTime::now_utc()).await?;
         notify(&mut tx, ChangeKind::Catalog).await?;
         notify(&mut tx, ChangeKind::Environments).await?;
         tx.commit().await?;
-        crate::tool_grants::say_stale(stale_grants);
         Ok(applied)
     }
 }
@@ -541,7 +536,8 @@ async fn apply_in(
     source_id: Uuid,
     sync_id: Uuid,
     now: OffsetDateTime,
-) -> Result<(Applied, Vec<StaleGrant>)> {
+    ctx: &AuditContext,
+) -> Result<Applied> {
     let row = sqlx::query("select commit, report from catalog_syncs where id = $1")
         .bind(sync_id)
         .fetch_one(&mut *conn)
@@ -563,7 +559,6 @@ async fn apply_in(
         .collect();
 
     let mut applied = Applied::default();
-    let mut stale = Vec::new();
     let rows = sqlx::query(
         "select id, kind, name, path, latest_sync_id, applied_revision_id, latest_revision_id, \
          removed_at from catalog_entries where source_id = $1 order by kind, name for update",
@@ -678,11 +673,11 @@ async fn apply_in(
                 .execute(&mut *conn)
                 .await?;
                 // An A2A grant approved for the revision that was in use is for
-                // another one now (D345): said once, here, after the commit.
+                // another one now: recorded once, here.
                 if kind == EntryKind::A2aAgent
                     && let Some(old) = applied_rev
                 {
-                    stale.extend(crate::tool_grants::a2a_gone_stale(conn, id, old).await?);
+                    record_a2a_gone_stale(conn, id, old, ctx).await?;
                 }
                 applied.updated.push((kind, entry_name(&name)?));
             }
@@ -708,5 +703,5 @@ async fn apply_in(
         .bind(commit)
         .execute(&mut *conn)
         .await?;
-    Ok((applied, stale))
+    Ok(applied)
 }

@@ -4,7 +4,7 @@
 use http::Method;
 use http::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, WWW_AUTHENTICATE};
 use sekisho_catalog::model::SignIn;
-use sekisho_core::audit::{Actor, AuditEvent, Outcome, Target};
+use sekisho_core::audit::{Actor, AuditContext, AuditEvent, Outcome, Target};
 use sekisho_core::tool_defs::ToolDef;
 use sekisho_outbound::{Fetched, is_own_address};
 use sekisho_store::{ProbeTarget, RemoteServer, ServerState, StoreError};
@@ -83,6 +83,7 @@ async fn probe_one(s: &McpState, target: ProbeTarget) {
                         &server.url,
                         &tools,
                         OffsetDateTime::now_utc(),
+                        &AuditContext::system(),
                     )
                     .await
                     .map_err(|error| {

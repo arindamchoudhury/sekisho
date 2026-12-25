@@ -123,12 +123,20 @@ async fn sign_in(h: &Harness, email: &str, groups: &[&str]) -> Signed {
 async fn world(h: &Harness, owner: Uuid) -> Uuid {
     let agent = h
         .store
-        .create_agent(&AgentName::parse("bot").unwrap(), "Writes reports", owner)
+        .create_agent(
+            &AgentName::parse("bot").unwrap(),
+            "Writes reports",
+            owner,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let group = GroupName::parse("bots").unwrap();
-    let _ = h.store.create_group(&group).await;
-    h.store.add_member(&group, &agent.id).await.unwrap();
+    let _ = h.store.create_group(&group, &AuditContext::system()).await;
+    h.store
+        .add_member(&group, &agent.id, &AuditContext::system())
+        .await
+        .unwrap();
     for name in ["pay", "ops"] {
         let mut spec = EnvironmentSpec::new(EnvName::parse(name).unwrap());
         spec.access_groups = vec!["github/eng".into(), "bots".into()];
@@ -148,6 +156,7 @@ async fn give(h: &Harness, level: AgentLevel, who: Uuid, by: Uuid) {
             level,
             &Subject::User(who),
             by,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

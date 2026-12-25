@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use sekisho_core::audit::{
     Actor, ActorKind, AuditEvent, COLLAPSING, Credential, CredentialKind, EVENTS, Outcome, REASONS,
-    listed,
+    listed, listed_within,
 };
 use sekisho_core::semconv::{SCHEMA_VERSION, SEMCONV, SEMCONV_GENAI, field_name};
 use time::OffsetDateTime;
@@ -229,4 +229,18 @@ fn a_long_list_is_cut_and_says_how_much_is_missing() {
 fn a_list_keeps_no_control_characters() {
     let scopes = ["ad\0min".to_owned(), "\u{1b}[2Jwrite\u{7f}".to_owned()];
     assert_eq!(listed(&scopes), serde_json::json!(["admin", "[2Jwrite"]));
+}
+
+/// The size is that of the JSON, where a quote or a backslash takes two bytes.
+#[test]
+fn a_list_given_a_size_stays_within_it_escaped() {
+    let groups: Vec<String> = (0..1000).map(|i| format!(r#""\"\{i:04}"#)).collect();
+    for size in [100, 1_536, 14_000] {
+        let cut = listed_within(&groups, size);
+        let mut kept = cut.as_array().unwrap().clone();
+        assert!(kept.pop().unwrap().as_str().unwrap().ends_with(" more"));
+        let bytes = serde_json::Value::from(kept).to_string().len();
+        assert!(bytes <= size + 1, "{bytes} for {size}");
+        assert!(bytes > size - 20, "{bytes} for {size}: room left unused");
+    }
 }

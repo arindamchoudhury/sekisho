@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::header::{COOKIE, LOCATION, SET_COOKIE};
 use sekisho_auth::dex::DexIdentity;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::random_secret;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_gateway::{HookTargets, RenderOptions};
@@ -78,7 +79,12 @@ pub async fn server() -> Harness {
         trusted_proxies: Vec::new(),
     };
     store
-        .rotate_signing_key(&sb, time::OffsetDateTime::now_utc(), false)
+        .rotate_signing_key(
+            &sb,
+            time::OffsetDateTime::now_utc(),
+            false,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let cache = AuthCache::load(&store, base.clone(), base.clone())

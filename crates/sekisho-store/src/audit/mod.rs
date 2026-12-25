@@ -16,11 +16,13 @@
 //! 0026), and retention drops whole monthly partitions.
 
 mod calls;
+pub mod change;
 mod partitions;
 mod writer;
 
 use sekisho_core::audit::{AuditEvent, USER_AGENT_MAX, cut};
 use sekisho_core::semconv::SCHEMA_VERSION;
+use serde_json::Value;
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -33,6 +35,10 @@ use crate::Result;
 /// The largest `details`, as JSON text. The column holds 8 KiB, which JSON
 /// text of about half the size stays under.
 const DETAILS_MAX_BYTES: usize = 4096;
+
+/// The largest `before` or `after`, as JSON text. The records of [`change`]
+/// cut their lists and stay below it.
+const STATE_MAX_BYTES: usize = 16_384;
 
 /// How many rows [`record_many`] puts in one statement.
 const RECORDS_AT_ONCE: usize = 500;
@@ -157,9 +163,9 @@ pub(crate) async fn insert_rows(conn: &mut PgConnection, rows: &[Row<'_>]) -> Re
             .push_bind(e.target.as_ref().map(|t| t.kind))
             .push_bind(e.target.as_ref().and_then(|t| t.id.as_deref()))
             .push_bind(e.target.as_ref().and_then(|t| t.name.as_deref()))
-            .push_bind(e.before.as_ref().map(ToString::to_string))
+            .push_bind(e.before.as_ref().map(state))
             .push_unseparated("::jsonb")
-            .push_bind(e.after.as_ref().map(ToString::to_string))
+            .push_bind(e.after.as_ref().map(state))
             .push_unseparated("::jsonb")
             .push_bind(details(e))
             .push_unseparated("::jsonb")
@@ -170,6 +176,15 @@ pub(crate) async fn insert_rows(conn: &mut PgConnection, rows: &[Row<'_>]) -> Re
     query.push(" on conflict (occurred_at, id) do nothing");
     query.build().execute(&mut *conn).await?;
     Ok(())
+}
+
+/// A `before` or `after` as JSON text, or a note that it was too big.
+fn state(state: &Value) -> String {
+    let text = state.to_string();
+    if text.len() <= STATE_MAX_BYTES {
+        return text;
+    }
+    serde_json::json!({ "dropped": true, "bytes": text.len() }).to_string()
 }
 
 /// `details` as JSON text, or a note that it was too big: a record is never

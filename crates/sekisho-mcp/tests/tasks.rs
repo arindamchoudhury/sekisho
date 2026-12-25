@@ -55,7 +55,12 @@ async fn rig(agents: &[Agent<'_>]) -> Rig {
     w.set_agents(agents).await;
     let ben = sekisho_testkit::people::person(&w.store, "ben@example.com", &["eng"]).await;
     w.store
-        .rotate_signing_key(&w.sb, OffsetDateTime::now_utc(), false)
+        .rotate_signing_key(
+            &w.sb,
+            OffsetDateTime::now_utc(),
+            false,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let hooks = w.hooks().await;
@@ -646,7 +651,7 @@ async fn an_agent_call_for_a_task_poll_or_cancel_has_no_parent() {
         assert_eq!(call.parent_request_id, None, "{call:?}");
     }
     // Every one of them has its end.
-    let ends = sekisho_testkit::audit::rows(r.w.store.pool()).await;
+    let ends = sekisho_testkit::audit::rows_but_changes(r.w.store.pool()).await;
     let mut ended: Vec<_> = ends.iter().map(|e| e.request_id.clone()).collect();
     let mut called: Vec<_> = all.iter().map(|c| c.request_id.clone()).collect();
     ended.sort();

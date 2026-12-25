@@ -238,11 +238,11 @@ async fn rig_with(admin_groups: &[&str]) -> Rig {
     let ana = person(&store, "ana@example.com", &["eng"]).await;
     let ben = person(&store, "ben@example.com", &["eng"]).await;
     let (ana_key, ana_token) = store
-        .create_key(&env, ana, "ci", Some(expires))
+        .create_key(&env, ana, "ci", Some(expires), &AuditContext::system())
         .await
         .unwrap();
     let (_, ben_token) = store
-        .create_key(&env, ben, "ci-ben", Some(expires))
+        .create_key(&env, ben, "ci-ben", Some(expires), &AuditContext::system())
         .await
         .unwrap();
     let (cli, _) = session_token(&store, &secret_box, ISSUER, ana).await;
@@ -544,7 +544,7 @@ async fn a_refused_call_is_recorded() {
         assert_eq!(reply.status, 404);
     }
     rig.audit.flush().await;
-    let rows = sekisho_testkit::audit::rows_but_sessions(rig.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_changes(rig.store.pool()).await;
     let seen: Vec<_> = rows
         .iter()
         .map(|r| (r.event.as_str(), r.reason.as_deref().unwrap(), r.count))
@@ -599,7 +599,7 @@ async fn each_reason_a_call_is_not_passed_on_for_is_recorded() {
     }
 
     rig.audit.flush().await;
-    let rows = sekisho_testkit::audit::rows_but_sessions(rig.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_changes(rig.store.pool()).await;
     let seen: Vec<_> = rows.iter().map(|r| r.reason.as_deref().unwrap()).collect();
     assert_eq!(seen, cases.map(|(_, reason)| reason));
     let secret = rig.ana_token.splitn(3, '_').nth(2).unwrap();
@@ -619,7 +619,7 @@ async fn each_reason_a_call_is_not_passed_on_for_is_recorded() {
 /// Each row's reason and count, oldest first.
 async fn reasons(rig: &Rig) -> Vec<(String, i64)> {
     rig.audit.flush().await;
-    sekisho_testkit::audit::rows_but_sessions(rig.store.pool())
+    sekisho_testkit::audit::rows_but_changes(rig.store.pool())
         .await
         .into_iter()
         .map(|r| (r.reason.unwrap_or_default(), i64::from(r.count)))
@@ -674,7 +674,7 @@ async fn a_call_to_a_quarantined_agent_is_answered_as_before_and_recorded_so() {
             .collect::<Vec<_>>()
     );
     let secret = rig.ana_token.splitn(3, '_').nth(2).unwrap();
-    let row = sekisho_testkit::audit::rows_but_sessions(rig.store.pool())
+    let row = sekisho_testkit::audit::rows_but_changes(rig.store.pool())
         .await
         .remove(0);
     assert_eq!(row.event, "access.refused");
@@ -1459,7 +1459,10 @@ async fn revoking_the_key_cuts_a_running_answer_within_two_seconds() {
     let (tx, mut out) = open(&rig, "weather", &rig.ana_token).await;
     answer_headers(&tx, "text/event-stream").await;
     next(&mut out).await.unwrap();
-    rig.store.revoke_key(&rig.ana_key).await.unwrap();
+    rig.store
+        .revoke_key(&rig.ana_key, &AuditContext::system())
+        .await
+        .unwrap();
     // Nothing is sent: the guard looks by itself.
     let cut = timeout(Duration::from_secs(2), out.next())
         .await
@@ -1619,11 +1622,15 @@ impl Rig {
     async fn linked(&self, name: &str, entry: &str) -> sekisho_store::Agent {
         let made = self
             .store
-            .create_agent(&agent_name(name), "", self.admin)
+            .create_agent(&agent_name(name), "", self.admin, &AuditContext::system())
             .await
             .unwrap();
         self.store
-            .set_agent_link(&agent_name(name), Some(&entry_key(entry)))
+            .set_agent_link(
+                &agent_name(name),
+                Some(&entry_key(entry)),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         self.reload().await;
@@ -1632,7 +1639,13 @@ impl Rig {
 
     async fn grant(&self, agent: &str, level: AgentLevel, subject: Subject) {
         self.store
-            .grant_access(&agent_name(agent), level, &subject, self.admin)
+            .grant_access(
+                &agent_name(agent),
+                level,
+                &subject,
+                self.admin,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         self.reload().await;
@@ -1644,18 +1657,25 @@ impl Rig {
     async fn bot(&self, name: &str, by: Uuid) -> (Uuid, EnvKeyId, String) {
         let made = self
             .store
-            .create_agent(&agent_name(name), "", self.admin)
+            .create_agent(&agent_name(name), "", self.admin, &AuditContext::system())
             .await
             .unwrap();
         let bots = GroupName::parse("bots").unwrap();
-        let _ = self.store.create_group(&bots).await;
-        self.store.add_member(&bots, &made.id).await.unwrap();
+        let _ = self
+            .store
+            .create_group(&bots, &AuditContext::system())
+            .await;
+        self.store
+            .add_member(&bots, &made.id, &AuditContext::system())
+            .await
+            .unwrap();
         self.store
             .grant_access(
                 &agent_name(name),
                 AgentLevel::Run,
                 &Subject::User(by),
                 self.admin,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -1667,6 +1687,7 @@ impl Rig {
                 by,
                 name,
                 OffsetDateTime::now_utc() + time::Duration::days(30),
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -1684,11 +1705,26 @@ impl Rig {
             let now = OffsetDateTime::now_utc();
             let asked = self
                 .store
-                .request_grants(&agent_name(name), &key, &["*".to_owned()], self.admin, now)
+                .request_grants(
+                    &agent_name(name),
+                    &key,
+                    &["*".to_owned()],
+                    self.admin,
+                    now,
+                    &AuditContext::system(),
+                )
                 .await;
             if asked.is_ok() {
                 self.store
-                    .approve_grant(&agent_name(name), &key, "*", self.admin, true, now)
+                    .approve_grant(
+                        &agent_name(name),
+                        &key,
+                        "*",
+                        self.admin,
+                        true,
+                        now,
+                        &AuditContext::system(),
+                    )
                     .await
                     .unwrap();
             }
@@ -1810,7 +1846,7 @@ async fn an_unlinked_entry_keeps_environment_access_only() {
     // D347: a Manager may clear the link, and the entry is then as open as
     // any unlinked one.
     rig.store
-        .set_agent_link(&agent_name("forecaster"), None)
+        .set_agent_link(&agent_name("forecaster"), None, &AuditContext::system())
         .await
         .unwrap();
     rig.reload().await;
@@ -1831,7 +1867,15 @@ async fn an_admin_holds_call() {
         404
     );
     // Marked as an admin.
-    rig.store.set_admin(&rig.ben, true).await.unwrap();
+    rig.store
+        .set_admin(
+            &rig.ben,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     rig.reload().await;
     assert_eq!(
         post(&rig, "weather", Some(&rig.ben_token), &body)
@@ -1839,7 +1883,15 @@ async fn an_admin_holds_call() {
             .status,
         200
     );
-    rig.store.set_admin(&rig.ben, false).await.unwrap();
+    rig.store
+        .set_admin(
+            &rig.ben,
+            false,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     rig.reload().await;
     assert_eq!(
         post(&rig, "weather", Some(&rig.ben_token), &body)
@@ -1856,6 +1908,7 @@ async fn an_admin_holds_call() {
             cy,
             "ci-cy",
             Some(OffsetDateTime::now_utc() + time::Duration::days(1)),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1902,12 +1955,19 @@ async fn an_agent_key_cannot_call_a_linked_agent() {
             dee,
             "ci-dee",
             Some(OffsetDateTime::now_utc() + time::Duration::days(1)),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     let callers = GroupName::parse("callers").unwrap();
-    rig.store.create_group(&callers).await.unwrap();
-    rig.store.add_member(&callers, &dee).await.unwrap();
+    rig.store
+        .create_group(&callers, &AuditContext::system())
+        .await
+        .unwrap();
+    rig.store
+        .add_member(&callers, &dee, &AuditContext::system())
+        .await
+        .unwrap();
     rig.grant(
         "forecaster",
         AgentLevel::Call,
@@ -1943,7 +2003,7 @@ async fn a_linked_agent_always_gets_the_caller_token() {
     );
     // Unlinked again, it gets none.
     rig.store
-        .set_agent_link(&agent_name("forecaster"), None)
+        .set_agent_link(&agent_name("forecaster"), None, &AuditContext::system())
         .await
         .unwrap();
     rig.reload().await;
@@ -2053,7 +2113,10 @@ async fn a_group_grant_follows_membership() {
     let rig = rig().await;
     rig.linked("forecaster", "weather").await;
     let callers = GroupName::parse("callers").unwrap();
-    rig.store.create_group(&callers).await.unwrap();
+    rig.store
+        .create_group(&callers, &AuditContext::system())
+        .await
+        .unwrap();
     rig.grant(
         "forecaster",
         AgentLevel::Call,
@@ -2067,15 +2130,24 @@ async fn a_group_grant_follows_membership() {
         async move { post(rig, "weather", Some(&token), body).await.status }
     };
     assert_eq!(status(rig.ana_token.clone()).await, 404);
-    rig.store.add_member(&callers, &rig.ana).await.unwrap();
+    rig.store
+        .add_member(&callers, &rig.ana, &AuditContext::system())
+        .await
+        .unwrap();
     rig.reload().await;
     assert_eq!(status(rig.ana_token.clone()).await, 200);
     assert_eq!(status(rig.ben_token.clone()).await, 404);
     // Out of the group, the next reload stops the call; back in, it works.
-    rig.store.remove_member(&callers, &rig.ana).await.unwrap();
+    rig.store
+        .remove_member(&callers, &rig.ana, &AuditContext::system())
+        .await
+        .unwrap();
     rig.reload().await;
     assert_eq!(status(rig.ana_token.clone()).await, 404);
-    rig.store.add_member(&callers, &rig.ana).await.unwrap();
+    rig.store
+        .add_member(&callers, &rig.ana, &AuditContext::system())
+        .await
+        .unwrap();
     rig.reload().await;
     assert_eq!(status(rig.ana_token.clone()).await, 200);
     // Taking the grant away does the same.
@@ -2084,6 +2156,7 @@ async fn a_group_grant_follows_membership() {
             &agent_name("forecaster"),
             AgentLevel::Call,
             &Subject::Group("callers".into()),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -2092,7 +2165,7 @@ async fn a_group_grant_follows_membership() {
 }
 
 #[tokio::test]
-async fn each_call_is_audited_once_naming_the_caller_and_never_a_token() {
+async fn each_call_is_logged_once_naming_the_caller_and_never_a_token() {
     let (audit, _capture) = Audit::capture();
     let rig = rig().await;
     rig.linked("forecaster", "weather").await;
@@ -2169,6 +2242,7 @@ async fn losing_call_ends_a_running_answer() {
             &agent_name("forecaster"),
             AgentLevel::Call,
             &Subject::User(rig.ana),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -2442,7 +2516,7 @@ async fn calls(rig: &Rig) -> Vec<CallRow> {
 
 async fn ends(rig: &Rig) -> Vec<AuditRow> {
     rig.audit.flush().await;
-    let mut rows = sekisho_testkit::audit::rows_but_sessions(rig.store.pool()).await;
+    let mut rows = sekisho_testkit::audit::rows_but_changes(rig.store.pool()).await;
     rows.retain(|r| r.event == "agent.call_ended");
     rows
 }

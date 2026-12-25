@@ -12,9 +12,9 @@
 //! group (the groups routes) and so give it environments, and nothing here
 //! takes an environment or a group as a field.
 //!
-//! Each grant, take, disable, enable, link and budget change is a `tracing`
-//! event of target `audit` (D345) naming the actor and the agent; plan 6 turns
-//! them into records. They never carry a secret.
+//! The store records each change with the change itself (D345, D377): who made
+//! it, the agent it is about, and the state before and after. No record
+//! carries a secret.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -23,6 +23,7 @@ use axum::http::StatusCode;
 use axum::{Extension, Json};
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
 use sekisho_core::agents::{AccessGrant, AgentLevel, Subject, held};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::{AgentName, EnvName};
 use sekisho_core::window::BudgetWindow;
 use sekisho_store::{Agent, BudgetScope, EntryKey, FieldError, NewBudget};
@@ -209,16 +210,6 @@ async fn detail(state: &AppState, standing: &Standing) -> Result<AgentBody, ApiE
     Ok(body)
 }
 
-fn audit_actor(action: &'static str, caller: &Caller, agent: &AgentName) {
-    tracing::info!(
-        target: "audit",
-        action,
-        actor = %caller.user.id,
-        agent = %agent,
-        "an agent was changed"
-    );
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewAgentBody {
@@ -231,6 +222,7 @@ pub struct NewAgentBody {
 pub async fn create(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     ApiJson(body): ApiJson<NewAgentBody>,
 ) -> Result<(StatusCode, Json<AgentBody>), ApiError> {
     let mut fields = Fields::default();
@@ -239,9 +231,8 @@ pub async fn create(
     };
     let agent = state
         .store()
-        .create_agent(&name, &body.description, caller.user.id)
+        .create_agent(&name, &body.description, caller.user.id, &ctx)
         .await?;
-    audit_actor("agent.created", &caller, &name);
     let levels: BTreeSet<AgentLevel> = AgentLevel::ALL.into_iter().collect();
     let mut shown = AgentBody::plain(&agent, &levels);
     shown.grants = Some(Vec::new());
@@ -373,52 +364,28 @@ fn link_refused(e: sekisho_store::StoreError, caller: &Caller) -> ApiError {
 pub async fn patch(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(name): Path<String>,
     ApiJson(body): ApiJson<AgentPatch>,
 ) -> Result<Json<AgentBody>, ApiError> {
     let mut standing = levels(&state, &caller, &name).await?;
     standing.require(AgentLevel::Manage, "edit it")?;
-    let store = state.store();
-    let agent_name = standing.agent.name.clone();
-    // What can be refused without the store is refused before anything is
-    // written, so that a PATCH that fails changes nothing. (The link can still
-    // be refused by the store, after which the description is not written:
-    // the link goes first.)
-    let key = match &body.entry {
-        Some(Some(text)) => Some(parse_entry(text)?),
-        _ => None,
+    let entry = match &body.entry {
+        Some(Some(text)) => Some(Some(parse_entry(text)?)),
+        Some(None) => Some(None),
+        None => None,
     };
-    if let Some(description) = &body.description {
-        sekisho_store::validate_description(description)?;
-    }
-    match &body.entry {
-        Some(Some(text)) if standing.agent.entry != key => {
-            let key = key.as_ref().expect("parsed above");
-            standing.agent = store
-                .set_agent_link(&agent_name, Some(key))
-                .await
-                .map_err(|e| link_refused(e, &caller))?;
-            tracing::info!(
-                target: "audit",
-                action = "agent.linked",
-                actor = %caller.user.id,
-                agent = %agent_name,
-                entry = %text,
-                "an agent was linked to its A2A entry"
-            );
-        }
-        Some(None) if standing.agent.entry.is_some() => {
-            standing.agent = store.set_agent_link(&agent_name, None).await?;
-            audit_actor("agent.unlinked", &caller, &agent_name);
-        }
-        _ => {}
-    }
-    if let Some(description) = &body.description
-        && *description != standing.agent.description
-    {
-        standing.agent = store.update_agent(&agent_name, Some(description)).await?;
-        audit_actor("agent.described", &caller, &agent_name);
-    }
+    // One transaction: a PATCH that is refused changes nothing.
+    standing.agent = state
+        .store()
+        .update_agent(
+            &standing.agent.name,
+            body.description.as_deref(),
+            entry.as_ref().map(Option::as_ref),
+            &ctx,
+        )
+        .await
+        .map_err(|e| link_refused(e, &caller))?;
     Ok(Json(detail(&state, &standing).await?))
 }
 
@@ -426,42 +393,34 @@ pub async fn patch(
 async fn set_disabled(
     state: AppState,
     caller: Caller,
+    ctx: AuditContext,
     name: String,
     disabled: bool,
 ) -> Result<Json<AgentBody>, ApiError> {
     let mut standing = levels(&state, &caller, &name).await?;
-    if standing.agent.disabled != disabled {
-        standing.agent = state
-            .store()
-            .set_agent_disabled(&standing.agent.name, disabled)
-            .await?;
-        audit_actor(
-            if disabled {
-                "agent.disabled"
-            } else {
-                "agent.enabled"
-            },
-            &caller,
-            &standing.agent.name,
-        );
-    }
+    standing.agent = state
+        .store()
+        .set_agent_disabled(&standing.agent.name, disabled, &ctx)
+        .await?;
     Ok(Json(detail(&state, &standing).await?))
 }
 
 pub async fn disable(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(name): Path<String>,
 ) -> Result<Json<AgentBody>, ApiError> {
-    set_disabled(state, caller, name, true).await
+    set_disabled(state, caller, ctx, name, true).await
 }
 
 pub async fn enable(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(name): Path<String>,
 ) -> Result<Json<AgentBody>, ApiError> {
-    set_disabled(state, caller, name, false).await
+    set_disabled(state, caller, ctx, name, false).await
 }
 
 /// Who a level is given to or taken from: one person or one group.
@@ -504,35 +463,13 @@ fn changeable(standing: &Standing, caller: &Caller, level: &str) -> Result<Agent
     }
 }
 
-fn audit_access(
-    action: &'static str,
-    caller: &Caller,
-    agent: &AgentName,
-    level: AgentLevel,
-    subject: &Subject,
-) {
-    let (kind, who) = match subject {
-        Subject::User(id) => ("user", id.to_string()),
-        Subject::Group(name) => ("group", name.clone()),
-    };
-    tracing::info!(
-        target: "audit",
-        action,
-        actor = %caller.user.id,
-        agent = %agent,
-        level = level.as_str(),
-        subject_kind = kind,
-        subject = %who,
-        "an agent's access changed"
-    );
-}
-
 /// `PUT /agents/{name}/access/{level}`: gives Run or Manage (a Manager) or
 /// Call (an admin) to a person or a group. A person who is an agent is
 /// refused by the store.
 pub async fn give(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((name, level)): Path<(String, String)>,
     ApiJson(body): ApiJson<SubjectBody>,
 ) -> Result<StatusCode, ApiError> {
@@ -541,21 +478,8 @@ pub async fn give(
     let subject = subject(body)?;
     state
         .store()
-        .grant_access(&standing.agent.name, level, &subject, caller.user.id)
+        .grant_access(&standing.agent.name, level, &subject, caller.user.id, &ctx)
         .await?;
-    let already = standing.grants.contains(&AccessGrant {
-        level,
-        subject: subject.clone(),
-    });
-    if !already {
-        audit_access(
-            "agent_access.granted",
-            &caller,
-            &standing.agent.name,
-            level,
-            &subject,
-        );
-    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -564,6 +488,7 @@ pub async fn give(
 pub async fn take(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((name, level)): Path<(String, String)>,
     ApiJson(body): ApiJson<SubjectBody>,
 ) -> Result<StatusCode, ApiError> {
@@ -572,21 +497,8 @@ pub async fn take(
     let subject = subject(body)?;
     state
         .store()
-        .revoke_access(&standing.agent.name, level, &subject)
+        .revoke_access(&standing.agent.name, level, &subject, &ctx)
         .await?;
-    let held = standing.grants.contains(&AccessGrant {
-        level,
-        subject: subject.clone(),
-    });
-    if held {
-        audit_access(
-            "agent_access.taken",
-            &caller,
-            &standing.agent.name,
-            level,
-            &subject,
-        );
-    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -609,6 +521,7 @@ pub struct NewAgentBudget {
 pub async fn create_budget(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(name): Path<String>,
     ApiJson(body): ApiJson<NewAgentBudget>,
 ) -> Result<(StatusCode, Json<BudgetBody>), ApiError> {
@@ -645,27 +558,22 @@ pub async fn create_budget(
     }
     let budget = state
         .store()
-        .create_budget(NewBudget {
-            name: body.name,
-            scope: BudgetScope::Person {
-                person: standing.agent.id,
-                environment,
+        .create_budget(
+            NewBudget {
+                name: body.name,
+                scope: BudgetScope::Person {
+                    person: standing.agent.id,
+                    environment,
+                },
+                limit,
+                window: BudgetWindow {
+                    kind,
+                    calendar: body.calendar,
+                },
             },
-            limit,
-            window: BudgetWindow {
-                kind,
-                calendar: body.calendar,
-            },
-        })
+            &ctx,
+        )
         .await?;
-    tracing::info!(
-        target: "audit",
-        action = "agent_budget.created",
-        actor = %caller.user.id,
-        agent = %standing.agent.name,
-        budget = %budget.id,
-        "an agent was given a budget"
-    );
     Ok((StatusCode::CREATED, Json(budget.into())))
 }
 
@@ -673,6 +581,7 @@ pub async fn create_budget(
 pub async fn delete_budget(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((name, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let standing = levels(&state, &caller, &name).await?;
@@ -683,14 +592,6 @@ pub async fn delete_budget(
         BudgetScope::Person { person, .. } if person == standing.agent.id => {}
         _ => return Err(ApiError::NotFound),
     }
-    store.delete_budget(id).await?;
-    tracing::info!(
-        target: "audit",
-        action = "agent_budget.deleted",
-        actor = %caller.user.id,
-        agent = %standing.agent.name,
-        budget = %id,
-        "an agent's budget was deleted"
-    );
+    store.delete_budget(id, &ctx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -1140,13 +1140,29 @@ async fn a_loss_report_that_committed_late_is_not_counted_twice() {
                 .with_request_id(format!("req-{i}")),
         );
     }
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    // In one batch or two: the writer may take the first one alone.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while writer.lost() < 3 {
+        assert!(Instant::now() < deadline, "the records were never given up");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(writer.lost(), 3);
     proxy.up();
 
-    // The first report is tried at about 2.2 s and times out. While it is
-    // pending, one more record is lost: its month has no partition.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // The first report reaches the server, whose trigger holds it, so its try
+    // times out. While it is pending, one more record is lost: its month has
+    // no partition.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !sqlx::query_scalar::<_, bool>(
+        "select exists (select 1 from pg_stat_activity where wait_event = 'PgSleep')",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap()
+    {
+        assert!(Instant::now() < deadline, "the loss was never reported");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     writer.submit(AuditEvent::new(
         "auth.succeeded",
         Outcome::Success,

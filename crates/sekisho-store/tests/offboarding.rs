@@ -4,11 +4,11 @@
 
 mod common;
 
-use common::audit::Audit;
 use sekisho_core::agents::{AgentLevel, Subject};
 use sekisho_core::audit::AuditContext;
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::{AgentCover, EnvKey, EnvironmentSpec, Store};
+use sekisho_testkit::audit::of;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -39,11 +39,20 @@ async fn team(store: &Store, by: Uuid) -> EnvName {
 /// The agents `names` made by `by`, in the group `bots`.
 async fn agents(store: &Store, names: &[&str], by: Uuid) -> Vec<sekisho_store::Agent> {
     let bots = GroupName::parse("bots").unwrap();
-    store.create_group(&bots).await.unwrap();
+    store
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
     let mut made = Vec::new();
     for name in names {
-        let agent = store.create_agent(&agent_name(name), "", by).await.unwrap();
-        store.add_member(&bots, &agent.id).await.unwrap();
+        let agent = store
+            .create_agent(&agent_name(name), "", by, &AuditContext::system())
+            .await
+            .unwrap();
+        store
+            .add_member(&bots, &agent.id, &AuditContext::system())
+            .await
+            .unwrap();
         made.push(agent);
     }
     made
@@ -51,7 +60,14 @@ async fn agents(store: &Store, names: &[&str], by: Uuid) -> Vec<sekisho_store::A
 
 async fn make_key(store: &Store, agent: &AgentName, env: &EnvName, by: Uuid, name: &str) -> EnvKey {
     store
-        .create_agent_key(agent, env, by, name, now() + Duration::days(30))
+        .create_agent_key(
+            agent,
+            env,
+            by,
+            name,
+            now() + Duration::days(30),
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
         .0
@@ -70,9 +86,11 @@ async fn offboarding_revokes_the_agent_keys_the_person_made() {
     let theirs_1 = make_key(&store, alpha, &team, ada, "a-1").await;
     let theirs_2 = make_key(&store, beta, &team, ada, "b-1").await;
     let bobs = make_key(&store, alpha, &team, bob, "a-bob").await;
-    let (own, _) = store.create_key(&team, ada, "mine", None).await.unwrap();
+    let (own, _) = store
+        .create_key(&team, ada, "mine", None, &AuditContext::system())
+        .await
+        .unwrap();
 
-    let (audit, _guard) = Audit::capture();
     let out = store
         .offboard(&ada, None, now(), &AuditContext::system())
         .await
@@ -98,23 +116,26 @@ async fn offboarding_revokes_the_agent_keys_the_person_made() {
     assert_eq!(kept.revoked_at, None);
     assert_eq!(kept.creator, Some(bob));
 
-    // Each revocation of an agent's key is audited, with its creator.
-    let revoked = audit.of("agent_key.revoked");
+    // Each revocation of an agent's key is recorded, with its creator.
+    let revoked = of(store.pool(), "agent_key.revoked").await;
     assert_eq!(revoked.len(), 2, "{revoked:?}");
     for event in &revoked {
-        assert_eq!(event["creator"], ada.to_string());
-        assert_eq!(event["reason"], "offboarded");
+        assert_eq!(event.detail()["created_by"], ada.to_string());
+        assert_eq!(event.reason.as_deref(), Some("offboarded"));
     }
-    let mut named: Vec<(&str, &str)> = revoked
+    let mut named: Vec<(String, String)> = revoked
         .iter()
-        .map(|e| (e["agent"].as_str(), e["key"].as_str()))
+        .map(|row| {
+            let key = row.detail()["key_id"].as_str().unwrap().to_owned();
+            (row.target_name.clone().unwrap(), key)
+        })
         .collect();
     named.sort();
     assert_eq!(
         named,
         [
-            ("alpha", theirs_1.id.as_str()),
-            ("beta", theirs_2.id.as_str())
+            ("alpha".to_owned(), theirs_1.id.to_string()),
+            ("beta".to_owned(), theirs_2.id.to_string())
         ]
     );
 
@@ -150,15 +171,21 @@ async fn offboarding_names_who_else_runs_and_manages_each_agent() {
     let carol = common::person(&store, "carol@example.com", &["ops"]).await;
     let made = agents(&store, &["alpha", "beta", "gamma", "delta"], bob).await;
     let ops = GroupName::parse("ops").unwrap();
-    store.create_group(&ops).await.unwrap();
-    store.add_member(&ops, &carol).await.unwrap();
+    store
+        .create_group(&ops, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&ops, &carol, &AuditContext::system())
+        .await
+        .unwrap();
 
     let give = |agent: usize, level: AgentLevel, subject: Subject| {
         let store = store.clone();
         let name = made[agent].name.clone();
         async move {
             store
-                .grant_access(&name, level, &subject, bob)
+                .grant_access(&name, level, &subject, bob, &AuditContext::system())
                 .await
                 .unwrap();
         }
@@ -223,12 +250,24 @@ async fn an_agent_with_no_one_else_is_left_with_admins() {
     // alpha: ada alone Runs and Manages it. beta: ada only Calls it.
     for level in [AgentLevel::Run, AgentLevel::Manage] {
         store
-            .grant_access(&made[0].name, level, &Subject::User(ada), ada)
+            .grant_access(
+                &made[0].name,
+                level,
+                &Subject::User(ada),
+                ada,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
     store
-        .grant_access(&made[1].name, AgentLevel::Call, &Subject::User(ada), ada)
+        .grant_access(
+            &made[1].name,
+            AgentLevel::Call,
+            &Subject::User(ada),
+            ada,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let out = store

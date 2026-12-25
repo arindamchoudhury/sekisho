@@ -358,6 +358,7 @@ async fn key_lifecycle() {
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -368,20 +369,37 @@ async fn key_lifecycle() {
         (env.clone(), alice, "ci")
     );
     assert_eq!(found_state(&store, &key.id).await, KeyState::Active);
-    store.set_suspended(&key.id, true).await.unwrap();
+    store
+        .set_suspended(&key.id, true, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(found_state(&store, &key.id).await, KeyState::Suspended);
-    store.set_suspended(&key.id, false).await.unwrap();
+    store
+        .set_suspended(&key.id, false, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(found_state(&store, &key.id).await, KeyState::Active);
-    store.revoke_key(&key.id).await.unwrap();
+    store
+        .revoke_key(&key.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(found_state(&store, &key.id).await, KeyState::Revoked);
-    assert!(store.set_suspended(&key.id, false).await.is_err()); // revoked is final
     assert!(
-        matches!(store.set_suspended(&key.id, true).await, Err(StoreError::Conflict(ref m)) if m == "revoked")
+        store
+            .set_suspended(&key.id, false, &AuditContext::system())
+            .await
+            .is_err()
+    ); // revoked is final
+    assert!(
+        matches!(store.set_suspended(&key.id, true, &AuditContext::system()).await, Err(StoreError::Conflict(ref m)) if m == "revoked")
     );
 
     // Revoking again keeps the first revocation time.
     let first = store.find_key(&key.id).await.unwrap().unwrap().0.revoked_at;
-    store.revoke_key(&key.id).await.unwrap();
+    store
+        .revoke_key(&key.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         store.find_key(&key.id).await.unwrap().unwrap().0.revoked_at,
         first
@@ -407,6 +425,7 @@ async fn token_secret_not_stored() {
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -447,7 +466,8 @@ async fn key_inputs_and_lookups() {
                 &unknown_env,
                 common::person(&store, "alice@example.com", &["eng"]).await,
                 "ci",
-                None
+                None,
+                &AuditContext::system()
             )
             .await,
         Err(StoreError::NotFound)
@@ -459,7 +479,13 @@ async fn key_inputs_and_lookups() {
 
     let past = OffsetDateTime::now_utc() - time::Duration::hours(1);
     let err = store
-        .create_key(&env, common::admin(&store).await, "a\u{7}b", Some(past))
+        .create_key(
+            &env,
+            common::admin(&store).await,
+            "a\u{7}b",
+            Some(past),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["name", "expires_at"]);
@@ -470,7 +496,8 @@ async fn key_inputs_and_lookups() {
                     &env,
                     common::person(&store, "alice@example.com", &["eng"]).await,
                     "",
-                    None
+                    None,
+                    &AuditContext::system()
                 )
                 .await
                 .unwrap_err()
@@ -485,6 +512,7 @@ async fn key_inputs_and_lookups() {
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             Some(soon),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -494,6 +522,7 @@ async fn key_inputs_and_lookups() {
             common::person(&store, "bob@example.com", &["eng"]).await,
             "deploy",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -503,6 +532,7 @@ async fn key_inputs_and_lookups() {
             common::person(&store, "carol@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -522,11 +552,13 @@ async fn key_inputs_and_lookups() {
     let missing = EnvKeyId::parse("aaaaaaaaaaaa").unwrap();
     assert_eq!(store.find_key(&missing).await.unwrap(), None);
     assert!(matches!(
-        store.set_suspended(&missing, true).await,
+        store
+            .set_suspended(&missing, true, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
     assert!(matches!(
-        store.revoke_key(&missing).await,
+        store.revoke_key(&missing, &AuditContext::system()).await,
         Err(StoreError::NotFound)
     ));
 }
@@ -558,6 +590,7 @@ async fn delete_environment_cascades() {
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -567,6 +600,7 @@ async fn delete_environment_cascades() {
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -639,13 +673,20 @@ async fn writes_notify_and_failures_do_not() {
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Keys);
-    store.set_suspended(&key.id, true).await.unwrap();
+    store
+        .set_suspended(&key.id, true, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Keys);
-    store.revoke_key(&key.id).await.unwrap();
+    store
+        .revoke_key(&key.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Keys);
 
     assert!(
@@ -664,12 +705,18 @@ async fn writes_notify_and_failures_do_not() {
                 &env,
                 common::person(&store, "alice@example.com", &["eng"]).await,
                 "ci",
-                None
+                None,
+                &AuditContext::system()
             )
             .await
             .is_err()
     );
-    assert!(store.set_suspended(&key.id, false).await.is_err());
+    assert!(
+        store
+            .set_suspended(&key.id, false, &AuditContext::system())
+            .await
+            .is_err()
+    );
     assert!(
         tokio::time::timeout(Duration::from_millis(300), rx.next())
             .await
@@ -707,6 +754,7 @@ async fn auth_snapshot_has_every_key_and_environment() {
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -716,10 +764,14 @@ async fn auth_snapshot_has_every_key_and_environment() {
             common::person(&store, "bob@example.com", &["eng"]).await,
             "old",
             None,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
-    store.revoke_key(&gone.id).await.unwrap();
+    store
+        .revoke_key(&gone.id, &AuditContext::system())
+        .await
+        .unwrap();
 
     let snapshot = store
         .auth_snapshot(OffsetDateTime::now_utc())
@@ -2008,10 +2060,13 @@ async fn a_key_uses_personal_connections_only_when_asked_to() {
         .unwrap();
     let env = EnvName::parse("team").unwrap();
     let owner = common::person(&store, "ada@example.com", &["eng"]).await;
-    let (plain, _) = store.create_key(&env, owner, "plain", None).await.unwrap();
+    let (plain, _) = store
+        .create_key(&env, owner, "plain", None, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(!plain.personal_connections);
     let (personal, _) = store
-        .create_key_with(&env, owner, "mine", None, true)
+        .create_key_with(&env, owner, "mine", None, true, &AuditContext::system())
         .await
         .unwrap();
     assert!(personal.personal_connections);

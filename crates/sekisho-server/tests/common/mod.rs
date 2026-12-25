@@ -3,12 +3,11 @@
 
 #![allow(dead_code)]
 
-pub mod audit;
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::header::HeaderMap;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_gateway::{HookTargets, RenderOptions};
 use sekisho_hooks::cache::AuthCache;
@@ -102,7 +101,15 @@ pub async fn app_with(dex: Arc<FakeDex>) -> TestApp {
 pub async fn app_with_settings(dex: Arc<FakeDex>, settings: Settings) -> TestApp {
     let (store, sb) = sekisho_testkit::store().await;
     let owner = person(&store, "admin@example.com", &["eng"]).await;
-    store.set_admin(&owner, true).await.unwrap();
+    store
+        .set_admin(
+            &owner,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     let (token, _) = session_token(&store, &sb, ISSUER, owner).await;
     let cache = AuthCache::load(&store, ISSUER.to_owned(), ISSUER.to_owned())
         .await
@@ -146,10 +153,11 @@ impl TestApp {
         sekisho_testkit::audit::rows(self.store.pool()).await
     }
 
-    /// Every record but those of the sessions the test itself opens and ends.
-    pub async fn records_but_sessions(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
+    /// Every record but those of the sessions the test itself opens and ends
+    /// and of the changes that set it up.
+    pub async fn records_but_changes(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
         self.audit.flush().await;
-        sekisho_testkit::audit::rows_but_sessions(self.store.pool()).await
+        sekisho_testkit::audit::rows_but_changes(self.store.pool()).await
     }
 
     /// The records of `event`, oldest first.
@@ -172,6 +180,21 @@ impl TestApp {
         id.to_string()
     }
 
+    /// How many records say that a caller did something, of those saved with
+    /// what they are about. The others go through the writer, which isn't
+    /// flushed here: that would end the minute in which refusals are one row.
+    async fn deeds(&self) -> usize {
+        let mut rows = sekisho_testkit::audit::rows(self.store.pool()).await;
+        rows.retain(|row| {
+            let queued =
+                row.event.starts_with("connector.") || row.event == "token.delegated_issued";
+            row.outcome != "failure" && row.actor_kind != "system" && !queued
+        });
+        rows.len()
+    }
+
+    /// One request. A change that is refused must leave no record of having
+    /// been made, which is checked here for every test.
     pub async fn call(
         &self,
         method: &str,
@@ -188,10 +211,20 @@ impl TestApp {
         if let Some(body) = body {
             req = req.json(&body);
         }
+        let deeds = match method {
+            "GET" => None,
+            _ => Some(self.deeds().await),
+        };
         let resp = req.send().await.unwrap();
         let status = resp.status().as_u16();
         let headers = resp.headers().clone();
         let text = resp.text().await.unwrap();
+        if let Some(before) = deeds
+            && (400..500).contains(&status)
+        {
+            let after = self.deeds().await;
+            assert_eq!(after, before, "{method} {path}: {status}, yet recorded");
+        }
         let body = if text.is_empty() {
             Value::Null
         } else {

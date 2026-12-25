@@ -9,3 +9,5 @@ pub mod catalog;
 pub mod config;
 
 pub use api::ApiError;
+#[doc(hidden)]
+pub use api::audited;

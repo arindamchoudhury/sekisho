@@ -569,11 +569,14 @@ async fn user_codes_use_twenty_consonants() {
 async fn setup_links_work_once_expire_and_replace_older_ones() {
     let (store, _) = common::store().await;
     let ada = store
-        .create_local_user("ada@example.com", "Ada")
+        .create_local_user("ada@example.com", "Ada", &AuditContext::system())
         .await
         .unwrap();
     let t = t0();
-    let (first, expires_at) = store.create_setup_link(ada.id, true, t).await.unwrap();
+    let (first, expires_at) = store
+        .create_setup_link(ada.id, true, t, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(close(expires_at, t + Duration::days(7)));
     let found = store
         .setup_link(&first, t + Duration::days(1))
@@ -581,7 +584,10 @@ async fn setup_links_work_once_expire_and_replace_older_ones() {
         .unwrap();
     assert_eq!(found.map(|(u, admin)| (u.id, admin)), Some((ada.id, true)));
 
-    let (second, _) = store.create_setup_link(ada.id, false, t).await.unwrap();
+    let (second, _) = store
+        .create_setup_link(ada.id, false, t, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(store.setup_link(&first, t).await.unwrap(), None);
     let stored: Vec<u8> = sqlx::query_scalar("select token_sha256 from setup_links")
         .fetch_one(store.pool())
@@ -596,7 +602,10 @@ async fn setup_links_work_once_expire_and_replace_older_ones() {
         .unwrap()
         .expect("an unused link");
     assert_eq!((claim.user.id, claim.make_admin), (ada.id, false));
-    claim.use_up(t + Duration::days(2)).await.unwrap();
+    claim
+        .use_up(t + Duration::days(2), &AuditContext::system())
+        .await
+        .unwrap();
     assert!(
         store
             .claim_setup_link(&second, t + Duration::days(2))
@@ -606,7 +615,10 @@ async fn setup_links_work_once_expire_and_replace_older_ones() {
     );
     assert_eq!(store.setup_link(&second, t).await.unwrap(), None);
 
-    let (third, _) = store.create_setup_link(ada.id, false, t).await.unwrap();
+    let (third, _) = store
+        .create_setup_link(ada.id, false, t, &AuditContext::system())
+        .await
+        .unwrap();
     let late = t + Duration::days(7) + Duration::seconds(1);
     assert_eq!(store.setup_link(&third, late).await.unwrap(), None);
     assert!(
@@ -636,7 +648,13 @@ async fn old_sign_in_records_are_purged() {
     let (store, _) = common::store().await;
     let user = |email: &'static str| {
         let store = store.clone();
-        async move { store.create_local_user(email, "").await.unwrap().id }
+        async move {
+            store
+                .create_local_user(email, "", &AuditContext::system())
+                .await
+                .unwrap()
+                .id
+        }
     };
     let ada = user("ada@example.com").await;
     let t = t0();
@@ -682,15 +700,30 @@ async fn old_sign_in_records_are_purged() {
         .unwrap();
 
     let (fresh_link, _) = store
-        .create_setup_link(user("bob@example.com").await, false, t)
+        .create_setup_link(
+            user("bob@example.com").await,
+            false,
+            t,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (expired_link, _) = store
-        .create_setup_link(user("cy@example.com").await, false, t - Duration::days(15))
+        .create_setup_link(
+            user("cy@example.com").await,
+            false,
+            t - Duration::days(15),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (used_link, _) = store
-        .create_setup_link(user("di@example.com").await, false, t - Duration::days(9))
+        .create_setup_link(
+            user("di@example.com").await,
+            false,
+            t - Duration::days(9),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
@@ -698,7 +731,7 @@ async fn old_sign_in_records_are_purged() {
         .await
         .unwrap()
         .expect("unused")
-        .use_up(t - Duration::days(8))
+        .use_up(t - Duration::days(8), &AuditContext::system())
         .await
         .unwrap();
 
@@ -758,7 +791,12 @@ async fn signing_keys_rotate_and_publish_ahead() {
     let t = t0();
     assert!(store.active_signing_key(&sb, t).await.unwrap().is_none());
     let mut rx = store.listen().await.unwrap();
-    assert!(store.rotate_signing_key(&sb, t, false).await.unwrap());
+    assert!(
+        store
+            .rotate_signing_key(&sb, t, false, &AuditContext::system())
+            .await
+            .unwrap()
+    );
     assert_eq!(next_change(&mut rx).await, ChangeKind::SigningKeys);
     // The first key signs at once.
     let first = store
@@ -778,14 +816,19 @@ async fn signing_keys_rotate_and_publish_ahead() {
     assert!(sealed.windows(48).all(|w| w != &first.private_bytes()[..]));
     assert!(
         !store
-            .rotate_signing_key(&sb, t + Duration::days(1), false)
+            .rotate_signing_key(&sb, t + Duration::days(1), false, &AuditContext::system())
             .await
             .unwrap()
     );
 
     // A forced rotation is published a minute before it signs.
     let t1 = t + Duration::days(2);
-    assert!(store.rotate_signing_key(&sb, t1, true).await.unwrap());
+    assert!(
+        store
+            .rotate_signing_key(&sb, t1, true, &AuditContext::system())
+            .await
+            .unwrap()
+    );
     assert_eq!(
         store
             .active_signing_key(&sb, t1)
@@ -822,7 +865,10 @@ async fn signing_keys_rotate_and_publish_ahead() {
         kids(store.published_keys(gone).await.unwrap()),
         [second.kid().to_owned()]
     );
-    store.rotate_signing_key(&sb, gone, false).await.unwrap();
+    store
+        .rotate_signing_key(&sb, gone, false, &AuditContext::system())
+        .await
+        .unwrap();
     let rows: i64 = sqlx::query_scalar("select count(*) from signing_keys")
         .fetch_one(store.pool())
         .await
@@ -831,13 +877,23 @@ async fn signing_keys_rotate_and_publish_ahead() {
     // Thirty days after the second key began to sign, the next is due.
     assert!(
         !store
-            .rotate_signing_key(&sb, switched + Duration::days(29), false)
+            .rotate_signing_key(
+                &sb,
+                switched + Duration::days(29),
+                false,
+                &AuditContext::system()
+            )
             .await
             .unwrap()
     );
     assert!(
         store
-            .rotate_signing_key(&sb, switched + Duration::days(30), false)
+            .rotate_signing_key(
+                &sb,
+                switched + Duration::days(30),
+                false,
+                &AuditContext::system()
+            )
             .await
             .unwrap()
     );
@@ -885,7 +941,12 @@ async fn an_eddsa_key_is_replaced_by_an_es384_key() {
     // Startup after the upgrade (not forced, three days into the old key's
     // thirty) publishes an ES384 key at once, to sign a minute later.
     let mut rx = store.listen().await.unwrap();
-    assert!(store.rotate_signing_key(&sb, t, false).await.unwrap());
+    assert!(
+        store
+            .rotate_signing_key(&sb, t, false, &AuditContext::system())
+            .await
+            .unwrap()
+    );
     assert_eq!(next_change(&mut rx).await, ChangeKind::SigningKeys);
     let published = store.published_keys(t).await.unwrap();
     assert_eq!(published.len(), 2);
@@ -936,7 +997,12 @@ async fn an_eddsa_key_is_replaced_by_an_es384_key() {
     assert_eq!(kids(&store, gone).await, std::slice::from_ref(&new.kid));
     // The next rotation deletes it, and makes no key: the ES384 one is
     // current.
-    assert!(!store.rotate_signing_key(&sb, gone, false).await.unwrap());
+    assert!(
+        !store
+            .rotate_signing_key(&sb, gone, false, &AuditContext::system())
+            .await
+            .unwrap()
+    );
     let rows: Vec<(String, String)> =
         sqlx::query_as("select kid, alg from signing_keys order by not_before")
             .fetch_all(store.pool())
@@ -944,18 +1010,33 @@ async fn an_eddsa_key_is_replaced_by_an_es384_key() {
             .unwrap();
     assert_eq!(rows, [(new.kid.clone(), "ES384".to_owned())]);
     // And a second startup straight after changes nothing.
-    assert!(!store.rotate_signing_key(&sb, gone, false).await.unwrap());
+    assert!(
+        !store
+            .rotate_signing_key(&sb, gone, false, &AuditContext::system())
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
 async fn a_current_es384_key_is_not_replaced_again() {
     let (store, sb) = common::store().await;
     let t = t0();
-    assert!(store.rotate_signing_key(&sb, t, false).await.unwrap());
+    assert!(
+        store
+            .rotate_signing_key(&sb, t, false, &AuditContext::system())
+            .await
+            .unwrap()
+    );
     for hours in [1, 24, 24 * 29] {
         assert!(
             !store
-                .rotate_signing_key(&sb, t + Duration::hours(hours), false)
+                .rotate_signing_key(
+                    &sb,
+                    t + Duration::hours(hours),
+                    false,
+                    &AuditContext::system()
+                )
                 .await
                 .unwrap()
         );
@@ -968,7 +1049,8 @@ async fn replicas_rotating_at_once_make_one_key() {
     let (store, sb) = common::store().await;
     let t = t0();
     let old = stored_eddsa_key(&store, &sb, t - Duration::days(1)).await;
-    let rotate = || store.rotate_signing_key(&sb, t, false);
+    let ctx = AuditContext::system();
+    let rotate = || store.rotate_signing_key(&sb, t, false, &ctx);
     let (a, b, c) = tokio::join!(rotate(), rotate(), rotate());
     assert_eq!(
         [a.unwrap(), b.unwrap(), c.unwrap()]
@@ -1071,9 +1153,10 @@ async fn a_stored_key_of_the_wrong_length_is_an_error_not_a_panic() {
 async fn concurrent_rotations_make_one_key() {
     let (store, sb) = common::store().await;
     let t = t0();
+    let ctx = AuditContext::system();
     let (a, b) = tokio::join!(
-        store.rotate_signing_key(&sb, t, false),
-        store.rotate_signing_key(&sb, t, false)
+        store.rotate_signing_key(&sb, t, false, &ctx),
+        store.rotate_signing_key(&sb, t, false, &ctx)
     );
     assert_eq!(
         [a.unwrap(), b.unwrap()]
@@ -1199,7 +1282,10 @@ async fn idp_checks_are_claimed_once_a_day() {
         async move {
             let id = person(store, &email).await;
             if key {
-                store.create_key(&data, id, &email, None).await.unwrap();
+                store
+                    .create_key(&data, id, &email, None, &AuditContext::system())
+                    .await
+                    .unwrap();
             }
             if token {
                 store
@@ -1222,7 +1308,10 @@ async fn idp_checks_are_claimed_once_a_day() {
     owner("carol@example.com".into(), false, true).await; // no key
     let dave = owner("dave@example.com".into(), true, true).await;
     let dave_key = store.list_user_keys(&dave).await.unwrap().remove(0);
-    store.set_suspended(&dave_key.id, true).await.unwrap(); // no active key
+    store
+        .set_suspended(&dave_key.id, true, &AuditContext::system())
+        .await
+        .unwrap(); // no active key
     let erin = owner("erin@example.com".into(), true, true).await;
     store
         .set_disabled(&erin, true, t, &AuditContext::system())

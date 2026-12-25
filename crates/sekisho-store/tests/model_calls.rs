@@ -72,15 +72,18 @@ async fn budget(store: &Store, name: &str, limit: i64) -> Budget {
         .await
         .unwrap();
     store
-        .create_budget(NewBudget {
-            name: name.into(),
-            scope: BudgetScope::Environment(env),
-            limit: MicroUsd(limit),
-            window: BudgetWindow {
-                kind: WindowKind::Month,
-                calendar: true,
+        .create_budget(
+            NewBudget {
+                name: name.into(),
+                scope: BudgetScope::Environment(env),
+                limit: MicroUsd(limit),
+                window: BudgetWindow {
+                    kind: WindowKind::Month,
+                    calendar: true,
+                },
             },
-        })
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
 }
@@ -447,7 +450,10 @@ async fn a_budget_deleted_meanwhile_is_skipped() {
     let (store, _) = common::store().await;
     let kept = budget(&store, "kept", 1_000).await;
     let deleted = budget(&store, "deleted", 1_000).await;
-    store.delete_budget(deleted.id).await.unwrap();
+    store
+        .delete_budget(deleted.id, &AuditContext::system())
+        .await
+        .unwrap();
     let charged = store
         .record_model_call(&call("r1"), &[deleted.id, kept.id], NOW)
         .await

@@ -6,7 +6,7 @@ mod common;
 
 use std::collections::HashMap;
 
-use common::audit::Audit;
+use common::log::Log;
 use sekisho_catalog::environment::McpServerUse;
 use sekisho_catalog::model::{
     A2aAgentSpec, CheckedEntry, EntrySpec, McpRuntime, McpServerSpec, ServerInstructions, SignIn,
@@ -224,12 +224,23 @@ async fn world() -> World {
         .await
         .unwrap();
     let bot = store
-        .create_agent(&AgentName::parse("report-bot").unwrap(), "", ada)
+        .create_agent(
+            &AgentName::parse("report-bot").unwrap(),
+            "",
+            ada,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let bots = GroupName::parse("bots").unwrap();
-    store.create_group(&bots).await.unwrap();
-    store.add_member(&bots, &bot.id).await.unwrap();
+    store
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&bots, &bot.id, &AuditContext::system())
+        .await
+        .unwrap();
     let w = World {
         store,
         sb,
@@ -279,7 +290,15 @@ impl World {
 
     async fn make(&self, name: &str, limits: &LimitsSpec) -> Result<EnvKey, StoreError> {
         self.store
-            .create_key_limited(&env(), self.ada, name, tomorrow(), false, limits)
+            .create_key_limited(
+                &env(),
+                self.ada,
+                name,
+                tomorrow(),
+                false,
+                limits,
+                &AuditContext::system(),
+            )
             .await
             .map(|(key, _)| key)
     }
@@ -709,7 +728,7 @@ async fn limits_the_environment_cannot_meet_never_make_a_key() {
 #[tokio::test]
 async fn the_header_a_key_could_make_is_capped_at_64_kib() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
+    let (log, _guard) = Log::capture();
     // Tokens of `alpha/` and a 120-character name and a comma: 127 bytes
     // each, and a comma at the start.
     let names = |n: usize| -> Vec<String> {
@@ -731,11 +750,11 @@ async fn the_header_a_key_could_make_is_capped_at_64_kib() {
         StoreError::Validation(fields) if fields[0].code == Some("key_limits")
     ));
     assert_eq!(fields(err), ["limits.tools"]);
-    // Refused, never cut: no key was made, and it was audited.
+    // Refused, never cut: no key was made, and the log says so.
     let keys = w.store.list_keys(&env()).await.unwrap();
     assert_eq!(keys.len(), 1);
     assert_eq!(keys[0].name, "just-under");
-    let events = audit.of("key_limits.refused");
+    let events = log.of("key_limits.refused");
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["environment"], "team");
     assert_eq!(events[0]["limit"], "65536");
@@ -808,7 +827,7 @@ fn refusal_of(err: StoreError) -> FieldError {
 #[tokio::test]
 async fn a_save_that_adds_a_server_past_a_keys_cap_is_refused() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
+    let (log, _guard) = Log::capture();
     w.make("near", &near_the_cap()).await.unwrap();
     // A key that names one server isn't touched by `delta`.
     let narrow = LimitsSpec {
@@ -832,9 +851,9 @@ async fn a_save_that_adds_a_server_past_a_keys_cap_is_refused() {
         "{}",
         refused.message
     );
-    // Refused whole: the environment is as it was, and the refusal audited.
+    // Refused whole: the environment is as it was, and the log says so.
     lists_servers(&w, &["alpha", "beta", "gamma"]).await;
-    let events = audit.of("key_limits.refused");
+    let events = log.of("key_limits.refused");
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["environment"], "team");
     assert_eq!(events[0]["keys"], "1");
@@ -862,7 +881,10 @@ async fn a_save_that_adds_a_server_past_a_keys_cap_is_refused() {
         .into_iter()
         .find(|k| k.name == "near")
         .unwrap();
-    w.store.revoke_key(&near.id).await.unwrap();
+    w.store
+        .revoke_key(&near.id, &AuditContext::system())
+        .await
+        .unwrap();
     w.store
         .upsert_environment(more, w.admin, &AuditContext::system())
         .await
@@ -911,7 +933,7 @@ async fn a_save_that_drops_a_tool_list_past_a_keys_cap_is_refused() {
 #[tokio::test]
 async fn a_toolkit_version_that_takes_a_key_past_its_cap_keeps_the_last() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
+    let (log, _guard) = Log::capture();
     w.add_kits().await;
     w.sync("kits", "k1", vec![kit(&["alpha"])]).await;
     let mut spec = w.spec(&["alpha", "beta", "gamma"], &["weather"], true);
@@ -940,7 +962,7 @@ async fn a_toolkit_version_that_takes_a_key_past_its_cap_keeps_the_last() {
         .await
         .unwrap();
     assert_ne!(entry.applied.unwrap().id, entry.pending.unwrap().id);
-    assert_eq!(audit.of("key_limits.refused").len(), 1);
+    assert_eq!(log.of("key_limits.refused").len(), 1);
 }
 
 #[tokio::test]
@@ -1003,7 +1025,15 @@ async fn an_agents_key_takes_limits_too() {
     };
     let (key, _) = w
         .store
-        .create_agent_key_limited(&w.bot.name, &env(), w.ada, "nightly", expires(), &limits)
+        .create_agent_key_limited(
+            &w.bot.name,
+            &env(),
+            w.ada,
+            "nightly",
+            expires(),
+            &limits,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let beta = w.id_of(&server("beta")).await;
@@ -1023,6 +1053,7 @@ async fn an_agents_key_takes_limits_too() {
                 entries: Some(vec![server("delta")]),
                 ..LimitsSpec::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -1030,7 +1061,14 @@ async fn an_agents_key_takes_limits_too() {
     // The unlimited call is as it was.
     let (open, _) = w
         .store
-        .create_agent_key(&w.bot.name, &env(), w.ada, "open", expires())
+        .create_agent_key(
+            &w.bot.name,
+            &env(),
+            w.ada,
+            "open",
+            expires(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(open.limits.is_unlimited());
@@ -1046,7 +1084,15 @@ async fn rotate_copies_the_limits() {
     };
     let (old, _) = w
         .store
-        .create_agent_key_limited(&w.bot.name, &env(), w.ada, "nightly", expires(), &limits)
+        .create_agent_key_limited(
+            &w.bot.name,
+            &env(),
+            w.ada,
+            "nightly",
+            expires(),
+            &limits,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (new, _) = w
@@ -1057,6 +1103,7 @@ async fn rotate_copies_the_limits() {
             "nightly-2",
             expires(),
             OffsetDateTime::now_utc(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1081,6 +1128,7 @@ async fn rotate_copies_the_limits() {
                 entries: None,
                 tools: Some(vec![tools(server("beta"), &[])]),
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1092,6 +1140,7 @@ async fn rotate_copies_the_limits() {
             "empty-2",
             expires(),
             OffsetDateTime::now_utc(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1099,7 +1148,14 @@ async fn rotate_copies_the_limits() {
     assert_eq!(rotated.limits.models, Some(Vec::new()));
     let (open, _) = w
         .store
-        .create_agent_key(&w.bot.name, &env(), w.ada, "open", expires())
+        .create_agent_key(
+            &w.bot.name,
+            &env(),
+            w.ada,
+            "open",
+            expires(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (open2, _) = w
@@ -1110,6 +1166,7 @@ async fn rotate_copies_the_limits() {
             "open-2",
             expires(),
             OffsetDateTime::now_utc(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

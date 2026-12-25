@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use sekisho_auth::dex::DexError;
@@ -605,7 +605,15 @@ async fn admins_cannot_remove_themselves() {
         .unwrap()
         .parse::<Uuid>()
         .unwrap();
-    app.store.set_admin(&root, true).await.unwrap();
+    app.store
+        .set_admin(
+            &root,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     let (root_token, _) =
         sekisho_testkit::people::session_token(&app.store, &app.sb, ISSUER, root).await;
     let r = app
@@ -782,6 +790,242 @@ async fn groups_api() {
 }
 
 #[tokio::test]
+async fn a_connectors_changes_are_recorded_without_its_config() {
+    let app = app().await;
+    let put = async |kind: &str, name: &str, secret: &str| {
+        let config = json!({ "clientID": "abc", "clientSecret": secret, "orgs": ["acme-org"] });
+        app.admin(
+            "PUT",
+            "/api/v1/connectors/gitlab",
+            Some(json!({ "type": kind, "name": name, "config": config })),
+        )
+        .await
+    };
+    assert_eq!(
+        put("gitlab", "GitLab", "first-client-secret").await.status,
+        200
+    );
+    assert_eq!(
+        put("gitlab", "GitLab", "second-client-secret").await.status,
+        200
+    );
+    assert_eq!(put("oidc", "Ours", "third-client-secret").await.status, 200);
+    let gone = app.admin("DELETE", "/api/v1/connectors/gitlab", None).await;
+    assert_eq!(gone.status, 204);
+
+    let gitlab = json!({ "id": "gitlab", "type": "gitlab", "name": "GitLab" });
+    let ours = json!({ "id": "gitlab", "type": "oidc", "name": "Ours" });
+    let created = app.events("connector.created").await;
+    let updated = app.events("connector.updated").await;
+    let deleted = app.events("connector.deleted").await;
+    assert_eq!((created.len(), updated.len(), deleted.len()), (1, 2, 1));
+    assert_eq!(
+        (&created[0].before, &created[0].after),
+        (&None, &Some(gitlab.clone()))
+    );
+    // Only the client secret is new: the states are alike, and the row says
+    // that the config was replaced.
+    assert_eq!(
+        (&updated[0].before, &updated[0].after),
+        (&Some(gitlab.clone()), &Some(gitlab.clone()))
+    );
+    assert_eq!(updated[0].detail(), json!({ "config_replaced": true }));
+    assert_eq!(
+        (&updated[1].before, &updated[1].after),
+        (&Some(gitlab), &Some(ours.clone()))
+    );
+    assert_eq!(
+        (&deleted[0].before, &deleted[0].after),
+        (&Some(ours), &None)
+    );
+    for row in created.iter().chain(&updated).chain(&deleted) {
+        assert_eq!(row.actor_id, Some(app.owner));
+        assert_eq!(row.credential_kind.as_deref(), Some("session"));
+        assert_eq!(row.target_kind.as_deref(), Some("connector"));
+        assert_eq!(row.target_id.as_deref(), Some("gitlab"));
+        for of_config in ["client-secret", "clientID", "acme-org"] {
+            assert!(!row.text.contains(of_config), "{}", row.text);
+        }
+    }
+
+    // Dex can't say what is there: nothing changes, and nothing is written.
+    let n = app.audit_rows().await.len();
+    app.dex
+        .fail_grpc(Some(DexError::Unavailable("gRPC Internal".into())));
+    assert_eq!(put("gitlab", "GitLab", "x").await.status, 503);
+    let down = app.admin("DELETE", "/api/v1/connectors/gitlab", None).await;
+    assert_eq!(down.status, 503);
+    app.dex.fail_grpc(None);
+    let missing = app.admin("DELETE", "/api/v1/connectors/gitlab", None).await;
+    assert_eq!(missing.status, 404);
+    let refused = put("keystone", "x", "x").await;
+    assert_eq!(refused.status, 422);
+    assert_eq!(app.audit_rows().await.len(), n);
+}
+
+/// `app` with someone signed in through `id`, a connector that is there.
+async fn someone_through(app: &TestApp, id: &str) -> Uuid {
+    let path = format!("/api/v1/connectors/{id}");
+    let body = json!({ "type": "oidc", "name": id, "config": {} });
+    let saved = app.admin("PUT", &path, Some(body)).await;
+    assert_eq!(saved.status, 200, "{}", saved.text);
+    let (user, _) = app.sign_in(&format!("{id}@example.com"), &["eng"]).await;
+    sqlx::query("update users set dex_connector = $2 where id = $1")
+        .bind(user)
+        .bind(id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    user
+}
+
+/// Whoever asks for a change and hangs up once Dex has it leaves its record
+/// and all it entails.
+#[tokio::test]
+async fn a_connector_changed_by_someone_who_hangs_up_is_recorded() {
+    let app = app().await;
+    let kim = someone_through(&app, "old").await;
+    app.dex.stall_after_changes(Duration::from_millis(500));
+    let config = json!({ "clientSecret": "x" });
+    let body = json!({ "type": "oidc", "name": "New", "config": config });
+    let changes = [
+        ("PUT", "new", Some(body), "connector.created"),
+        ("DELETE", "old", None, "connector.deleted"),
+    ];
+    for (method, id, body, event) in changes {
+        let path = format!("/api/v1/connectors/{id}");
+        let changed = async {
+            while app.dex.has_connector(id) != (method == "PUT") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            reply = app.admin(method, &path, body) => panic!("{method}: {}", reply.text),
+            () = changed => {}
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let rows: Vec<_> = app.events(event).await;
+            if let Some(row) = rows.iter().find(|r| r.target_id.as_deref() == Some(id)) {
+                assert_eq!(row.outcome, "success");
+                assert_eq!(row.actor_id, Some(app.owner));
+                break;
+            }
+            assert!(Instant::now() < deadline, "no {event}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.events("session.ended").await.is_empty() {
+        assert!(Instant::now() < deadline, "the session wasn't ended");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ended = app.events("session.ended").await;
+    assert_eq!(ended[0].target_id, Some(kim.to_string()));
+}
+
+/// Dex makes the change and doesn't answer in time: what is known is
+/// recorded, and nobody's sessions end for a deletion that may not have been.
+#[tokio::test]
+async fn a_connector_change_dex_never_answers_is_recorded_as_unknown() {
+    let app = app().await;
+    someone_through(&app, "was").await;
+    someone_through(&app, "gone").await;
+    let n = app.audit_rows().await.len();
+    app.dex
+        .stall_after_changes(sekisho_auth::dex::DEX_TIMEOUT + Duration::from_secs(5));
+    let put = |id: &str| {
+        let body = json!({ "type": "oidc", "name": "Now", "config": { "clientSecret": "x" } });
+        let path = format!("/api/v1/connectors/{id}");
+        let app = &app;
+        async move { app.admin("PUT", &path, Some(body)).await }
+    };
+    let (created, updated, deleted) = tokio::join!(
+        put("made"),
+        put("was"),
+        app.admin("DELETE", "/api/v1/connectors/gone", None)
+    );
+    for reply in [created, updated, deleted] {
+        assert_eq!(reply.status, 503, "{}", reply.text);
+    }
+    let state = |id: &str, name: &str| Some(json!({ "id": id, "type": "oidc", "name": name }));
+    for (event, id, before, after) in [
+        ("connector.created", "made", None, state("made", "Now")),
+        (
+            "connector.updated",
+            "was",
+            state("was", "was"),
+            state("was", "Now"),
+        ),
+        ("connector.deleted", "gone", state("gone", "gone"), None),
+    ] {
+        let mut rows = app.events(event).await;
+        rows.retain(|row| row.target_id.as_deref() == Some(id));
+        assert_eq!(rows.len(), 1, "{event}: {rows:#?}");
+        assert_eq!(rows[0].outcome, "unknown");
+        assert_eq!((&rows[0].before, &rows[0].after), (&before, &after));
+        assert_eq!(rows[0].actor_id, Some(app.owner));
+    }
+    // Those three and nothing else: no session has ended.
+    assert_eq!(app.audit_rows().await.len(), n + 3);
+}
+
+/// Dex refused a change, or was never asked: nothing changed.
+#[tokio::test]
+async fn a_connector_change_dex_didnt_make_is_not_recorded() {
+    let app = app().await;
+    someone_through(&app, "gitlab").await;
+    let n = app.audit_rows().await.len();
+    let path = "/api/v1/connectors/gitlab";
+    let body = json!({ "type": "oidc", "name": "x", "config": {} });
+    for (error, put, delete) in [
+        (DexError::Invalid("gRPC Unknown".into()), 422, 422),
+        (DexError::Unavailable("gRPC Aborted".into()), 503, 503),
+        (DexError::Unreachable("connection refused".into()), 503, 503),
+    ] {
+        app.dex.fail_connector_changes(Some(error));
+        let reply = app.admin("PUT", path, Some(body.clone())).await;
+        assert_eq!(reply.status, put, "{}", reply.text);
+        assert_eq!(app.admin("DELETE", path, None).await.status, delete);
+    }
+    assert_eq!(app.audit_rows().await.len(), n);
+}
+
+/// A `PATCH` is one change: each field it changed is a row, and one that is
+/// refused changes and records nothing.
+#[tokio::test]
+async fn a_persons_patch_writes_a_row_for_each_change() {
+    let app = app().await;
+    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
+    let path = format!("/api/v1/users/{ada}");
+    let n = app.audit_rows().await.len();
+    let both = json!({ "admin": true, "disabled": true });
+    let r = app.admin("PATCH", &path, Some(both.clone())).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    for (event, field) in [
+        ("user.admin_granted", "admin"),
+        ("user.disabled", "disabled"),
+    ] {
+        let row = app.events(event).await.pop().expect(event);
+        assert_eq!(row.actor_id, Some(app.owner));
+        assert_eq!(
+            row.credential_id.as_deref(),
+            Some(app.session_of(app.owner).await.as_str())
+        );
+        assert_eq!(row.target_id, Some(ada.to_string()));
+        assert_eq!(row.before.unwrap()[field], false);
+        assert_eq!(row.after.unwrap()[field], true);
+    }
+    // The two, and the end of Ada's session.
+    assert_eq!(app.audit_rows().await.len(), n + 3);
+    assert_eq!(app.admin("PATCH", &path, Some(both)).await.status, 200);
+    let own = format!("/api/v1/users/{}", app.owner);
+    let refused = json!({ "admin": true, "disabled": true });
+    assert_eq!(app.admin("PATCH", &own, Some(refused)).await.status, 409);
+    assert_eq!(app.audit_rows().await.len(), n + 3);
+}
+
+#[tokio::test]
 async fn connectors_api_never_returns_config() {
     let app = app().await;
     let secret = "github-client-secret-value";
@@ -855,7 +1099,15 @@ async fn connectors_api_never_returns_config() {
         other => panic!("{other:?}"),
     };
     // Through GitLab, her group isn't one SEKISHO_ADMIN_GROUPS names (D124).
-    app.store.set_admin(&kim, true).await.unwrap();
+    app.store
+        .set_admin(
+            &kim,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     let (kim_token, _) =
         sekisho_testkit::people::session_token(&app.store, &app.sb, ISSUER, kim).await;
 
@@ -1052,6 +1304,7 @@ async fn users_api_leaves_agents_out() {
             &sekisho_core::names::AgentName::parse("bot").unwrap(),
             "",
             app.owner,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1095,10 +1348,20 @@ async fn an_agents_keys_show_its_name_and_creator_and_offboarding_revokes_them()
     let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
     let (bob, _) = app.sign_in("bob@example.com", &["eng"]).await;
     let name = AgentName::parse("report-bot").unwrap();
-    let agent = app.store.create_agent(&name, "", app.owner).await.unwrap();
+    let agent = app
+        .store
+        .create_agent(&name, "", app.owner, &AuditContext::system())
+        .await
+        .unwrap();
     let bots = GroupName::parse("bots").unwrap();
-    app.store.create_group(&bots).await.unwrap();
-    app.store.add_member(&bots, &agent.id).await.unwrap();
+    app.store
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
+    app.store
+        .add_member(&bots, &agent.id, &AuditContext::system())
+        .await
+        .unwrap();
     let put = app
         .admin(
             "PUT",
@@ -1115,6 +1378,7 @@ async fn an_agents_keys_show_its_name_and_creator_and_offboarding_revokes_them()
             ada,
             "nightly",
             time::OffsetDateTime::now_utc() + time::Duration::days(30),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1124,7 +1388,13 @@ async fn an_agents_keys_show_its_name_and_creator_and_offboarding_revokes_them()
         (AgentLevel::Manage, ada),
     ] {
         app.store
-            .grant_access(&name, level, &Subject::User(who), app.owner)
+            .grant_access(
+                &name,
+                level,
+                &Subject::User(who),
+                app.owner,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -1199,10 +1469,20 @@ async fn an_agent_key_follows_its_creators_standing_in_the_server_too() {
     app.provider_and_model().await;
     let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
     let name = AgentName::parse("report-bot").unwrap();
-    let agent = app.store.create_agent(&name, "", app.owner).await.unwrap();
+    let agent = app
+        .store
+        .create_agent(&name, "", app.owner, &AuditContext::system())
+        .await
+        .unwrap();
     let bots = sekisho_core::names::GroupName::parse("bots").unwrap();
-    app.store.create_group(&bots).await.unwrap();
-    app.store.add_member(&bots, &agent.id).await.unwrap();
+    app.store
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
+    app.store
+        .add_member(&bots, &agent.id, &AuditContext::system())
+        .await
+        .unwrap();
     let put = app
         .admin(
             "PUT",
@@ -1212,7 +1492,13 @@ async fn an_agent_key_follows_its_creators_standing_in_the_server_too() {
         .await;
     assert_eq!(put.status, 200, "{}", put.text);
     app.store
-        .grant_access(&name, AgentLevel::Run, &Subject::User(ada), app.owner)
+        .grant_access(
+            &name,
+            AgentLevel::Run,
+            &Subject::User(ada),
+            app.owner,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (key, token) = app
@@ -1223,6 +1509,7 @@ async fn an_agent_key_follows_its_creators_standing_in_the_server_too() {
             ada,
             "nightly",
             time::OffsetDateTime::now_utc() + time::Duration::days(30),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1238,12 +1525,23 @@ async fn an_agent_key_follows_its_creators_standing_in_the_server_too() {
     assert_eq!((spend().await, state().await), (200, json!("active")));
     // The creator loses Run: refused, and the list says so.
     app.store
-        .revoke_access(&name, AgentLevel::Run, &Subject::User(ada))
+        .revoke_access(
+            &name,
+            AgentLevel::Run,
+            &Subject::User(ada),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!((spend().await, state().await), (401, json!("invalid")));
     app.store
-        .grant_access(&name, AgentLevel::Run, &Subject::User(ada), app.owner)
+        .grant_access(
+            &name,
+            AgentLevel::Run,
+            &Subject::User(ada),
+            app.owner,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!((spend().await, state().await), (200, json!("active")));
@@ -1288,7 +1586,15 @@ async fn an_agent_key_follows_its_creators_standing_in_the_server_too() {
         .await;
     assert_eq!(put.status, 200, "{}", put.text);
     let (root, _) = app.sign_in("root@example.com", &["eng"]).await;
-    app.store.set_admin(&root, true).await.unwrap();
+    app.store
+        .set_admin(
+            &root,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     let (_, root_token) = app
         .store
         .create_agent_key(
@@ -1297,6 +1603,7 @@ async fn an_agent_key_follows_its_creators_standing_in_the_server_too() {
             root,
             "by-admin",
             time::OffsetDateTime::now_utc() + time::Duration::days(30),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

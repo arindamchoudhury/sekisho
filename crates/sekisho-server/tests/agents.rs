@@ -4,7 +4,6 @@
 
 mod common;
 
-use common::audit::Audit;
 use common::*;
 use sekisho_catalog::model::{A2aAgentSpec, CheckedEntry, EntrySpec};
 use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
@@ -1538,18 +1537,21 @@ async fn a_budget_on_an_agent_stops_its_model_calls() {
     );
     // A person's budget isn't the agent's, nor the agent's a person's.
     let ada_budget = store
-        .create_budget(NewBudget {
-            name: "ada".into(),
-            scope: BudgetScope::Person {
-                person: w.ada.0,
-                environment: None,
+        .create_budget(
+            NewBudget {
+                name: "ada".into(),
+                scope: BudgetScope::Person {
+                    person: w.ada.0,
+                    environment: None,
+                },
+                limit: MicroUsd::from_usd_str("1").unwrap(),
+                window: BudgetWindow {
+                    kind: WindowKind::Day,
+                    calendar: true,
+                },
             },
-            limit: MicroUsd::from_usd_str("1").unwrap(),
-            window: BudgetWindow {
-                kind: WindowKind::Day,
-                calendar: true,
-            },
-        })
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let through_key = store
@@ -1578,9 +1580,8 @@ async fn a_budget_on_an_agent_stops_its_model_calls() {
 }
 
 #[tokio::test]
-async fn grants_takes_disables_and_enables_are_audited_without_secrets() {
+async fn grants_takes_disables_and_enables_are_recorded_without_secrets() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
     // A Manager gives Run to a person and to a group, and takes the person's.
     w.give("manage", w.cy.0).await;
     let r = w
@@ -1652,44 +1653,39 @@ async fn grants_takes_disables_and_enables_are_audited_without_secrets() {
         .unwrap()
         .to_owned();
 
-    let granted = audit.of("agent_access.granted");
+    let granted = w.app.events("agent_access.granted").await;
     assert_eq!(granted.len(), 4, "{granted:?}");
     // The Manager's first grant: actor, agent, level and subject.
     let first = &granted[1];
-    assert_eq!(first["actor"], w.cy.0.to_string(), "{first:?}");
-    assert_eq!(first["agent"], "bot");
-    assert_eq!(first["level"], "run");
-    assert_eq!(first["subject_kind"], "user");
-    assert_eq!(first["subject"], w.ada.0.to_string());
-    assert_eq!(granted[2]["subject_kind"], "group");
-    assert_eq!(granted[2]["subject"], "github/eng");
-    assert_eq!(granted[3]["level"], "call");
-    assert_eq!(granted[3]["actor"], w.app.owner.to_string());
-    let taken = audit.of("agent_access.taken");
+    assert_eq!(first.actor_id, Some(w.cy.0), "{first:?}");
+    assert_eq!(first.target_kind.as_deref(), Some("agent"));
+    assert_eq!(first.target_name.as_deref(), Some("bot"));
+    assert_eq!(first.detail()["level"], "run");
+    assert_eq!(first.detail()["person"], w.ada.0.to_string());
+    assert_eq!(first.detail()["group"], Value::Null);
+    assert_eq!(granted[2].detail()["group"], "github/eng");
+    assert_eq!(granted[2].detail()["person"], Value::Null);
+    assert_eq!(granted[3].detail()["level"], "call");
+    assert_eq!(granted[3].actor_id, Some(w.app.owner));
+    let taken = w.app.events("agent_access.taken").await;
     assert_eq!(taken.len(), 1, "{taken:?}");
-    assert_eq!(taken[0]["actor"], w.cy.0.to_string());
-    assert_eq!(taken[0]["level"], "run");
-    assert_eq!(taken[0]["subject"], w.ada.0.to_string());
-    for (action, count) in [
-        ("agent.disabled", 1),
-        ("agent.enabled", 1),
-        ("agent.created", 0),
-    ] {
-        let events = audit.of(action);
-        assert_eq!(events.len(), count, "{action}: {events:?}");
+    assert_eq!(taken[0].actor_id, Some(w.cy.0));
+    assert_eq!(taken[0].detail()["level"], "run");
+    assert_eq!(taken[0].detail()["person"], w.ada.0.to_string());
+    // The one creation is the world's: nothing above makes an agent.
+    for event in ["agent.disabled", "agent.enabled", "agent.created"] {
+        let rows = w.app.events(event).await;
+        assert_eq!(rows.len(), 1, "{event}: {rows:?}");
+        assert_eq!(rows[0].actor_id, Some(w.app.owner));
+        assert_eq!(rows[0].target_name.as_deref(), Some("bot"));
     }
-    let disabled = &audit.of("agent.disabled")[0];
-    assert_eq!(disabled["actor"], w.app.owner.to_string());
-    assert_eq!(disabled["agent"], "bot");
-    for event in audit.events() {
-        for value in event.values() {
-            assert!(!value.contains(&secret), "{event:?}");
-            assert!(!value.contains("sek_"), "{event:?}");
-        }
+    for row in w.app.audit_rows().await {
+        assert!(!row.text.contains(&secret), "{row:?}");
+        assert!(!row.text.contains("sek_"), "{row:?}");
     }
     // Giving what is held and taking what isn't change nothing and say so
     // only when something changed.
-    let before = audit.of("agent_access.granted").len();
+    let before = granted.len();
     let r = w
         .app
         .admin(
@@ -1699,7 +1695,8 @@ async fn grants_takes_disables_and_enables_are_audited_without_secrets() {
         )
         .await;
     assert_eq!(r.status, 204);
-    assert_eq!(audit.of("agent_access.granted").len(), before);
+    let granted = w.app.events("agent_access.granted").await;
+    assert_eq!(granted.len(), before);
 }
 
 #[tokio::test]
@@ -1739,7 +1736,6 @@ async fn a_refused_edit_changes_nothing_and_only_a_change_is_an_event() {
     with_a2a_entries(&w.app).await;
     w.give("manage", w.cy.0).await;
     w.give("run", w.ada.0).await;
-    let (audit, _guard) = Audit::capture();
     let patch = |body: Value| {
         let w = &w;
         async move {
@@ -1757,19 +1753,19 @@ async fn a_refused_edit_changes_nothing_and_only_a_change_is_an_event() {
     let bot = w.app.admin("GET", "/api/v1/agents/bot", None).await;
     assert_eq!(bot.body["entry"], Value::Null, "{}", bot.text);
     assert_eq!(bot.body["description"], "Writes the reports");
-    assert_eq!(audit.of("agent.linked").len(), 0);
+    assert_eq!(w.app.events("agent.linked").await.len(), 0);
     // The same value twice is one event.
     for _ in 0..2 {
         let r = patch(json!({ "entry": "a2a-agents/agents/weather", "description": "New" })).await;
         assert_eq!(r.status, 200, "{}", r.text);
     }
-    assert_eq!(audit.of("agent.linked").len(), 1);
-    assert_eq!(audit.of("agent.described").len(), 1);
+    assert_eq!(w.app.events("agent.linked").await.len(), 1);
+    assert_eq!(w.app.events("agent.updated").await.len(), 1);
     for _ in 0..2 {
         let r = patch(json!({ "entry": null })).await;
         assert_eq!(r.status, 200, "{}", r.text);
     }
-    assert_eq!(audit.of("agent.unlinked").len(), 1);
+    assert_eq!(w.app.events("agent.unlinked").await.len(), 1);
 
     // A key suspended twice, resumed twice: two events.
     let made = w.key(&w.ada.1, "ci").await;
@@ -1785,14 +1781,13 @@ async fn a_refused_edit_changes_nothing_and_only_a_change_is_an_event() {
             .await;
         assert_eq!(r.status, 204, "{action}: {}", r.text);
     }
-    assert_eq!(audit.of("agent_key.suspended").len(), 1);
-    assert_eq!(audit.of("agent_key.resumed").len(), 1);
+    assert_eq!(w.app.events("agent_key.suspended").await.len(), 1);
+    assert_eq!(w.app.events("agent_key.resumed").await.len(), 1);
 }
 
 #[tokio::test]
-async fn an_agent_joining_or_leaving_a_group_is_audited_once() {
+async fn joining_or_leaving_a_group_is_recorded_once() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
     let made = w
         .app
         .admin("POST", "/api/v1/groups", Some(json!({ "name": "helpers" })))
@@ -1816,21 +1811,36 @@ async fn an_agent_joining_or_leaving_a_group_is_audited_once() {
     for _ in 0..2 {
         assert_eq!(member("DELETE", w.bot).await.status, 204);
     }
-    // People's membership is as it was: no event.
+    // A person's is recorded like an agent's.
     assert_eq!(member("PUT", w.ada.0).await.status, 204);
     assert_eq!(member("DELETE", w.ada.0).await.status, 204);
     // A user who isn't there is still the store's to refuse.
     assert_ne!(member("PUT", Uuid::new_v4()).await.status, 204);
 
-    let joined = audit.of("agent_group.joined");
-    let left = audit.of("agent_group.left");
-    assert_eq!((joined.len(), left.len()), (1, 1), "{joined:?} {left:?}");
-    for event in [&joined[0], &left[0]] {
-        assert_eq!(event["actor"], w.app.owner.to_string(), "{event:?}");
-        assert_eq!(event["group"], "helpers");
-        assert_eq!(event["agent"], w.bot.to_string());
-        assert_eq!(event["agent_name"], "bot");
-    }
+    let mut moved = w.app.events("group.members_changed").await;
+    moved.retain(|row| row.detail()["group"] == "helpers");
+    let seen: Vec<_> = moved
+        .iter()
+        .map(|row| {
+            assert_eq!(row.actor_id, Some(w.app.owner), "{row:?}");
+            (
+                row.target_kind.as_deref().unwrap(),
+                row.target_id.as_deref().unwrap(),
+                row.target_name.as_deref().unwrap(),
+                row.detail()["change"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let (bot, ada) = (w.bot.to_string(), w.ada.0.to_string());
+    assert_eq!(
+        seen,
+        [
+            ("agent", bot.as_str(), "bot", "joined".to_owned()),
+            ("agent", bot.as_str(), "bot", "left".to_owned()),
+            ("person", ada.as_str(), "ada@example.com", "joined".into()),
+            ("person", ada.as_str(), "ada@example.com", "left".into()),
+        ]
+    );
 }
 
 #[tokio::test]

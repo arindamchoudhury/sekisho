@@ -313,7 +313,13 @@ impl World {
     async fn probed(&self, name: &str, tools: &[ToolDef]) {
         let id = self.entry_id(&server(name)).await;
         self.store
-            .record_probe(id, &format!("https://mcp.example.com/{name}"), tools, now())
+            .record_probe(
+                id,
+                &format!("https://mcp.example.com/{name}"),
+                tools,
+                now(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         self.reload().await;
@@ -322,12 +328,27 @@ impl World {
     /// The owner approves a grant that the bot asked for.
     async fn grant(&self, key: &EntryKey, tool: &str) {
         self.store
-            .request_grants(&self.bot.name, key, &[tool.to_owned()], self.ada, now())
+            .request_grants(
+                &self.bot.name,
+                key,
+                &[tool.to_owned()],
+                self.ada,
+                now(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         let done = self
             .store
-            .approve_grant(&self.bot.name, key, tool, self.owen, false, now())
+            .approve_grant(
+                &self.bot.name,
+                key,
+                tool,
+                self.owen,
+                false,
+                now(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         assert!(matches!(done, Decided::Done(_)));
@@ -465,19 +486,35 @@ async fn world_with(admin_groups: &[&str]) -> World {
         .await
         .unwrap();
     let name = AgentName::parse("report-bot").unwrap();
-    let bot = store.create_agent(&name, "", owen).await.unwrap();
+    let bot = store
+        .create_agent(&name, "", owen, &AuditContext::system())
+        .await
+        .unwrap();
     let bots = GroupName::parse("bots").unwrap();
-    store.create_group(&bots).await.unwrap();
-    store.add_member(&bots, &bot.id).await.unwrap();
+    store
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&bots, &bot.id, &AuditContext::system())
+        .await
+        .unwrap();
     let runners = GroupName::parse("runners").unwrap();
-    store.create_group(&runners).await.unwrap();
-    store.add_member(&runners, &ada).await.unwrap();
+    store
+        .create_group(&runners, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .add_member(&runners, &ada, &AuditContext::system())
+        .await
+        .unwrap();
     store
         .grant_access(
             &name,
             AgentLevel::Run,
             &Subject::Group(runners.as_str().to_owned()),
             owen,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -568,6 +605,7 @@ async fn world_with(admin_groups: &[&str]) -> World {
             ada,
             "nightly",
             at + time::Duration::days(30),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -607,7 +645,10 @@ async fn the_person_losing_run_stops_the_next_request() {
     let a = w.acting().await;
     assert_eq!(w.statuses(&a.token).await, WORKING);
 
-    w.store.remove_member(&w.runners, &w.ada).await.unwrap();
+    w.store
+        .remove_member(&w.runners, &w.ada, &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     let reply = w.model(&a.token).await;
     assert_eq!(
@@ -624,7 +665,10 @@ async fn the_person_losing_run_stops_the_next_request() {
     assert_eq!(w.statuses(&a.token).await, REFUSED);
 
     // Back in the group, the same token works again for the rest of its hour.
-    w.store.add_member(&w.runners, &w.ada).await.unwrap();
+    w.store
+        .add_member(&w.runners, &w.ada, &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     assert_eq!(w.statuses(&a.token).await, WORKING);
 }
@@ -633,10 +677,19 @@ async fn the_person_losing_run_stops_the_next_request() {
 async fn only_run_counts_not_call_or_manage() {
     let w = world().await;
     let a = w.acting().await;
-    w.store.remove_member(&w.runners, &w.ada).await.unwrap();
+    w.store
+        .remove_member(&w.runners, &w.ada, &AuditContext::system())
+        .await
+        .unwrap();
     for level in [AgentLevel::Call, AgentLevel::Manage] {
         w.store
-            .grant_access(&w.bot.name, level, &Subject::User(w.ada), w.owen)
+            .grant_access(
+                &w.bot.name,
+                level,
+                &Subject::User(w.ada),
+                w.owen,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -663,10 +716,28 @@ async fn an_admin_holds_run_through_an_admin_group_or_the_mark() {
 
     // A person marked as an admin holds Run too, until the mark goes.
     let marked = person(&plain.store, "marked@example.com", &["eng"]).await;
-    plain.store.set_admin(&marked, true).await.unwrap();
+    plain
+        .store
+        .set_admin(
+            &marked,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     let b = plain.acting_with(marked, "team").await;
     assert_eq!(plain.statuses(&b.token).await, WORKING);
-    plain.store.set_admin(&marked, false).await.unwrap();
+    plain
+        .store
+        .set_admin(
+            &marked,
+            false,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     plain.reload().await;
     assert_eq!(plain.statuses(&b.token).await, REFUSED);
 }
@@ -718,12 +789,15 @@ async fn a_disabled_person_ends_it_for_good() {
 async fn a_disabled_agent_stops_it() {
     let w = world().await;
     let a = w.acting().await;
-    w.store.set_agent_disabled(&w.bot.name, true).await.unwrap();
+    w.store
+        .set_agent_disabled(&w.bot.name, true, &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     assert_eq!(w.statuses(&a.token).await, REFUSED);
     assert_eq!(w.model(&a.token).await.reason(), "delegation_refused");
     w.store
-        .set_agent_disabled(&w.bot.name, false)
+        .set_agent_disabled(&w.bot.name, false, &AuditContext::system())
         .await
         .unwrap();
     w.reload().await;
@@ -798,9 +872,21 @@ async fn the_agents_other_environments_are_refused() {
 #[tokio::test]
 async fn a_linked_agent_is_refused_even_for_an_admin() {
     let w = world().await;
-    w.store.set_admin(&w.ada, true).await.unwrap();
     w.store
-        .set_agent_link(&w.bot.name, Some(&entry(EntryKind::A2aAgent, "weather")))
+        .set_admin(
+            &w.ada,
+            true,
+            sekisho_store::AdminVia::Api,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+    w.store
+        .set_agent_link(
+            &w.bot.name,
+            Some(&entry(EntryKind::A2aAgent, "weather")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.reload().await;
@@ -940,13 +1026,13 @@ async fn spend_is_charged_to_the_agent_and_a_person_budget_on_the_agent_counts_i
     };
     // The person's own used-up budget doesn't touch the agent's work...
     w.store
-        .create_budget(budget("ada-month", w.ada))
+        .create_budget(budget("ada-month", w.ada), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(w.model(&a.token).await.status, 200);
     // ...a person budget on the agent does.
     w.store
-        .create_budget(budget("agent-month", w.bot.id))
+        .create_budget(budget("agent-month", w.bot.id), &AuditContext::system())
         .await
         .unwrap();
     let refused = w.model(&a.token).await;
@@ -978,7 +1064,10 @@ async fn each_use_names_both_the_agent_and_the_person() {
     }
     // A refused request is not a use; nor is an agent key's.
     assert_eq!(w.model(&w.bot_key).await.status, 200);
-    w.store.remove_member(&w.runners, &w.ada).await.unwrap();
+    w.store
+        .remove_member(&w.runners, &w.ada, &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     assert_eq!(w.model(&a.token).await.status, 403);
     assert_eq!(audit.of("delegated_token.used").len(), 2);

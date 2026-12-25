@@ -109,6 +109,7 @@ async fn rig() -> Rig {
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
             Some(expires),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -336,7 +337,10 @@ async fn stream_cut_after_revocation() {
     ));
     send_body_chunk(&tx, b"data: a\n\n").await;
     assert_eq!(next(&mut out).await.unwrap().body(), b"data: a\n\n");
-    rig.store.revoke_key(&rig.key).await.unwrap();
+    rig.store
+        .revoke_key(&rig.key, &AuditContext::system())
+        .await
+        .unwrap();
     wait_cache(&rig, "revocation", |c| c.key(&rig.key).unwrap().revoked).await;
     send_body_chunk(&tx, b"data: b\n\n").await;
     let cut = next(&mut out).await.unwrap();
@@ -414,7 +418,10 @@ async fn suspended_and_expired_keys_are_cut_with_their_reason() {
     let token = format!("Bearer {}", rig.token);
     let (tx, mut out) = open_stream(&rig, Some(&token), true).await;
     next(&mut out).await.unwrap();
-    rig.store.set_suspended(&rig.key, true).await.unwrap();
+    rig.store
+        .set_suspended(&rig.key, true, &AuditContext::system())
+        .await
+        .unwrap();
     wait_cache(&rig, "suspension", |c| c.key(&rig.key).unwrap().suspended).await;
     send_body_chunk(&tx, b"x").await;
     assert_eq!(
@@ -422,7 +429,10 @@ async fn suspended_and_expired_keys_are_cut_with_their_reason() {
         "suspended"
     );
 
-    rig.store.set_suspended(&rig.key, false).await.unwrap();
+    rig.store
+        .set_suspended(&rig.key, false, &AuditContext::system())
+        .await
+        .unwrap();
     wait_cache(&rig, "resumption", |c| !c.key(&rig.key).unwrap().suspended).await;
     let (tx, mut out) = open_stream(&rig, Some(&token), true).await;
     next(&mut out).await.unwrap();
@@ -511,7 +521,10 @@ async fn a_revoked_stream_is_tallied_too() {
     next(&mut out).await.unwrap();
     send_body_chunk(&tx, &openai_chunk("relayed")).await;
     next(&mut out).await.unwrap();
-    rig.store.revoke_key(&rig.key).await.unwrap();
+    rig.store
+        .revoke_key(&rig.key, &AuditContext::system())
+        .await
+        .unwrap();
     wait_cache(&rig, "revocation", |c| c.key(&rig.key).unwrap().revoked).await;
     send_body_chunk(&tx, &openai_chunk("never relayed")).await;
     assert_eq!(next(&mut out).await.unwrap().immediate_status(), 403);
@@ -765,20 +778,34 @@ async fn an_agent_keys_stream_is_cut_when_its_creator_loses_run() {
 
     let rig = rig().await;
     let name = AgentName::parse("report-bot").unwrap();
-    let agent = rig.store.create_agent(&name, "", rig.alice).await.unwrap();
+    let agent = rig
+        .store
+        .create_agent(&name, "", rig.alice, &AuditContext::system())
+        .await
+        .unwrap();
     let bots = GroupName::parse("bots").unwrap();
     let runners = GroupName::parse("runners").unwrap();
     for group in [&bots, &runners] {
-        rig.store.create_group(group).await.unwrap();
+        rig.store
+            .create_group(group, &AuditContext::system())
+            .await
+            .unwrap();
     }
-    rig.store.add_member(&bots, &agent.id).await.unwrap();
-    rig.store.add_member(&runners, &rig.alice).await.unwrap();
+    rig.store
+        .add_member(&bots, &agent.id, &AuditContext::system())
+        .await
+        .unwrap();
+    rig.store
+        .add_member(&runners, &rig.alice, &AuditContext::system())
+        .await
+        .unwrap();
     rig.store
         .grant_access(
             &name,
             AgentLevel::Run,
             &Subject::Group(runners.as_str().to_owned()),
             rig.alice,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -797,13 +824,17 @@ async fn an_agent_keys_stream_is_cut_when_its_creator_loses_run() {
             rig.alice,
             "nightly",
             OffsetDateTime::now_utc() + time::Duration::days(30),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     rig.cache.reload(&rig.store).await.unwrap();
 
     let (tx, mut out) = streaming(&rig, &format!("Bearer {token}")).await;
-    rig.store.remove_member(&runners, &rig.alice).await.unwrap();
+    rig.store
+        .remove_member(&runners, &rig.alice, &AuditContext::system())
+        .await
+        .unwrap();
     wait_cache(&rig, "the lost group", |c| {
         c.user(&rig.alice)
             .is_some_and(|u| !u.access.groups.iter().any(|g| g == "runners"))
@@ -883,12 +914,15 @@ async fn a_cut_stream_and_a_refused_one_are_recorded() {
     let token = format!("Bearer {}", rig.token);
     let (tx, mut out) = open_stream(&rig, Some(&token), true).await;
     let id = request_id(&next(&mut out).await.unwrap());
-    rig.store.revoke_key(&rig.key).await.unwrap();
+    rig.store
+        .revoke_key(&rig.key, &AuditContext::system())
+        .await
+        .unwrap();
     wait_cache(&rig, "revocation", |c| c.key(&rig.key).unwrap().revoked).await;
     send_body_chunk(&tx, b"data: b\n\n").await;
     assert_eq!(next(&mut out).await.unwrap().immediate_status(), 403);
     rig.audit.flush().await;
-    let rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_changes(rig.store.pool()).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     let row = &rows[0];
     assert_eq!(row.event, "auth.refused");
@@ -902,7 +936,7 @@ async fn a_cut_stream_and_a_refused_one_are_recorded() {
     let (_tx, mut out) = open_stream(&rig, Some("Bearer junk-zq4711"), true).await;
     assert_eq!(next(&mut out).await.unwrap().immediate_status(), 403);
     rig.audit.flush().await;
-    let rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_changes(rig.store.pool()).await;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[1].actor_kind, "anonymous");
     assert_eq!(rows[1].request_id, None);

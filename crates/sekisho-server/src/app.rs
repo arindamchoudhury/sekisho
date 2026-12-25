@@ -435,7 +435,7 @@ pub fn start_sign_in_upkeep(
             tokio::select! {
                 _ = rotation.tick() => {
                     let now = OffsetDateTime::now_utc();
-                    let rotated = state.store().rotate_signing_key(state.secret_box(), now, false).await;
+                    let rotated = state.store().rotate_signing_key(state.secret_box(), now, false, &AuditContext::system()).await;
                     if let Err(error) = rotated {
                         tracing::error!(%error, "rotating the signing key failed");
                     }

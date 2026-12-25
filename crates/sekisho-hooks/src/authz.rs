@@ -522,9 +522,10 @@ fn record_headers(headers: &mut HeaderMap, context: &RequestContext, behind: Opt
     }
 }
 
-/// Records each use of an agent's key (D336, D345): which agent, which key,
-/// who made it and in which environment. Never the secret, and nothing for
-/// anyone else's key. `target: "audit"` is how plan 6 finds these.
+/// Logs each use of an agent's key (D336), at `debug`: which agent, which
+/// key, who made it and in which environment. Never the secret, and nothing
+/// for anyone else's key. The records are the calls' own, which name the key
+/// too.
 fn audit_use(state: &HooksState, decision: &Decision) {
     let (Decision::Allow { payer, env }
     | Decision::AllowMcp { payer, env, .. }
@@ -539,7 +540,7 @@ fn audit_use(state: &HooksState, decision: &Decision) {
         return;
     };
     let agent = state.cache.user(&payer.person).and_then(|user| user.agent);
-    tracing::info!(
+    tracing::debug!(
         target: "audit",
         action = "agent_key.used",
         agent = agent.as_deref().unwrap_or("unknown"),
@@ -550,7 +551,7 @@ fn audit_use(state: &HooksState, decision: &Decision) {
     );
 }
 
-/// Who acted as an agent (D342), for the audit trail.
+/// Who acted as an agent (D342), for the log.
 struct Acting {
     agent: String,
     person: Uuid,
@@ -576,10 +577,11 @@ impl Acting {
     }
 }
 
-/// Records each use of a delegated token (D342): the agent, the person who
-/// acts as it, their session and the environment. Never the token.
+/// Logs each use of a delegated token (D342), at `debug`: the agent, the
+/// person who acts as it, their session and the environment. Never the token.
+/// The records are the calls' own, which name both.
 fn audit_acting(acting: &Acting) {
-    tracing::info!(
+    tracing::debug!(
         target: "audit",
         action = "delegated_token.used",
         agent = %acting.agent,
@@ -836,7 +838,6 @@ async fn decide_mcp(
             .unwrap_or_default();
         if let Some(agent) = agent {
             tracing::warn!(
-                target: "audit",
                 action = "key_limits.refused",
                 environment = %env,
                 key = %key,
@@ -847,7 +848,6 @@ async fn decide_mcp(
             return Decision::Forbidden("agent_tools_too_many");
         }
         tracing::warn!(
-            target: "audit",
             action = "key_limits.refused",
             environment = %env,
             key = %key,

@@ -26,7 +26,7 @@ use sekisho_store::{
     Agent, BudgetScope, EnvironmentSpec, LimitsSpec, NewBudget, NewModel, NewProvider,
 };
 use sekisho_testkit::TestStore;
-use sekisho_testkit::audit::{AuditRow, rows_but_sessions};
+use sekisho_testkit::audit::{AuditRow, rows_but_changes};
 use sekisho_testkit::people::{person, session_token};
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -113,11 +113,16 @@ async fn rig() -> Rig {
             .unwrap();
     }
     let bot = store
-        .create_agent(&AgentName::parse("report-bot").unwrap(), "", owen)
+        .create_agent(
+            &AgentName::parse("report-bot").unwrap(),
+            "",
+            owen,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (key, token) = store
-        .create_key(&env("team"), alice, "ci", None)
+        .create_key(&env("team"), alice, "ci", None, &AuditContext::system())
         .await
         .unwrap();
     let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
@@ -188,7 +193,7 @@ impl Rig {
 
     async fn rows(&self) -> Vec<AuditRow> {
         self.audit.flush().await;
-        rows_but_sessions(self.store.pool()).await
+        rows_but_changes(self.store.pool()).await
     }
 
     /// The one row there is, which holds none of `secrets`.
@@ -207,7 +212,10 @@ impl Rig {
 #[tokio::test]
 async fn a_revoked_key_is_recorded() {
     let rig = rig().await;
-    rig.store.revoke_key(&rig.key).await.unwrap();
+    rig.store
+        .revoke_key(&rig.key, &AuditContext::system())
+        .await
+        .unwrap();
     rig.reload().await;
     let (status, body) = rig.model("team", GPT5, Some(&rig.token)).await;
     assert_eq!((status, &body["reason"]), (403, &Value::from("revoked")));
@@ -373,6 +381,7 @@ async fn a_delegation_refused_names_the_agent_and_who_acts() {
             AgentLevel::Run,
             &Subject::User(rig.alice),
             rig.owen,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -433,7 +442,15 @@ async fn a_model_outside_the_keys_limits_is_recorded() {
     };
     let (key, token) = rig
         .store
-        .create_key_limited(&env("team"), rig.alice, "narrow", None, false, &limits)
+        .create_key_limited(
+            &env("team"),
+            rig.alice,
+            "narrow",
+            None,
+            false,
+            &limits,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     rig.reload().await;
@@ -510,15 +527,18 @@ async fn a_used_up_budget_is_recorded_by_name() {
     let rig = rig().await;
     let budget = rig
         .store
-        .create_budget(NewBudget {
-            name: "team-month".into(),
-            scope: BudgetScope::Environment(env("team")),
-            limit: MicroUsd::from_usd_str("0.01").unwrap(),
-            window: BudgetWindow {
-                kind: WindowKind::Month,
-                calendar: true,
+        .create_budget(
+            NewBudget {
+                name: "team-month".into(),
+                scope: BudgetScope::Environment(env("team")),
+                limit: MicroUsd::from_usd_str("0.01").unwrap(),
+                window: BudgetWindow {
+                    kind: WindowKind::Month,
+                    calendar: true,
+                },
             },
-        })
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     rig.store
@@ -580,7 +600,13 @@ async fn an_expired_a_suspended_and_an_invalid_key_are_recorded() {
     let rig = rig().await;
     let (expired, expired_token) = rig
         .store
-        .create_key(&env("team"), rig.alice, "old", None)
+        .create_key(
+            &env("team"),
+            rig.alice,
+            "old",
+            None,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     sqlx::query("update env_keys set expires_at = now() - interval '1 minute' where id = $1")
@@ -590,10 +616,19 @@ async fn an_expired_a_suspended_and_an_invalid_key_are_recorded() {
         .unwrap();
     let (suspended, suspended_token) = rig
         .store
-        .create_key(&env("team"), rig.alice, "paused", None)
+        .create_key(
+            &env("team"),
+            rig.alice,
+            "paused",
+            None,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
-    rig.store.set_suspended(&suspended.id, true).await.unwrap();
+    rig.store
+        .set_suspended(&suspended.id, true, &AuditContext::system())
+        .await
+        .unwrap();
     rig.reload().await;
     for (token, reason) in [(&expired_token, "expired"), (&suspended_token, "suspended")] {
         let (status, body) = rig.model("team", GPT5, Some(token)).await;
@@ -691,7 +726,10 @@ async fn a_caller_who_cant_be_read_is_recorded_as_unavailable() {
 #[tokio::test]
 async fn a_refusal_storm_is_one_row_with_a_count() {
     let rig = rig().await;
-    rig.store.revoke_key(&rig.key).await.unwrap();
+    rig.store
+        .revoke_key(&rig.key, &AuditContext::system())
+        .await
+        .unwrap();
     rig.reload().await;
     for _ in 0..1_000 {
         let (status, _) = rig.model("team", GPT5, Some(&rig.token)).await;

@@ -4,8 +4,9 @@
 //!
 //! Every call has a [`DEX_TIMEOUT`]. [`DexError::Refused`] means Dex refused
 //! the person (its token endpoint answered 400). Dex not answering is
-//! [`DexError::Unreachable`]; an answer that is Dex's or Sekisho's own problem
-//! is [`DexError::Unavailable`]. Neither ever ends a session.
+//! [`DexError::Unreachable`], or [`DexError::NoAnswer`] for a management call
+//! that it may have carried out; an answer that is Dex's or Sekisho's own
+//! problem is [`DexError::Unavailable`]. None of them ever ends a session.
 
 use std::fmt;
 use std::future::Future;
@@ -134,9 +135,14 @@ pub enum DexError {
     /// than the person).
     #[error("Dex is unavailable: {0}")]
     Unavailable(String),
-    /// Dex couldn't be reached or didn't answer within [`DEX_TIMEOUT`].
+    /// Dex couldn't be reached, or its HTTP endpoints didn't answer within
+    /// [`DEX_TIMEOUT`].
     #[error("Dex is unreachable: {0}")]
     Unreachable(String),
+    /// A management call may have reached Dex, but its answer never came: Dex
+    /// may have made the change or not.
+    #[error("Dex didn't answer: {0}")]
+    NoAnswer(String),
     /// Dex's answer failed Sekisho's checks, or Dex refused a management call.
     #[error("Dex's answer is invalid: {0}")]
     Invalid(String),
@@ -165,12 +171,12 @@ pub trait Dex: Send + Sync {
     async fn revoke_refresh(&self, subject: &str) -> Result<(), DexError>;
     /// The connectors at Dex, without Dex's own `local`.
     async fn connectors(&self) -> Result<Vec<DexConnector>, DexError>;
-    /// Creates a connector, or updates it.
+    /// Creates a connector, or updates it; `true` if it created one.
     async fn put_connector(
         &self,
         c: &DexConnector,
         config: &serde_json::Value,
-    ) -> Result<(), DexError>;
+    ) -> Result<bool, DexError>;
     /// Deletes a connector; `true` if it existed.
     async fn delete_connector(&self, id: &ConnectorId) -> Result<bool, DexError>;
     /// Registers Sekisho's client with its secret and redirect URI.
@@ -297,14 +303,27 @@ fn token_error(status: u16, body: &[u8]) -> DexError {
 }
 
 /// What a failed gRPC call means. Dex answers its own refusals (a missing
-/// field, a feature flag that is off) as `Unknown`; tonic reports a
-/// connection that fails as `Unavailable`.
+/// field, a feature flag that is off) as `Unknown`. A failure that tonic saw
+/// itself has a source: a [`tonic::ConnectError`] came before the call was
+/// sent, and anything else may have come after Dex carried it out. So may the
+/// codes Dex never answers with, which something between the two may.
 fn grpc_error(status: &tonic::Status) -> DexError {
     use tonic::Code;
     let said = format!("gRPC {:?}: {}", status.code(), status.message());
+    let mut cause = std::error::Error::source(status);
+    let seen_here = cause.is_some();
+    while let Some(e) = cause {
+        if e.is::<tonic::ConnectError>() {
+            return DexError::Unreachable(said);
+        }
+        cause = e.source();
+    }
     match status.code() {
-        Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled => DexError::Unreachable(said),
-        Code::ResourceExhausted | Code::Aborted | Code::Internal => DexError::Unavailable(said),
+        _ if seen_here => DexError::NoAnswer(said),
+        Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled | Code::Internal => {
+            DexError::NoAnswer(said)
+        }
+        Code::ResourceExhausted | Code::Aborted => DexError::Unavailable(said),
         _ => DexError::Invalid(said),
     }
 }
@@ -377,7 +396,7 @@ impl DexClient {
     {
         let client = self.grpc.clone().map_err(DexError::Invalid)?;
         match tokio::time::timeout(DEX_TIMEOUT, f(client)).await {
-            Err(_) => Err(DexError::Unreachable("gRPC call timed out".to_owned())),
+            Err(_) => Err(DexError::NoAnswer("gRPC call timed out".to_owned())),
             Ok(Err(status)) => Err(grpc_error(&status)),
             Ok(Ok(response)) => Ok(response.into_inner()),
         }
@@ -601,7 +620,7 @@ impl Dex for DexClient {
         &self,
         c: &DexConnector,
         config: &serde_json::Value,
-    ) -> Result<(), DexError> {
+    ) -> Result<bool, DexError> {
         let config = serde_json::to_vec(config).expect("a JSON value always serializes");
         let create = api::CreateConnectorReq {
             connector: Some(api::Connector {
@@ -616,7 +635,7 @@ impl Dex for DexClient {
             .call(move |mut g| async move { g.create_connector(create).await })
             .await?;
         if !created.already_exists {
-            return Ok(());
+            return Ok(true);
         }
         let update = api::UpdateConnectorReq {
             id: c.id.as_str().to_owned(),
@@ -633,7 +652,7 @@ impl Dex for DexClient {
                 "the connector vanished while it was updated".to_owned(),
             ));
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn delete_connector(&self, id: &ConnectorId) -> Result<bool, DexError> {

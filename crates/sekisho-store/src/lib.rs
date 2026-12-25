@@ -42,7 +42,7 @@ use tokio::sync::Semaphore;
 
 use crate::address::OwnAddresses;
 
-pub use agents::{Agent, validate_description};
+pub use agents::Agent;
 pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
 pub use catalog::{
     Applied, Entry, EntryKey, FileMeta, FoundEntry, GitMode, GitModeSettings, NewSource,
@@ -83,7 +83,7 @@ pub use signing_keys::{KEY_LEAD, KEY_ROTATION, KEY_TAIL};
 pub use tool_grants::{
     Decided, Grant, GrantRef, GrantState, ProbeTarget, ProbedTool, ProbedTools, ToolAccess, ToolDef,
 };
-pub use users::{Confirmation, LOCAL_CONNECTOR, SignIn, SignInOutcome, User, UserAccess};
+pub use users::{AdminVia, Confirmation, LOCAL_CONNECTOR, SignIn, SignInOutcome, User, UserAccess};
 
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;
 

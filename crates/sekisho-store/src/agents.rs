@@ -15,15 +15,20 @@ use std::collections::HashMap;
 use sekisho_catalog::names::EntryKind;
 use sekisho_core::access::{GROUP_RULE, is_group_reference};
 use sekisho_core::agents::{AccessGrant, AgentLevel, Subject};
+use sekisho_core::audit::{AuditContext, AuditEvent, Outcome, Target};
 use sekisho_core::names::AgentName;
+use serde_json::json;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::audit::change::{AgentRecord, Who, change_event, who};
+use crate::audit::{record, record_many};
 use crate::catalog::{EntryKey, entry_kind, entry_name, source_name};
 use crate::error::{FieldError, bad_column, check, is_unique_violation};
 use crate::notify::{ChangeKind, notify};
+use crate::users::disabling;
 use crate::{Result, Store, StoreError};
 
 const DESCRIPTION_MAX_CHARS: usize = 500;
@@ -90,6 +95,16 @@ async fn read_agent(conn: &mut PgConnection, name: &AgentName) -> Result<Agent> 
     from_row(&row)
 }
 
+/// The agent whose user ID is `id`.
+pub(crate) async fn agent_by_id(conn: &mut PgConnection, id: &Uuid) -> Result<Agent> {
+    let row = sqlx::query(concat!(select_agents!(), " where a.id = $1"))
+        .bind(id)
+        .fetch_optional(conn)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+    from_row(&row)
+}
+
 /// The agent's user row, locked: users first, as everywhere.
 async fn lock_agent_user(conn: &mut PgConnection, name: &AgentName) -> Result<Uuid> {
     sqlx::query_scalar(
@@ -114,15 +129,6 @@ fn check_description(errors: &mut Vec<FieldError>, description: &str) {
             "must not contain control characters",
         ));
     }
-}
-
-/// Whether `description` is one an agent may have (the check the store makes
-/// on every write), so a caller can refuse it before changing anything else.
-/// Validation on `description` otherwise.
-pub fn validate_description(description: &str) -> Result<()> {
-    let mut errors = Vec::new();
-    check_description(&mut errors, description);
-    check(errors)
 }
 
 /// Locks the listed users, in ID order, and answers whether each is an
@@ -167,6 +173,139 @@ async fn lock_a2a_entry(conn: &mut PgConnection, key: &EntryKey) -> Result<Uuid>
     }
 }
 
+/// Changes the agent's address, its description or both on `conn`, and
+/// records what of it is a change.
+async fn change_agent(
+    conn: &mut PgConnection,
+    name: &AgentName,
+    description: Option<&str>,
+    entry: Option<Option<&EntryKey>>,
+    ctx: &AuditContext,
+) -> Result<Agent> {
+    // Users, then agents, then entries.
+    let id = lock_agent_user(conn, name).await?;
+    sqlx::query("select id from agents where id = $1 for update")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    let mut agent = read_agent(conn, name).await?;
+    let mut events = Vec::new();
+    let now = OffsetDateTime::now_utc();
+    if let Some(entry) = entry
+        && entry != agent.entry.as_ref()
+    {
+        link(conn, id, entry).await?;
+        let before = AgentRecord::from(&agent);
+        agent.entry = entry.cloned();
+        let event = if entry.is_some() {
+            "agent.linked"
+        } else {
+            "agent.unlinked"
+        };
+        events.push(changed(ctx, event, &agent, Some(&before), now));
+    }
+    if let Some(description) = description
+        && description != agent.description
+    {
+        sqlx::query("update agents set description = $2 where id = $1")
+            .bind(id)
+            .bind(description)
+            .execute(&mut *conn)
+            .await?;
+        let before = AgentRecord::from(&agent);
+        agent.description = description.to_owned();
+        events.push(changed(ctx, "agent.updated", &agent, Some(&before), now));
+    }
+    if !events.is_empty() {
+        record_many(conn, &events).await?;
+        notify(conn, ChangeKind::Agents).await?;
+    }
+    Ok(agent)
+}
+
+/// Points the agent `id`, whose row is locked, at `entry`, or at nothing.
+async fn link(conn: &mut PgConnection, id: Uuid, entry: Option<&EntryKey>) -> Result<()> {
+    let entry_id = match entry {
+        Some(key) => Some(lock_a2a_entry(conn, key).await?),
+        None => None,
+    };
+    if let Some(entry_id) = entry_id {
+        let holder: Option<String> =
+            sqlx::query_scalar("select name from agents where entry_id = $1 and id <> $2")
+                .bind(entry_id)
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await?;
+        if let Some(holder) = holder {
+            return Err(StoreError::Conflict(format!(
+                "that entry is already the address of the agent {holder}"
+            )));
+        }
+    }
+    sqlx::query("update agents set entry_id = $2 where id = $1")
+        .bind(id)
+        .bind(entry_id)
+        .execute(conn)
+        .await
+        .map_err(|e| {
+            if is_unique_violation(&e) {
+                StoreError::Conflict("that entry is already an agent's address".into())
+            } else {
+                e.into()
+            }
+        })?;
+    Ok(())
+}
+
+/// The record of a change to `agent`, which is as it stands after it.
+fn changed(
+    ctx: &AuditContext,
+    event: &'static str,
+    agent: &Agent,
+    before: Option<&AgentRecord>,
+    now: OffsetDateTime,
+) -> AuditEvent {
+    let after = AgentRecord::from(agent);
+    change_event(ctx, event, target(agent), before, Some(&after), now)
+}
+
+/// `agent` in a record: as [`Who`] names it.
+fn target(agent: &Agent) -> Target {
+    let who = Who {
+        id: agent.id,
+        name: agent.name.to_string(),
+        agent: true,
+    };
+    who.target()
+}
+
+/// Records that `subject` got (`agent_access.granted`) or lost
+/// (`agent_access.taken`) a level on the agent.
+async fn record_access(
+    conn: &mut PgConnection,
+    ctx: &AuditContext,
+    event: &'static str,
+    agent: &AgentName,
+    level: AgentLevel,
+    subject: &Subject,
+) -> Result<()> {
+    let agent = read_agent(conn, agent).await?;
+    let details = match subject {
+        Subject::User(id) => {
+            let known = who(conn, &[*id]).await?;
+            let email = known.get(id).map(|who| &who.name);
+            json!({ "level": level.as_str(), "person": id, "email": email })
+        }
+        Subject::Group(group) => json!({ "level": level.as_str(), "group": group }),
+    };
+    let event = ctx
+        .event(event, Outcome::Success, OffsetDateTime::now_utc())
+        .with_target(target(&agent))
+        .with_details(details);
+    record(conn, &event).await?;
+    Ok(())
+}
+
 fn level(text: &str) -> Result<AgentLevel> {
     AgentLevel::parse(text).ok_or_else(|| bad_column("agent access level", text))
 }
@@ -180,6 +319,7 @@ impl Store {
         name: &AgentName,
         description: &str,
         created_by: Uuid,
+        ctx: &AuditContext,
     ) -> Result<Agent> {
         let mut errors = Vec::new();
         check_description(&mut errors, description);
@@ -222,6 +362,9 @@ impl Store {
         notify(&mut tx, ChangeKind::Users).await?;
         notify(&mut tx, ChangeKind::Agents).await?;
         let agent = read_agent(&mut tx, name).await?;
+        let now = OffsetDateTime::now_utc();
+        let event = changed(ctx, "agent.created", &agent, None, now);
+        record(&mut tx, &event).await?;
         tx.commit().await?;
         Ok(agent)
     }
@@ -241,27 +384,23 @@ impl Store {
             .collect()
     }
 
-    /// Changes the description; `None` keeps it.
-    pub async fn update_agent(&self, name: &AgentName, description: Option<&str>) -> Result<Agent> {
+    /// Changes the description, the A2A entry that is the agent's address
+    /// ([`Store::set_agent_link`]) or both, in one transaction; `None` keeps
+    /// one as it is. When either is refused, neither changes.
+    pub async fn update_agent(
+        &self,
+        name: &AgentName,
+        description: Option<&str>,
+        entry: Option<Option<&EntryKey>>,
+        ctx: &AuditContext,
+    ) -> Result<Agent> {
         let mut errors = Vec::new();
         if let Some(d) = description {
             check_description(&mut errors, d);
         }
         check(errors)?;
         let mut tx = self.pool.begin().await?;
-        let updated = sqlx::query(
-            "update agents set description = coalesce($2, description) where name = $1",
-        )
-        .bind(name.as_str())
-        .bind(description)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if updated == 0 {
-            return Err(StoreError::NotFound);
-        }
-        notify(&mut tx, ChangeKind::Agents).await?;
-        let agent = read_agent(&mut tx, name).await?;
+        let agent = change_agent(&mut tx, name, description, entry, ctx).await?;
         tx.commit().await?;
         Ok(agent)
     }
@@ -273,65 +412,37 @@ impl Store {
         &self,
         name: &AgentName,
         entry: Option<&EntryKey>,
+        ctx: &AuditContext,
     ) -> Result<Agent> {
-        let mut tx = self.pool.begin().await?;
-        // Users, then agents, then entries.
-        let id = lock_agent_user(&mut tx, name).await?;
-        sqlx::query("select id from agents where id = $1 for update")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        let entry_id = match entry {
-            Some(key) => Some(lock_a2a_entry(&mut tx, key).await?),
-            None => None,
-        };
-        if let Some(entry_id) = entry_id {
-            let holder: Option<String> =
-                sqlx::query_scalar("select name from agents where entry_id = $1 and id <> $2")
-                    .bind(entry_id)
-                    .bind(id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            if let Some(holder) = holder {
-                return Err(StoreError::Conflict(format!(
-                    "that entry is already the address of the agent {holder}"
-                )));
-            }
-        }
-        sqlx::query("update agents set entry_id = $2 where id = $1")
-            .bind(id)
-            .bind(entry_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| {
-                if is_unique_violation(&e) {
-                    StoreError::Conflict("that entry is already an agent's address".into())
-                } else {
-                    e.into()
-                }
-            })?;
-        notify(&mut tx, ChangeKind::Agents).await?;
-        let agent = read_agent(&mut tx, name).await?;
-        tx.commit().await?;
-        Ok(agent)
+        self.update_agent(name, None, Some(entry), ctx).await
     }
 
     /// Stops the agent, or lets it work again. Not offboarding, which is for
     /// people ([`Store::offboard`] refuses an agent).
-    pub async fn set_agent_disabled(&self, name: &AgentName, disabled: bool) -> Result<Agent> {
+    pub async fn set_agent_disabled(
+        &self,
+        name: &AgentName,
+        disabled: bool,
+        ctx: &AuditContext,
+    ) -> Result<Agent> {
         let mut tx = self.pool.begin().await?;
         let id = lock_agent_user(&mut tx, name).await?;
-        sqlx::query(
-            "update users set disabled_at = case when $2 then coalesce(disabled_at, now()) end \
-             where id = $1",
-        )
-        .bind(id)
-        .bind(disabled)
-        .execute(&mut *tx)
-        .await?;
+        let mut agent = read_agent(&mut tx, name).await?;
+        if agent.disabled == disabled {
+            return Ok(agent);
+        }
+        sqlx::query("update users set disabled_at = case when $2 then now() end where id = $1")
+            .bind(id)
+            .bind(disabled)
+            .execute(&mut *tx)
+            .await?;
+        let before = AgentRecord::from(&agent);
+        agent.disabled = disabled;
+        let event = disabling(disabled, "agent.disabled", "agent.enabled");
+        let now = OffsetDateTime::now_utc();
+        record(&mut tx, &changed(ctx, event, &agent, Some(&before), now)).await?;
         notify(&mut tx, ChangeKind::Users).await?;
         notify(&mut tx, ChangeKind::Agents).await?;
-        let agent = read_agent(&mut tx, name).await?;
         tx.commit().await?;
         Ok(agent)
     }
@@ -345,6 +456,7 @@ impl Store {
         level: AgentLevel,
         subject: &Subject,
         granted_by: Uuid,
+        ctx: &AuditContext,
     ) -> Result<()> {
         let mut errors = Vec::new();
         let mut people = vec![granted_by];
@@ -404,6 +516,7 @@ impl Store {
         .await?
         .rows_affected();
         if added > 0 {
+            record_access(&mut tx, ctx, "agent_access.granted", name, level, subject).await?;
             notify(&mut tx, ChangeKind::Agents).await?;
         }
         tx.commit().await?;
@@ -416,6 +529,7 @@ impl Store {
         name: &AgentName,
         level: AgentLevel,
         subject: &Subject,
+        ctx: &AuditContext,
     ) -> Result<()> {
         let (user, group) = match subject {
             Subject::User(user) => (Some(*user), None),
@@ -439,6 +553,7 @@ impl Store {
         .await?
         .rows_affected();
         if removed > 0 {
+            record_access(&mut tx, ctx, "agent_access.taken", name, level, subject).await?;
             notify(&mut tx, ChangeKind::Agents).await?;
         }
         tx.commit().await?;

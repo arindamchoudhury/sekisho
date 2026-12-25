@@ -49,23 +49,23 @@ call](agents.md#what-an-agent-may-call)). An admin who
 clears the link (or a Manager of the agent) makes the entry callable by anyone
 who can use its environments again ([the A2A link](agents.md#the-a2a-link)).
 
-Each request to an agent that Sekisho lets through, linked or not, is one
-event in the server's log with target `audit` and action `a2a.call`, naming
-the caller, whether it is a person or an agent, the key's ID if a key made the
-call (`none` otherwise), the environment, the agent called and the Sekisho
-agent it is the address of (empty when it is nobody's). It is one event per
-request to the agent, not per call: a `sekisho_ask_<agent>` tool call sends
-the message and may then send more requests for the task, each its own event.
-The event is written when the request has passed every check and is about to
-be passed on, so a refused request gets
-none: it is [recorded](audit.md) as a refusal instead. No token or secret is
-in it.
+Each request to an agent that Sekisho lets through, linked or not, is [kept in
+the database](audit.md#mcp-and-agent-calls): one record when it is let
+through, the same whether it came by the agent's address or from a tool, and
+an `agent.call_ended` event when it ends, with the agent's status if it
+answered. It is one record per request to the agent, not per call: a
+`sekisho_ask_<agent>` tool call sends the message and may then send more
+requests for the task, each its own record. The record is made when the
+request has passed every check and is about to be passed on, so a refused
+request gets none: it is [recorded](audit.md) as a refusal instead. Nothing
+that was asked or answered is kept, and no token or secret. Fetching the card
+isn't recorded.
 
-Each of those requests is also [kept in the
-database](audit.md#mcp-and-agent-calls): one record when it is let through,
-the same whether it came by the agent's address or from a tool, and an
-`agent.call_ended` event when it ends, with the agent's status if it answered.
-Nothing that was asked or answered is kept. Fetching the card isn't recorded.
+At its `debug` level the server's log also has a line for each of those
+requests, with target `audit` and action `a2a.call`, naming the caller, whether
+it is a person or an agent, the key's ID if a key made the call (`none`
+otherwise), the environment, the agent called and the Sekisho agent it is the
+address of (empty when it is nobody's).
 
 ### The card Sekisho serves
 

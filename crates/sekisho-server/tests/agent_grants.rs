@@ -4,7 +4,6 @@
 
 mod common;
 
-use common::audit::Audit;
 use common::*;
 use sekisho_catalog::model::{
     CheckedEntry, EntrySpec, McpRuntime, McpServerSpec, ServerInstructions, SignIn,
@@ -160,7 +159,13 @@ impl World {
     async fn probe(&self, tools: &[ToolDef]) {
         self.app
             .store
-            .record_probe(self.alpha, URL, tools, OffsetDateTime::now_utc())
+            .record_probe(
+                self.alpha,
+                URL,
+                tools,
+                OffsetDateTime::now_utc(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -466,9 +471,8 @@ async fn a_changed_definition_shows_as_stale_until_approved_again() {
 }
 
 #[tokio::test]
-async fn requests_and_decisions_are_audited_without_secrets() {
+async fn requests_and_decisions_are_recorded_without_secrets() {
     let w = world().await;
-    let (audit, _guard) = Audit::capture();
     w.ask(&w.ada.1, &["wipe", "save"]).await;
     w.decide(&w.owen.1, "wipe", "approve").await;
     w.decide(&w.owen.1, "save", "refuse").await;
@@ -481,14 +485,11 @@ async fn requests_and_decisions_are_audited_without_secrets() {
         ("tool_grant.refused", 1),
         ("tool_grant.revoked", 1),
     ] {
-        assert_eq!(
-            audit.of(action).len(),
-            count,
-            "{action}: {:?}",
-            audit.events()
-        );
+        let rows = w.app.events(action).await;
+        assert_eq!(rows.len(), count, "{action}: {rows:?}");
     }
-    let text = format!("{:?}", audit.events());
+    let rows = w.app.audit_rows().await;
+    let text: String = rows.iter().map(|row| row.text.as_str()).collect();
     for secret in [
         "sek_",
         "Bearer",
@@ -589,9 +590,17 @@ async fn an_approval_past_a_keys_limits_is_recorded() {
     let name = AgentName::parse("bot").unwrap();
     let env = EnvName::parse("team").unwrap();
     let bots = GroupName::parse("bots").unwrap();
-    w.app.store.create_group(&bots).await.unwrap();
+    w.app
+        .store
+        .create_group(&bots, &AuditContext::system())
+        .await
+        .unwrap();
     let bot = w.app.store.agent(&name).await.unwrap();
-    w.app.store.add_member(&bots, &bot.id).await.unwrap();
+    w.app
+        .store
+        .add_member(&bots, &bot.id, &AuditContext::system())
+        .await
+        .unwrap();
     let put = w
         .app
         .admin(
@@ -615,6 +624,7 @@ async fn an_approval_past_a_keys_limits_is_recorded() {
             w.ada.0,
             "bot-key",
             now + time::Duration::days(30),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -632,7 +642,14 @@ async fn an_approval_past_a_keys_limits_is_recorded() {
     };
     w.app
         .store
-        .request_grants(&name, &alpha, &writers, w.ada.0, now)
+        .request_grants(
+            &name,
+            &alpha,
+            &writers,
+            w.ada.0,
+            now,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let mut refused = None;
@@ -640,7 +657,15 @@ async fn an_approval_past_a_keys_limits_is_recorded() {
         let approved = w
             .app
             .store
-            .approve_grant(&name, &alpha, writer, w.owen.0, false, now)
+            .approve_grant(
+                &name,
+                &alpha,
+                writer,
+                w.owen.0,
+                false,
+                now,
+                &AuditContext::system(),
+            )
             .await;
         if approved.is_err() {
             refused = Some(writer);
@@ -648,12 +673,13 @@ async fn an_approval_past_a_keys_limits_is_recorded() {
         }
     }
     let writer = refused.expect("one approval is past the cap");
-    assert!(w.app.records_but_sessions().await.is_empty());
+    assert!(w.app.records_but_changes().await.is_empty());
+    let approved = w.app.events("tool_grant.approved").await.len();
 
     let reply = w.decide(&w.owen.1, writer, "approve").await;
     assert_eq!(reply.status, 422, "{}", reply.text);
     assert_eq!(fields(&reply), ["tool"]);
-    let rows = w.app.records_but_sessions().await;
+    let rows = w.app.records_but_changes().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let row = &rows[0];
     assert_eq!(row.event, "access.refused");
@@ -665,4 +691,7 @@ async fn an_approval_past_a_keys_limits_is_recorded() {
     assert!(row.credential_id.is_some());
     assert_eq!(row.route.as_deref(), Some("api"));
     assert!(!row.text.contains(w.owen.1.as_str()), "{}", row.text);
+    // What was refused is not a change.
+    let now_approved = w.app.events("tool_grant.approved").await.len();
+    assert_eq!(now_approved, approved);
 }
