@@ -15,6 +15,7 @@ use sekisho_catalog::tree::TreeFile;
 use sekisho_cli::commands::{CheckArgs, Context, check};
 use sekisho_cli::config::{Dirs, ServerUrl, Vars};
 use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
+use sekisho_core::audit::AuditContext;
 use sekisho_store::{NewSource, SyncFound, SyncOutcome, SyncRecord};
 use sekisho_testkit::people::{person, session_token};
 use serde_json::Value;
@@ -215,6 +216,7 @@ async fn sync_team(h: &Harness, actor: uuid::Uuid) {
                 }),
             },
             now + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

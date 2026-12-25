@@ -11,14 +11,17 @@ use axum::http::{StatusCode, header};
 use axum::routing::get;
 use common::app::*;
 use sekisho_auth::McpSignIn;
+use sekisho_auth::clients::{ClientKind, kind_of};
 use sekisho_auth::connect::EnvironmentServers;
 use sekisho_auth::consent::{ConsentServer, ConsentServers};
+use sekisho_auth::dex::DexIdentity;
 use sekisho_catalog::environment::McpServerUse;
 use sekisho_catalog::model::{
     CheckedEntry, ConfigField, ConfigTarget, EntrySpec, McpRuntime, McpServerSpec,
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{PublicKey, SessionClaims, verify_for_resource};
 use sekisho_hooks::cache::AuthCache;
@@ -26,6 +29,7 @@ use sekisho_store::{
     EnvironmentSpec, FoundEntry, McpSettings, NewSource, StoreError, SyncFound, SyncOutcome,
     SyncRecord,
 };
+use sekisho_testkit::audit::AuditRow;
 use serde_json::{Value, json};
 use time::Duration;
 use url::Url;
@@ -45,7 +49,10 @@ async fn environment(t: &T, owner: Uuid, name: &str, group: &str) {
         access_groups: vec![group.to_owned()],
         ..EnvironmentSpec::new(EnvName::parse(name).unwrap())
     };
-    t.store.upsert_environment(spec, owner).await.unwrap();
+    t.store
+        .upsert_environment(spec, owner, &AuditContext::system())
+        .await
+        .unwrap();
 }
 
 /// Sekisho with the gateway at its own origin, Ada known, `dev` hers to use
@@ -572,7 +579,7 @@ async fn an_unknown_environment_looks_like_one_that_is_not_yours() {
         let approved = decide(&t, &page, "approve", &token).await;
         assert_eq!(approved.status, StatusCode::FORBIDDEN, "{env}");
         // The application can still be told.
-        let denied = decide(&t, &page, "deny", &token).await;
+        let denied = decide(&t, &page, "leave", &token).await;
         assert_eq!(query(&denied.location())["error"], "access_denied");
     }
     assert_eq!(pages[0], pages[1]);
@@ -597,7 +604,7 @@ async fn losing_access_ends_it_at_the_exchange_and_at_a_refresh() {
     // Both are recorded: the code's, which made no session, and the
     // refresh's, with its session.
     let session = claims(&t, &first.access, &resource("dev")).await.sid;
-    let rows = t.audit_rows().await;
+    let rows = t.refusals().await;
     let seen: Vec<_> = rows
         .iter()
         .map(|r| {
@@ -697,11 +704,17 @@ async fn keyed_server(t: &T, owner: Uuid) {
                 }),
             },
             now + Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
+    environment_with_keyed(t, owner, "github/eng").await;
+}
+
+/// `dev`, with that server, for `group`.
+async fn environment_with_keyed(t: &T, owner: Uuid, group: &str) {
     let spec = EnvironmentSpec {
-        access_groups: vec!["github/eng".to_owned()],
+        access_groups: vec![group.to_owned()],
         mcp_servers: vec![McpServerUse {
             server: EntryRef::parse("keyed").unwrap(),
             tools: None,
@@ -709,7 +722,10 @@ async fn keyed_server(t: &T, owner: Uuid) {
         }],
         ..EnvironmentSpec::new(EnvName::parse("dev").unwrap())
     };
-    t.store.upsert_environment(spec, owner).await.unwrap();
+    t.store
+        .upsert_environment(spec, owner, &AuditContext::system())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -774,4 +790,297 @@ async fn a_person_connects_a_server_while_approving_and_comes_back() {
     let tokens = redeem(&t, &code, &page.verifier, &[&resource]).await;
     let access = tokens.json()["access_token"].as_str().unwrap().to_owned();
     assert_eq!(claims(&t, &access, &resource).await.aud, resource);
+}
+
+/// The one record of `event` written since the last look.
+async fn only(t: &T, event: &str) -> AuditRow {
+    let mut rows = t.fresh(event).await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    rows.remove(0)
+}
+
+#[tokio::test]
+async fn a_consent_in_another_browser_names_nobody() {
+    let (t, _) = world().await;
+    let resource = resource("dev");
+    let page = to_consent(&t, &Ask::tool(&[&resource])).await;
+    for cookies in ["", "__Host-sekisho_consent=zq-other"] {
+        let shown = t.get_with(&page.path, cookies).await;
+        assert_eq!(shown.status, StatusCode::BAD_REQUEST);
+    }
+    let row = only(&t, "account.client_denied").await;
+    assert_eq!(row.count, 2);
+    assert_eq!(row.reason.as_deref(), Some("other_browser"));
+    assert_eq!((row.actor_kind.as_str(), row.actor_id), ("anonymous", None));
+    assert_eq!(row.target_kind.as_deref(), Some("client"));
+    assert_eq!(row.target_id.as_deref(), Some(TOOL));
+    assert_eq!(row.environment_name.as_deref(), Some("dev"));
+    assert!(!row.text.contains("ada@example.com"), "{}", row.text);
+
+    // Nothing is known of a page that ran out.
+    t.advance(Duration::minutes(11));
+    show(&t, &page).await;
+    let row = only(&t, "account.client_denied").await;
+    assert_eq!(row.reason.as_deref(), Some("expired"));
+    assert_eq!((row.actor_kind.as_str(), row.actor_id), ("anonymous", None));
+    assert_eq!(row.target_id, None);
+    let id = page.path.rsplit('/').next().unwrap();
+    assert_hidden(&t, &[id, &page.cookies, "zq-other"]).await;
+}
+
+#[tokio::test]
+async fn deny_cancel_and_leave_differ() {
+    let (mut t, user) = world().await;
+    with_servers(&mut t);
+    t.audit_rows().await;
+    let dev = resource("dev");
+
+    // *Deny*, and *Cancel* once approved.
+    let page = to_consent(&t, &Ask::tool(&[&dev])).await;
+    let token = csrf(&show(&t, &page).await.text());
+    decide(&t, &page, "deny", &token).await;
+    let denied = only(&t, "account.client_denied").await;
+    let page = to_consent(&t, &Ask::tool(&[&dev])).await;
+    let token = csrf(&show(&t, &page).await.text());
+    decide(&t, &page, "approve", &token).await;
+    let back = decide(&t, &page, "deny", &token).await;
+    assert_eq!(query(&back.location())["error"], "access_denied");
+    let cancelled = only(&t, "account.client_denied").await;
+    let known = json!({"registered": "tool", "redirect_uri": CALLBACK});
+    for (row, reason) in [(&denied, "denied"), (&cancelled, "cancelled")] {
+        assert_eq!(row.outcome, "failure");
+        assert_eq!(row.reason.as_deref(), Some(reason));
+        assert_eq!(row.route.as_deref(), Some("oauth"));
+        assert_eq!(row.actor_id, Some(user));
+        assert_eq!(row.actor_name.as_deref(), Some("ada@example.com"));
+        assert_eq!(row.target_id.as_deref(), Some(TOOL));
+        assert_eq!(row.environment_name.as_deref(), Some("dev"));
+        assert_eq!(details(row), known);
+    }
+
+    // No access is the refusal; leaving its page adds nothing.
+    let other = resource("other");
+    let page = to_consent(&t, &Ask::tool(&[&other])).await;
+    let shown = show(&t, &page).await;
+    assert_eq!(shown.status, StatusCode::FORBIDDEN);
+    assert!(shown.text().contains("value=\"leave\""), "{}", shown.text());
+    let row = only(&t, "account.client_denied").await;
+    assert_eq!(row.reason.as_deref(), Some("no_access"));
+    assert_eq!(row.actor_id, Some(user));
+    assert_eq!(row.environment_name.as_deref(), Some("other"));
+    let back = decide(&t, &page, "leave", &csrf(&shown.text())).await;
+    assert_eq!(query(&back.location())["error"], "access_denied");
+    assert!(t.fresh("account.client_denied").await.is_empty());
+
+    // Whoever got access meanwhile says no to the client itself.
+    let page = to_consent(&t, &Ask::tool(&[&other])).await;
+    let shown = show(&t, &page).await;
+    only(&t, "account.client_denied").await;
+    environment(&t, user, "other", "github/eng").await;
+    decide(&t, &page, "leave", &csrf(&shown.text())).await;
+    let row = only(&t, "account.client_denied").await;
+    assert_eq!(row.reason.as_deref(), Some("denied"));
+
+    // The page's own form is asked for; without it nothing is decided.
+    let page = to_consent(&t, &Ask::tool(&[&dev])).await;
+    decide(&t, &page, "deny", "zq-guess").await;
+    assert!(t.fresh("account.client_denied").await.is_empty());
+}
+
+/// Approving says how the client registered, for each way there is.
+#[tokio::test]
+async fn an_approval_says_how_the_client_registered() {
+    let (mut t, user) = world().await;
+    t.state.mcp = Arc::new(McpSignIn::new(Vec::new(), true));
+    t.app = sekisho_auth::router(t.state.clone());
+    let document = document(json!([CALLBACK])).await;
+    let registered = t
+        .store
+        .register_oauth_client(
+            "Editor",
+            &[CALLBACK.to_owned()],
+            t.now(),
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+    let dev = resource("dev");
+    for (client, kind) in [
+        (TOOL, ClientKind::Tool),
+        (document.as_str(), ClientKind::MetadataDocument),
+        (registered.as_str(), ClientKind::Registered),
+    ] {
+        let ask = Ask {
+            client,
+            redirect: CALLBACK,
+            resources: &[&dev],
+        };
+        let page = to_consent(&t, &ask).await;
+        approve(&t, &page).await;
+        let row = only(&t, "account.client_approved").await;
+        assert_eq!(row.outcome, "success");
+        assert_eq!(row.reason, None);
+        assert_eq!(row.actor_id, Some(user));
+        assert_eq!(row.target_kind.as_deref(), Some("client"));
+        assert_eq!(row.target_id.as_deref(), Some(client));
+        assert!(row.target_name.is_some());
+        assert_eq!(row.environment_name.as_deref(), Some("dev"));
+        assert_eq!(
+            details(&row),
+            json!({"registered": kind.as_str(), "redirect_uri": CALLBACK})
+        );
+        assert_eq!(kind_of(client), kind);
+    }
+    // The CLI asks for no approval: its session is for no environment.
+    assert_eq!(kind_of(CLI), ClientKind::Cli);
+}
+
+/// Ada, and a server in `dev` that takes each person's header.
+async fn keyed_world() -> (T, Uuid) {
+    let (mut t, user) = world().await;
+    keyed_server(&t, user).await;
+    t.state.consent_servers = Arc::new(EnvironmentServers(t.state.connections.clone()));
+    t.app = sekisho_auth::router(t.state.clone());
+    t.audit_rows().await;
+    (t, user)
+}
+
+/// A connect link of `user`'s to that server: its path, and its secret.
+async fn link(t: &T, user: Uuid) -> (String, String) {
+    let env = EnvName::parse("dev").unwrap();
+    let (url, _) = sekisho_mcp::connect_link(&t.state.connections, user, &env, "keyed", None)
+        .await
+        .unwrap();
+    let path = url.path().to_owned();
+    let token = path.rsplit('/').next().unwrap().to_owned();
+    (path, token)
+}
+
+/// Opens the link and signs in to Dex as `who`.
+async fn open(t: &T, path: &str, who: DexIdentity) -> Reply {
+    let to_dex = t.get_with(path, "").await;
+    assert_eq!(to_dex.status, StatusCode::FOUND, "{}", to_dex.text());
+    t.back_from_dex(&to_dex.location(), who, &to_dex.cookies())
+        .await
+}
+
+fn keyed() -> Value {
+    json!({"server": "keyed@tools", "url": "https://keyed.example.com/mcp"})
+}
+
+#[tokio::test]
+async fn a_link_opened_by_someone_else_names_both() {
+    let (t, ada_id) = keyed_world().await;
+    let (path, token) = link(&t, ada_id).await;
+    let reply = open(&t, &path, person("github-bob", "bob@example.com", &["eng"])).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.text());
+
+    let row = only(&t, "account.connect_refused").await;
+    assert_eq!(row.outcome, "failure");
+    assert_eq!(row.reason.as_deref(), Some("wrong_person"));
+    assert_eq!(row.actor_name.as_deref(), Some("bob@example.com"));
+    assert_eq!(row.target_kind.as_deref(), Some("person"));
+    assert_eq!(row.target_id, Some(ada_id.to_string()));
+    assert_eq!(row.target_name.as_deref(), Some("ada@example.com"));
+    assert_eq!(details(&row), keyed());
+
+    // Used up: whoever comes back with it now is nobody known.
+    t.get_with(&path, "").await;
+    let row = only(&t, "account.connect_refused").await;
+    assert_eq!(row.reason.as_deref(), Some("expired"));
+    assert_eq!(
+        (row.actor_kind.as_str(), row.target_id),
+        ("anonymous", None)
+    );
+    assert!(!row.text.contains(&token), "{}", row.text);
+}
+
+/// Two people's links opened by one other person are two records.
+#[tokio::test]
+async fn refusals_about_two_people_are_two_rows() {
+    let (t, ada_id) = keyed_world().await;
+    let bob = person("github-bob", "bob@example.com", &["eng"]);
+    let bob_id = t.user_of(&t.session(bob).await.access).await;
+    for user in [ada_id, bob_id] {
+        for _ in 0..2 {
+            let (path, _) = link(&t, user).await;
+            open(&t, &path, person("github-eve", "eve@example.com", &["eng"])).await;
+        }
+    }
+    let rows = t.fresh("account.connect_refused").await;
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| (r.target_id.clone().unwrap(), r.count))
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    for user in [ada_id, bob_id] {
+        assert!(seen.contains(&(user.to_string(), 2)), "{seen:?}");
+    }
+}
+
+/// The header form's ways to end, each with the person and the server.
+#[tokio::test]
+async fn each_refused_header_has_its_reason() {
+    let (t, ada_id) = keyed_world().await;
+    let mut hidden = Vec::new();
+
+    // Dex sent back a browser that doesn't hold the link.
+    let (path, token) = link(&t, ada_id).await;
+    let to_dex = t.get_with(&path, "").await;
+    let sign_in = to_dex
+        .cookies()
+        .split("; ")
+        .filter(|c| !c.contains("sekisho_link"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    t.back_from_dex(&to_dex.location(), ada(), &sign_in).await;
+    hidden.push(token);
+    let row = only(&t, "account.connect_refused").await;
+    assert_eq!(row.reason.as_deref(), Some("other_browser"));
+    assert_eq!(details(&row), keyed());
+
+    // Another browser has the form's address, but not its cookie.
+    let (path, token) = link(&t, ada_id).await;
+    let to_form = open(&t, &path, ada()).await;
+    let form_path = local_path(&to_form.location());
+    let cookies = to_form.cookies();
+    t.get_with(&form_path, "").await;
+    let row = only(&t, "account.connect_refused").await;
+    assert_eq!(row.reason.as_deref(), Some("expired"));
+    assert_eq!(
+        (row.actor_kind.as_str(), row.target_id),
+        ("anonymous", None)
+    );
+
+    // A bad form and a bad value change nothing, and say nothing.
+    let form = t.get_with(&form_path, &cookies).await.text();
+    for fields in [
+        [("csrf", "zq-guess"), ("value", "zq-value")],
+        [("csrf", &csrf(&form)), ("value", "")],
+    ] {
+        t.post_form_with(&form_path, &fields, &cookies).await;
+    }
+    assert!(t.fresh("account.connect_refused").await.is_empty());
+
+    // The environment is no longer hers.
+    environment_with_keyed(&t, ada_id, "github/ops").await;
+    let fields = [("csrf", &*csrf(&form)), ("value", "zq-value")];
+    t.post_form_with(&form_path, &fields, &cookies).await;
+    let row = only(&t, "account.connect_refused").await;
+    assert_eq!(row.reason.as_deref(), Some("not_found"));
+    assert_eq!(row.actor_id, Some(ada_id));
+    assert_eq!(row.target_id, Some(ada_id.to_string()));
+    assert_eq!(details(&row), keyed());
+
+    // Then it works, once.
+    environment_with_keyed(&t, ada_id, "github/eng").await;
+    let saved = t.post_form_with(&form_path, &fields, &cookies).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+    let row = only(&t, "account.connected").await;
+    assert_eq!(row.actor_id, Some(ada_id));
+    assert_eq!(row.target_id, Some(ada_id.to_string()));
+    hidden.extend([token, "zq-".into(), cookies]);
+    for secret in &hidden {
+        assert!(!row.text.contains(secret.as_str()), "{}", row.text);
+    }
 }

@@ -16,6 +16,9 @@ pub struct AuditRow {
     pub credential_kind: Option<String>,
     pub credential_id: Option<String>,
     pub environment_name: Option<String>,
+    pub target_kind: Option<String>,
+    pub target_id: Option<String>,
+    pub target_name: Option<String>,
     pub client_address: Option<String>,
     pub request_id: Option<String>,
     pub route: Option<String>,
@@ -30,7 +33,8 @@ pub struct AuditRow {
 pub async fn rows(pool: &PgPool) -> Vec<AuditRow> {
     let rows = sqlx::query(
         "select event, reason, outcome, actor_kind, actor_id, actor_name, on_behalf_of_id, \
-         credential_kind, credential_id, environment_name, host(client_address) as client_address, \
+         credential_kind, credential_id, environment_name, target_kind, target_id, target_name, \
+         host(client_address) as client_address, \
          request_id, route, details::text as details, count, row_to_json(a)::text as text \
          from audit_events a order by occurred_at, id",
     )
@@ -49,6 +53,9 @@ pub async fn rows(pool: &PgPool) -> Vec<AuditRow> {
             credential_kind: row.get("credential_kind"),
             credential_id: row.get("credential_id"),
             environment_name: row.get("environment_name"),
+            target_kind: row.get("target_kind"),
+            target_id: row.get("target_id"),
+            target_name: row.get("target_name"),
             client_address: row.get("client_address"),
             request_id: row.get("request_id"),
             route: row.get("route"),
@@ -57,6 +64,13 @@ pub async fn rows(pool: &PgPool) -> Vec<AuditRow> {
             text: row.get("text"),
         })
         .collect()
+}
+
+/// [`rows`], but for those of the sessions a test itself opens and ends.
+pub async fn rows_but_sessions(pool: &PgPool) -> Vec<AuditRow> {
+    let mut rows = rows(pool).await;
+    rows.retain(|row| !row.event.starts_with("session."));
+    rows
 }
 
 /// One row of `tool_calls`: an MCP tool call or an agent call.

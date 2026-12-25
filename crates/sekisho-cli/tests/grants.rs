@@ -20,6 +20,7 @@ use sekisho_cli::config::{Dirs, ServerUrl, Vars};
 use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
 use sekisho_cli::output::Exit;
 use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::{
     EntryKey, EnvironmentSpec, FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord, ToolDef,
@@ -142,6 +143,7 @@ async fn world(h: &Harness, admin: Uuid, owner: Uuid, manager: Uuid) {
                 }),
             },
             now + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -159,7 +161,10 @@ async fn world(h: &Harness, admin: Uuid, owner: Uuid, manager: Uuid) {
         scopes: None,
     }];
     spec.owner = Some(admin);
-    h.store.upsert_environment(spec, admin).await.unwrap();
+    h.store
+        .upsert_environment(spec, admin, &AuditContext::system())
+        .await
+        .unwrap();
     // The probe's claim names the entry's ID; then it records what it saw.
     let due = h
         .store

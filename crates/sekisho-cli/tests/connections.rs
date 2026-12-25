@@ -22,6 +22,7 @@ use sekisho_cli::commands::{
 use sekisho_cli::config::{Dirs, ServerUrl, Vars};
 use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
 use sekisho_cli::output::Exit;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_core::secret::Secret;
 use sekisho_store::{
@@ -158,6 +159,7 @@ async fn world(h: &Harness, actor: Uuid) {
                 }),
             },
             now + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -171,7 +173,10 @@ async fn world(h: &Harness, actor: Uuid) {
         })
         .into();
     spec.owner = Some(actor);
-    h.store.upsert_environment(spec, actor).await.unwrap();
+    h.store
+        .upsert_environment(spec, actor, &AuditContext::system())
+        .await
+        .unwrap();
 }
 
 /// Connects `keyed` for `user` as Sekisho's own form would.
@@ -211,6 +216,7 @@ async fn connect_keyed(h: &Harness, user: Uuid) {
                 issued_by: None,
             },
             generation,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

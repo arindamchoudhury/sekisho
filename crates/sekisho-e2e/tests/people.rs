@@ -204,6 +204,54 @@ async fn a_local_account_signs_in_and_reaches_the_gateway() {
     );
 }
 
+/// Dex shows its own page again after a wrong password and tells Sekisho
+/// nothing, so only the sign-in that worked is recorded. A Dex that starts
+/// reporting it fails here, and docs/audit.md changes with it.
+#[tokio::test]
+#[ignore]
+async fn a_wrong_password_at_dex_is_no_failed_sign_in() {
+    let known: Vec<Value> = audit_rows("event", "auth.failed");
+    let address = email("mistyped");
+    let (id, password) = invite(&admin_token().await, &address, &[GROUP]).await;
+    let refused = try_sign_in(&address, "not the password")
+        .await
+        .expect_err("a wrong password");
+    assert_eq!(refused, "Dex refused the password");
+    sign_in(&address, &password).await;
+    let of_theirs = |event: &str| {
+        let mut rows = audit_rows("actor_id", &id.to_string());
+        rows.retain(|row| row["event"] == event);
+        rows
+    };
+    let signed_in = of_theirs("auth.succeeded");
+    assert_eq!(signed_in.len(), 1, "{signed_in:#?}");
+    assert_eq!(signed_in[0]["details"]["connector"], "local");
+    assert_eq!(signed_in[0]["details"]["flow"], "code");
+    assert_eq!(of_theirs("session.opened").len(), 1);
+
+    // An answer to no sign-in is recorded, and once it is there, so would be
+    // anything that failed before it.
+    let stray = http()
+        .get(format!("{ADMIN}/oauth/callback?state=nobody-asked&code=x"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stray.status(), StatusCode::BAD_REQUEST);
+    let start = Instant::now();
+    let failed = loop {
+        let mut rows = audit_rows("event", "auth.failed");
+        rows.retain(|row| known.iter().all(|k| k["id"] != row["id"]));
+        if !rows.is_empty() {
+            break rows;
+        }
+        assert!(start.elapsed() < Duration::from_secs(90), "no record");
+        sleep(Duration::from_secs(1)).await;
+    };
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert_eq!(failed[0]["reason"], "expired");
+    assert_eq!(failed[0]["count"], 1);
+}
+
 #[tokio::test]
 #[ignore]
 async fn the_device_flow_signs_in() {

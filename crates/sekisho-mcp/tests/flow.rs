@@ -4,10 +4,14 @@ mod common;
 #[path = "common/world.rs"]
 mod world;
 
+use sekisho_core::audit::{Actor, AuditContext, REASONS};
 use sekisho_core::secret::Secret;
 use sekisho_mcp::flow::{self, Answer};
 use sekisho_mcp::{ConnectError, Upstream, upstream_token};
+use sekisho_store::audit::AuditWriter;
+use sekisho_testkit::audit::AuditRow;
 use sekisho_testkit::upstream_oauth::Refusal;
+use serde_json::{Value, json};
 use world::{env, world};
 
 const A: &str = "/mcp/a/auth-oauth/scope-read";
@@ -33,16 +37,27 @@ async fn connecting_gets_a_token_the_server_takes() {
         query["redirect_uri"],
         "http://sekisho.test/connect/callback"
     );
-    flow::finish(&w.state, &answer, Some(&started.browser))
-        .await
-        .unwrap();
+    flow::finish(
+        &w.state,
+        &answer,
+        Some(&started.browser),
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     let token = token(&w).await.unwrap();
     assert!(matches!(
         w.oauth.check(&token, &format!("{}{A}", w.mock), &[]),
         Ok(())
     ));
     // The state works once.
-    let again = flow::finish(&w.state, &answer, Some(&started.browser)).await;
+    let again = flow::finish(
+        &w.state,
+        &answer,
+        Some(&started.browser),
+        &AuditContext::system(),
+    )
+    .await;
     assert!(matches!(again, Err(ConnectError::Gone)), "{again:?}");
 }
 
@@ -61,18 +76,28 @@ async fn another_browser_or_a_wrong_issuer_is_refused() {
         let (started, mut answer) = w.authorize("a").await;
         let mut cookie = Some(started.browser.clone());
         change(&mut answer, &mut cookie);
-        flow::finish(&w.state, &answer, cookie.as_deref())
-            .await
-            .unwrap_err();
+        flow::finish(
+            &w.state,
+            &answer,
+            cookie.as_deref(),
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(token(&w).await, None);
     }
     // After a mismatch nothing of the answer is shown, not even its error.
     let (started, mut answer) = w.authorize("a").await;
     answer.iss = Some("https://evil.example.com".into());
     answer.error = Some("secret-detail".into());
-    let refused = flow::finish(&w.state, &answer, Some(&started.browser))
-        .await
-        .unwrap_err();
+    let refused = flow::finish(
+        &w.state,
+        &answer,
+        Some(&started.browser),
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap_err();
     assert!(!refused.to_string().contains("secret-detail"), "{refused}");
 }
 
@@ -82,10 +107,15 @@ async fn a_token_beyond_the_cap_is_revoked_and_not_kept() {
         s.oauth_scopes = Some(vec!["read".into()]);
     };
     let w = world(vec![("a", A.into(), &capped)], true).await;
-    w.control(serde_json::json!({ "grantScope": "read admin" }))
-        .await;
+    w.control(json!({ "grantScope": "read admin" })).await;
     let (started, answer) = w.authorize("a").await;
-    let refused = flow::finish(&w.state, &answer, Some(&started.browser)).await;
+    let refused = flow::finish(
+        &w.state,
+        &answer,
+        Some(&started.browser),
+        &AuditContext::system(),
+    )
+    .await;
     assert!(
         matches!(&refused, Err(ConnectError::BeyondCap(b)) if b.refused == ["admin"]),
         "{refused:?}"
@@ -129,6 +159,7 @@ async fn an_admins_client_goes_only_to_its_issuer() {
         &link,
         sekisho_core::keys::hash_secret(token),
         None,
+        &AuditContext::system(),
     )
     .await
     .unwrap_err();
@@ -156,6 +187,7 @@ async fn a_private_authorization_server_needs_the_sources_permission() {
         &link,
         sekisho_core::keys::hash_secret(token),
         None,
+        &AuditContext::system(),
     )
     .await
     .unwrap_err();
@@ -194,11 +226,11 @@ fn sekishos_own_documents_list_the_refresh_grant() {
     ] {
         assert_eq!(
             document["grant_types"],
-            serde_json::json!(["authorization_code", "refresh_token"])
+            json!(["authorization_code", "refresh_token"])
         );
         assert_eq!(
             document["redirect_uris"],
-            serde_json::json!(["https://sekisho.example.com/connect/callback"])
+            json!(["https://sekisho.example.com/connect/callback"])
         );
     }
     assert_eq!(
@@ -219,8 +251,7 @@ async fn two_entries_at_one_url_keep_their_connections_apart() {
         true,
     )
     .await;
-    w.control(serde_json::json!({ "grantScope": "write" }))
-        .await;
+    w.control(json!({ "grantScope": "write" })).await;
     w.connect("a").await;
     let a = w.key("a").await;
     assert!(
@@ -267,6 +298,7 @@ async fn two_entries_at_one_url_keep_their_connections_apart() {
         &link,
         sekisho_core::keys::hash_secret(token),
         None,
+        &AuditContext::system(),
     )
     .await
     .unwrap();
@@ -276,4 +308,159 @@ async fn two_entries_at_one_url_keep_their_connections_apart() {
         !query.get("scope").is_some_and(|s| s.contains("write")),
         "{query:?}"
     );
+}
+
+/// The refusals recorded so far, oldest first.
+async fn refused(w: &world::World, audit: &AuditWriter) -> Vec<AuditRow> {
+    audit.flush().await;
+    let mut rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    rows.retain(|row| row.event == "account.connect_refused");
+    for row in &rows {
+        assert_eq!(row.outcome, "failure");
+        assert!(REASONS.contains(&row.reason.as_deref().unwrap()));
+    }
+    rows
+}
+
+fn details(row: &AuditRow) -> Value {
+    serde_json::from_str(&row.details).unwrap()
+}
+
+/// A server can't keep its own refusal out of the records with a scope the
+/// database wouldn't take.
+#[tokio::test]
+async fn a_scope_with_a_nul_is_still_recorded() {
+    let capped = |s: &mut sekisho_catalog::model::McpServerSpec| {
+        s.oauth_scopes = Some(vec!["read".into()]);
+    };
+    let mut w = world(vec![("a", A.into(), &capped)], true).await;
+    let audit = AuditWriter::start((*w.store).clone(), 100).0;
+    w.state = w.state.clone().with_audit(audit.clone());
+    w.control(json!({ "grantScope": "read ad\u{0}min" })).await;
+    let (started, answer) = w.authorize("a").await;
+    let nobody = AuditContext::system().acting(Actor::anonymous(), None);
+    let refused = flow::finish(&w.state, &answer, Some(&started.browser), &nobody).await;
+    assert!(
+        matches!(refused, Err(ConnectError::BeyondCap(_))),
+        "{refused:?}"
+    );
+    let rows = self::refused(&w, &audit).await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].reason.as_deref(), Some("scope_beyond_cap"));
+    assert_eq!(details(&rows[0])["scopes"], json!(["admin"]));
+}
+
+/// Whose account it was is known from the sign-in Sekisho kept; who answered
+/// only once their browser proves to be the one that started.
+#[tokio::test]
+async fn each_refused_answer_has_its_reason() {
+    let capped = |s: &mut sekisho_catalog::model::McpServerSpec| {
+        s.oauth_scopes = Some(vec!["read".into()]);
+    };
+    let mut w = world(vec![("a", A.into(), &capped)], true).await;
+    let audit = AuditWriter::start((*w.store).clone(), 100).0;
+    w.state = w.state.clone().with_audit(audit.clone());
+    let nobody = AuditContext::system().acting(Actor::anonymous(), None);
+    let mut hidden = Vec::new();
+    type Change = fn(&mut Answer, &mut Option<String>);
+    let changes: [Change; 4] = [
+        |_, cookie| *cookie = None,
+        |answer, _| answer.iss = Some("https://zq-evil.example.com".into()),
+        |answer, _| answer.error = Some("zq-their-error".into()),
+        |answer, _| answer.state = "zq-state".into(),
+    ];
+    for change in changes {
+        let (started, mut answer) = w.authorize("a").await;
+        hidden.extend([answer.state.clone(), started.browser.clone()]);
+        hidden.extend(answer.code.clone());
+        let mut cookie = Some(started.browser);
+        change(&mut answer, &mut cookie);
+        flow::finish(&w.state, &answer, cookie.as_deref(), &nobody)
+            .await
+            .unwrap_err();
+    }
+    w.control(json!({ "grantScope": "read admin" })).await;
+    let (started, answer) = w.authorize("a").await;
+    flow::finish(&w.state, &answer, Some(&started.browser), &nobody)
+        .await
+        .unwrap_err();
+
+    let rows = refused(&w, &audit).await;
+    let mut seen: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.reason.as_deref().unwrap(),
+                r.actor_kind.as_str(),
+                r.actor_id,
+                r.target_name.as_deref(),
+                details(r),
+            )
+        })
+        .collect();
+    seen.sort_by_key(|row| row.0);
+    let me = Some(w.user);
+    let ada = Some("ada@example.com");
+    let server = json!({"server": "a@tools", "url": format!("{}{A}", w.mock)});
+    let mut beyond = server.clone();
+    beyond["scopes"] = json!(["admin"]);
+    assert_eq!(
+        seen,
+        [
+            ("expired", "anonymous", None, None, json!({})),
+            ("other_browser", "anonymous", None, ada, server.clone()),
+            ("scope_beyond_cap", "person", me, ada, beyond),
+            ("server_refused", "person", me, ada, server.clone()),
+            ("wrong_issuer", "person", me, ada, server),
+        ]
+    );
+    for row in &rows {
+        assert_eq!(
+            row.target_id,
+            row.target_name.as_ref().map(|_| w.user.to_string())
+        );
+        assert!(!row.text.contains("zq-"), "{}", row.text);
+        for hidden in &hidden {
+            assert!(!row.text.contains(hidden), "{}", row.text);
+        }
+    }
+}
+
+/// What the server said is shown to the person, never recorded.
+#[tokio::test]
+async fn a_server_that_fails_is_recorded_without_its_words() {
+    let mut w = world(vec![("a", A.into(), &plain)], false).await;
+    let audit = AuditWriter::start((*w.store).clone(), 100).0;
+    w.state = w.state.clone().with_audit(audit.clone());
+    let (url, _) = sekisho_mcp::connect_link(&w.state, w.user, &env(), "a", None)
+        .await
+        .unwrap();
+    let token = url.path().rsplit('/').next().unwrap();
+    let link = w
+        .store
+        .connect_link(token, time::OffsetDateTime::now_utc())
+        .await
+        .unwrap()
+        .unwrap();
+    let ada = AuditContext::system().acting(Actor::person(w.user, "ada@example.com"), None);
+    let sha = sekisho_core::keys::hash_secret(token);
+    let why = flow::start(&w.state, &link, sha, None, &ada)
+        .await
+        .unwrap_err();
+    let ConnectError::Server(words) = why else {
+        panic!("{why:?}")
+    };
+
+    let rows = refused(&w, &audit).await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].reason.as_deref(), Some("server_failed"));
+    assert_eq!(rows[0].actor_id, Some(w.user));
+    assert_eq!(rows[0].target_id, Some(w.user.to_string()));
+    assert_eq!(
+        details(&rows[0]),
+        json!({"server": "a@tools", "url": format!("{}{A}", w.mock)})
+    );
+    for text in [words.as_str(), token] {
+        assert!(!rows[0].text.contains(text), "{}", rows[0].text);
+    }
 }

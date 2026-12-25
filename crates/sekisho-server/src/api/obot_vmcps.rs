@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use sekisho_catalog::environment::McpServerUse;
 use sekisho_catalog::model::ObotVmcp;
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceName};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::{EnvName, ModelName};
 use sekisho_store::{EntryKey, EnvironmentSpec, StoreError};
 use serde::{Deserialize, Serialize};
@@ -172,6 +173,7 @@ pub struct CreatedBody {
 pub async fn create(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((name, key)): Path<(String, String)>,
     ApiJson(body): ApiJson<CreateBody>,
 ) -> Result<(StatusCode, Json<CreatedBody>), ApiError> {
@@ -219,7 +221,7 @@ pub async fn create(
         .collect();
     let environment = state
         .store()
-        .create_environment(spec, caller.user.id)
+        .create_environment(spec, caller.user.id, &ctx)
         .await?;
     tracing::info!(environment = %environment.spec.name, source = %source, vmcp = %key, by = %caller.user.id, "made an environment from an Obot virtual server");
     Ok((

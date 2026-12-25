@@ -3,13 +3,14 @@ mod common;
 use std::collections::{BTreeSet, HashSet};
 use std::time::Duration as StdDuration;
 
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::hash_secret;
 use sekisho_core::names::{EnvName, ModelName};
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
 use sekisho_store::{
-    AuthFlow, ChangeKind, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode, NewConsent,
-    RefreshCheck, Store,
+    AuthFlow, ChangeKind, ConsentAbout, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode,
+    NewConsent, RefreshCheck, Store,
 };
 use time::{Duration, OffsetDateTime};
 use tokio_stream::StreamExt;
@@ -50,7 +51,11 @@ async fn next_change(
 
 /// Rotates `token` at `at` and returns the new one.
 async fn rotated(store: &Store, token: &str, at: OffsetDateTime) -> String {
-    match store.begin_refresh(token, CLI, at).await.unwrap() {
+    match store
+        .begin_refresh(token, CLI, at, &AuditContext::system())
+        .await
+        .unwrap()
+    {
         RefreshCheck::Live(mut lock) => {
             let new = lock.rotate(at).await.unwrap();
             lock.commit().await.unwrap();
@@ -69,7 +74,10 @@ async fn refresh_tokens_rotate_and_are_stored_hashed() {
     let (store, _) = common::store().await;
     let ada = person(&store, "ada@example.com").await;
     let t = t0();
-    let (session, token) = store.create_session(ada, CLI, t).await.unwrap();
+    let (session, token) = store
+        .create_session(ada, CLI, t, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!((session.user_id, session.client_id.as_str()), (ada, CLI));
     assert!(close(session.idle_expires_at, t + Duration::days(30)));
     assert_eq!(token.len(), 43);
@@ -81,7 +89,10 @@ async fn refresh_tokens_rotate_and_are_stored_hashed() {
     assert_eq!(stored, hash_secret(&token));
 
     let later = t + Duration::hours(1);
-    let check = store.begin_refresh(&token, CLI, later).await.unwrap();
+    let check = store
+        .begin_refresh(&token, CLI, later, &AuditContext::system())
+        .await
+        .unwrap();
     let RefreshCheck::Live(mut lock) = check else {
         panic!("expected Live, got {check:?}");
     };
@@ -103,18 +114,21 @@ async fn refresh_tokens_rotate_and_are_stored_hashed() {
     assert!(close(stored.2, later + Duration::days(30)));
 
     assert!(is_live(
-        &store.begin_refresh(&new, CLI, later).await.unwrap()
+        &store
+            .begin_refresh(&new, CLI, later, &AuditContext::system())
+            .await
+            .unwrap()
     ));
     assert!(matches!(
         store
-            .begin_refresh(&new, "another-client", later)
+            .begin_refresh(&new, "another-client", later, &AuditContext::system())
             .await
             .unwrap(),
         RefreshCheck::OtherClient
     ));
     assert!(matches!(
         store
-            .begin_refresh("not-a-token", CLI, later)
+            .begin_refresh("not-a-token", CLI, later, &AuditContext::system())
             .await
             .unwrap(),
         RefreshCheck::Unknown
@@ -123,25 +137,28 @@ async fn refresh_tokens_rotate_and_are_stored_hashed() {
     // RFC 7009: revoking the token ends its session, once, for its own client.
     assert!(
         !store
-            .end_session_by_refresh(&new, "another-client", later)
+            .end_session_by_refresh(&new, "another-client", later, &AuditContext::system())
             .await
             .unwrap()
     );
     assert!(
         store
-            .end_session_by_refresh(&new, CLI, later)
+            .end_session_by_refresh(&new, CLI, later, &AuditContext::system())
             .await
             .unwrap()
     );
     assert!(
         !store
-            .end_session_by_refresh(&new, CLI, later)
+            .end_session_by_refresh(&new, CLI, later, &AuditContext::system())
             .await
             .unwrap()
     );
     assert_eq!(ended(&store, session.id).await.as_deref(), Some("revoked"));
     assert!(matches!(
-        store.begin_refresh(&new, CLI, later).await.unwrap(),
+        store
+            .begin_refresh(&new, CLI, later, &AuditContext::system())
+            .await
+            .unwrap(),
         RefreshCheck::Ended
     ));
 }
@@ -151,12 +168,20 @@ async fn a_reused_refresh_token_within_the_grace_keeps_the_session() {
     let (store, _) = common::store().await;
     let ada = person(&store, "ada@example.com").await;
     let t = t0();
-    let (session, old) = store.create_session(ada, CLI, t).await.unwrap();
+    let (session, old) = store
+        .create_session(ada, CLI, t, &AuditContext::system())
+        .await
+        .unwrap();
     let t1 = t + Duration::minutes(1);
     let new = rotated(&store, &old, t1).await;
     assert!(matches!(
         store
-            .begin_refresh(&old, CLI, t1 + Duration::seconds(5))
+            .begin_refresh(
+                &old,
+                CLI,
+                t1 + Duration::seconds(5),
+                &AuditContext::system()
+            )
             .await
             .unwrap(),
         RefreshCheck::ReusedInGrace
@@ -164,7 +189,12 @@ async fn a_reused_refresh_token_within_the_grace_keeps_the_session() {
     assert_eq!(ended(&store, session.id).await, None);
     assert!(is_live(
         &store
-            .begin_refresh(&new, CLI, t1 + Duration::seconds(6))
+            .begin_refresh(
+                &new,
+                CLI,
+                t1 + Duration::seconds(6),
+                &AuditContext::system()
+            )
             .await
             .unwrap()
     ));
@@ -175,13 +205,21 @@ async fn a_reused_refresh_token_after_the_grace_ends_the_session() {
     let (store, _) = common::store().await;
     let ada = person(&store, "ada@example.com").await;
     let t = t0();
-    let (session, old) = store.create_session(ada, CLI, t).await.unwrap();
+    let (session, old) = store
+        .create_session(ada, CLI, t, &AuditContext::system())
+        .await
+        .unwrap();
     let t1 = t + Duration::minutes(1);
     let new = rotated(&store, &old, t1).await;
     let mut rx = store.listen().await.unwrap();
     assert!(matches!(
         store
-            .begin_refresh(&old, CLI, t1 + Duration::seconds(11))
+            .begin_refresh(
+                &old,
+                CLI,
+                t1 + Duration::seconds(11),
+                &AuditContext::system()
+            )
             .await
             .unwrap(),
         RefreshCheck::Reused
@@ -190,7 +228,12 @@ async fn a_reused_refresh_token_after_the_grace_ends_the_session() {
     assert_eq!(ended(&store, session.id).await.as_deref(), Some("reused"));
     assert!(matches!(
         store
-            .begin_refresh(&new, CLI, t1 + Duration::seconds(12))
+            .begin_refresh(
+                &new,
+                CLI,
+                t1 + Duration::seconds(12),
+                &AuditContext::system()
+            )
             .await
             .unwrap(),
         RefreshCheck::Ended
@@ -202,24 +245,39 @@ async fn sessions_end_after_30_idle_days() {
     let (store, _) = common::store().await;
     let ada = person(&store, "ada@example.com").await;
     let t = t0();
-    let (_, token) = store.create_session(ada, CLI, t).await.unwrap();
+    let (_, token) = store
+        .create_session(ada, CLI, t, &AuditContext::system())
+        .await
+        .unwrap();
     // Each refresh moves the limit: 29 days, then 29 more, is fine.
     let t1 = t + Duration::days(29);
     let token = rotated(&store, &token, t1).await;
-    let (idle, idle_token) = store.create_session(ada, CLI, t1).await.unwrap();
+    let (idle, idle_token) = store
+        .create_session(ada, CLI, t1, &AuditContext::system())
+        .await
+        .unwrap();
     let t2 = t1 + Duration::days(29);
     assert!(is_live(
-        &store.begin_refresh(&token, CLI, t2).await.unwrap()
+        &store
+            .begin_refresh(&token, CLI, t2, &AuditContext::system())
+            .await
+            .unwrap()
     ));
 
     let late = t1 + Duration::days(30) + Duration::seconds(1);
     assert!(matches!(
-        store.begin_refresh(&idle_token, CLI, late).await.unwrap(),
+        store
+            .begin_refresh(&idle_token, CLI, late, &AuditContext::system())
+            .await
+            .unwrap(),
         RefreshCheck::Idle
     ));
     assert_eq!(ended(&store, idle.id).await.as_deref(), Some("idle"));
     assert!(matches!(
-        store.begin_refresh(&idle_token, CLI, late).await.unwrap(),
+        store
+            .begin_refresh(&idle_token, CLI, late, &AuditContext::system())
+            .await
+            .unwrap(),
         RefreshCheck::Ended
     ));
 }
@@ -292,7 +350,7 @@ async fn requests_and_codes_work_once_and_expire() {
         .unwrap();
     assert_eq!(code_sha, hash_secret(&code));
     let grant = store
-        .take_code(&code, t + Duration::seconds(59))
+        .take_code(&code, t + Duration::seconds(59), &AuditContext::system())
         .await
         .unwrap()
         .expect("the grant");
@@ -313,13 +371,22 @@ async fn requests_and_codes_work_once_and_expire() {
             &want.resource
         )
     );
-    assert_eq!(store.take_code(&code, t).await.unwrap(), None);
+    assert_eq!(
+        store
+            .take_code(&code, t, &AuditContext::system())
+            .await
+            .unwrap(),
+        None
+    );
     // The code came back before its session was recorded: recording it ends
     // the session.
-    let (session, _) = store.create_session(ada, CLI, t).await.unwrap();
+    let (session, _) = store
+        .create_session(ada, CLI, t, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(
         !store
-            .record_code_session(&code, session.id, t)
+            .record_code_session(&code, session.id, t, &AuditContext::system())
             .await
             .unwrap()
     );
@@ -333,7 +400,7 @@ async fn requests_and_codes_work_once_and_expire() {
     let late = store.save_code(new_code(), t).await.unwrap();
     assert_eq!(
         store
-            .take_code(&late, t + Duration::seconds(60))
+            .take_code(&late, t + Duration::seconds(60), &AuditContext::system())
             .await
             .unwrap(),
         None
@@ -380,7 +447,10 @@ async fn device_codes_poll_slow_down_and_issue_once() {
         .expect("the device");
     assert_eq!(device.client_id, CLI);
     assert_eq!(device.user_code, start.user_code);
-    store.approve_device(&device, ada).await.unwrap();
+    store
+        .approve_device(&device, ada, t1, &AuditContext::system())
+        .await
+        .unwrap();
     // Approved: no longer waiting for anyone to enter the code.
     assert_eq!(
         store
@@ -570,20 +640,44 @@ async fn old_sign_in_records_are_purged() {
     };
     let ada = user("ada@example.com").await;
     let t = t0();
-    let (live, _) = store.create_session(ada, CLI, t).await.unwrap();
-    let (ended_recently, _) = store.create_session(ada, CLI, t).await.unwrap();
-    store
-        .end_session(&ended_recently.id, "logout", t - Duration::days(6))
+    // Sessions' records go to the month they are from.
+    for days in [38, 8] {
+        let then = t - Duration::days(days);
+        store.ensure_partitions(then).await.unwrap();
+    }
+    let (live, _) = store
+        .create_session(ada, CLI, t, &AuditContext::system())
         .await
         .unwrap();
-    let (ended_long_ago, _) = store.create_session(ada, CLI, t).await.unwrap();
-    store
-        .end_session(&ended_long_ago.id, "logout", t - Duration::days(8))
+    let (ended_recently, _) = store
+        .create_session(ada, CLI, t, &AuditContext::system())
         .await
         .unwrap();
-    // Idle since 38 days ago: 30 days for the idle limit, then a week.
+    store
+        .end_session(
+            &ended_recently.id,
+            "revoked",
+            t - Duration::days(6),
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+    let (ended_long_ago, _) = store
+        .create_session(ada, CLI, t, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .end_session(
+            &ended_long_ago.id,
+            "revoked",
+            t - Duration::days(8),
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+    // Idle for longer than a session may be: it ends now, and goes a week on.
     let (idle, _) = store
-        .create_session(ada, CLI, t - Duration::days(38))
+        .create_session(ada, CLI, t - Duration::days(38), &AuditContext::system())
         .await
         .unwrap();
 
@@ -608,22 +702,34 @@ async fn old_sign_in_records_are_purged() {
         .await
         .unwrap();
 
-    store.purge_sign_in_records(t).await.unwrap();
-
-    let sessions: BTreeSet<Uuid> = sqlx::query_scalar("select id from sessions")
-        .fetch_all(store.pool())
+    store
+        .purge_sign_in_records(t, &AuditContext::system())
         .await
-        .unwrap()
-        .into_iter()
-        .collect();
-    assert_eq!(sessions, [live.id, ended_recently.id].into());
-    assert!(!sessions.contains(&idle.id) && !sessions.contains(&ended_long_ago.id));
+        .unwrap();
+
+    let sessions = async || -> BTreeSet<Uuid> {
+        sqlx::query_scalar("select id from sessions")
+            .fetch_all(store.pool())
+            .await
+            .unwrap()
+            .into_iter()
+            .collect()
+    };
+    let kept = sessions().await;
+    assert_eq!(kept, [live.id, ended_recently.id, idle.id].into());
+    assert!(!kept.contains(&ended_long_ago.id));
     let links: Vec<Vec<u8>> = sqlx::query_scalar("select token_sha256 from setup_links")
         .fetch_all(store.pool())
         .await
         .unwrap();
     assert_eq!(links, [hash_secret(&fresh_link).to_vec()]);
     let _ = expired_link;
+
+    store
+        .purge_sign_in_records(t + Duration::days(8), &AuditContext::system())
+        .await
+        .unwrap();
+    assert_eq!(sessions().await, [live.id].into());
 }
 
 #[tokio::test]
@@ -984,7 +1090,14 @@ async fn dex_tokens_are_sealed_and_locked() {
     let (store, sb) = common::store().await;
     let ada = person(&store, "ada@example.com").await;
     store
-        .save_dex_token(&sb, ada, "dex-refresh-one")
+        .save_dex_token(
+            &sb,
+            ada,
+            "dex-refresh-one",
+            None,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let sealed: Vec<u8> = sqlx::query_scalar("select refresh_ciphertext from dex_tokens")
@@ -1014,11 +1127,25 @@ async fn dex_tokens_are_sealed_and_locked() {
     assert_eq!(store.lock_dex_token(&sb, ada).await.unwrap().token(), None);
 
     store
-        .save_dex_token(&sb, ada, "dex-refresh-three")
+        .save_dex_token(
+            &sb,
+            ada,
+            "dex-refresh-three",
+            None,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
-        .save_dex_token(&sb, ada, "dex-refresh-four")
+        .save_dex_token(
+            &sb,
+            ada,
+            "dex-refresh-four",
+            None,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1030,10 +1157,20 @@ async fn dex_tokens_are_sealed_and_locked() {
 
     // Offboarding deletes it in its own transaction.
     store
-        .save_dex_token(&sb, ada, "dex-refresh-five")
+        .save_dex_token(
+            &sb,
+            ada,
+            "dex-refresh-five",
+            None,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
-    store.offboard(&ada, None, t0()).await.unwrap();
+    store
+        .offboard(&ada, None, t0(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(store.lock_dex_token(&sb, ada).await.unwrap().token(), None);
 }
 
@@ -1050,7 +1187,7 @@ async fn idp_checks_are_claimed_once_a_day() {
         ..EnvironmentSpec::new(EnvName::parse("data-team").unwrap())
     };
     let data = store
-        .upsert_environment(spec, admin)
+        .upsert_environment(spec, admin, &AuditContext::system())
         .await
         .unwrap()
         .spec
@@ -1065,7 +1202,17 @@ async fn idp_checks_are_claimed_once_a_day() {
                 store.create_key(&data, id, &email, None).await.unwrap();
             }
             if token {
-                store.save_dex_token(sb, id, "dex-token").await.unwrap();
+                store
+                    .save_dex_token(
+                        sb,
+                        id,
+                        "dex-token",
+                        None,
+                        OffsetDateTime::now_utc(),
+                        &AuditContext::system(),
+                    )
+                    .await
+                    .unwrap();
             }
             id
         }
@@ -1077,7 +1224,10 @@ async fn idp_checks_are_claimed_once_a_day() {
     let dave_key = store.list_user_keys(&dave).await.unwrap().remove(0);
     store.set_suspended(&dave_key.id, true).await.unwrap(); // no active key
     let erin = owner("erin@example.com".into(), true, true).await;
-    store.set_disabled(&erin, true, t).await.unwrap();
+    store
+        .set_disabled(&erin, true, t, &AuditContext::system())
+        .await
+        .unwrap();
 
     assert_eq!(store.claim_idp_checks(t, 10).await.unwrap(), [ada]);
     assert!(
@@ -1093,9 +1243,15 @@ async fn idp_checks_are_claimed_once_a_day() {
     assert_eq!(store.claim_idp_checks(next_day, 10).await.unwrap(), [ada]);
 
     // Refused at the identity provider: sessions end, the Dex token goes.
-    let (session, _) = store.create_session(ada, CLI, t).await.unwrap();
+    let (session, _) = store
+        .create_session(ada, CLI, t, &AuditContext::system())
+        .await
+        .unwrap();
     let mut rx = store.listen().await.unwrap();
-    store.mark_idp_refused(ada, t).await.unwrap();
+    store
+        .mark_idp_refused(ada, t, &AuditContext::system())
+        .await
+        .unwrap();
     let mut seen = BTreeSet::new();
     for _ in 0..2 {
         seen.insert(format!("{:?}", next_change(&mut rx).await));
@@ -1132,17 +1288,30 @@ async fn a_session_keeps_the_resource_it_is_for() {
     let t = t0();
     let resource = "https://gw.test/env/dev/mcp";
     let (session, token) = store
-        .create_session_for(ada, "sekisho-pi", Some(resource), t)
+        .create_session_for(
+            ada,
+            "sekisho-pi",
+            Some(resource),
+            t,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(session.resource.as_deref(), Some(resource));
-    match store.begin_refresh(&token, "sekisho-pi", t).await.unwrap() {
+    match store
+        .begin_refresh(&token, "sekisho-pi", t, &AuditContext::system())
+        .await
+        .unwrap()
+    {
         RefreshCheck::Live(lock) => {
             assert_eq!(lock.session().resource.as_deref(), Some(resource));
         }
         other => panic!("expected Live, got {other:?}"),
     }
-    let (cli, _) = store.create_session(ada, CLI, t).await.unwrap();
+    let (cli, _) = store
+        .create_session(ada, CLI, t, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(cli.resource, None);
 }
 
@@ -1161,6 +1330,10 @@ async fn a_consent_is_approved_once_and_taken_once() {
         resource: "https://gw.test/env/dev/mcp".into(),
         browser_sha256: [7; 32],
     };
+    let about = ConsentAbout {
+        registered: "tool",
+        environment: None,
+    };
     let id = store.save_consent(new(), t).await.unwrap();
     let stored: Vec<u8> = sqlx::query_scalar("select id_sha256 from consents")
         .fetch_one(store.pool())
@@ -1172,27 +1345,55 @@ async fn a_consent_is_approved_once_and_taken_once() {
     assert!(!read.approved);
     // Not yet approved: there is nothing to continue.
     assert_eq!(store.take_approved_consent(&id, t).await.unwrap(), None);
-    assert!(store.approve_consent(&id, t).await.unwrap());
-    assert!(!store.approve_consent(&id, t).await.unwrap());
+    assert!(
+        store
+            .approve_consent(&id, t, &about, &AuditContext::system())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .approve_consent(&id, t, &about, &AuditContext::system())
+            .await
+            .unwrap()
+    );
     assert!(store.consent(&id, t).await.unwrap().unwrap().approved);
     assert_eq!(
         store.take_approved_consent(&id, t).await.unwrap(),
         Some(new())
     );
     assert_eq!(store.take_approved_consent(&id, t).await.unwrap(), None);
-    assert!(!store.delete_consent(&id).await.unwrap());
+    assert!(
+        !store
+            .delete_consent(&id, t, &about, &AuditContext::system())
+            .await
+            .unwrap()
+    );
 
     let denied = store.save_consent(new(), t).await.unwrap();
-    assert!(store.delete_consent(&denied).await.unwrap());
+    assert!(
+        store
+            .delete_consent(&denied, t, &about, &AuditContext::system())
+            .await
+            .unwrap()
+    );
     assert_eq!(store.consent(&denied, t).await.unwrap(), None);
 
     // Ten minutes, whatever was done in them.
     let late = store.save_consent(new(), t).await.unwrap();
     let approved = store.save_consent(new(), t).await.unwrap();
-    store.approve_consent(&approved, t).await.unwrap();
+    store
+        .approve_consent(&approved, t, &about, &AuditContext::system())
+        .await
+        .unwrap();
     let after = t + Duration::minutes(10);
     assert_eq!(store.consent(&late, after).await.unwrap(), None);
-    assert!(!store.approve_consent(&late, after).await.unwrap());
+    assert!(
+        !store
+            .approve_consent(&late, after, &about, &AuditContext::system())
+            .await
+            .unwrap()
+    );
     assert_eq!(
         store.take_approved_consent(&approved, after).await.unwrap(),
         None

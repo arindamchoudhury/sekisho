@@ -4,6 +4,7 @@
 //! one whose file is gone is listed, and can then be deleted.
 
 use sekisho_catalog::model::SourceCheck;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_store::{EnvironmentSpec, Source, StoreError, SyncFound};
 use serde_json::json;
@@ -29,6 +30,7 @@ pub async fn apply(
     state: &AppState,
     source: &Source,
     check: SourceCheck,
+    ctx: &AuditContext,
 ) -> Result<SyncFound, String> {
     let store = state.store();
     let owner = match store.git_mode().await {
@@ -59,7 +61,7 @@ pub async fn apply(
         let name = doc.name.clone();
         found.push(name.clone());
         let spec = EnvironmentSpec::from_doc(doc, None);
-        match store.apply_git_environment(spec, &path, owner).await {
+        match store.apply_git_environment(spec, &path, owner, ctx).await {
             Ok(_) => applied.push(name),
             Err(StoreError::Validation(fields)) => {
                 let fields: Vec<_> = fields

@@ -4,6 +4,7 @@ use axum::extract::{Path, State};
 use axum::{Extension, Json};
 use sekisho_core::access::is_admin;
 use sekisho_core::agents::Subject;
+use sekisho_core::audit::AuditContext;
 use sekisho_store::User;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -106,6 +107,7 @@ pub struct UserPatch {
 pub async fn patch(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(id): Path<String>,
     ApiJson(body): ApiJson<UserPatch>,
 ) -> Result<Json<UserBody>, ApiError> {
@@ -124,7 +126,7 @@ pub async fn patch(
     }
     if let Some(disabled) = body.disabled {
         store
-            .set_disabled(&id, disabled, OffsetDateTime::now_utc())
+            .set_disabled(&id, disabled, OffsetDateTime::now_utc(), &ctx)
             .await?;
     }
     tracing::info!(user = %id, by = %caller.user.id, admin = ?body.admin, disabled = ?body.disabled, "changed a user");
@@ -204,6 +206,7 @@ impl From<&Subject> for SubjectBody {
 pub async fn offboard(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(id): Path<String>,
     ApiJson(body): ApiJson<OffboardBody>,
 ) -> Result<Json<OffboardedBody>, ApiError> {
@@ -218,7 +221,7 @@ pub async fn offboard(
     }
     let done = state
         .store()
-        .offboard(&id, body.new_owner, OffsetDateTime::now_utc())
+        .offboard(&id, body.new_owner, OffsetDateTime::now_utc(), &ctx)
         .await?;
     // After the commit, on a task the caller can't cancel: Sekisho's part
     // stands whatever Dex does.

@@ -7,9 +7,11 @@ use std::time::Duration as StdDuration;
 
 use axum::http::{StatusCode, header};
 use common::app::*;
-use sekisho_auth::dex::DexError;
+use sekisho_auth::dex::{DexError, DexIdentity};
 use sekisho_auth::sweep::{SweepReport, check_key_owners};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::KeyState;
+use serde_json::json;
 use time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -367,7 +369,10 @@ async fn a_disabled_user_is_refused_at_the_callback() {
     let t = setup().await;
     let s = t.session(ada()).await;
     let user = t.user_of(&s.access).await;
-    t.store.set_disabled(&user, true, t.now()).await.unwrap();
+    t.store
+        .set_disabled(&user, true, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
 
     let (reply, _) = t.browse(ada()).await;
     assert_eq!(reply.status, StatusCode::FOUND);
@@ -618,7 +623,10 @@ async fn disabling_a_person_mid_refresh_ends_the_refresh() {
     let user = t.user_of(&s.access).await;
     let reply = t
         .refresh_racing(&s.refresh, async {
-            t.store.set_disabled(&user, true, t.now()).await.unwrap();
+            t.store
+                .set_disabled(&user, true, t.now(), &AuditContext::system())
+                .await
+                .unwrap();
         })
         .await;
     assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
@@ -632,7 +640,10 @@ async fn offboarding_a_person_mid_refresh_ends_the_refresh() {
     let user = t.user_of(&s.access).await;
     let reply = t
         .refresh_racing(&s.refresh, async {
-            t.store.offboard(&user, None, t.now()).await.unwrap();
+            t.store
+                .offboard(&user, None, t.now(), &AuditContext::system())
+                .await
+                .unwrap();
         })
         .await;
     assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
@@ -650,7 +661,10 @@ async fn a_refusal_recorded_mid_refresh_stands() {
     let key = t.key_for(user, "team").await;
     let reply = t
         .refresh_racing(&s.refresh, async {
-            t.store.mark_idp_refused(user, t.now()).await.unwrap();
+            t.store
+                .mark_idp_refused(user, t.now(), &AuditContext::system())
+                .await
+                .unwrap();
         })
         .await;
     assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
@@ -989,7 +1003,7 @@ async fn a_reused_refresh_token_is_recorded() {
         );
     }
 
-    let rows = t.audit_rows().await;
+    let rows = t.refusals().await;
     let seen: Vec<_> = rows
         .iter()
         .map(|r| (r.event.as_str(), r.reason.as_deref().unwrap()))
@@ -1040,7 +1054,7 @@ async fn an_exchange_for_no_endpoint_is_recorded() {
         let reply = t.post_form("/oauth/token", &form).await;
         assert_eq!(reply.oauth_error(), (400, "invalid_target".to_owned()));
     }
-    let rows = t.audit_rows().await;
+    let rows = t.refusals().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let row = &rows[0];
     assert_eq!(row.event, "token.exchange_refused");
@@ -1081,7 +1095,7 @@ async fn a_refused_exchange_is_recorded() {
         .await;
     assert_eq!(reply.oauth_error(), (400, "invalid_target".to_owned()));
 
-    let rows = t.audit_rows().await;
+    let rows = t.refusals().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let row = &rows[0];
     assert_eq!(row.event, "token.exchange_refused");
@@ -1104,7 +1118,7 @@ async fn a_code_used_twice_is_recorded() {
         (400, "invalid_grant".to_owned())
     );
 
-    let rows = t.audit_rows().await;
+    let rows = t.refusals().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let row = &rows[0];
     assert_eq!(row.event, "auth.refused");
@@ -1143,7 +1157,7 @@ async fn an_unknown_client_and_a_bad_device_code_are_recorded() {
         .await;
     assert_eq!(device.oauth_error(), (400, "invalid_grant".to_owned()));
 
-    let rows = t.audit_rows().await;
+    let rows = t.refusals().await;
     let seen: Vec<_> = rows
         .iter()
         .map(|r| (r.event.as_str(), r.reason.as_deref().unwrap()))
@@ -1169,7 +1183,7 @@ type Recorded = (&'static str, &'static str, Option<Uuid>, Option<String>);
 /// That the rows are exactly `expected`, in order, and none holds any of
 /// `hidden`.
 async fn assert_recorded(t: &T, expected: &[Recorded], hidden: &[String]) {
-    let rows = t.audit_rows().await;
+    let rows = t.refusals().await;
     assert_eq!(rows.len(), expected.len(), "{rows:#?}");
     for (row, (event, reason, user, session)) in rows.iter().zip(expected) {
         assert_eq!(
@@ -1213,6 +1227,245 @@ async fn disable_alone(t: &T, user: Uuid) {
         .execute(t.store.pool())
         .await
         .unwrap();
+}
+
+/// Dex sends the browser back with `error`, in the browser that started.
+async fn back_with(t: &T, error: &str) -> Reply {
+    let (_, challenge) = pkce();
+    let to_dex = t.authorize_ok(&challenge).await;
+    let state = query(&to_dex.location())["state"].clone();
+    t.get_with(
+        &format!("/oauth/callback?state={state}&error={error}"),
+        &to_dex.cookies(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_session_leads_to_its_sign_in() {
+    let t = setup().await;
+    let (code, verifier) = t.code(ada()).await;
+    let reply = t.redeem(&code, &verifier).await;
+    let tokens = tokens(&reply);
+    let user = t.user_of(&tokens.access).await;
+    let session = t.claims(&tokens.access).await.sid;
+
+    let rows = t.audit_rows().await;
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| (r.event.as_str(), r.outcome.as_str(), r.actor_id))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("auth.succeeded", "success", Some(user)),
+            ("session.opened", "success", Some(user)),
+        ]
+    );
+    // The session's own record names it; the person, the client and the time
+    // lead back to how they signed in.
+    let [signed_in, opened] = &rows[..] else {
+        unreachable!()
+    };
+    assert_eq!(opened.credential_kind.as_deref(), Some("session"));
+    assert_eq!(opened.credential_id.as_deref(), Some(session.as_str()));
+    assert_eq!(details(opened), json!({"client_id": CLI}));
+    assert_eq!(signed_in.actor_name.as_deref(), Some("ada@example.com"));
+    assert_eq!(signed_in.credential_id, None);
+    assert_eq!(
+        details(signed_in),
+        json!({"connector": "github", "flow": "code", "client_id": CLI})
+    );
+
+    // Signing out: the person's own session is what they acted with.
+    t.post_form(
+        "/oauth/revoke",
+        &[("client_id", CLI), ("token", &tokens.refresh)],
+    )
+    .await;
+    let ended = t.events("session.ended").await;
+    assert_eq!(ended.len(), 1, "{ended:#?}");
+    assert_eq!(ended[0].reason.as_deref(), Some("revoked"));
+    assert_eq!(ended[0].actor_id, Some(user));
+    assert_eq!(ended[0].credential_id.as_deref(), Some(session.as_str()));
+    assert_eq!(ended[0].target_id, Some(user.to_string()));
+    let secrets = [&code, &verifier, &tokens.access, &tokens.refresh];
+    assert_hidden(&t, &secrets.map(String::as_str)).await;
+}
+
+/// The access token's revocation names its person too, and a code used twice
+/// ends the session it opened as Sekisho's own doing.
+#[tokio::test]
+async fn a_revoked_and_a_stolen_session_end_by_different_hands() {
+    let t = setup().await;
+    let (revoked, ada_id, revoked_id) = signed_in(&t, "ada").await;
+    t.post_form(
+        "/oauth/revoke",
+        &[("client_id", CLI), ("token", &revoked.access)],
+    )
+    .await;
+    let bob = person("github-bob", "bob@example.com", &["eng"]);
+    let (code, verifier) = t.code(bob).await;
+    assert_eq!(t.redeem(&code, &verifier).await.status, StatusCode::OK);
+    t.redeem(&code, &verifier).await;
+
+    let ended = t.events("session.ended").await;
+    assert_eq!(ended.len(), 2, "{ended:#?}");
+    assert_eq!(ended[0].reason.as_deref(), Some("revoked"));
+    assert_eq!(ended[0].actor_id, Some(ada_id));
+    assert_eq!(ended[0].actor_name.as_deref(), Some("ada@example.com"));
+    assert_eq!(ended[0].credential_id, Some(revoked_id));
+    assert_eq!(ended[1].reason.as_deref(), Some("code_reused"));
+    assert_eq!(ended[1].actor_kind, "system");
+    assert_eq!(ended[1].credential_id, None);
+    assert_eq!(ended[1].target_name.as_deref(), Some("bob@example.com"));
+    assert_hidden(&t, &[&code, &verifier, &revoked.access]).await;
+}
+
+/// Signing in is one record, written with its last write: when that fails, so
+/// did the sign-in, and nobody is told they were refused.
+#[tokio::test]
+async fn a_sign_in_whose_dex_token_isnt_kept_is_not_a_success() {
+    let t = setup().await;
+    sqlx::query("alter table dex_tokens rename to away")
+        .execute(t.store.pool())
+        .await
+        .unwrap();
+    let (reply, _) = t.browse(ada()).await;
+    assert_eq!(query(&reply.location())["error"], "server_error");
+    let rows = t.audit_rows().await;
+    assert!(rows.is_empty(), "{rows:#?}");
+}
+
+#[tokio::test]
+async fn each_refused_sign_in_has_its_reason() {
+    let t = setup().await;
+    let (_, challenge) = pkce();
+    // Somebody Dex and Sekisho know, now disabled.
+    let user = t.user_of(&t.session(ada()).await.access).await;
+    disable_alone(&t, user).await;
+    let mut hidden = Vec::new();
+
+    // The callback's `state` is unknown: used up, or too old.
+    let gone = t.get("/oauth/callback?state=zq-unknown&code=zq-code").await;
+    assert_eq!(gone.status, StatusCode::BAD_REQUEST);
+    // Another browser.
+    let to_dex = t.authorize_ok(&challenge).await;
+    hidden.push(query(&to_dex.location())["state"].clone());
+    hidden.push(to_dex.cookies());
+    t.back_from_dex(&to_dex.location(), ada(), "").await;
+    // Dex says no, or can't say.
+    back_with(&t, "access_denied").await;
+    back_with(&t, "server_error").await;
+    t.browse(ada()).await;
+    // Dex knows a local account that Sekisho doesn't.
+    let local = DexIdentity {
+        connector_id: "local".into(),
+        ..person("local-eve", "eve@example.com", &[])
+    };
+    t.browse(local).await;
+    // Dex refuses the code, then doesn't answer. What is written so far keeps
+    // these from being counted into it.
+    t.audit_rows().await;
+    for (error, reason) in [
+        (DexError::Refused("zq-dex said this".into()), "idp_refused"),
+        (
+            DexError::Unavailable("zq-dex said this".into()),
+            "unavailable",
+        ),
+    ] {
+        t.dex.fail_sign_in(Some(error));
+        t.browse(ada()).await;
+        t.dex.fail_sign_in(None);
+        let rows = t.events("auth.failed").await;
+        assert_eq!(rows.last().unwrap().reason.as_deref(), Some(reason));
+    }
+    // Neither has a session to keep.
+    t.dex.withhold_refresh_tokens(true);
+    t.browse(person("github-cy", "cy@example.com", &[])).await;
+
+    let rows = t.events("auth.failed").await;
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.reason.as_deref().unwrap(),
+                r.actor_kind.as_str(),
+                details(r),
+            )
+        })
+        .collect();
+    let code = json!({"flow": "code", "client_id": CLI});
+    assert_eq!(
+        seen,
+        [
+            ("expired", "anonymous", json!({})),
+            ("other_browser", "anonymous", code.clone()),
+            ("idp_refused", "anonymous", code.clone()),
+            ("unavailable", "anonymous", code.clone()),
+            ("user_disabled", "person", code.clone()),
+            ("unknown_account", "anonymous", code.clone()),
+            ("idp_refused", "anonymous", code.clone()),
+            ("unavailable", "anonymous", code.clone()),
+            ("idp_refused", "anonymous", code),
+        ]
+    );
+    let disabled = &rows[4];
+    assert_eq!(disabled.actor_id, Some(user));
+    assert_eq!(disabled.actor_name.as_deref(), Some("ada@example.com"));
+    for row in &rows {
+        assert_eq!(row.outcome, "failure");
+        assert_eq!(row.route.as_deref(), Some("oauth"));
+    }
+    // Only Ada's first sign-in worked.
+    assert_eq!(t.events("auth.succeeded").await.len(), 1);
+    let mut hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
+    hidden.extend(["zq-", "eve@example.com", "cy@example.com", &challenge]);
+    assert_hidden(&t, &hidden).await;
+}
+
+/// A malformed callback says nothing about a sign-in.
+#[tokio::test]
+async fn a_callback_without_a_state_is_not_recorded() {
+    let t = setup().await;
+    let reply = t.get("/oauth/callback?code=x").await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(t.audit_rows().await.is_empty());
+}
+
+#[tokio::test]
+async fn refused_sign_ins_collapse() {
+    let t = setup().await;
+    for _ in 0..100 {
+        assert_eq!(
+            back_with(&t, "access_denied").await.status,
+            StatusCode::FOUND
+        );
+    }
+    let rows = t.audit_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].event, "auth.failed");
+    assert_eq!(rows[0].reason.as_deref(), Some("idp_refused"));
+    assert_eq!(rows[0].count, 100);
+}
+
+/// A provider may send an email longer than a record's names: the record
+/// keeps the start of it.
+#[tokio::test]
+async fn a_person_with_a_long_email_revokes_their_session() {
+    let t = setup().await;
+    let email = format!("{}@example.com", "a".repeat(300));
+    let tokens = t.session(person("long", &email, &["eng"])).await;
+    let revoked = t
+        .post_form(
+            "/oauth/revoke",
+            &[("client_id", CLI), ("token", &tokens.access)],
+        )
+        .await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.text());
+    let rows = t.events("session.ended").await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].actor_name.as_deref(), Some(&email[..256]));
 }
 
 /// Every way a refresh is refused, apart from the reuse and the ended session
@@ -1379,7 +1632,12 @@ async fn each_refused_subject_token_is_recorded_with_its_reason() {
 
     exchange("junk-zq4711").await;
     t.store
-        .end_session(&ada_session.parse().unwrap(), "logout", t.now())
+        .end_session(
+            &ada_session.parse().unwrap(),
+            "revoked",
+            t.now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     exchange(&ada.access).await;

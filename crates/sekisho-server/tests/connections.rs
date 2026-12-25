@@ -11,6 +11,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_store::{EnvironmentSpec, FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord};
 use sekisho_testkit::upstream_oauth::OAuth;
@@ -107,6 +108,7 @@ async fn world() -> (TestApp, String) {
                 }),
             },
             now + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -124,6 +126,7 @@ async fn world() -> (TestApp, String) {
                 ..EnvironmentSpec::new(EnvName::parse("dev").unwrap())
             },
             t.owner,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -315,6 +318,75 @@ async fn a_person_connects_through_dex_and_the_server_then_disconnects() {
     assert_eq!(gone.body, json!({ "revoked": true }));
     assert_eq!(t.admin("DELETE", &path, None).await.status, 404);
     assert_eq!(connections(&t).await, json!([]));
+
+    // They connected in the browser, and disconnected from their session.
+    let about = json!({"server": "oauth@tools", "url": format!("{mock}/mcp/a/auth-oauth")});
+    let connected = t.events("account.connected").await;
+    assert_eq!(connected.len(), 1, "{connected:#?}");
+    assert_eq!(connected[0].credential_id, None);
+    let ended = t.events("account.disconnected").await;
+    assert_eq!(ended.len(), 1, "{ended:#?}");
+    assert_eq!(ended[0].reason.as_deref(), Some("by_person"));
+    assert_eq!(ended[0].credential_id, Some(t.session_of(t.owner).await));
+    for row in [&connected[0], &ended[0]] {
+        assert_eq!(row.actor_id, Some(t.owner));
+        assert_eq!(row.target_id, Some(t.owner.to_string()));
+        assert_eq!(row.target_name.as_deref(), Some(OWNER));
+        let details: Value = serde_json::from_str(&row.details).unwrap();
+        for field in ["server", "url"] {
+            assert_eq!(details[field], about[field], "{details}");
+        }
+    }
+    // The replayed answer is a refusal; the used link's page is only gone.
+    let refused = t.events("account.connect_refused").await;
+    assert!(
+        refused
+            .iter()
+            .all(|r| r.reason.as_deref() == Some("expired") && r.actor_kind == "anonymous"),
+        "{refused:#?}"
+    );
+    assert!(!refused.is_empty());
+}
+
+/// A connection an admin's change ends is recorded as theirs, about the
+/// person whose account it was.
+#[tokio::test]
+async fn connections_an_admin_ends_name_the_admin_and_the_person() {
+    let (t, mock) = world().await;
+    let (ada, token) = t.sign_in("ada@example.com", &["eng"]).await;
+    for (reason, path) in [
+        (
+            "client_removed",
+            "/api/v1/catalog/mcp-servers/tools/oauth/oauth-client",
+        ),
+        ("no_environment", "/api/v1/environments/dev"),
+    ] {
+        admins_client(&t, &mock).await;
+        let made = t
+            .by(
+                &token,
+                "POST",
+                "/api/v1/me/connections",
+                Some(json!({ "environment": "dev", "server": "oauth" })),
+            )
+            .await;
+        assert_eq!(made.status, 200, "{}", made.text);
+        let to_server = open(&t, made.body["url"].as_str().unwrap(), "ada@example.com").await;
+        let at_server = get(&t, to_server.location.unwrap().as_str(), "").await;
+        let done = get(&t, at_server.location.unwrap().as_str(), &to_server.cookies).await;
+        assert_eq!(done.status, 200, "{}", done.text);
+
+        let gone = t.admin("DELETE", path, None).await;
+        assert_eq!(gone.status, 204, "{}", gone.text);
+        let rows = t.events("account.disconnected").await;
+        let row = rows.last().unwrap();
+        assert_eq!(row.reason.as_deref(), Some(reason), "{rows:#?}");
+        assert_eq!(row.actor_id, Some(t.owner));
+        assert_eq!(row.credential_id, Some(t.session_of(t.owner).await));
+        assert_eq!(row.target_id, Some(ada.to_string()));
+        assert_eq!(row.target_name.as_deref(), Some("ada@example.com"));
+    }
+    assert_eq!(t.events("account.disconnected").await.len(), 2);
 }
 
 #[tokio::test]
@@ -329,6 +401,16 @@ async fn a_forwarded_link_stores_nothing_and_is_used_up() {
         assert_eq!(get(&t, &url, "").await.status, 400);
     }
     assert_eq!(connections(&t).await, json!([]));
+    // One row, by whoever opened it, about whoever it was for.
+    let mut refused = t.events("account.connect_refused").await;
+    refused.retain(|r| r.reason.as_deref() == Some("wrong_person"));
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert_eq!(refused[0].count, 2);
+    assert_eq!(
+        refused[0].actor_name.as_deref(),
+        Some("mallory@example.com")
+    );
+    assert_eq!(refused[0].target_id, Some(t.owner.to_string()));
 }
 
 #[tokio::test]

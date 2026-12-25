@@ -6,16 +6,17 @@ use async_trait::async_trait;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::{hash_secret, random_secret, verify_secret};
 use sekisho_core::names::EnvName;
 use sekisho_core::secret::Secret;
 use sekisho_mcp::flow::{self, Answer};
-use sekisho_mcp::{ConnectError, McpState};
+use sekisho_mcp::{About, ConnectError, McpState};
 use sekisho_store::{
-    CONNECT_LINK_LIFETIME, ConnectFlow, ConnectLink, ConnectionKey, EnvServer, NewConnection,
-    ScopeCap, ServerSignIn, StoreError,
+    CONNECT_LINK_LIFETIME, ConnectFlow, ConnectLink, ConnectionKey, EntryKey, EnvServer,
+    NewConnection, ScopeCap, ServerSignIn, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
@@ -26,6 +27,7 @@ use crate::AuthState;
 use crate::consent::{ConsentServer, ConsentServers, may_use};
 use crate::oauth::{redirect, s256, to_dex};
 use crate::pages::{self, escape};
+use crate::refusals::{known, visitor};
 use crate::tokens::form;
 
 const TITLE: &str = "Connect your account";
@@ -74,16 +76,84 @@ fn refused(e: ConnectError) -> Response {
     pages::error(status, "Not connected", &e.to_string())
 }
 
+/// One visit to these pages: who it is by, and what it is about, as far as
+/// they are known. Its answers that connect nothing are recorded
+/// (`account.connect_refused`).
+struct Visit<'a> {
+    state: &'a AuthState,
+    ctx: AuditContext,
+    person: Option<Uuid>,
+    server: Option<(EntryKey, String)>,
+}
+
+impl<'a> Visit<'a> {
+    fn new(state: &'a AuthState, ctx: AuditContext) -> Self {
+        Self {
+            state,
+            ctx,
+            person: None,
+            server: None,
+        }
+    }
+
+    fn about(&self) -> About<'_> {
+        About {
+            person: self.person,
+            server: self.server.as_ref().map(|(key, url)| (key, url.as_str())),
+        }
+    }
+
+    async fn record(&self, why: &ConnectError) {
+        let connections = &self.state.connections;
+        connections
+            .connect_failed(why, self.about(), &self.ctx)
+            .await;
+    }
+
+    async fn refused(&self, why: ConnectError) -> Response {
+        self.record(&why).await;
+        refused(why)
+    }
+
+    async fn gone(&self) -> Response {
+        self.record(&ConnectError::Gone).await;
+        gone()
+    }
+
+    async fn other_browser(&self) -> Response {
+        self.record(&ConnectError::OtherBrowser).await;
+        gone()
+    }
+
+    /// Whose account and which server a link is for. A server that is gone
+    /// stays unnamed.
+    async fn is_about(&mut self, person: Uuid, entry: Uuid) -> Result<(), StoreError> {
+        self.person = Some(person);
+        self.server = self
+            .state
+            .store
+            .remote_server(entry)
+            .await?
+            .map(|server| (server.key, server.url));
+        Ok(())
+    }
+}
+
 /// `GET /connect/{token}`: to Dex. The link is used only once the person is
 /// known.
 pub(crate) async fn open(
     State(state): State<AuthState>,
     Path(token): Path<String>,
+    headers: HeaderMap,
+    extensions: Extensions,
     RawQuery(raw): RawQuery,
 ) -> Response {
     match state.store.connect_link(&token, state.now()).await {
         Ok(Some(_)) => {}
-        Ok(None) => return gone(),
+        Ok(None) => {
+            let visit = Visit::new(&state, visitor(&state, &headers, &extensions));
+            return visit.gone().await;
+        }
         Err(e) => return failed(&e),
     }
     let flow = sekisho_store::AuthFlow::Connect {
@@ -149,23 +219,29 @@ struct Header {
     consent: Option<String>,
 }
 
-/// The rest of a Dex sign-in that a connect link started, for `user`.
+/// The rest of a Dex sign-in that a connect link started, for `user`, who
+/// `ctx` names.
 pub(crate) async fn signed_in(
     state: &AuthState,
     headers: &HeaderMap,
     user: Uuid,
     link_sha256: [u8; 32],
     consent: Option<String>,
+    ctx: AuditContext,
 ) -> Response {
+    let mut visit = Visit::new(state, ctx);
     let link = match state
         .store
         .connect_link_hash(&link_sha256, state.now())
         .await
     {
         Ok(Some(link)) => link,
-        Ok(None) => return gone(),
+        Ok(None) => return visit.gone().await,
         Err(e) => return failed(&e),
     };
+    if let Err(e) = visit.is_about(link.user, link.entry).await {
+        return failed(&e);
+    }
     if link.user != user {
         warn!(%user, "a connect link was opened by someone else");
         if let Err(e) = state
@@ -175,6 +251,10 @@ pub(crate) async fn signed_in(
         {
             return failed(&e);
         }
+        state
+            .connections
+            .wrong_person(visit.about(), &visit.ctx)
+            .await;
         return pages::error(
             StatusCode::FORBIDDEN,
             "This link isn't yours",
@@ -184,7 +264,7 @@ pub(crate) async fn signed_in(
     }
     match may_use_environment(state, user, link.environment).await {
         Ok(true) => {}
-        Ok(false) => return refused(ConnectError::NoSuchServer),
+        Ok(false) => return visit.refused(ConnectError::NoSuchServer).await,
         Err(e) => return failed(&e),
     }
     // Back to the approval page only if it is this person's.
@@ -201,31 +281,33 @@ pub(crate) async fn signed_in(
         .await
     {
         Ok(target) => target,
-        Err(e) => return refused(e),
+        Err(e) => return visit.refused(e).await,
     };
     match target.sign_in {
-        ServerSignIn::OAuth => to_server(state, link_sha256, consent).await,
+        ServerSignIn::OAuth => to_server(&visit, link_sha256, consent).await,
         ServerSignIn::PersonalHeader { .. } => {
             let Some(token) = remembered(state, headers, &link_sha256) else {
-                return gone();
+                return visit.other_browser().await;
             };
             to_form(state, &link, link_sha256, token, target, consent).await
         }
-        _ => refused(ConnectError::NotNeeded),
+        _ => visit.refused(ConnectError::NotNeeded).await,
     }
 }
 
-async fn to_server(state: &AuthState, link_sha256: [u8; 32], consent: Option<String>) -> Response {
+async fn to_server(visit: &Visit<'_>, link_sha256: [u8; 32], consent: Option<String>) -> Response {
+    let state = visit.state;
     let link = match state
         .store
         .use_connect_link_hash(&link_sha256, state.now())
         .await
     {
         Ok(Some(link)) => link,
-        Ok(None) => return gone(),
+        Ok(None) => return visit.gone().await,
         Err(e) => return failed(&e),
     };
-    match flow::start(&state.connections, &link, link_sha256, consent).await {
+    // Which records its own refusal.
+    match flow::start(&state.connections, &link, link_sha256, consent, &visit.ctx).await {
         Ok(started) => {
             let mut response = redirect(started.location.as_str());
             let name = cookie_for(state, "connect", &started.state);
@@ -307,10 +389,18 @@ struct Form {
     prefix: Option<String>,
 }
 
-async fn load(state: &AuthState, headers: &HeaderMap, token: &str) -> Result<Form, Box<Response>> {
+/// The form this visit's browser has open. The visit names its person once
+/// the browser proves to be theirs.
+async fn load(
+    visit: &mut Visit<'_>,
+    headers: &HeaderMap,
+    token: &str,
+) -> Result<Form, Box<Response>> {
+    let state = visit.state;
     let name = cookie_for(state, "header", token);
+    // Another browser, or this one after its cookie ran out with the link.
     let Some(browser) = pages::cookie(headers, &name).map(str::to_owned) else {
-        return Err(Box::new(gone()));
+        return Err(Box::new(visit.gone().await));
     };
     let store = &state.store;
     let flow = match store
@@ -318,7 +408,7 @@ async fn load(state: &AuthState, headers: &HeaderMap, token: &str) -> Result<For
         .await
     {
         Ok(Some(flow)) => flow,
-        Ok(None) => return Err(Box::new(gone())),
+        Ok(None) => return Err(Box::new(visit.gone().await)),
         Err(e) => return Err(Box::new(failed(&e))),
     };
     // Kept until the value is saved.
@@ -329,28 +419,32 @@ async fn load(state: &AuthState, headers: &HeaderMap, token: &str) -> Result<For
         return Err(Box::new(failed(&e)));
     }
     if flow.link != hash_secret(token) {
-        return Err(Box::new(gone()));
+        return Err(Box::new(visit.other_browser().await));
+    }
+    let Ok(kept) = serde_json::from_value::<Header>(flow.metadata.clone()) else {
+        return Err(Box::new(visit.gone().await));
+    };
+    visit.ctx = known(state, kept.user, &visit.ctx).await;
+    if let Err(e) = visit.is_about(kept.user, kept.entry).await {
+        return Err(Box::new(failed(&e)));
     }
     // The link's own 10 minutes still count.
     match store.connect_link_hash(&flow.link, state.now()).await {
         Ok(Some(_)) => {}
-        Ok(None) => return Err(Box::new(gone())),
+        Ok(None) => return Err(Box::new(visit.gone().await)),
         Err(e) => return Err(Box::new(failed(&e))),
     }
-    let Ok(kept) = serde_json::from_value::<Header>(flow.metadata.clone()) else {
-        return Err(Box::new(gone()));
-    };
     let server = match state
         .connections
         .server_of(kept.environment, kept.entry)
         .await
     {
         Ok(server) if server.url == kept.url => server,
-        Ok(_) => return Err(Box::new(gone())),
-        Err(e) => return Err(Box::new(refused(e))),
+        Ok(_) => return Err(Box::new(visit.gone().await)),
+        Err(e) => return Err(Box::new(visit.refused(e).await)),
     };
     let ServerSignIn::PersonalHeader { name, prefix } = server.sign_in.clone() else {
-        return Err(Box::new(refused(ConnectError::NotNeeded)));
+        return Err(Box::new(visit.refused(ConnectError::NotNeeded).await));
     };
     Ok(Form {
         browser,
@@ -403,8 +497,10 @@ pub(crate) async fn header_form(
     State(state): State<AuthState>,
     Path(token): Path<String>,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
-    match load(&state, &headers, &token).await {
+    let mut visit = Visit::new(&state, visitor(&state, &headers, &extensions));
+    match load(&mut visit, &headers, &token).await {
         Ok(form) => form_page(&state, &token, &form, StatusCode::OK, ""),
         Err(response) => *response,
     }
@@ -415,9 +511,11 @@ pub(crate) async fn header_save(
     State(state): State<AuthState>,
     Path(token): Path<String>,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
-    let open = match load(&state, &headers, &token).await {
+    let mut visit = Visit::new(&state, visitor(&state, &headers, &extensions));
+    let open = match load(&mut visit, &headers, &token).await {
         Ok(open) => open,
         Err(response) => return *response,
     };
@@ -442,7 +540,7 @@ pub(crate) async fn header_save(
     }
     match may_use_environment(&state, open.kept.user, open.kept.environment).await {
         Ok(true) => {}
-        Ok(false) => return refused(ConnectError::NoSuchServer),
+        Ok(false) => return visit.refused(ConnectError::NoSuchServer).await,
         Err(e) => return failed(&e),
     }
     match state
@@ -451,7 +549,7 @@ pub(crate) async fn header_save(
         .await
     {
         Ok(Some(_)) => {}
-        Ok(None) => return gone(),
+        Ok(None) => return visit.gone().await,
         Err(e) => return failed(&e),
     }
     let key = ConnectionKey {
@@ -469,12 +567,18 @@ pub(crate) async fn header_save(
     };
     if let Err(e) = state
         .store
-        .save_connection(&state.secret_box, &key, new, open.flow.generation)
+        .save_connection(
+            &state.secret_box,
+            &key,
+            new,
+            open.flow.generation,
+            &visit.ctx,
+        )
         .await
     {
         return match e {
-            StoreError::Conflict(_) => refused(ConnectError::Superseded),
-            StoreError::NotFound => refused(ConnectError::NoSuchServer),
+            StoreError::Conflict(_) => visit.refused(ConnectError::Superseded).await,
+            StoreError::NotFound => visit.refused(ConnectError::NoSuchServer).await,
             e => failed(&e),
         };
     }
@@ -525,6 +629,7 @@ fn connected(state: &AuthState, server: &str, consent: Option<&str>) -> Response
 pub(crate) async fn callback(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    extensions: Extensions,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let get = query(raw);
@@ -539,7 +644,9 @@ pub(crate) async fn callback(
     };
     let name = cookie_for(&state, "connect", &answer.state);
     let cookie = pages::cookie(&headers, &name);
-    let mut response = match flow::finish(&state.connections, &answer, cookie).await {
+    let ctx = visitor(&state, &headers, &extensions);
+    // Which records its own refusal.
+    let mut response = match flow::finish(&state.connections, &answer, cookie, &ctx).await {
         Ok(done) => connected(&state, &done.server, done.consent.as_deref()),
         Err(e) => refused(e),
     };

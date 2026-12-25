@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use sekisho_core::audit::{Actor, AuditEvent, Credential, CredentialKind, EnvRef, Outcome, Target};
+use sekisho_core::audit::{
+    Actor, AuditContext, AuditEvent, Credential, CredentialKind, EnvRef, Outcome, Target,
+};
 use sekisho_core::coding_tool::{ToolInfo, ToolName};
 use sekisho_core::semconv::{SCHEMA_VERSION, field_name};
 use sekisho_store::audit::{self, AuditWriter, CallKind, ToolCall, WriterOptions, mcp_outcome};
@@ -435,6 +437,48 @@ async fn a_collapsed_record_names_only_its_own_person() {
     handle.await.unwrap();
 }
 
+/// A refused connection names whose account it was for: one record never counts
+/// another person's. What other refusals are about doesn't part them.
+#[tokio::test]
+async fn refusals_about_two_people_are_two_rows() {
+    let (store, _) = common::store().await;
+    let base = now();
+    store.ensure_partitions(base).await.unwrap();
+    let (writer, handle) = AuditWriter::start(store.clone(), 10_000);
+    let about = |event, reason, id: &str| {
+        AuditEvent::new(event, Outcome::Failure, Actor::anonymous(), base)
+            .with_reason(reason)
+            .with_client_address("198.51.100.7".parse().unwrap())
+            .with_target(Target {
+                kind: "person",
+                id: Some(id.into()),
+                name: None,
+            })
+    };
+    for id in ["ada", "bob", "ada"] {
+        writer.submit(about("account.connect_refused", "other_browser", id));
+        writer.submit(about("access.refused", "no_access", id));
+    }
+    writer.flush().await;
+
+    let rows: Vec<(String, String, i32)> = sqlx::query_as(
+        "select event, target_id, count from audit_events order by event, target_id",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("access.refused".into(), "ada".into(), 3),
+            ("account.connect_refused".into(), "ada".into(), 2),
+            ("account.connect_refused".into(), "bob".into(), 1),
+        ]
+    );
+    drop(writer);
+    handle.await.unwrap();
+}
+
 /// The rows of `access.refused`, as (address, count), in address order.
 async fn refused_by_address(store: &Store) -> Vec<(String, i32)> {
     sqlx::query_as(
@@ -734,11 +778,9 @@ async fn a_very_long_user_agent_is_cut_and_never_refused() {
     let long = "é".repeat(5000);
 
     // Through the context, inside a change's own transaction, which commits.
-    let context = sekisho_core::audit::AuditContext {
-        actor: Actor::system(),
-        client_address: None,
+    let context = AuditContext {
         user_agent: Some(long.clone()),
-        request_id: None,
+        ..AuditContext::system()
     };
     let mut tx = store.pool().begin().await.unwrap();
     audit::record(&mut tx, &context.event("key.created", Outcome::Success, at))

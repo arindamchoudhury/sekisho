@@ -5,6 +5,7 @@ mod common;
 
 use axum::http::{StatusCode, header};
 use common::app::*;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::caller_token::{self, CallerClaims, CallerKind};
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{SessionClaims, issue};
@@ -29,7 +30,10 @@ async fn environment(t: &T, owner: Uuid, name: &str, group: &str) {
         access_groups: vec![group.to_owned()],
         ..EnvironmentSpec::new(EnvName::parse(name).unwrap())
     };
-    t.store.upsert_environment(spec, owner).await.unwrap();
+    t.store
+        .upsert_environment(spec, owner, &AuditContext::system())
+        .await
+        .unwrap();
 }
 
 /// Ada signed in to the CLI; `dev` is hers to use and `other` isn't.
@@ -341,12 +345,18 @@ async fn an_ended_session_or_a_disabled_person_exchanges_nothing() {
     let (t, cli) = world().await;
     let dev = resource("dev");
     let user = t.user_of(&cli.access).await;
-    t.store.set_disabled(&user, true, t.now()).await.unwrap();
+    t.store
+        .set_disabled(&user, true, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_unusable(&exchange(&t, &ask(&cli.access, &dev)).await);
 
     let (t, cli) = world().await;
     let sid: Uuid = t.claims(&cli.access).await.sid.parse().unwrap();
-    t.store.end_session(&sid, "logout", t.now()).await.unwrap();
+    t.store
+        .end_session(&sid, "revoked", t.now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_unusable(&exchange(&t, &ask(&cli.access, &dev)).await);
 }
 

@@ -7,6 +7,7 @@ mod world;
 use std::time::{Duration, Instant};
 
 use sekisho_catalog::model::{McpServerSpec, SignIn};
+use sekisho_core::audit::AuditContext;
 use sekisho_mcp::{Upstream, disconnect, upstream_token};
 use sekisho_store::{ServerSignIn, ServerState};
 use serde_json::json;
@@ -157,7 +158,12 @@ async fn disconnecting_revokes_and_so_does_retiring() {
     let resource = format!("{}{A}", w.mock);
     let token = access(upstream_token(&w.state, &key).await);
     let id = w.store.connections(w.user).await.unwrap()[0].id;
-    assert_eq!(disconnect(&w.state, w.user, id).await.unwrap(), Some(true));
+    assert_eq!(
+        disconnect(&w.state, w.user, id, &AuditContext::system())
+            .await
+            .unwrap(),
+        Some(true)
+    );
     assert!(w.oauth.check(&token, &resource, &[]).is_err());
     assert!(matches!(
         upstream_token(&w.state, &key).await,
@@ -167,7 +173,12 @@ async fn disconnecting_revokes_and_so_does_retiring() {
     w.connect("a").await;
     let token = access(upstream_token(&w.state, &key).await);
     w.store
-        .set_disabled(&w.user, true, time::OffsetDateTime::now_utc())
+        .set_disabled(
+            &w.user,
+            true,
+            time::OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     sekisho_mcp::revoke_retired(&w.state).await.unwrap();

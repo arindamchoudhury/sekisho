@@ -12,6 +12,7 @@ use sekisho_catalog::launch::Launch;
 use sekisho_catalog::model::{CheckedEntry, EntrySpec, McpRuntime, Refusal};
 use sekisho_catalog::names::{SourceKind, SourceName};
 use sekisho_catalog::pins::ImageRef;
+use sekisho_core::audit::AuditContext;
 use sekisho_store::address::resolve_checked;
 use sekisho_store::{
     FoundEntry, Source, SyncFound, SyncOutcome, SyncOutcomeKind, SyncRecord, SyncReport,
@@ -37,11 +38,13 @@ const TICK: Duration = Duration::from_secs(30);
 
 /// Syncs `name` now. `force` is an admin's sync: it claims the source here,
 /// and is Conflict while another sync holds it. The scheduler claims first
-/// and passes `false`.
+/// and passes `false`. `ctx` is whoever asked for it: what it ends, such as
+/// connections to a server that moved, is recorded as theirs.
 pub async fn sync_source(
     state: &AppState,
     name: &SourceName,
     force: bool,
+    ctx: &AuditContext,
 ) -> Result<SyncReport, ApiError> {
     let store = state.store();
     if force
@@ -55,7 +58,7 @@ pub async fn sync_source(
     let settings = state.catalog();
     let started_at = OffsetDateTime::now_utc();
     let (commit, outcome) =
-        match tokio::time::timeout(SYNC_LIMIT, read_source(state, &source)).await {
+        match tokio::time::timeout(SYNC_LIMIT, read_source(state, &source, ctx)).await {
             Ok(read) => read,
             Err(_) => (
                 None,
@@ -79,7 +82,7 @@ pub async fn sync_source(
         outcome,
     };
     let report = store
-        .record_sync(state.secret_box(), name, record, finished_at + every)
+        .record_sync(state.secret_box(), name, record, finished_at + every, ctx)
         .await?;
     tracing::info!(
         source = %name,
@@ -95,7 +98,11 @@ fn failed(message: impl Into<String>) -> (Option<String>, SyncOutcome) {
 }
 
 /// Reads the source as it is now: its commit and what it holds.
-async fn read_source(state: &AppState, source: &Source) -> (Option<String>, SyncOutcome) {
+async fn read_source(
+    state: &AppState,
+    source: &Source,
+    ctx: &AuditContext,
+) -> (Option<String>, SyncOutcome) {
     let settings = state.catalog();
     let token = match state
         .store()
@@ -177,7 +184,7 @@ async fn read_source(state: &AppState, source: &Source) -> (Option<String>, Sync
     };
     refuse_links(&mut check, &links);
     if source.kind == SourceKind::Environments {
-        return match super::git_mode::apply(state, source, check).await {
+        return match super::git_mode::apply(state, source, check, ctx).await {
             Ok(found) => (Some(commit), SyncOutcome::Ok(found)),
             Err(e) => (Some(commit), SyncOutcome::Failed(e)),
         };
@@ -276,7 +283,9 @@ pub fn start_scheduler(state: AppState, every: Duration) -> JoinHandle<()> {
                     .await;
                 match due {
                     Ok(Some(name)) => {
-                        if let Err(e) = sync_source(&state, &name, false).await {
+                        if let Err(e) =
+                            sync_source(&state, &name, false, &AuditContext::system()).await
+                        {
                             tracing::warn!(source = %name, error = ?e, "catalog sync failed");
                         }
                     }

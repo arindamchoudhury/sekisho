@@ -6,9 +6,11 @@ use sekisho_catalog::model::{
     ConfigTarget, EntrySpec, McpRuntime, McpServerSpec, ServerInstructions, SignIn,
 };
 use sekisho_catalog::names::EntryKind;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
 use sqlx::{PgConnection, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::connections::{open, retire};
@@ -474,7 +476,11 @@ impl Store {
     }
 
     /// Removes the entry's admin clients, ending their connections.
-    pub async fn delete_admin_oauth_client(&self, entry: &EntryKey) -> Result<()> {
+    pub async fn delete_admin_oauth_client(
+        &self,
+        entry: &EntryKey,
+        ctx: &AuditContext,
+    ) -> Result<()> {
         let entry = self.entry_id(entry).await?;
         let mut tx = self.pool.begin().await?;
         let ids: Vec<Uuid> = sqlx::query_scalar(
@@ -485,7 +491,8 @@ impl Store {
         .bind(entry)
         .fetch_all(&mut *tx)
         .await?;
-        retire(&mut tx, &ids).await?;
+        let ended: Vec<_> = ids.into_iter().map(|id| (id, "client_removed")).collect();
+        retire(&mut tx, &ended, ctx, OffsetDateTime::now_utc()).await?;
         sqlx::query("delete from mcp_oauth_clients where entry_id = $1 and kind = 'admin'")
             .bind(entry)
             .execute(&mut *tx)

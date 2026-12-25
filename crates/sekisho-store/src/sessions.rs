@@ -1,6 +1,9 @@
 //! Sessions: made at sign-in, kept alive by rotating refresh tokens, ended
-//! by logout, disabling, offboarding, reuse, idleness or a refusal at the
+//! by revocation, disabling, offboarding, reuse, idleness or a refusal at the
 //! identity provider.
+//!
+//! A session's opening and its end are each recorded in the same transaction
+//! (D358, D376): one `session.ended` beside every write of `end_reason`.
 //!
 //! Refresh tokens are 32 random bytes, stored only as SHA-256. Each refresh
 //! rotates the token and keeps the previous hash, so a token presented again
@@ -9,15 +12,20 @@
 
 use std::fmt;
 
+use sekisho_core::audit::{
+    Actor, AuditContext, Credential, CredentialKind, Outcome, Target, URL_MAX, cut,
+};
 use sekisho_core::keys::{hash_secret, random_secret};
+use serde_json::json;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
+use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::notify::{ChangeKind, notify};
 use crate::oauth_state::EXPIRED_DEVICES_KEPT;
-use crate::{Result, Store};
+use crate::{Result, Store, audit};
 
 /// How long an ended session stays in the auth cache: the 1-hour access
 /// token's life plus a margin, so a token of an ended session is refused
@@ -34,6 +42,8 @@ pub const REUSE_GRACE: Duration = Duration::seconds(10);
 /// How long a client that registered itself is kept without a session. One
 /// that had one goes [`SESSION_IDLE`] after its last use.
 const UNUSED_CLIENTS_KEPT: Duration = Duration::hours(24);
+/// How many idle sessions one transaction of the purge ends.
+const IDLE_BATCH: i64 = 500;
 
 /// An open or ended session, without its refresh token.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,8 +142,13 @@ impl RefreshLock {
     }
 
     /// Ends the session.
-    pub async fn end(&mut self, reason: &str, now: OffsetDateTime) -> Result<()> {
-        end_session_in(&mut self.tx, &self.session.id, reason, now).await?;
+    pub async fn end(
+        &mut self,
+        reason: &'static str,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<()> {
+        end_session_in(&mut self.tx, &self.session.id, reason, now, ctx).await?;
         Ok(())
     }
 
@@ -153,67 +168,133 @@ async fn client_used(conn: &mut PgConnection, client_id: &str, now: OffsetDateTi
     Ok(())
 }
 
+/// Ends the open sessions `$which` picks (by `$3`), and answers what their
+/// records need.
+macro_rules! end_sessions {
+    ($which:literal) => {
+        concat!(
+            "with ended as (update sessions set ended_at = $1, end_reason = $2 where ",
+            $which,
+            " and ended_at is null returning id, user_id, client_id, idle_expires_at) \
+             select e.id, e.user_id, e.client_id, e.idle_expires_at, u.email \
+             from ended e join users u on u.id = e.user_id order by e.user_id, e.id"
+        )
+    };
+}
+
+fn session_credential(id: Uuid) -> Credential {
+    Credential {
+        kind: CredentialKind::Session,
+        id: id.to_string(),
+    }
+}
+
+/// A record's target: whose session or account it is about.
+pub(crate) fn person(id: Uuid, email: String) -> Target {
+    Target {
+        kind: "person",
+        id: Some(id.to_string()),
+        name: Some(email),
+    }
+}
+
+/// Records the sessions an [`end_sessions`] just ended, one row each, and
+/// announces `Sessions` if there are any. Returns how many ended.
+async fn ended(
+    conn: &mut PgConnection,
+    rows: &[PgRow],
+    reason: &'static str,
+    now: OffsetDateTime,
+    ctx: &AuditContext,
+) -> Result<u64> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let mut events = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut details = json!({
+            "session": row.try_get::<Uuid, _>("id")?,
+            "client_id": cut(row.try_get("client_id")?, URL_MAX),
+        });
+        if reason == "idle" {
+            let expired: OffsetDateTime = row.try_get("idle_expires_at")?;
+            let since = (expired - SESSION_IDLE).format(&Rfc3339);
+            details["idle_since"] = since.expect("times format").into();
+        }
+        events.push(
+            ctx.event("session.ended", Outcome::Success, now)
+                .with_reason(reason)
+                .with_target(person(row.try_get("user_id")?, row.try_get("email")?))
+                .with_details(details),
+        );
+    }
+    audit::record_many(conn, &events).await?;
+    notify(conn, ChangeKind::Sessions).await?;
+    Ok(rows.len() as u64)
+}
+
 pub(crate) async fn end_session_in(
     conn: &mut PgConnection,
     session: &Uuid,
-    reason: &str,
+    reason: &'static str,
     now: OffsetDateTime,
+    ctx: &AuditContext,
 ) -> Result<bool> {
-    let ended = sqlx::query(
-        "update sessions set ended_at = $3, end_reason = $2 \
-         where id = $1 and ended_at is null",
-    )
-    .bind(session)
-    .bind(reason)
-    .bind(now)
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
-    if ended > 0 {
-        notify(conn, ChangeKind::Sessions).await?;
-    }
-    Ok(ended > 0)
+    let rows = sqlx::query(end_sessions!("id = $3"))
+        .bind(now)
+        .bind(reason)
+        .bind(session)
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(ended(conn, &rows, reason, now, ctx).await? > 0)
+}
+
+/// Ends every open session of these people, whose rows the caller has
+/// locked, inside its transaction.
+async fn end_sessions_of(
+    conn: &mut PgConnection,
+    users: &[Uuid],
+    reason: &'static str,
+    now: OffsetDateTime,
+    ctx: &AuditContext,
+) -> Result<u64> {
+    let rows = sqlx::query(end_sessions!("user_id = any($3)"))
+        .bind(now)
+        .bind(reason)
+        .bind(users)
+        .fetch_all(&mut *conn)
+        .await?;
+    ended(conn, &rows, reason, now, ctx).await
 }
 
 /// Ends every open session of the user, inside the caller's transaction.
 /// Announces `Sessions` if any ended.
-pub async fn end_user_sessions(
+pub(crate) async fn end_user_sessions(
     conn: &mut PgConnection,
     user: &Uuid,
-    reason: &str,
+    reason: &'static str,
     now: OffsetDateTime,
+    ctx: &AuditContext,
 ) -> Result<u64> {
-    let ended = sqlx::query(
-        "update sessions set ended_at = $3, end_reason = $2 \
-         where user_id = $1 and ended_at is null",
-    )
-    .bind(user)
-    .bind(reason)
-    .bind(now)
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
-    if ended > 0 {
-        notify(conn, ChangeKind::Sessions).await?;
-    }
-    Ok(ended)
+    end_sessions_of(conn, &[*user], reason, now, ctx).await
 }
 
 impl Store {
-    /// Deletes what signing in no longer needs: sessions that ended, or
-    /// passed their idle limit, more than [`SIGN_IN_RECORDS_KEPT`] ago; setup
-    /// links used or expired as long ago; expired authorisation requests and
-    /// codes and consents; device codes an hour past expiry; registered clients
-    /// no one uses. Returns how many rows went.
-    pub async fn purge_sign_in_records(&self, now: OffsetDateTime) -> Result<u64> {
+    /// Ends the sessions past their idle limit, then deletes what signing in
+    /// no longer needs: sessions that ended more than [`SIGN_IN_RECORDS_KEPT`]
+    /// ago; setup links used or expired as long ago; expired authorisation
+    /// requests and codes and consents; device codes an hour past expiry;
+    /// registered clients no one uses. Returns how many rows went.
+    pub async fn purge_sign_in_records(
+        &self,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<u64> {
+        self.end_idle_sessions(now, ctx).await?;
         let kept_since = now - SIGN_IN_RECORDS_KEPT;
         let mut purged = 0;
         for (statement, before) in [
-            (
-                "delete from sessions \
-                 where ended_at < $1 or (ended_at is null and idle_expires_at < $1)",
-                kept_since,
-            ),
+            ("delete from sessions where ended_at < $1", kept_since),
             (
                 "delete from setup_links where used_at < $1 or expires_at < $1",
                 kept_since,
@@ -243,6 +324,28 @@ impl Store {
         Ok(purged)
     }
 
+    /// Ends every open session past its idle limit (`idle`), [`IDLE_BATCH`]
+    /// at a time. A session another replica or a refresh holds is left to it.
+    async fn end_idle_sessions(&self, now: OffsetDateTime, ctx: &AuditContext) -> Result<()> {
+        loop {
+            let mut tx = self.pool.begin().await?;
+            let rows = sqlx::query(end_sessions!(
+                "id in (select id from sessions where ended_at is null and idle_expires_at <= $1 \
+                 order by idle_expires_at, id limit $3 for update skip locked)"
+            ))
+            .bind(now)
+            .bind("idle")
+            .bind(IDLE_BATCH)
+            .fetch_all(&mut *tx)
+            .await?;
+            ended(&mut tx, &rows, "idle", now, ctx).await?;
+            tx.commit().await?;
+            if rows.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+
     /// Opens a session for `user` through `client_id`, and returns it with
     /// its first refresh token, which is shown once.
     pub async fn create_session(
@@ -250,8 +353,10 @@ impl Store {
         user: Uuid,
         client_id: &str,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<(Session, String)> {
-        self.create_session_for(user, client_id, None, now).await
+        self.create_session_for(user, client_id, None, now, ctx)
+            .await
     }
 
     /// [`Store::create_session`] with tokens bound to `resource`.
@@ -261,8 +366,10 @@ impl Store {
         client_id: &str,
         resource: Option<&str>,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<(Session, String)> {
         let token = random_secret();
+        let mut tx = self.pool.begin().await?;
         let row = sqlx::query(concat!(
             "insert into sessions (user_id, client_id, refresh_sha256, idle_expires_at, \
              created_at, resource) values ($1, $2, $3, $4, $5, $6) returning ",
@@ -274,19 +381,33 @@ impl Store {
         .bind(now + SESSION_IDLE)
         .bind(now)
         .bind(resource)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
-        client_used(&mut *self.pool.acquire().await?, client_id, now).await?;
-        Ok((from_row(&row)?, token))
+        client_used(&mut tx, client_id, now).await?;
+        let session = from_row(&row)?;
+        let mut details = json!({"client_id": cut(client_id, URL_MAX)});
+        if let Some(resource) = resource {
+            details["resource"] = cut(resource, URL_MAX).into();
+        }
+        let opened = ctx
+            .event("session.opened", Outcome::Success, now)
+            .with_credential(session_credential(session.id))
+            .with_details(details);
+        audit::record(&mut tx, &opened).await?;
+        tx.commit().await?;
+        Ok((session, token))
     }
 
     /// Looks up a presented refresh token. A live session comes back locked,
-    /// for the caller to re-check the person and rotate the token.
+    /// for the caller to re-check the person and rotate the token. `ctx` is
+    /// Sekisho's own (`system`), which ends an idle session or one whose token
+    /// was used twice: whoever holds a stolen token is unknown.
     pub async fn begin_refresh(
         &self,
         presented: &str,
         client_id: &str,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<RefreshCheck> {
         let sha = hash_secret(presented);
         let mut tx = self.pool.begin().await?;
@@ -308,7 +429,7 @@ impl Store {
                 return Ok(RefreshCheck::Ended);
             }
             if session.idle_expires_at <= now {
-                end_session_in(&mut tx, &session.id, "idle", now).await?;
+                end_session_in(&mut tx, &session.id, "idle", now, ctx).await?;
                 tx.commit().await?;
                 return Ok(RefreshCheck::Idle);
             }
@@ -338,7 +459,7 @@ impl Store {
         if rotated_at.is_some_and(|at| now < at + REUSE_GRACE) {
             return Ok(RefreshCheck::ReusedInGrace);
         }
-        end_session_in(&mut tx, &session.id, "reused", now).await?;
+        end_session_in(&mut tx, &session.id, "reused", now, ctx).await?;
         tx.commit().await?;
         Ok(RefreshCheck::Reused)
     }
@@ -359,23 +480,29 @@ impl Store {
     }
 
     /// RFC 7009: ends the session whose current refresh token this is, if it
-    /// was issued to `client_id`. `false` for anything else.
+    /// was issued to `client_id`. `false` for anything else. The record names
+    /// the session's person, who is known only here: `ctx` gives the rest.
     pub async fn end_session_by_refresh(
         &self,
         presented: &str,
         client_id: &str,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
-        let session: Option<Uuid> = sqlx::query_scalar(
-            "select id from sessions where refresh_sha256 = $1 and client_id = $2 for update",
+        let session: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+            "select s.id, u.id, u.email from sessions s join users u on u.id = s.user_id \
+             where s.refresh_sha256 = $1 and s.client_id = $2 for update of s",
         )
         .bind(&hash_secret(presented)[..])
         .bind(client_id)
         .fetch_optional(&mut *tx)
         .await?;
         let ended = match session {
-            Some(id) => end_session_in(&mut tx, &id, "revoked", now).await?,
+            Some((id, user, email)) => {
+                let ctx = ctx.acting(Actor::person(user, email), Some(session_credential(id)));
+                end_session_in(&mut tx, &id, "revoked", now, &ctx).await?
+            }
             None => false,
         };
         tx.commit().await?;
@@ -404,11 +531,31 @@ impl Store {
     pub async fn end_session(
         &self,
         session: &Uuid,
-        reason: &str,
+        reason: &'static str,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
-        let ended = end_session_in(&mut tx, session, reason, now).await?;
+        let ended = end_session_in(&mut tx, session, reason, now, ctx).await?;
+        tx.commit().await?;
+        Ok(ended)
+    }
+
+    /// Ends every open session of `user`, and returns how many ended.
+    pub async fn end_user_sessions(
+        &self,
+        user: &Uuid,
+        reason: &'static str,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<u64> {
+        let mut tx = self.pool.begin().await?;
+        // The person before their sessions, as everywhere.
+        sqlx::query("select 1 from users where id = $1 for update")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        let ended = end_user_sessions(&mut tx, user, reason, now, ctx).await?;
         tx.commit().await?;
         Ok(ended)
     }
@@ -418,7 +565,12 @@ impl Store {
     /// a refusal there, their sessions end (`connector_deleted`), their Dex
     /// tokens go and their keys are invalid until they sign in another way.
     /// Returns how many sessions ended.
-    pub async fn connector_deleted(&self, connector_id: &str, now: OffsetDateTime) -> Result<u64> {
+    pub async fn connector_deleted(
+        &self,
+        connector_id: &str,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<u64> {
         let mut tx = self.pool.begin().await?;
         // The people first, in ID order, then their sessions and Dex tokens,
         // as everywhere.
@@ -438,23 +590,12 @@ impl Store {
         .bind(now)
         .execute(&mut *tx)
         .await?;
-        let ended = sqlx::query(
-            "update sessions set ended_at = $2, end_reason = 'connector_deleted' \
-             where user_id = any($1) and ended_at is null",
-        )
-        .bind(&people)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if ended > 0 {
-            notify(&mut tx, ChangeKind::Sessions).await?;
-        }
+        let ended = end_sessions_of(&mut tx, &people, "connector_deleted", now, ctx).await?;
         sqlx::query("delete from dex_tokens where user_id = any($1)")
             .bind(&people)
             .execute(&mut *tx)
             .await?;
-        crate::mcp::forget_users(&mut tx, &people).await?;
+        crate::mcp::forget_users(&mut tx, &people, "connector_deleted", ctx, now).await?;
         notify(&mut tx, ChangeKind::Users).await?;
         tx.commit().await?;
         Ok(ended)

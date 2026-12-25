@@ -509,7 +509,7 @@ pub fn assert_nowhere_in_the_database(marker: &str, there: &str) {
 fn rows(table: &str, column: &str, of: &str) -> Vec<Value> {
     assert!(
         of.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)),
         "{of}"
     );
     let sql = format!(

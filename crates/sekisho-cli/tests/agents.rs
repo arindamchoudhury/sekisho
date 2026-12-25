@@ -13,6 +13,7 @@ use sekisho_cli::config::{Dirs, ServerUrl, Vars};
 use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
 use sekisho_cli::output::Exit;
 use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::EnvironmentSpec;
 use sekisho_testkit::people::{person, session_token};
@@ -90,7 +91,10 @@ async fn world(h: &Harness, actor: Uuid) {
         let mut spec = EnvironmentSpec::new(EnvName::parse(name).unwrap());
         spec.access_groups = vec!["github/eng".into(), "bots".into()];
         spec.owner = Some(actor);
-        h.store.upsert_environment(spec, actor).await.unwrap();
+        h.store
+            .upsert_environment(spec, actor, &AuditContext::system())
+            .await
+            .unwrap();
     }
 }
 
@@ -346,7 +350,10 @@ async fn a_key_for_an_environment_i_cannot_use_gets_the_answer_for_a_missing_one
     let mut spec = EnvironmentSpec::new(EnvName::parse("hr").unwrap());
     spec.access_groups = vec!["github/sales".into()];
     spec.owner = Some(ada);
-    h.store.upsert_environment(spec, ada).await.unwrap();
+    h.store
+        .upsert_environment(spec, ada, &AuditContext::system())
+        .await
+        .unwrap();
     let hr = agent_keys_create(&signed.context(), "bot", "hr", "ci", None)
         .await
         .unwrap_err();

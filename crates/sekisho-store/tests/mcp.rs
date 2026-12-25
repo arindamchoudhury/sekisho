@@ -11,6 +11,7 @@ use sekisho_catalog::model::{
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::pins::NpmPackage;
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
@@ -120,6 +121,7 @@ async fn sync(store: &Store, sb: &SecretBox, name: &str, commit: &str, entries: 
             &SourceName::parse(name).unwrap(),
             record,
             now() + Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -129,7 +131,11 @@ async fn sync(store: &Store, sb: &SecretBox, name: &str, commit: &str, entries: 
 async fn update(store: &Store, sb: &SecretBox, entries: Vec<CheckedEntry>) {
     sync(store, sb, "tools", "c2", entries).await;
     store
-        .apply_source(&SourceName::parse("tools").unwrap(), now())
+        .apply_source(
+            &SourceName::parse("tools").unwrap(),
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 }
@@ -153,6 +159,7 @@ async fn environment(store: &Store, name: &str, servers: Vec<McpServerUse>) -> U
                 ..EnvironmentSpec::new(EnvName::parse(name).unwrap())
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -433,6 +440,7 @@ async fn the_auth_snapshot_names_what_quarantine_keeps_out() {
                 ..EnvironmentSpec::new(EnvName::parse("dev").unwrap())
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -506,7 +514,13 @@ async fn a_new_url_matches_no_connection() {
     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
     let key = key_for(&store, env, ada, "issues").await;
     store
-        .save_connection(&sb, &key, tokens("t1", &[], None), 0)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("t1", &[], None),
+            0,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -525,7 +539,11 @@ async fn a_new_url_matches_no_connection() {
 
     sync(&store, &sb, "tools", "c3", vec![server("issues")]).await;
     store
-        .apply_source(&SourceName::parse("tools").unwrap(), now())
+        .apply_source(
+            &SourceName::parse("tools").unwrap(),
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(store.lock_connection(&key).await.unwrap().is_none());
@@ -542,7 +560,13 @@ async fn narrowing_a_cap_retires_only_the_wider_connection() {
     let second = key_for(&store, other, ada, "issues").await;
     for key in [&first, &second] {
         store
-            .save_connection(&sb, key, tokens("t", &["a"], None), 0)
+            .save_connection(
+                &sb,
+                key,
+                tokens("t", &["a"], None),
+                0,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -564,7 +588,13 @@ async fn a_replaced_admin_client_stays_while_a_connection_uses_it() {
         .unwrap();
     let ada_key = key_for(&store, env, ada, "issues").await;
     store
-        .save_connection(&sb, &ada_key, tokens("t1", &[], Some(issued_by(old))), 0)
+        .save_connection(
+            &sb,
+            &ada_key,
+            tokens("t1", &[], Some(issued_by(old))),
+            0,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let new = store
@@ -593,18 +623,31 @@ async fn a_replaced_admin_client_stays_while_a_connection_uses_it() {
         ..ada_key.clone()
     };
     store
-        .save_connection(&sb, &bob_key, tokens("t3", &[], Some(issued_by(new))), 0)
+        .save_connection(
+            &sb,
+            &bob_key,
+            tokens("t3", &[], Some(issued_by(new))),
+            0,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let id = store.connections(ada).await.unwrap()[0].id;
-    let gone = store.disconnect(&sb, ada, id).await.unwrap().unwrap();
+    let gone = store
+        .disconnect(&sb, ada, id, &AuditContext::system())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(gone.client.unwrap().client_id, "old");
     let revoke: Vec<&str> = gone.tokens.iter().map(Secret::expose).collect();
     assert_eq!(revoke, ["t2-refresh", "t2"]);
     assert_eq!(count(&store, "mcp_oauth_clients").await, 1);
 
     // Deleting the admin's client ends its connections.
-    store.delete_admin_oauth_client(&issues).await.unwrap();
+    store
+        .delete_admin_oauth_client(&issues, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(count(&store, "mcp_connections").await, 0);
     assert_eq!(count(&store, "mcp_oauth_clients").await, 0);
     let queued = store.take_revocations(&sb, 10).await.unwrap();
@@ -625,11 +668,23 @@ async fn a_sign_in_that_finishes_late_cant_remove_newer_access() {
     let start = store.connection_generation(&key).await.unwrap();
     assert_eq!(start, 0);
     store
-        .save_connection(&sb, &key, tokens("wide", &["a", "b"], None), start)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("wide", &["a", "b"], None),
+            start,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let late = store
-        .save_connection(&sb, &key, tokens("narrow", &["a"], None), start)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("narrow", &["a"], None),
+            start,
+            &AuditContext::system(),
+        )
         .await;
     assert!(matches!(late, Err(StoreError::Conflict(_))), "{late:?}");
     let lock = store.lock_connection(&key).await.unwrap().unwrap();
@@ -639,7 +694,13 @@ async fn a_sign_in_that_finishes_late_cant_remove_newer_access() {
     // In order, both save: this flow saw the wider one.
     let start = store.connection_generation(&key).await.unwrap();
     store
-        .save_connection(&sb, &key, tokens("narrow", &["a"], None), start)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("narrow", &["a"], None),
+            start,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(store.connections(ada).await.unwrap()[0].scopes, ["a"]);
@@ -653,7 +714,13 @@ async fn a_connection_can_need_signing_in_again() {
     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
     let key = key_for(&store, env, ada, "issues").await;
     store
-        .save_connection(&sb, &key, tokens("t", &["a"], None), 0)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("t", &["a"], None),
+            0,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let lock = store.lock_connection(&key).await.unwrap().unwrap();
@@ -674,7 +741,13 @@ async fn a_connection_just_made_counts_as_changed_only_for_a_while() {
     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
     let key = key_for(&store, env, ada, "issues").await;
     store
-        .save_connection(&sb, &key, tokens("t", &["a"], None), 0)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("t", &["a"], None),
+            0,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let lock = store.lock_connection(&key).await.unwrap().unwrap();
@@ -693,7 +766,13 @@ async fn wanting_more_scope_changes_nothing_else_about_a_connection() {
     assert!(!store.want_scopes(&key, &strings(&["b"])).await.unwrap());
 
     store
-        .save_connection(&sb, &key, tokens("t", &["a"], None), 0)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("t", &["a"], None),
+            0,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(store.want_scopes(&key, &strings(&["b"])).await.unwrap());
@@ -717,7 +796,13 @@ async fn wanting_more_scope_changes_nothing_else_about_a_connection() {
     );
     let generation = store.connection_generation(&key).await.unwrap();
     store
-        .save_connection(&sb, &key, tokens("u", &["a", "c"], None), generation)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("u", &["a", "c"], None),
+            generation,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(
@@ -746,7 +831,13 @@ async fn people_who_leave_keep_no_connections() {
         let user = common::person(&store, &format!("{name}@example.com"), &["eng"]).await;
         let key = key_for(&store, env, user, "issues").await;
         store
-            .save_connection(&sb, &key, tokens(name, &[], None), 0)
+            .save_connection(
+                &sb,
+                &key,
+                tokens(name, &[], None),
+                0,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         store
@@ -755,20 +846,38 @@ async fn people_who_leave_keep_no_connections() {
             .unwrap();
         people.push((user, key));
     }
-    store.set_disabled(&people[0].0, true, now()).await.unwrap();
-    store.offboard(&people[1].0, None, now()).await.unwrap();
-    store.mark_idp_refused(people[2].0, now()).await.unwrap();
+    store
+        .set_disabled(&people[0].0, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .offboard(&people[1].0, None, now(), &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .mark_idp_refused(people[2].0, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(count(&store, "mcp_connections").await, 2);
     assert_eq!(count(&store, "mcp_connect_links").await, 2);
     // A sign-in finishing afterwards stores nothing.
     let late = store
-        .save_connection(&sb, &people[0].1, tokens("late", &[], None), 0)
+        .save_connection(
+            &sb,
+            &people[0].1,
+            tokens("late", &[], None),
+            0,
+            &AuditContext::system(),
+        )
         .await;
     assert!(late.is_err(), "{late:?}");
     assert_eq!(count(&store, "mcp_connections").await, 2);
 
     // A deleted Dex connector refuses everyone who signed in through it.
-    store.connector_deleted("github", now()).await.unwrap();
+    store
+        .connector_deleted("github", now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(count(&store, "mcp_connections").await, 0);
     assert_eq!(count(&store, "mcp_connect_links").await, 0);
 }
@@ -791,16 +900,25 @@ async fn deleting_an_environment_or_source_leaves_no_rows() {
         .await
         .unwrap();
     store
-        .save_connection(&sb, &key, tokens("t", &[], None), 0)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("t", &[], None),
+            0,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
-        .delete_environment(&EnvName::parse("dev").unwrap())
+        .delete_environment(&EnvName::parse("dev").unwrap(), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(count(&store, "mcp_connections").await, 0);
     store
-        .delete_source(&SourceName::parse("tools").unwrap())
+        .delete_source(
+            &SourceName::parse("tools").unwrap(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(count(&store, "mcp_oauth_clients").await, 0);
@@ -825,7 +943,10 @@ async fn tokens_are_sealed_and_never_shown() {
         .unwrap();
     let new = tokens("plain-token", &[], Some(issued_by(client)));
     assert!(!format!("{new:?}").contains("plain-token"));
-    store.save_connection(&sb, &key, new, 0).await.unwrap();
+    store
+        .save_connection(&sb, &key, new, 0, &AuditContext::system())
+        .await
+        .unwrap();
     for (sql, plain) in [
         (
             "select access_ciphertext from mcp_connections",
@@ -855,7 +976,11 @@ async fn tokens_are_sealed_and_never_shown() {
         .unwrap();
     assert!(!format!("{current:?}").contains("plain-secret"));
     let id = store.connections(ada).await.unwrap()[0].id;
-    let gone = store.disconnect(&sb, ada, id).await.unwrap().unwrap();
+    let gone = store
+        .disconnect(&sb, ada, id, &AuditContext::system())
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!format!("{gone:?}").contains("plain-"));
 }
 
@@ -1075,7 +1200,13 @@ async fn a_connection_is_checked_once_in_ten_minutes_and_only_while_connected() 
         "no connection"
     );
     store
-        .save_connection(&sb, &key, tokens("t", &["a"], None), 0)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("t", &["a"], None),
+            0,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(store.claim_connection_check(&key, t0, every).await.unwrap());
@@ -1118,7 +1249,13 @@ async fn two_replicas_claiming_at_once_get_one_check() {
     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
     let key = key_for(&store, env, ada, "issues").await;
     store
-        .save_connection(&sb, &key, tokens("t", &[], None), 0)
+        .save_connection(
+            &sb,
+            &key,
+            tokens("t", &[], None),
+            0,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let t0 = now();
@@ -1283,7 +1420,13 @@ async fn disconnecting_and_leaving_delete_a_persons_kept_instructions() {
     for person in [ada, ben] {
         let key = key_for(&store, env, person, "docs").await;
         store
-            .save_connection(&sb, &key, tokens("t", &[], None), 0)
+            .save_connection(
+                &sb,
+                &key,
+                tokens("t", &[], None),
+                0,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         store
@@ -1298,14 +1441,21 @@ async fn disconnecting_and_leaving_delete_a_persons_kept_instructions() {
     assert_eq!(count(&store, "mcp_instructions").await, 3);
 
     let id = store.connections(ada).await.unwrap()[0].id;
-    store.disconnect(&sb, ada, id).await.unwrap().unwrap();
+    store
+        .disconnect(&sb, ada, id, &AuditContext::system())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         count(&store, "mcp_instructions").await,
         2,
         "Ada's went with her connection"
     );
 
-    store.offboard(&ben, None, now()).await.unwrap();
+    store
+        .offboard(&ben, None, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         count(&store, "mcp_instructions").await,
         1,

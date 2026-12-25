@@ -11,6 +11,7 @@ use axum::{Extension, response::IntoResponse};
 use sekisho_catalog::model::{ObotVmcp, Refusal, Warning};
 use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, GitRef, ObotRepository, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_store::{Applied, NewSource, Source, SourcePatch, StoreError, SyncReport, SyncSummary};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -183,8 +184,8 @@ fn path_name(name: &str) -> Result<SourceName, ApiError> {
 }
 
 /// Claims `name` and syncs it on a task of its own; a replica that holds it
-/// already syncs it.
-pub(crate) fn sync_in_background(state: &AppState, name: SourceName) {
+/// already syncs it. `ctx` is whoever asked.
+pub(crate) fn sync_in_background(state: &AppState, name: SourceName, ctx: AuditContext) {
     let state = state.clone();
     tokio::spawn(async move {
         match state
@@ -193,7 +194,7 @@ pub(crate) fn sync_in_background(state: &AppState, name: SourceName) {
             .await
         {
             Ok(true) => {
-                if let Err(error) = sync_source(&state, &name, false).await {
+                if let Err(error) = sync_source(&state, &name, false, &ctx).await {
                     tracing::warn!(source = %name, ?error, "catalog sync failed");
                 }
             }
@@ -241,6 +242,7 @@ pub struct NewSourceBody {
 pub async fn create(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     ApiJson(body): ApiJson<NewSourceBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut fields = Fields::default();
@@ -300,7 +302,7 @@ pub async fn create(
         )
         .await?;
     tracing::info!(source = %name, kind = kind.as_str(), by = %caller.user.id, "added a catalog source");
-    sync_in_background(&state, name);
+    sync_in_background(&state, name, ctx);
     Ok((StatusCode::CREATED, Json(SourceBody::from(source))))
 }
 
@@ -364,10 +366,11 @@ pub async fn update(
 pub async fn delete(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let name = path_name(&name)?;
-    state.store().delete_source(&name).await?;
+    state.store().delete_source(&name, &ctx).await?;
     tracing::info!(source = %name, by = %caller.user.id, "deleted a catalog source");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -375,6 +378,7 @@ pub async fn delete(
 /// Starts a sync now: 202, or 409 while one runs.
 pub async fn sync(
     State(state): State<AppState>,
+    ctx: AuditContext,
     Path(name): Path<String>,
 ) -> Result<(StatusCode, Json<SourceBody>), ApiError> {
     let name = path_name(&name)?;
@@ -389,7 +393,7 @@ pub async fn sync(
     let task = state.clone();
     let synced = name.clone();
     tokio::spawn(async move {
-        if let Err(error) = sync_source(&task, &synced, false).await {
+        if let Err(error) = sync_source(&task, &synced, false, &ctx).await {
             tracing::warn!(source = %synced, ?error, "catalog sync failed");
         }
     });
@@ -408,12 +412,13 @@ pub async fn latest_sync(
 pub async fn apply(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(name): Path<String>,
 ) -> Result<Json<AppliedBody>, ApiError> {
     let name = path_name(&name)?;
     let applied = state
         .store()
-        .apply_source(&name, OffsetDateTime::now_utc())
+        .apply_source(&name, OffsetDateTime::now_utc(), &ctx)
         .await?;
     tracing::info!(source = %name, by = %caller.user.id, updated = applied.updated.len(), removed = applied.removed.len(), "applied a catalog source");
     Ok(Json(applied.into()))
@@ -441,6 +446,7 @@ pub struct ImportedBody {
 pub async fn import_obot(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     ApiJson(body): ApiJson<ImportObotBody>,
 ) -> Result<(StatusCode, Json<ImportedBody>), ApiError> {
     let mut fields = Fields::default();
@@ -496,7 +502,7 @@ pub async fn import_obot(
             }
         };
         tracing::info!(source = %source.name, by = %caller.user.id, "imported an Obot catalog");
-        sync_in_background(&state, source.name.clone());
+        sync_in_background(&state, source.name.clone(), ctx.clone());
         added.push(source.into());
     }
     Ok((StatusCode::CREATED, Json(ImportedBody { sources: added })))

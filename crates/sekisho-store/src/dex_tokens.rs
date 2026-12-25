@@ -5,7 +5,9 @@
 
 use std::fmt;
 
+use sekisho_core::audit::{AuditContext, Outcome, URL_MAX, cut};
 use sekisho_core::secret_box::SecretBox;
+use serde_json::json;
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -13,7 +15,7 @@ use uuid::Uuid;
 use crate::error::bad_column;
 use crate::notify::{ChangeKind, notify};
 use crate::sessions::end_user_sessions;
-use crate::{Result, Store, StoreError};
+use crate::{Result, Store, StoreError, audit};
 
 /// How often each owner of an active environment key is checked at Dex.
 pub const IDP_CHECK_EVERY: Duration = Duration::hours(24);
@@ -50,6 +52,40 @@ pub(crate) async fn delete_in(conn: &mut PgConnection, user: &Uuid) -> Result<()
         .bind(user)
         .execute(conn)
         .await?;
+    Ok(())
+}
+
+/// How a person signed in, for the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignedInVia<'a> {
+    /// `code`, `device` or `connect`.
+    pub flow: &'static str,
+    pub client_id: &'a str,
+}
+
+/// Records that `user` signed in, in the transaction of the sign-in's last
+/// write. `ctx` names them. NotFound for a user who isn't there.
+pub(crate) async fn signed_in(
+    conn: &mut PgConnection,
+    user: &Uuid,
+    via: SignedInVia<'_>,
+    now: OffsetDateTime,
+    ctx: &AuditContext,
+) -> Result<()> {
+    let (connector,): (Option<String>,) =
+        sqlx::query_as("select dex_connector from users where id = $1")
+            .bind(user)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+    let event = ctx
+        .event("auth.succeeded", Outcome::Success, now)
+        .with_details(json!({
+            "connector": connector,
+            "flow": via.flow,
+            "client_id": cut(via.client_id, URL_MAX),
+        }));
+    audit::record(conn, &event).await?;
     Ok(())
 }
 
@@ -99,15 +135,26 @@ impl DexTokenLock {
 }
 
 impl Store {
-    /// Stores the user's Dex refresh token, replacing any earlier one.
+    /// Stores the user's Dex refresh token, replacing any earlier one. With
+    /// `via` this is the sign-in's last write, and `auth.succeeded` is recorded
+    /// with it; a device's sign-in passes none, since it succeeds only when the
+    /// device is approved ([`Store::approve_device`]).
     pub async fn save_dex_token(
         &self,
         secret_box: &SecretBox,
         user: Uuid,
         token: &str,
+        via: Option<SignedInVia<'_>>,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<()> {
-        let mut conn = self.pool.acquire().await?;
-        put(&mut conn, secret_box, &user, token).await
+        let mut tx = self.pool.begin().await?;
+        put(&mut tx, secret_box, &user, token).await?;
+        if let Some(via) = via {
+            signed_in(&mut tx, &user, via, now, ctx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn delete_dex_token(&self, user: &Uuid) -> Result<()> {
@@ -174,7 +221,12 @@ impl Store {
     /// The identity provider refused the user: ends their sessions
     /// (`idp_refused`), deletes their Dex token, and makes their keys invalid
     /// until they sign in again.
-    pub async fn mark_idp_refused(&self, user: Uuid, now: OffsetDateTime) -> Result<()> {
+    pub async fn mark_idp_refused(
+        &self,
+        user: Uuid,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let updated = sqlx::query(
             "update users set idp_refused_at = coalesce(idp_refused_at, $2) where id = $1",
@@ -188,9 +240,9 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         // Sessions before the Dex token, as everywhere.
-        end_user_sessions(&mut tx, &user, "idp_refused", now).await?;
+        end_user_sessions(&mut tx, &user, "idp_refused", now, ctx).await?;
         delete_in(&mut tx, &user).await?;
-        crate::mcp::forget_users(&mut tx, &[user]).await?;
+        crate::mcp::forget_users(&mut tx, &[user], "idp_refused", ctx, now).await?;
         notify(&mut tx, ChangeKind::Users).await?;
         tx.commit().await?;
         Ok(())

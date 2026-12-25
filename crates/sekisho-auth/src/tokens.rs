@@ -10,6 +10,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use sekisho_core::audit::{Actor, AuditContext};
 use sekisho_core::routes::parse_mcp_resource;
 use sekisho_core::session_token::{
     AUDIENCE, SessionClaims, SigningKey, issue, looks_like_jwt, unverified_audience, verify,
@@ -29,7 +30,9 @@ use crate::consent::may_use;
 use crate::device;
 use crate::exchange;
 use crate::oauth::{Params, s256};
-use crate::refusals::{ACCESS_REFUSED, AUTH_REFUSED, REFRESH_REFUSED, Refusals};
+use crate::refusals::{
+    ACCESS_REFUSED, AUTH_REFUSED, REFRESH_REFUSED, Refusals, known, session_credential, visitor,
+};
 use crate::revalidate::{Revalidation, record, revalidate_session};
 
 /// An RFC 6749 error answer.
@@ -292,8 +295,11 @@ async fn redeem_code(
         return invalid_request("code, redirect_uri and code_verifier are required");
     };
     let now = state.now();
+    // Whoever holds a stolen code is unknown: ending the session it opened is
+    // Sekisho's doing.
+    let system = refusals.context(Actor::system(), None);
     // Taking the code uses it up, whatever follows.
-    let grant = match state.store.take_code(code, now).await {
+    let grant = match state.store.take_code(code, now, &system).await {
         Ok(Some(grant)) => grant,
         Ok(None) => {
             // A code used before has ended its session; say whose it was.
@@ -319,8 +325,8 @@ async fn redeem_code(
             .await;
         return invalid_target();
     }
-    match state.store.user(&grant.user).await {
-        Ok(found) if found.disabled_at.is_none() => {}
+    let person = match state.store.user(&grant.user).await {
+        Ok(found) if found.disabled_at.is_none() => Actor::person(found.id, found.email),
         Ok(_) | Err(StoreError::NotFound) => {
             refusals
                 .record(AUTH_REFUSED, "user_disabled", user, None)
@@ -328,7 +334,7 @@ async fn redeem_code(
             return invalid_grant();
         }
         Err(e) => return server_error(&e),
-    }
+    };
     match still_allowed(state, grant.user, grant.resource.as_deref()).await {
         Ok(true) => {}
         Ok(false) => {
@@ -343,15 +349,21 @@ async fn redeem_code(
         Ok(key) => key,
         Err(no_key) => return no_key.answer(),
     };
+    let ctx = refusals.context(person, None);
+    let resource = grant.resource.as_deref();
     let (session, refresh_token) = match state
         .store
-        .create_session_for(grant.user, &client.id, grant.resource.as_deref(), now)
+        .create_session_for(grant.user, &client.id, resource, now, &ctx)
         .await
     {
         Ok(created) => created,
         Err(e) => return server_error(&e),
     };
-    match state.store.record_code_session(code, session.id, now).await {
+    match state
+        .store
+        .record_code_session(code, session.id, now, &system)
+        .await
+    {
         Ok(true) => {}
         Ok(false) => {
             warn!(user = %grant.user, "an authorisation code came back while it was redeemed: its session has ended");
@@ -377,9 +389,10 @@ async fn refresh(
     let Some(presented) = params.get("refresh_token") else {
         return invalid_request("refresh_token is missing");
     };
+    let system = refusals.context(Actor::system(), None);
     let lock = match state
         .store
-        .begin_refresh(presented, &client.id, state.now())
+        .begin_refresh(presented, &client.id, state.now(), &system)
         .await
     {
         Ok(RefreshCheck::Live(lock)) => lock,
@@ -508,21 +521,23 @@ async fn refused_refresh(
 pub(crate) async fn revoke(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
     let params = match form(&headers, &body) {
         Ok(params) => params,
         Err(why) => return invalid_request(&why),
     };
+    let ctx = visitor(&state, &headers, &extensions);
     let Some(token) = params.get("token") else {
         return invalid_request("token is missing");
     };
     let revoked = match params.get("client_id") {
         None => Ok(()),
-        Some(client) if looks_like_jwt(token) => revoke_access(&state, client, token).await,
+        Some(client) if looks_like_jwt(token) => revoke_access(&state, client, token, &ctx).await,
         Some(client) => state
             .store
-            .end_session_by_refresh(token, client, state.now())
+            .end_session_by_refresh(token, client, state.now(), &ctx)
             .await
             .map(|ended| {
                 if ended {
@@ -538,7 +553,12 @@ pub(crate) async fn revoke(
 
 /// Ends the session of an access token Sekisho issued to `client`. A token
 /// that fails verification, or has expired, ends nothing.
-async fn revoke_access(state: &AuthState, client_id: &str, token: &str) -> Result<(), StoreError> {
+async fn revoke_access(
+    state: &AuthState,
+    client_id: &str,
+    token: &str,
+    ctx: &AuditContext,
+) -> Result<(), StoreError> {
     let now = state.now();
     let key = |kid: &str| state.cache.public_key(kid);
     // Sekisho's own token, or one bound to an MCP endpoint of this install.
@@ -554,10 +574,18 @@ async fn revoke_access(state: &AuthState, client_id: &str, token: &str) -> Resul
     if claims.client_id != client_id {
         return Ok(());
     }
-    let Ok(session) = claims.sid.parse::<Uuid>() else {
+    let (Ok(session), Ok(user)) = (claims.sid.parse::<Uuid>(), claims.sub.parse::<Uuid>()) else {
         return Ok(());
     };
-    if state.store.end_session(&session, "revoked", now).await? {
+    let ctx = AuditContext {
+        credential: Some(session_credential(session)),
+        ..known(state, user, ctx).await
+    };
+    if state
+        .store
+        .end_session(&session, "revoked", now, &ctx)
+        .await?
+    {
         info!(%session, "a session was revoked by its access token");
     }
     Ok(())

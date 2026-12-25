@@ -7,6 +7,7 @@ use std::time::Duration as StdDuration;
 
 use common::audit::Audit;
 use sekisho_core::agents::{AccessGrant, AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::{EnvKeyId, KeyState, parse_token, verify_secret};
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::{Agent, ChangeKind, EnvironmentSpec, FieldError, Store, StoreError};
@@ -57,6 +58,7 @@ async fn environment(store: &Store, name: &str, groups: &[&str], by: Uuid) -> En
                 ..EnvironmentSpec::new(env(name))
             },
             by,
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -273,7 +275,10 @@ async fn a_key_cannot_be_made_by_someone_who_cannot_use_the_environment() {
             .unwrap_err();
         assert_eq!(fields(err), ["creator"], "{creator}");
     }
-    w.store.set_disabled(&w.bob, true, now()).await.unwrap();
+    w.store
+        .set_disabled(&w.bob, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
     let err = w
         .store
         .create_agent_key(&w.agent.name, &w.team, w.bob, "no", at)

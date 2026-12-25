@@ -2,11 +2,12 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use sekisho_core::audit::{Actor, AuditContext};
 use sekisho_core::keys::{hash_secret, random_secret, verify_secret};
 use sekisho_core::secret::Secret;
 use sekisho_store::{
-    ConnectFlow, ConnectLink, ConnectionKey, IssuedBy, NewConnection, RemoteServer, ScopeCap,
-    ServerSignIn, StoreError,
+    ConnectFlow, ConnectLink, ConnectionKey, EntryKey, IssuedBy, NewConnection, RemoteServer,
+    ScopeCap, ServerSignIn, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,7 +19,7 @@ use crate::clients::{client_for, redirect_uri};
 use crate::connections::{beyond, revoke};
 use crate::discovery::{Discovered, discover};
 use crate::http_client::{ClientAuth, post_form};
-use crate::{BeyondCap, ConnectError, McpState, choose_scopes};
+use crate::{About, BeyondCap, ConnectError, McpState, choose_scopes};
 
 /// Where to send the browser, and the cookie that binds the answer to it.
 #[derive(Debug)]
@@ -71,14 +72,37 @@ async fn remote(s: &McpState, entry: Uuid) -> Result<RemoteServer, ConnectError>
 }
 
 /// Finds the server's sign-in and starts one for the person of `link`,
-/// which the caller has used up.
+/// which the caller has used up. `ctx` is that person's; a refusal is
+/// recorded here.
 pub async fn start(
     s: &McpState,
     link: &ConnectLink,
     link_sha256: [u8; 32],
     consent: Option<String>,
+    ctx: &AuditContext,
+) -> Result<Started, ConnectError> {
+    let mut server = None;
+    let started = begin(s, link, link_sha256, consent, &mut server).await;
+    if let Err(why) = &started {
+        let about = About {
+            person: Some(link.user),
+            server: server.as_ref().map(|(key, url)| (key, url.as_str())),
+        };
+        s.connect_failed(why, about, ctx).await;
+    }
+    started
+}
+
+/// [`start`], filling in the server once it is known.
+async fn begin(
+    s: &McpState,
+    link: &ConnectLink,
+    link_sha256: [u8; 32],
+    consent: Option<String>,
+    known: &mut Option<(EntryKey, String)>,
 ) -> Result<Started, ConnectError> {
     let target = s.server_of(link.environment, link.entry).await?;
+    *known = Some((target.entry.clone(), target.url.clone()));
     if target.sign_in != ServerSignIn::OAuth {
         return Err(ConnectError::NotNeeded);
     }
@@ -170,22 +194,71 @@ pub async fn start(
     })
 }
 
-/// Takes the server's answer, once, in the browser that started.
+/// What is known of an answer so far, for its record.
+struct Known {
+    /// Nobody, until the browser proves to be the one that started.
+    ctx: AuditContext,
+    person: Option<Uuid>,
+    server: Option<(EntryKey, String)>,
+}
+
+/// Takes the server's answer, once, in the browser that started. `ctx` names
+/// nobody yet: only the browser's cookie says who it is. A refusal is
+/// recorded here.
 pub async fn finish(
     s: &McpState,
     answer: &Answer,
     cookie: Option<&str>,
+    ctx: &AuditContext,
+) -> Result<Done, ConnectError> {
+    let mut known = Known {
+        ctx: ctx.clone(),
+        person: None,
+        server: None,
+    };
+    let done = complete(s, answer, cookie, &mut known).await;
+    if let Err(why) = &done {
+        let about = About {
+            person: known.person,
+            server: known.server.as_ref().map(|(key, url)| (key, url.as_str())),
+        };
+        s.connect_failed(why, about, &known.ctx).await;
+    }
+    done
+}
+
+async fn complete(
+    s: &McpState,
+    answer: &Answer,
+    cookie: Option<&str>,
+    known: &mut Known,
 ) -> Result<Done, ConnectError> {
     let flow = s
         .store
         .take_connect_flow(&s.secret_box, &answer.state, OffsetDateTime::now_utc())
         .await?
         .ok_or(ConnectError::Gone)?;
+    let kept: Option<Kept> = serde_json::from_value(flow.metadata.clone()).ok();
+    if let Some(kept) = &kept {
+        known.person = Some(kept.user);
+        known.server = s
+            .store
+            .remote_server(kept.entry)
+            .await?
+            .map(|server| (server.key, kept.url.clone()));
+    }
     if !cookie.is_some_and(|c| verify_secret(c, &flow.browser_sha256)) {
         return Err(ConnectError::OtherBrowser);
     }
-    let kept: Kept =
-        serde_json::from_value(flow.metadata.clone()).map_err(|_| ConnectError::Gone)?;
+    let kept = kept.ok_or(ConnectError::Gone)?;
+    let person = match s.store.user(&kept.user).await {
+        Ok(person) => person,
+        Err(StoreError::NotFound) => return Err(ConnectError::Gone),
+        Err(e) => return Err(e.into()),
+    };
+    known.ctx = known
+        .ctx
+        .acting(Actor::person(person.id, person.email), None);
     // RFC 9207, before anything else of the answer is looked at.
     match &answer.iss {
         Some(iss) if *iss != flow.issuer => return Err(ConnectError::WrongAnswer),
@@ -270,7 +343,7 @@ pub async fn finish(
     };
     if let Err(e) = s
         .store
-        .save_connection(&s.secret_box, &key, new, flow.generation)
+        .save_connection(&s.secret_box, &key, new, flow.generation, &known.ctx)
         .await
     {
         drop_tokens().await;

@@ -1,7 +1,7 @@
 //! Sekisho's sign-in routes in process, with a Dex in memory: a browser's
 //! and a client's side of each request.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -11,6 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sekisho_auth::AuthState;
 use sekisho_auth::dex::DexIdentity;
+use sekisho_core::audit::{AuditContext, REASONS};
 use sekisho_core::keys::{KeyState, hash_secret, random_secret};
 use sekisho_core::names::EnvName;
 use sekisho_core::secret_box::SecretBox;
@@ -38,6 +39,8 @@ pub struct T {
     pub dex: Arc<FakeDex>,
     pub state: AuthState,
     pub now: Arc<Mutex<OffsetDateTime>>,
+    /// The records [`T::fresh`] gave.
+    pub seen: Mutex<HashSet<String>>,
 }
 
 pub struct Reply {
@@ -176,6 +179,7 @@ pub async fn setup_with(access_lifetime: time::Duration) -> T {
         dex,
         state,
         now,
+        seen: Mutex::default(),
     }
 }
 
@@ -201,6 +205,33 @@ impl T {
             headers,
             body,
         }
+    }
+
+    /// The audit records of `event` written so far, whose reasons are all
+    /// listed.
+    pub async fn events(&self, event: &str) -> Vec<sekisho_testkit::audit::AuditRow> {
+        let mut rows = self.audit_rows().await;
+        rows.retain(|row| row.event == event);
+        for reason in rows.iter().filter_map(|row| row.reason.as_deref()) {
+            assert!(REASONS.contains(&reason), "{reason}");
+        }
+        rows
+    }
+
+    /// The records of `event` this hasn't given yet.
+    pub async fn fresh(&self, event: &str) -> Vec<sekisho_testkit::audit::AuditRow> {
+        let mut rows = self.events(event).await;
+        let mut seen = self.seen.lock().unwrap();
+        rows.retain(|row| seen.insert(row.text.clone()));
+        rows
+    }
+
+    /// The records of refused credentials written so far, without what the
+    /// sign-ins behind them left.
+    pub async fn refusals(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
+        let mut rows = self.audit_rows().await;
+        rows.retain(|row| row.event.ends_with("refused"));
+        rows
     }
 
     /// The audit records written so far.
@@ -431,7 +462,7 @@ impl T {
         };
         let name = self
             .store
-            .upsert_environment(spec, owner)
+            .upsert_environment(spec, owner, &AuditContext::system())
             .await
             .unwrap()
             .spec
@@ -454,6 +485,21 @@ pub fn tokens(reply: &Reply) -> Tokens {
     Tokens {
         access: body["access_token"].as_str().unwrap().to_owned(),
         refresh: body["refresh_token"].as_str().unwrap().to_owned(),
+    }
+}
+
+/// A record's `details`.
+pub fn details(row: &sekisho_testkit::audit::AuditRow) -> Value {
+    serde_json::from_str(&row.details).unwrap()
+}
+
+/// That no record of `t` holds any of these: tokens, codes, `state`s, cookies.
+pub async fn assert_hidden(t: &T, secrets: &[&str]) {
+    for row in t.audit_rows().await {
+        for secret in secrets {
+            assert!(!secret.is_empty());
+            assert!(!row.text.contains(secret), "{secret}: {}", row.text);
+        }
     }
 }
 

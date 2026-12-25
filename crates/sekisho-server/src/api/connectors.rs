@@ -5,6 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use sekisho_auth::dex::{DEX_TIMEOUT, DexConnector, DexError};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::ConnectorId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -122,6 +123,7 @@ pub async fn put(
 pub async fn delete(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let id = connector_id(&id)?;
@@ -138,7 +140,7 @@ pub async fn delete(
     }
     let ended = state
         .store()
-        .connector_deleted(id.as_str(), OffsetDateTime::now_utc())
+        .connector_deleted(id.as_str(), OffsetDateTime::now_utc(), &ctx)
         .await?;
     tracing::info!(connector = %id, by = %caller.user.id, ended, "deleted a connector");
     Ok(StatusCode::NO_CONTENT)

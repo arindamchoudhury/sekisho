@@ -7,12 +7,15 @@ mod common;
 use axum::http::{StatusCode, header};
 use common::app::*;
 use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::delegated_token::{self, DelegatedClaims};
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_hooks::cache::AuthCache;
 use sekisho_hooks::credential::{Accept, Authenticated, Delegation, Refusal, authenticate};
 use sekisho_store::EnvironmentSpec;
-use time::Duration;
+use serde_json::json;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 const GATEWAY: &str = "https://gw.test";
@@ -53,7 +56,10 @@ async fn world() -> World {
             access_groups: groups.into_iter().map(str::to_owned).collect(),
             ..EnvironmentSpec::new(EnvName::parse(env).unwrap())
         };
-        t.store.upsert_environment(spec, ada).await.unwrap();
+        t.store
+            .upsert_environment(spec, ada, &AuditContext::system())
+            .await
+            .unwrap();
     }
     t.state.cache.reload(&t.store).await.unwrap();
     World { t, cli, ada, bot }
@@ -216,7 +222,10 @@ async fn an_environment_either_may_not_use_or_that_is_missing_is_refused_alike()
         access_groups: vec!["github/eng".to_owned()],
         ..EnvironmentSpec::new(EnvName::parse("dev").unwrap())
     };
-    w.t.store.upsert_environment(spec, w.ada).await.unwrap();
+    w.t.store
+        .upsert_environment(spec, w.ada, &AuditContext::system())
+        .await
+        .unwrap();
     w.t.state.cache.reload(&w.t.store).await.unwrap();
     let reply = exchange(&w.t, &ask(&w.cli.access, "report-bot", "dev")).await;
     assert_eq!(reply.body, ops.body);
@@ -329,103 +338,13 @@ async fn an_ended_session_or_a_disabled_person_exchanges_nothing_and_ends_the_to
     assert_eq!(again.json()["error"], "invalid_request");
 }
 
-// ---- the audit events of the current thread ----
-
-mod audit {
-    use std::cell::RefCell;
-    use std::collections::BTreeMap;
-    use std::fmt::Debug;
-    use std::sync::{Arc, Mutex, Once};
-
-    use tracing::field::{Field, Visit};
-    use tracing::span::{Attributes, Id, Record};
-    use tracing::{Event, Metadata, Subscriber};
-
-    pub type Fields = BTreeMap<String, String>;
-
-    #[derive(Clone, Default)]
-    pub struct Audit {
-        events: Arc<Mutex<Vec<Fields>>>,
-    }
-
-    struct Collect<'a>(&'a mut Fields);
-
-    impl Visit for Collect<'_> {
-        fn record_str(&mut self, field: &Field, value: &str) {
-            self.0.insert(field.name().to_owned(), value.to_owned());
-        }
-        fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
-            self.0.insert(field.name().to_owned(), format!("{value:?}"));
-        }
-    }
-
-    thread_local! {
-        static SINK: RefCell<Option<Audit>> = const { RefCell::new(None) };
-    }
-
-    struct Router;
-
-    impl Subscriber for Router {
-        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-            metadata.target() == "audit"
-        }
-        fn new_span(&self, _: &Attributes<'_>) -> Id {
-            Id::from_u64(1)
-        }
-        fn record(&self, _: &Id, _: &Record<'_>) {}
-        fn record_follows_from(&self, _: &Id, _: &Id) {}
-        fn event(&self, event: &Event<'_>) {
-            SINK.with(|sink| {
-                if let Some(audit) = sink.borrow().as_ref() {
-                    let mut fields = Fields::new();
-                    event.record(&mut Collect(&mut fields));
-                    audit.events.lock().unwrap().push(fields);
-                }
-            });
-        }
-        fn enter(&self, _: &Id) {}
-        fn exit(&self, _: &Id) {}
-    }
-
-    pub struct Capture;
-
-    impl Drop for Capture {
-        fn drop(&mut self) {
-            SINK.with(|sink| *sink.borrow_mut() = None);
-        }
-    }
-
-    impl Audit {
-        pub fn capture() -> (Self, Capture) {
-            static INSTALL: Once = Once::new();
-            INSTALL.call_once(|| {
-                let _ = tracing::subscriber::set_global_default(Router);
-            });
-            let audit = Self::default();
-            SINK.with(|sink| *sink.borrow_mut() = Some(audit.clone()));
-            (audit, Capture)
-        }
-
-        pub fn of(&self, action: &str) -> Vec<Fields> {
-            self.events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|f| f.get("action").is_some_and(|a| a == action))
-                .cloned()
-                .collect()
-        }
-    }
-}
-
 #[tokio::test]
-async fn issuing_a_delegated_token_is_audited_and_a_refusal_is_not() {
+async fn a_delegated_token_is_recorded_without_the_token() {
     let w = world().await;
-    let (audit, _guard) = audit::Audit::capture();
-    // A refusal writes nothing.
+    // A refusal starts no delegation.
     let refused = exchange(&w.t, &ask(&w.cli.access, "no-such-bot", "dev")).await;
     assert_refused(&refused, "invalid_target");
-    assert!(audit.of("delegated_token.issued").is_empty());
+    assert!(w.t.events("token.delegated_issued").await.is_empty());
 
     let reply = exchange(&w.t, &ask(&w.cli.access, "report-bot", "dev")).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
@@ -439,17 +358,24 @@ async fn issuing_a_delegated_token_is_audited_and_a_refusal_is_not() {
         None,
     )
     .unwrap();
-    let issued = audit.of("delegated_token.issued");
-    assert_eq!(issued.len(), 1, "{issued:?}");
-    let event = &issued[0];
-    assert_eq!(event["agent"], "report-bot");
-    assert_eq!(event["person"], w.ada.to_string());
-    assert_eq!(event["session"], claims.sid);
-    assert_eq!(event["environment"], "dev");
-    // The id the hooks' uses name too, and when it ends; never the token.
-    assert_eq!(event["jti"], claims.jti);
-    assert_eq!(event["expires_at"], claims.exp.to_string());
-    assert!(!event.values().any(|v| v.contains(&token)), "{event:?}");
+    let issued = w.t.events("token.delegated_issued").await;
+    assert_eq!(issued.len(), 1, "{issued:#?}");
+    let row = &issued[0];
+    assert_eq!(row.outcome, "success");
+    assert_eq!(row.actor_kind, "agent");
+    assert_eq!(row.actor_id, Some(claims.sub.parse().unwrap()));
+    assert_eq!(row.actor_name.as_deref(), Some("report-bot"));
+    assert_eq!(row.on_behalf_of_id, Some(w.ada));
+    assert_eq!(row.environment_name.as_deref(), Some("dev"));
+    // The ID the hooks' records of its uses name too.
+    assert_eq!(row.credential_kind.as_deref(), Some("delegated"));
+    assert_eq!(row.credential_id.as_deref(), Some(claims.jti.as_str()));
+    let expires = OffsetDateTime::from_unix_timestamp(claims.exp).unwrap();
+    assert_eq!(
+        details(row),
+        json!({"session": claims.sid, "expires_at": expires.format(&Rfc3339).unwrap()})
+    );
+    assert_hidden(&w.t, &[&token, &w.cli.access, "no-such-bot"]).await;
 }
 
 #[tokio::test]
@@ -458,7 +384,7 @@ async fn a_refused_delegation_is_recorded() {
     let refused = exchange(&w.t, &ask(&w.cli.access, "no-such-bot", "dev")).await;
     assert_refused(&refused, "invalid_target");
 
-    let rows = w.t.audit_rows().await;
+    let rows = w.t.refusals().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let row = &rows[0];
     assert_eq!(row.event, "token.exchange_refused");

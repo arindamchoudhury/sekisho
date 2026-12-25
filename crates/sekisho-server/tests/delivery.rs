@@ -13,6 +13,7 @@ use sekisho_catalog::model::{
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_catalog::tree::TreeFile;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::money::MicroUsd;
 use sekisho_server::catalog::CatalogSettings;
 use sekisho_store::{NewSource, SyncFound, SyncOutcome, SyncRecord};
@@ -124,6 +125,7 @@ async fn sync(app: &TestApp, source: &str, commit: &str, entries: Vec<CheckedEnt
                 }),
             },
             now + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

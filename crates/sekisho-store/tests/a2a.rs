@@ -9,6 +9,7 @@ use sekisho_catalog::card::check_card;
 use sekisho_catalog::model::{A2aAgentSpec, CheckedEntry, EntrySpec};
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
@@ -106,6 +107,7 @@ async fn catalog(store: &Store, sb: &SecretBox, source: &str, entries: Vec<Check
             &SourceName::parse(source).unwrap(),
             record,
             now() + Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -122,6 +124,7 @@ async fn environment(store: &Store, name: &str, agents: &[&str]) -> Uuid {
                 ..EnvironmentSpec::new(EnvName::parse(name).unwrap())
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap()

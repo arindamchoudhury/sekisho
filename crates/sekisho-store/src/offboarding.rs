@@ -5,6 +5,7 @@
 
 use sekisho_catalog::names::SourceName;
 use sekisho_core::agents::Subject;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::{AgentName, EnvName};
 use sqlx::PgConnection;
@@ -79,6 +80,7 @@ impl Store {
         user: &Uuid,
         new_owner: Option<Uuid>,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<Offboarded> {
         let mut tx = self.pool.begin().await?;
         // Users are locked before environments and keys everywhere, in ID
@@ -196,11 +198,11 @@ impl Store {
             .bind(now)
             .execute(&mut *tx)
             .await?;
-        let ended_sessions = end_user_sessions(&mut tx, user, "offboarded", now).await?;
+        let ended_sessions = end_user_sessions(&mut tx, user, "offboarded", now, ctx).await?;
         // After the sessions, as everywhere: their Dex token goes too.
         dex_tokens::delete_in(&mut tx, user).await?;
         setup_links::delete_unused_in(&mut tx, user).await?;
-        crate::mcp::forget_users(&mut tx, &[*user]).await?;
+        crate::mcp::forget_users(&mut tx, &[*user], "offboarded", ctx, now).await?;
         let revoked: Vec<String> = sqlx::query_scalar(
             "update env_keys set revoked_at = $2 where owner_id = $1 and revoked_at is null \
              returning id",

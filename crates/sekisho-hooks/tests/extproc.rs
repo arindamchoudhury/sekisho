@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use prost_types::value::Kind;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::{EnvKeyId, hash_secret};
 use sekisho_core::names::EnvName;
 use sekisho_core::pricing::PromptTokens;
@@ -95,6 +96,7 @@ async fn rig() -> Rig {
         .upsert_environment(
             spec,
             sekisho_testkit::people::person(&store, "admin@example.com", &["eng"]).await,
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -678,7 +680,12 @@ async fn ending_a_session_cuts_its_stream() {
     let (authorization, session) = session(&rig, rig.alice).await;
     let (tx, mut out) = streaming(&rig, &authorization).await;
     rig.store
-        .end_session(&session, "logout", OffsetDateTime::now_utc())
+        .end_session(
+            &session,
+            "revoked",
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     wait_cache(&rig, "the ended session", |c| c.session_ended(&session)).await;
@@ -691,7 +698,12 @@ async fn disabling_the_user_cuts_their_stream() {
     let (authorization, _) = session(&rig, rig.alice).await;
     let (tx, mut out) = streaming(&rig, &authorization).await;
     rig.store
-        .set_disabled(&rig.alice, true, OffsetDateTime::now_utc())
+        .set_disabled(
+            &rig.alice,
+            true,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     wait_cache(&rig, "the disabling", |c| {
@@ -773,7 +785,10 @@ async fn an_agent_keys_stream_is_cut_when_its_creator_loses_run() {
     let env = EnvName::parse("data-team").unwrap();
     let mut spec = rig.store.get_environment(&env).await.unwrap().spec;
     spec.access_groups.push("bots".into());
-    rig.store.upsert_environment(spec, rig.alice).await.unwrap();
+    rig.store
+        .upsert_environment(spec, rig.alice, &AuditContext::system())
+        .await
+        .unwrap();
     let (_, token) = rig
         .store
         .create_agent_key(

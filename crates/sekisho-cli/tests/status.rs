@@ -17,6 +17,7 @@ use sekisho_cli::adapters::Tool;
 use sekisho_cli::commands::{Context, StatusArgs, UseArgs, status, status_report, use_};
 use sekisho_cli::config::{Dirs, ServerUrl, Vars};
 use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
@@ -126,6 +127,7 @@ async fn sync(h: &Harness, commit: &str, entries: Vec<CheckedEntry>) {
                 }),
             },
             now + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -194,7 +196,10 @@ async fn environment(h: &Harness, actor: Uuid, name: &str, skills: &[&str]) {
     spec.models = vec![ModelName::parse("mock-model").unwrap()];
     spec.skills = skills.iter().map(|s| EntryRef::parse(s).unwrap()).collect();
     spec.owner = Some(actor);
-    h.store.upsert_environment(spec, actor).await.unwrap();
+    h.store
+        .upsert_environment(spec, actor, &AuditContext::system())
+        .await
+        .unwrap();
 }
 
 fn use_args(env: &str) -> UseArgs {
@@ -250,6 +255,7 @@ async fn status_says_when_the_environment_changed() {
         .apply_source(
             &SourceName::parse("team").unwrap(),
             OffsetDateTime::now_utc(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

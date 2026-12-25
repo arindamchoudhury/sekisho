@@ -6,6 +6,7 @@ mod common;
 
 use common::audit::Audit;
 use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::{AgentCover, EnvKey, EnvironmentSpec, Store};
 use time::{Duration, OffsetDateTime};
@@ -27,6 +28,7 @@ async fn team(store: &Store, by: Uuid) -> EnvName {
                 ..EnvironmentSpec::new(EnvName::parse("team").unwrap())
             },
             by,
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -71,7 +73,10 @@ async fn offboarding_revokes_the_agent_keys_the_person_made() {
     let (own, _) = store.create_key(&team, ada, "mine", None).await.unwrap();
 
     let (audit, _guard) = Audit::capture();
-    let out = store.offboard(&ada, None, now()).await.unwrap();
+    let out = store
+        .offboard(&ada, None, now(), &AuditContext::system())
+        .await
+        .unwrap();
 
     // Her own key, and the agents' keys she made, each said apart.
     assert_eq!(out.revoked_keys, std::slice::from_ref(&own.id));
@@ -115,7 +120,10 @@ async fn offboarding_revokes_the_agent_keys_the_person_made() {
 
     // Coming back doesn't bring the keys back: they were revoked, not only
     // invalid.
-    store.set_disabled(&ada, false, now()).await.unwrap();
+    store
+        .set_disabled(&ada, false, now(), &AuditContext::system())
+        .await
+        .unwrap();
     for id in [&theirs_1.id, &theirs_2.id] {
         let (key, _) = store.find_key(id).await.unwrap().unwrap();
         assert!(key.revoked_at.is_some());
@@ -126,7 +134,10 @@ async fn offboarding_revokes_the_agent_keys_the_person_made() {
 async fn offboarding_without_agent_keys_says_so() {
     let (store, _sb) = common::store().await;
     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
-    let out = store.offboard(&ada, None, now()).await.unwrap();
+    let out = store
+        .offboard(&ada, None, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert!(out.agent_keys.is_empty());
     assert!(out.agents.is_empty());
 }
@@ -167,7 +178,10 @@ async fn offboarding_names_who_else_runs_and_manages_each_agent() {
     // delta: ada has nothing; bob does.
     give(3, AgentLevel::Manage, Subject::User(bob)).await;
 
-    let out = store.offboard(&ada, None, now()).await.unwrap();
+    let out = store
+        .offboard(&ada, None, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         out.agents,
         vec![
@@ -217,7 +231,10 @@ async fn an_agent_with_no_one_else_is_left_with_admins() {
         .grant_access(&made[1].name, AgentLevel::Call, &Subject::User(ada), ada)
         .await
         .unwrap();
-    let out = store.offboard(&ada, None, now()).await.unwrap();
+    let out = store
+        .offboard(&ada, None, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         out.agents,
         vec![

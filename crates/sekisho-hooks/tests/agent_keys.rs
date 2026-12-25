@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use axum::http::Request;
 use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName};
@@ -158,6 +159,7 @@ async fn environment(store: &Store, groups: &[&str], by: Uuid) {
                 ..EnvironmentSpec::new(env("team"))
             },
             by,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -394,12 +396,18 @@ async fn only_run_counts_not_call_or_manage() {
 #[tokio::test]
 async fn an_agent_key_is_refused_while_its_creator_is_disabled() {
     let w = world().await;
-    w.store.set_disabled(&w.ada, true, *NOW).await.unwrap();
+    w.store
+        .set_disabled(&w.ada, true, *NOW, &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     assert_eq!(w.statuses().await, REFUSED);
     // Enabled again, with the same grants, the key works again: disabling
     // is not offboarding.
-    w.store.set_disabled(&w.ada, false, *NOW).await.unwrap();
+    w.store
+        .set_disabled(&w.ada, false, *NOW, &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     assert_eq!(w.statuses().await, WORKING);
 }
@@ -478,7 +486,11 @@ async fn the_same_judgment_on_models_mcp_and_a2a() {
         assert_eq!(w.statuses().await, WORKING, "step {step} before");
         match step {
             0 => w.store.remove_member(&w.runners, &w.ada).await.unwrap(),
-            1 => w.store.set_disabled(&w.ada, true, *NOW).await.unwrap(),
+            1 => w
+                .store
+                .set_disabled(&w.ada, true, *NOW, &AuditContext::system())
+                .await
+                .unwrap(),
             _ => w
                 .store
                 .revoke_access(
@@ -506,7 +518,11 @@ async fn the_same_judgment_on_models_mcp_and_a2a() {
         }
         match step {
             0 => w.store.add_member(&w.runners, &w.ada).await.unwrap(),
-            1 => w.store.set_disabled(&w.ada, false, *NOW).await.unwrap(),
+            1 => w
+                .store
+                .set_disabled(&w.ada, false, *NOW, &AuditContext::system())
+                .await
+                .unwrap(),
             _ => w
                 .store
                 .grant_access(
@@ -527,7 +543,10 @@ async fn the_same_judgment_on_models_mcp_and_a2a() {
 async fn a_revoked_creators_key_stays_revoked_after_they_return() {
     let w = world().await;
     assert_eq!(w.statuses().await, WORKING);
-    w.store.offboard(&w.ada, None, *NOW).await.unwrap();
+    w.store
+        .offboard(&w.ada, None, *NOW, &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     let reply = w.model(&w.token).await;
     assert_eq!(
@@ -537,7 +556,10 @@ async fn a_revoked_creators_key_stays_revoked_after_they_return() {
 
     // They come back (enabled, still in the group, still holding Run): the
     // key does not.
-    w.store.set_disabled(&w.ada, false, *NOW).await.unwrap();
+    w.store
+        .set_disabled(&w.ada, false, *NOW, &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     for reply in [
         w.model(&w.token).await,

@@ -14,6 +14,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::key_limits::MAX_TOOLS_HEADER;
 use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName};
@@ -218,6 +219,7 @@ async fn world() -> World {
                 }),
             },
             now + Duration::HOUR,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -243,7 +245,11 @@ impl World {
     /// `team` lists these servers (gamma with its own tool list) and agents.
     async fn list(&self, servers: &[&str], agents: &[&str]) {
         self.store
-            .upsert_environment(self.spec(servers, agents, true), self.admin)
+            .upsert_environment(
+                self.spec(servers, agents, true),
+                self.admin,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -335,6 +341,7 @@ impl World {
                     }),
                 },
                 now + Duration::HOUR,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -345,6 +352,7 @@ impl World {
             .apply_source(
                 &SourceName::parse(source).unwrap(),
                 OffsetDateTime::now_utc(),
+                &AuditContext::system(),
             )
             .await
             .unwrap()
@@ -812,7 +820,7 @@ async fn a_save_that_adds_a_server_past_a_keys_cap_is_refused() {
     let more = w.spec(&["alpha", "beta", "gamma", "delta"], &["weather"], true);
     let refused = refusal_of(
         w.store
-            .upsert_environment(more.clone(), w.admin)
+            .upsert_environment(more.clone(), w.admin, &AuditContext::system())
             .await
             .unwrap_err(),
     );
@@ -840,7 +848,7 @@ async fn a_save_that_adds_a_server_past_a_keys_cap_is_refused() {
     );
     let git = w
         .store
-        .apply_git_environment(more.clone(), "team.yaml", w.admin)
+        .apply_git_environment(more.clone(), "team.yaml", w.admin, &AuditContext::system())
         .await;
     assert!(matches!(git, Err(StoreError::Validation(_))), "{git:?}");
     lists_servers(&w, &["alpha", "beta", "gamma"]).await;
@@ -855,7 +863,10 @@ async fn a_save_that_adds_a_server_past_a_keys_cap_is_refused() {
         .find(|k| k.name == "near")
         .unwrap();
     w.store.revoke_key(&near.id).await.unwrap();
-    w.store.upsert_environment(more, w.admin).await.unwrap();
+    w.store
+        .upsert_environment(more, w.admin, &AuditContext::system())
+        .await
+        .unwrap();
     lists_servers(&w, &["alpha", "beta", "gamma", "delta"]).await;
 }
 
@@ -879,7 +890,7 @@ async fn a_save_that_drops_a_tool_list_past_a_keys_cap_is_refused() {
     let freed = w.spec(&["alpha", "beta", "gamma"], &["weather"], false);
     let refused = refusal_of(
         w.store
-            .upsert_environment(freed.clone(), w.admin)
+            .upsert_environment(freed.clone(), w.admin, &AuditContext::system())
             .await
             .unwrap_err(),
     );
@@ -905,7 +916,10 @@ async fn a_toolkit_version_that_takes_a_key_past_its_cap_keeps_the_last() {
     w.sync("kits", "k1", vec![kit(&["alpha"])]).await;
     let mut spec = w.spec(&["alpha", "beta", "gamma"], &["weather"], true);
     spec.toolkits = vec![EntryRef::parse("kit@kits").unwrap()];
-    w.store.upsert_environment(spec, w.admin).await.unwrap();
+    w.store
+        .upsert_environment(spec, w.admin, &AuditContext::system())
+        .await
+        .unwrap();
     w.make("near", &near_the_cap()).await.unwrap();
 
     // A version that brings `delta` would take the key past the cap.

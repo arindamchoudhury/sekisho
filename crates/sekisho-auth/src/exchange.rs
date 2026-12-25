@@ -20,13 +20,16 @@
 
 use axum::http::StatusCode;
 use axum::response::Response;
+use sekisho_core::audit::{Actor, Credential, CredentialKind, EnvRef, Outcome};
 use sekisho_core::delegated_token::{DelegatedClaims, issue as issue_delegated};
 use sekisho_core::names::{AgentName, EnvName};
 use sekisho_core::routes::parse_mcp_resource;
 use sekisho_core::session_token::{SessionClaims, TokenError, issue, verify};
+use sekisho_hooks::cache::{CachedEnvironment, CachedUser};
 use sekisho_store::StoreError;
 use serde_json::json;
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 use crate::AuthState;
@@ -305,19 +308,7 @@ async fn redeem_delegated(
         now,
         session_ends,
     );
-    // The start of a delegation on the record; each use is `delegated_token.used`
-    // at the hooks, with the same `jti`. Never the token.
-    tracing::info!(
-        target: "audit",
-        action = "delegated_token.issued",
-        agent = %name,
-        person = %person,
-        session = %session,
-        environment = %env.name,
-        jti = %delegated.jti,
-        expires_at = delegated.exp,
-        "a delegated token was issued"
-    );
+    delegation_issued(state, refusals, &person_user, &agent_user, &env, &delegated);
     no_store(
         StatusCode::OK,
         json!({
@@ -327,4 +318,38 @@ async fn redeem_delegated(
             "expires_in": delegated.exp - now.unix_timestamp(),
         }),
     )
+}
+
+/// The start of a delegation on the record; each use is
+/// `delegated_token.used` at the hooks, with the same `jti`. Never the token.
+fn delegation_issued(
+    state: &AuthState,
+    refusals: &Refusals<'_>,
+    person: &CachedUser,
+    agent: &CachedUser,
+    env: &CachedEnvironment,
+    token: &DelegatedClaims,
+) {
+    let actor = Actor::agent(
+        agent.id,
+        agent.name.clone(),
+        Some((person.id, person.name.clone())),
+    );
+    let credential = Credential {
+        kind: CredentialKind::Delegated,
+        id: token.jti.clone(),
+    };
+    let expires = OffsetDateTime::from_unix_timestamp(token.exp).ok();
+    let event = refusals
+        .context(actor, Some(credential))
+        .event("token.delegated_issued", Outcome::Success, state.now())
+        .with_environment(EnvRef {
+            id: env.id,
+            name: env.name.to_string(),
+        })
+        .with_details(json!({
+            "session": token.sid,
+            "expires_at": expires.and_then(|at| at.format(&Rfc3339).ok()),
+        }));
+    state.audit.submit(event);
 }

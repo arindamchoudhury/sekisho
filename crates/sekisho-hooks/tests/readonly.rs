@@ -16,6 +16,7 @@ use sekisho_catalog::model::{
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::key_limits::tools_header;
 use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName};
@@ -289,6 +290,7 @@ async fn sync(w: &World, source: &str, commit: &str, entries: Vec<FoundEntry>) {
                 }),
             },
             now + time::Duration::HOUR,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -318,6 +320,7 @@ impl World {
                     ..EnvironmentSpec::new(env())
                 },
                 self.admin,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -698,7 +701,11 @@ async fn a_toolkit_member_added_later_is_not_read_only_until_probed() {
     // The toolkit gets `beta` in its next version.
     sync(&w, "kits", "c2", vec![kit(&["alpha", "beta"])]).await;
     w.store
-        .apply_source(&SourceName::parse("kits").unwrap(), now())
+        .apply_source(
+            &SourceName::parse("kits").unwrap(),
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.reload().await;
@@ -866,7 +873,11 @@ async fn an_agent_calls_another_agent_only_with_a_fresh_grant_and_otherwise_gets
     )
     .await;
     w.store
-        .apply_source(&SourceName::parse("tools").unwrap(), now())
+        .apply_source(
+            &SourceName::parse("tools").unwrap(),
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.reload().await;

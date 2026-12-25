@@ -146,6 +146,32 @@ impl TestApp {
         sekisho_testkit::audit::rows(self.store.pool()).await
     }
 
+    /// Every record but those of the sessions the test itself opens and ends.
+    pub async fn records_but_sessions(&self) -> Vec<sekisho_testkit::audit::AuditRow> {
+        self.audit.flush().await;
+        sekisho_testkit::audit::rows_but_sessions(self.store.pool()).await
+    }
+
+    /// The records of `event`, oldest first.
+    pub async fn events(&self, event: &str) -> Vec<sekisho_testkit::audit::AuditRow> {
+        let mut rows = self.audit_rows().await;
+        rows.retain(|row| row.event == event);
+        for reason in rows.iter().filter_map(|row| row.reason.as_deref()) {
+            assert!(sekisho_core::audit::REASONS.contains(&reason), "{reason}");
+        }
+        rows
+    }
+
+    /// The session `user` holds, their only one.
+    pub async fn session_of(&self, user: Uuid) -> String {
+        let id: Uuid = sqlx::query_scalar("select id from sessions where user_id = $1")
+            .bind(user)
+            .fetch_one(self.store.pool())
+            .await
+            .unwrap();
+        id.to_string()
+    }
+
     pub async fn call(
         &self,
         method: &str,

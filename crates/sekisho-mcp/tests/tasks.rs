@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use rmcp::model::{CallToolResult, ErrorCode};
 use sekisho_a2a::client::Settings;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::subject_token::{Subject, SubjectCredential};
 use sekisho_hooks::authz::HooksState;
 use sekisho_mcp::tools::{Call, Called, Tools, unknown_client};
@@ -493,7 +494,12 @@ async fn a_person_who_lost_access_between_polls_reaches_nothing() {
     let before = r.methods("weather").await.len();
 
     r.w.store
-        .set_disabled(&r.w.user, true, OffsetDateTime::now_utc())
+        .set_disabled(
+            &r.w.user,
+            true,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     r.hooks.cache.reload(&r.w.store).await.unwrap();

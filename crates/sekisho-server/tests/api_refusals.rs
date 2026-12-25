@@ -27,7 +27,7 @@ async fn a_non_admins_403_is_recorded() {
         (403, &json!("forbidden"))
     );
 
-    let rows = app.audit_rows().await;
+    let rows = app.records_but_sessions().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let row = &rows[0];
     assert_eq!(row.event, "access.refused");
@@ -75,7 +75,7 @@ async fn a_presented_credential_refused_with_401_is_recorded() {
         .await;
     assert_eq!(gateway.status, 401);
 
-    let rows = app.audit_rows().await;
+    let rows = app.records_but_sessions().await;
     let seen: Vec<_> = rows
         .iter()
         .map(|r| {
@@ -134,7 +134,7 @@ async fn a_handlers_403_is_recorded() {
         .await;
     assert_eq!(refused.status, 403, "{}", refused.text);
 
-    let rows = app.audit_rows().await;
+    let rows = app.records_but_sessions().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     assert_eq!(rows[0].event, "access.refused");
     assert_eq!(rows[0].reason.as_deref(), Some("forbidden"));

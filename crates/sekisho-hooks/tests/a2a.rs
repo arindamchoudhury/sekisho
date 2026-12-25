@@ -11,6 +11,7 @@ use sekisho_catalog::model::{A2aAgentSpec, CheckedEntry, EntrySpec};
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::caller_token::{self, CallerKind};
 use sekisho_core::keys::{EnvKeyId, hash_secret};
 use sekisho_core::names::{AgentName, EnvName, GroupName};
@@ -137,6 +138,7 @@ async fn catalog(store: &Store, sb: &SecretBox, entries: Vec<CheckedEntry>) {
             &SourceName::parse(source).unwrap(),
             record,
             now + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -154,6 +156,7 @@ async fn environment(store: &Store, name: &str, agents: &[&str]) -> Uuid {
                 ..EnvironmentSpec::new(EnvName::parse(name).unwrap())
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -541,7 +544,7 @@ async fn a_refused_call_is_recorded() {
         assert_eq!(reply.status, 404);
     }
     rig.audit.flush().await;
-    let rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_sessions(rig.store.pool()).await;
     let seen: Vec<_> = rows
         .iter()
         .map(|r| (r.event.as_str(), r.reason.as_deref().unwrap(), r.count))
@@ -596,7 +599,7 @@ async fn each_reason_a_call_is_not_passed_on_for_is_recorded() {
     }
 
     rig.audit.flush().await;
-    let rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_sessions(rig.store.pool()).await;
     let seen: Vec<_> = rows.iter().map(|r| r.reason.as_deref().unwrap()).collect();
     assert_eq!(seen, cases.map(|(_, reason)| reason));
     let secret = rig.ana_token.splitn(3, '_').nth(2).unwrap();
@@ -616,7 +619,7 @@ async fn each_reason_a_call_is_not_passed_on_for_is_recorded() {
 /// Each row's reason and count, oldest first.
 async fn reasons(rig: &Rig) -> Vec<(String, i64)> {
     rig.audit.flush().await;
-    sekisho_testkit::audit::rows(rig.store.pool())
+    sekisho_testkit::audit::rows_but_sessions(rig.store.pool())
         .await
         .into_iter()
         .map(|r| (r.reason.unwrap_or_default(), i64::from(r.count)))
@@ -671,7 +674,7 @@ async fn a_call_to_a_quarantined_agent_is_answered_as_before_and_recorded_so() {
             .collect::<Vec<_>>()
     );
     let secret = rig.ana_token.splitn(3, '_').nth(2).unwrap();
-    let row = sekisho_testkit::audit::rows(rig.store.pool())
+    let row = sekisho_testkit::audit::rows_but_sessions(rig.store.pool())
         .await
         .remove(0);
     assert_eq!(row.event, "access.refused");
@@ -2439,7 +2442,7 @@ async fn calls(rig: &Rig) -> Vec<CallRow> {
 
 async fn ends(rig: &Rig) -> Vec<AuditRow> {
     rig.audit.flush().await;
-    let mut rows = sekisho_testkit::audit::rows(rig.store.pool()).await;
+    let mut rows = sekisho_testkit::audit::rows_but_sessions(rig.store.pool()).await;
     rows.retain(|r| r.event == "agent.call_ended");
     rows
 }

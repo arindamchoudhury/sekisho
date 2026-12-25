@@ -9,6 +9,7 @@ use sekisho_catalog::labels::Labels;
 use sekisho_catalog::model::{EntrySpec, McpRuntime, SignIn};
 use sekisho_catalog::names::{EntryKind, EntryRef};
 use sekisho_core::access::{GROUP_RULE, is_group_reference};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::{ApiFormat, ProviderKind, reaches_format};
 use sekisho_core::names::{EnvName, ModelName};
 use sqlx::postgres::PgRow;
@@ -659,9 +660,13 @@ impl Store {
         &self,
         spec: EnvironmentSpec,
         actor: Uuid,
+        ctx: &AuditContext,
     ) -> Result<Environment> {
-        self.saved(self.save_environment(spec, actor, Save::Upsert).await?)
-            .await
+        self.saved(
+            self.save_environment(spec, actor, Save::Upsert, ctx)
+                .await?,
+        )
+        .await
     }
 
     /// Creates the environment, never replacing one: Conflict when the name
@@ -670,15 +675,21 @@ impl Store {
         &self,
         spec: EnvironmentSpec,
         actor: Uuid,
+        ctx: &AuditContext,
     ) -> Result<Environment> {
-        self.saved(self.save_environment(spec, actor, Save::Create).await?)
-            .await
+        self.saved(
+            self.save_environment(spec, actor, Save::Create, ctx)
+                .await?,
+        )
+        .await
     }
 
     /// Checks the environment as a save would, saving nothing: Git mode's
     /// proposals are checked before they reach GitHub.
     pub async fn check_environment(&self, spec: EnvironmentSpec, actor: Uuid) -> Result<()> {
-        self.save_environment(spec, actor, Save::Check).await?;
+        // It rolls back, so there is no one to name.
+        self.save_environment(spec, actor, Save::Check, &AuditContext::system())
+            .await?;
         Ok(())
     }
 
@@ -689,10 +700,11 @@ impl Store {
         mut spec: EnvironmentSpec,
         git_path: &str,
         owner: Uuid,
+        ctx: &AuditContext,
     ) -> Result<Environment> {
         spec.owner = None;
         self.saved(
-            self.save_environment(spec, owner, Save::Git(git_path))
+            self.save_environment(spec, owner, Save::Git(git_path), ctx)
                 .await?,
         )
         .await
@@ -709,6 +721,7 @@ impl Store {
         mut spec: EnvironmentSpec,
         actor: Uuid,
         mode: Save<'_>,
+        ctx: &AuditContext,
     ) -> Result<Option<EnvName>> {
         let create_only = matches!(mode, Save::Create);
         let names: Vec<String> = spec.models.iter().map(|m| m.as_str().to_owned()).collect();
@@ -878,7 +891,7 @@ impl Store {
             // Dropped, the transaction rolls back: nothing was written.
             return Ok(None);
         }
-        crate::mcp::prune(&mut tx).await?;
+        crate::mcp::prune(&mut tx, ctx, OffsetDateTime::now_utc()).await?;
         notify(&mut tx, ChangeKind::Environments).await?;
         tx.commit().await?;
         Ok(Some(spec.name))
@@ -1223,7 +1236,7 @@ pub(crate) async fn catalogs_in(
 impl Store {
     /// Deletes the environment with its keys, its budgets and the budgets of
     /// its keys.
-    pub async fn delete_environment(&self, name: &EnvName) -> Result<()> {
+    pub async fn delete_environment(&self, name: &EnvName, ctx: &AuditContext) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let deleted = sqlx::query("delete from environments where name = $1")
             .bind(name.as_str())
@@ -1233,7 +1246,7 @@ impl Store {
         if deleted == 0 {
             return Err(StoreError::NotFound);
         }
-        crate::mcp::prune(&mut tx).await?;
+        crate::mcp::prune(&mut tx, ctx, OffsetDateTime::now_utc()).await?;
         for kind in [
             ChangeKind::Environments,
             ChangeKind::Keys,

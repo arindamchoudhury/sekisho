@@ -9,13 +9,16 @@
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::Response;
 use sekisho_core::access::can_use;
+use sekisho_core::audit::{AuditContext, EnvRef, Outcome};
 use sekisho_core::keys::{hash_secret, random_secret, verify_secret};
 use sekisho_core::names::EnvName;
 use sekisho_core::routes::parse_mcp_resource;
-use sekisho_store::{CONSENT_LIFETIME, CodeGrant, NewConsent, Store, StoreError};
+use sekisho_store::{
+    CONSENT_LIFETIME, CodeGrant, ConsentAbout, NewConsent, Store, StoreError, consent_event,
+};
 use tracing::{error, info, warn};
 use url::Url;
 use uuid::Uuid;
@@ -24,6 +27,7 @@ use crate::AuthState;
 use crate::clients::{self, Client, ClientKind};
 use crate::oauth::{redirect, s256, to_client};
 use crate::pages::{self, escape};
+use crate::refusals::{consent_refused, known, visitor};
 use crate::tokens::form;
 
 const TITLE: &str = "Approve an application";
@@ -129,18 +133,74 @@ struct Open {
     approved: bool,
     env: EnvName,
     token: String,
+    /// The visit; [`Open::person`] has whose it is.
+    visitor: AuditContext,
 }
 
-async fn load(state: &AuthState, headers: &HeaderMap, id: String) -> Result<Open, Box<Response>> {
+impl Open {
+    /// The visit by the person deciding: this browser is theirs.
+    async fn person(&self, state: &AuthState) -> AuditContext {
+        known(state, self.request.user, &self.visitor).await
+    }
+
+    /// Records that the client got nothing, for `reason`.
+    async fn refused(&self, state: &AuthState, reason: &'static str) {
+        let about = about_consent(state, &self.request).await;
+        let ctx = self.person(state).await;
+        let event = consent_event(&self.request, Some(reason), state.now(), &about, &ctx);
+        consent_refused(state, event);
+    }
+
+    /// The consent was answered or ran out while this page was open.
+    async fn gone(&self, state: &AuthState) -> Response {
+        self.refused(state, "expired").await;
+        gone()
+    }
+}
+
+/// What a record says of a consent besides the request itself. An environment
+/// that can't be read is left out.
+async fn about_consent(state: &AuthState, request: &NewConsent) -> ConsentAbout {
+    let environment = match parse_mcp_resource(state.cache.gateway_url(), &request.resource) {
+        Some(name) => state.store.get_environment(&name).await.ok(),
+        None => None,
+    };
+    ConsentAbout {
+        registered: clients::kind_of(&request.client_id).as_str(),
+        environment: environment.map(|env| EnvRef {
+            id: env.id,
+            name: env.spec.name.to_string(),
+        }),
+    }
+}
+
+async fn load(
+    state: &AuthState,
+    headers: &HeaderMap,
+    extensions: &Extensions,
+    id: String,
+) -> Result<Open, Box<Response>> {
+    let visitor = visitor(state, headers, extensions);
     let consent = match state.store.consent(&id, state.now()).await {
         Ok(Some(consent)) => consent,
-        Ok(None) => return Err(Box::new(gone())),
+        Ok(None) => {
+            let event = visitor
+                .event("account.client_denied", Outcome::Failure, state.now())
+                .with_reason("expired");
+            consent_refused(state, event);
+            return Err(Box::new(gone()));
+        }
         Err(e) => return Err(Box::new(database_failed(&e))),
     };
     let Some(cookie) = pages::cookie(headers, &cookie_name(state, &id))
         .filter(|c| verify_secret(c, &consent.request.browser_sha256))
     else {
         warn!("a consent page was opened without its browser's cookie");
+        // Whoever this is, it isn't shown to be the person who signed in.
+        let about = about_consent(state, &consent.request).await;
+        let reason = Some("other_browser");
+        let event = consent_event(&consent.request, reason, state.now(), &about, &visitor);
+        consent_refused(state, event);
         return Err(Box::new(gone()));
     };
     let Some(env) = parse_mcp_resource(state.cache.gateway_url(), &consent.request.resource) else {
@@ -152,6 +212,7 @@ async fn load(state: &AuthState, headers: &HeaderMap, id: String) -> Result<Open
         request: consent.request,
         approved: consent.approved,
         env,
+        visitor,
     })
 }
 
@@ -178,16 +239,19 @@ fn buttons(state: &AuthState, open: &Open, buttons: &[(&str, &str)]) -> String {
 async fn refusal(state: &AuthState, open: &Open) -> Option<Response> {
     match may_use(&state.store, open.request.user, &open.env).await {
         Ok(true) => None,
-        Ok(false) => Some(pages::page(
-            StatusCode::FORBIDDEN,
-            "No access",
-            &format!(
-                "<p>You can&#39;t use the environment <strong>{env}</strong>: it doesn&#39;t \
-                 exist, or your account has no access to it.</p>\n{form}",
-                env = escape(open.env.as_str()),
-                form = buttons(state, open, &[("deny", "Back to the application")]),
-            ),
-        )),
+        Ok(false) => {
+            open.refused(state, "no_access").await;
+            Some(pages::page(
+                StatusCode::FORBIDDEN,
+                "No access",
+                &format!(
+                    "<p>You can&#39;t use the environment <strong>{env}</strong>: it \
+                     doesn&#39;t exist, or your account has no access to it.</p>\n{form}",
+                    env = escape(open.env.as_str()),
+                    form = buttons(state, open, &[("leave", "Back to the application")]),
+                ),
+            ))
+        }
         Err(e) => Some(database_failed(&e)),
     }
 }
@@ -220,8 +284,9 @@ pub(crate) async fn page(
     State(state): State<AuthState>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
-    let open = match load(&state, &headers, id).await {
+    let open = match load(&state, &headers, &extensions, id).await {
         Ok(open) => open,
         Err(response) => return *response,
     };
@@ -233,7 +298,7 @@ pub(crate) async fn page(
     }
     let client = match clients::resolve(&state, &open.request.client_id).await {
         Ok(Some(client)) => client,
-        Ok(None) => return gone(),
+        Ok(None) => return open.gone(&state).await,
         Err(e) => {
             warn!(error = %e, "couldn't look up a client");
             return pages::error(
@@ -273,8 +338,9 @@ pub(crate) async fn connect(
     State(state): State<AuthState>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
-    let open = match load(&state, &headers, id).await {
+    let open = match load(&state, &headers, &extensions, id).await {
         Ok(open) => open,
         Err(response) => return *response,
     };
@@ -343,14 +409,16 @@ fn item(server: &ConsentServer) -> String {
     )
 }
 
-/// `POST /oauth/consent/{id}`: *Approve*, *Continue* or *Deny*.
+/// `POST /oauth/consent/{id}`: *Approve*, *Continue* or *Deny*, or back from
+/// the page that says the person has no access.
 pub(crate) async fn decide(
     State(state): State<AuthState>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
-    let open = match load(&state, &headers, id).await {
+    let open = match load(&state, &headers, &extensions, id).await {
         Ok(open) => open,
         Err(response) => return *response,
     };
@@ -370,6 +438,7 @@ pub(crate) async fn decide(
     }
     match params.get("decision") {
         Some("deny") => deny(&state, &open).await,
+        Some("leave") => leave(&state, &open).await,
         Some("approve") if !open.approved => approve(&state, &open).await,
         Some("continue") if open.approved => match refusal(&state, &open).await {
             Some(response) => response,
@@ -388,18 +457,44 @@ fn done(state: &AuthState, open: &Open, mut response: Response) -> Response {
     response
 }
 
-async fn deny(state: &AuthState, open: &Open) -> Response {
-    match state.store.delete_consent(&open.id).await {
-        Ok(true) => done(
+/// Back to the application, with nothing for it.
+fn denied(state: &AuthState, open: &Open) -> Response {
+    done(
+        state,
+        open,
+        to_client(
             state,
-            open,
-            to_client(
-                state,
-                &open.request.redirect_uri,
-                &[("error", "access_denied")],
-                open.request.client_state.as_deref(),
-            ),
+            &open.request.redirect_uri,
+            &[("error", "access_denied")],
+            open.request.client_state.as_deref(),
         ),
+    )
+}
+
+async fn deny(state: &AuthState, open: &Open) -> Response {
+    let about = about_consent(state, &open.request).await;
+    let ctx = open.person(state).await;
+    match state
+        .store
+        .delete_consent(&open.id, state.now(), &about, &ctx)
+        .await
+    {
+        Ok(true) => denied(state, open),
+        Ok(false) => open.gone(state).await,
+        Err(e) => database_failed(&e),
+    }
+}
+
+/// Leaves the page that says the person has no access, which is on record
+/// already. Someone who has access by now is denying the client.
+async fn leave(state: &AuthState, open: &Open) -> Response {
+    match may_use(&state.store, open.request.user, &open.env).await {
+        Ok(true) => return deny(state, open).await,
+        Ok(false) => {}
+        Err(e) => return database_failed(&e),
+    }
+    match state.store.leave_consent(&open.id).await {
+        Ok(true) => denied(state, open),
         Ok(false) => gone(),
         Err(e) => database_failed(&e),
     }
@@ -409,9 +504,15 @@ async fn approve(state: &AuthState, open: &Open) -> Response {
     if let Some(response) = refusal(state, open).await {
         return response;
     }
-    match state.store.approve_consent(&open.id, state.now()).await {
+    let about = about_consent(state, &open.request).await;
+    let ctx = open.person(state).await;
+    match state
+        .store
+        .approve_consent(&open.id, state.now(), &about, &ctx)
+        .await
+    {
         Ok(true) => {}
-        Ok(false) => return gone(),
+        Ok(false) => return open.gone(state).await,
         Err(e) => return database_failed(&e),
     }
     info!(user = %open.request.user, client = %open.request.client_id, env = %open.env,
@@ -436,7 +537,7 @@ async fn issue(state: &AuthState, open: &Open) -> Response {
         .await
     {
         Ok(Some(request)) => request,
-        Ok(None) => return gone(),
+        Ok(None) => return open.gone(state).await,
         Err(e) => return database_failed(&e),
     };
     let grant = CodeGrant {

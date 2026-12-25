@@ -12,6 +12,7 @@ use sekisho_catalog::model::{
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_catalog::tree::TreeFile;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::{EnvKeyId, KeyState, hash_secret, parse_token};
 use sekisho_core::money::MicroUsd;
@@ -122,7 +123,11 @@ async fn upsert_and_read_environment() {
     want.owner = Some(common::admin(&store).await);
 
     let created = store
-        .upsert_environment(want.clone(), common::admin(&store).await)
+        .upsert_environment(
+            want.clone(),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(created.spec, want);
@@ -138,7 +143,11 @@ async fn upsert_and_read_environment() {
     changed.description = "Data and ML".into();
     changed.owner = want.owner;
     let updated = store
-        .upsert_environment(changed.clone(), common::admin(&store).await)
+        .upsert_environment(
+            changed.clone(),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -152,7 +161,11 @@ async fn upsert_and_read_environment() {
     );
 
     let empty = store
-        .upsert_environment(spec("empty", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("empty", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let names: Vec<_> = store
@@ -184,6 +197,7 @@ async fn environment_input_is_validated() {
                 &["claude-sonnet-5-5", "gpt-5", "claude-sonnet-5-5"],
             ),
             common::admin(&store).await,
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -200,7 +214,7 @@ async fn environment_input_is_validated() {
     assert_eq!(
         fields(
             store
-                .upsert_environment(groups, common::admin(&store).await)
+                .upsert_environment(groups, common::admin(&store).await, &AuditContext::system())
                 .await
                 .unwrap_err()
         ),
@@ -211,7 +225,9 @@ async fn environment_input_is_validated() {
         Err(StoreError::NotFound)
     ));
     assert!(matches!(
-        store.delete_environment(&env_name("data-team")).await,
+        store
+            .delete_environment(&env_name("data-team"), &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -275,7 +291,11 @@ async fn an_environment_mixes_providers_of_one_format() {
         "bedrock-b-model",
     ];
     let saved = store
-        .upsert_environment(spec("data-team", &models), common::admin(&store).await)
+        .upsert_environment(
+            spec("data-team", &models),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let names: Vec<&str> = saved.spec.models.iter().map(|m| m.as_str()).collect();
@@ -297,6 +317,7 @@ async fn delete_model_in_use_is_refused() {
         .upsert_environment(
             spec("data-team", &["claude-sonnet-5-5"]),
             common::admin(&store).await,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -308,7 +329,11 @@ async fn delete_model_in_use_is_refused() {
     );
 
     store
-        .upsert_environment(spec("data-team", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("data-team", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store.delete_model(&model).await.unwrap();
@@ -318,7 +343,11 @@ async fn delete_model_in_use_is_refused() {
 async fn key_lifecycle() {
     let (store, _sb) = common::store().await;
     let env = store
-        .upsert_environment(spec("data-team", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("data-team", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
         .spec
@@ -363,7 +392,11 @@ async fn key_lifecycle() {
 async fn token_secret_not_stored() {
     let (store, _sb) = common::store().await;
     let env = store
-        .upsert_environment(spec("data-team", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("data-team", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
         .spec
@@ -398,7 +431,11 @@ async fn token_secret_not_stored() {
 async fn key_inputs_and_lookups() {
     let (store, _sb) = common::store().await;
     let env = store
-        .upsert_environment(spec("data-team", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("data-team", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
         .spec
@@ -498,11 +535,19 @@ async fn key_inputs_and_lookups() {
 async fn delete_environment_cascades() {
     let (store, _sb) = common::store().await;
     let env = store
-        .upsert_environment(spec("data-team", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("data-team", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let other = store
-        .upsert_environment(spec("ml-team", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("ml-team", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
         .spec
@@ -541,7 +586,10 @@ async fn delete_environment_cascades() {
     .unwrap();
 
     let mut rx = store.listen().await.unwrap();
-    store.delete_environment(&env.spec.name).await.unwrap();
+    store
+        .delete_environment(&env.spec.name, &AuditContext::system())
+        .await
+        .unwrap();
     let mut seen = HashSet::new();
     for _ in 0..3 {
         seen.insert(next_change(&mut rx).await);
@@ -575,7 +623,11 @@ async fn writes_notify_and_failures_do_not() {
     common::person(&store, "alice@example.com", &["eng"]).await;
     let mut rx = store.listen().await.unwrap();
     let env = store
-        .upsert_environment(spec("data-team", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("data-team", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
         .spec
@@ -598,7 +650,11 @@ async fn writes_notify_and_failures_do_not() {
 
     assert!(
         store
-            .upsert_environment(spec("data-team", &["gpt-5"]), common::admin(&store).await)
+            .upsert_environment(
+                spec("data-team", &["gpt-5"]),
+                common::admin(&store).await,
+                &AuditContext::system()
+            )
             .await
             .is_err()
     );
@@ -626,13 +682,21 @@ async fn writes_notify_and_failures_do_not() {
 async fn auth_snapshot_has_every_key_and_environment() {
     let (store, _sb) = common::store().await;
     let data = store
-        .upsert_environment(spec("data-team", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("data-team", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
         .spec
         .name;
     let empty = store
-        .upsert_environment(spec("empty", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("empty", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap()
         .spec
@@ -718,7 +782,7 @@ async fn the_auth_snapshot_lists_each_environments_models() {
         ("ml-team", &["gpt-5", "gpt-5-mini"][..]),
     ] {
         store
-            .upsert_environment(spec(name, models), admin)
+            .upsert_environment(spec(name, models), admin, &AuditContext::system())
             .await
             .unwrap();
     }
@@ -774,13 +838,21 @@ async fn the_auth_snapshot_lists_each_environments_models() {
 async fn an_environment_cannot_be_named_models() {
     let (store, _sb) = common::store().await;
     let err = store
-        .upsert_environment(spec("models", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("models", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["name"]);
     // Names that only contain it are fine.
     store
-        .upsert_environment(spec("models-team", &[]), common::admin(&store).await)
+        .upsert_environment(
+            spec("models-team", &[]),
+            common::admin(&store).await,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 }
@@ -910,6 +982,7 @@ async fn resync(
             &SourceName::parse(name).unwrap(),
             record(commit, entries),
             OffsetDateTime::now_utc() + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1014,7 +1087,10 @@ async fn environments_list_catalog_entries() {
     s.plugins = refs(&["fmt"]);
     s.prompts = refs(&["review"]);
     s.toolkits = refs(&["kit"]);
-    store.upsert_environment(s.clone(), admin).await.unwrap();
+    store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
 
     let env = store.get_environment(&env_name("team")).await.unwrap();
     assert_eq!(env.spec.mcp_servers, s.mcp_servers);
@@ -1049,7 +1125,10 @@ async fn environments_list_catalog_entries() {
     let mut bad = spec("other", &[]);
     bad.skills = refs(&["pdf", "nope"]);
     bad.mcp_servers = vec![server_use("missing", None)];
-    let errs = store.upsert_environment(bad, admin).await.unwrap_err();
+    let errs = store
+        .upsert_environment(bad, admin, &AuditContext::system())
+        .await
+        .unwrap_err();
     assert_eq!(
         messages(errs),
         [
@@ -1072,7 +1151,7 @@ async fn a_bare_name_in_two_sources_is_refused() {
     let mut s = spec("team", &[]);
     s.prompts = refs(&["pdf"]);
     let errs = store
-        .upsert_environment(s.clone(), admin)
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(
@@ -1083,12 +1162,18 @@ async fn a_bare_name_in_two_sources_is_refused() {
         )]
     );
     s.prompts = refs(&["pdf@b"]);
-    let env = store.upsert_environment(s, admin).await.unwrap();
+    let env = store
+        .upsert_environment(s, admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(env.entries[0].key.source.as_str(), "b");
     // One entry named twice.
     let mut twice = spec("twice", &[]);
     twice.prompts = refs(&["pdf@a", "pdf@b", "pdf@a"]);
-    let errs = store.upsert_environment(twice, admin).await.unwrap_err();
+    let errs = store
+        .upsert_environment(twice, admin, &AuditContext::system())
+        .await
+        .unwrap_err();
     assert!(
         messages(errs)
             .iter()
@@ -1103,18 +1188,32 @@ async fn a_saved_reference_stays_bound() {
     catalog(&store, &sb, "a", vec![entry(EntryKind::Prompt, "pdf")]).await;
     let mut s = spec("team", &[]);
     s.prompts = refs(&["pdf"]);
-    store.upsert_environment(s.clone(), admin).await.unwrap();
+    store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
     catalog(&store, &sb, "b", vec![entry(EntryKind::Prompt, "pdf")]).await;
 
-    let env = store.upsert_environment(s.clone(), admin).await.unwrap();
+    let env = store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(listed(&env)[0].2, "a/pdf");
     // Written another way, it is resolved again.
     let mut other = s.clone();
     other.prompts = refs(&["pdf@b"]);
-    let env = store.upsert_environment(other, admin).await.unwrap();
+    let env = store
+        .upsert_environment(other, admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(listed(&env)[0].2, "b/pdf");
     // And back to the bare name, which is ambiguous now.
-    assert!(store.upsert_environment(s, admin).await.is_err());
+    assert!(
+        store
+            .upsert_environment(s, admin, &AuditContext::system())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -1136,7 +1235,10 @@ async fn toolkit_entries_reach_the_environment_once() {
     let mut s = spec("team", &[]);
     s.mcp_servers = vec![server_use("github", None)];
     s.toolkits = refs(&["one", "two"]);
-    let env = store.upsert_environment(s, admin).await.unwrap();
+    let env = store
+        .upsert_environment(s, admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         delivered(&store, &env).await,
         [
@@ -1166,21 +1268,30 @@ async fn allow_lists_from_toolkits_are_unioned() {
     .await;
     let mut s = spec("team", &[]);
     s.toolkits = refs(&["one", "two"]);
-    let env = store.upsert_environment(s.clone(), admin).await.unwrap();
+    let env = store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         delivered(&store, &env).await[0].1,
         Some(strings(&["a", "b", "c"]))
     );
 
     s.mcp_servers = vec![server_use("github", Some(&["d"]))];
-    let env = store.upsert_environment(s.clone(), admin).await.unwrap();
+    let env = store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         delivered(&store, &env).await[0].1,
         Some(strings(&["a", "b", "c", "d"]))
     );
 
     s.toolkits = refs(&["one", "all"]);
-    let env = store.upsert_environment(s, admin).await.unwrap();
+    let env = store
+        .upsert_environment(s, admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(delivered(&store, &env).await[0].1, None);
 }
 
@@ -1205,7 +1316,10 @@ async fn a_quarantined_toolkit_drops_only_what_it_alone_brings() {
     let mut s = spec("team", &[]);
     s.skills = refs(&["calc"]);
     s.toolkits = refs(&["one", "two"]);
-    let env = store.upsert_environment(s, admin).await.unwrap();
+    let env = store
+        .upsert_environment(s, admin, &AuditContext::system())
+        .await
+        .unwrap();
     store
         .quarantine(
             &entry_key(EntryKind::Toolkit, "a", "one"),
@@ -1243,7 +1357,10 @@ async fn quarantined_and_removed_entries_cannot_be_added_but_stay() {
     .await;
     let mut s = spec("team", &[]);
     s.skills = refs(&["pdf", "notes"]);
-    store.upsert_environment(s.clone(), admin).await.unwrap();
+    store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
 
     store
         .quarantine(
@@ -1256,12 +1373,19 @@ async fn quarantined_and_removed_entries_cannot_be_added_but_stay() {
         .unwrap();
     resync(&store, &sb, "a", "c2", vec![entry(EntryKind::Skill, "pdf")]).await;
     store
-        .apply_source(&SourceName::parse("a").unwrap(), OffsetDateTime::now_utc())
+        .apply_source(
+            &SourceName::parse("a").unwrap(),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 
     // Already listed: they stay, flagged.
-    let env = store.upsert_environment(s.clone(), admin).await.unwrap();
+    let env = store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
     let flags: Vec<(bool, bool)> = env
         .entries
         .iter()
@@ -1279,7 +1403,12 @@ async fn quarantined_and_removed_entries_cannot_be_added_but_stay() {
     // New ones can't add them.
     let mut new = spec("new", &[]);
     new.skills = refs(&["pdf", "notes"]);
-    let errs = messages(store.upsert_environment(new, admin).await.unwrap_err());
+    let errs = messages(
+        store
+            .upsert_environment(new, admin, &AuditContext::system())
+            .await
+            .unwrap_err(),
+    );
     assert_eq!(
         errs,
         [
@@ -1315,7 +1444,7 @@ async fn defaults_must_be_listed_and_reach_their_format() {
     s.default_models.gemini = model("gpt");
     let errs = messages(
         store
-            .upsert_environment(s.clone(), admin)
+            .upsert_environment(s.clone(), admin, &AuditContext::system())
             .await
             .unwrap_err(),
     );
@@ -1326,7 +1455,12 @@ async fn defaults_must_be_listed_and_reach_their_format() {
     let mut s = spec("team", &["claude"]);
     s.default_models.anthropic = model("gpt");
     s.small_model = model("gem");
-    let errs = messages(store.upsert_environment(s, admin).await.unwrap_err());
+    let errs = messages(
+        store
+            .upsert_environment(s, admin, &AuditContext::system())
+            .await
+            .unwrap_err(),
+    );
     let fields: Vec<&str> = errs.iter().map(|(f, _)| f.as_str()).collect();
     assert_eq!(fields, ["default_models.anthropic", "small_model"]);
 
@@ -1337,7 +1471,10 @@ async fn defaults_must_be_listed_and_reach_their_format() {
     s.default_models.openai = model("gpt");
     s.default_models.gemini = model("gem");
     s.small_model = model("claude");
-    let env = store.upsert_environment(s.clone(), admin).await.unwrap();
+    let env = store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(env.spec.default_models, s.default_models);
     assert_eq!(env.spec.small_model, s.small_model);
     assert!(matches!(
@@ -1362,7 +1499,11 @@ async fn effective_defaults_fall_back_to_the_first_reachable_model() {
     let model = |m: &str| Some(ModelName::parse(m).unwrap());
 
     let env = store
-        .upsert_environment(spec("team", &["claude", "gpt"]), admin)
+        .upsert_environment(
+            spec("team", &["claude", "gpt"]),
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let d = &env.effective_defaults;
@@ -1374,7 +1515,10 @@ async fn effective_defaults_fall_back_to_the_first_reachable_model() {
     let mut s = spec("team", &["claude", "gpt"]);
     s.default_models.anthropic = model("gpt");
     s.small_model = model("gpt");
-    store.upsert_environment(s, admin).await.unwrap();
+    store
+        .upsert_environment(s, admin, &AuditContext::system())
+        .await
+        .unwrap();
     let env = store.get_environment(&env_name("team")).await.unwrap();
     let d = &env.effective_defaults;
     assert_eq!(
@@ -1398,7 +1542,10 @@ async fn labels_are_stored_and_checked() {
     .unwrap();
     let mut s = spec("team", &[]);
     s.labels = labels.clone();
-    store.upsert_environment(s, admin).await.unwrap();
+    store
+        .upsert_environment(s, admin, &AuditContext::system())
+        .await
+        .unwrap();
     let env = store.get_environment(&env_name("team")).await.unwrap();
     assert_eq!(env.spec.labels, labels);
     // The type refuses bad labels before they reach the store.
@@ -1417,14 +1564,23 @@ async fn a_source_with_listed_entries_cannot_be_deleted() {
     catalog(&store, &sb, "a", vec![entry(EntryKind::Skill, "pdf")]).await;
     let mut s = spec("team", &[]);
     s.skills = refs(&["pdf"]);
-    store.upsert_environment(s, admin).await.unwrap();
-    match store.delete_source(&SourceName::parse("a").unwrap()).await {
+    store
+        .upsert_environment(s, admin, &AuditContext::system())
+        .await
+        .unwrap();
+    match store
+        .delete_source(&SourceName::parse("a").unwrap(), &AuditContext::system())
+        .await
+    {
         Err(StoreError::InUse(m)) => assert!(m.contains("environment team"), "{m}"),
         other => panic!("expected InUse, got {other:?}"),
     }
-    store.delete_environment(&env_name("team")).await.unwrap();
     store
-        .delete_source(&SourceName::parse("a").unwrap())
+        .delete_environment(&env_name("team"), &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .delete_source(&SourceName::parse("a").unwrap(), &AuditContext::system())
         .await
         .unwrap();
 }
@@ -1435,7 +1591,7 @@ async fn the_owner_changes_on_its_own() {
     let admin = common::admin(&store).await;
     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
     store
-        .upsert_environment(spec("team", &[]), admin)
+        .upsert_environment(spec("team", &[]), admin, &AuditContext::system())
         .await
         .unwrap();
     let env = store
@@ -1521,11 +1677,14 @@ async fn an_environment_over_16_kib_of_instructions_is_refused() {
     // 16,000 bytes: at most 16,384.
     let mut s = spec("team", &[]);
     s.instructions = refs(&["one", "two", "three", "four"]);
-    store.upsert_environment(s.clone(), admin).await.unwrap();
+    store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
     // A toolkit bringing one already listed adds only the new one: 16,400.
     s.toolkits = refs(&["kit"]);
     let errs = store
-        .upsert_environment(s.clone(), admin)
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(
@@ -1568,11 +1727,17 @@ async fn an_apply_that_would_pass_16_kib_keeps_the_last_version() {
     let mut s = spec("team", &[]);
     s.instructions = refs(&["one", "two", "three", "four"]);
     s.toolkits = refs(&["kit"]);
-    let env = store.upsert_environment(s, admin).await.unwrap();
+    let env = store
+        .upsert_environment(s, admin, &AuditContext::system())
+        .await
+        .unwrap();
     // Another environment, which delivers five alone, could take it.
     let mut other = spec("other", &[]);
     other.instructions = refs(&["five"]);
-    store.upsert_environment(other, admin).await.unwrap();
+    store
+        .upsert_environment(other, admin, &AuditContext::system())
+        .await
+        .unwrap();
     let applied = async |name: &str, kind: EntryKind| {
         store
             .get_entry(&entry_key(kind, "a", name))
@@ -1612,7 +1777,11 @@ async fn an_apply_that_would_pass_16_kib_keeps_the_last_version() {
     )
     .await;
     let done = store
-        .apply_source(&SourceName::parse("a").unwrap(), OffsetDateTime::now_utc())
+        .apply_source(
+            &SourceName::parse("a").unwrap(),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let mut refused: Vec<(Option<EntryKind>, Option<&str>)> = done
@@ -1670,7 +1839,10 @@ async fn instructions_keep_their_order_and_come_once() {
     s.skills = refs(&["pdf"]);
     s.instructions = refs(&["b", "a"]);
     s.toolkits = refs(&["t1", "t2"]);
-    let env = store.upsert_environment(s.clone(), admin).await.unwrap();
+    let env = store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(env.spec.instructions, s.instructions);
     // Listed in the environment's kind order: instructions before toolkits.
     let kinds: Vec<EntryKind> = env.entries.iter().map(|e| e.kind).collect();
@@ -1740,18 +1912,28 @@ async fn an_environment_narrows_scopes_within_the_entrys_cap() {
         "mcp_servers[0].scopes".to_owned(),
         "admin isn't among the scopes github's catalog entry allows".to_owned(),
     )];
-    let refused = store.upsert_environment(s.clone(), admin).await;
+    let refused = store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await;
     assert_eq!(messages(refused.unwrap_err()), expected);
     // Git mode saves and checks the same way.
     let proposed = store.check_environment(s.clone(), admin).await;
     assert_eq!(messages(proposed.unwrap_err()), expected);
     let applied = store
-        .apply_git_environment(s.clone(), "environments/team.yaml", admin)
+        .apply_git_environment(
+            s.clone(),
+            "environments/team.yaml",
+            admin,
+            &AuditContext::system(),
+        )
         .await;
     assert_eq!(messages(applied.unwrap_err()), expected);
 
     s.mcp_servers = vec![narrowed("github", &["repo"]), narrowed("open", &["any"])];
-    let env = store.upsert_environment(s.clone(), admin).await.unwrap();
+    let env = store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(env.spec.mcp_servers, s.mcp_servers);
     let delivered = store.environment_catalog(env.id).await.unwrap();
     assert_eq!(delivered[0].scopes, Some(strings(&["repo"])));
@@ -1774,7 +1956,10 @@ async fn listing_a_toolkits_server_narrows_its_scopes_and_keeps_the_union_of_too
     .await;
     let mut s = spec("team", &[]);
     s.toolkits = refs(&["one"]);
-    let env = store.upsert_environment(s.clone(), admin).await.unwrap();
+    let env = store
+        .upsert_environment(s.clone(), admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         store.environment_catalog(env.id).await.unwrap()[0].scopes,
         None
@@ -1784,7 +1969,10 @@ async fn listing_a_toolkits_server_narrows_its_scopes_and_keeps_the_union_of_too
         scopes: Some(strings(&["repo"])),
         ..server_use("github", Some(&["b"]))
     }];
-    let env = store.upsert_environment(s, admin).await.unwrap();
+    let env = store
+        .upsert_environment(s, admin, &AuditContext::system())
+        .await
+        .unwrap();
     let d = &store.environment_catalog(env.id).await.unwrap()[0];
     assert_eq!(d.scopes, Some(strings(&["repo"])));
     assert_eq!(d.tools, Some(strings(&["a", "b"])));
@@ -1803,7 +1991,10 @@ async fn scopes_are_only_for_servers_that_sign_in() {
     catalog(&store, &sb, "a", vec![open]).await;
     let mut s = spec("team", &[]);
     s.mcp_servers = vec![narrowed("open", &["repo"])];
-    let refused = store.upsert_environment(s, admin).await.unwrap_err();
+    let refused = store
+        .upsert_environment(s, admin, &AuditContext::system())
+        .await
+        .unwrap_err();
     assert_eq!(fields(refused), ["mcp_servers[0].scopes"]);
 }
 
@@ -1812,7 +2003,7 @@ async fn a_key_uses_personal_connections_only_when_asked_to() {
     let (store, _sb) = common::store().await;
     let admin = common::admin(&store).await;
     store
-        .upsert_environment(spec("team", &[]), admin)
+        .upsert_environment(spec("team", &[]), admin, &AuditContext::system())
         .await
         .unwrap();
     let env = EnvName::parse("team").unwrap();

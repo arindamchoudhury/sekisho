@@ -1,11 +1,13 @@
 //! A person's connections: one per server, URL and scope cap (D260).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use sekisho_catalog::names::EntryKind;
+use sekisho_core::audit::{AuditContext, Outcome, URL_MAX, cut, listed};
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
@@ -17,7 +19,8 @@ use super::servers::{EnvServer, ScopeCap, drop_unused_clients, servers_in};
 use crate::catalog::{EntryKey, entry_name, source_name};
 use crate::error::bad_column;
 use crate::notify::{ChangeKind, notify};
-use crate::{Result, Store, StoreError};
+use crate::sessions::person;
+use crate::{Result, Store, StoreError, audit};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ConnectionKey {
@@ -97,6 +100,15 @@ pub(super) fn cap_sha256(cap: &ScopeCap) -> Vec<u8> {
     Sha256::digest(json).to_vec()
 }
 
+/// The server a row names by its entry's `name` and its source's, `source`.
+fn server_key(row: &PgRow) -> Result<EntryKey> {
+    Ok(EntryKey {
+        kind: EntryKind::McpServer,
+        source: source_name(&row.try_get::<String, _>("source")?)?,
+        name: entry_name(&row.try_get::<String, _>("name")?)?,
+    })
+}
+
 fn issued_by(row: &PgRow, client: &str) -> Result<Option<IssuedBy>> {
     let Some(client) = row.try_get::<Option<Uuid>, _>(client)? else {
         return Ok(None);
@@ -121,12 +133,64 @@ fn sealed_tokens(row: &PgRow, secret_box: &SecretBox) -> Result<(Secret, Option<
     Ok((access, refresh))
 }
 
-/// Deletes these connections, queueing their tokens for revocation where
-/// the server can revoke them.
-pub(super) async fn retire(conn: &mut PgConnection, ids: &[Uuid]) -> Result<()> {
-    if ids.is_empty() {
+/// What a record says of a connection: never its tokens.
+fn details(id: Uuid, server: &EntryKey, url: &str, scopes: &[String]) -> Value {
+    json!({
+        "connection": id,
+        "server": format!("{}@{}", server.name, server.source),
+        "url": cut(url, URL_MAX),
+        "scopes": listed(scopes),
+    })
+}
+
+/// Records the end of these connections, whose rows are locked here and still
+/// there: who they belong to and what they reached goes with them.
+async fn record_ended(
+    conn: &mut PgConnection,
+    reasons: &HashMap<Uuid, &'static str>,
+    ctx: &AuditContext,
+    now: OffsetDateTime,
+) -> Result<()> {
+    let ids: Vec<Uuid> = reasons.keys().copied().collect();
+    let rows = sqlx::query(
+        "select m.id, m.user_id, u.email, s.name as source, e.name, m.url, m.scopes \
+         from mcp_connections m join users u on u.id = m.user_id \
+         join catalog_entries e on e.id = m.entry_id \
+         join catalog_sources s on s.id = e.source_id \
+         where m.id = any($1) order by m.id for update of m",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut events = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id: Uuid = row.try_get("id")?;
+        let server = server_key(row)?;
+        let (url, scopes): (String, Vec<String>) = (row.try_get("url")?, row.try_get("scopes")?);
+        events.push(
+            ctx.event("account.disconnected", Outcome::Success, now)
+                .with_reason(reasons[&id])
+                .with_target(person(row.try_get("user_id")?, row.try_get("email")?))
+                .with_details(details(id, &server, &url, &scopes)),
+        );
+    }
+    audit::record_many(conn, &events).await
+}
+
+/// Deletes these connections, each for its reason, queueing their tokens for
+/// revocation where the server can revoke them.
+pub(super) async fn retire(
+    conn: &mut PgConnection,
+    ended: &[(Uuid, &'static str)],
+    ctx: &AuditContext,
+    now: OffsetDateTime,
+) -> Result<()> {
+    if ended.is_empty() {
         return Ok(());
     }
+    let reasons: HashMap<Uuid, &'static str> = ended.iter().copied().collect();
+    record_ended(conn, &reasons, ctx, now).await?;
+    let ids: Vec<Uuid> = reasons.into_keys().collect();
     sqlx::query(
         "insert into mcp_revocations (client, client_id, secret_ciphertext, issuer, \
          token_endpoint, revocation_endpoint, resource, secret_in_body, access_ciphertext, refresh_ciphertext, allow_private) \
@@ -136,11 +200,11 @@ pub(super) async fn retire(conn: &mut PgConnection, ids: &[Uuid]) -> Result<()> 
          join catalog_entries e on e.id = m.entry_id join catalog_sources s on s.id = e.source_id \
          where m.id = any($1) and m.revocation_endpoint is not null",
     )
-    .bind(ids)
+    .bind(&ids)
     .execute(&mut *conn)
     .await?;
     sqlx::query("delete from mcp_connections where id = any($1)")
-        .bind(ids)
+        .bind(&ids)
         .execute(&mut *conn)
         .await?;
     drop_unused_clients(conn).await?;
@@ -148,15 +212,23 @@ pub(super) async fn retire(conn: &mut PgConnection, ids: &[Uuid]) -> Result<()> 
     Ok(())
 }
 
-/// People who may no longer act: their connections and links go.
-pub(crate) async fn forget_users(conn: &mut PgConnection, users: &[Uuid]) -> Result<()> {
+/// People who may no longer act, for `reason`: their connections and links
+/// go.
+pub(crate) async fn forget_users(
+    conn: &mut PgConnection,
+    users: &[Uuid],
+    reason: &'static str,
+    ctx: &AuditContext,
+    now: OffsetDateTime,
+) -> Result<()> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "select id from mcp_connections where user_id = any($1) order by id for update",
     )
     .bind(users)
     .fetch_all(&mut *conn)
     .await?;
-    retire(conn, &ids).await?;
+    let ended: Vec<_> = ids.into_iter().map(|id| (id, reason)).collect();
+    retire(conn, &ended, ctx, now).await?;
     sqlx::query("delete from mcp_connect_links where user_id = any($1)")
         .bind(users)
         .execute(&mut *conn)
@@ -169,7 +241,12 @@ pub(crate) async fn forget_users(conn: &mut PgConnection, users: &[Uuid]) -> Res
 }
 
 /// Before a source's entries are deleted.
-pub(crate) async fn forget_entries_of_source(conn: &mut PgConnection, source: Uuid) -> Result<()> {
+pub(crate) async fn forget_entries_of_source(
+    conn: &mut PgConnection,
+    source: Uuid,
+    ctx: &AuditContext,
+    now: OffsetDateTime,
+) -> Result<()> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "select m.id from mcp_connections m join catalog_entries e on e.id = m.entry_id \
          where e.source_id = $1 order by m.id for update of m",
@@ -177,13 +254,18 @@ pub(crate) async fn forget_entries_of_source(conn: &mut PgConnection, source: Uu
     .bind(source)
     .fetch_all(&mut *conn)
     .await?;
-    retire(conn, &ids).await
+    let ended: Vec<_> = ids.into_iter().map(|id| (id, "source_removed")).collect();
+    retire(conn, &ended, ctx, now).await
 }
 
 /// Retires connections that no environment can use, inside the transaction
 /// that changed what environments have. A quarantine is expected to be
 /// lifted, so its connections stay.
-pub(crate) async fn prune(conn: &mut PgConnection) -> Result<()> {
+pub(crate) async fn prune(
+    conn: &mut PgConnection,
+    ctx: &AuditContext,
+    now: OffsetDateTime,
+) -> Result<()> {
     let rows = sqlx::query("select id, entry_id, url, cap from mcp_connections order by id")
         .fetch_all(&mut *conn)
         .await?;
@@ -224,11 +306,20 @@ pub(crate) async fn prune(conn: &mut PgConnection) -> Result<()> {
             row.try_get("url")?,
             ScopeCap(row.try_get("cap")?),
         );
-        if !usable.contains(&key) {
-            unusable.push(row.try_get("id")?);
+        if usable.contains(&key) {
+            continue;
         }
+        let (entry, url, _) = &key;
+        let reason = if usable.iter().any(|(e, u, _)| e == entry && u == url) {
+            "cap_changed"
+        } else if usable.iter().any(|(e, _, _)| e == entry) {
+            "server_moved"
+        } else {
+            "no_environment"
+        };
+        unusable.push((row.try_get("id")?, reason));
     }
-    retire(conn, &unusable).await
+    retire(conn, &unusable, ctx, now).await
 }
 
 /// A connection's row, locked; dropping it changes nothing.
@@ -388,11 +479,12 @@ impl Store {
         k: &ConnectionKey,
         c: NewConnection,
         generation: i64,
+        ctx: &AuditContext,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         // Disabling a person waits for this, then deletes what it wrote.
-        sqlx::query_scalar::<_, Uuid>(
-            "select id from users where id = $1 and disabled_at is null \
+        let email: String = sqlx::query_scalar(
+            "select email from users where id = $1 and disabled_at is null \
              and idp_refused_at is null for share",
         )
         .bind(k.user)
@@ -400,7 +492,7 @@ impl Store {
         .await?
         .ok_or(StoreError::NotFound)?;
         // A row to lock, so two first sign-ins take turns.
-        sqlx::query(
+        let made = sqlx::query(
             "insert into mcp_connections (user_id, entry_id, url, cap_sha256, cap, status, \
              access_ciphertext, scopes, generation) \
              values ($1, $2, $3, $4, $5, 'needs_sign_in', ''::bytea, '{}', 0) \
@@ -412,7 +504,8 @@ impl Store {
         .bind(cap_sha256(&k.cap))
         .bind(&k.cap.0)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
         let (id, stored_generation, scopes): (Uuid, i64, Vec<String>) = sqlx::query_as(
             "select id, generation, scopes from mcp_connections \
              where user_id = $1 and entry_id = $2 and url = $3 and cap_sha256 = $4 for update",
@@ -429,6 +522,26 @@ impl Store {
             ));
         }
         put(&mut tx, secret_box, id, &c).await?;
+        let row = sqlx::query(
+            "select s.name as source, e.name from catalog_entries e \
+             join catalog_sources s on s.id = e.source_id where e.id = $1",
+        )
+        .bind(k.entry)
+        .fetch_one(&mut *tx)
+        .await?;
+        let mut details = details(id, &server_key(&row)?, &k.url, &c.scopes);
+        if made == 0 {
+            details["replaced"] = true.into();
+        }
+        let event = ctx
+            .event(
+                "account.connected",
+                Outcome::Success,
+                OffsetDateTime::now_utc(),
+            )
+            .with_target(person(k.user, email))
+            .with_details(details);
+        audit::record(&mut tx, &event).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -489,11 +602,7 @@ impl Store {
             .map(|row| {
                 Ok(ConnectionInfo {
                     id: row.try_get("id")?,
-                    entry: EntryKey {
-                        kind: EntryKind::McpServer,
-                        source: source_name(&row.try_get::<String, _>("source")?)?,
-                        name: entry_name(&row.try_get::<String, _>("name")?)?,
-                    },
+                    entry: server_key(row)?,
                     url: row.try_get("url")?,
                     cap: ScopeCap(row.try_get("cap")?),
                     needs_sign_in: row.try_get::<String, _>("status")? == "needs_sign_in",
@@ -512,6 +621,7 @@ impl Store {
         secret_box: &SecretBox,
         user: Uuid,
         id: Uuid,
+        ctx: &AuditContext,
     ) -> Result<Option<Disconnected>> {
         let mut tx = self.pool.begin().await?;
         let row =
@@ -546,6 +656,8 @@ impl Store {
         .bind(row.try_get::<Uuid, _>("entry_id")?)
         .fetch_one(&mut *tx)
         .await?;
+        let reasons = HashMap::from([(id, "by_person")]);
+        record_ended(&mut tx, &reasons, ctx, OffsetDateTime::now_utc()).await?;
         sqlx::query("delete from mcp_connections where id = $1")
             .bind(id)
             .execute(&mut *tx)

@@ -9,6 +9,7 @@ use base64::Engine;
 use sekisho_core::PEER_HEADER;
 use sekisho_core::agents::AgentLevel;
 use sekisho_core::agents::Subject;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::delegated_token::{DelegatedClaims, issue};
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::EnvKeyId;
@@ -25,7 +26,7 @@ use sekisho_store::{
     Agent, BudgetScope, EnvironmentSpec, LimitsSpec, NewBudget, NewModel, NewProvider,
 };
 use sekisho_testkit::TestStore;
-use sekisho_testkit::audit::{AuditRow, rows};
+use sekisho_testkit::audit::{AuditRow, rows_but_sessions};
 use sekisho_testkit::people::{person, session_token};
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -106,6 +107,7 @@ async fn rig() -> Rig {
                     ..EnvironmentSpec::new(env(name))
                 },
                 owen,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -186,7 +188,7 @@ impl Rig {
 
     async fn rows(&self) -> Vec<AuditRow> {
         self.audit.flush().await;
-        rows(self.store.pool()).await
+        rows_but_sessions(self.store.pool()).await
     }
 
     /// The one row there is, which holds none of `secrets`.
@@ -482,7 +484,12 @@ async fn an_ended_session_names_its_person() {
     let rig = rig().await;
     let (token, session) = session_token(&rig.store, &rig.secret_box, ISSUER, rig.alice).await;
     rig.store
-        .end_session(&session, "logout", OffsetDateTime::now_utc())
+        .end_session(
+            &session,
+            "revoked",
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     rig.reload().await;
@@ -599,6 +606,7 @@ async fn an_expired_a_suspended_and_an_invalid_key_are_recorded() {
                 ..EnvironmentSpec::new(env("team"))
             },
             rig.owen,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

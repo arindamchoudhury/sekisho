@@ -5,7 +5,8 @@ mod common;
 use axum::http::{StatusCode, header};
 use common::app::*;
 use sekisho_auth::dex::DexIdentity;
-use serde_json::Value;
+use sekisho_core::audit::AuditContext;
+use serde_json::{Value, json};
 use time::Duration;
 use uuid::Uuid;
 
@@ -255,7 +256,10 @@ async fn a_denied_device_gets_access_denied() {
 async fn a_disabled_user_cannot_approve_a_device() {
     let t = setup().await;
     let user = t.user_of(&t.session(ada()).await.access).await;
-    t.store.set_disabled(&user, true, t.now()).await.unwrap();
+    t.store
+        .set_disabled(&user, true, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
 
     let s = start(&t).await;
     let done = approve(&t, &s.user_code, ada()).await;
@@ -537,7 +541,7 @@ async fn refused_device_codes_are_recorded() {
         oauth(400, "invalid_grant")
     );
 
-    let rows = t.audit_rows().await;
+    let rows = t.refusals().await;
     let seen: Vec<_> = rows
         .iter()
         .map(|r| (r.event.as_str(), r.reason.as_deref().unwrap(), r.count))
@@ -571,4 +575,182 @@ async fn refused_device_codes_are_recorded() {
     assert_eq!(rows[2].actor_kind, "person");
     assert_eq!(rows[2].actor_id, Some(ada_id));
     assert_eq!(rows[2].actor_name.as_deref(), Some("ada@example.com"));
+}
+
+#[tokio::test]
+async fn each_refused_device_sign_in_has_its_reason() {
+    let t = setup().await;
+    let mut hidden = Vec::new();
+    let device = async |hidden: &mut Vec<String>| {
+        let s = start(&t).await;
+        hidden.extend([s.device_code.clone(), s.user_code.clone()]);
+        s
+    };
+    // A code nobody was given, then one that ran out while Dex was asking.
+    confirmation(&t, "ZQZQ-ZQZQ").await;
+    let s = device(&mut hidden).await;
+    t.advance(Duration::minutes(5));
+    let page = confirmation(&t, &s.user_code).await;
+    let to_dex = decide(&t, &page, &s.user_code, "continue").await;
+    hidden.push(query(&to_dex.location())["state"].clone());
+    t.advance(Duration::minutes(5));
+    t.audit_rows().await;
+    t.back_from_dex(&to_dex.location(), ada(), &to_dex.cookies())
+        .await;
+    // *Deny*, a refusal at Dex, and Dex failing.
+    let s = device(&mut hidden).await;
+    let page = confirmation(&t, &s.user_code).await;
+    decide(&t, &page, &s.user_code, "deny").await;
+    for error in ["access_denied", "server_error"] {
+        let s = device(&mut hidden).await;
+        let page = confirmation(&t, &s.user_code).await;
+        let to_dex = decide(&t, &page, &s.user_code, "continue").await;
+        let state = query(&to_dex.location())["state"].clone();
+        t.get_with(
+            &format!("/oauth/callback?error={error}&state={state}"),
+            &to_dex.cookies(),
+        )
+        .await;
+    }
+    // A person who is disabled.
+    let user = t.user_of(&t.session(ada()).await.access).await;
+    t.store
+        .set_disabled(&user, true, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
+    let s = device(&mut hidden).await;
+    approve(&t, &s.user_code, ada()).await;
+
+    let mut rows = t.events("auth.failed").await;
+    rows.sort_by_key(|row| (row.reason.clone(), row.details.len()));
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.reason.as_deref().unwrap(),
+                r.actor_kind.as_str(),
+                r.actor_id,
+                details(r),
+            )
+        })
+        .collect();
+    let known = json!({"flow": "device", "client_id": CLI});
+    assert_eq!(
+        seen,
+        [
+            ("denied", "anonymous", None, known.clone()),
+            ("expired", "anonymous", None, json!({"flow": "device"})),
+            ("expired", "anonymous", None, known.clone()),
+            ("idp_refused", "anonymous", None, known.clone()),
+            ("unavailable", "anonymous", None, known.clone()),
+            ("user_disabled", "person", Some(user), known),
+        ]
+    );
+    hidden.push("ZQZQ".into());
+    assert_hidden(&t, &hidden.iter().map(String::as_str).collect::<Vec<_>>()).await;
+}
+
+/// The `count` of the only `auth.failed` row, which is for `reason`.
+async fn collapsed(t: &T, reason: &str) -> i64 {
+    let rows = t.audit_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].event, "auth.failed");
+    assert_eq!(rows[0].reason.as_deref(), Some(reason));
+    assert_eq!(rows[0].route.as_deref(), Some("oauth"));
+    i64::from(rows[0].count)
+}
+
+/// Anyone can start a device's sign-in and turn it down, so the refusals
+/// collapse like every other.
+#[tokio::test]
+async fn devices_denied_on_the_page_collapse() {
+    let t = setup().await;
+    for _ in 0..100 {
+        let s = start(&t).await;
+        let page = confirmation(&t, &s.user_code).await;
+        let denied = decide(&t, &page, &s.user_code, "deny").await;
+        assert_eq!(denied.status, StatusCode::OK, "{}", denied.text());
+    }
+    assert_eq!(collapsed(&t, "denied").await, 100);
+}
+
+#[tokio::test]
+async fn devices_refused_at_dex_collapse() {
+    let t = setup().await;
+    for _ in 0..100 {
+        let s = start(&t).await;
+        let page = confirmation(&t, &s.user_code).await;
+        let to_dex = decide(&t, &page, &s.user_code, "continue").await;
+        let state = query(&to_dex.location())["state"].clone();
+        let uri = format!("/oauth/callback?error=access_denied&state={state}");
+        let back = t.get_with(&uri, &to_dex.cookies()).await;
+        assert_eq!(back.status, StatusCode::OK, "{}", back.text());
+    }
+    assert_eq!(collapsed(&t, "idp_refused").await, 100);
+}
+
+/// *Deny* pressed while the device is answered in another window changes
+/// nothing, and is recorded all the same.
+#[tokio::test]
+async fn a_denial_that_comes_too_late_is_recorded() {
+    let t = setup().await;
+    let s = start(&t).await;
+    let page = confirmation(&t, &s.user_code).await;
+    let mut other = t.store.pool().begin().await.unwrap();
+    sqlx::query("update device_codes set status = 'denied'")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let answered = async {
+        // The denial has read the device as pending and waits for its row.
+        let waiting = async {
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "select count(*) from pg_stat_activity \
+                     where wait_event_type = 'Lock' and query ilike '%device_codes%'",
+                )
+                .fetch_one(t.store.pool())
+                .await
+                .unwrap();
+                if waiting > 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+            .await
+            .expect("the denial never reached the device's row");
+        other.commit().await.unwrap();
+    };
+    let (late, ()) = tokio::join!(decide(&t, &page, &s.user_code, "deny"), answered);
+    assert_eq!(late.status, StatusCode::BAD_REQUEST, "{}", late.text());
+    assert_eq!(collapsed(&t, "denied").await, 1);
+}
+
+/// A device's sign-in succeeds when the device is approved, once.
+#[tokio::test]
+async fn a_device_sign_in_is_one_success() {
+    let t = setup().await;
+    let s = start(&t).await;
+    approve(&t, &s.user_code, ada()).await;
+    let rows = t.audit_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].event, "auth.succeeded");
+    assert_eq!(rows[0].actor_name.as_deref(), Some("ada@example.com"));
+    assert_eq!(
+        details(&rows[0]),
+        json!({"connector": "github", "flow": "device", "client_id": CLI})
+    );
+
+    t.advance(Duration::seconds(5));
+    let tokens = tokens(&poll(&t, &s.device_code).await);
+    let opened = t.events("session.opened").await;
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].actor_name.as_deref(), Some("ada@example.com"));
+    assert_eq!(
+        opened[0].credential_id,
+        Some(t.claims(&tokens.access).await.sid)
+    );
+    assert_hidden(&t, &[&s.device_code, &s.user_code, &tokens.refresh]).await;
 }

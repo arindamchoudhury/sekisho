@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use sekisho_core::audit::{Actor, EnvRef};
+use sekisho_core::audit::{Actor, AuditContext, EnvRef};
 use sekisho_core::coding_tool::{ToolInfo, ToolName};
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::EnvName;
@@ -68,7 +68,7 @@ async fn budget(store: &Store, name: &str, limit: i64) -> Budget {
         ..EnvironmentSpec::new(env.clone())
     };
     store
-        .upsert_environment(spec, common::admin(store).await)
+        .upsert_environment(spec, common::admin(store).await, &AuditContext::system())
         .await
         .unwrap();
     store

@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use sekisho_catalog::environment;
 use sekisho_catalog::names::SourceName;
 use sekisho_catalog::source::{Folder, GitRef, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_store::{EnvironmentSpec, FieldError, GitMode, GitModeSettings, StoreError};
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,7 @@ fn api_url(s: &str, allow_plain_http: bool) -> Result<Url, &'static str> {
 pub async fn put(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     ApiJson(b): ApiJson<GitModePut>,
 ) -> Result<Json<GitModeBody>, ApiError> {
     let plain = state.catalog().allow_plain_http;
@@ -210,7 +212,7 @@ pub async fn put(
         )
         .await?;
     tracing::info!(by = %caller.user.id, "Git mode is on");
-    sync_in_background(&state, SourceName::git_mode());
+    sync_in_background(&state, SourceName::git_mode(), ctx);
     Ok(Json(body(&state, Some(mode)).await?))
 }
 

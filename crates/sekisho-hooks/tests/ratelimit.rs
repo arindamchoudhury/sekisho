@@ -3,6 +3,7 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use sekisho_catalog::labels::Labels;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::money::MicroUsd;
@@ -168,6 +169,7 @@ async fn rig_waiting(tally_wait: Duration) -> Rig {
         .upsert_environment(
             spec,
             sekisho_testkit::people::person(&store, "admin@example.com", &["eng"]).await,
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -2103,7 +2105,10 @@ async fn relabel(rig: &Rig, value: &str) {
         ..EnvironmentSpec::new(name)
     };
     let admin = sekisho_testkit::people::person(&rig.store, "admin@example.com", &["eng"]).await;
-    rig.store.upsert_environment(spec, admin).await.unwrap();
+    rig.store
+        .upsert_environment(spec, admin, &AuditContext::system())
+        .await
+        .unwrap();
 }
 
 /// A call keeps the labels its environment had when it started, whatever

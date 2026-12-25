@@ -13,6 +13,7 @@ use sekisho_a2a::client::Settings;
 use sekisho_catalog::model::McpServerSpec;
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
 use sekisho_core::agents::{AgentLevel, Subject as Grantee};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::AgentName;
 use sekisho_core::secret::Secret;
 use sekisho_core::subject_token::{Subject, SubjectCredential};
@@ -698,7 +699,12 @@ async fn a_person_who_is_disabled_has_the_call_ended_within_two_seconds() {
     let ana = r.session(r.w.user);
     let (took, answer) = call_ended_by(&r, &ana, async {
         r.w.store
-            .set_disabled(&r.w.user, true, OffsetDateTime::now_utc())
+            .set_disabled(
+                &r.w.user,
+                true,
+                OffsetDateTime::now_utc(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     })
@@ -781,7 +787,10 @@ async fn agent_key_made_by(r: &Rig, maker: Uuid) -> (Subject, sekisho_core::name
         .unwrap();
     let mut spec = r.w.store.get_environment(&env()).await.unwrap().spec;
     spec.access_groups.push("bots".into());
-    r.w.store.upsert_environment(spec, maker).await.unwrap();
+    r.w.store
+        .upsert_environment(spec, maker, &AuditContext::system())
+        .await
+        .unwrap();
     let (key, _) =
         r.w.store
             .create_agent_key(
@@ -857,7 +866,12 @@ async fn an_agents_key_call_ends_when_its_creator_is_disabled() {
     allow_a2a(&r, "bot", "weather").await;
     let (took, answer) = call_ended_by(&r, &key, async {
         r.w.store
-            .set_disabled(&maker, true, OffsetDateTime::now_utc())
+            .set_disabled(
+                &maker,
+                true,
+                OffsetDateTime::now_utc(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     })

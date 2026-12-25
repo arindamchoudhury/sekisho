@@ -144,11 +144,11 @@ impl Recorder {
     }
 }
 
-fn person(user: &User) -> Actor {
+pub(crate) fn person(user: &User) -> Actor {
     Actor::person(user.id, user.email.clone())
 }
 
-fn session_credential(session: Uuid) -> Credential {
+pub(crate) fn session_credential(session: Uuid) -> Credential {
     Credential {
         kind: CredentialKind::Session,
         id: session.to_string(),

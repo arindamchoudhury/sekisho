@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use sekisho_core::audit::AuditContext;
 use sekisho_core::secret::Secret;
 use sekisho_store::{
     ConnectionKey, ConnectionLock, Disconnected, IssuedBy, NewConnection, ScopeCap,
@@ -80,8 +81,9 @@ pub async fn disconnect(
     s: &McpState,
     user: Uuid,
     id: Uuid,
+    ctx: &AuditContext,
 ) -> Result<Option<bool>, sekisho_store::StoreError> {
-    let Some(gone) = s.store.disconnect(&s.secret_box, user, id).await? else {
+    let Some(gone) = s.store.disconnect(&s.secret_box, user, id, ctx).await? else {
         return Ok(None);
     };
     Ok(Some(revoke_gone(s, &gone).await))

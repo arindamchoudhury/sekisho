@@ -14,6 +14,7 @@
 //! Dex answers, so it stores what Dex said about the person only after
 //! letting the session go.
 
+use sekisho_core::audit::AuditContext;
 use sekisho_store::{Confirmation, RefreshLock, SignIn, StoreError};
 use tokio::time::timeout;
 use tracing::{error, info, warn};
@@ -138,16 +139,17 @@ async fn conclude(
         "disabled"
     };
     let now = state.now();
+    let system = AuditContext::system();
     // The held session's row is ours: end it through the lock and let it go
     // before the user's other sessions are ended, which would wait for it.
     if let Some(mut lock) = held.take() {
-        lock.end(reason, now).await.map_err(internal)?;
+        lock.end(reason, now, &system).await.map_err(internal)?;
         lock.commit().await.map_err(internal)?;
     }
     if refusal == Revalidation::Refused {
         state
             .store
-            .mark_idp_refused(user, now)
+            .mark_idp_refused(user, now, &system)
             .await
             .map_err(internal)?;
         warn!(%user, "Dex refused the person: their sessions have ended and their keys are invalid");

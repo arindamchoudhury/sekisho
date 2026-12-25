@@ -1,8 +1,9 @@
 # Audit records
 
-Sekisho keeps a record of the requests it refuses, and why. Not every
-refusal is recorded yet: [What isn't recorded](#what-isnt-recorded) lists
-those that aren't. Each model call it lets through is recorded too, in
+Sekisho keeps a record of the requests it refuses, and why, and of
+[sign-ins, sessions and connected accounts](#sign-ins-sessions-and-accounts).
+Not every refusal is recorded: [What isn't recorded](#what-isnt-recorded)
+lists those that aren't. Each model call it lets through is recorded too, in
 another form ([Model calls](#model-calls)), and so is each call to an MCP
 server's tool or to an agent ([MCP and agent calls](#mcp-and-agent-calls)).
 The records are stored in PostgreSQL. **There is no
@@ -61,6 +62,79 @@ A refusal can come after the request was let through: a key revoked or a
 session ended while an answer is streaming cuts the stream, and that is
 recorded too.
 
+## Sign-ins, sessions and accounts
+
+These are recorded whether they succeed or fail.
+
+| Event | Recorded when | `reason` |
+|---|---|---|
+| `auth.succeeded` | A person signs in, in the browser or for a device or to connect an account. It holds the connector, the flow (`code`, `device` or `connect`) and the client's ID | |
+| `auth.failed` | A sign-in fails after Sekisho sent the person to Dex, or a device's code is refused. It holds the flow and the client's ID, where they are known | `idp_refused`, `user_disabled`, `unknown_account`, `other_browser`, `expired`, `denied`, `unavailable` |
+| `session.opened` | A session starts: a sign-in's code, or a device's, is exchanged for tokens. It holds the session, the client's ID and the MCP endpoint the session is for, if it is for one | |
+| `session.ended` | A session ends. It holds the session and the client's ID | `revoked`, `disabled`, `offboarded`, `password_reset`, `connector_deleted`, `idp_refused`, `idle`, `reused`, `code_reused` |
+| `token.delegated_issued` | A person gets a [token for an agent](people-and-sign-in.md#a-token-for-an-agent). It holds the token's `jti`, the session, the environment and when the token ends | |
+| `account.client_registered` | An MCP client registers itself. It holds the name it gave and its redirect URLs | |
+| `account.client_approved` | A person approves an MCP client for an environment. It holds how the client is known to Sekisho (`cli`, `tool`, `metadata_document` or `registered`) and where it is sent back to | |
+| `account.client_denied` | An MCP client isn't approved. It holds the same, where it is known | `denied`, `cancelled`, `no_access`, `other_browser`, `expired` |
+| `account.connected` | A person connects their account at an [MCP server](mcp.md). It holds the server, its URL, the scopes granted and whether it replaced a connection | |
+| `account.connect_refused` | A person can't connect one. It holds the server and its URL, where they are known | `not_found`, `not_needed`, `expired`, `other_browser`, `wrong_person`, `scope_beyond_cap`, `no_oauth_client`, `server_failed`, `wrong_issuer`, `server_refused`, `superseded` |
+| `account.disconnected` | A connected account is removed. It holds the server, its URL, the scopes and the connection's ID | `by_person`, `disabled`, `offboarded`, `idp_refused`, `connector_deleted`, `source_removed`, `client_removed`, `cap_changed`, `server_moved`, `no_environment` |
+
+**Who did it, and whom it is about.** A record says who acted: the person, the
+admin, `system` where Sekisho acts by itself (a session that nobody used, a
+scheduled catalog sync), or `anonymous`. It also has a target. For
+`session.ended`, `account.connected`, `account.connect_refused` and
+`account.disconnected` that is the person whose session or account it is. So
+when an admin offboards someone, the actor is the admin, the credential is the
+admin's session, and the target is the person who left. For the
+`account.client_…` events the target is the client.
+
+Why a sign-in failed (`auth.failed`):
+
+- `idp_refused`: Dex answered with a refusal, or didn't take the code it had
+  given. [A wrong password isn't one](#what-isnt-recorded).
+- `user_disabled`: the person proved who they are, and is disabled. The
+  record names them.
+- `unknown_account`: Dex signed in a local account that Sekisho doesn't have.
+- `other_browser`: the answer came back in a browser that didn't start the
+  sign-in.
+- `expired`: the sign-in had run out or was already used, or the device code
+  isn't one that is waiting.
+- `denied`: the person chose *Deny* for a device. Nobody is signed in on that
+  page, so the record names nobody.
+- `unavailable`: Dex couldn't be reached, or failed.
+
+Why a session ended (`session.ended`):
+
+- `revoked`: its person signed out.
+- `disabled`, `offboarded`, `password_reset`, `connector_deleted`: an admin
+  did that.
+- `idp_refused`: the identity provider no longer vouches for the person.
+- `idle`: nobody used it for 30 days. The record says since when. Sekisho
+  looks once an hour, so the record can be later than the end.
+- `reused`, `code_reused`: a refresh token, or a sign-in's code, was used
+  twice, so someone may have stolen it. The actor is `system`, because
+  Sekisho can't tell who sent it; the address is that of the request that
+  ended the session, which may be the person's own.
+
+Why an account can't be connected (`account.connect_refused`), where the word
+doesn't say it: `wrong_person` is a link that someone else opened, and the
+record names both; `server_failed` is a server whose sign-in Sekisho can't
+use, and what the server answered isn't kept; `wrong_issuer` is an answer that
+didn't come from the server's authorization server; `superseded` is a sign-in
+that a newer one overtook.
+
+Why a connected account was removed (`account.disconnected`): `by_person` is
+the person's own doing. `cap_changed` means that the server's
+[scope cap](mcp.md#scope-caps) changed, `server_moved` that its URL did, and
+`no_environment` that no environment has the server any more. Refreshing a
+connection's token isn't recorded.
+
+Losing access to an environment doesn't remove a person's connections, so there
+is no record of it here. Sekisho then
+[refuses their requests there](mcp.md#connecting-your-accounts), but keeps the account
+and its tokens. Disabling or offboarding the person does remove them.
+
 ## What a record holds
 
 This is for the events above. Model, MCP and agent calls have records of their
@@ -107,17 +181,21 @@ name of an environment that doesn't exist.
 An event that isn't a refusal is never merged with another.
 
 Each refusal is also a line in the server's log at `info`, target `audit`,
-with the event, the reason and the request ID where there is one.
+with the event, the reason and the request ID where there is one. The
+exception is a client that a person turns down: that is saved with the change
+it makes.
 
 ## Identical refusals are one record
 
 A client that keeps trying doesn't fill the database. Refusals with the same
 event, reason, person or agent, credential, client address and route within
-60 seconds become one record with a `count`, a first and a last time. For
+60 seconds become one record with a `count`, a first and a last time. Refused
+clients and connected accounts must also be about the same client or person. For
 this, IPv6 addresses in one /64 count as one address, and an IPv4-mapped
 address (`::ffff:192.0.2.1`) counts as its IPv4 address. The rest of the
-record (the environment, the coding tool, the address in full) is the first
-refusal's.
+record (the environment, the MCP server, the coding tool, the address in full)
+is the first refusal's. So when one person can't connect to two servers for the
+same reason within a minute, the record names only the first server.
 
 Refusals that name nobody are counted together by what else they share. So
 those from one /64 can become one record that counts several machines while
@@ -140,6 +218,12 @@ queue of 10,000 and are written in batches. If the database is away, a
 batch is tried again for 30 seconds and then dropped; a record that finds the
 queue full is dropped at once. Each loss is counted and logged, and once the
 database answers, an `audit.records_lost` record says how many.
+
+What changes something is different: a sign-in, a session, an approval or a
+connected account is saved together with its record, or not at all. If the
+record can't be written, the change isn't made. The exceptions are
+`token.delegated_issued` and a device that is turned down or refused, which go
+through the queue.
 
 MCP and agent calls go through the same queue. An MCP call is recorded when it
 ends, so a replica that is killed in the middle of one leaves no record of it;
@@ -264,11 +348,26 @@ Sekisho's.
 
 ## What isn't recorded
 
-- Sign-ins, admin changes and connected accounts.
+- What Dex refuses by itself: **a wrong password, an unknown email address,
+  and a refusal at the identity provider** (the person says no there, or isn't
+  in a group the connector requires). Dex answers on its own page and never
+  sends the browser back, so Sekisho doesn't hear of it. Look in Dex's log: a
+  wrong password or an unknown address is `failed login attempt: Invalid
+  credentials.` with the address that was typed, and a refusal at the provider
+  is `failed to authenticate` with the provider's reason. For an OIDC
+  connector's required groups that reason is `user not a member of allowed
+  groups`, which doesn't say who it was. Dex's metrics count its 401 answers
+  by route.
+- Admin changes, except for the sessions and connected accounts they end.
 - A request to Sekisho's API with no credential at all, which is only asked
   to sign in, and a 404 for something the caller may not see.
-- A device sign-in that is pending or that the person denied.
-- What the sign-in, consent and connect pages refuse.
+- A device's request for its tokens while its sign-in is pending or was
+  denied. The *Deny* itself is recorded, as `auth.failed`.
+- Requests to the sign-in, consent and connect pages that are malformed, such
+  as an answer without a `state` or a form without its token, and what fails
+  there because Sekisho's own database does.
+- MCP clients whose registration is refused, for what they sent or because
+  there were too many.
 - What Sekisho's services listener refuses, which only the gateway calls.
 - What agentgateway refuses by itself, such as a query it doesn't pass. A
   call to a tool the caller isn't granted is the exception

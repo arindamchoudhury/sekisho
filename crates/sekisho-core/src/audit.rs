@@ -186,6 +186,35 @@ fn cut_owned(text: String, max: usize) -> String {
     cut(&text, max).to_owned()
 }
 
+/// The longest URL or client ID put in `details`, in characters: they have no
+/// limit of their own, and a `details` past its limit is dropped whole.
+pub const URL_MAX: usize = 1024;
+
+/// How many bytes of JSON [`listed`] takes at most: half of what a record's
+/// `details` may hold.
+const LISTED_MAX_BYTES: usize = 2048;
+
+/// A list someone else chose the length of (the scopes a server granted), for
+/// a record's `details`: the first of it, then how many more there were. A
+/// `details` past its limit would be dropped whole. So would one with a NUL,
+/// which `jsonb` refuses: control characters are left out.
+pub fn listed(list: &[String]) -> Value {
+    let mut room = LISTED_MAX_BYTES;
+    let mut out: Vec<Value> = Vec::new();
+    for item in list {
+        let item: String = item.chars().filter(|c| !c.is_control()).collect();
+        let item = Value::from(item);
+        let size = item.to_string().len() + 1;
+        if size > room {
+            out.push(format!("… and {} more", list.len() - out.len()).into());
+            break;
+        }
+        room -= size;
+        out.push(item);
+    }
+    Value::Array(out)
+}
+
 /// One audit record.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AuditEvent {
@@ -325,9 +354,13 @@ impl AuditEvent {
         self
     }
 
-    /// The client's address, User-Agent and request ID, from the context of a
-    /// verified caller.
+    /// The credential, the client's address, the User-Agent and the request ID,
+    /// from the context of whoever acts.
     pub fn with_context(mut self, context: &AuditContext) -> Self {
+        self.credential = context.credential.as_ref().map(|c| Credential {
+            kind: c.kind,
+            id: cut(&c.id, ID_MAX).to_owned(),
+        });
         self.client_address = context.client_address;
         self.user_agent = context
             .user_agent
@@ -347,18 +380,42 @@ impl AuditEvent {
     }
 }
 
-/// Who is acting on a request, for what the store records in the change's own
-/// transaction (D358). Built only from a verified caller and the connection's
-/// own address (D277), never from a field the client wrote.
+/// Who is acting, for what the store records in the change's own transaction
+/// (D358). The actor is a verified person or agent, `anonymous`, or `system`;
+/// the address and the User-Agent are the connection's (D277), never a field
+/// the client wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditContext {
     pub actor: Actor,
+    /// What the actor signed in with. None for `system` and `anonymous`.
+    pub credential: Option<Credential>,
     pub client_address: Option<IpAddr>,
     pub user_agent: Option<String>,
     pub request_id: Option<String>,
 }
 
 impl AuditContext {
+    /// Sekisho's own work, with no request behind it: a purge, a sweep, a
+    /// scheduled sync, a migration.
+    pub fn system() -> Self {
+        Self {
+            actor: Actor::system(),
+            credential: None,
+            client_address: None,
+            user_agent: None,
+            request_id: None,
+        }
+    }
+
+    /// The same request, by `actor` instead, known only once it was looked up.
+    pub fn acting(&self, actor: Actor, credential: Option<Credential>) -> Self {
+        Self {
+            actor,
+            credential,
+            ..self.clone()
+        }
+    }
+
     /// An event by this actor, from this address.
     pub fn event(&self, name: &'static str, outcome: Outcome, now: OffsetDateTime) -> AuditEvent {
         AuditEvent::new(name, outcome, self.actor.clone(), now).with_context(self)
@@ -374,6 +431,9 @@ pub const COLLAPSING: &[&str] = &[
     "token.refresh_refused",
     "token.exchange_refused",
     "mcp.scope_beyond_cap",
+    "auth.failed",
+    "account.client_denied",
+    "account.connect_refused",
 ];
 
 /// Every event name, closed. A new one is added here with the code that
@@ -397,6 +457,7 @@ pub const EVENTS: &[&str] = &[
     // Sign-in, sessions and tokens (D274, D275).
     "auth.succeeded",
     "auth.failed",
+    "session.opened",
     "session.ended",
     "token.delegated_issued",
     // MCP clients and connected accounts (D274, D275).
@@ -539,20 +600,35 @@ pub const REASONS: &[&str] = &[
     "invalid_target",
     "invalid_client",
     "unauthorized_client",
-    // A refused sign-in.
+    // A refused sign-in, or a person's no to one or to a client.
     "invalid_credentials",
     "user_disabled",
-    // Why a session ended.
-    "logout",
+    "unknown_account",
+    "other_browser",
+    "denied",
+    "cancelled",
+    // Why a server couldn't be connected (`ConnectError`).
+    "not_needed",
+    "no_oauth_client",
+    "server_failed",
+    "wrong_issuer",
+    "server_refused",
+    "superseded",
+    // Why a session ended, with `revoked` and `idp_refused` above. The first
+    // three end a person's connected accounts too.
+    "disabled",
     "offboarded",
-    "admin",
+    "connector_deleted",
+    "password_reset",
     "idle",
+    "reused",
+    "code_reused",
     "absolute_limit",
     // Why Sekisho or a person ended a connected account.
     "by_person",
     "source_removed",
     "no_environment",
     "client_removed",
-    "cap_narrowed",
+    "cap_changed",
     "server_moved",
 ];

@@ -12,6 +12,7 @@ use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::Response;
+use sekisho_core::audit::{Actor, AuditContext};
 use sekisho_core::keys::{hash_secret, random_secret, verify_secret};
 use sekisho_store::{DEVICE_CODE_LIFETIME, Device, DevicePoll, StoreError};
 use serde_json::json;
@@ -21,7 +22,7 @@ use crate::AuthState;
 use crate::clients::{self, Client, DEVICE_CODE};
 use crate::oauth::{DexAnswer, Params, finish_sign_in, to_dex};
 use crate::pages::{self, escape};
-use crate::refusals::{ACCESS_REFUSED, AUTH_REFUSED, Refusals};
+use crate::refusals::{ACCESS_REFUSED, AUTH_REFUSED, Refusals, sign_in_failed, visitor};
 use crate::tokens::client_of;
 use crate::tokens::{
     form as form_params, invalid_grant, invalid_request, invalid_target, no_store, oauth_error,
@@ -29,6 +30,8 @@ use crate::tokens::{
 };
 
 const TITLE: &str = "Sign in a device";
+/// What a record calls this flow.
+const FLOW: &str = "device";
 
 /// The confirmation form's token against cross-site posts, as a cookie.
 fn csrf_cookie(state: &AuthState) -> String {
@@ -136,6 +139,7 @@ pub(crate) async fn form(State(state): State<AuthState>, RawQuery(query): RawQue
 pub(crate) async fn confirmation(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
     let Ok(params) = form_params(&headers, &body) else {
@@ -147,7 +151,11 @@ pub(crate) async fn confirmation(
         .await
     {
         Ok(Some(device)) => device,
-        Ok(None) => return unknown_code(&state),
+        Ok(None) => {
+            let ctx = visitor(&state, &headers, &extensions);
+            sign_in_failed(&state, "expired", Some((FLOW, None)), &ctx);
+            return unknown_code(&state);
+        }
         Err(e) => return database_failed(&e),
     };
     let client = clients::built_in(&device.client_id)
@@ -203,6 +211,7 @@ fn same_form(state: &AuthState, headers: &HeaderMap, params: &Params) -> bool {
 pub(crate) async fn decide(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
     let Ok(params) = form_params(&headers, &body) else {
@@ -216,7 +225,8 @@ pub(crate) async fn decide(
             "This page only accepts its own form. Open the code page again from your terminal.",
         );
     }
-    let mut response = decided(&state, &params).await;
+    let ctx = visitor(&state, &headers, &extensions);
+    let mut response = decided(&state, &params, &ctx).await;
     response.headers_mut().append(
         header::SET_COOKIE,
         pages::set_cookie(&csrf_cookie(&state), "", "Strict", 0, state.https()),
@@ -224,18 +234,21 @@ pub(crate) async fn decide(
     response
 }
 
-async fn decided(state: &AuthState, params: &Params) -> Response {
+async fn decided(state: &AuthState, params: &Params, ctx: &AuditContext) -> Response {
     let device = match state
         .store
         .device_by_user_code(params.get("user_code").unwrap_or(""), state.now())
         .await
     {
         Ok(Some(device)) => device,
-        Ok(None) => return unknown_code(state),
+        Ok(None) => {
+            sign_in_failed(state, "expired", Some((FLOW, None)), ctx);
+            return unknown_code(state);
+        }
         Err(e) => return database_failed(&e),
     };
     match params.get("decision") {
-        Some("deny") => match state.store.deny_device(&device).await {
+        Some("deny") => match deny(state, &device, "denied", ctx).await {
             Ok(true) => cancelled(),
             Ok(false) => unknown_code(state),
             Err(e) => database_failed(&e),
@@ -263,6 +276,21 @@ fn cancelled() -> Response {
     )
 }
 
+/// Denies the device, and records why; `false` if it was answered meanwhile
+/// and stays as it is, which is recorded all the same. The record is a
+/// refusal's, which collapses: anyone can start a device's sign-in and turn
+/// it down.
+async fn deny(
+    state: &AuthState,
+    device: &Device,
+    reason: &'static str,
+    ctx: &AuditContext,
+) -> Result<bool, StoreError> {
+    let denied = state.store.deny_device(device).await;
+    sign_in_failed(state, reason, Some((FLOW, Some(&device.client_id))), ctx);
+    denied
+}
+
 /// The callback for a device: Dex's code exchanged and the device approved,
 /// on a task the browser can't cancel. Only Dex's refusal denies the
 /// device (RFC 8628's `access_denied`); when Dex fails, the code stays
@@ -273,19 +301,35 @@ pub(crate) async fn finish(
     dex_verifier: String,
     nonce: String,
     device: Device,
+    ctx: AuditContext,
 ) -> Response {
     if device.expires_at <= state.now() {
+        sign_in_failed(
+            state,
+            "expired",
+            Some((FLOW, Some(&device.client_id))),
+            &ctx,
+        );
         return unknown_code(state);
     }
+    let unavailable = || {
+        sign_in_failed(
+            state,
+            "unavailable",
+            Some((FLOW, Some(&device.client_id))),
+            &ctx,
+        );
+    };
     let dex_code = match answer {
         DexAnswer::Code(code) => code,
         DexAnswer::Refused => {
-            return match state.store.deny_device(&device).await {
+            return match deny(state, &device, "idp_refused", &ctx).await {
                 Ok(_) => cancelled(),
                 Err(e) => database_failed(&e),
             };
         }
         DexAnswer::Unavailable => {
+            unavailable();
             return pages::error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Try again",
@@ -293,6 +337,7 @@ pub(crate) async fn finish(
             );
         }
         DexAnswer::Failed => {
+            unavailable();
             return pages::error(
                 StatusCode::BAD_GATEWAY,
                 "Try again",
@@ -304,24 +349,39 @@ pub(crate) async fn finish(
         let state = state.clone();
         let dex_code = dex_code.to_owned();
         tokio::spawn(async move {
-            match finish_sign_in(&state, &dex_code, &dex_verifier, &nonce).await {
-                Ok(user) => state
-                    .store
-                    .approve_device(&device, user)
-                    .await
-                    .map(|approved| (approved, user))
-                    .map_err(|e| {
-                        error!(%user, error = %e, "couldn't approve a device");
-                        "server_error"
-                    }),
-                Err("access_denied") => {
-                    state.store.deny_device(&device).await.map_err(|e| {
-                        error!(error = %e, "couldn't deny a device");
-                        "server_error"
-                    })?;
-                    Err("access_denied")
+            // Approving the device is what completes this sign-in, so that is
+            // what records it.
+            match finish_sign_in(&state, &dex_code, &dex_verifier, &nonce, None, &ctx).await {
+                Ok(person) => {
+                    let (user, ctx) = (person.user, person.ctx);
+                    let approved = state
+                        .store
+                        .approve_device(&device, user, state.now(), &ctx)
+                        .await
+                        .map_err(|e| {
+                            error!(%user, error = %e, "couldn't approve a device");
+                            "server_error"
+                        })?;
+                    if !approved {
+                        let of = Some((FLOW, Some(device.client_id.as_str())));
+                        sign_in_failed(&state, "expired", of, &ctx);
+                    }
+                    Ok((approved, user))
                 }
-                Err(other) => Err(other),
+                Err(failed) => {
+                    match failed.reason {
+                        Some(reason) if failed.error == "access_denied" => {
+                            deny(&state, &device, reason, &failed.ctx)
+                                .await
+                                .map_err(|e| {
+                                    error!(error = %e, "couldn't deny a device");
+                                    "server_error"
+                                })?;
+                        }
+                        _ => failed.record(&state, FLOW, &device.client_id),
+                    }
+                    Err(failed.error)
+                }
             }
         })
         .await
@@ -396,8 +456,8 @@ pub(crate) async fn redeem(
         }
         Err(e) => return server_error(&e),
     };
-    match state.store.user(&user).await {
-        Ok(found) if found.disabled_at.is_none() => {}
+    let person = match state.store.user(&user).await {
+        Ok(found) if found.disabled_at.is_none() => Actor::person(found.id, found.email),
         Ok(_) | Err(StoreError::NotFound) => {
             refusals
                 .record(AUTH_REFUSED, "user_disabled", Some(user), None)
@@ -405,8 +465,13 @@ pub(crate) async fn redeem(
             return invalid_grant();
         }
         Err(e) => return server_error(&e),
-    }
-    let (session, refresh_token) = match state.store.create_session(user, &client.id, now).await {
+    };
+    let ctx = refusals.context(person, None);
+    let (session, refresh_token) = match state
+        .store
+        .create_session(user, &client.id, now, &ctx)
+        .await
+    {
         Ok(created) => created,
         Err(e) => return server_error(&e),
     };

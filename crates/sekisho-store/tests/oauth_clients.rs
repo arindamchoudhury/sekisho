@@ -1,5 +1,6 @@
 mod common;
 
+use sekisho_core::audit::AuditContext;
 use sekisho_store::{McpSettings, RefreshCheck, Store};
 use time::{Duration, OffsetDateTime};
 
@@ -13,11 +14,11 @@ async fn a_registered_client_is_found_by_its_random_id() {
     let now = OffsetDateTime::now_utc();
     let uris = vec!["http://localhost/cb".to_owned()];
     let first = store
-        .register_oauth_client("Tool", &uris, now)
+        .register_oauth_client("Tool", &uris, now, &AuditContext::system())
         .await
         .unwrap();
     let second = store
-        .register_oauth_client("Tool", &uris, now)
+        .register_oauth_client("Tool", &uris, now, &AuditContext::system())
         .await
         .unwrap();
     assert_ne!(first, second);
@@ -32,11 +33,21 @@ async fn unused_clients_go_after_a_day_and_used_ones_30_days_after_their_last_se
     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
     let t = OffsetDateTime::now_utc();
     let uris = vec!["http://localhost/cb".to_owned()];
-    let unused = store.register_oauth_client("A", &uris, t).await.unwrap();
-    let used = store.register_oauth_client("B", &uris, t).await.unwrap();
-    let (_, token) = store.create_session(ada, &used, t).await.unwrap();
+    let unused = store
+        .register_oauth_client("A", &uris, t, &AuditContext::system())
+        .await
+        .unwrap();
+    let used = store
+        .register_oauth_client("B", &uris, t, &AuditContext::system())
+        .await
+        .unwrap();
+    let (_, token) = store
+        .create_session(ada, &used, t, &AuditContext::system())
+        .await
+        .unwrap();
 
-    let purge = |at| store.purge_sign_in_records(at);
+    let system = AuditContext::system();
+    let purge = |at| store.purge_sign_in_records(at, &system);
     purge(t + Duration::hours(23)).await.unwrap();
     assert!(there(&store, &unused).await);
     purge(t + Duration::hours(25)).await.unwrap();
@@ -45,7 +56,10 @@ async fn unused_clients_go_after_a_day_and_used_ones_30_days_after_their_last_se
 
     // A refresh counts as use.
     let later = t + Duration::days(20);
-    let RefreshCheck::Live(mut lock) = store.begin_refresh(&token, &used, later).await.unwrap()
+    let RefreshCheck::Live(mut lock) = store
+        .begin_refresh(&token, &used, later, &AuditContext::system())
+        .await
+        .unwrap()
     else {
         panic!("the session is live");
     };

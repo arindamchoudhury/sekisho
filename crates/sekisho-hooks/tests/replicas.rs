@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use prost_types::value::Kind;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::hash_secret;
 use sekisho_core::money::MicroUsd;
@@ -169,7 +170,10 @@ async fn rig() -> Rig {
         ..EnvironmentSpec::new(env.clone())
     };
     let admin = sekisho_testkit::people::person(&store, "admin@example.com", &["eng"]).await;
-    store.upsert_environment(spec, admin).await.unwrap();
+    store
+        .upsert_environment(spec, admin, &AuditContext::system())
+        .await
+        .unwrap();
     let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
     let (key, token) = store.create_key(&env, alice, "ci", None).await.unwrap();
     let budget = store

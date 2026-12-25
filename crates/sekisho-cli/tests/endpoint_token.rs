@@ -11,6 +11,7 @@ use sekisho_cli::endpoint_token::for_endpoint;
 use sekisho_cli::output::Exit;
 use sekisho_cli::server::Server;
 use sekisho_cli::token::Sources;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_store::EnvironmentSpec;
 use sekisho_testkit::people::{person, session_token};
@@ -24,7 +25,10 @@ async fn the_session_token_is_exchanged_for_one_endpoint_and_refusals_say_why() 
         let mut spec = EnvironmentSpec::new(EnvName::parse(name).unwrap());
         spec.access_groups = vec![group.into()];
         spec.owner = Some(ada);
-        h.store.upsert_environment(spec, ada).await.unwrap();
+        h.store
+            .upsert_environment(spec, ada, &AuditContext::system())
+            .await
+            .unwrap();
     }
     let (access, sid) = session_token(&h.store, &h.sb, &h.base, ada).await;
     let store = MemoryStore::default();
@@ -81,7 +85,12 @@ async fn the_session_token_is_exchanged_for_one_endpoint_and_refusals_say_why() 
 
     // The session ended: sign in again.
     h.store
-        .end_session(&sid, "logout", OffsetDateTime::now_utc())
+        .end_session(
+            &sid,
+            "revoked",
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let ended = for_endpoint(&sekisho, &store, &none, &lock, &endpoint("pay"))

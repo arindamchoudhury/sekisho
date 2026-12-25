@@ -8,12 +8,16 @@ use std::time::Duration;
 use axum::Router;
 use common::{TestApp, app};
 use sekisho_catalog::names::SourceName;
+use sekisho_core::audit::AuditContext;
+use sekisho_core::names::EnvName;
+use sekisho_core::secret::Secret;
 use sekisho_server::ApiError;
 use sekisho_server::catalog::sync::sync_source;
-use sekisho_store::SyncReport;
+use sekisho_store::{ConnectionKey, NewConnection, SyncReport};
 use sekisho_testkit::git_http::{self, Repo};
 use sekisho_testkit::github::{self, API_VERSION};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 const GITHUB_TOKEN: &str = "ghp-SECRET-0123456789";
 const GIT_TOKEN: &str = "git-SECRET-0123456789";
@@ -36,9 +40,10 @@ fn env_yaml(name: &str, description: &str, models: &[&str]) -> Vec<u8> {
 
 struct Git {
     app: TestApp,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     repo: Repo,
     github: github::GitHub,
+    git_base: String,
     gh_base: String,
 }
 
@@ -66,29 +71,16 @@ async fn git_mode() -> Git {
     let git_base = serve(git_http::serve(root.path().to_path_buf())).await;
     let (gh_router, github) = github::router(root.path().to_path_buf());
     let gh_base = serve(gh_router).await;
-    let r = app
-        .admin(
-            "PUT",
-            "/api/v1/git-mode",
-            Some(json!({
-                "url": format!("{git_base}/git/envs.git"),
-                "folder": "environments",
-                "token": GIT_TOKEN,
-                "allow_private_network": true,
-                "github_api_url": gh_base,
-                "github_token": GITHUB_TOKEN,
-            })),
-        )
-        .await;
-    assert_eq!(r.status, 200, "{}", r.text);
     let g = Git {
         app,
-        _root: root,
+        root,
         repo,
         github,
+        git_base,
         gh_base,
     };
-    // The first sync, started by the PUT.
+    // Starts the first sync.
+    g.turn_on().await;
     g.app
         .eventually(Duration::from_secs(30), "the first sync", || true)
         .await;
@@ -97,6 +89,27 @@ async fn git_mode() -> Git {
 }
 
 impl Git {
+    /// The admin turns Git mode on, which starts a sync; again when it is on
+    /// already.
+    async fn turn_on(&self) {
+        let r = self
+            .app
+            .admin(
+                "PUT",
+                "/api/v1/git-mode",
+                Some(json!({
+                    "url": format!("{}/git/envs.git", self.git_base),
+                    "folder": "environments",
+                    "token": GIT_TOKEN,
+                    "allow_private_network": true,
+                    "github_api_url": self.gh_base,
+                    "github_token": GITHUB_TOKEN,
+                })),
+            )
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text);
+    }
+
     async fn wait_for_env(&self, name: &str) {
         for _ in 0..300 {
             let r = self
@@ -114,12 +127,38 @@ impl Git {
     /// Syncs Git mode's source now, waiting out a sync already running.
     async fn sync(&self) -> SyncReport {
         loop {
-            match sync_source(&self.app.state, &SourceName::git_mode(), true).await {
+            match sync_source(
+                &self.app.state,
+                &SourceName::git_mode(),
+                true,
+                &AuditContext::system(),
+            )
+            .await
+            {
                 Ok(report) => return report,
                 Err(ApiError::Conflict(_)) => tokio::time::sleep(Duration::from_millis(100)).await,
                 Err(e) => panic!("sync failed: {e:?}"),
             }
         }
+    }
+
+    /// Waits until `source` has synced well `times` times.
+    async fn synced(&self, source: &str, times: i64) {
+        for _ in 0..300 {
+            let done: i64 = sqlx::query_scalar(
+                "select count(*) from catalog_syncs y join catalog_sources s \
+                 on s.id = y.source_id where s.name = $1 and y.outcome = 'ok'",
+            )
+            .bind(source)
+            .fetch_one(self.app.store.pool())
+            .await
+            .unwrap();
+            if done >= times {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{source} never synced {times} times");
     }
 
     async fn env(&self, name: &str) -> Value {
@@ -174,6 +213,111 @@ async fn each_new_commit_is_applied() {
     let report = g.sync().await;
     assert!(report.applied, "{report:?}");
     assert_eq!(g.env("team").await["description"], "v2");
+}
+
+/// `team` with the server `issues`, under a cap of `scopes`.
+fn with_server(scopes: &str) -> Vec<u8> {
+    let mut file = env_yaml("team", "v1", &["mock-model"]);
+    file.extend(format!("mcp_servers:\n- server: issues\n  scopes: [{scopes}]\n").bytes());
+    file
+}
+
+fn issues_at(url: &str) -> Vec<u8> {
+    format!("name: issues\nruntime: remote\nremoteConfig:\n  fixedURL: {url}\n").into_bytes()
+}
+
+/// `user` connects their account to `team`'s server.
+async fn connect(app: &TestApp, user: Uuid) {
+    let team = EnvName::parse("team").unwrap();
+    let env = app.store.get_environment(&team).await.unwrap().id;
+    let servers = app.store.env_servers(&[env]).await.unwrap().remove(&env);
+    let server = servers.unwrap().unwrap().remove(0);
+    let key = ConnectionKey {
+        user,
+        entry: server.entry_id,
+        url: server.url,
+        cap: server.cap,
+    };
+    let connection = NewConnection {
+        access: Secret::new("access-token"),
+        refresh: None,
+        expires_at: None,
+        scopes: vec!["read".into()],
+        issued_by: None,
+    };
+    let generation = app.store.connection_generation(&key).await.unwrap();
+    app.store
+        .save_connection(
+            &app.sb,
+            &key,
+            connection,
+            generation,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+}
+
+/// A sync runs on a task of its own, after the request that started it was
+/// answered: what it ends still names who asked.
+#[tokio::test]
+async fn connections_a_sync_ends_name_the_admin_who_started_it() {
+    let g = git_mode().await;
+    let (ada, _) = g.app.sign_in("ada@example.com", &["eng"]).await;
+    let tools = Repo::create(g.root.path(), "tools");
+    tools.commit(
+        &[("servers.yaml", &issues_at("https://mcp.example.com/one"))],
+        "first",
+    );
+    let post = async |path: &str, body: Option<Value>, status: u16| {
+        let r = g.app.admin("POST", path, body).await;
+        assert_eq!(r.status, status, "{path}: {}", r.text);
+    };
+    let source = json!({
+        "name": "tools", "kind": "catalog", "url": format!("{}/git/tools.git", g.git_base),
+        "allow_private_network": true
+    });
+    post("/api/v1/catalog-sources", Some(source), 201).await;
+    g.synced("tools", 1).await;
+    let ended = async |reason: &str| {
+        for _ in 0..300 {
+            let mut rows = g.app.events("account.disconnected").await;
+            rows.retain(|row| row.reason.as_deref() == Some(reason));
+            if let Some(row) = rows.pop() {
+                assert_eq!(row.actor_kind, "person");
+                assert_eq!(row.actor_id, Some(g.app.owner));
+                assert_eq!(row.credential_id, Some(g.app.session_of(g.app.owner).await));
+                assert_eq!(row.target_id, Some(ada.to_string()));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("no connection ended as {reason}");
+    };
+
+    // Git mode's sync applies the narrower cap by itself.
+    let commit = |scopes| {
+        let file = with_server(scopes);
+        g.repo.commit(&[("environments/team.yaml", &file)], scopes);
+    };
+    commit("read, write");
+    let report = g.sync().await;
+    assert!(report.applied, "{report:?}");
+    connect(&g.app, ada).await;
+    commit("read");
+    g.turn_on().await;
+    ended("cap_changed").await;
+
+    // A catalog's waits for the admin to apply it.
+    connect(&g.app, ada).await;
+    tools.commit(
+        &[("servers.yaml", &issues_at("https://mcp.example.com/two"))],
+        "moved",
+    );
+    post("/api/v1/catalog-sources/tools/sync", None, 202).await;
+    g.synced("tools", 2).await;
+    post("/api/v1/catalog-sources/tools/apply", None, 200).await;
+    ended("server_moved").await;
 }
 
 #[tokio::test]

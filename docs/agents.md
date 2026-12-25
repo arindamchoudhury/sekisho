@@ -229,10 +229,11 @@ person as `act.sub`.
   the agent's own [budgets](#budgets), whether they cover all environments or
   only this one, and the environment's; a person's budget doesn't see it. There
   is no key, so no key limits apply.
-- **The audit log names both.** Issuing a token writes a
-  `delegated_token.issued` event, and each request a `delegated_token.used`
-  event, with the agent, the person, the session, the environment and the
-  token's `jti`, which ties each use to its issue. Never the token.
+- **The audit log names both.** Issuing a token is an [audit record](audit.md),
+  `token.delegated_issued`, and each request writes a `delegated_token.used`
+  line to the server's log. Both have the agent, the person, the session, the
+  environment and the token's `jti`, which ties each use to its issue. Never
+  the token.
 - **Everyone acting as the agent is the agent.** People who act as it, and its
   own keys, share its conversations and A2A contexts: they can read and
   continue one another's `ask_*` tasks. Separate work is separate agents.

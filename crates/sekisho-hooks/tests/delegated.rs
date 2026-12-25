@@ -17,6 +17,7 @@ use sekisho_catalog::model::{
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::delegated_token::{DelegatedClaims, issue};
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::money::MicroUsd;
@@ -289,6 +290,7 @@ impl World {
                     ..EnvironmentSpec::new(env("team"))
                 },
                 self.owen,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -540,6 +542,7 @@ async fn world_with(admin_groups: &[&str]) -> World {
                 }),
             },
             at + time::Duration::HOUR,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -674,7 +677,7 @@ async fn the_session_ending_stops_the_next_request() {
     let a = w.acting().await;
     assert_eq!(w.statuses(&a.token).await, WORKING);
     w.store
-        .end_session(&a.session, "logout", now())
+        .end_session(&a.session, "revoked", now(), &AuditContext::system())
         .await
         .unwrap();
     w.reload().await;
@@ -696,11 +699,17 @@ async fn the_session_ending_stops_the_next_request() {
 async fn a_disabled_person_ends_it_for_good() {
     let w = world().await;
     let a = w.acting().await;
-    w.store.set_disabled(&w.ada, true, now()).await.unwrap();
+    w.store
+        .set_disabled(&w.ada, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     assert_eq!(w.statuses(&a.token).await, ENDED);
     // Enabling brings no session back.
-    w.store.set_disabled(&w.ada, false, now()).await.unwrap();
+    w.store
+        .set_disabled(&w.ada, false, now(), &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     assert_eq!(w.statuses(&a.token).await, ENDED);
 }
@@ -735,7 +744,10 @@ async fn both_the_person_and_the_agent_must_use_the_environment() {
     w.list(&["github/eng", "bots"], &[], &["news@tools"]).await;
     assert_eq!(w.statuses(&a.token).await, WORKING);
     // An environment that is gone is refused as the others are.
-    w.store.delete_environment(&env("team")).await.unwrap();
+    w.store
+        .delete_environment(&env("team"), &AuditContext::system())
+        .await
+        .unwrap();
     w.reload().await;
     assert_eq!(w.statuses(&a.token).await, REFUSED);
 }
@@ -751,6 +763,7 @@ async fn the_agents_other_environments_are_refused() {
                 ..EnvironmentSpec::new(env("other"))
             },
             w.owen,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

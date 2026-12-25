@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use base64::Engine;
 use sekisho_catalog::model::{EntrySpec, ObotVmcp, Refusal, Warning};
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::secret_box::SecretBox;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -110,6 +111,7 @@ impl Store {
         name: &SourceName,
         record: SyncRecord,
         next_sync_at: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<SyncReport> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
@@ -289,7 +291,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         if applied {
-            crate::mcp::prune(&mut tx).await?;
+            crate::mcp::prune(&mut tx, ctx, OffsetDateTime::now_utc()).await?;
         }
         notify(&mut tx, ChangeKind::Catalog).await?;
         if applied {
@@ -380,7 +382,12 @@ impl Store {
     /// Applies the latest successful sync of `name`: its entries' found
     /// revisions become the ones environments use. Conflict when there is
     /// none, or it is applied already.
-    pub async fn apply_source(&self, name: &SourceName, now: OffsetDateTime) -> Result<Applied> {
+    pub async fn apply_source(
+        &self,
+        name: &SourceName,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<Applied> {
         let mut tx = self.pool.begin().await?;
         let source_id: Uuid =
             sqlx::query_scalar("select id from catalog_sources where name = $1 for update")
@@ -411,7 +418,7 @@ impl Store {
         };
         holders::lock(&mut tx).await?;
         let (applied, stale_grants) = apply_in(&mut tx, source_id, sync_id, now).await?;
-        crate::mcp::prune(&mut tx).await?;
+        crate::mcp::prune(&mut tx, ctx, OffsetDateTime::now_utc()).await?;
         notify(&mut tx, ChangeKind::Catalog).await?;
         notify(&mut tx, ChangeKind::Environments).await?;
         tx.commit().await?;

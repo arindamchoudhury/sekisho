@@ -123,7 +123,7 @@ Only Run counts, and the person and the agent must both be able to use the
 environment ([Acting as an agent](agents.md#acting-as-an-agent)). It is
 for the gateway's model and MCP routes alone: it is not accepted as a subject
 for another exchange, by Sekisho's API, on an A2A route or as a key. Issuing
-one is audited as `delegated_token.issued`, with the `jti`.
+one is [recorded](audit.md) as `token.delegated_issued`, with the `jti`.
 Every refusal is the same `invalid_target` answer with the same words, so it
 tells nothing about which agents exist: you don't hold Run, the agent or
 environment isn't there, either may not use the environment, or the agent is
@@ -185,6 +185,13 @@ a minute later, and the Ed25519 key stays published for 65 minutes after
 that, so a session that started before the upgrade keeps working: its access
 token verifies until it expires, and its next refresh gets an ES384 one.
 Nobody signs in again.
+
+### What is recorded
+
+Sign-ins, failed sign-ins, and every session that starts or ends are
+[audit records](audit.md#sign-ins-sessions-and-accounts), with who ended it
+and why. A wrong password isn't: Dex refuses it on its own page, and only
+[Dex's log](audit.md#what-isnt-recorded) has it.
 
 ## The first admin
 

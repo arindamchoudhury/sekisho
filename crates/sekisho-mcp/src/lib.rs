@@ -17,11 +17,13 @@ pub mod tools;
 use std::sync::Arc;
 
 use sekisho_core::access::can_use;
+use sekisho_core::audit::{AuditContext, Outcome, Target, URL_MAX, cut, listed};
 use sekisho_core::names::EnvName;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_outbound::{Outbound, OwnAddresses};
 use sekisho_store::audit::AuditWriter;
-use sekisho_store::{ConnectionInfo, EnvServer, ServerSignIn, Store, StoreError};
+use sekisho_store::{ConnectionInfo, EntryKey, EnvServer, ServerSignIn, Store, StoreError};
+use serde_json::json;
 use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
@@ -87,6 +89,66 @@ impl McpState {
             .find(|s| s.entry_id == entry)
             .ok_or(ConnectError::NoSuchServer)
     }
+
+    /// Records why a connection wasn't made (`account.connect_refused`).
+    /// Sekisho's own failure is no refusal, and leaves no record.
+    pub async fn connect_failed(&self, why: &ConnectError, about: About<'_>, ctx: &AuditContext) {
+        let refused: &[String] = match why {
+            ConnectError::BeyondCap(beyond) => &beyond.refused,
+            _ => &[],
+        };
+        if let Some(reason) = why.reason() {
+            self.record_refusal(reason, refused, about, ctx).await;
+        }
+    }
+
+    /// Someone else opened the person's link.
+    pub async fn wrong_person(&self, about: About<'_>, ctx: &AuditContext) {
+        self.record_refusal("wrong_person", &[], about, ctx).await;
+    }
+
+    async fn record_refusal(
+        &self,
+        reason: &'static str,
+        scopes: &[String],
+        about: About<'_>,
+        ctx: &AuditContext,
+    ) {
+        let Some(audit) = &self.audit else { return };
+        let mut details = json!({});
+        if let Some((server, url)) = about.server {
+            details["server"] = format!("{}@{}", server.name, server.source).into();
+            details["url"] = cut(url, URL_MAX).into();
+        }
+        if !scopes.is_empty() {
+            details["scopes"] = listed(scopes);
+        }
+        let now = OffsetDateTime::now_utc();
+        let mut event = ctx
+            .event("account.connect_refused", Outcome::Failure, now)
+            .with_reason(reason)
+            .with_route("oauth")
+            .with_details(details);
+        if let Some(person) = about.person {
+            // They are known whether or not their name can be read.
+            let user = self.store.user(&person).await.ok();
+            event = event.with_target(Target {
+                kind: "person",
+                id: Some(person.to_string()),
+                name: user.map(|user| user.email),
+            });
+        }
+        audit.refused(event);
+    }
+}
+
+/// What a connection that wasn't made was about, as far as it is known.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct About<'a> {
+    /// Whose account it was for.
+    pub person: Option<Uuid>,
+    /// The server, and its URL.
+    pub server: Option<(&'a EntryKey, &'a str)>,
 }
 
 /// Why a person couldn't connect. The text is shown to them: it holds no
@@ -125,6 +187,26 @@ pub enum ConnectError {
     Superseded,
     #[error("Sekisho couldn't finish this step; try again")]
     Store(#[from] StoreError),
+}
+
+impl ConnectError {
+    /// The audit record's reason (`sekisho_core::audit::REASONS`); none for
+    /// Sekisho's own failure.
+    pub fn reason(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::NoSuchServer => "not_found",
+            Self::NotNeeded => "not_needed",
+            Self::Gone => "expired",
+            Self::OtherBrowser => "other_browser",
+            Self::BeyondCap(_) => "scope_beyond_cap",
+            Self::OtherIssuer { .. } | Self::NoClient => "no_oauth_client",
+            Self::Server(_) => "server_failed",
+            Self::WrongAnswer => "wrong_issuer",
+            Self::Refused => "server_refused",
+            Self::Superseded => "superseded",
+            Self::Store(_) => return None,
+        })
+    }
 }
 
 /// `env` and its endpoint's servers, when `user` may use it;

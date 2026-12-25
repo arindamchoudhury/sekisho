@@ -6,12 +6,14 @@
 
 use std::fmt;
 
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::{hash_secret, random_bytes, random_secret};
 use sekisho_core::secret_box::SecretBox;
 use sqlx::{PgConnection, Row};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::dex_tokens::{SignedInVia, signed_in};
 use crate::error::{bad_column, is_unique_violation};
 use crate::sessions::end_session_in;
 use crate::{Result, Store, StoreError};
@@ -375,8 +377,14 @@ impl Store {
     /// What the code grants, once, within [`CODE_LIFETIME`]. A code that
     /// comes back used ends the session it issued (RFC 6749 section 4.1.2),
     /// or, if that isn't recorded yet, is marked so that recording it ends it
-    /// ([`Store::record_code_session`]).
-    pub async fn take_code(&self, code: &str, now: OffsetDateTime) -> Result<Option<CodeGrant>> {
+    /// ([`Store::record_code_session`]). `ctx` is Sekisho's own (`system`):
+    /// who sent the code again is unknown.
+    pub async fn take_code(
+        &self,
+        code: &str,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<Option<CodeGrant>> {
         let code_sha256 = hash_secret(code);
         let mut tx = self.pool.begin().await?;
         let row: Option<(String, String, String, Uuid, Option<String>)> = sqlx::query_as(
@@ -407,7 +415,7 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(Some(session)) = reused {
-            end_session_in(&mut tx, &session, "code_reused", now).await?;
+            end_session_in(&mut tx, &session, "code_reused", now, ctx).await?;
         }
         tx.commit().await?;
         Ok(None)
@@ -426,12 +434,14 @@ impl Store {
     }
 
     /// Records the session a code issued. `false` if the code came back
-    /// meanwhile: the session has then ended (`code_reused`).
+    /// meanwhile: the session has then ended (`code_reused`), by `ctx`, which
+    /// is Sekisho's own.
     pub async fn record_code_session(
         &self,
         code: &str,
         session: Uuid,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         let reused: Option<Option<OffsetDateTime>> = sqlx::query_scalar(
@@ -443,7 +453,7 @@ impl Store {
         .await?;
         let kept = !matches!(reused, Some(Some(_)));
         if !kept {
-            end_session_in(&mut tx, &session, "code_reused", now).await?;
+            end_session_in(&mut tx, &session, "code_reused", now, ctx).await?;
         }
         tx.commit().await?;
         Ok(kept)
@@ -523,21 +533,39 @@ impl Store {
         .transpose()
     }
 
-    /// Approves a pending device for `user`; `false` if it isn't pending.
-    pub async fn approve_device(&self, device: &Device, user: Uuid) -> Result<bool> {
+    /// Approves a pending device for `user`, which is where a device's sign-in
+    /// succeeds; `false`, recording nothing, if it isn't pending.
+    pub async fn approve_device(
+        &self,
+        device: &Device,
+        user: Uuid,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let updated = sqlx::query(
             "update device_codes set status = 'approved', user_id = $2 \
              where device_sha256 = $1 and status = 'pending'",
         )
         .bind(&device.key[..])
         .bind(user)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
+        if updated > 0 {
+            let via = SignedInVia {
+                flow: "device",
+                client_id: &device.client_id,
+            };
+            signed_in(&mut tx, &user, via, now, ctx).await?;
+        }
+        tx.commit().await?;
         Ok(updated > 0)
     }
 
-    /// Denies a pending device; `false` if it isn't pending.
+    /// Denies a pending device; `false` if it isn't pending. Recording the
+    /// refusal is the caller's: anyone can ask for a device and turn it down,
+    /// so those records collapse (D359).
     pub async fn deny_device(&self, device: &Device) -> Result<bool> {
         let updated = sqlx::query(
             "update device_codes set status = 'denied' \

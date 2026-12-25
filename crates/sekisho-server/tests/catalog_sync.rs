@@ -18,6 +18,7 @@ use common::{TestApp, app};
 use sekisho_catalog::model::{EntrySpec, McpRuntime};
 use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, GitRef, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_server::catalog::git::{Git, GitSource};
 use sekisho_server::catalog::sync::{start_scheduler, sync_source};
 use sekisho_store::{EntryKey, NewSource, SyncOutcomeKind};
@@ -113,9 +114,14 @@ async fn a_skills_source_syncs_and_applies_itself() {
     );
     add_source(&app, "team", SourceKind::Skills, &git.url("team"), true).await;
 
-    let report = sync_source(&app.state, &source_name("team"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("team"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Ok, "{report:?}");
     assert_eq!(report.commit.as_deref(), Some(commit.as_str()));
     assert!(report.applied);
@@ -138,14 +144,24 @@ async fn a_new_commit_is_found_and_waits() {
     let repo = git.repo("team");
     let first = repo.commit(&[("pdf/SKILL.md", &skill_md("pdf", "v1"))], "first");
     add_source(&app, "team", SourceKind::Skills, &git.url("team"), true).await;
-    sync_source(&app.state, &source_name("team"), true)
-        .await
-        .unwrap();
+    sync_source(
+        &app.state,
+        &source_name("team"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
 
     let second = repo.commit(&[("pdf/SKILL.md", &skill_md("pdf", "v2"))], "second");
-    let report = sync_source(&app.state, &source_name("team"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("team"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.commit.as_deref(), Some(second.as_str()));
     assert!(!report.applied);
     assert_eq!(names(&report.updated), ["pdf"]);
@@ -161,13 +177,23 @@ async fn an_unmoved_ref_is_unchanged() {
     git.repo("team")
         .commit(&[("pdf/SKILL.md", &skill_md("pdf", "v1"))], "first");
     add_source(&app, "team", SourceKind::Skills, &git.url("team"), true).await;
-    sync_source(&app.state, &source_name("team"), true)
-        .await
-        .unwrap();
+    sync_source(
+        &app.state,
+        &source_name("team"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     let before = git.hits.load(Ordering::SeqCst);
-    let report = sync_source(&app.state, &source_name("team"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("team"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Unchanged);
     // ls-remote's two requests (discovery, then the ref list), no fetch.
     let used = git.hits.load(Ordering::SeqCst) - before;
@@ -196,9 +222,14 @@ async fn a_ref_and_a_folder_choose_what_is_read() {
         allow_private_network: true,
     };
     app.store.add_source(&app.sb, new, app.owner).await.unwrap();
-    let report = sync_source(&app.state, &source_name("rel"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("rel"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(names(&report.new), ["a"], "{report:?}");
     assert_eq!(
         app.store
@@ -220,9 +251,14 @@ async fn a_ref_and_a_folder_choose_what_is_read() {
         .update_source(&app.sb, &source_name("rel"), patch)
         .await
         .unwrap();
-    let report = sync_source(&app.state, &source_name("rel"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("rel"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Failed);
     assert!(report.error.unwrap().contains("nope"));
 }
@@ -313,9 +349,14 @@ async fn image_tags_resolve_to_digests() {
         );
         add_source(&app, "cat", SourceKind::Catalog, &git.url("cat"), true).await;
 
-        let report = sync_source(&app.state, &source_name("cat"), true)
-            .await
-            .unwrap();
+        let report = sync_source(
+            &app.state,
+            &source_name("cat"),
+            true,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
         assert!(report.refused.is_empty(), "{:?}", report.refused);
         let tool = app
             .store
@@ -350,18 +391,28 @@ async fn a_moved_tag_is_an_update() {
         "first",
     );
     add_source(&app, "cat", SourceKind::Catalog, &git.url("cat"), true).await;
-    sync_source(&app.state, &source_name("cat"), true)
-        .await
-        .unwrap();
+    sync_source(
+        &app.state,
+        &source_name("cat"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
 
     // The commit is the same; the tag now names another image.
     l.images
         .lock()
         .unwrap()
         .insert("team/tool:1.0".into(), digest('b'));
-    let report = sync_source(&app.state, &source_name("cat"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("cat"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Ok);
     assert_eq!(names(&report.updated), ["tool"]);
     let tool = app
@@ -388,9 +439,14 @@ async fn an_unresolvable_image_refuses_its_entry() {
         "first",
     );
     add_source(&app, "cat", SourceKind::Catalog, &git.url("cat"), true).await;
-    let report = sync_source(&app.state, &source_name("cat"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("cat"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(names(&report.new), ["planner"]);
     let refusal = report
         .refused
@@ -425,9 +481,14 @@ async fn agent_cards_are_pinned() {
     add_source(&app, "cat", SourceKind::Catalog, &git.url("cat"), true).await;
 
     // Unreachable at its first sync: refused.
-    let report = sync_source(&app.state, &source_name("cat"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("cat"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     let refusal = report
         .refused
         .iter()
@@ -436,11 +497,20 @@ async fn agent_cards_are_pinned() {
     assert!(refusal.reason.contains("404"), "{refusal:?}");
 
     l.cards.lock().unwrap().insert(path.into(), card("Planner"));
-    sync_source(&app.state, &source_name("cat"), true)
-        .await
-        .unwrap();
+    sync_source(
+        &app.state,
+        &source_name("cat"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     app.store
-        .apply_source(&source_name("cat"), time::OffsetDateTime::now_utc())
+        .apply_source(
+            &source_name("cat"),
+            time::OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let planner = app
@@ -458,9 +528,14 @@ async fn agent_cards_are_pinned() {
         .lock()
         .unwrap()
         .insert(path.into(), card("Planner Two"));
-    sync_source(&app.state, &source_name("cat"), true)
-        .await
-        .unwrap();
+    sync_source(
+        &app.state,
+        &source_name("cat"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     let planner = app
         .store
         .get_entry(&key(EntryKind::A2aAgent, "cat", "planner"))
@@ -495,9 +570,14 @@ async fn the_v02_card_path_is_tried_after_a_404() {
         "first",
     );
     add_source(&app, "cat", SourceKind::Catalog, &git.url("cat"), true).await;
-    let report = sync_source(&app.state, &source_name("cat"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("cat"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     let planner = app
         .store
@@ -517,9 +597,14 @@ async fn git_goes_only_to_the_checked_address() {
     git.repo("team")
         .commit(&[("pdf/SKILL.md", &skill_md("pdf", "v1"))], "first");
     add_source(&app, "team", SourceKind::Skills, &git.url("team"), false).await;
-    let report = sync_source(&app.state, &source_name("team"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("team"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Failed);
     assert!(
         report
@@ -537,9 +622,14 @@ async fn git_goes_only_to_the_checked_address() {
         true,
     )
     .await;
-    let report = sync_source(&app.state, &source_name("metadata"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("metadata"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Failed);
     assert!(report.error.unwrap().contains("metadata"));
 }
@@ -591,9 +681,14 @@ async fn outside_fetches_never_follow_redirects_or_reach_metadata() {
     git.repo("cat")
         .commit(&[("agents.yaml", agents.as_bytes())], "first");
     add_source(&app, "cat", SourceKind::Catalog, &git.url("cat"), true).await;
-    let report = sync_source(&app.state, &source_name("cat"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("cat"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     let reason = |n: &str| {
         report
             .refused
@@ -661,9 +756,14 @@ async fn the_token_never_appears_in_errors_or_argv() {
         allow_private_network: true,
     };
     app.store.add_source(&app.sb, new, app.owner).await.unwrap();
-    let report = sync_source(&app.state, &source_name("private"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("private"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Failed);
     let error = report.error.unwrap();
     assert!(!error.contains(token), "{error}");
@@ -745,9 +845,14 @@ async fn symlinks_and_submodules_in_git_are_refused() {
     repo.commit_link("sub/vendored", &"a".repeat(40), true);
     add_source(&app, "links", SourceKind::Skills, &git.url("links"), true).await;
 
-    let report = sync_source(&app.state, &source_name("links"), true)
-        .await
-        .unwrap();
+    let report = sync_source(
+        &app.state,
+        &source_name("links"),
+        true,
+        &AuditContext::system(),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Ok, "{report:?}");
     assert_eq!(names(&report.new), ["notes"], "{report:?}");
     let refused: Vec<(String, String)> = report

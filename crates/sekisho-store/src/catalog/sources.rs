@@ -2,6 +2,7 @@
 
 use sekisho_catalog::names::{SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, GitRef, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::secret_box::SecretBox;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -245,7 +246,7 @@ impl Store {
     /// Deletes a source with its syncs, entries and their revisions.
     /// `InUse` while an environment lists one of its entries, or another
     /// source's toolkit does in its applied or pending revision.
-    pub async fn delete_source(&self, name: &SourceName) -> Result<()> {
+    pub async fn delete_source(&self, name: &SourceName, ctx: &AuditContext) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let id: Uuid =
             sqlx::query_scalar("select id from catalog_sources where name = $1 for update")
@@ -283,7 +284,7 @@ impl Store {
             return Err(StoreError::InUse(users.join(", ")));
         }
         // Before its entries go, which would take the tokens unrevoked.
-        crate::mcp::forget_entries_of_source(&mut tx, id).await?;
+        crate::mcp::forget_entries_of_source(&mut tx, id, ctx, OffsetDateTime::now_utc()).await?;
         // The source's own toolkits go with it, their bindings first.
         sqlx::query(
             "delete from catalog_toolkit_members m using catalog_revisions r,              catalog_entries t where r.id = m.revision_id and t.id = r.entry_id              and t.source_id = $1",

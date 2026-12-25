@@ -6,6 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use sekisho_auth::local::{self, LocalError, SetupLink};
+use sekisho_core::audit::AuditContext;
 use sekisho_store::StoreError;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -86,9 +87,10 @@ pub async fn create(
 /// new link.
 pub async fn reset(
     State(state): State<AppState>,
+    ctx: AuditContext,
     Path(id): Path<String>,
 ) -> Result<Json<LinkBody>, ApiError> {
-    let link = local::reset(state.auth(), &account(&id)?).await?;
+    let link = local::reset(state.auth(), &account(&id)?, &ctx).await?;
     Ok(Json(link.into()))
 }
 
@@ -96,6 +98,7 @@ pub async fn reset(
 pub async fn delete(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let id = account(&id)?;
@@ -104,6 +107,6 @@ pub async fn delete(
             "you can't delete your own account; another admin can".into(),
         ));
     }
-    local::delete(state.auth(), &id).await?;
+    local::delete(state.auth(), &id, &ctx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

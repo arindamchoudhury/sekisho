@@ -15,6 +15,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use sekisho_catalog::model::McpServerSpec;
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::subject_token::{self, Subject, SubjectCredential};
@@ -48,7 +49,12 @@ async fn connected() -> Exchange {
     let router = sekisho_mcp::services::router(w.state.clone(), Arc::new(secrets.clone()), tools);
     let (session, _) = w
         .store
-        .create_session(w.user, "sekisho-claude-code", OffsetDateTime::now_utc())
+        .create_session(
+            w.user,
+            "sekisho-claude-code",
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     Exchange {
@@ -247,7 +253,12 @@ async fn the_credential_is_checked_again() {
     let x = connected().await;
     let subject = x.by_session();
     x.w.store
-        .end_session(&x.session, "logout", OffsetDateTime::now_utc())
+        .end_session(
+            &x.session,
+            "revoked",
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     x.refused(&subject, "a", A, "invalid_grant").await;
@@ -279,11 +290,21 @@ async fn the_credential_is_checked_again() {
     // Disabled people get nothing.
     let (session, _) =
         x.w.store
-            .create_session(x.w.user, "sekisho-claude-code", OffsetDateTime::now_utc())
+            .create_session(
+                x.w.user,
+                "sekisho-claude-code",
+                OffsetDateTime::now_utc(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     x.w.store
-        .set_disabled(&x.w.user, true, OffsetDateTime::now_utc())
+        .set_disabled(
+            &x.w.user,
+            true,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let subject = x.token(&x.subject(SubjectCredential::Session(session.id)));

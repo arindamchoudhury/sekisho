@@ -13,6 +13,7 @@ use sekisho_cli::adapters::Tool;
 use sekisho_cli::commands::{Context, UninstallArgs, UseArgs, keys_create, uninstall, use_};
 use sekisho_cli::config::{Dirs, ServerUrl, Vars};
 use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
@@ -114,7 +115,10 @@ async fn pay(h: &Harness, actor: Uuid) {
     spec.access_groups = vec!["github/eng".into()];
     spec.models = vec![ModelName::parse("mock-model").unwrap()];
     spec.owner = Some(actor);
-    h.store.upsert_environment(spec, actor).await.unwrap();
+    h.store
+        .upsert_environment(spec, actor, &AuditContext::system())
+        .await
+        .unwrap();
 }
 
 fn use_pay() -> UseArgs {

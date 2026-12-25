@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use sekisho_core::audit::{
     Actor, ActorKind, AuditEvent, COLLAPSING, Credential, CredentialKind, EVENTS, Outcome, REASONS,
+    listed,
 };
 use sekisho_core::semconv::{SCHEMA_VERSION, SEMCONV, SEMCONV_GENAI, field_name};
 use time::OffsetDateTime;
@@ -158,6 +159,10 @@ fn what_a_client_writes_is_cut_where_the_record_takes_it() {
     let long = "é".repeat(5000);
     let context = AuditContext {
         actor: Actor::anonymous(),
+        credential: Some(Credential {
+            kind: CredentialKind::Session,
+            id: long.clone(),
+        }),
         client_address: None,
         user_agent: Some(long.clone()),
         request_id: Some(long.clone()),
@@ -169,6 +174,10 @@ fn what_a_client_writes_is_cut_where_the_record_takes_it() {
     );
     assert_eq!(
         event.request_id.as_deref().map(|s| s.chars().count()),
+        Some(128)
+    );
+    assert_eq!(
+        event.credential.as_ref().map(|c| c.id.chars().count()),
         Some(128)
     );
 
@@ -198,4 +207,26 @@ fn what_a_client_writes_is_cut_where_the_record_takes_it() {
     let short = AuditEvent::new("auth.refused", Outcome::Failure, Actor::anonymous(), now)
         .with_request_id("req-1");
     assert_eq!(short.request_id.as_deref(), Some("req-1"));
+}
+
+/// However many scopes a server grants, a record keeps the first of them and
+/// says how many it left out, within what `details` may hold.
+#[test]
+fn a_long_list_is_cut_and_says_how_much_is_missing() {
+    let short = ["read".to_owned(), "write".to_owned()];
+    assert_eq!(listed(&short), serde_json::json!(["read", "write"]));
+    let long: Vec<String> = (0..1000).map(|i| format!("scope-{i:04}")).collect();
+    let cut = listed(&long);
+    assert!(cut.to_string().len() < 2200, "{}", cut.to_string().len());
+    let kept = cut.as_array().unwrap();
+    let missing = long.len() - (kept.len() - 1);
+    assert_eq!(kept[0], "scope-0000");
+    assert_eq!(*kept.last().unwrap(), format!("… and {missing} more"));
+}
+
+/// `jsonb` refuses a NUL, so one in a scope would lose the whole record.
+#[test]
+fn a_list_keeps_no_control_characters() {
+    let scopes = ["ad\0min".to_owned(), "\u{1b}[2Jwrite\u{7f}".to_owned()];
+    assert_eq!(listed(&scopes), serde_json::json!(["admin", "[2Jwrite"]));
 }

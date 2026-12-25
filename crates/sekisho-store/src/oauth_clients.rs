@@ -1,13 +1,15 @@
 //! OAuth clients that registered themselves (RFC 7591), and the settings
 //! for how MCP clients may register (D253).
 
+use sekisho_core::audit::{AuditContext, Outcome, Target, listed};
 use sekisho_core::keys::random_secret;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sqlx::Row;
 use time::OffsetDateTime;
 
 use crate::error::bad_column;
-use crate::{Result, Store};
+use crate::{Result, Store, audit};
 
 const MCP_SETTINGS: &str = "mcp_settings";
 
@@ -47,8 +49,10 @@ impl Store {
         name: &str,
         redirect_uris: &[String],
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<String> {
         let id = random_secret();
+        let mut tx = self.pool().begin().await?;
         sqlx::query(
             "insert into oauth_clients (id, name, redirect_uris, created_at) \
              values ($1, $2, $3, $4)",
@@ -57,8 +61,18 @@ impl Store {
         .bind(name)
         .bind(redirect_uris)
         .bind(now)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        let event = ctx
+            .event("account.client_registered", Outcome::Success, now)
+            .with_target(Target {
+                kind: "client",
+                id: Some(id.clone()),
+                name: Some(name.to_owned()),
+            })
+            .with_details(json!({"redirect_uris": listed(redirect_uris)}));
+        audit::record(&mut tx, &event).await?;
+        tx.commit().await?;
         Ok(id)
     }
 

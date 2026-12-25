@@ -15,8 +15,9 @@
 //! with no partition, is dropped alone and counted, not with its batch.
 //!
 //! **Refusals collapse (D359).** The first refusal of a kind (event, reason,
-//! actor, credential, client address, route) is held and the identical ones that
-//! follow within 60 s are counted into it; the group is written as one row
+//! actor, credential, client address, route, and for an `account.*` one the
+//! person or client it is about) is held and the identical ones that follow
+//! within 60 s are counted into it; the group is written as one row
 //! with `count`, `first_seen` and `last_seen` when the minute ends, or at
 //! once on [`AuditWriter::flush`]. For this, an IPv6 address counts as its
 //! /64 and an IPv4-mapped one as its IPv4 address; the row keeps the first
@@ -306,6 +307,9 @@ struct Key {
     /// Who the record names. Some refusals name a person and show no
     /// credential: without this, one person's record would count another's.
     actor: (&'static str, Option<Uuid>),
+    /// Whose account, or which client, an `account.*` refusal is about
+    /// (D376): often all that parts two of them.
+    target: Option<String>,
 }
 
 impl Key {
@@ -320,6 +324,11 @@ impl Key {
             address: event.client_address.map(one_client),
             route: event.route,
             actor: (event.actor.kind.as_str(), event.actor.id),
+            target: event
+                .target
+                .as_ref()
+                .filter(|_| event.name.starts_with("account."))
+                .and_then(|target| target.id.clone()),
         }
     }
 }

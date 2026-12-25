@@ -3,6 +3,7 @@ mod common;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::EnvName;
@@ -28,7 +29,7 @@ async fn env(store: &Store, name: &str) -> EnvName {
         ..EnvironmentSpec::new(EnvName::parse(name).unwrap())
     };
     store
-        .upsert_environment(spec, common::admin(store).await)
+        .upsert_environment(spec, common::admin(store).await, &AuditContext::system())
         .await
         .unwrap()
         .spec

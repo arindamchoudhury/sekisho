@@ -9,6 +9,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::{AzureEndpoint, ProviderKind};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::money::MicroUsd;
@@ -98,6 +99,7 @@ async fn env(store: &Store, name: &str, models: &[&str]) -> EnvName {
         .upsert_environment(
             spec,
             sekisho_testkit::people::person(store, "admin@example.com", &["eng"]).await,
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -781,7 +783,12 @@ async fn an_ended_session_or_disabled_user_is_401_session_ended() {
     let app = hook().await;
     let (ended, session_id) = session(&app, app.alice).await;
     app.store
-        .end_session(&session_id, "logout", OffsetDateTime::now_utc())
+        .end_session(
+            &session_id,
+            "revoked",
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     app.cache.reload(&app.store).await.unwrap();
@@ -792,7 +799,12 @@ async fn an_ended_session_or_disabled_user_is_401_session_ended() {
     let (token, _) = session(&app, bob).await;
     assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
     app.store
-        .set_disabled(&bob, true, OffsetDateTime::now_utc())
+        .set_disabled(
+            &bob,
+            true,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     app.cache.reload(&app.store).await.unwrap();
@@ -834,7 +846,12 @@ async fn a_key_whose_owner_lost_access_is_403_invalid_until_access_returns() {
     app.cache.reload(&app.store).await.unwrap();
     assert_eq!(call(&app, PATH, Some(&token)).await.status, 200);
     app.store
-        .set_disabled(&app.alice, true, OffsetDateTime::now_utc())
+        .set_disabled(
+            &app.alice,
+            true,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     app.cache.reload(&app.store).await.unwrap();
@@ -1207,6 +1224,7 @@ async fn with_servers(app: &Hook, entries: Vec<FoundEntry>) {
                 }),
             },
             now + time::Duration::HOUR,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1230,6 +1248,7 @@ async fn with_servers(app: &Hook, entries: Vec<FoundEntry>) {
                 ..EnvironmentSpec::new(EnvName::parse("data-team").unwrap())
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1275,6 +1294,7 @@ async fn connect(app: &Hook, key: &ConnectionKey) {
                 issued_by: None,
             },
             0,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1629,7 +1649,7 @@ async fn the_cache_picks_up_connections_and_quarantines() {
     listed("notes,open").await;
     let id = app.store.connections(app.alice).await.unwrap()[0].id;
     app.store
-        .disconnect(&app.secret_box, app.alice, id)
+        .disconnect(&app.secret_box, app.alice, id, &AuditContext::system())
         .await
         .unwrap();
     listed("open").await;
@@ -1963,7 +1983,12 @@ async fn a_cached_token_is_refused_after_its_session_ends() {
     assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
     let verified = app.cache.token_verifications();
     app.store
-        .end_session(&session_id, "logout", OffsetDateTime::now_utc())
+        .end_session(
+            &session_id,
+            "revoked",
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     app.cache.reload(&app.store).await.unwrap();
@@ -1977,7 +2002,12 @@ async fn a_cached_token_is_refused_after_its_session_ends() {
     let (token, _) = session(&app, bob).await;
     assert_eq!(call(&app, PATH, Some(&bearer(&token))).await.status, 200);
     app.store
-        .set_disabled(&bob, true, OffsetDateTime::now_utc())
+        .set_disabled(
+            &bob,
+            true,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     app.cache.reload(&app.store).await.unwrap();

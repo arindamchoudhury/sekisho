@@ -7,6 +7,7 @@ use sekisho_catalog::model::{CheckedEntry, EntrySpec, McpRuntime, McpServerSpec,
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
 
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::{AzureEndpoint, HostApi, HostApiPath, HostApis, ProviderKind};
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
@@ -64,6 +65,7 @@ async fn put_env(store: &Store, name: &str, models: &[&str]) {
                 ..EnvironmentSpec::new(EnvName::parse(name).unwrap())
             },
             sekisho_testkit::people::person(store, "admin@example.com", &[]).await,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -581,6 +583,7 @@ async fn every_environment_has_an_mcp_route() {
                 }),
             },
             now + Duration::from_secs(3600),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -595,6 +598,7 @@ async fn every_environment_has_an_mcp_route() {
                 ..EnvironmentSpec::new(EnvName::parse("with").unwrap())
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -711,6 +715,7 @@ async fn an_agent_an_environment_lists_gets_its_routes_with_the_card_and_credent
                 }),
             },
             now + Duration::from_secs(3600),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -733,6 +738,7 @@ async fn an_agent_an_environment_lists_gets_its_routes_with_the_card_and_credent
                 ..EnvironmentSpec::new(EnvName::parse("with").unwrap())
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

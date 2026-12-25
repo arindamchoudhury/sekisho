@@ -22,6 +22,7 @@ use sekisho_cli::run::{self, TokenFn};
 use sekisho_cli::server::Server;
 use sekisho_cli::token::Sources;
 use sekisho_core::agents::{AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::delegated_token::{self, DelegatedClaims};
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::EnvironmentSpec;
@@ -132,7 +133,10 @@ async fn world(h: &Harness, owner: Uuid) -> Uuid {
         let mut spec = EnvironmentSpec::new(EnvName::parse(name).unwrap());
         spec.access_groups = vec!["github/eng".into(), "bots".into()];
         spec.owner = Some(owner);
-        h.store.upsert_environment(spec, owner).await.unwrap();
+        h.store
+            .upsert_environment(spec, owner, &AuditContext::system())
+            .await
+            .unwrap();
     }
     agent.id
 }
@@ -272,7 +276,10 @@ async fn a_stranger_a_call_only_holder_and_an_unknown_agent_get_the_same_refusal
         let mut spec = EnvironmentSpec::new(EnvName::parse("hr").unwrap());
         spec.access_groups = vec!["github/sales".into()];
         spec.owner = Some(ada.user);
-        h.store.upsert_environment(spec, ada.user).await.unwrap();
+        h.store
+            .upsert_environment(spec, ada.user, &AuditContext::system())
+            .await
+            .unwrap();
         h.cache.reload(&h.store).await.unwrap();
         token_as(&ada.context(), &act(Some("hr")))
             .await
@@ -322,7 +329,12 @@ async fn no_session_or_an_ended_one_is_not_signed_in_and_a_key_cannot_act() {
     assert_eq!(keyed.exit, Exit::NotSignedIn, "{keyed:?}");
 
     h.store
-        .end_session(&ada.session, "logout", OffsetDateTime::now_utc())
+        .end_session(
+            &ada.session,
+            "revoked",
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let ended = token_as(&ada.context(), &act(Some("pay")))

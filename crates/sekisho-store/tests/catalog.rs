@@ -13,6 +13,7 @@ use sekisho_catalog::model::{
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, GitRef, SourceUrl};
 use sekisho_catalog::tree::TreeFile;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_store::{
     EntryKey, FieldError, FoundEntry, NewSource, ResolveError, Source, SourcePatch, Store,
@@ -279,6 +280,7 @@ async fn a_first_sync_applies_itself() {
                 vec![],
             ),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -336,6 +338,7 @@ async fn a_later_sync_waits_for_apply() {
                 vec![],
             ),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -349,6 +352,7 @@ async fn a_later_sync_waits_for_apply() {
                 vec![],
             ),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -373,7 +377,7 @@ async fn a_later_sync_waits_for_apply() {
 
     let settings_changed = store.get_source(&a).await.unwrap().updated_at;
     let applied = store
-        .apply_source(&a, OffsetDateTime::now_utc())
+        .apply_source(&a, OffsetDateTime::now_utc(), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(names(&applied.updated), ["pdf"]);
@@ -399,7 +403,9 @@ async fn a_later_sync_waits_for_apply() {
     assert_eq!(source.applied_commit.as_deref(), Some("c2"));
     // Nothing is left to apply.
     assert!(matches!(
-        store.apply_source(&a, OffsetDateTime::now_utc()).await,
+        store
+            .apply_source(&a, OffsetDateTime::now_utc(), &AuditContext::system())
+            .await,
         Err(StoreError::Conflict(_))
     ));
 }
@@ -416,7 +422,13 @@ async fn refused_and_removed_entries_keep_their_revision() {
         skill("broken", "1", &[]),
     ];
     store
-        .record_sync(&sb, &a, ok_sync("c1", first, vec![]), next())
+        .record_sync(
+            &sb,
+            &a,
+            ok_sync("c1", first, vec![]),
+            next(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 
@@ -436,13 +448,19 @@ async fn refused_and_removed_entries_keep_their_revision() {
         },
     ];
     let report = store
-        .record_sync(&sb, &a, ok_sync("c2", vec![], refusals), next())
+        .record_sync(
+            &sb,
+            &a,
+            ok_sync("c2", vec![], refusals),
+            next(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(names(&report.missing), ["gone"]);
 
     let applied = store
-        .apply_source(&a, OffsetDateTime::now_utc())
+        .apply_source(&a, OffsetDateTime::now_utc(), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(names(&applied.removed), ["gone"]);
@@ -462,11 +480,12 @@ async fn refused_and_removed_entries_keep_their_revision() {
             &a,
             ok_sync("c3", vec![skill("gone", "1", &[])], vec![]),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     store
-        .apply_source(&a, OffsetDateTime::now_utc())
+        .apply_source(&a, OffsetDateTime::now_utc(), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(
@@ -487,6 +506,7 @@ async fn an_unchanged_digest_makes_no_revision() {
             &a,
             ok_sync("c1", vec![skill("pdf", "v1", &[])], vec![]),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -496,6 +516,7 @@ async fn an_unchanged_digest_makes_no_revision() {
             &a,
             ok_sync("c2", vec![skill("pdf", "v1", &[])], vec![]),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -522,6 +543,7 @@ async fn identical_files_are_stored_once() {
             &source_name("a"),
             ok_sync("c1", entries, vec![]),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -563,6 +585,7 @@ async fn only_one_replica_claims_a_source() {
             &a,
             ok_sync("c1", vec![], vec![]),
             now + Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -594,6 +617,7 @@ async fn a_failed_sync_changes_no_entry() {
             &a,
             ok_sync("c1", vec![skill("pdf", "v1", &[])], vec![]),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -605,7 +629,10 @@ async fn a_failed_sync_changes_no_entry() {
         finished_at: now,
         outcome: SyncOutcome::Failed("git fetch failed: could not resolve host".into()),
     };
-    let report = store.record_sync(&sb, &a, failed, next()).await.unwrap();
+    let report = store
+        .record_sync(&sb, &a, failed, next(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Failed);
     let source = store.get_source(&a).await.unwrap();
     let latest = source.latest_sync.unwrap();
@@ -623,7 +650,10 @@ async fn a_failed_sync_changes_no_entry() {
         finished_at: now,
         outcome: SyncOutcome::Unchanged,
     };
-    let report = store.record_sync(&sb, &a, unchanged, next()).await.unwrap();
+    let report = store
+        .record_sync(&sb, &a, unchanged, next(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Unchanged);
     assert_eq!(
         count(&store, "select count(*) from catalog_revisions").await,
@@ -643,6 +673,7 @@ async fn bare_references_resolve_or_name_the_sources() {
                 &source_name(s),
                 ok_sync("c1", vec![server("pdf", false)], vec![]),
                 next(),
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -654,6 +685,7 @@ async fn bare_references_resolve_or_name_the_sources() {
             &source_name("c"),
             ok_sync("c1", vec![server("only", false)], vec![]),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -708,6 +740,7 @@ async fn quarantine_is_kept_with_its_history() {
             &source_name("a"),
             ok_sync("c1", vec![skill("pdf", "v1", &[])], vec![]),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -761,7 +794,12 @@ async fn owners_must_be_enabled_users() {
     let leaver = person(&store, "leaver@example.com", &[]).await;
     let heir = person(&store, "heir@example.com", &[]).await;
     store
-        .set_disabled(&leaver, true, OffsetDateTime::now_utc())
+        .set_disabled(
+            &leaver,
+            true,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     add(&store, &sb, "a", admin).await;
@@ -771,6 +809,7 @@ async fn owners_must_be_enabled_users() {
             &source_name("a"),
             ok_sync("c1", vec![skill("pdf", "v1", &[])], vec![]),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -874,7 +913,13 @@ async fn sync_reports_never_hold_the_token() {
         outcome: SyncOutcome::Failed(message),
     };
     let report = store
-        .record_sync(&sb, &source_name("private"), failed, next())
+        .record_sync(
+            &sb,
+            &source_name("private"),
+            failed,
+            next(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(!report.error.as_deref().unwrap().contains(token));
@@ -890,6 +935,7 @@ async fn sync_reports_never_hold_the_token() {
             &source_name("private"),
             ok_sync("c1", vec![], vec![refusal]),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -916,6 +962,7 @@ async fn deleting_a_source_deletes_its_entries() {
             &a,
             ok_sync("c1", vec![skill("pdf", "v1", &[])], vec![]),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -923,7 +970,10 @@ async fn deleting_a_source_deletes_its_entries() {
         .quarantine(&key("a", "pdf"), "bad", admin, OffsetDateTime::now_utc())
         .await
         .unwrap();
-    store.delete_source(&a).await.unwrap();
+    store
+        .delete_source(&a, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(matches!(
         store.get_source(&a).await,
         Err(StoreError::NotFound)
@@ -941,7 +991,7 @@ async fn deleting_a_source_deletes_its_entries() {
         );
     }
     assert!(matches!(
-        store.delete_source(&a).await,
+        store.delete_source(&a, &AuditContext::system()).await,
         Err(StoreError::NotFound)
     ));
 }
@@ -1038,6 +1088,7 @@ async fn sync(
             &source_name(name),
             ok_sync(commit, entries, Vec::new()),
             next(),
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -1201,7 +1252,11 @@ async fn a_toolkit_naming_no_entry_or_two_is_refused() {
     .await;
     // The source's first sync, whose toolkit was refused, applied itself.
     store
-        .apply_source(&source_name("kits"), OffsetDateTime::now_utc())
+        .apply_source(
+            &source_name("kits"),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let applied = store
@@ -1298,7 +1353,11 @@ async fn a_toolkit_update_waits_for_apply() {
     assert!(notes.toolkits.is_empty(), "only applied revisions count");
 
     let done = store
-        .apply_source(&source_name("kits"), OffsetDateTime::now_utc())
+        .apply_source(
+            &source_name("kits"),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(names(&done.updated), ["kit"]);
@@ -1333,7 +1392,10 @@ async fn a_source_a_toolkit_uses_cannot_be_deleted() {
         ],
     )
     .await;
-    match store.delete_source(&source_name("a")).await {
+    match store
+        .delete_source(&source_name("a"), &AuditContext::system())
+        .await
+    {
         Err(StoreError::InUse(m)) => assert!(m.contains("toolkits/kits/kit"), "{m}"),
         other => panic!("expected InUse, got {other:?}"),
     }
@@ -1359,13 +1421,24 @@ async fn a_source_a_toolkit_uses_cannot_be_deleted() {
     )
     .await;
     assert!(matches!(
-        store.delete_source(&source_name("b")).await,
+        store
+            .delete_source(&source_name("b"), &AuditContext::system())
+            .await,
         Err(StoreError::InUse(_))
     ));
     // The toolkit's own source can go, and then the others.
-    store.delete_source(&source_name("kits")).await.unwrap();
-    store.delete_source(&source_name("a")).await.unwrap();
-    store.delete_source(&source_name("b")).await.unwrap();
+    store
+        .delete_source(&source_name("kits"), &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .delete_source(&source_name("a"), &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .delete_source(&source_name("b"), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         count(&store, "select count(*) from catalog_toolkit_members").await,
         0
@@ -1496,7 +1569,11 @@ async fn a_toolkit_cannot_bind_a_quarantined_or_removed_entry() {
     // notes leaves its source, applied.
     sync(&store, &sb, "a", "c2", vec![skill("pdf", "pdf", &[])]).await;
     store
-        .apply_source(&source_name("a"), OffsetDateTime::now_utc())
+        .apply_source(
+            &source_name("a"),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let report = source_with(
@@ -1557,12 +1634,21 @@ async fn old_toolkit_versions_never_keep_a_source() {
     )
     .await;
     store
-        .apply_source(&source_name("kits"), OffsetDateTime::now_utc())
+        .apply_source(
+            &source_name("kits"),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
-    store.delete_source(&source_name("a")).await.unwrap();
+    store
+        .delete_source(&source_name("a"), &AuditContext::system())
+        .await
+        .unwrap();
     assert!(matches!(
-        store.delete_source(&source_name("b")).await,
+        store
+            .delete_source(&source_name("b"), &AuditContext::system())
+            .await,
         Err(StoreError::InUse(_))
     ));
     // A binding left to a deleted entry can't exist: the database refuses
@@ -1608,7 +1694,13 @@ async fn a_sync_of_settings_changed_meanwhile_is_not_kept() {
         .await
         .unwrap();
     let report = store
-        .record_sync(&sb, &source_name("a"), record, next())
+        .record_sync(
+            &sb,
+            &source_name("a"),
+            record,
+            next(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(report.outcome, SyncOutcomeKind::Failed, "{report:?}");
@@ -1709,7 +1801,11 @@ async fn two_sources_cannot_hold_one_skill_name() {
     // A holder removed upstream still holds its name.
     sync(&store, &sb, "a", "c2", vec![]).await;
     store
-        .apply_source(&source_name("a"), OffsetDateTime::now_utc())
+        .apply_source(
+            &source_name("a"),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(
@@ -1779,7 +1875,11 @@ async fn a_server_turned_local_is_checked() {
     let report = sync(&store, &sb, "b", "c2", vec![server("fetch", true)]).await;
     assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
     let applied = store
-        .apply_source(&source_name("b"), OffsetDateTime::now_utc())
+        .apply_source(
+            &source_name("b"),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(
@@ -1824,13 +1924,21 @@ async fn the_first_applied_keeps_the_name() {
     let admin = person(&store, "admin@example.com", &[]).await;
     two_waiting_deploys(&store, &sb, admin).await;
     let b = store
-        .apply_source(&source_name("b"), OffsetDateTime::now_utc())
+        .apply_source(
+            &source_name("b"),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(names(&b.updated), ["deploy"]);
     assert!(b.refused.is_empty(), "{:?}", b.refused);
     let a = store
-        .apply_source(&source_name("a"), OffsetDateTime::now_utc())
+        .apply_source(
+            &source_name("a"),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(a.updated.is_empty(), "{:?}", a.updated);
@@ -1868,7 +1976,11 @@ async fn concurrent_applies_keep_one_holder() {
     two_waiting_deploys(&store, &sb, admin).await;
     let (a, b) = (source_name("a"), source_name("b"));
     let now = OffsetDateTime::now_utc();
-    let (a, b) = tokio::join!(store.apply_source(&a, now), store.apply_source(&b, now));
+    let system = AuditContext::system();
+    let (a, b) = tokio::join!(
+        store.apply_source(&a, now, &system),
+        store.apply_source(&b, now, &system)
+    );
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_eq!(a.updated.len() + b.updated.len(), 1, "{a:?} {b:?}");
     assert_eq!(a.refused.len() + b.refused.len(), 1, "{a:?} {b:?}");
@@ -1901,7 +2013,10 @@ async fn a_freed_name_can_be_taken() {
         vec![skill("deploy", "b", &[])],
     )
     .await;
-    store.delete_source(&source_name("a")).await.unwrap();
+    store
+        .delete_source(&source_name("a"), &AuditContext::system())
+        .await
+        .unwrap();
     let report = sync(&store, &sb, "b", "c2", vec![skill("deploy", "b", &[])]).await;
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(names(&report.new), ["deploy"]);
@@ -1924,7 +2039,11 @@ async fn a_source_resyncing_its_own_skill_is_not_a_clash() {
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(names(&report.updated), ["deploy"]);
     let applied = store
-        .apply_source(&source_name("a"), OffsetDateTime::now_utc())
+        .apply_source(
+            &source_name("a"),
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(names(&applied.updated), ["deploy"]);

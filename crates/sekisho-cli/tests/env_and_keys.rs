@@ -12,6 +12,7 @@ use sekisho_cli::commands::{
 use sekisho_cli::config::{Dirs, ServerUrl, Vars};
 use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
 use sekisho_cli::output::Exit;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
@@ -117,7 +118,10 @@ async fn environments(h: &Harness, actor: Uuid) {
             .map(|m| ModelName::parse(m).unwrap())
             .collect();
         spec.owner = Some(actor);
-        h.store.upsert_environment(spec, actor).await.unwrap();
+        h.store
+            .upsert_environment(spec, actor, &AuditContext::system())
+            .await
+            .unwrap();
     }
 }
 

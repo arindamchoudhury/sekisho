@@ -8,6 +8,7 @@ use sekisho_catalog::card::check_card;
 use sekisho_catalog::model::{A2aAgentSpec, CheckedEntry, EntrySpec};
 use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_store::{FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -97,6 +98,7 @@ async fn world() -> TestApp {
                 }),
             },
             now + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

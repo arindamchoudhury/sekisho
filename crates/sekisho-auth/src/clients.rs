@@ -28,6 +28,18 @@ pub enum ClientKind {
     Registered,
 }
 
+impl ClientKind {
+    /// How the client registered, as an audit record says it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::Tool => "tool",
+            Self::MetadataDocument => "metadata_document",
+            Self::Registered => "registered",
+        }
+    }
+}
+
 /// A public client (no secret: PKCE stands in for one).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Client {
@@ -217,6 +229,16 @@ pub fn built_in(id: &str) -> Option<Client> {
     let tool = TOOL_CLIENTS.iter().find(|t| t.id == id)?;
     let redirects = tool.redirects.iter().map(|r| (*r).to_owned()).collect();
     Some(Client::new(tool.id, tool.name, ClientKind::Tool, redirects))
+}
+
+/// How the client with this ID registered, which the ID alone tells: nothing
+/// is fetched, and a client that is gone still has a kind.
+pub fn kind_of(id: &str) -> ClientKind {
+    match built_in(id) {
+        Some(client) => client.kind,
+        None if id.contains("://") => ClientKind::MetadataDocument,
+        None => ClientKind::Registered,
+    }
 }
 
 /// The client with this ID. A URL is a metadata document's, which is

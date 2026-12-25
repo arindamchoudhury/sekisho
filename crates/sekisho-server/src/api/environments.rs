@@ -11,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use sekisho_catalog::environment::{self, Problem};
 use sekisho_catalog::names::EntryKind;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_store::{Delivered, Environment, EnvironmentSpec, FieldError};
 use serde::{Deserialize, Serialize};
@@ -255,6 +256,7 @@ fn invalid(problems: Vec<Problem>) -> ApiError {
 pub async fn put(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(path): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -295,7 +297,7 @@ pub async fn put(
     fields.finish()?;
     let environment = state
         .store()
-        .upsert_environment(EnvironmentSpec::from_doc(doc, owner), caller.user.id)
+        .upsert_environment(EnvironmentSpec::from_doc(doc, owner), caller.user.id, &ctx)
         .await?;
     answer(&state, environment, is_yaml(headers.get(header::ACCEPT))).await
 }
@@ -356,6 +358,7 @@ pub async fn patch(
 
 pub async fn delete(
     State(state): State<AppState>,
+    ctx: AuditContext,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let name = path_name(&name)?;
@@ -370,6 +373,6 @@ pub async fn delete(
     {
         super::git_mode::refuse_in_git_mode(&state, name.as_str()).await?;
     }
-    state.store().delete_environment(&name).await?;
+    state.store().delete_environment(&name, &ctx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

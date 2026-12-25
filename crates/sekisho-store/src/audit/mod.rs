@@ -34,6 +34,9 @@ use crate::Result;
 /// text of about half the size stays under.
 const DETAILS_MAX_BYTES: usize = 4096;
 
+/// How many rows [`record_many`] puts in one statement.
+const RECORDS_AT_ONCE: usize = 500;
+
 /// What goes into one row of `audit_events`: an event, and how many identical
 /// ones it stands for (D359).
 pub(crate) struct Row<'a> {
@@ -64,6 +67,19 @@ pub async fn record(conn: &mut PgConnection, event: &AuditEvent) -> Result<Uuid>
     let id = Uuid::now_v7();
     record_with_id(conn, id, event).await?;
     Ok(id)
+}
+
+/// [`record`]s many events, for a change that ends many sessions or
+/// connections, [`RECORDS_AT_ONCE`] to a statement.
+pub async fn record_many(conn: &mut PgConnection, events: &[AuditEvent]) -> Result<()> {
+    for events in events.chunks(RECORDS_AT_ONCE) {
+        let rows: Vec<Row<'_>> = events
+            .iter()
+            .map(|event| Row::single_with_id(Uuid::now_v7(), event))
+            .collect();
+        insert_rows(conn, &rows).await?;
+    }
+    Ok(())
 }
 
 /// [`record`] under an ID the caller chose. A record already there under the

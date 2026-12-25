@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::{EnvKeyId, hash_secret, parse_token};
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
@@ -25,6 +26,7 @@ async fn env(store: &Store, name: &str) -> EnvName {
         .upsert_environment(
             spec,
             sekisho_testkit::people::person(store, "admin@example.com", &["eng"]).await,
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -158,7 +160,10 @@ async fn changes_reach_the_cache() {
         cache.key(&key.id).is_some_and(|k| !k.suspended)
     })
     .await;
-    store.delete_environment(&ml).await.unwrap();
+    store
+        .delete_environment(&ml, &AuditContext::system())
+        .await
+        .unwrap();
     eventually(second, "deletion", || {
         !cache.environment_exists(&ml) && cache.key(&key.id).is_none()
     })
@@ -260,7 +265,12 @@ async fn an_ended_session_reaches_other_replicas_within_one_second() {
     // Let both refresh tasks subscribe before the change.
     sleep(Duration::from_millis(300)).await;
     store
-        .end_session(&session, "logout", OffsetDateTime::now_utc())
+        .end_session(
+            &session,
+            "revoked",
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     eventually(Duration::from_secs(1), "the ended session", || {
@@ -372,7 +382,7 @@ async fn the_cache_holds_each_environments_models() {
         ..EnvironmentSpec::new(EnvName::parse("data-team").unwrap())
     };
     store
-        .upsert_environment(spec(&["gpt-5"]), admin)
+        .upsert_environment(spec(&["gpt-5"]), admin, &AuditContext::system())
         .await
         .unwrap();
     let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
@@ -389,7 +399,7 @@ async fn the_cache_holds_each_environments_models() {
     // notification.
     sleep(Duration::from_millis(500)).await;
     store
-        .upsert_environment(spec(&["claude-sonnet-4-5"]), admin)
+        .upsert_environment(spec(&["claude-sonnet-4-5"]), admin, &AuditContext::system())
         .await
         .unwrap();
     let want = HashMap::from([("claude-sonnet-4-5".to_owned(), ProviderKind::Anthropic)]);
@@ -414,7 +424,12 @@ async fn an_older_snapshot_never_replaces_a_newer_one() {
         .await
         .unwrap();
     store
-        .set_disabled(&ada, true, OffsetDateTime::now_utc())
+        .set_disabled(
+            &ada,
+            true,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let second = cache.begin_reload();

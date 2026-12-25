@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use sekisho_core::access::{Access, idp_group};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::GroupName;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
@@ -98,8 +99,8 @@ pub struct SignIn {
 pub enum SignInOutcome {
     /// Boxed: far larger than the other outcomes.
     User(Box<User>),
-    /// The user is disabled.
-    Disabled,
+    /// The user is disabled: who, for the record of the refusal.
+    Disabled { user: Uuid, email: String },
     /// Dex signed in a local account Sekisho doesn't know.
     UnknownLocalAccount,
 }
@@ -300,12 +301,12 @@ impl Store {
         let mut attempts = 0;
         let (id, changed) = loop {
             attempts += 1;
-            let found: Option<(Uuid, bool, Vec<String>, bool)> = sqlx::query_as(if local {
-                "select id, disabled_at is not null, idp_groups, idp_refused_at is not null \
-                 from users where local_dex_user_id = $1 for update"
+            let found: Option<(Uuid, bool, Vec<String>, bool, String)> = sqlx::query_as(if local {
+                "select id, disabled_at is not null, idp_groups, idp_refused_at is not null, \
+                 email from users where local_dex_user_id = $1 for update"
             } else {
-                "select id, disabled_at is not null, idp_groups, idp_refused_at is not null \
-                 from users where dex_subject = $1 for update"
+                "select id, disabled_at is not null, idp_groups, idp_refused_at is not null, \
+                 email from users where dex_subject = $1 for update"
             })
             .bind(if local {
                 &s.connector_user_id
@@ -315,8 +316,10 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?;
             match found {
-                Some((_, true, _, _)) => return Ok(SignInOutcome::Disabled),
-                Some((id, false, idp_groups, refused)) => {
+                Some((user, true, _, _, email)) => {
+                    return Ok(SignInOutcome::Disabled { user, email });
+                }
+                Some((id, false, idp_groups, refused, _)) => {
                     sqlx::query(
                         "update users set email = case when local then email else $2 end, \
                          name = $3, idp_groups = $4, dex_subject = $5, dex_connector = $6, \
@@ -466,7 +469,13 @@ impl Store {
 
     /// Disables the user, ending their sessions (`disabled`), or enables them
     /// again. Enabling brings no session back.
-    pub async fn set_disabled(&self, id: &Uuid, disabled: bool, now: OffsetDateTime) -> Result<()> {
+    pub async fn set_disabled(
+        &self,
+        id: &Uuid,
+        disabled: bool,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let updated = sqlx::query(
             "update users set disabled_at = case when $2 then coalesce(disabled_at, $3) end \
@@ -482,9 +491,9 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         if disabled {
-            end_user_sessions(&mut tx, id, "disabled", now).await?;
+            end_user_sessions(&mut tx, id, "disabled", now, ctx).await?;
             setup_links::delete_unused_in(&mut tx, id).await?;
-            crate::mcp::forget_users(&mut tx, &[*id]).await?;
+            crate::mcp::forget_users(&mut tx, &[*id], "disabled", ctx, now).await?;
         }
         notify(&mut tx, ChangeKind::Users).await?;
         tx.commit().await?;

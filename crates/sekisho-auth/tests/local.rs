@@ -13,6 +13,7 @@ use sekisho_auth::dex::{DexError, DexIdentity};
 use sekisho_auth::local::{
     self, PasswordError, SetupLink, check_password, context_words, hash_password,
 };
+use sekisho_core::audit::AuditContext;
 use sekisho_store::{LOCAL_CONNECTOR, RefreshCheck, Store};
 use time::Duration;
 use url::Url;
@@ -358,13 +359,25 @@ async fn one_link_submitted_twice_at_once_sets_one_password() {
 async fn disabling_an_account_deletes_its_unused_links() {
     let t = setup().await;
     let (ada, link) = invited(&t, "ada@example.com").await;
-    t.store.set_disabled(&ada.id, true, t.now()).await.unwrap();
-    t.store.set_disabled(&ada.id, false, t.now()).await.unwrap();
+    t.store
+        .set_disabled(&ada.id, true, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
+    t.store
+        .set_disabled(&ada.id, false, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(t.get(&path(&link)).await.status, StatusCode::NOT_FOUND);
 
     let (bob, link) = invited(&t, "bob@example.com").await;
-    t.store.offboard(&bob.id, None, t.now()).await.unwrap();
-    t.store.set_disabled(&bob.id, false, t.now()).await.unwrap();
+    t.store
+        .offboard(&bob.id, None, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
+    t.store
+        .set_disabled(&bob.id, false, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(t.get(&path(&link)).await.status, StatusCode::NOT_FOUND);
 }
 
@@ -523,21 +536,39 @@ async fn a_reset_removes_the_old_password_and_ends_sessions() {
         set_password(&t, &link, PASSWORD, PASSWORD).await.status,
         StatusCode::OK
     );
-    let (_, refresh) = t.store.create_session(ada.id, CLI, t.now()).await.unwrap();
+    let (_, refresh) = t
+        .store
+        .create_session(ada.id, CLI, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
     t.store
-        .save_dex_token(&t.sb, ada.id, "dex-refresh-token")
+        .save_dex_token(
+            &t.sb,
+            ada.id,
+            "dex-refresh-token",
+            None,
+            t.now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     // An unused link from before the reset.
-    let earlier = local::reset(&t.state, &ada.id).await.unwrap();
+    let earlier = local::reset(&t.state, &ada.id, &AuditContext::system())
+        .await
+        .unwrap();
 
-    let link = local::reset(&t.state, &ada.id).await.unwrap();
+    let link = local::reset(&t.state, &ada.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(
         t.dex.password("ada@example.com").is_none(),
         "the old password is gone"
     );
     assert!(matches!(
-        t.store.begin_refresh(&refresh, CLI, t.now()).await.unwrap(),
+        t.store
+            .begin_refresh(&refresh, CLI, t.now(), &AuditContext::system())
+            .await
+            .unwrap(),
         RefreshCheck::Ended
     ));
     let reason: String = sqlx::query_scalar("select end_reason from sessions where user_id = $1")
@@ -558,12 +589,23 @@ async fn a_reset_removes_the_old_password_and_ends_sessions() {
     assert!(t.dex.password("ada@example.com").is_some());
 
     // Dex down: nothing changes in Sekisho.
-    let (_, refresh) = t.store.create_session(ada.id, CLI, t.now()).await.unwrap();
+    let (_, refresh) = t
+        .store
+        .create_session(ada.id, CLI, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
     t.dex
         .fail_grpc(Some(DexError::Unreachable("gRPC call timed out".into())));
-    assert!(local::reset(&t.state, &ada.id).await.is_err());
+    assert!(
+        local::reset(&t.state, &ada.id, &AuditContext::system())
+            .await
+            .is_err()
+    );
     assert!(matches!(
-        t.store.begin_refresh(&refresh, CLI, t.now()).await.unwrap(),
+        t.store
+            .begin_refresh(&refresh, CLI, t.now(), &AuditContext::system())
+            .await
+            .unwrap(),
         RefreshCheck::Live(_)
     ));
 }
@@ -576,12 +618,21 @@ async fn deleting_a_local_account_removes_its_password_and_disables_it() {
         set_password(&t, &link, PASSWORD, PASSWORD).await.status,
         StatusCode::OK
     );
-    let (_, refresh) = t.store.create_session(ada.id, CLI, t.now()).await.unwrap();
-    local::delete(&t.state, &ada.id).await.unwrap();
+    let (_, refresh) = t
+        .store
+        .create_session(ada.id, CLI, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
+    local::delete(&t.state, &ada.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(t.dex.password("ada@example.com").is_none());
     assert!(t.store.user(&ada.id).await.unwrap().disabled_at.is_some());
     assert!(matches!(
-        t.store.begin_refresh(&refresh, CLI, t.now()).await.unwrap(),
+        t.store
+            .begin_refresh(&refresh, CLI, t.now(), &AuditContext::system())
+            .await
+            .unwrap(),
         RefreshCheck::Ended
     ));
 }
@@ -602,7 +653,9 @@ async fn deleting_a_local_account_mid_refresh_ends_the_refresh() {
     let s = t.session(signed_in).await;
     let reply = t
         .refresh_racing(&s.refresh, async {
-            local::delete(&t.state, &ada.id).await.unwrap();
+            local::delete(&t.state, &ada.id, &AuditContext::system())
+                .await
+                .unwrap();
         })
         .await;
     assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
@@ -614,15 +667,15 @@ async fn only_local_accounts_are_reset_or_deleted() {
     let t = setup().await;
     let github = t.user_of(&t.session(ada()).await.access).await;
     assert!(matches!(
-        local::reset(&t.state, &github).await,
+        local::reset(&t.state, &github, &AuditContext::system()).await,
         Err(local::LocalError::NotLocal)
     ));
     assert!(matches!(
-        local::delete(&t.state, &github).await,
+        local::delete(&t.state, &github, &AuditContext::system()).await,
         Err(local::LocalError::NotLocal)
     ));
     assert!(matches!(
-        local::reset(&t.state, &Uuid::from_u128(42)).await,
+        local::reset(&t.state, &Uuid::from_u128(42), &AuditContext::system()).await,
         Err(local::LocalError::Store(
             sekisho_store::StoreError::NotFound
         ))
@@ -656,7 +709,10 @@ async fn admin_link_recovers_a_local_admin() {
 
     // A disabled local account is enabled again, and made an admin.
     let (ada, _) = invited(&t, "ada@example.com").await;
-    t.store.set_disabled(&ada.id, true, t.now()).await.unwrap();
+    t.store
+        .set_disabled(&ada.id, true, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
     let link = local::admin_link(&t.store, &public, "ada@example.com", t.now())
         .await
         .unwrap();

@@ -35,6 +35,7 @@ mod users;
 
 use std::sync::Arc;
 
+use sekisho_core::audit::AuditContext;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::sync::Semaphore;
@@ -48,8 +49,8 @@ pub use catalog::{
     Quarantine, QuarantineRecord, ResolveError, Revision, Source, SourcePatch, SyncFound,
     SyncOutcome, SyncOutcomeKind, SyncRecord, SyncReport, SyncSummary, ToolkitMember,
 };
-pub use consents::{CONSENT_LIFETIME, Consent, NewConsent};
-pub use dex_tokens::{DexTokenLock, IDP_CHECK_EVERY};
+pub use consents::{CONSENT_LIFETIME, Consent, ConsentAbout, NewConsent, consent_event};
+pub use dex_tokens::{DexTokenLock, IDP_CHECK_EVERY, SignedInVia};
 pub use environments::{Delivered, EffectiveDefaults, EnvEntry, Environment, EnvironmentSpec};
 pub use error::{FieldError, StoreError};
 pub use install::{GatewaySecrets, PackageRegistries};
@@ -75,7 +76,7 @@ pub use providers::{
 };
 pub use sessions::{
     ENDED_SESSIONS_KEPT, REUSE_GRACE, RefreshCheck, RefreshLock, SESSION_IDLE,
-    SIGN_IN_RECORDS_KEPT, Session, end_user_sessions,
+    SIGN_IN_RECORDS_KEPT, Session,
 };
 pub use setup_links::{SETUP_LINK_LIFETIME, SetupClaim};
 pub use signing_keys::{KEY_LEAD, KEY_ROTATION, KEY_TAIL};
@@ -172,15 +173,15 @@ impl Store {
             .await?;
         ran?;
         drop(conn);
-        let mut tx = self.pool.begin().await?;
-        mcp::prune(&mut tx).await?;
-        tx.commit().await?;
-        self.prune_a2a_ids(time::OffsetDateTime::now_utc()).await?;
+        let now = time::OffsetDateTime::now_utc();
         // The audit tables take no record without a monthly partition (they
         // have no default one), so a database that was just migrated gets the
-        // current months'.
-        self.ensure_partitions(time::OffsetDateTime::now_utc())
-            .await?;
+        // current months'. First, since pruning records what it ends.
+        self.ensure_partitions(now).await?;
+        let mut tx = self.pool.begin().await?;
+        mcp::prune(&mut tx, &AuditContext::system(), now).await?;
+        tx.commit().await?;
+        self.prune_a2a_ids(now).await?;
         Ok(())
     }
 

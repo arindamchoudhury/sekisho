@@ -484,6 +484,17 @@ remove it there if that matters. Connections of someone disabled or
 offboarded, and those of a server that is removed, are revoked in the
 background.
 
+Losing access to an environment doesn't remove a connection. Sekisho refuses
+your requests to that environment, so nobody uses the connection there, but it
+stays in your list with its tokens. It still works through another environment
+you may use that has the same server, URL and scope cap, and works again if you
+get your access back. To end it, delete it by its ID as above.
+
+Connecting an account, a refusal to connect one, and each connection that ends
+are [audit records](audit.md#sign-ins-sessions-and-accounts). When Sekisho ends
+a connection, its record says why and who caused it: an admin who changed the
+server's scope cap, for example.
+
 ### Scope caps
 
 An entry's [`oauth_scopes`](catalogs.md), narrowed by the

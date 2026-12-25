@@ -5,6 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_core::secret::Secret;
 use sekisho_mcp::ConnectError;
@@ -137,10 +138,11 @@ pub async fn create(
 pub async fn delete(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let id = Uuid::parse_str(&id).map_err(|_| ApiError::NotFound)?;
-    let revoked = sekisho_mcp::disconnect(&state.auth().connections, caller.user.id, id)
+    let revoked = sekisho_mcp::disconnect(&state.auth().connections, caller.user.id, id, &ctx)
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok(Json(json!({ "revoked": revoked })))
@@ -197,10 +199,11 @@ pub async fn put_client(
 pub async fn delete_client(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((source, name)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let key = server_key(&source, &name)?;
-    state.store().delete_admin_oauth_client(&key).await?;
+    state.store().delete_admin_oauth_client(&key, &ctx).await?;
     tracing::info!(server = %name, by = %caller.user.id, "removed a server's OAuth client");
     Ok(StatusCode::NO_CONTENT)
 }

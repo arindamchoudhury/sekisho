@@ -18,6 +18,7 @@ use ipnet::IpNet;
 use sekisho_auth::connect::EnvironmentServers;
 use sekisho_auth::dex::{DEX_TIMEOUT, Dex};
 use sekisho_auth::{AuthState, McpSignIn};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::hash_secret;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_gateway::{HookTargets, RenderOptions, build_snapshot, render, validate};
@@ -439,7 +440,7 @@ pub fn start_sign_in_upkeep(
                         tracing::error!(%error, "rotating the signing key failed");
                     }
                     // Hourly too: what signing in no longer needs.
-                    match state.store().purge_sign_in_records(now).await {
+                    match state.store().purge_sign_in_records(now, &AuditContext::system()).await {
                         Ok(0) => {}
                         Ok(purged) => tracing::info!(purged, "purged old sign-in records"),
                         Err(error) => tracing::error!(%error, "purging old sign-in records failed"),

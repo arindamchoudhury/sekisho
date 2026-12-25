@@ -19,6 +19,7 @@ use tracing::info;
 use crate::AuthState;
 use crate::cimd::is_name;
 use crate::clients::{AUTHORIZATION_CODE, REFRESH_TOKEN, usable_redirect};
+use crate::refusals::visitor;
 use crate::tokens::{no_store, oauth_error, server_error};
 
 const MAX_BODY: usize = 4 * 1024;
@@ -162,9 +163,10 @@ pub(crate) async fn register(
     if let Err(seconds) = state.mcp.limits.replica(now) {
         return too_many(seconds);
     }
+    let ctx = visitor(&state, &headers, &extensions);
     let id = match state
         .store
-        .register_oauth_client(&name, &redirects, now)
+        .register_oauth_client(&name, &redirects, now, &ctx)
         .await
     {
         Ok(id) => id,

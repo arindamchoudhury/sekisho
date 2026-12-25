@@ -14,8 +14,9 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::verify_secret;
-use sekisho_store::{Store, StoreError, User, end_user_sessions};
+use sekisho_store::{Store, StoreError, User};
 use time::OffsetDateTime;
 use tokio::time::timeout;
 use tracing::{error, info, warn};
@@ -203,21 +204,21 @@ pub async fn invite(
 /// Resets a local account's password: removes it from Dex at once, ends the
 /// person's sessions and Dex sign-in, and makes a new setup link (earlier
 /// unused ones stop working). If Dex can't be reached, nothing changes.
-pub async fn reset(state: &AuthState, user: &Uuid) -> Result<SetupLink, LocalError> {
-    let (state, id) = (state.clone(), *user);
+pub async fn reset(
+    state: &AuthState,
+    user: &Uuid,
+    ctx: &AuditContext,
+) -> Result<SetupLink, LocalError> {
+    let (state, id, ctx) = (state.clone(), *user, ctx.clone());
     on_task(async move {
         let user = local_account(&state.store, &id).await?;
         dex_call(state.dex.delete_password(&user.email)).await?;
         let now = state.now();
         // Sessions before the Dex token, as everywhere.
-        let mut conn = state
+        state
             .store
-            .pool()
-            .acquire()
-            .await
-            .map_err(StoreError::from)?;
-        end_user_sessions(&mut conn, &id, "password_reset", now).await?;
-        drop(conn);
+            .end_user_sessions(&id, "password_reset", now, &ctx)
+            .await?;
         state.store.delete_dex_token(&id).await?;
         let (token, expires_at) = state.store.create_setup_link(id, false, now).await?;
         info!(user = %id, "reset a local account's password");
@@ -231,12 +232,15 @@ pub async fn reset(state: &AuthState, user: &Uuid) -> Result<SetupLink, LocalErr
 
 /// Deletes a local account: its password at Dex, and disables the user
 /// (users are never deleted, so what they own keeps its person).
-pub async fn delete(state: &AuthState, user: &Uuid) -> Result<(), LocalError> {
-    let (state, id) = (state.clone(), *user);
+pub async fn delete(state: &AuthState, user: &Uuid, ctx: &AuditContext) -> Result<(), LocalError> {
+    let (state, id, ctx) = (state.clone(), *user, ctx.clone());
     on_task(async move {
         let user = local_account(&state.store, &id).await?;
         dex_call(state.dex.delete_password(&user.email)).await?;
-        state.store.set_disabled(&id, true, state.now()).await?;
+        state
+            .store
+            .set_disabled(&id, true, state.now(), &ctx)
+            .await?;
         info!(user = %id, "deleted a local account");
         Ok(())
     })
@@ -268,7 +272,10 @@ pub async fn admin_link(
         }
     };
     if user.disabled_at.is_some() {
-        store.set_disabled(&user.id, false, now).await?;
+        // Enabling ends nothing, so it has nothing to record here.
+        store
+            .set_disabled(&user.id, false, now, &AuditContext::system())
+            .await?;
     }
     let (token, expires_at) = store.create_setup_link(user.id, true, now).await?;
     info!(user = %user.id, "made an admin setup link");
@@ -561,7 +568,10 @@ pub(crate) async fn first_admin(
     }
     let now = state.now();
     if user.disabled_at.is_some()
-        && let Err(e) = state.store.set_disabled(&user.id, false, now).await
+        && let Err(e) = state
+            .store
+            .set_disabled(&user.id, false, now, &AuditContext::system())
+            .await
     {
         return store_failed(&e);
     }

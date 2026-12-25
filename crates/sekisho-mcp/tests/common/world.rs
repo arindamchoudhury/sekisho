@@ -12,6 +12,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::subject_token::SubjectKey;
@@ -205,6 +206,7 @@ pub async fn world(servers: Vec<Server<'_>>, allow_private: bool) -> World {
                 }),
             },
             now + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -224,6 +226,7 @@ pub async fn world(servers: Vec<Server<'_>>, allow_private: bool) -> World {
                 ..EnvironmentSpec::new(EnvName::parse("dev").unwrap())
             },
             user,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -315,10 +318,14 @@ impl World {
                     }),
                 },
                 now + time::Duration::hours(1),
+                &AuditContext::system(),
             )
             .await
             .unwrap();
-        self.store.apply_source(&source, now).await.unwrap();
+        self.store
+            .apply_source(&source, now, &AuditContext::system())
+            .await
+            .unwrap();
         self.set_servers(uses).await;
     }
 
@@ -383,18 +390,22 @@ impl World {
                     }),
                 },
                 now + time::Duration::hours(1),
+                &AuditContext::system(),
             )
             .await
             .unwrap();
         assert!(report.refused.is_empty(), "{:?}", report.refused);
-        let _ = self.store.apply_source(&source, now).await;
+        let _ = self
+            .store
+            .apply_source(&source, now, &AuditContext::system())
+            .await;
         let mut spec = self.store.get_environment(&env()).await.unwrap().spec;
         spec.a2a_agents = agents
             .iter()
             .map(|a| EntryRef::parse(a.name).unwrap())
             .collect();
         self.store
-            .upsert_environment(spec, self.user)
+            .upsert_environment(spec, self.user, &AuditContext::system())
             .await
             .unwrap();
     }
@@ -416,6 +427,7 @@ impl World {
                     ..EnvironmentSpec::new(env())
                 },
                 self.user,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -432,9 +444,14 @@ impl World {
     /// A link somebody was given, used the same way, and finished.
     pub async fn connect_url(&self, url: &Url) {
         let (started, answer) = self.authorize_url(url).await;
-        flow::finish(&self.state, &answer, Some(&started.browser))
-            .await
-            .unwrap();
+        flow::finish(
+            &self.state,
+            &answer,
+            Some(&started.browser),
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     }
 
     pub async fn authorize_url(&self, url: &Url) -> (Started, Answer) {
@@ -447,7 +464,10 @@ impl World {
             .await
             .unwrap()
             .unwrap();
-        let started = flow::start(&self.state, &link, sha, None).await.unwrap();
+        let ctx = AuditContext::system();
+        let started = flow::start(&self.state, &link, sha, None, &ctx)
+            .await
+            .unwrap();
         let answer = self.follow(&started.location).await;
         (started, answer)
     }
@@ -472,9 +492,14 @@ impl World {
 
     pub async fn connect(&self, target: &str) {
         let (started, answer) = self.authorize(target).await;
-        flow::finish(&self.state, &answer, Some(&started.browser))
-            .await
-            .unwrap();
+        flow::finish(
+            &self.state,
+            &answer,
+            Some(&started.browser),
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     }
 
     pub async fn key(&self, target: &str) -> ConnectionKey {

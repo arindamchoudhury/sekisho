@@ -8,6 +8,7 @@ use sekisho_catalog::model::{CheckedEntry, EntrySpec, SkillSpec};
 use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_catalog::tree::TreeFile;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::KeyState;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{EnvName, GroupName};
@@ -215,21 +216,27 @@ async fn local_accounts_sign_in_by_their_dex_user_id() {
 async fn a_disabled_user_cannot_sign_in() {
     let (store, _) = common::store().await;
     let u = signed_in(&store, &github("gh|1", "ada@example.com", &[])).await;
-    store.set_disabled(&u.id, true, now()).await.unwrap();
+    store
+        .set_disabled(&u.id, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert!(store.user(&u.id).await.unwrap().disabled_at.is_some());
     assert!(matches!(
         store
             .sign_in(&github("gh|1", "ada@example.com", &[]), now())
             .await
             .unwrap(),
-        SignInOutcome::Disabled
+        SignInOutcome::Disabled { .. }
     ));
 
     let local = store
         .create_local_user("bob@example.com", "")
         .await
         .unwrap();
-    store.set_disabled(&local.id, true, now()).await.unwrap();
+    store
+        .set_disabled(&local.id, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
     let through_dex = SignIn {
         subject: "local-bob".into(),
         email: "bob@example.com".into(),
@@ -240,14 +247,19 @@ async fn a_disabled_user_cannot_sign_in() {
     };
     assert!(matches!(
         store.sign_in(&through_dex, now()).await.unwrap(),
-        SignInOutcome::Disabled
+        SignInOutcome::Disabled { .. }
     ));
 
-    store.set_disabled(&u.id, false, now()).await.unwrap();
+    store
+        .set_disabled(&u.id, false, now(), &AuditContext::system())
+        .await
+        .unwrap();
     let back = signed_in(&store, &github("gh|1", "ada@example.com", &[])).await;
     assert_eq!((back.id, back.disabled_at), (u.id, None));
     assert!(matches!(
-        store.set_disabled(&Uuid::nil(), true, now()).await,
+        store
+            .set_disabled(&Uuid::nil(), true, now(), &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -384,7 +396,11 @@ async fn keys_need_an_owner_who_can_use_the_environment() {
     let ada = signed_in(&store, &github("gh|ada", "ada@example.com", &["eng"])).await;
     let bob = signed_in(&store, &github("gh|bob", "bob@example.com", &["ops"])).await;
     store
-        .upsert_environment(spec("data-team", &["github/eng"]), ada.id)
+        .upsert_environment(
+            spec("data-team", &["github/eng"]),
+            ada.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let data = env("data-team");
@@ -407,7 +423,10 @@ async fn keys_need_an_owner_who_can_use_the_environment() {
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["owner"]);
-    store.set_disabled(&ada.id, true, now()).await.unwrap();
+    store
+        .set_disabled(&ada.id, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
     let err = store
         .create_key(&data, ada.id, "ci4", None)
         .await
@@ -426,7 +445,11 @@ async fn a_key_is_invalid_while_its_owner_lacks_access() {
     store.create_group(&group("data")).await.unwrap();
     store.add_member(&group("data"), &ada.id).await.unwrap();
     store
-        .upsert_environment(spec("data-team", &["data"]), ada.id)
+        .upsert_environment(
+            spec("data-team", &["data"]),
+            ada.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let data = env("data-team");
@@ -450,7 +473,10 @@ async fn a_key_is_invalid_while_its_owner_lacks_access() {
     assert_eq!(states().await, [KeyState::Invalid, KeyState::Suspended]);
     store.add_member(&group("data"), &ada.id).await.unwrap();
     assert_eq!(states().await, [KeyState::Active, KeyState::Suspended]);
-    store.set_disabled(&ada.id, true, now()).await.unwrap();
+    store
+        .set_disabled(&ada.id, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(states().await, [KeyState::Invalid, KeyState::Suspended]);
 }
 
@@ -462,13 +488,21 @@ async fn environment_owner_defaults_to_the_creator() {
     let carol = signed_in(&store, &github("gh|carol", "carol@example.com", &[])).await;
 
     let e = store
-        .upsert_environment(spec("data-team", &["github/eng"]), ada.id)
+        .upsert_environment(
+            spec("data-team", &["github/eng"]),
+            ada.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!((e.owner, e.spec.owner), (Some(ada.id), Some(ada.id)));
     // An update without an owner keeps the stored one, whoever saves it.
     let e = store
-        .upsert_environment(spec("data-team", &["github/eng"]), bob.id)
+        .upsert_environment(
+            spec("data-team", &["github/eng"]),
+            bob.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(e.owner, Some(ada.id));
@@ -477,7 +511,10 @@ async fn environment_owner_defaults_to_the_creator() {
         owner: Some(bob.id),
         ..spec("data-team", &["github/eng"])
     };
-    let e = store.upsert_environment(named, ada.id).await.unwrap();
+    let e = store
+        .upsert_environment(named, ada.id, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(e.owner, Some(bob.id));
     assert_eq!(store.get_environment(&env("data-team")).await.unwrap(), e);
     assert_eq!(store.list_environments().await.unwrap(), [e]);
@@ -496,23 +533,33 @@ async fn environment_owner_defaults_to_the_creator() {
         None
     );
     let e = store
-        .upsert_environment(spec("data-team", &["github/eng"]), carol.id)
+        .upsert_environment(
+            spec("data-team", &["github/eng"]),
+            carol.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(e.owner, Some(carol.id));
 
     // The owner must be an enabled user.
-    store.set_disabled(&ada.id, true, now()).await.unwrap();
+    store
+        .set_disabled(&ada.id, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
     for owner in [ada.id, Uuid::nil()] {
         let named = EnvironmentSpec {
             owner: Some(owner),
             ..spec("data-team", &["github/eng"])
         };
-        let err = store.upsert_environment(named, bob.id).await.unwrap_err();
+        let err = store
+            .upsert_environment(named, bob.id, &AuditContext::system())
+            .await
+            .unwrap_err();
         assert_eq!(fields(err), ["owner"]);
     }
     let err = store
-        .upsert_environment(spec("ml", &[]), ada.id)
+        .upsert_environment(spec("ml", &[]), ada.id, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["owner"]);
@@ -531,7 +578,11 @@ async fn person_budgets_name_a_user() {
     let (store, _) = common::store().await;
     let ada = signed_in(&store, &github("gh|ada", "ada@example.com", &["eng"])).await;
     store
-        .upsert_environment(spec("data-team", &["github/eng"]), ada.id)
+        .upsert_environment(
+            spec("data-team", &["github/eng"]),
+            ada.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (key, _) = store
@@ -595,12 +646,16 @@ async fn offboarding_hands_over_revokes_and_ends() {
     let bob = signed_in(&store, &github("gh|bob", "bob@example.com", &["eng"])).await;
     for name in ["data-team", "ml"] {
         store
-            .upsert_environment(spec(name, &["github/eng"]), ada.id)
+            .upsert_environment(spec(name, &["github/eng"]), ada.id, &AuditContext::system())
             .await
             .unwrap();
     }
     store
-        .upsert_environment(spec("ops", &["github/eng"]), bob.id)
+        .upsert_environment(
+            spec("ops", &["github/eng"]),
+            bob.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let data = env("data-team");
@@ -618,7 +673,10 @@ async fn offboarding_hands_over_revokes_and_ends() {
     );
 
     let mut rx = store.listen().await.unwrap();
-    let out = store.offboard(&ada.id, Some(bob.id), now()).await.unwrap();
+    let out = store
+        .offboard(&ada.id, Some(bob.id), now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(out.dex_subject.as_deref(), Some("gh|ada"));
     assert_eq!(out.ended_sessions, 2);
     let mut revoked = out.revoked_keys.clone();
@@ -665,10 +723,15 @@ async fn offboarding_hands_over_revokes_and_ends() {
 
     // Someone who owns no environment needs no new owner.
     let carol = signed_in(&store, &github("gh|carol", "carol@example.com", &[])).await;
-    let out = store.offboard(&carol.id, None, now()).await.unwrap();
+    let out = store
+        .offboard(&carol.id, None, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!((out.ended_sessions, out.handed_over.len()), (0, 0));
     assert!(matches!(
-        store.offboard(&Uuid::nil(), Some(bob.id), now()).await,
+        store
+            .offboard(&Uuid::nil(), Some(bob.id), now(), &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -678,9 +741,16 @@ async fn offboarding_refuses_a_bad_new_owner() {
     let (store, _) = common::store().await;
     let ada = signed_in(&store, &github("gh|ada", "ada@example.com", &["eng"])).await;
     let carol = signed_in(&store, &github("gh|carol", "carol@example.com", &[])).await;
-    store.set_disabled(&carol.id, true, now()).await.unwrap();
     store
-        .upsert_environment(spec("data-team", &["github/eng"]), ada.id)
+        .set_disabled(&carol.id, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .upsert_environment(
+            spec("data-team", &["github/eng"]),
+            ada.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (key, _) = store
@@ -689,10 +759,16 @@ async fn offboarding_refuses_a_bad_new_owner() {
         .unwrap();
     let s = session(&store, ada.id).await;
 
-    let err = store.offboard(&ada.id, None, now()).await.unwrap_err();
+    let err = store
+        .offboard(&ada.id, None, now(), &AuditContext::system())
+        .await
+        .unwrap_err();
     assert!(message(err).contains("data-team"));
     for new_owner in [None, Some(ada.id), Some(Uuid::nil()), Some(carol.id)] {
-        let err = store.offboard(&ada.id, new_owner, now()).await.unwrap_err();
+        let err = store
+            .offboard(&ada.id, new_owner, now(), &AuditContext::system())
+            .await
+            .unwrap_err();
         assert_eq!(fields(err), ["new_owner"], "{new_owner:?}");
     }
     // Nothing changed.
@@ -735,7 +811,10 @@ async fn disabling_ends_sessions() {
     );
 
     let mut rx = store.listen().await.unwrap();
-    store.set_disabled(&ada.id, true, now()).await.unwrap();
+    store
+        .set_disabled(&ada.id, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(ended(&store, a1).await.as_deref(), Some("disabled"));
     assert_eq!(ended(&store, a2).await.as_deref(), Some("disabled"));
     assert_eq!(ended(&store, b1).await, None);
@@ -746,23 +825,49 @@ async fn disabling_ends_sessions() {
     assert_eq!(seen, ["Sessions", "Users"].map(String::from).into());
 
     // Enabling again brings no session back.
-    store.set_disabled(&ada.id, false, now()).await.unwrap();
+    store
+        .set_disabled(&ada.id, false, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(ended(&store, a1).await.as_deref(), Some("disabled"));
 
-    assert!(store.end_session(&b1, "logout", now()).await.unwrap());
-    assert!(!store.end_session(&b1, "logout", now()).await.unwrap());
-    assert_eq!(ended(&store, b1).await.as_deref(), Some("logout"));
+    assert!(
+        store
+            .end_session(&b1, "revoked", now(), &AuditContext::system())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .end_session(&b1, "revoked", now(), &AuditContext::system())
+            .await
+            .unwrap()
+    );
+    assert_eq!(ended(&store, b1).await.as_deref(), Some("revoked"));
 
     // The people whose latest sign-in came through `github` can't be checked
     // there again: like a refusal, their sessions end, their Dex tokens go
     // and their keys are invalid until they sign in another way.
     let b2 = session(&store, bob.id).await;
-    store.save_dex_token(&sb, bob.id, "bob-dex").await.unwrap();
     store
-        .save_dex_token(&sb, local.id, "carol-dex")
+        .save_dex_token(&sb, bob.id, "bob-dex", None, now(), &AuditContext::system())
         .await
         .unwrap();
-    let n = store.connector_deleted("github", now()).await.unwrap();
+    store
+        .save_dex_token(
+            &sb,
+            local.id,
+            "carol-dex",
+            None,
+            now(),
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+    let n = store
+        .connector_deleted("github", now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(n, 1);
     assert_eq!(
         ended(&store, b2).await.as_deref(),
@@ -875,10 +980,17 @@ async fn auth_snapshot_lists_people() {
     let carol = signed_in(&store, &github("gh|carol", "carol@example.com", &[])).await;
     store.create_group(&group("data")).await.unwrap();
     store.add_member(&group("data"), &ada.id).await.unwrap();
-    store.set_disabled(&bob.id, true, now()).await.unwrap();
+    store
+        .set_disabled(&bob.id, true, now(), &AuditContext::system())
+        .await
+        .unwrap();
     store.set_admin(&carol.id, true).await.unwrap();
     store
-        .upsert_environment(spec("data-team", &["data"]), ada.id)
+        .upsert_environment(
+            spec("data-team", &["data"]),
+            ada.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let (key, _) = store
@@ -983,7 +1095,13 @@ async fn owned_skill(
         }),
     };
     store
-        .record_sync(sb, &source, record, now() + time::Duration::hours(1))
+        .record_sync(
+            sb,
+            &source,
+            record,
+            now() + time::Duration::hours(1),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     EntryKey {
@@ -1002,7 +1120,10 @@ async fn offboarding_hands_over_catalog_entries() {
     assert_eq!(store.get_entry(&key).await.unwrap().owner, ada.id);
 
     let mut rx = store.listen().await.unwrap();
-    let out = store.offboard(&ada.id, Some(bob.id), now()).await.unwrap();
+    let out = store
+        .offboard(&ada.id, Some(bob.id), now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(out.handed_over_entries, std::slice::from_ref(&key));
     assert!(out.handed_over.is_empty());
     assert_eq!(store.get_entry(&key).await.unwrap().owner, bob.id);
@@ -1020,10 +1141,16 @@ async fn offboarding_without_a_new_owner_is_refused_for_entry_owners() {
     let ada = signed_in(&store, &github("gh|ada", "ada@example.com", &["eng"])).await;
     let key = owned_skill(&store, &sb, ada.id).await;
 
-    let err = store.offboard(&ada.id, None, now()).await.unwrap_err();
+    let err = store
+        .offboard(&ada.id, None, now(), &AuditContext::system())
+        .await
+        .unwrap_err();
     let text = message(err);
     assert!(text.contains("skills/team/pdf"), "{text}");
-    let err = store.offboard(&ada.id, None, now()).await.unwrap_err();
+    let err = store
+        .offboard(&ada.id, None, now(), &AuditContext::system())
+        .await
+        .unwrap_err();
     assert_eq!(fields(err), ["new_owner"]);
     // Nothing changed.
     assert_eq!(store.user(&ada.id).await.unwrap().disabled_at, None);
@@ -1054,7 +1181,10 @@ async fn offboarding_hands_over_sources_and_git_mode() {
         .await
         .unwrap();
 
-    let err = store.offboard(&ada.id, None, now()).await.unwrap_err();
+    let err = store
+        .offboard(&ada.id, None, now(), &AuditContext::system())
+        .await
+        .unwrap_err();
     let text = message(err);
     // Git mode's own source is one ada added too.
     assert!(
@@ -1063,7 +1193,10 @@ async fn offboarding_hands_over_sources_and_git_mode() {
     );
     assert!(text.contains("Git mode"), "{text}");
 
-    let out = store.offboard(&ada.id, Some(bob.id), now()).await.unwrap();
+    let out = store
+        .offboard(&ada.id, Some(bob.id), now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         out.handed_over_sources,
         [SourceName::git_mode(), SourceName::parse("team").unwrap()]

@@ -11,6 +11,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::{EntryKey, FoundEntry, NewSource, SyncFound, SyncOutcome, SyncRecord, ToolDef};
 use serde_json::{Value, json};
@@ -99,6 +100,7 @@ async fn world() -> World {
                 }),
             },
             now + time::Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -646,12 +648,12 @@ async fn an_approval_past_a_keys_limits_is_recorded() {
         }
     }
     let writer = refused.expect("one approval is past the cap");
-    assert!(w.app.audit_rows().await.is_empty());
+    assert!(w.app.records_but_sessions().await.is_empty());
 
     let reply = w.decide(&w.owen.1, writer, "approve").await;
     assert_eq!(reply.status, 422, "{}", reply.text);
     assert_eq!(fields(&reply), ["tool"]);
-    let rows = w.app.audit_rows().await;
+    let rows = w.app.records_but_sessions().await;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let row = &rows[0];
     assert_eq!(row.event, "access.refused");

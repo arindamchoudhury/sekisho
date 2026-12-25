@@ -35,11 +35,14 @@ mod users;
 
 use std::fmt::Display;
 
-use axum::extract::{FromRequest, Request};
+use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router, middleware};
+use sekisho_auth::refusals::{api_context, audit_context};
+use sekisho_core::audit::AuditContext;
 use sekisho_store::{FieldError, StoreError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -47,7 +50,8 @@ use serde_json::json;
 
 use crate::app::AppState;
 use crate::auth::{
-    RefusedFor, require_admin, require_gateway, require_person_or_key, require_user,
+    Caller, RefusedFor, person, require_admin, require_gateway, require_person_or_key,
+    require_user, session_credential,
 };
 
 pub(crate) fn router(state: AppState) -> Router {
@@ -360,6 +364,29 @@ impl IntoResponse for ApiError {
             );
         }
         response
+    }
+}
+
+/// Who acts, for what a handler's change records (D358): the signed-in person
+/// the check in front let through, with their session. It works only on the
+/// routes that check a person.
+impl FromRequestParts<AppState> for AuditContext {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let Some(caller) = parts.extensions.get::<Caller>() else {
+            tracing::error!("a handler that records who acts isn't behind a sign-in check");
+            return Err(ApiError::Internal);
+        };
+        let context = api_context(
+            &parts.headers,
+            &parts.extensions,
+            state.trusted_proxies(),
+            "api",
+        );
+        let mut acting = audit_context(person(&caller.user), &context);
+        acting.credential = Some(session_credential(caller.session));
+        Ok(acting)
     }
 }
 

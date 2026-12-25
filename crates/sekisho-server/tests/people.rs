@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use common::*;
 use sekisho_auth::dex::DexError;
+use sekisho_core::audit::AuditContext;
 use sekisho_testkit::FakeDex;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -389,7 +390,12 @@ async fn environment_owner_defaults_to_the_creator() {
     for owner in [Uuid::from_u128(7), {
         let (lee, _) = app.sign_in("lee@example.com", &[]).await;
         app.store
-            .set_disabled(&lee, true, time::OffsetDateTime::now_utc())
+            .set_disabled(
+                &lee,
+                true,
+                time::OffsetDateTime::now_utc(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         lee
@@ -1243,12 +1249,22 @@ async fn an_agent_key_follows_its_creators_standing_in_the_server_too() {
     assert_eq!((spend().await, state().await), (200, json!("active")));
     // The creator is disabled.
     app.store
-        .set_disabled(&ada, true, time::OffsetDateTime::now_utc())
+        .set_disabled(
+            &ada,
+            true,
+            time::OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!((spend().await, state().await), (401, json!("invalid")));
     app.store
-        .set_disabled(&ada, false, time::OffsetDateTime::now_utc())
+        .set_disabled(
+            &ada,
+            false,
+            time::OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!((spend().await, state().await), (200, json!("active")));
@@ -1286,4 +1302,105 @@ async fn an_agent_key_follows_its_creators_standing_in_the_server_too() {
         .unwrap();
     let by_admin = app.by(&root_token, "GET", "/api/v1/me/spend", None).await;
     assert_eq!(by_admin.status, 200, "{}", by_admin.text);
+}
+
+/// Whoever ends someone's session is the record's actor, with the session
+/// they did it from; the person whose session it was is its target.
+#[tokio::test]
+async fn sessions_admins_end_name_the_admin_and_the_person() {
+    let app = app().await;
+    let session = app.session_of(app.owner).await;
+    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
+    let (bo, _) = app.sign_in("bo@example.com", &["eng"]).await;
+    let made = app
+        .admin(
+            "POST",
+            "/api/v1/local-accounts",
+            Some(json!({ "email": "lee@example.com", "name": "Lee" })),
+        )
+        .await;
+    let lee: Uuid = made.body["user"]["id"].as_str().unwrap().parse().unwrap();
+    sekisho_testkit::people::session_token(&app.store, &app.sb, ISSUER, lee).await;
+    let ended = [
+        ("disabled", ada, "ada@example.com"),
+        ("offboarded", bo, "bo@example.com"),
+        ("password_reset", lee, "lee@example.com"),
+    ];
+    let mut sessions = Vec::new();
+    for (_, user, _) in ended {
+        sessions.push(app.session_of(user).await);
+    }
+    for (method, path, body) in [
+        (
+            "PATCH",
+            format!("/api/v1/users/{ada}"),
+            Some(json!({ "disabled": true })),
+        ),
+        (
+            "POST",
+            format!("/api/v1/users/{bo}/offboard"),
+            Some(json!({})),
+        ),
+        ("POST", format!("/api/v1/local-accounts/{lee}/reset"), None),
+    ] {
+        let r = app.admin(method, &path, body).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.text);
+    }
+
+    let rows = app.events("session.ended").await;
+    assert_eq!(rows.len(), 3, "{rows:#?}");
+    for ((row, (reason, user, email)), theirs) in rows.iter().zip(ended).zip(&sessions) {
+        assert_eq!(row.reason.as_deref(), Some(reason));
+        assert_eq!(row.actor_kind, "person");
+        assert_eq!(row.actor_id, Some(app.owner));
+        assert_eq!(row.actor_name.as_deref(), Some("admin@example.com"));
+        assert_eq!(row.credential_kind.as_deref(), Some("session"));
+        assert_eq!(row.credential_id.as_ref(), Some(&session));
+        assert_eq!(row.client_address.as_deref(), Some("127.0.0.1"));
+        assert_eq!(row.target_kind.as_deref(), Some("person"));
+        assert_eq!(row.target_id, Some(user.to_string()));
+        assert_eq!(row.target_name.as_deref(), Some(email));
+        assert!(row.details.contains(theirs), "{}", row.details);
+    }
+
+    // The hourly purge acts for nobody.
+    let later = time::OffsetDateTime::now_utc() + time::Duration::days(31);
+    app.store.ensure_partitions(later).await.unwrap();
+    app.store
+        .purge_sign_in_records(later, &AuditContext::system())
+        .await
+        .unwrap();
+    let rows = app.events("session.ended").await;
+    assert_eq!(rows.len(), 4, "{rows:#?}");
+    let idle = rows.last().unwrap();
+    assert_eq!(idle.reason.as_deref(), Some("idle"));
+    assert_eq!(idle.actor_kind, "system");
+    assert_eq!(idle.credential_id, None);
+    assert_eq!(idle.target_id, Some(app.owner.to_string()));
+}
+
+#[tokio::test]
+async fn deleting_a_connector_ends_its_sessions_as_that_admin() {
+    let app = app().await;
+    let saved = app
+        .admin(
+            "PUT",
+            "/api/v1/connectors/gitlab",
+            Some(json!({ "type": "gitlab", "name": "GitLab", "config": {} })),
+        )
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.text);
+    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
+    sqlx::query("update users set dex_connector = 'gitlab' where id = $1")
+        .bind(ada)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let gone = app.admin("DELETE", "/api/v1/connectors/gitlab", None).await;
+    assert_eq!(gone.status, 204, "{}", gone.text);
+    let rows = app.events("session.ended").await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].reason.as_deref(), Some("connector_deleted"));
+    assert_eq!(rows[0].actor_id, Some(app.owner));
+    assert_eq!(rows[0].target_id, Some(ada.to_string()));
 }

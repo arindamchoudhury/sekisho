@@ -1,5 +1,6 @@
 //! People for tests, signed in as Dex would sign them in.
 
+use sekisho_core::audit::AuditContext;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token::{ACCESS_TOKEN_LIFETIME, AUDIENCE, SessionClaims, issue};
 use sekisho_store::{SignIn, SignInOutcome, Store};
@@ -85,7 +86,7 @@ pub async fn session_token_at(
         .expect("read the signing key")
         .expect("a signing key that signs at `now`");
     let (session, _refresh) = store
-        .create_session(user, CLIENT, now)
+        .create_session(user, CLIENT, now, &AuditContext::system())
         .await
         .expect("a session");
     let claims = SessionClaims {

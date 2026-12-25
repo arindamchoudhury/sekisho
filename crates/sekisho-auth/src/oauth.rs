@@ -14,15 +14,16 @@ use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{RawQuery, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use sekisho_core::audit::{Actor, AuditContext};
 use sekisho_core::keys::{hash_secret, random_secret, verify_secret};
 use sekisho_core::routes::parse_mcp_resource;
 use sekisho_store::{
     AUTH_REQUEST_LIFETIME, AuthFlow, AuthRequest, CodeGrant, NewAuthRequest, NewConsent,
-    SignInOutcome, StoreError,
+    SignInOutcome, SignedInVia, StoreError,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -35,6 +36,7 @@ use crate::AuthState;
 use crate::clients::{self, AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN, TOKEN_EXCHANGE};
 use crate::connect;
 use crate::dex::{DEX_TIMEOUT, DexError};
+use crate::refusals::{sign_in_failed, visitor};
 use crate::revalidate::sign_in_of;
 use crate::{consent, device, pages};
 
@@ -415,6 +417,17 @@ impl<'a> DexAnswer<'a> {
     }
 }
 
+impl DexAnswer<'_> {
+    /// Why nobody signed in, for the record; none when there is a code.
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Code(_) => None,
+            Self::Refused => Some("idp_refused"),
+            Self::Unavailable | Self::Failed => Some("unavailable"),
+        }
+    }
+}
+
 /// Whether this browser holds the cookie the sign-in with this `nonce` set.
 fn bound(headers: &HeaderMap, cookie: &str, nonce: &str) -> bool {
     let Some(binding) = pages::cookie(headers, cookie) else {
@@ -434,6 +447,7 @@ fn bound(headers: &HeaderMap, cookie: &str, nonce: &str) -> bool {
 pub(crate) async fn callback(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    extensions: Extensions,
     RawQuery(query): RawQuery,
 ) -> Response {
     let Ok(params) = Params::parse(query.unwrap_or_default().as_bytes()) else {
@@ -442,6 +456,7 @@ pub(crate) async fn callback(
     let Some(dex_state) = params.get("state") else {
         return bad_request("The answer from the sign-in page was incomplete. Start again.");
     };
+    let ctx = visitor(&state, &headers, &extensions);
     // Taken first: a forwarded link is used up whoever follows it.
     let request = match state
         .store
@@ -450,6 +465,7 @@ pub(crate) async fn callback(
     {
         Ok(Some(request)) => request,
         Ok(None) => {
+            sign_in_failed(&state, "expired", None, &ctx);
             return bad_request(
                 "This sign-in has expired or was already used. Start again from your application.",
             );
@@ -464,12 +480,21 @@ pub(crate) async fn callback(
         }
     };
     let cookie = binding_cookie(&state, dex_state);
-    let mut response = finish(&state, &headers, &cookie, &params, request).await;
+    let mut response = finish(&state, &headers, &cookie, &params, request, ctx).await;
     response.headers_mut().append(
         header::SET_COOKIE,
         pages::set_cookie(&cookie, "", "Lax", 0, state.https()),
     );
     response
+}
+
+/// The flow a sign-in is for, as its record says it.
+fn flow_name(flow: &AuthFlow) -> &'static str {
+    match flow {
+        AuthFlow::Code { .. } => "code",
+        AuthFlow::Device(_) => "device",
+        AuthFlow::Connect { .. } => "connect",
+    }
 }
 
 /// The rest of the callback, once the sign-in request is taken.
@@ -479,8 +504,12 @@ async fn finish(
     cookie: &str,
     params: &Params,
     request: AuthRequest,
+    ctx: AuditContext,
 ) -> Response {
+    let flow = flow_name(&request.flow);
     if !bound(headers, cookie, &request.nonce) {
+        let of = Some((flow, Some(request.client_id.as_str())));
+        sign_in_failed(state, "other_browser", of, &ctx);
         warn!(client = %request.client_id, "a sign-in came back to a browser that didn't start it");
         return bad_request(
             "This sign-in was started in another browser, or its link was forwarded. Start \
@@ -488,6 +517,13 @@ async fn finish(
         );
     }
     let answer = DexAnswer::of(params);
+    // A device's refusal is recorded with the device it denies.
+    if !matches!(request.flow, AuthFlow::Device(_))
+        && let Some(reason) = answer.refusal()
+    {
+        let of = Some((flow, Some(request.client_id.as_str())));
+        sign_in_failed(state, reason, of, &ctx);
+    }
     let (redirect_uri, client_state, code_challenge, resource) = match request.flow {
         AuthFlow::Code {
             redirect_uri,
@@ -496,7 +532,15 @@ async fn finish(
             resource,
         } => (redirect_uri, client_state, code_challenge, resource),
         AuthFlow::Device(found) => {
-            return device::finish(state, answer, request.dex_verifier, request.nonce, found).await;
+            return device::finish(
+                state,
+                answer,
+                request.dex_verifier,
+                request.nonce,
+                found,
+                ctx,
+            )
+            .await;
         }
         AuthFlow::Connect { link, consent } => {
             let DexAnswer::Code(code) = answer else {
@@ -506,9 +550,17 @@ async fn finish(
             let (verifier, nonce) = (request.dex_verifier, request.nonce);
             // On its own task, so the Dex token it replaces is kept.
             let task = tokio::spawn(async move {
-                match finish_sign_in(&state, &code, &verifier, &nonce).await {
-                    Ok(user) => connect::signed_in(&state, &headers, user, link, consent).await,
-                    Err(_) => bad_request("The sign-in didn't finish. Open the link again."),
+                let client_id = request.client_id.as_str();
+                let via = Some(SignedInVia { flow, client_id });
+                match finish_sign_in(&state, &code, &verifier, &nonce, via, &ctx).await {
+                    Ok(person) => {
+                        let (user, ctx) = (person.user, person.ctx);
+                        connect::signed_in(&state, &headers, user, link, consent, ctx).await
+                    }
+                    Err(failed) => {
+                        failed.record(&state, flow, client_id);
+                        bad_request("The sign-in didn't finish. Open the link again.")
+                    }
                 }
             });
             return task
@@ -533,7 +585,17 @@ async fn finish(
         let (dex_verifier, nonce) = (request.dex_verifier, request.nonce);
         let client_state = client_state.clone();
         tokio::spawn(async move {
-            let user = finish_sign_in(&state, &dex_code, &dex_verifier, &nonce).await?;
+            let via = Some(SignedInVia {
+                flow,
+                client_id: &client_id,
+            });
+            let user = finish_sign_in(&state, &dex_code, &dex_verifier, &nonce, via, &ctx)
+                .await
+                .map_err(|failed| {
+                    failed.record(&state, flow, &client_id);
+                    failed.error
+                })?
+                .user;
             // An MCP client's code comes only after the person approves it.
             if let Some(resource) = resource {
                 let client = match clients::resolve(&state, &client_id).await {
@@ -592,16 +654,47 @@ async fn finish(
     }
 }
 
-/// Exchanges Dex's code, and records the person and their Dex token. `Err`
-/// is the OAuth error for the client. Run it on a task the browser can't
-/// cancel: Dex has replaced the person's refresh token by the time it
-/// answers.
+/// Who signed in, and the visit as theirs.
+pub(crate) struct SignedInPerson {
+    pub user: Uuid,
+    pub ctx: AuditContext,
+}
+
+/// Why nobody signed in.
+pub(crate) struct SignInFailed {
+    /// The OAuth error for the client.
+    pub error: &'static str,
+    /// The audit record's; none for Sekisho's own failure.
+    pub reason: Option<&'static str>,
+    /// The visit, by the person where Dex named one.
+    pub ctx: Box<AuditContext>,
+}
+
+impl SignInFailed {
+    pub fn record(&self, state: &AuthState, flow: &'static str, client_id: &str) {
+        if let Some(reason) = self.reason {
+            sign_in_failed(state, reason, Some((flow, Some(client_id))), &self.ctx);
+        }
+    }
+}
+
+/// Exchanges Dex's code, and records the person and their Dex token, and with
+/// `via` that they signed in. A failure is the caller's to record. Run it on
+/// a task the browser can't cancel: Dex has replaced the person's refresh
+/// token by the time it answers.
 pub(crate) async fn finish_sign_in(
     state: &AuthState,
     dex_code: &str,
     dex_verifier: &str,
     nonce: &str,
-) -> Result<Uuid, &'static str> {
+    via: Option<SignedInVia<'_>>,
+    ctx: &AuditContext,
+) -> Result<SignedInPerson, SignInFailed> {
+    let failed = |error, reason| SignInFailed {
+        error,
+        reason,
+        ctx: Box::new(ctx.clone()),
+    };
     let identity = match timeout(
         DEX_TIMEOUT,
         state.dex.sign_in(dex_code, dex_verifier, nonce),
@@ -611,47 +704,51 @@ pub(crate) async fn finish_sign_in(
         Ok(Ok(identity)) => identity,
         Ok(Err(e @ (DexError::Refused(_) | DexError::Invalid(_)))) => {
             warn!(error = %e, "Dex's sign-in was refused");
-            return Err("access_denied");
+            return Err(failed("access_denied", Some("idp_refused")));
         }
         Ok(Err(e @ (DexError::Unavailable(_) | DexError::Unreachable(_)))) => {
             warn!(error = %e, "Dex couldn't finish a sign-in");
-            return Err("temporarily_unavailable");
+            return Err(failed("temporarily_unavailable", Some("unavailable")));
         }
         Err(_) => {
             warn!("Dex didn't finish a sign-in within {DEX_TIMEOUT:?}");
-            return Err("temporarily_unavailable");
+            return Err(failed("temporarily_unavailable", Some("unavailable")));
         }
     };
     let Some(dex_token) = identity.refresh_token.as_deref() else {
         warn!("Dex signed someone in without a refresh token");
-        return Err("access_denied");
+        return Err(failed("access_denied", Some("idp_refused")));
     };
     let now = state.now();
     let user = match state.store.sign_in(&sign_in_of(&identity), now).await {
         Ok(SignInOutcome::User(user)) => user,
-        Ok(SignInOutcome::Disabled) => {
+        Ok(SignInOutcome::Disabled { user, email }) => {
             info!("a disabled user tried to sign in");
-            return Err("access_denied");
+            return Err(SignInFailed {
+                ctx: Box::new(ctx.acting(Actor::person(user, email), None)),
+                ..failed("access_denied", Some("user_disabled"))
+            });
         }
         Ok(SignInOutcome::UnknownLocalAccount) => {
             info!("Dex signed in a local account Sekisho doesn't know");
-            return Err("access_denied");
+            return Err(failed("access_denied", Some("unknown_account")));
         }
         Err(e) => {
             error!(error = %e, "couldn't record a sign-in");
-            return Err("server_error");
+            return Err(failed("server_error", None));
         }
     };
+    let ctx = ctx.acting(Actor::person(user.id, user.email), None);
     if let Err(e) = state
         .store
-        .save_dex_token(&state.secret_box, user.id, dex_token)
+        .save_dex_token(&state.secret_box, user.id, dex_token, via, now, &ctx)
         .await
     {
         error!(user = %user.id, error = %e, "couldn't keep the Dex token of a sign-in");
-        return Err("server_error");
+        return Err(failed("server_error", None));
     }
     info!(user = %user.id, "signed in at Dex");
-    Ok(user.id)
+    Ok(SignedInPerson { user: user.id, ctx })
 }
 
 #[cfg(test)]

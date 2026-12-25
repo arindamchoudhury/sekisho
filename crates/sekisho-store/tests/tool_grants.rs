@@ -11,6 +11,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::key_limits::MAX_TOOLS_HEADER;
 use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName};
@@ -150,6 +151,7 @@ async fn sync(w: &TestStore, sb: &SecretBox, source: &str, commit: &str, entries
             }),
         },
         now + Duration::HOUR,
+        &AuditContext::system(),
     )
     .await
     .unwrap();
@@ -229,6 +231,7 @@ async fn world() -> World {
                 ..EnvironmentSpec::new(env())
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -606,7 +609,11 @@ async fn an_a2a_grant_is_for_the_revision_approved() {
     )
     .await;
     w.store
-        .apply_source(&SourceName::parse("tools").unwrap(), now())
+        .apply_source(
+            &SourceName::parse("tools").unwrap(),
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(!w.store.tool_access().await.unwrap().may_call(w.bot.id, id));
@@ -642,7 +649,11 @@ async fn an_a2a_grant_is_for_the_revision_approved() {
         )
         .await;
         w.store
-            .apply_source(&SourceName::parse("tools").unwrap(), now())
+            .apply_source(
+                &SourceName::parse("tools").unwrap(),
+                now(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -817,7 +828,10 @@ async fn grants_and_tools_are_removed_with_the_entry() {
         .unwrap();
     assert_eq!(w.store.grants(&w.bot.name).await.unwrap().len(), 1);
     w.store
-        .delete_source(&SourceName::parse("scrap").unwrap())
+        .delete_source(
+            &SourceName::parse("scrap").unwrap(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(w.store.grants(&w.bot.name).await.unwrap().is_empty());
@@ -1062,7 +1076,11 @@ async fn only_servers_an_environment_uses_are_probed() {
     )
     .await;
     w.store
-        .apply_source(&SourceName::parse("tools").unwrap(), now())
+        .apply_source(
+            &SourceName::parse("tools").unwrap(),
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let due = w

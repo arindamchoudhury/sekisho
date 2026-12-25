@@ -9,6 +9,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::{EnvKeyId, hash_secret};
 use sekisho_core::names::EnvName;
 use sekisho_core::secret_box::SecretBox;
@@ -182,6 +183,7 @@ async fn world_with(open_sign_in: ServerSignIn) -> World {
                 }),
             },
             now + time::Duration::HOUR,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -201,6 +203,7 @@ async fn world_with(open_sign_in: ServerSignIn) -> World {
                 ..EnvironmentSpec::new(EnvName::parse("data-team").unwrap())
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap()
@@ -632,7 +635,7 @@ async fn anyone_else_using_a_session_id_gets_not_found() {
     assert_eq!(reply.status, 404);
     assert!(next(&mut out).await.is_none(), "the guard ends the stream");
     w.audit.flush().await;
-    let rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_sessions(w.store.pool()).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].event, "access.refused");
     assert_eq!(rows[0].reason.as_deref(), Some("wrong_person"));
@@ -675,7 +678,7 @@ async fn a_repeated_session_id_is_recorded() {
     assert_eq!(reply.status, 404);
     assert!(next(&mut out).await.is_none(), "the guard ends the stream");
     w.audit.flush().await;
-    let rows = sekisho_testkit::audit::rows(w.store.pool()).await;
+    let rows = sekisho_testkit::audit::rows_but_sessions(w.store.pool()).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].event, "access.refused");
     assert_eq!(rows[0].reason.as_deref(), Some("invalid_request"));
@@ -1019,7 +1022,12 @@ async fn an_idle_stream_ends_when_its_session_ends_or_its_person_is_disabled() {
     w.cache.reload(&w.store).await.unwrap();
     let (_tx, mut out) = idle_stream(&w, &format!("Bearer {token}")).await;
     w.store
-        .end_session(&session, "logout", OffsetDateTime::now_utc())
+        .end_session(
+            &session,
+            "revoked",
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(ended(&mut out).await.status, 403);
@@ -1028,7 +1036,12 @@ async fn an_idle_stream_ends_when_its_session_ends_or_its_person_is_disabled() {
     let auth = session_of(&w, cy).await;
     let (_tx, mut out) = idle_stream(&w, &auth).await;
     w.store
-        .set_disabled(&cy, true, OffsetDateTime::now_utc())
+        .set_disabled(
+            &cy,
+            true,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(ended(&mut out).await.status, 403);
@@ -1037,7 +1050,7 @@ async fn an_idle_stream_ends_when_its_session_ends_or_its_person_is_disabled() {
 /// Each row's reason and count, oldest first.
 async fn reasons(w: &World) -> Vec<(String, i32)> {
     w.audit.flush().await;
-    sekisho_testkit::audit::rows(w.store.pool())
+    sekisho_testkit::audit::rows_but_sessions(w.store.pool())
         .await
         .into_iter()
         .map(|r| (r.reason.unwrap_or_default(), r.count))
@@ -1085,7 +1098,9 @@ async fn a_call_to_a_quarantined_server_is_recorded_and_left_to_the_gateway() {
     assert_eq!(answers[0], answers[2]);
 
     assert_eq!(reasons(&w).await, [("server_quarantined".into(), 1)]);
-    let row = sekisho_testkit::audit::rows(w.store.pool()).await.remove(0);
+    let row = sekisho_testkit::audit::rows_but_sessions(w.store.pool())
+        .await
+        .remove(0);
     assert_eq!(row.event, "access.refused");
     assert_eq!(row.actor_id, Some(w.alice));
     assert_eq!(row.credential_id.as_deref(), Some(w.key.as_str()));
@@ -1118,7 +1133,9 @@ async fn an_idle_stream_cut_by_a_quarantine_is_recorded() {
     quarantine(&w, "quar").await;
     assert_eq!(ended(&mut idle).await.status, 403);
     assert_eq!(reasons(&w).await, [("server_quarantined".into(), 1)]);
-    let row = sekisho_testkit::audit::rows(w.store.pool()).await.remove(0);
+    let row = sekisho_testkit::audit::rows_but_sessions(w.store.pool())
+        .await
+        .remove(0);
     assert_eq!(row.event, "access.refused");
     assert_eq!(row.actor_id, Some(w.alice));
     assert_eq!(row.route.as_deref(), Some("mcp"));
@@ -1153,6 +1170,7 @@ async fn unlist(w: &World, name: &str) {
                 ..EnvironmentSpec::new(env())
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1455,6 +1473,7 @@ async fn an_unrelated_change_ends_no_stream() {
         .upsert_environment(
             EnvironmentSpec::new(EnvName::parse("elsewhere").unwrap()),
             ben,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -2978,7 +2997,7 @@ async fn a_tool_call_sekisho_cuts_is_unknown() {
     assert_eq!(outcome(&row), ("unknown", None));
     assert_eq!(row.target_name.as_deref(), Some("quar"));
     // The refusal is under the same ID.
-    let refused = sekisho_testkit::audit::rows(w.store.pool()).await;
+    let refused = sekisho_testkit::audit::rows_but_sessions(w.store.pool()).await;
     assert_eq!(refused[0].request_id, row.request_id);
 
     // A result Sekisho didn't pass on: it asked for a URL to be opened.
@@ -3143,7 +3162,7 @@ async fn a_tool_a_key_leaves_out_is_recorded_as_refused() {
             .collect::<Vec<_>>()
     };
     w.audit.flush().await;
-    let refusals = refused(sekisho_testkit::audit::rows(w.store.pool()).await);
+    let refusals = refused(sekisho_testkit::audit::rows_but_sessions(w.store.pool()).await);
     assert_eq!(refusals.len(), 1, "{refusals:?}");
     assert_eq!(refusals[0].count, 2);
     assert_eq!(refusals[0].reason.as_deref(), Some("tool_not_granted"));
@@ -3173,7 +3192,7 @@ async fn a_tool_a_key_leaves_out_is_recorded_as_refused() {
     next(&mut out).await.unwrap();
     close(tx, out).await;
     w.audit.flush().await;
-    let refusals = refused(sekisho_testkit::audit::rows(w.store.pool()).await);
+    let refusals = refused(sekisho_testkit::audit::rows_but_sessions(w.store.pool()).await);
     assert_eq!(refusals.iter().map(|r| r.count).sum::<i32>(), 2);
     let rows = calls(&w).await;
     let served = rows
@@ -3203,7 +3222,10 @@ async fn an_agents_tool_call_names_its_grant_and_the_tools_definition() {
         .unwrap();
     let mut spec = w.store.get_environment(&env()).await.unwrap().spec;
     spec.access_groups.push("bots".into());
-    w.store.upsert_environment(spec, admin).await.unwrap();
+    w.store
+        .upsert_environment(spec, admin, &AuditContext::system())
+        .await
+        .unwrap();
 
     let open_server = EntryKey {
         source: SourceName::parse("tools").unwrap(),

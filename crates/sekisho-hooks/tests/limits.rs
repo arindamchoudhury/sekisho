@@ -13,6 +13,7 @@ use sekisho_catalog::model::{
 };
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::key_limits::{MAX_TOOLS_HEADER, Reach, Reachable, Tools, reach, tools_header};
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
@@ -250,6 +251,7 @@ async fn catalog(w: &World, source: &str, entries: Vec<FoundEntry>) {
                 }),
             },
             now + time::Duration::HOUR,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -279,6 +281,7 @@ async fn list(w: &World, servers: &[(&str, Option<&[&str]>)], agents: &[&str]) {
                 ..EnvironmentSpec::new(env())
             },
             w.admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

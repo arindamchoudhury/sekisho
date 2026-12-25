@@ -10,6 +10,7 @@ use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, GitRef, SourceUrl};
 use sekisho_catalog::tree::TreeFile;
 use sekisho_core::agents::{AccessGrant, AgentLevel, Subject};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_core::secret_box::SecretBox;
 use sekisho_store::{
@@ -141,6 +142,7 @@ async fn catalog(
             &SourceName::parse(source).unwrap(),
             record,
             now() + Duration::hours(1),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -418,12 +420,16 @@ async fn an_agent_cannot_own_an_environment_entry_or_source() {
         ..EnvironmentSpec::new(env(n))
     };
     let err = store
-        .upsert_environment(spec("by-owner", Some(agent.id)), admin)
+        .upsert_environment(
+            spec("by-owner", Some(agent.id)),
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["owner"]);
     let err = store
-        .create_environment(spec("by-actor", None), agent.id)
+        .create_environment(spec("by-actor", None), agent.id, &AuditContext::system())
         .await
         .unwrap_err();
     assert!(mentions_agent(err));
@@ -433,13 +439,18 @@ async fn an_agent_cannot_own_an_environment_entry_or_source() {
         .unwrap_err();
     assert_eq!(fields(err), ["owner"]);
     let err = store
-        .apply_git_environment(spec("by-git", None), "by-git.yaml", agent.id)
+        .apply_git_environment(
+            spec("by-git", None),
+            "by-git.yaml",
+            agent.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["owner"]);
     assert!(store.list_environments().await.unwrap().is_empty());
     store
-        .upsert_environment(spec("mine", None), admin)
+        .upsert_environment(spec("mine", None), admin, &AuditContext::system())
         .await
         .unwrap();
     let err = store
@@ -453,7 +464,7 @@ async fn an_agent_cannot_own_an_environment_entry_or_source() {
     );
     // Saving it again with the agent as owner is refused the same.
     let err = store
-        .upsert_environment(spec("mine", Some(agent.id)), admin)
+        .upsert_environment(spec("mine", Some(agent.id)), admin, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["owner"]);
@@ -488,11 +499,11 @@ async fn an_agent_cannot_own_an_environment_entry_or_source() {
     // Offboarding hands a person's things to a person.
     let leaver = common::person(&store, "leaver@example.com", &["eng"]).await;
     store
-        .upsert_environment(spec("theirs", Some(leaver)), admin)
+        .upsert_environment(spec("theirs", Some(leaver)), admin, &AuditContext::system())
         .await
         .unwrap();
     let err = store
-        .offboard(&leaver, Some(agent.id), now())
+        .offboard(&leaver, Some(agent.id), now(), &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["new_owner"]);
@@ -505,7 +516,7 @@ async fn an_agent_cannot_own_an_environment_entry_or_source() {
     // Even with nothing to hand over, an agent is no one's new owner.
     let idle = common::person(&store, "idle@example.com", &[]).await;
     let err = store
-        .offboard(&idle, Some(agent.id), now())
+        .offboard(&idle, Some(agent.id), now(), &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["new_owner"]);
@@ -778,7 +789,10 @@ async fn disabling_an_agent_is_not_offboarding_it() {
     let agent = make(&store, "bot", admin).await;
 
     // Offboarding is for people: it names new owners and ends sessions.
-    let err = store.offboard(&agent.id, None, now()).await.unwrap_err();
+    let err = store
+        .offboard(&agent.id, None, now(), &AuditContext::system())
+        .await
+        .unwrap_err();
     assert_eq!(fields(err), ["user"]);
     let still = store.agent(&name("bot")).await.unwrap();
     assert!(!still.disabled);
@@ -892,7 +906,10 @@ async fn a_source_holding_an_agents_address_cannot_be_deleted() {
     // Deleting the source would open the entry to anyone its environments
     // admit, should the source come back unlinked.
     let err = store
-        .delete_source(&SourceName::parse("agents").unwrap())
+        .delete_source(
+            &SourceName::parse("agents").unwrap(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -901,7 +918,10 @@ async fn a_source_holding_an_agents_address_cannot_be_deleted() {
     );
     store.set_agent_link(&name("bot"), None).await.unwrap();
     store
-        .delete_source(&SourceName::parse("agents").unwrap())
+        .delete_source(
+            &SourceName::parse("agents").unwrap(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 }
