@@ -354,8 +354,9 @@ flowchart LR
 
 - **[agentgateway](https://github.com/agentgateway/agentgateway)** carries all
   traffic. Sekisho configures it, and answers its external authorisation,
-  rate-limit and response-processing calls for every request. Sekisho never
-  forks or patches it.
+  rate-limit and response-processing calls for every request. Sekisho runs a
+  [patched fork](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1):
+  agentgateway v1.8.1 with three fixes.
 - **The Sekisho server** (Rust) holds environments, keys, budgets and catalogs
   in PostgreSQL. It is the OAuth 2.1 server for its CLI, UI and MCP clients,
   and receives agentgateway's traces for the audit. It can run as several
