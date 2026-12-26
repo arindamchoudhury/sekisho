@@ -1240,3 +1240,11 @@ needed.
   12 passed three times side by side, and the Git mode test six times
   alone. The Codex 402 docs note was already right since `3be0e50`;
   unpriced models are plan 6b's; connector deletions stay unretried.
+
+- **2026-12-26, plan 6 Task 10 revised before building:** a review of its
+  text against `67b5c15` found 5 important gaps: applying a source and
+  changing an entry's owner had no event, two model events had no writer, an
+  environment's earlier state was read without its lock (and its access
+  groups could be cut from the record), and Git mode was turned on in two
+  transactions. Task 10 rewritten, Task 11 matched, D378 extended (our
+  call). No code changed.

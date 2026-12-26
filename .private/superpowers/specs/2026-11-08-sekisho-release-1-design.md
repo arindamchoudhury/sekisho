@@ -2891,6 +2891,23 @@ migrations **(our call** on the libraries).
     again is recorded again, so a retry after a database failure is.
     The use of an agent's key, of a delegated token and of an agent is in
     the call records, so its log lines drop to `debug`.
+    **Providers, environments, catalogs and settings (our call, 2026-12-26,
+    D378):** the state before is read under the lock the change is made
+    under. A secret that is given (a provider's key, a source's token, a
+    registry's password, an MCP client's secret, an agent's credential) is
+    always recorded as replaced: Sekisho doesn't compare it with the one it
+    has. A catalog sync is recorded only when it found something new, and a
+    failed one never, since its report says why; an apply, which is what
+    changes environments, always has a record of its own. A new owner of a
+    catalog entry is recorded. An environment's access groups have a record
+    of their own, with room for about 14 KiB of them; a longer list says it
+    was cut. Git mode has its own events instead of its source's, is turned on
+    in one transaction, and records each commit it applies; an environment
+    that commit left as it was has no record. Deleting an environment
+    records each of its keys not yet revoked as revoked (`no_environment`),
+    and names its budgets. The quarantine history kept before plan 6 is
+    copied once, at its original times, before the server listens (D177); it
+    doesn't say which revision was quarantined.
 - Prompt and response contents are not recorded in release 1.
 - Admins browse and filter by user, environment, key, model, coding tool,
   server, tool and time, and export CSV or JSON. Users see their own
@@ -4387,7 +4404,10 @@ Each joins the later item it extends, so it shares that item's design work:
   actor's address hidden from a person who is only the target (D376); admin
   changes recorded in types without secrets and with a size limit, none
   when nothing changed, one per person for a group's changes, and through
-  the writer for connectors (D378); how the absolute session lifetime is
+  the writer for connectors, with a replaced secret always recorded, a
+  sync only when it found something new, each apply, an environment's
+  access groups on their own, and the old quarantine history copied once
+  (D378); how the absolute session lifetime is
   built (D366); plan 6 is split into plan 6 and plan 6b (D367); the
   display currency's rate, rounding and labels (D368); the OTLP
   receiver's listeners, secret, limits and sampling (D369).
