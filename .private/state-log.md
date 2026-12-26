@@ -1228,3 +1228,15 @@ needed.
   `already_gone`, `people` and `sessions` (design 9.1, 9.11; D378). Built by
   the orchestrator, reviewed by an Opus agent: approved, minors fixed. WSL2:
   workspace 1984 passed, e2e people 14/14, audit 4/4. Committed as `1581a60`.
+
+- **2026-12-26, nothing goes upstream to agentgateway (the user):** the
+  project doesn't take AI-written issues or PRs, so the `stream_options`
+  draft (D298) is not posted and is no longer an open item.
+
+- **2026-12-26, small open items worked through:** the flaky tests fixed
+  (a forged token that always differs, `git_mode_applies_the_repository`
+  waits for the stored report, the gateway agent's and two Dex tests allow
+  for a slow machine). WSL2: `authz` 41, `git_mode` 11, `agent` 11 and `dex`
+  12 passed three times side by side, and the Git mode test six times
+  alone. The Codex 402 docs note was already right since `3be0e50`;
+  unpriced models are plan 6b's; connector deletions stay unretried.

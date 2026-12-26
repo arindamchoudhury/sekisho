@@ -1,7 +1,7 @@
 # Draft: agentgateway issue on `stream_options` (not posted)
 
-Drafted 2026-12-06 for D298. Awaiting the user's approval; the user posts
-it (their `gh` token can't create issues on agentgateway/agentgateway).
+Drafted 2026-12-06 for D298. **Will not be posted** (the user, 2026-12-26):
+agentgateway doesn't accept AI-written issues or PRs. Kept for its analysis.
 
 ---
 

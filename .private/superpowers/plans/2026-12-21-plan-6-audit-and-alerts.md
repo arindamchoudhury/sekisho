@@ -1470,9 +1470,9 @@ rest go.
   changes to people, keys, agents, budgets and sign-in, with before and
   after`.
 
-**Left as it is:** when Dex has deleted a connector and the database then
-fails, a second try gets 404, so the people who used it keep their sessions
-until their next check at Dex. Older than this task; in the ledger.
+**Fixed after it (`1581a60`):** when Dex had deleted a connector and the
+database then failed, a second try got 404, so the people who used it kept
+their sessions. Now it ends their access.
 
 **As built (2026-12-25):** by an Opus 5.6 agent, reviewed by another: 0
 Critical, 2 Important, fixed in one round. A connector change, and a setup
@@ -2073,8 +2073,7 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
 - [ ] **Step 4: Docs.** README: audit, alerts, traces and sessions
   described as they now work, linking `docs/audit.md` and
   `docs/alerts.md`; `docs/README.md` lists both; the "not yet proven end
-  to end" list is honest; `docs/budgets-and-spend.md`'s Codex 402 note is
-  corrected (it retries five times; known open item).
+  to end" list is honest.
 - [ ] **Step 5: The design's risks.** For each risk 9.11 and 9.6 name,
   and those below, write in the ledger whether it is answered and by
   which test. Then run `auditing-sekisho-docs` and fix what it reports.
