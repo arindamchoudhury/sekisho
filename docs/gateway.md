@@ -135,7 +135,7 @@ the changes below show on the next request.
 |---|---|---|
 | 401 | `session_ended` | The person's session has ended, or they are disabled or gone |
 | 401 | `invalid_token` | The token isn't one Sekisho signed, is unsigned, or its agent no longer exists |
-| 401 | `token_expired` | An hour has passed: ask again |
+| 401 | `token_expired` | The token's time is up. It lasts an hour at most, and never past the person's session: ask again, or sign in first if [the session's time is up](people-and-sign-in.md#how-long-a-session-lasts) too |
 | 403 | `wrong_environment` | The route is another environment's |
 | 403 | `delegation_refused` | The person no longer holds Run on the agent, the person or the agent may no longer use the environment, or the agent is disabled |
 
@@ -348,9 +348,11 @@ agent changes no gateway config. [A2A agents](a2a-agents.md) has every case.
 
 Sekisho checks a request when it starts, and keeps watching its stream: a
 key that is revoked, suspended or expires, a key whose owner loses access,
-or a session that ends cuts the stream about a second later. This includes
-an MCP client's idle stream for server messages, and a tool call that is
-running.
+or a session that ends cuts the stream about a second later. When a
+session's [time is up](people-and-sign-in.md#how-long-a-session-lasts), its
+next request is refused at once, and a stream that runs is cut within about a
+minute. This includes an MCP client's idle stream for server messages, and a
+tool call that is running.
 
 A server that is quarantined, or removed from the environment, cuts the same
 way every stream that was using it: a call for one of its tools, prompts,

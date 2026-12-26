@@ -1673,6 +1673,57 @@ async fn admins_read_and_replace_the_mcp_settings() {
 }
 
 #[tokio::test]
+async fn admins_read_and_replace_the_sign_in_settings() {
+    let app = common::app().await;
+    let path = "/api/v1/sign-in-settings";
+    let hours = |n: i64| json!({ "session_lifetime_hours": n });
+    let r = app.admin("GET", path, None).await;
+    assert_eq!((r.status, &r.body), (200, &hours(168)), "{}", r.text);
+    for n in [1, 720] {
+        let r = app.admin("PUT", path, Some(hours(n))).await;
+        assert_eq!((r.status, &r.body), (200, &hours(n)), "{}", r.text);
+        assert_eq!(app.admin("GET", path, None).await.body, hours(n));
+    }
+    for n in [0, 721, -1] {
+        let r = app.admin("PUT", path, Some(hours(n))).await;
+        assert_eq!(r.status, 422, "{n}: {}", r.text);
+        assert_eq!(r.body["fields"][0]["field"], "session_lifetime_hours");
+    }
+    for body in [
+        json!({}),
+        json!({ "session_lifetime_hours": null }),
+        json!({ "session_lifetime_hours": 1.5 }),
+        json!({ "session_lifetime_hours": "24" }),
+        json!({ "session_lifetime_hours": 24, "session_idle_hours": 1 }),
+    ] {
+        let r = app.admin("PUT", path, Some(body.clone())).await;
+        assert_eq!(
+            (r.status, &r.body["error"]),
+            (400, &json!("bad_request")),
+            "{body}: {}",
+            r.text
+        );
+    }
+    assert_eq!(app.admin("GET", path, None).await.body, hours(720));
+
+    let (_, developer) = app.sign_in("dev@example.com", &["eng"]).await;
+    for (method, body) in [("GET", None), ("PUT", Some(hours(24)))] {
+        let r = app.by(&developer, method, path, body.clone()).await;
+        assert_eq!(r.status, 403, "{method}: {}", r.text);
+        let r = app.call(method, path, None, body).await;
+        assert_eq!(r.status, 401, "{method}: {}", r.text);
+    }
+
+    // Who changed it, and from what.
+    let rows = app.events("setting.changed").await;
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert_eq!(rows[0].actor_id, Some(app.owner));
+    assert_eq!(rows[0].credential_kind.as_deref(), Some("session"));
+    let states = (&rows[0].before, &rows[0].after);
+    assert_eq!(states, (&Some(hours(168)), &Some(hours(1))));
+}
+
+#[tokio::test]
 async fn registration_is_limited_by_the_address_a_trusted_proxy_names() {
     let app = common::app_from(sekisho_server::app::Settings {
         trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],

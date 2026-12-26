@@ -21,7 +21,10 @@ async fn sign_in_as(dex: &TestDex, client: &DexClient, email: &str) -> DexIdenti
 
 /// A Dex with Sekisho's client and ada's local account, and ada signed in.
 async fn ada_signed_in() -> (TestDex, DexIdentity) {
-    let dex = common::dex().await;
+    ada_signed_in_to(common::dex().await).await
+}
+
+async fn ada_signed_in_to(dex: TestDex) -> (TestDex, DexIdentity) {
     dex.ensure_client().await.unwrap();
     dex.put_password(&pw("ada@example.com", "u-ada"))
         .await
@@ -96,6 +99,23 @@ async fn refresh_rotates_the_token_and_keeps_the_identity() {
     tokio::time::sleep(PAST_REUSE).await;
     let old = dex.refresh(token(&id)).await;
     assert!(matches!(old, Err(DexError::Refused(_))), "{old:?}");
+}
+
+/// An install that sets Dex's own limit: past it Dex refuses the token as
+/// expired, which is a refusal and no failure of Dex's, so people are told to
+/// sign in again and never see a 5xx.
+#[tokio::test]
+async fn dex_refuses_a_refresh_past_its_absolute_lifetime() {
+    let limited = common::dex_with_refresh_tokens(&["absoluteLifetime: 5s"]).await;
+    let (dex, id) = ada_signed_in_to(limited).await;
+    // Not before: a refresh would rotate the token, and the old one be
+    // refused for that.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let r = dex.refresh(token(&id)).await;
+    assert!(
+        matches!(&r, Err(DexError::Refused(m)) if m.contains("expired")),
+        "{r:?}"
+    );
 }
 
 /// Dex v2.46.1 answers a connector's refusal to refresh (here, a deleted

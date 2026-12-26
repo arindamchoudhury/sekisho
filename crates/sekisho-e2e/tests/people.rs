@@ -355,6 +355,74 @@ async fn logging_out_cuts_the_running_stream_under_2s() {
     assert_eq!(body["reason"], "session_ended", "{body}");
 }
 
+/// Refreshes, and gives how long the new access token lasts too.
+async fn refresh_for(tokens: &Tokens) -> (Tokens, i64) {
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("client_id", CLI),
+        ("refresh_token", tokens.refresh.as_str()),
+    ];
+    let request = http().post(format!("{ADMIN}/oauth/token")).form(&form);
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let text = |name: &str| body[name].as_str().unwrap().to_owned();
+    let tokens = Tokens {
+        access: text("access_token"),
+        refresh: text("refresh_token"),
+    };
+    (tokens, body["expires_in"].as_i64().unwrap())
+}
+
+/// A session ends at its limit although it was refreshed seconds before, and
+/// Sekisho ends and records it by itself.
+#[tokio::test]
+#[ignore]
+async fn a_session_ends_at_its_limit() {
+    let (id, _, _, tokens) = member("limit").await;
+    let env = env_for("limit", &tokens.access).await;
+    let moved = format!(
+        "update sessions set absolute_expires_at = \
+         date_trunc('second', now()) + interval '10 s' where user_id = '{id}'"
+    );
+    let moved = compose_output(&[
+        "exec", "-T", "postgres", "psql", "-U", "postgres", "-tAc", &moved,
+    ]);
+    assert_eq!(moved.trim(), "UPDATE 1");
+    let (tokens, expires_in) = refresh_for(&tokens).await;
+    assert!((1..=10).contains(&expires_in), "{expires_in}");
+    let (status, body) = chat(&env, &tokens.access, 1).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let over = Instant::now() + Duration::from_secs(expires_in.unsigned_abs());
+    tokio::time::sleep_until(over).await;
+    // `token_expired` or `session_ended`, by when the minute's look falls.
+    until(&env, &tokens.access, StatusCode::UNAUTHORIZED).await;
+
+    let ended = loop {
+        let mut rows = audit_rows("target_id", &id.to_string());
+        rows.retain(|row| row["event"] == "session.ended");
+        if !rows.is_empty() {
+            break rows;
+        }
+        assert!(
+            over.elapsed() < Duration::from_secs(75),
+            "the session didn't end by itself"
+        );
+        sleep(Duration::from_secs(1)).await;
+    };
+    assert_eq!(ended.len(), 1, "{ended:#?}");
+    assert_eq!(ended[0]["reason"], "absolute_limit", "{ended:#?}");
+    assert_eq!(ended[0]["actor_kind"], "system", "{ended:#?}");
+
+    let (status, body) = refresh(&tokens).await.expect_err("a refresh");
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid_grant"))
+    );
+}
+
 #[tokio::test]
 #[ignore]
 async fn a_session_is_charged_to_its_person() {

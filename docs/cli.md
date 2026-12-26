@@ -104,14 +104,16 @@ sekisho token
 
 prints a token and a newline on stdout, and nothing else, so a coding tool
 can run it for its key. The access token is reused until 5 minutes before
-it expires (it lasts an hour); then `token` refreshes it. Refresh tokens
-work once, and a used one that comes back ends the session, so a refresh
-runs under a lock file that other `sekisho` processes wait for:
-`refresh.lock` in `~/.cache/sekisho`, or `%LOCALAPPDATA%\sekisho` on
-Windows, which never roams. When the session has ended (signed out,
-revoked, or 30 days without a refresh), `token` forgets it and exits with
-4. Inside [`sekisho run`](#starting-a-tool-with-sekisho-run), `token`
-asks the run's proxy instead.
+it expires (it lasts an hour, or until the session ends if that is sooner);
+then `token` refreshes it. Refresh tokens work once, and a used one that
+comes back ends the session, so a refresh runs under a lock file that other
+`sekisho` processes wait for: `refresh.lock` in `~/.cache/sekisho`, or
+`%LOCALAPPDATA%\sekisho` on Windows, which never roams. When the session has
+ended (signed out, revoked, or its time is up:
+[7 days after signing in](people-and-sign-in.md#how-long-a-session-lasts),
+unless your admin set another limit), `token` forgets it and exits with 4.
+Inside [`sekisho run`](#starting-a-tool-with-sekisho-run), `token` asks the
+run's proxy instead.
 
 ### Working as an agent: `sekisho token --as`
 
@@ -141,8 +143,7 @@ sekisho logout
 
 ends the session at Sekisho and forgets its tokens. They are forgotten even
 when Sekisho can't be reached; then `logout` warns that Sekisho didn't
-confirm the end, and the session lasts until its refresh token would have
-expired.
+confirm the end, and the session lasts until its time is up.
 
 ## Your environments
 

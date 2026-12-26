@@ -440,7 +440,7 @@ pub fn start_sign_in_upkeep(
                         tracing::error!(%error, "rotating the signing key failed");
                     }
                     // Hourly too: what signing in no longer needs.
-                    match state.store().purge_sign_in_records(now, &AuditContext::system()).await {
+                    match state.store().purge_sign_in_records(now).await {
                         Ok(0) => {}
                         Ok(purged) => tracing::info!(purged, "purged old sign-in records"),
                         Err(error) => tracing::error!(%error, "purging old sign-in records failed"),
@@ -458,6 +458,35 @@ pub fn start_sign_in_upkeep(
                     if let Err(error) = swept {
                         tracing::error!(%error, "checking key owners at Dex failed");
                     }
+                }
+            }
+        }
+    })
+}
+
+/// How often sessions whose time is up are looked for. A stream that runs is
+/// cut only once its session has ended, so this is how long one can go on
+/// past that.
+pub const SESSION_END_EVERY: Duration = Duration::from_secs(60);
+
+/// Ends the sessions whose time is up, at once and then `every`, in a task of
+/// its own: [`start_sign_in_upkeep`] waits for the daily check at Dex, which
+/// must not delay it.
+pub fn start_session_ends(store: Store, every: Duration) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(every);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            timer.tick().await;
+            let now = OffsetDateTime::now_utc();
+            match store
+                .end_expired_sessions(now, &AuditContext::system())
+                .await
+            {
+                Ok(0) => {}
+                Ok(ended) => tracing::info!(ended, "ended sessions whose time was up"),
+                Err(error) => {
+                    tracing::error!(%error, "ending sessions whose time is up failed");
                 }
             }
         }

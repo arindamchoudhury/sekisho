@@ -10,6 +10,7 @@ use common::*;
 use sekisho_auth::dex::{Dex, DexError};
 use sekisho_core::audit::AuditContext;
 use sekisho_core::names::ConnectorId;
+use sekisho_server::app::start_session_ends;
 use sekisho_testkit::FakeDex;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -1761,20 +1762,87 @@ async fn sessions_admins_end_name_the_admin_and_the_person() {
         assert!(row.details.contains(theirs), "{}", row.details);
     }
 
-    // The hourly purge acts for nobody.
-    let later = time::OffsetDateTime::now_utc() + time::Duration::days(31);
+    // A session whose time is up is ended for nobody.
+    let later = time::OffsetDateTime::now_utc() + time::Duration::days(8);
     app.store.ensure_partitions(later).await.unwrap();
     app.store
-        .purge_sign_in_records(later, &AuditContext::system())
+        .end_expired_sessions(later, &AuditContext::system())
         .await
         .unwrap();
     let rows = app.events("session.ended").await;
     assert_eq!(rows.len(), 4, "{rows:#?}");
-    let idle = rows.last().unwrap();
-    assert_eq!(idle.reason.as_deref(), Some("idle"));
-    assert_eq!(idle.actor_kind, "system");
-    assert_eq!(idle.credential_id, None);
-    assert_eq!(idle.target_id, Some(app.owner.to_string()));
+    let expired = rows.last().unwrap();
+    assert_eq!(expired.reason.as_deref(), Some("absolute_limit"));
+    assert_eq!(expired.actor_kind, "system");
+    assert_eq!(expired.credential_id, None);
+    assert_eq!(expired.target_id, Some(app.owner.to_string()));
+}
+
+/// Moves the end of `user`'s session to a second ago.
+async fn time_is_up(app: &TestApp, user: Uuid) {
+    sqlx::query(
+        "update sessions set absolute_expires_at = now() - interval '1 second' \
+         where user_id = $1",
+    )
+    .bind(user)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+}
+
+/// Waits until the audit says that the sessions of `users`, and no other,
+/// ended at their limit.
+async fn ended_at_their_limit(app: &TestApp, users: &[Uuid]) {
+    let start = Instant::now();
+    loop {
+        let rows = app.events("session.ended").await;
+        if rows.len() >= users.len() {
+            for (row, user) in rows.iter().zip(users) {
+                assert_eq!(row.reason.as_deref(), Some("absolute_limit"));
+                assert_eq!(row.actor_kind, "system");
+                assert_eq!(row.target_id, Some(user.to_string()));
+            }
+            assert_eq!(rows.len(), users.len(), "{rows:#?}");
+            return;
+        }
+        let waited = start.elapsed();
+        assert!(waited < Duration::from_secs(5), "{} ended", rows.len());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// With no refresh and no purge: at the start of `serve`, and at each tick
+/// after it, also after one that failed.
+#[tokio::test]
+async fn sessions_past_their_end_are_ended_by_themselves() {
+    let app = app().await;
+    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
+    let (bo, _) = app.sign_in("bo@example.com", &["eng"]).await;
+    let (cy, _) = app.sign_in("cy@example.com", &["eng"]).await;
+    let start = |every| start_session_ends((*app.store).clone(), every);
+
+    time_is_up(&app, ada).await;
+    let hourly = start(Duration::from_secs(3600));
+    ended_at_their_limit(&app, &[ada]).await;
+    hourly.abort();
+
+    let often = start(Duration::from_millis(50));
+    time_is_up(&app, bo).await;
+    ended_at_their_limit(&app, &[ada, bo]).await;
+
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("alter table {from} rename to {to}");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+    };
+    rename("sessions", "away").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    rename("away", "sessions").await;
+    time_is_up(&app, cy).await;
+    ended_at_their_limit(&app, &[ada, bo, cy]).await;
+    often.abort();
 }
 
 #[tokio::test]

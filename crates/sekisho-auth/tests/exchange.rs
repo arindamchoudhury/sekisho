@@ -360,6 +360,44 @@ async fn an_ended_session_or_a_disabled_person_exchanges_nothing() {
     assert_unusable(&exchange(&t, &ask(&cli.access, &dev)).await);
 }
 
+/// Two minutes before a session's end, a token for an endpoint has two
+/// minutes; from its end on there is none, whatever the subject token says.
+#[tokio::test]
+async fn an_exchanged_token_ends_with_the_session() {
+    let (t, cli) = world().await;
+    let dev = resource("dev");
+    let first = t.claims(&cli.access).await;
+    let end = first.iat + 7 * 24 * 3600;
+    t.advance(Duration::days(7) - Duration::minutes(2));
+    let cli = t.refreshed(&cli.refresh).await;
+    let reply = exchange(&t, &ask(&cli.access, &dev)).await;
+    assert_eq!(reply.json()["expires_in"], 120, "{}", reply.text());
+    let token = reply.json()["access_token"].as_str().unwrap().to_owned();
+    let claims = sekisho_core::session_token::verify_for_resource(
+        &token,
+        |kid| t.state.cache.public_key(kid),
+        ISSUER,
+        &dev,
+        t.now(),
+    )
+    .unwrap();
+    assert_eq!(claims.exp, end);
+
+    // A subject token from before sessions had an end can say more.
+    let older = SessionClaims {
+        exp: end + 3000,
+        ..t.claims(&cli.access).await
+    };
+    let older = signed(&t, &older).await;
+    t.advance(Duration::minutes(2));
+    assert_unusable(&exchange(&t, &ask(&older, &dev)).await);
+    let refused = t.refusals().await;
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert_eq!(refused[0].event, "token.exchange_refused");
+    assert_eq!(refused[0].reason.as_deref(), Some("session_ended"));
+    assert_eq!(refused[0].credential_id, Some(first.sid));
+}
+
 #[tokio::test]
 async fn many_exchanges_at_once_rotate_nothing_and_never_ask_dex() {
     let (t, cli) = world().await;

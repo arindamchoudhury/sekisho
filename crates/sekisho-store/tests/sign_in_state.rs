@@ -1,5 +1,6 @@
 mod common;
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::time::Duration as StdDuration;
 
@@ -10,7 +11,7 @@ use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
 use sekisho_store::{
     AuthFlow, ChangeKind, ConsentAbout, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode,
-    NewConsent, RefreshCheck, Store,
+    NewConsent, RefreshCheck, Store, StoreOptions,
 };
 use time::{Duration, OffsetDateTime};
 use tokio_stream::StreamExt;
@@ -79,7 +80,9 @@ async fn refresh_tokens_rotate_and_are_stored_hashed() {
         .await
         .unwrap();
     assert_eq!((session.user_id, session.client_id.as_str()), (ada, CLI));
-    assert!(close(session.idle_expires_at, t + Duration::days(30)));
+    // Seven days, unless an admin set another limit, in whole seconds.
+    let end = (t + Duration::days(7)).replace_nanosecond(0).unwrap();
+    assert_eq!(session.absolute_expires_at, end);
     assert_eq!(token.len(), 43);
     let stored: Vec<u8> = sqlx::query_scalar("select refresh_sha256 from sessions where id = $1")
         .bind(session.id)
@@ -101,7 +104,8 @@ async fn refresh_tokens_rotate_and_are_stored_hashed() {
     lock.commit().await.unwrap();
     assert_ne!(new, token);
     let stored: (Vec<u8>, Vec<u8>, OffsetDateTime) = sqlx::query_as(
-        "select refresh_sha256, previous_refresh_sha256, idle_expires_at from sessions where id = $1",
+        "select refresh_sha256, previous_refresh_sha256, absolute_expires_at from sessions \
+         where id = $1",
     )
     .bind(session.id)
     .fetch_one(store.pool())
@@ -111,7 +115,7 @@ async fn refresh_tokens_rotate_and_are_stored_hashed() {
         (stored.0, stored.1),
         (hash_secret(&new).to_vec(), hash_secret(&token).to_vec())
     );
-    assert!(close(stored.2, later + Duration::days(30)));
+    assert_eq!(stored.2, end, "a refresh moves nothing");
 
     assert!(is_live(
         &store
@@ -240,46 +244,230 @@ async fn a_reused_refresh_token_after_the_grace_ends_the_session() {
     ));
 }
 
+/// From the second a session ends on, however often it was refreshed.
 #[tokio::test]
-async fn sessions_end_after_30_idle_days() {
+async fn a_session_isnt_live_from_its_end_on() {
     let (store, _) = common::store().await;
     let ada = person(&store, "ada@example.com").await;
+    let system = AuditContext::system();
     let t = t0();
-    let (_, token) = store
-        .create_session(ada, CLI, t, &AuditContext::system())
+    store
+        .ensure_partitions(t + Duration::days(7))
         .await
         .unwrap();
-    // Each refresh moves the limit: 29 days, then 29 more, is fine.
-    let t1 = t + Duration::days(29);
-    let token = rotated(&store, &token, t1).await;
-    let (idle, idle_token) = store
-        .create_session(ada, CLI, t1, &AuditContext::system())
-        .await
-        .unwrap();
-    let t2 = t1 + Duration::days(29);
-    assert!(is_live(
-        &store
-            .begin_refresh(&token, CLI, t2, &AuditContext::system())
-            .await
-            .unwrap()
-    ));
+    let (session, token) = store.create_session(ada, CLI, t, &system).await.unwrap();
+    let token = rotated(&store, &token, t + Duration::days(6)).await;
+    let end = session.absolute_expires_at;
+    let live = async |at| store.session_live(&session.id, &ada, at).await.unwrap();
+    let refresh = async |at| store.begin_refresh(&token, CLI, at, &system).await.unwrap();
 
-    let late = t1 + Duration::days(30) + Duration::seconds(1);
-    assert!(matches!(
-        store
-            .begin_refresh(&idle_token, CLI, late, &AuditContext::system())
+    let before = end - Duration::seconds(1);
+    assert!(live(before).await);
+    assert!(is_live(&refresh(before).await));
+
+    assert!(!live(end).await);
+    // Another client learns nothing and ends nothing.
+    let other = store.begin_refresh(&token, "another-client", end, &system);
+    assert!(matches!(other.await.unwrap(), RefreshCheck::OtherClient));
+    assert_eq!(ended(&store, session.id).await, None);
+
+    assert!(matches!(refresh(end).await, RefreshCheck::Expired));
+    assert_eq!(
+        ended(&store, session.id).await.as_deref(),
+        Some("absolute_limit")
+    );
+    assert!(matches!(refresh(end).await, RefreshCheck::Ended));
+}
+
+/// A rotated-away token past the end is still a sign of theft, and the end
+/// written first stays.
+#[tokio::test]
+async fn a_reused_token_past_the_end_ends_the_session_as_reused() {
+    let (store, _) = common::store().await;
+    let ada = person(&store, "ada@example.com").await;
+    let system = AuditContext::system();
+    let t = t0();
+    store
+        .ensure_partitions(t + Duration::days(7))
+        .await
+        .unwrap();
+    let (session, old) = store.create_session(ada, CLI, t, &system).await.unwrap();
+    let end = session.absolute_expires_at;
+    let new = rotated(&store, &old, end - Duration::seconds(2)).await;
+
+    let in_grace = store.begin_refresh(&old, CLI, end, &system).await.unwrap();
+    assert!(matches!(in_grace, RefreshCheck::ReusedInGrace));
+    assert_eq!(ended(&store, session.id).await, None);
+    let late = end + Duration::seconds(10);
+    let reused = store.begin_refresh(&old, CLI, late, &system).await.unwrap();
+    assert!(matches!(reused, RefreshCheck::Reused));
+    let after = store.begin_refresh(&new, CLI, late, &system).await.unwrap();
+    assert!(matches!(after, RefreshCheck::Ended));
+    assert_eq!(store.end_expired_sessions(late, &system).await.unwrap(), 0);
+    assert_eq!(ended(&store, session.id).await.as_deref(), Some("reused"));
+}
+
+/// The limit is read at sign-in: a change moves no session that is open, not
+/// at its next refresh either.
+#[tokio::test]
+async fn a_new_limit_applies_to_new_sessions_only() {
+    let (store, _) = common::store().await;
+    let ada = person(&store, "ada@example.com").await;
+    let system = AuditContext::system();
+    let t = t0();
+    assert_eq!(store.session_lifetime_hours().await.unwrap(), 168);
+    let (old, token) = store.create_session(ada, CLI, t, &system).await.unwrap();
+    store
+        .set_session_lifetime_hours(1, t, &system)
+        .await
+        .unwrap();
+    assert_eq!(store.session_lifetime_hours().await.unwrap(), 1);
+
+    let (new, _) = store.create_session(ada, CLI, t, &system).await.unwrap();
+    let whole = |at: OffsetDateTime| at.replace_nanosecond(0).unwrap();
+    assert_eq!(new.absolute_expires_at, whole(t + Duration::hours(1)));
+
+    let later = t + Duration::hours(2);
+    let RefreshCheck::Live(mut lock) = store
+        .begin_refresh(&token, CLI, later, &system)
+        .await
+        .unwrap()
+    else {
+        panic!("the old session is live");
+    };
+    let token = lock.rotate(later).await.unwrap();
+    lock.commit().await.unwrap();
+    let refreshed = store.refresh_session(&token).await.unwrap().unwrap();
+    assert_eq!(refreshed.absolute_expires_at, old.absolute_expires_at);
+    assert_eq!(store.end_expired_sessions(later, &system).await.unwrap(), 1);
+    assert_eq!(ended(&store, old.id).await, None);
+    assert!(ended(&store, new.id).await.is_some());
+    assert_eq!(old.absolute_expires_at, whole(t + Duration::days(7)));
+}
+
+/// A limit Sekisho can't read, or one no admin could set, opens no session.
+#[tokio::test]
+async fn an_unreadable_limit_opens_no_session() {
+    let (store, _) = common::store().await;
+    let ada = person(&store, "ada@example.com").await;
+    let system = AuditContext::system();
+    for value in [&b"0"[..], b"721", b"-1", b"seven", b"", b"\xff"] {
+        sqlx::query(
+            "insert into install_settings (name, value) values ('session_lifetime_hours', $1) \
+             on conflict (name) do update set value = excluded.value",
+        )
+        .bind(value)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        assert!(store.session_lifetime_hours().await.is_err(), "{value:?}");
+        let opened = store.create_session(ada, CLI, t0(), &system).await;
+        assert!(opened.is_err(), "{value:?}");
+    }
+    let sessions: i64 = sqlx::query_scalar("select count(*) from sessions")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(sessions, 0);
+}
+
+/// An upgrade gives every session the end it would have had: 7 days from its
+/// sign-in, whenever it was last refreshed and whomever it is for.
+#[tokio::test]
+async fn sessions_get_an_end_at_the_upgrade() {
+    let (server, _) = common::store().await;
+    sqlx::query("create database pre29")
+        .execute(server.pool())
+        .await
+        .unwrap();
+    let url = format!(
+        "postgres://postgres:sekisho@127.0.0.1:{}/pre29",
+        server.pool().connect_options().get_port()
+    );
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let mut before = sqlx::migrate!("./migrations");
+    before.migrations = Cow::Owned(
+        before
+            .migrations
+            .iter()
+            .filter(|m| m.version <= 28)
+            .cloned()
+            .collect(),
+    );
+    before.run(&pool).await.unwrap();
+    let ada: Uuid =
+        sqlx::query_scalar("insert into users (email) values ('ada@example.com') returning id")
+            .fetch_one(&pool)
             .await
-            .unwrap(),
-        RefreshCheck::Idle
-    ));
-    assert_eq!(ended(&store, idle.id).await.as_deref(), Some("idle"));
-    assert!(matches!(
-        store
-            .begin_refresh(&idle_token, CLI, late, &AuditContext::system())
+            .unwrap();
+    let t = t0();
+    let ago = |days| t - Duration::days(days);
+    let hour_ago = Some(t - Duration::hours(1));
+    let endpoint = Some("https://gw.example.com/env/dev/mcp");
+    let mut ids = Vec::new();
+    for (n, (created, refreshed, resource, ended_at)) in [
+        (ago(8), hour_ago, None, None),
+        (ago(1), None, None, None),
+        (ago(8), hour_ago, endpoint, None),
+        (ago(9), None, None, Some(ago(8))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id: Uuid = sqlx::query_scalar(
+            "insert into sessions (user_id, client_id, refresh_sha256, created_at, \
+             last_refreshed_at, idle_expires_at, resource, ended_at, end_reason) \
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id",
+        )
+        .bind(ada)
+        .bind(CLI)
+        .bind(&hash_secret(&format!("token-{n}"))[..])
+        .bind(created)
+        .bind(refreshed)
+        .bind(refreshed.unwrap_or(created) + Duration::days(30))
+        .bind(resource)
+        .bind(ended_at)
+        .bind(ended_at.map(|_| "revoked"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    let [old, young, old_tool, over] = ids[..] else {
+        unreachable!()
+    };
+
+    let store = Store::connect(&url, StoreOptions::default()).await.unwrap();
+    store.migrate().await.unwrap();
+    let ends: Vec<(Uuid, OffsetDateTime)> =
+        sqlx::query_as("select id, absolute_expires_at from sessions")
+            .fetch_all(store.pool())
             .await
-            .unwrap(),
-        RefreshCheck::Ended
-    ));
+            .unwrap();
+    assert_eq!(ends.len(), 4);
+    for (id, end) in ends {
+        let created = [(young, ago(1)), (over, ago(9))];
+        let created = created
+            .iter()
+            .find(|(s, _)| *s == id)
+            .map_or(ago(8), |c| c.1);
+        assert_eq!(end.nanosecond(), 0);
+        let exact = created + Duration::days(7);
+        assert!(end <= exact && exact - end < Duration::seconds(1), "{end}");
+    }
+
+    let system = AuditContext::system();
+    store.ensure_partitions(t).await.unwrap();
+    assert_eq!(store.end_expired_sessions(t, &system).await.unwrap(), 2);
+    for (session, reason) in [
+        (old, Some("absolute_limit")),
+        (young, None),
+        (old_tool, Some("absolute_limit")),
+        (over, Some("revoked")),
+    ] {
+        assert_eq!(ended(&store, session).await.as_deref(), reason);
+    }
+    assert_eq!(store.end_expired_sessions(t, &system).await.unwrap(), 0);
 }
 
 #[tokio::test]
@@ -640,9 +828,8 @@ async fn setup_links_work_once_expire_and_replace_older_ones() {
     assert_eq!(store.setup_link("unknown", t).await.unwrap(), None);
 }
 
-/// Sessions that ended or went idle, and setup links used or expired, are
-/// kept for a week, then purged; so are expired authorisation requests,
-/// codes and device codes.
+/// Sessions that ended, and setup links used or expired, are kept for a week,
+/// then purged; so are expired authorisation requests, codes and device codes.
 #[tokio::test]
 async fn old_sign_in_records_are_purged() {
     let (store, _) = common::store().await;
@@ -693,8 +880,8 @@ async fn old_sign_in_records_are_purged() {
         )
         .await
         .unwrap();
-    // Idle for longer than a session may be: it ends now, and goes a week on.
-    let (idle, _) = store
+    // Its time is long up: it ends now, and goes a week on.
+    let (expired, _) = store
         .create_session(ada, CLI, t - Duration::days(38), &AuditContext::system())
         .await
         .unwrap();
@@ -735,10 +922,14 @@ async fn old_sign_in_records_are_purged() {
         .await
         .unwrap();
 
+    // The purge ends no session itself.
+    store.purge_sign_in_records(t).await.unwrap();
+    assert_eq!(ended(&store, expired.id).await, None);
     store
-        .purge_sign_in_records(t, &AuditContext::system())
+        .end_expired_sessions(t, &AuditContext::system())
         .await
         .unwrap();
+    store.purge_sign_in_records(t).await.unwrap();
 
     let sessions = async || -> BTreeSet<Uuid> {
         sqlx::query_scalar("select id from sessions")
@@ -749,7 +940,7 @@ async fn old_sign_in_records_are_purged() {
             .collect()
     };
     let kept = sessions().await;
-    assert_eq!(kept, [live.id, ended_recently.id, idle.id].into());
+    assert_eq!(kept, [live.id, ended_recently.id, expired.id].into());
     assert!(!kept.contains(&ended_long_ago.id));
     let links: Vec<Vec<u8>> = sqlx::query_scalar("select token_sha256 from setup_links")
         .fetch_all(store.pool())
@@ -759,7 +950,7 @@ async fn old_sign_in_records_are_purged() {
     let _ = expired_link;
 
     store
-        .purge_sign_in_records(t + Duration::days(8), &AuditContext::system())
+        .purge_sign_in_records(t + Duration::days(8))
         .await
         .unwrap();
     assert_eq!(sessions().await, [live.id].into());

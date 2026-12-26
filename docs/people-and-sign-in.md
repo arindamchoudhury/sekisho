@@ -40,12 +40,13 @@ an approval page and tokens for that endpoint only.
 
 ### Tokens
 
-- The **access token** works for an hour, as a bearer token on the API and
-  on the gateway's environment routes.
+- The **access token** works for an hour, or until the session ends if that
+  is sooner, as a bearer token on the API and on the gateway's environment
+  routes.
 - The **refresh token** gets a new access token, and a new refresh token
   with it. Each works once: a used one that comes back later ends the
-  session, since someone may have copied it. A session ends after 30 days
-  without a refresh.
+  session, since someone may have copied it. The session itself
+  [ends 7 days after sign-in](#how-long-a-session-lasts) by default.
 
 ```bash
 curl -s -d client_id=sekisho-cli -d grant_type=refresh_token \
@@ -54,6 +55,39 @@ curl -s -d client_id=sekisho-cli -d grant_type=refresh_token \
 
 `/oauth/revoke` (RFC 7009) ends a session, given its refresh token or an
 access token.
+
+### How long a session lasts
+
+A session ends 7 days after sign-in by default, however much it is used. Then
+the person signs in again. This holds for the CLI's session, with the tokens
+[exchanged](#a-token-for-one-mcp-endpoint) from it and those for
+[working as an agent](#a-token-for-an-agent), and for the session of each
+[MCP client](mcp.md#signing-in).
+
+Admins read and replace the limit with `GET` and
+`PUT /api/v1/sign-in-settings`:
+
+```json
+{"session_lifetime_hours": 168}
+```
+
+It is a whole number of hours from 1 to 720 (30 days); 168, 7 days, is the
+default. A change is [recorded](audit.md#providers-environments-catalogs-and-settings)
+as `setting.changed`.
+
+A change applies to sessions opened after it. Shortening the limit ends no
+session: to end someone's now, disable or [offboard](#offboarding) them, which
+also stops their keys and removes their connected accounts. The limit itself
+doesn't touch environment keys or connected accounts, so CI should use a
+[key](environments-and-keys.md#environment-keys), not a signed-in session.
+
+**Leave Dex's `expiry.refreshTokens.absoluteLifetime` and `validIfNotUsedFor`
+unset.** Unset means no limit, and Sekisho ends sessions itself. If you must
+set `absoluteLifetime`, it is also how often everyone who owns an environment
+key has to sign in: when it runs out, the daily check ends their sessions,
+removes their connected accounts, and makes their keys, and the agent keys
+they made, invalid until they sign in again. Make it at least a day longer
+than the session lifetime.
 
 ### A token for one MCP endpoint
 
@@ -143,8 +177,10 @@ While Dex can't be reached, signing in and refreshing answer 503 and
 change nothing; they never succeed unchecked.
 
 On the gateway, a session that ends (logout, revocation, disabling,
-offboarding) cuts that person's running streams about a second later. An
-access token that merely expires during a stream doesn't cut it.
+offboarding) cuts that person's running streams about a second later. When a
+session's [time is up](#how-long-a-session-lasts), new requests are refused
+at once and its running streams are cut within about a minute. An access
+token that merely expires during a stream doesn't cut it.
 
 ### Checking a session token
 
@@ -158,7 +194,7 @@ RFC 7518), with a `kid` in its header and these claims:
 | `sub` | the person's user ID |
 | `sid` | the session's ID |
 | `client_id` | the client that signed in, such as `sekisho-cli` |
-| `iat`, `exp` | issued at, and an hour later; Sekisho allows no leeway |
+| `iat`, `exp` | issued at; and an hour later, or when the session ends, if sooner. Sekisho allows no leeway |
 
 The public keys are at `/oauth/jwks`, each as an EC key on P-384 with exactly
 these members: `kty` `EC`, `crv` `P-384`, `use` `sig`, `alg` `ES384`, `kid`,
@@ -182,9 +218,10 @@ Each signing key records its algorithm, so the next change of algorithm is a
 rotation too. Installs from before ES384 signed with Ed25519 (`EdDSA`): the
 first `sekisho serve` after the upgrade makes an ES384 key at once, it signs
 a minute later, and the Ed25519 key stays published for 65 minutes after
-that, so a session that started before the upgrade keeps working: its access
-token verifies until it expires, and its next refresh gets an ES384 one.
-Nobody signs in again.
+that, so the new key ends no session: an access token from before the upgrade
+verifies until it expires, and the next refresh gets an ES384 one. The same
+upgrade does end sessions
+[whose sign-in is older than 7 days](running.md#what-it-needs).
 
 ### What is recorded
 
@@ -285,9 +322,11 @@ latest sign-in, and when they last signed in.
 
 `PATCH /api/v1/users/{id}` with `admin` (`true` or `false`) sets or removes
 the admin mark, and with `disabled` disables or enables them. Disabling
-ends their sessions and stops their keys. Nobody can remove their own mark
-or disable themselves, so there is always an admin left. A `PATCH` with both
-is all or nothing.
+ends their sessions, stops their keys and removes their
+[connected accounts](mcp.md#connecting-your-accounts). Enabling them again
+brings the keys back, but they have to connect their accounts again. Nobody
+can remove their own mark or disable themselves, so there is always an admin
+left. A `PATCH` with both is all or nothing.
 
 ### You
 

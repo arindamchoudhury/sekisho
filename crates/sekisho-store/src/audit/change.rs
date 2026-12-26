@@ -743,6 +743,12 @@ impl From<&McpSettings> for McpSettingsRecord {
     }
 }
 
+/// How long sessions last.
+#[derive(Clone, Debug, Serialize)]
+pub struct SignInSettingsRecord {
+    pub session_lifetime_hours: i64,
+}
+
 /// The OAuth client an admin gave for an MCP server, without its secret.
 #[derive(Clone, Debug, Serialize)]
 pub struct McpClientRecord {

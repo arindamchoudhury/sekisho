@@ -28,3 +28,6 @@ expiry:
     # Longer than Sekisho's 10 s wait for Dex, so a refresh whose answer was
     # lost can be asked for again and get the rotated token back.
     reuseInterval: 30s
+    # `absoluteLifetime` and `validIfNotUsedFor` stay unset, which in Dex means
+    # no limit. Sekisho ends sessions itself, and the daily check of key owners
+    # uses the same Dex token.

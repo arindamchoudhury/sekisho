@@ -286,6 +286,11 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
     ),
     (
         "PUT",
+        "/api/v1/sign-in-settings",
+        Events(&["setting.changed"]),
+    ),
+    (
+        "PUT",
         "/api/v1/mcp-settings",
         Events(&["mcp_settings.updated"]),
     ),
@@ -477,6 +482,5 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
         "tool.first_seen_read_only",
         Writer::By("a probe of an MCP server"),
     ),
-    ("setting.changed", Writer::Pending(11)),
     ("webhook.disabled", Writer::Pending(14)),
 ];

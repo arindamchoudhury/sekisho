@@ -705,6 +705,30 @@ async fn ending_a_session_cuts_its_stream() {
     assert_cut(&tx, &mut out, "session_ended").await;
 }
 
+/// Nothing looks at a running stream's token again, so what cuts it at its
+/// session's end is the minute's look for sessions whose time is up.
+#[tokio::test]
+async fn a_session_past_its_end_has_its_stream_cut() {
+    let rig = rig().await;
+    let (authorization, session) = session(&rig, rig.alice).await;
+    let (tx, mut out) = streaming(&rig, &authorization).await;
+    sqlx::query(
+        "update sessions set absolute_expires_at = now() - interval '1 second' where id = $1",
+    )
+    .bind(session)
+    .execute(rig.store.pool())
+    .await
+    .unwrap();
+    let ended = rig
+        .store
+        .end_expired_sessions(OffsetDateTime::now_utc(), &AuditContext::system())
+        .await
+        .unwrap();
+    assert_eq!(ended, 1);
+    wait_cache(&rig, "the ended session", |c| c.session_ended(&session)).await;
+    assert_cut(&tx, &mut out, "session_ended").await;
+}
+
 #[tokio::test]
 async fn disabling_the_user_cuts_their_stream() {
     let rig = rig().await;

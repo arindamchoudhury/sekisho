@@ -7,8 +7,8 @@ use sekisho_core::subject_token::SubjectKey;
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 
-use crate::audit::change::{PackageRegistryRecord, record_change};
-use crate::error::bad_column;
+use crate::audit::change::{PackageRegistryRecord, SignInSettingsRecord, record_change};
+use crate::error::{FieldError, bad_column};
 use crate::notify::{ChangeKind, notify};
 use crate::{Result, Store, StoreError};
 
@@ -16,8 +16,9 @@ const SETUP_COMPLETED: &str = "setup_completed";
 const DEX_CLIENT_SECRET: &str = "dex_client_secret";
 
 /// `pg_advisory_xact_lock` key that changes to install-wide settings take, one
-/// at a time: the package registries, the MCP settings and the container
-/// registries' credentials. One never set has no row to lock.
+/// at a time: the package registries, the MCP settings, how long sessions
+/// last and the container registries' credentials. One never set has no row to
+/// lock.
 const SETTINGS_LOCK: i64 = 0x5e4b_a0d2;
 
 /// Holds every other change to install-wide settings until the transaction
@@ -101,6 +102,96 @@ impl Store {
             subject_key: SubjectKey::new(hash_secret(&subject)),
             exchange_secret: self.install_secret(b, "gateway_exchange_secret").await?,
         })
+    }
+}
+
+const SESSION_LIFETIME_HOURS: &str = "session_lifetime_hours";
+/// How long a session lasts when no admin has set it: 7 days.
+const DEFAULT_SESSION_LIFETIME_HOURS: i64 = 168;
+/// 30 days. A session has no idle end, because its absolute end also bounds
+/// how long an unused one lasts. A maximum above 30 days needs an idle end
+/// again (D353, D366).
+const MAX_SESSION_LIFETIME_HOURS: i64 = 720;
+
+/// Reads the setting on the caller's connection. A value that can't be read,
+/// or is out of bounds, is an error, so that no session opens with it.
+pub(crate) async fn session_lifetime_hours_in(conn: &mut PgConnection) -> Result<i64> {
+    let value: Option<Vec<u8>> =
+        sqlx::query_scalar("select value from install_settings where name = $1")
+            .bind(SESSION_LIFETIME_HOURS)
+            .fetch_optional(conn)
+            .await?;
+    let Some(value) = value else {
+        return Ok(DEFAULT_SESSION_LIFETIME_HOURS);
+    };
+    std::str::from_utf8(&value)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .filter(|hours| (1..=MAX_SESSION_LIFETIME_HOURS).contains(hours))
+        .ok_or_else(|| {
+            bad_column(
+                SESSION_LIFETIME_HOURS,
+                "not a whole number of hours in bounds",
+            )
+        })
+}
+
+impl Store {
+    /// How long after its sign-in a session ends, however much it is used.
+    pub async fn session_lifetime_hours(&self) -> Result<i64> {
+        let mut conn = self.pool.acquire().await?;
+        session_lifetime_hours_in(&mut conn).await
+    }
+
+    /// Sets it for the sessions opened from now on. The same value again
+    /// isn't written or recorded.
+    pub async fn set_session_lifetime_hours(
+        &self,
+        hours: i64,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<()> {
+        if !(1..=MAX_SESSION_LIFETIME_HOURS).contains(&hours) {
+            return Err(StoreError::Validation(vec![FieldError::new(
+                SESSION_LIFETIME_HOURS,
+                format!("must be from 1 to {MAX_SESSION_LIFETIME_HOURS}"),
+            )]));
+        }
+        let mut tx = self.pool.begin().await?;
+        lock_settings(&mut tx).await?;
+        let before = session_lifetime_hours_in(&mut tx).await?;
+        if before == hours {
+            return Ok(());
+        }
+        sqlx::query(
+            "insert into install_settings (name, value, updated_at) values ($1, $2, $3) \
+             on conflict (name) \
+             do update set value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(SESSION_LIFETIME_HOURS)
+        .bind(hours.to_string().as_bytes())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        let state = |session_lifetime_hours| SignInSettingsRecord {
+            session_lifetime_hours,
+        };
+        record_change(
+            &mut tx,
+            ctx,
+            "setting.changed",
+            Target {
+                kind: "setting",
+                id: None,
+                name: Some(SESSION_LIFETIME_HOURS.to_owned()),
+            },
+            Some(&state(before)),
+            Some(&state(hours)),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 }
 

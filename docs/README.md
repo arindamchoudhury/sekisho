@@ -53,9 +53,14 @@ and an upgrade with old and new replicas running together (not supported and
 unsafe: an old replica that is left running can't read the new ES384 key, so
 its auth cache stops reloading and it keeps honouring revoked keys, offboarded
 people and ended sessions as of its last good load; stop every old replica
-before the first new `serve`, [Running Sekisho](running.md)); a delegated
+before `sekisho migrate`, [Running Sekisho](running.md)); a delegated
 token being exchanged again a few minutes before its hour ends (no test waits
-that hour); the `audit` lines in the server's log, which are checked inside
+that hour); [a session's
+limit](people-and-sign-in.md#how-long-a-session-lasts) beyond the CLI's own
+session on a model route: a running stream cut by it, a coding tool's session,
+a token exchanged for an MCP endpoint or an agent, a limit that an admin set,
+and the end that an upgrade gives to open sessions (each proven inside Sekisho
+only); the `audit` lines in the server's log, which are checked inside
 Sekisho's tests, never read back through a running stack; the [records of
 changes](audit.md#changes), read from a running stack's database only for a
 person's key that they made and an admin revoked, and a quarantine and its

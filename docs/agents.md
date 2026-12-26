@@ -224,7 +224,9 @@ person as `act.sub`.
   The next request after any of these changes is refused within seconds: 401
   `session_ended` for a session that has ended or a person who is disabled,
   403 `delegation_refused` for the rest, 403 `wrong_environment` for another
-  environment's route.
+  environment's route. When [the session's time is
+  up](people-and-sign-in.md#how-long-a-session-lasts), so is the token's: 401
+  `token_expired`.
 - **Spend is the agent's.** The call is charged to the agent and counts against
   the agent's own [budgets](#budgets), whether they cover all environments or
   only this one, and the environment's; a person's budget doesn't see it. There

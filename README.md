@@ -311,9 +311,12 @@ answer's `device_code`:
 curl -s -d client_id=sekisho-cli -d grant_type=urn:ietf:params:oauth:grant-type:device_code -d device_code=DEVICE_CODE https://sekisho.example.com/oauth/token
 ```
 
-The access token works for an hour as a bearer token, on the gateway's
-environment routes (`/env/<environment>/...`) and on Sekisho's API. The
-refresh token gets a new one:
+The access token works for an hour, or until the session ends if that is
+sooner, as a bearer token, on the gateway's environment routes
+(`/env/<environment>/...`) and on Sekisho's API. The refresh token gets a
+new one until the session ends,
+[7 days after sign-in](docs/people-and-sign-in.md#how-long-a-session-lasts)
+by default:
 
 ```bash
 curl -s -d client_id=sekisho-cli -d grant_type=refresh_token -d refresh_token=REFRESH_TOKEN https://sekisho.example.com/oauth/token

@@ -31,6 +31,7 @@ mod obot_vmcps;
 mod package_registries;
 mod providers;
 mod registry_credentials;
+mod sign_in_settings;
 mod signing_keys;
 mod users;
 
@@ -190,6 +191,10 @@ pub(crate) fn router(state: AppState) -> Router {
             put(connectors::put).delete(connectors::delete),
         )
         .route("/api/v1/signing-keys/rotate", post(signing_keys::rotate))
+        .route(
+            "/api/v1/sign-in-settings",
+            get(sign_in_settings::get).put(sign_in_settings::put),
+        )
         .route(
             "/api/v1/mcp-settings",
             get(mcp_settings::get).put(mcp_settings::put),

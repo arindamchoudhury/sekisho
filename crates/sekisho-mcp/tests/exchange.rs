@@ -327,6 +327,22 @@ async fn the_credential_is_checked_again() {
     x.refused(&subject, "a", A, "invalid_grant").await;
 }
 
+/// A subject token signed just before its session's end buys nothing past it,
+/// before anything has written that the session ended.
+#[tokio::test]
+async fn a_session_past_its_end_gets_no_token() {
+    let x = connected().await;
+    let subject = x.by_session();
+    let (status, body) = x.exchange(&subject, "a", A).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("update sessions set absolute_expires_at = now() where id = $1")
+        .bind(x.session)
+        .execute(x.w.store.pool())
+        .await
+        .unwrap();
+    x.refused(&subject, "a", A, "invalid_grant").await;
+}
+
 #[tokio::test]
 async fn no_connection_is_invalid_grant_and_a_silent_server_is_503() {
     let x = connected().await;

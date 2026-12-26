@@ -75,8 +75,7 @@ pub use providers::{
     CredentialKind, NewProvider, Provider, ProviderCredential, ProviderOptions, ProviderUpdate,
 };
 pub use sessions::{
-    ENDED_SESSIONS_KEPT, REUSE_GRACE, RefreshCheck, RefreshLock, SESSION_IDLE,
-    SIGN_IN_RECORDS_KEPT, Session,
+    ENDED_SESSIONS_KEPT, REUSE_GRACE, RefreshCheck, RefreshLock, SIGN_IN_RECORDS_KEPT, Session,
 };
 pub use setup_links::{SETUP_LINK_LIFETIME, SetupClaim};
 pub use signing_keys::{KEY_LEAD, KEY_ROTATION, KEY_TAIL};

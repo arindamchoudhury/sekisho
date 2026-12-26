@@ -186,6 +186,27 @@ async fn it_lasts_an_hour_at_most() {
     assert!(claims.exp - claims.iat <= 3600);
 }
 
+/// Acting as an agent ends with the person's session, at its limit too.
+#[tokio::test]
+async fn it_ends_with_the_session() {
+    let w = world().await;
+    let end = w.t.claims(&w.cli.access).await.iat + 7 * 24 * 3600;
+    w.t.advance(Duration::days(7) - Duration::minutes(2));
+    let cli = w.t.refreshed(&w.cli.refresh).await;
+    let reply = exchange(&w.t, &ask(&cli.access, "report-bot", "dev")).await;
+    assert_eq!(reply.json()["expires_in"], 120, "{}", reply.text());
+    let claims = delegated_token::verify(
+        reply.json()["access_token"].as_str().unwrap(),
+        |kid| w.t.state.cache.public_key(kid),
+        ISSUER,
+        GATEWAY,
+        w.t.now(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(claims.exp, end);
+}
+
 #[tokio::test]
 async fn a_stranger_a_call_only_holder_and_an_unknown_agent_are_refused_alike() {
     let w = world().await;

@@ -124,6 +124,7 @@ const CHANGES: &[&str] = &[
     "catalog.",
     "registry_credential.",
     "package_registry.",
+    "setting.",
     "mcp_settings.",
     "mcp_client.",
     "agent_credential.",

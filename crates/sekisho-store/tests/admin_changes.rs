@@ -3355,6 +3355,45 @@ async fn new_mcp_settings_are_recorded() {
     assert!(change(&rows[1], "metadata_document_hosts").1.is_array());
 }
 
+#[tokio::test]
+async fn a_new_session_limit_is_recorded() {
+    let w = world().await;
+    let hours = |n: i64| Some(json!({"session_lifetime_hours": n}));
+    for (n, before) in [(12, 168), (720, 12), (1, 720)] {
+        w.store
+            .set_session_lifetime_hours(n, now(), &w.admins)
+            .await
+            .unwrap();
+        assert_eq!(w.store.session_lifetime_hours().await.unwrap(), n);
+        let rows = of(w.store.pool(), "setting.changed").await;
+        let row = rows.last().unwrap();
+        acted(row, "person", Some(w.admin));
+        assert_eq!(row.target_kind.as_deref(), Some("setting"));
+        assert_eq!(row.target_id, None);
+        assert_eq!(row.target_name.as_deref(), Some("session_lifetime_hours"));
+        // What was never set is the default.
+        assert_eq!((&row.before, &row.after), (&hours(before), &hours(n)));
+    }
+    // The same again, and what is refused, change and record nothing.
+    w.store
+        .set_session_lifetime_hours(1, now(), &w.admins)
+        .await
+        .unwrap();
+    for refused in [0, 721, -1, i64::MAX] {
+        let answer = w
+            .store
+            .set_session_lifetime_hours(refused, now(), &w.admins)
+            .await;
+        let Err(StoreError::Validation(fields)) = answer else {
+            panic!("{refused}: {answer:?}");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].field, "session_lifetime_hours");
+    }
+    assert_eq!(w.store.session_lifetime_hours().await.unwrap(), 1);
+    assert_eq!(of(w.store.pool(), "setting.changed").await.len(), 3);
+}
+
 fn client(issuer: &str, id: &str) -> Option<Value> {
     Some(json!({
         "server": "mcp-servers/tools/alpha", "issuer": issuer, "client_id": id,
@@ -3570,6 +3609,10 @@ async fn settings_changed_at_once_are_recorded_one_after_the_other() {
             let t = now();
             store.set_mcp_settings(&settings, t, &admins).await.unwrap();
             store
+                .set_session_lifetime_hours(i + 1, t, &admins)
+                .await
+                .unwrap();
+            store
                 .set_package_registries(&registries, t, &admins)
                 .await
                 .unwrap();
@@ -3582,13 +3625,19 @@ async fn settings_changed_at_once_are_recorded_one_after_the_other() {
     for task in going {
         task.await.unwrap();
     }
-    for prefix in ["mcp_settings.", "package_registry.", "registry_credential."] {
+    for prefix in [
+        "mcp_settings.",
+        "setting.",
+        "package_registry.",
+        "registry_credential.",
+    ] {
         let mut rows = w.since(w.made).await;
         rows.retain(|r| r.event.starts_with(prefix));
         assert_eq!(rows.len(), 6, "{prefix}");
         // Followed from the first, each state leads to the next.
         let first = |r: &AuditRow| match prefix {
             "mcp_settings." => r.before.clone().unwrap()["allowed_redirect_hosts"] == json!([]),
+            "setting." => r.before.clone().unwrap()["session_lifetime_hours"] == 168,
             _ => r.before.is_none(),
         };
         let start = rows.iter().position(first).unwrap();
@@ -4000,6 +4049,11 @@ async fn a_change_that_changes_nothing_writes_nothing() {
         .unwrap();
     let mcp = store.mcp_settings().await.unwrap();
     store.set_mcp_settings(&mcp, t, admins).await.unwrap();
+    // The default, which was never written.
+    store
+        .set_session_lifetime_hours(168, t, admins)
+        .await
+        .unwrap();
     store.set_package_registries(&npm, t, admins).await.unwrap();
     store
         .set_entry_owner(&alpha(), w.ada, admins)

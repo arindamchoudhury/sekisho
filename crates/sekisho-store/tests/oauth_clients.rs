@@ -46,8 +46,7 @@ async fn unused_clients_go_after_a_day_and_used_ones_30_days_after_their_last_se
         .await
         .unwrap();
 
-    let system = AuditContext::system();
-    let purge = |at| store.purge_sign_in_records(at, &system);
+    let purge = |at| store.purge_sign_in_records(at);
     purge(t + Duration::hours(23)).await.unwrap();
     assert!(there(&store, &unused).await);
     purge(t + Duration::hours(25)).await.unwrap();
@@ -55,7 +54,7 @@ async fn unused_clients_go_after_a_day_and_used_ones_30_days_after_their_last_se
     assert!(there(&store, &used).await);
 
     // A refresh counts as use.
-    let later = t + Duration::days(20);
+    let later = t + Duration::days(5);
     let RefreshCheck::Live(mut lock) = store
         .begin_refresh(&token, &used, later, &AuditContext::system())
         .await

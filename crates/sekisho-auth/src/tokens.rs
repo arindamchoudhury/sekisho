@@ -179,8 +179,8 @@ async fn still_allowed(
     }
 }
 
-/// The token answer: a new access token for the session, and its refresh
-/// token.
+/// The token answer: a new access token for the session, which never outlives
+/// it, and its refresh token.
 pub(crate) fn tokens(
     state: &AuthState,
     key: &SigningKey,
@@ -188,21 +188,23 @@ pub(crate) fn tokens(
     refresh_token: &str,
     now: OffsetDateTime,
 ) -> Response {
+    let exp = (now + state.access_lifetime).min(session.absolute_expires_at);
+    let (iat, exp) = (now.unix_timestamp(), exp.unix_timestamp());
     let claims = SessionClaims {
         iss: state.issuer(),
         sub: session.user_id.to_string(),
         aud: session.resource.as_deref().unwrap_or(AUDIENCE).to_owned(),
         sid: session.id.to_string(),
         client_id: session.client_id.clone(),
-        iat: now.unix_timestamp(),
-        exp: (now + state.access_lifetime).unix_timestamp(),
+        iat,
+        exp,
     };
     no_store(
         StatusCode::OK,
         json!({
             "access_token": issue(key, &claims),
             "token_type": "Bearer",
-            "expires_in": state.access_lifetime.whole_seconds(),
+            "expires_in": exp - iat,
             "refresh_token": refresh_token,
         }),
     )
@@ -413,7 +415,7 @@ async fn refresh(
             refused_refresh(state, refusals, presented, "session_ended").await;
             return invalid_grant();
         }
-        Ok(RefreshCheck::Idle) => {
+        Ok(RefreshCheck::Expired) => {
             refused_refresh(state, refusals, presented, "session_expired").await;
             return invalid_grant();
         }
@@ -457,6 +459,18 @@ async fn refresh(
     };
     // Dex may have taken seconds: issue at the time of answering.
     let now = state.now();
+    // The session's time may have run out meanwhile. What Dex said about the
+    // person is stored at their next sign-in.
+    if lock.session().absolute_expires_at <= now {
+        if let Err(e) = lock.end("absolute_limit", now, &system).await {
+            return server_error(&e);
+        }
+        if let Err(e) = lock.commit().await {
+            return server_error(&e);
+        }
+        refused("session_expired").await;
+        return invalid_grant();
+    }
     let key = match signing_key(state, now).await {
         Ok(key) => key,
         Err(no_key) => return no_key.answer(),

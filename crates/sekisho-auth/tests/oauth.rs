@@ -10,9 +10,10 @@ use common::app::*;
 use sekisho_auth::dex::{DexError, DexIdentity};
 use sekisho_auth::sweep::{SweepReport, check_key_owners};
 use sekisho_core::audit::AuditContext;
-use sekisho_core::keys::KeyState;
+use sekisho_core::keys::{KeyState, hash_secret};
 use serde_json::json;
-use time::Duration;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -412,6 +413,109 @@ async fn access_tokens_last_the_configured_lifetime() {
     assert_eq!(reply.json()["expires_in"], 20, "{:?}", reply.json());
     let claims = t.claims(&tokens(&reply).access).await;
     assert_eq!(claims.exp - claims.iat, 20);
+}
+
+/// Refreshed every day, a session still ends 7 days after its sign-in.
+#[tokio::test]
+async fn refreshing_never_moves_the_absolute_end() {
+    let t = setup().await;
+    let (mut s, user, session) = signed_in(&t, "ada").await;
+    for _ in 1..7 {
+        t.advance(Duration::days(1));
+        s = t.refreshed(&s.refresh).await;
+    }
+    let ends = t.now() + Duration::days(1);
+    t.advance(Duration::days(1));
+    let reply = t.refresh(&s.refresh).await;
+    assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
+    // It has ended now: the same token again is one more refusal, no more.
+    let again = t.refresh(&s.refresh).await;
+    assert_eq!(again.oauth_error(), (400, "invalid_grant".to_owned()));
+
+    let ended = t.events("session.ended").await;
+    assert_eq!(ended.len(), 1, "{ended:#?}");
+    assert_eq!(ended[0].reason.as_deref(), Some("absolute_limit"));
+    assert_eq!(ended[0].actor_kind, "system");
+    assert_eq!(ended[0].target_id, Some(user.to_string()));
+    let expired_at = ends.format(&Rfc3339).unwrap();
+    assert_eq!(
+        details(&ended[0]),
+        json!({"session": session, "client_id": CLI, "expired_at": expired_at})
+    );
+    let refused = t.events("token.refresh_refused").await;
+    let reasons: Vec<_> = refused.iter().map(|r| r.reason.as_deref()).collect();
+    assert_eq!(reasons, [Some("session_expired"), Some("session_ended")]);
+    assert_eq!(refused[0].actor_id, Some(user));
+    assert_eq!(refused[0].credential_id, Some(session));
+}
+
+/// The CLI trusts `expires_in`, and everyone else `exp`: both say when the
+/// session ends, if that comes first.
+#[tokio::test]
+async fn an_access_token_never_outlives_its_session() {
+    let t = setup().await;
+    let signed_in_at = t.now();
+    let (code, verifier) = t.code(ada()).await;
+    let reply = t.redeem(&code, &verifier).await;
+    assert_eq!(reply.json()["expires_in"], 3600);
+    let first = tokens(&reply);
+    let claims = t.claims(&first.access).await;
+    assert_eq!(claims.exp, signed_in_at.unix_timestamp() + 3600);
+
+    let end = signed_in_at + Duration::days(7);
+    t.advance(Duration::days(7) - Duration::minutes(2));
+    let reply = t.refresh(&first.refresh).await;
+    assert_eq!(reply.json()["expires_in"], 120, "{}", reply.text());
+    // How long the refresh token has isn't said, as before.
+    assert!(reply.json().get("refresh_token_expires_in").is_none());
+    let claims = t.claims(&tokens(&reply).access).await;
+    assert_eq!(claims.exp, end.unix_timestamp());
+    assert_eq!(claims.iat, t.now().unix_timestamp());
+}
+
+/// A session whose time is up while Dex answers ends there: nothing rotates,
+/// and what Dex said about the person waits for their next sign-in.
+#[tokio::test]
+async fn a_refresh_that_crosses_the_end_is_refused() {
+    let t = setup().await;
+    let (s, user, session) = signed_in(&t, "ada").await;
+    t.advance(Duration::days(7) - Duration::seconds(1));
+    let moved = person("github-ada", "ada@example.com", &["eng", "ops"]);
+    t.dex.set_identity(moved);
+    let reply = t
+        .refresh_racing(&s.refresh, async { t.advance(Duration::seconds(1)) })
+        .await;
+    assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
+    assert!(reply.json().get("access_token").is_none());
+
+    let ended = t.events("session.ended").await;
+    assert_eq!(ended.len(), 1, "{ended:#?}");
+    assert_eq!(ended[0].reason.as_deref(), Some("absolute_limit"));
+    assert_eq!(ended[0].actor_kind, "system");
+    let hidden = [s.refresh.clone(), s.access.clone()];
+    let expected = [(
+        "token.refresh_refused",
+        "session_expired",
+        Some(user),
+        Some(session.clone()),
+    )];
+    assert_recorded(&t, &expected, &hidden).await;
+
+    // The session's refresh token is the one it had.
+    let (stored, rotated_at): (Vec<u8>, Option<OffsetDateTime>) =
+        sqlx::query_as("select refresh_sha256, rotated_at from sessions where id = $1")
+            .bind(session.parse::<Uuid>().unwrap())
+            .fetch_one(t.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(stored, hash_secret(&s.refresh));
+    assert_eq!(rotated_at, None);
+    let known = t.store.user(&user).await.unwrap();
+    assert_eq!(known.idp_groups, ["github/eng"]);
+    // They were refused by no one: they sign in again.
+    assert!(known.idp_refused_at.is_none());
+    t.session(person("github-ada", "ada@example.com", &["eng"]))
+        .await;
 }
 
 #[tokio::test]

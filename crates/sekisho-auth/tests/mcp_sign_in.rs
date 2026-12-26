@@ -238,6 +238,39 @@ async fn a_token_is_for_one_environment_and_a_refresh_keeps_it() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
 }
 
+/// A coding tool's session ends when a person's own does: 7 days after its
+/// sign-in, however much it is used.
+#[tokio::test]
+async fn an_mcp_clients_session_has_the_same_end() {
+    let (t, _) = world().await;
+    let dev = resource("dev");
+    let signed_in_at = t.now();
+    let (code, verifier) = code(&t, "dev").await;
+    let reply = redeem(&t, &code, &verifier, &[&dev]).await;
+    assert_eq!(reply.json()["expires_in"], 3600, "{}", reply.text());
+    let mut held = tokens(&reply);
+    for _ in 1..7 {
+        t.advance(Duration::days(1));
+        let reply = refresh(&t, &held.refresh, &[&dev]).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+        held = tokens(&reply);
+    }
+    t.advance(Duration::days(1) - Duration::minutes(2));
+    let reply = refresh(&t, &held.refresh, &[&dev]).await;
+    assert_eq!(reply.json()["expires_in"], 120, "{}", reply.text());
+    let held = tokens(&reply);
+    let end = signed_in_at + Duration::days(7);
+    let last = claims(&t, &held.access, &dev).await;
+    assert_eq!(last.exp, end.unix_timestamp());
+
+    t.advance(Duration::minutes(2));
+    let reply = refresh(&t, &held.refresh, &[&dev]).await;
+    assert_eq!(reply.oauth_error(), invalid_grant());
+    let ended = only(&t, "session.ended").await;
+    assert_eq!(ended.reason.as_deref(), Some("absolute_limit"));
+    assert_eq!(details(&ended)["client_id"], TOOL);
+}
+
 #[tokio::test]
 async fn a_missing_or_wrong_resource_is_an_invalid_target() {
     let (t, _) = world().await;

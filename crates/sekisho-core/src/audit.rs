@@ -638,6 +638,7 @@ pub const REASONS: &[&str] = &[
     "offboarded",
     "connector_deleted",
     "password_reset",
+    // Only in records from before sessions had an absolute limit.
     "idle",
     "reused",
     "code_reused",

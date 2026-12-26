@@ -83,9 +83,9 @@ fn message(err: StoreError) -> String {
 /// A session as Task 4's sign-in will make one.
 async fn session(store: &Store, user: Uuid) -> Uuid {
     sqlx::query_scalar(
-        "insert into sessions (user_id, client_id, refresh_sha256, idle_expires_at) \
+        "insert into sessions (user_id, client_id, refresh_sha256, absolute_expires_at) \
          values ($1, 'sekisho-cli', sha256(gen_random_uuid()::text::bytea), \
-         now() + interval '30 days') returning id",
+         now() + interval '7 days') returning id",
     )
     .bind(user)
     .fetch_one(store.pool())

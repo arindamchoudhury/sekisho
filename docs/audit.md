@@ -73,7 +73,7 @@ These are recorded whether they succeed or fail.
 | `auth.succeeded` | A person signs in, in the browser or for a device or to connect an account. It holds the connector, the flow (`code`, `device` or `connect`) and the client's ID | |
 | `auth.failed` | A sign-in fails after Sekisho sent the person to Dex, or a device's code is refused. It holds the flow and the client's ID, where they are known | `idp_refused`, `user_disabled`, `unknown_account`, `other_browser`, `expired`, `denied`, `unavailable` |
 | `session.opened` | A session starts: a sign-in's code, or a device's, is exchanged for tokens. It holds the session, the client's ID and the MCP endpoint the session is for, if it is for one | |
-| `session.ended` | A session ends. It holds the session and the client's ID | `revoked`, `disabled`, `offboarded`, `password_reset`, `connector_deleted`, `idp_refused`, `idle`, `reused`, `code_reused` |
+| `session.ended` | A session ends. It holds the session and the client's ID | `revoked`, `disabled`, `offboarded`, `password_reset`, `connector_deleted`, `idp_refused`, `absolute_limit`, `reused`, `code_reused` |
 | `token.delegated_issued` | A person gets a [token for an agent](people-and-sign-in.md#a-token-for-an-agent). It holds the token's `jti`, the session, the environment and when the token ends | |
 | `account.client_registered` | An MCP client registers itself. It holds the name it gave and its redirect URLs | |
 | `account.client_approved` | A person approves an MCP client for an environment. It holds how the client is known to Sekisho (`cli`, `tool`, `metadata_document` or `registered`) and where it is sent back to | |
@@ -83,7 +83,7 @@ These are recorded whether they succeed or fail.
 | `account.disconnected` | A connected account is removed. It holds the server, its URL, the scopes and the connection's ID | `by_person`, `disabled`, `offboarded`, `idp_refused`, `connector_deleted`, `source_removed`, `client_removed`, `cap_changed`, `server_moved`, `no_environment` |
 
 **Who did it, and whom it is about.** A record says who acted: the person, the
-admin, `system` where Sekisho acts by itself (a session that nobody used, a
+admin, `system` where Sekisho acts by itself (a session whose time is up, a
 scheduled catalog sync), or `anonymous`. It also has a target. For
 `session.ended`, `account.connected`, `account.connect_refused` and
 `account.disconnected` that is the person whose session or account it is. So
@@ -112,12 +112,16 @@ Why a session ended (`session.ended`):
 - `disabled`, `offboarded`, `password_reset`, `connector_deleted`: an admin
   did that.
 - `idp_refused`: the identity provider no longer vouches for the person.
-- `idle`: nobody used it for 30 days. The record says since when. Sekisho
-  looks once an hour, so the record can be later than the end.
+- `absolute_limit`: [its time was
+  up](people-and-sign-in.md#how-long-a-session-lasts); the record says when
+  (`expired_at`). Sekisho looks once a minute, so the record can be a little
+  later than the end.
 - `reused`, `code_reused`: a refresh token, or a sign-in's code, was used
   twice, so someone may have stolen it. The actor is `system`, because
   Sekisho can't tell who sent it; the address is that of the request that
   ended the session, which may be the person's own.
+- `idle`: nobody had used it for 30 days. Found in records from before
+  sessions had a limit.
 
 Why an account can't be connected (`account.connect_refused`), where the word
 doesn't say it: `wrong_person` is a link that someone else opened, and the
@@ -244,6 +248,7 @@ account is recorded each time, and so is
 | `git_mode.applied` | Git mode applies a commit. `before` and `after` are the commits | How many files were applied and refused, how many environments are no longer in Git, and the names of the last two |
 | `registry_credential.created`, `registry_credential.updated`, `registry_credential.deleted` | A [container registry's credential](catalogs.md#registry-credentials) is set or deleted | `secret_replaced` when it was set |
 | `package_registry.created`, `package_registry.updated`, `package_registry.deleted` | The [npm or the Python registry](catalogs.md#package-registries) that machines use is set, changed or taken away; one record for each of the two | |
+| `setting.changed` | [How long sessions last](people-and-sign-in.md#how-long-a-session-lasts) changes. The target's name is `session_lifetime_hours` | |
 | `mcp_settings.updated` | The [settings for MCP clients](mcp.md#settings) change | |
 | `mcp_client.set`, `mcp_client.deleted` | An admin sets or deletes [the OAuth client Sekisho uses](mcp.md#the-oauth-client-sekisho-uses) at an MCP server | `secret_replaced` when it was set |
 | `agent_credential.set`, `agent_credential.deleted` | An admin sets or deletes the header Sekisho sends to an [A2A agent](a2a-agents.md#agent-credentials). The record has the header's name, never its value | `secret_replaced` when it was set |

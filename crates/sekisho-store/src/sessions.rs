@@ -1,6 +1,10 @@
 //! Sessions: made at sign-in, kept alive by rotating refresh tokens, ended
-//! by revocation, disabling, offboarding, reuse, idleness or a refusal at the
-//! identity provider.
+//! by revocation, disabling, offboarding, reuse, a refusal at the identity
+//! provider or their absolute limit.
+//!
+//! A session has one end, set at sign-in and never moved, however much it is
+//! used (D353, D366). It is in whole seconds, so that an access token's `exp`
+//! can be exactly it.
 //!
 //! A session's opening and its end are each recorded in the same transaction
 //! (D358, D376): one `session.ended` beside every write of `end_reason`.
@@ -23,6 +27,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::install::session_lifetime_hours_in;
 use crate::notify::{ChangeKind, notify};
 use crate::oauth_state::EXPIRED_DEVICES_KEPT;
 use crate::{Result, Store, audit};
@@ -31,19 +36,18 @@ use crate::{Result, Store, audit};
 /// token's life plus a margin, so a token of an ended session is refused
 /// until it expires anyway.
 pub const ENDED_SESSIONS_KEPT: Duration = Duration::minutes(65);
-/// A session ends after this long without a refresh.
-pub const SESSION_IDLE: Duration = Duration::days(30);
-/// How long sessions that ended or went idle, and setup links used or
-/// expired, are kept before [`Store::purge_sign_in_records`] removes them.
+/// How long sessions that ended, and setup links used or expired, are kept
+/// before [`Store::purge_sign_in_records`] removes them.
 pub const SIGN_IN_RECORDS_KEPT: Duration = Duration::days(7);
 /// A rotated-away refresh token presented within this is refused, not
 /// treated as theft.
 pub const REUSE_GRACE: Duration = Duration::seconds(10);
 /// How long a client that registered itself is kept without a session. One
-/// that had one goes [`SESSION_IDLE`] after its last use.
+/// that had one goes [`CLIENTS_KEPT`] after its last use.
 const UNUSED_CLIENTS_KEPT: Duration = Duration::hours(24);
-/// How many idle sessions one transaction of the purge ends.
-const IDLE_BATCH: i64 = 500;
+const CLIENTS_KEPT: Duration = Duration::days(30);
+/// How many sessions past their end one transaction ends.
+const EXPIRED_BATCH: i64 = 500;
 
 /// An open or ended session, without its refresh token.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,15 +58,16 @@ pub struct Session {
     /// The MCP endpoint its tokens are bound to; `None` for the CLI.
     pub resource: Option<String>,
     pub created_at: OffsetDateTime,
-    pub idle_expires_at: OffsetDateTime,
+    /// When it ends, in whole seconds. Never moved.
+    pub absolute_expires_at: OffsetDateTime,
     pub last_refreshed_at: Option<OffsetDateTime>,
 }
 
 /// The columns [`from_row`] reads, with `ended_at` and `rotated_at`.
 macro_rules! session_columns {
     () => {
-        "id, user_id, client_id, resource, created_at, idle_expires_at, last_refreshed_at, ended_at, \
-         rotated_at"
+        "id, user_id, client_id, resource, created_at, absolute_expires_at, last_refreshed_at, \
+         ended_at, rotated_at"
     };
 }
 
@@ -73,7 +78,7 @@ fn from_row(row: &PgRow) -> Result<Session> {
         client_id: row.try_get("client_id")?,
         resource: row.try_get("resource")?,
         created_at: row.try_get("created_at")?,
-        idle_expires_at: row.try_get("idle_expires_at")?,
+        absolute_expires_at: row.try_get("absolute_expires_at")?,
         last_refreshed_at: row.try_get("last_refreshed_at")?,
     })
 }
@@ -89,8 +94,8 @@ pub enum RefreshCheck {
     OtherClient,
     /// Its session has ended.
     Ended,
-    /// Its session went 30 days without a refresh, and has now ended.
-    Idle,
+    /// Its session's time was up, and it has now ended.
+    Expired,
     /// The previous token, presented again within the grace: refused.
     ReusedInGrace,
     /// The previous token, presented again after the grace: the session has
@@ -120,23 +125,19 @@ impl RefreshLock {
     }
 
     /// Gives the session a new refresh token, keeping the old one's hash as
-    /// the previous, and moves its idle limit to `now` + [`SESSION_IDLE`].
+    /// the previous. The session's end stays.
     pub async fn rotate(&mut self, now: OffsetDateTime) -> Result<String> {
         let token = random_secret();
-        let idle_expires_at = now + SESSION_IDLE;
         sqlx::query(
             "update sessions set previous_refresh_sha256 = refresh_sha256, \
-             refresh_sha256 = $2, rotated_at = $3, last_refreshed_at = $3, \
-             idle_expires_at = $4 where id = $1",
+             refresh_sha256 = $2, rotated_at = $3, last_refreshed_at = $3 where id = $1",
         )
         .bind(self.session.id)
         .bind(&hash_secret(&token)[..])
         .bind(now)
-        .bind(idle_expires_at)
         .execute(&mut *self.tx)
         .await?;
         client_used(&mut self.tx, &self.session.client_id, now).await?;
-        self.session.idle_expires_at = idle_expires_at;
         self.session.last_refreshed_at = Some(now);
         Ok(token)
     }
@@ -168,6 +169,9 @@ async fn client_used(conn: &mut PgConnection, client_id: &str, now: OffsetDateTi
     Ok(())
 }
 
+/// Why a session whose time was up ended.
+const ABSOLUTE_LIMIT: &str = "absolute_limit";
+
 /// Ends the open sessions `$which` picks (by `$3`), and answers what their
 /// records need.
 macro_rules! end_sessions {
@@ -175,8 +179,8 @@ macro_rules! end_sessions {
         concat!(
             "with ended as (update sessions set ended_at = $1, end_reason = $2 where ",
             $which,
-            " and ended_at is null returning id, user_id, client_id, idle_expires_at) \
-             select e.id, e.user_id, e.client_id, e.idle_expires_at, u.email \
+            " and ended_at is null returning id, user_id, client_id, absolute_expires_at) \
+             select e.id, e.user_id, e.client_id, e.absolute_expires_at, u.email \
              from ended e join users u on u.id = e.user_id order by e.user_id, e.id"
         )
     };
@@ -216,10 +220,9 @@ async fn ended(
             "session": row.try_get::<Uuid, _>("id")?,
             "client_id": cut(row.try_get("client_id")?, URL_MAX),
         });
-        if reason == "idle" {
-            let expired: OffsetDateTime = row.try_get("idle_expires_at")?;
-            let since = (expired - SESSION_IDLE).format(&Rfc3339);
-            details["idle_since"] = since.expect("times format").into();
+        if reason == ABSOLUTE_LIMIT {
+            let end: OffsetDateTime = row.try_get("absolute_expires_at")?;
+            details["expired_at"] = end.format(&Rfc3339).expect("times format").into();
         }
         events.push(
             ctx.event("session.ended", Outcome::Success, now)
@@ -280,17 +283,12 @@ pub(crate) async fn end_user_sessions(
 }
 
 impl Store {
-    /// Ends the sessions past their idle limit, then deletes what signing in
-    /// no longer needs: sessions that ended more than [`SIGN_IN_RECORDS_KEPT`]
-    /// ago; setup links used or expired as long ago; expired authorisation
-    /// requests and codes and consents; device codes an hour past expiry;
-    /// registered clients no one uses. Returns how many rows went.
-    pub async fn purge_sign_in_records(
-        &self,
-        now: OffsetDateTime,
-        ctx: &AuditContext,
-    ) -> Result<u64> {
-        self.end_idle_sessions(now, ctx).await?;
+    /// Deletes what signing in no longer needs: sessions that ended more than
+    /// [`SIGN_IN_RECORDS_KEPT`] ago; setup links used or expired as long ago;
+    /// expired authorisation requests and codes and consents; device codes an
+    /// hour past expiry; registered clients no one uses. Returns how many rows
+    /// went.
+    pub async fn purge_sign_in_records(&self, now: OffsetDateTime) -> Result<u64> {
         let kept_since = now - SIGN_IN_RECORDS_KEPT;
         let mut purged = 0;
         for (statement, before) in [
@@ -308,7 +306,7 @@ impl Store {
             ),
             (
                 "delete from oauth_clients where last_used_at <= $1",
-                now - SESSION_IDLE,
+                now - CLIENTS_KEPT,
             ),
             (
                 "delete from device_codes where expires_at <= $1",
@@ -324,30 +322,39 @@ impl Store {
         Ok(purged)
     }
 
-    /// Ends every open session past its idle limit (`idle`), [`IDLE_BATCH`]
-    /// at a time. A session another replica or a refresh holds is left to it.
-    async fn end_idle_sessions(&self, now: OffsetDateTime, ctx: &AuditContext) -> Result<()> {
+    /// Ends every open session whose time is up (`absolute_limit`),
+    /// [`EXPIRED_BATCH`] at a time, and returns how many ended. One that
+    /// another replica or a refresh holds is left to it.
+    pub async fn end_expired_sessions(
+        &self,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<u64> {
+        let mut all = 0;
         loop {
             let mut tx = self.pool.begin().await?;
             let rows = sqlx::query(end_sessions!(
-                "id in (select id from sessions where ended_at is null and idle_expires_at <= $1 \
-                 order by idle_expires_at, id limit $3 for update skip locked)"
+                "id in (select id from sessions \
+                 where ended_at is null and absolute_expires_at <= $1 \
+                 order by absolute_expires_at, id limit $3 for update skip locked)"
             ))
             .bind(now)
-            .bind("idle")
-            .bind(IDLE_BATCH)
+            .bind(ABSOLUTE_LIMIT)
+            .bind(EXPIRED_BATCH)
             .fetch_all(&mut *tx)
             .await?;
-            ended(&mut tx, &rows, "idle", now, ctx).await?;
+            let some = ended(&mut tx, &rows, ABSOLUTE_LIMIT, now, ctx).await?;
             tx.commit().await?;
-            if rows.is_empty() {
-                return Ok(());
+            if some == 0 {
+                return Ok(all);
             }
+            all += some;
         }
     }
 
     /// Opens a session for `user` through `client_id`, and returns it with
-    /// its first refresh token, which is shown once.
+    /// its first refresh token, which is shown once. It ends as long after
+    /// `now` as [`Store::session_lifetime_hours`] says at this moment.
     pub async fn create_session(
         &self,
         user: Uuid,
@@ -370,15 +377,19 @@ impl Store {
     ) -> Result<(Session, String)> {
         let token = random_secret();
         let mut tx = self.pool.begin().await?;
+        let lifetime = Duration::hours(session_lifetime_hours_in(&mut tx).await?);
+        let end = (now + lifetime)
+            .replace_nanosecond(0)
+            .expect("0 nanoseconds is in range");
         let row = sqlx::query(concat!(
-            "insert into sessions (user_id, client_id, refresh_sha256, idle_expires_at, \
+            "insert into sessions (user_id, client_id, refresh_sha256, absolute_expires_at, \
              created_at, resource) values ($1, $2, $3, $4, $5, $6) returning ",
             session_columns!()
         ))
         .bind(user)
         .bind(client_id)
         .bind(&hash_secret(&token)[..])
-        .bind(now + SESSION_IDLE)
+        .bind(end)
         .bind(now)
         .bind(resource)
         .fetch_one(&mut *tx)
@@ -400,8 +411,8 @@ impl Store {
 
     /// Looks up a presented refresh token. A live session comes back locked,
     /// for the caller to re-check the person and rotate the token. `ctx` is
-    /// Sekisho's own (`system`), which ends an idle session or one whose token
-    /// was used twice: whoever holds a stolen token is unknown.
+    /// Sekisho's own (`system`), which ends a session whose time is up or
+    /// whose token was used twice: whoever holds a stolen token is unknown.
     pub async fn begin_refresh(
         &self,
         presented: &str,
@@ -428,10 +439,10 @@ impl Store {
             if ended_at.is_some() {
                 return Ok(RefreshCheck::Ended);
             }
-            if session.idle_expires_at <= now {
-                end_session_in(&mut tx, &session.id, "idle", now, ctx).await?;
+            if session.absolute_expires_at <= now {
+                end_session_in(&mut tx, &session.id, ABSOLUTE_LIMIT, now, ctx).await?;
                 tx.commit().await?;
-                return Ok(RefreshCheck::Idle);
+                return Ok(RefreshCheck::Expired);
             }
             return Ok(RefreshCheck::Live(RefreshLock { tx, session }));
         }
@@ -509,7 +520,8 @@ impl Store {
         Ok(ended)
     }
 
-    /// Whether `user`'s session is open, read now rather than from a cache.
+    /// Whether `user`'s session is open and its time isn't up, read now rather
+    /// than from a cache.
     pub async fn session_live(
         &self,
         session: &Uuid,
@@ -518,7 +530,7 @@ impl Store {
     ) -> Result<bool> {
         Ok(sqlx::query_scalar(
             "select exists (select 1 from sessions where id = $1 and user_id = $2 \
-             and ended_at is null and idle_expires_at > $3)",
+             and ended_at is null and absolute_expires_at > $3)",
         )
         .bind(session)
         .bind(user)

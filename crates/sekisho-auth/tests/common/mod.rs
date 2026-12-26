@@ -79,11 +79,16 @@ pub async fn dex() -> TestDex {
 /// `DEX_API_CONNECTORS_CRUD=true`. A Dex whose ports don't answer is
 /// replaced, with its database and network ([`retry_unreachable`]).
 pub async fn dex_with(connectors_crud: bool) -> TestDex {
-    retry_unreachable("Dex", CONTAINER_TRIES, || start_dex(connectors_crud)).await
+    retry_unreachable("Dex", CONTAINER_TRIES, || start_dex(connectors_crud, &[])).await
+}
+
+/// [`dex`] with these lines too under `expiry.refreshTokens`.
+pub async fn dex_with_refresh_tokens(lines: &[&str]) -> TestDex {
+    retry_unreachable("Dex", CONTAINER_TRIES, || start_dex(true, lines)).await
 }
 
 /// One try of [`dex_with`]: `Err` when a port of Dex's doesn't answer.
-async fn start_dex(connectors_crud: bool) -> Result<TestDex, String> {
+async fn start_dex(connectors_crud: bool, refresh_tokens: &[&str]) -> Result<TestDex, String> {
     let name = format!("sekisho-dex-{}", sekisho_core::keys::generate_key().id);
     let db_host = format!("{name}-db");
     leftovers::remove_leftovers_once().await;
@@ -103,7 +108,12 @@ async fn start_dex(connectors_crud: bool) -> Result<TestDex, String> {
         .start()
         .await
         .expect("start postgres:18 (is Docker running?)");
-    let config = DEX_YAML.replace("DEX_DB_HOST", &db_host);
+    let mut config = DEX_YAML.replace("DEX_DB_HOST", &db_host);
+    // The file ends with `refreshTokens`, whose keys are indented by four.
+    assert!(config.ends_with("  refreshTokens:\n    reuseInterval: 3s\n"));
+    for line in refresh_tokens {
+        config += &format!("    {line}\n");
+    }
     let mut request = GenericImage::new("ghcr.io/dexidp/dex", "v2.46.1")
         .with_exposed_port(5556.tcp())
         .with_exposed_port(5557.tcp())

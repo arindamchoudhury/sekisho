@@ -162,11 +162,16 @@ belong to the CLI's session. A tool's own session ends:
 - when the tool signs out through `/oauth/revoke`, if it does that;
 - when an admin disables or [offboards](people-and-sign-in.md#offboarding)
   the person;
-- after 30 days without a refresh.
+- 7 days after it signed in, however much it is used, unless an admin set
+  [another limit](people-and-sign-in.md#how-long-a-session-lasts); the tool
+  then signs in again.
 
 The tool's open streams end with it, within about a second, and so do those
 of a key that is revoked or suspended
-([While a request runs](gateway.md#while-a-request-runs)).
+([While a request runs](gateway.md#while-a-request-runs)). When a session's
+time is up, they are cut within about a minute. What runs with nobody at the
+keyboard to sign in again should use an
+[environment key](environments-and-keys.md#environment-keys).
 
 ## What the eight tools do
 
@@ -368,9 +373,10 @@ access token for one that works on this endpoint alone and expires no
 later. It keeps the token in memory and gets a new one when under 2
 minutes are left. On a 401 it gets a new one and tries once more, since a
 refused request didn't run. When you log out, or the session ends
-otherwise, the bridge's open streams end within about a second and each
-request gets the sign-in error below; after `sekisho login` the same
-process works again, so **the tool needn't restart**.
+otherwise, the bridge's open streams end within about a second (within
+about a minute when the session's time is up) and each request gets the
+sign-in error below; after `sekisho login` the same process works again, so
+**the tool needn't restart**.
 
 ### What it speaks
 
