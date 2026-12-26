@@ -75,8 +75,9 @@ Measurable targets:
   2026-12-08, D310):** a release tag plus only the fixes Sekisho needs, on
   the branch `sekisho/v1.8.1` of the owner's fork, built by GitHub Actions
   into `ghcr.io/arindamchoudhury/agentgateway-sekisho` and pinned by digest.
-  Sekisho's features stay outside the gateway. Fixes are offered upstream,
-  and each is dropped when a release has it.
+  Sekisho's features stay outside the gateway. Fixes stay in the fork: no
+  issues or PRs go to agentgateway, which doesn't take AI-written ones
+  **(decided, 2026-12-26, D379)**. Each is dropped when a release has it.
 - **Shape like Obot:** one command to try it (Docker), Kubernetes with Helm for
   production, PostgreSQL as the database, an admin UI, and catalogs that can
   come from Git. Kubernetes must stay optional.
@@ -177,7 +178,8 @@ Release 1 is a failure, even if it works, if it:
   token) by default;
 - writes long-lived secrets into files on developers' machines;
 - breaks running sessions when unrelated configuration changes;
-- patches or forks agentgateway.
+- puts Sekisho's own features into agentgateway: its patched fork holds only
+  the fixes Sekisho needs (section 3, D310).
 
 ## 7. Architecture
 
@@ -261,6 +263,9 @@ flowchart TB
   `1.8.1-2` (D331):** v1.8.1 with the config watch fix
   (agentgateway/agentgateway#4429), an MCP server's own address in `Host`,
   and upstream #4670 (the hybrid X25519MLKEM768 key exchange offered first).
+  **The next one also reads an MCP target whole from one config** (fork
+  commit `3d250d1b`, 2026-12-26, not in the pinned image yet): see the
+  exchange's binding in section 9.7.
 - **Dex.** The sign-in layer behind Sekisho's OAuth server: local accounts and
   every external identity provider (section 9.1). It runs as its own
   container, managed by Sekisho through Dex's gRPC API.
@@ -432,15 +437,25 @@ migrations **(our call** on the libraries).
     7.3.2). It bounds MCP clients' refresh tokens and `--as` tokens too.
     Dex's `expiry.refreshTokens.absoluteLifetime` must be at least as long,
     and a Dex refusal means "sign in again". **How (our call, plan 6
-    2026-12-21, D366):** `sessions.absolute_expires_at`; sessions that
-    exist at the upgrade get `created_at` plus the limit, so some end at
-    once (the docs say so); an access token's expiry never passes it, so
-    the hooks enforce it on every request; a session reaching it is
-    recorded as `session.ended` with `absolute_limit`. A refresh token presented
+    2026-12-21, amended 2026-12-26 before it was built, D366):**
+    `sessions.absolute_expires_at` is a session's only end: while the limit
+    can't pass 30 days, it is the idle limit too. An unused session gets no
+    shorter limit of its own **(decided, 2026-12-26, D353)**. Sessions that exist at the
+    upgrade get `created_at` plus 7 days, so some end at once (the docs say
+    so). An access token's expiry never passes it, nor does the lifetime
+    the client is told, so the hooks enforce it on every request. A task of
+    its own ends sessions past it every minute, which cuts streams and calls
+    still running within about a minute; each is recorded as `session.ended`
+    with `absolute_limit`, and no key or connected account is touched. An
+    admin sets the limit in whole hours, for sessions opened afterwards.
+    Dex's `absoluteLifetime` and `validIfNotUsedFor` stay unset, which is no
+    limit: Dex counts from the last sign-in, and the daily check of key
+    owners uses the same Dex token, so a value there would also make their
+    keys invalid and delete their connected accounts. A refresh token presented
     again after its rotation ends the session, unless it comes within 10 s
     (two processes refreshing at once), when it is only refused. A reused
     code ends the session it issued (RFC 6749 section 4.1.2), even one still
-    being issued. Ended and idle sessions, and used or expired setup links,
+    being issued. Ended sessions, and used or expired setup links,
     are purged after a week, hourly, with expired authorisation requests,
     codes and device codes (our calls, 2026-11-14, after plan 2's
     independent review; Obot purges its expired sessions hourly too).
@@ -1053,7 +1068,13 @@ migrations **(our call** on the libraries).
     answers only when it equals the server's current URL exactly. So a
     gateway still on an old config (it keeps its last one while Sekisho
     is away) never gets a token for a server that has moved, or whose
-    target name now belongs to another entry.
+    target name now belongs to another entry. **Found 2026-12-26:** up to
+    the fork's `1.8.1-2`, a request that crosses a config change can mix
+    the two configs: a moved server's new token goes to its new host at the
+    old path, and a server added at that moment, when its name sorts before
+    another's, can make a call reach the wrong server with that server's
+    own token. Fixed in the fork: each target is read again, by name, from
+    one config, and a call whose target or group is gone is refused.
   - **MCP and A2A routes always fail closed (our call, 2026-12-06,
     D293).** They render `extAuthz` with `failureMode: deny` and
     `ext_proc` with `failClosed`, whatever `SEKISHO_HOOKS_FAIL_OPEN` says,
@@ -2860,7 +2881,8 @@ migrations **(our call** on the libraries).
     refusals about two people. A session's opening is recorded, which
     ties a session to the address that redeemed its code; its end carries
     the stored reason word for word; an idle session is ended and
-    recorded before the purge deletes it. A person who is only a record's
+    recorded before the purge deletes it (from plan 6's Task 11 on, one past
+    its absolute end, every minute, D366). A person who is only a record's
     target doesn't see the actor's address, User-Agent, credential, coding
     tool, request ID or trace ID.
     **Admin changes to a person's keys and groups (decided, 2026-12-25,
@@ -4331,7 +4353,8 @@ Each joins the later item it extends, so it shares that item's design work:
   - Sessions get an absolute lifetime, 7 days by default (1 hour to 30
     days), fixed at sign-in, bounding MCP clients' refresh tokens and
     `--as` tokens; Dex's `absoluteLifetime` must be at least as long (M4,
-    D353).
+    D353). An unused session ends no sooner than one in use: one limit
+    (2026-12-26, D353).
   - M3 is in plan 6: refusals are recorded, and the server's log level
     becomes a setting (D354).
 - An agent call's request ID is made by `admit`, in `extAuthz` for a call
@@ -4352,6 +4375,9 @@ Each joins the later item it extends, so it shares that item's design work:
 - People see what an admin changes in their environment keys and group
   memberships: those records target the person too (the owner, 2026-12-25,
   before plan 6's Task 9; D377, section 9.11).
+- No issues or PRs go to agentgateway, which doesn't take AI-written ones:
+  what Sekisho needs is fixed in its fork or worked around (the owner,
+  2026-12-26; D379, section 3; narrows D310).
 
 **Our calls, open to change:**
 
@@ -4425,7 +4451,9 @@ Each joins the later item it extends, so it shares that item's design work:
   access groups on their own, what changed in an environment by name, and the
   old quarantine history copied once; a save that loses a race is tried again
   and neither an MCP client's issuer nor a URL in a record can hold a
-  password (D378); how the absolute session lifetime is built (D366); plan 6 is split into plan 6 and plan 6b (D367); the
+  password (D378); how the absolute session lifetime is built: one end per
+  session, looked for every minute, with Dex's own limits unset (D366);
+  plan 6 is split into plan 6 and plan 6b (D367); the
   display currency's rate, rounding and labels (D368); the OTLP
   receiver's listeners, secret, limits and sampling (D369).
 
@@ -4584,8 +4612,9 @@ Each joins the later item it extends, so it shares that item's design work:
     keys rotate every 30 days and on demand, and a new key is published a
     minute before it signs;
   - refresh tokens rotate on every use; a session ends after 30 days
-    without a refresh, and from plan 6 at the latest 7 days after sign-in
-    (the owner's D353, 2026-12-21); a rotated refresh token presented again ends the
+    without a refresh, and from plan 6 at the latest 7 days after sign-in,
+    or the limit an admin set, at most 30 days, so that end alone is kept
+    (the owner's D353, 2026-12-21; D366); a rotated refresh token presented again ends the
     session, except within 10 s;
   - one Dex refresh token per user, shared by their sessions and replayed
     under a lock on a task the client can't cancel;

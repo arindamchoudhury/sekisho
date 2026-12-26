@@ -1,0 +1,362 @@
+diff --git a/crates/agentgateway/src/mcp/mcp_tests.rs b/crates/agentgateway/src/mcp/mcp_tests.rs
+index b8b17f21..97f92922 100644
+--- a/crates/agentgateway/src/mcp/mcp_tests.rs
++++ b/crates/agentgateway/src/mcp/mcp_tests.rs
+@@ -10406,15 +10406,215 @@ async fn upstream_calls_proxy_grpc_policy() {
+ 	let authz_calls = calls
+ 		.iter()
+ 		.filter(|c| c["subtype"] == "ExtAuthz")
+ 		.collect_vec();
+ 	assert_eq!(authz_calls.len(), 1, "{log}");
+ 	assert_eq!(authz_calls[0]["kind"], "Policy");
+ 	assert_eq!(authz_calls[0]["target"], authz.address.to_string());
+ 	assert_eq!(authz_calls[0]["response"]["code"], 200);
+ 	// Successful unary calls send grpc-status in the trailers.
+ 	assert_eq!(authz_calls[0]["response"]["grpcStatus"], 0);
+ 	assert_eq!(
+ 		authz_calls[0]["request"]["headers"]["content-type"],
+ 		"application/grpc"
+ 	);
+ }
++
++const RELOADED_GROUP: &str = "reloaded";
++
++/// An MCP backend and its targets' backends, stored as local config stores them: a target's
++/// backend is keyed by the target's position. Each target is (name, address, path, credential).
++fn mcp_group_at_positions(
++	targets: &[(&str, SocketAddr, &str, &str)],
++) -> Vec<crate::types::agent::BackendWithPolicies> {
++	use crate::types::agent::{
++		Backend, BackendWithPolicies, McpBackend, McpTarget, McpTargetSpec, ResourceName,
++		SimpleBackendReference, StreamableHTTPTargetSpec, Target,
++	};
++	let mut backends = Vec::new();
++	let mut group = Vec::new();
++	for (idx, (name, addr, path, credential)) in targets.iter().enumerate() {
++		let backend = Backend::Opaque(
++			ResourceName::new(strng::format!("mcp/{RELOADED_GROUP}/{idx}"), "".into()),
++			Target::Address(*addr),
++		);
++		group.push(Arc::new(McpTarget {
++			name: strng::new(name),
++			condition: None,
++			spec: McpTargetSpec::Mcp(StreamableHTTPTargetSpec {
++				backend: SimpleBackendReference::Backend(backend.name()),
++				path: path.to_string(),
++			}),
++		}));
++		let modifier =
++			serde_json::from_value(serde_json::json!({"set": {"x-credential": credential}})).unwrap();
++		backends.push(BackendWithPolicies {
++			backend,
++			inline_policies: vec![BackendTrafficPolicy::RequestHeaderModifier(modifier)],
++		});
++	}
++	backends.push(
++		Backend::MCP(
++			ResourceName::new(RELOADED_GROUP.into(), "".into()),
++			McpBackend {
++				targets: group,
++				stateful: false,
++				prefix_mode: crate::types::agent::McpPrefixMode::Always,
++				failure_mode: FailureMode::FailClosed,
++				session_idle_ttl: crate::mcp::DEFAULT_SESSION_IDLE_TTL,
++				sse_keep_alive: None,
++				dns_rebinding_protection: false,
++				server: None,
++			},
++		)
++		.into(),
++	);
++	backends
++}
++
++/// Calls tool `echo` of target `two`. While the route's authorization server is answering, so
++/// after the route's backend was resolved, the config changes from `before` to `after`.
++async fn call_across_config_change(
++	before: Vec<crate::types::agent::BackendWithPolicies>,
++	after: Vec<crate::types::agent::BackendWithPolicies>,
++) {
++	struct ChangeConfig {
++		stores: crate::store::Stores,
++		before: Vec<strng::Strng>,
++		after: Vec<crate::types::agent::BackendWithPolicies>,
++	}
++
++	#[async_trait::async_trait]
++	impl crate::test_helpers::extauthmock::Handler for ChangeConfig {
++		async fn check(
++			&mut self,
++			_request: &crate::http::ext_authz::proto::CheckRequest,
++		) -> Result<crate::http::ext_authz::proto::CheckResponse, tonic::Status> {
++			let mut binds = self.stores.binds.write();
++			for key in self.before.drain(..) {
++				binds.remove_backend(key);
++			}
++			for backend in self.after.drain(..) {
++				binds.insert_backend(backend.backend.name(), backend);
++			}
++			crate::test_helpers::extauthmock::allow_response(None)
++		}
++	}
++
++	let before_keys = before.iter().map(|b| b.backend.name()).collect_vec();
++	let mut t = setup_proxy_test("{}").unwrap().with_bind(simple_bind());
++	for backend in before {
++		t = t.with_raw_backend(backend);
++	}
++	let mut t = t.with_route(basic_named_route(strng::format!("/{RELOADED_GROUP}")));
++	let stores = t.inputs().stores.clone();
++	let authz = ExtAuthMock::new(move || ChangeConfig {
++		stores: stores.clone(),
++		before: before_keys.clone(),
++		after: after.clone(),
++	})
++	.spawn()
++	.await;
++	t.attach_route_policy(serde_json::json!({
++		"extAuthz": {"host": authz.address.to_string(), "protocol": {"grpc": {}}}
++	}))
++	.await;
++	let io = t.serve_real_listener(BIND_KEY).await;
++	let url = format!("http://{io}/mcp");
++	let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
++		"params": {"name": "two_echo", "arguments": {}, "_meta": task_meta()}});
++	let status = mcp_json_post(&reqwest::Client::new(), &url, &body)
++		.header("mcp-protocol-version", "2026-07-28")
++		.header("mcp-method", "tools/call")
++		.header("mcp-name", "two_echo")
++		.send()
++		.await
++		.unwrap()
++		.status();
++	tracing::debug!(%status, "call across a config change");
++}
++
++/// The path and `x-credential` of every request the server received.
++async fn received(server: &wiremock::MockServer) -> Vec<(String, String)> {
++	server
++		.received_requests()
++		.await
++		.unwrap()
++		.iter()
++		.map(|r| {
++			let credential = r.headers.get("x-credential").map(|v| v.to_str().unwrap());
++			(
++				r.url.path().to_string(),
++				credential.unwrap_or("none").to_string(),
++			)
++		})
++		.collect()
++}
++
++fn reached(path: &str, credential: &str) -> Vec<(String, String)> {
++	vec![(path.to_string(), credential.to_string())]
++}
++
++#[tokio::test]
++async fn config_change_during_a_request_moves_a_target_as_a_whole() {
++	let server = wiremock::MockServer::start().await;
++	let addr = *server.address();
++	call_across_config_change(
++		mcp_group_at_positions(&[("two", addr, "/old", "for-old")]),
++		mcp_group_at_positions(&[("two", addr, "/new", "for-new")]),
++	)
++	.await;
++	assert_eq!(received(&server).await, reached("/new", "for-new"));
++}
++
++#[tokio::test]
++async fn config_change_during_a_request_never_swaps_targets() {
++	let one = wiremock::MockServer::start().await;
++	let two = wiremock::MockServer::start().await;
++	let added = wiremock::MockServer::start().await;
++	let one_target = ("one", *one.address(), "/one", "for-one");
++	let two_target = ("two", *two.address(), "/two", "for-two");
++	let added_target = ("added", *added.address(), "/added", "for-added");
++	// The added target takes `two`'s position.
++	call_across_config_change(
++		mcp_group_at_positions(&[one_target, two_target]),
++		mcp_group_at_positions(&[one_target, added_target, two_target]),
++	)
++	.await;
++	assert_eq!(received(&added).await, vec![]);
++	assert_eq!(received(&two).await, reached("/two", "for-two"));
++}
++
++#[tokio::test]
++async fn config_change_during_a_request_drops_a_removed_target() {
++	let two = wiremock::MockServer::start().await;
++	let three = wiremock::MockServer::start().await;
++	let targets = [
++		("two", *two.address(), "/two", "for-two"),
++		("three", *three.address(), "/three", "for-three"),
++	];
++	call_across_config_change(
++		mcp_group_at_positions(&targets),
++		mcp_group_at_positions(&targets[1..]),
++	)
++	.await;
++	assert_eq!(received(&two).await, vec![]);
++	assert_eq!(received(&three).await, vec![]);
++}
++
++#[tokio::test]
++async fn config_change_during_a_request_refuses_a_removed_group() {
++	let two = wiremock::MockServer::start().await;
++	let before = mcp_group_at_positions(&[("two", *two.address(), "/two", "for-two")]);
++	// The target's own backend stays, so only the group's absence can stop the request.
++	let after = before[..1].to_vec();
++	call_across_config_change(before, after).await;
++	assert_eq!(received(&two).await, vec![]);
++}
++
++#[tokio::test]
++async fn unchanged_config_reaches_the_target() {
++	let two = wiremock::MockServer::start().await;
++	let group = mcp_group_at_positions(&[("two", *two.address(), "/two", "for-two")]);
++	call_across_config_change(group.clone(), group).await;
++	assert_eq!(received(&two).await, reached("/two", "for-two"));
++}
+diff --git a/crates/agentgateway/src/mcp/router.rs b/crates/agentgateway/src/mcp/router.rs
+index 42aedf6e..3da6b67f 100644
+--- a/crates/agentgateway/src/mcp/router.rs
++++ b/crates/agentgateway/src/mcp/router.rs
+@@ -1,36 +1,37 @@
+ use std::ops::Deref;
+ use std::sync::Arc;
+ use std::time::{Duration, Instant};
+ 
+ use agent_core::prelude::{AssertSize, Strng};
++use agent_core::strng;
+ 
+ use crate::http::authorization::RuleSets;
+ use crate::http::sessionpersistence::Encoder;
+ use crate::http::*;
+ use crate::mcp::handler::RelayInputs;
+ use crate::mcp::session::SessionManager;
+ use crate::mcp::sse::LegacySSEService;
+ use crate::mcp::streamablehttp::{StreamableHttpServerConfig, StreamableHttpService};
+ use crate::mcp::{FailureMode, MCPInfo, McpAuthorizationSet, auth};
+ use crate::proxy::httpproxy::{MustSnapshot, PolicyClient};
+ use crate::proxy::{ProxyError, ProxyResponseReason};
+-use crate::store::{BackendPolicies, Stores};
++use crate::store::{BackendPolicies, BindStore, Stores};
+ use crate::telemetry::log::RequestLog;
+ use crate::types::agent::{
+-	BackendTargetRef, McpBackend, McpPrefixMode, McpServerOverrides, McpTargetSpec, ResourceName,
+-	SimpleBackend, SimpleBackendReference,
++	Backend, BackendTargetRef, McpBackend, McpPrefixMode, McpServerOverrides, McpTargetSpec,
++	ResourceName, SimpleBackend, SimpleBackendReference,
+ };
+ use crate::{ProxyInputs, cel, mcp};
+ 
+ // Each MCP request boxes one of these and holds it until the response is ready.
+ // A larger future usually means some value is now held across an await.
+ const SSE_HANDLE_FUTURE_SIZE: usize = 20 * 1024;
+ const STREAMABLE_HANDLE_FUTURE_SIZE: usize = 4 * 1024;
+ 
+ #[derive(Debug, Clone)]
+ pub struct App {
+ 	state: Stores,
+ 	session: Arc<SessionManager>,
+ }
+ 
+ impl App {
+@@ -71,32 +72,31 @@ impl App {
+ 		}
+ 	}
+ 
+ 	#[allow(clippy::too_many_arguments)]
+ 	pub async fn serve(
+ 		&self,
+ 		pi: Arc<ProxyInputs>,
+ 		backend_group_name: ResourceName,
+ 		backend: McpBackend,
+ 		backend_policies: BackendPolicies,
+ 		mut req: MustSnapshot<'_>,
+ 		mut log: &mut RequestLog,
+ 	) -> Result<Response, ProxyError> {
+ 		let backends = {
+ 			let binds = self.state.read_binds();
+-			let nt = backend
+-				.targets
++			let nt = current_targets(&binds, &backend_group_name, &backend)?
+ 				.iter()
+ 				.map(|t| {
+ 					let be = t
+ 						.spec
+ 						.backend()
+ 						.map(|b| crate::proxy::resolve_simple_backend_with_binds(b, &pi, Some(&binds)))
+ 						.transpose()?;
+ 					let inline_pols = be.as_ref().map(|pol| pol.inline_policies.as_slice());
+ 					let sub_backend_target = BackendTargetRef::Backend {
+ 						name: backend_group_name.name.as_ref(),
+ 						namespace: backend_group_name.namespace.as_ref(),
+ 						section: Some(t.name.as_ref()),
+ 						kind: backend_group_name.kind.as_deref(),
+ 					};
+ 					let target_policies = binds.sub_backend_policies(sub_backend_target, inline_pols);
+@@ -228,30 +228,62 @@ impl App {
+ 			log.response_processing_start = Some(upstream_end);
+ 		}
+ 		if let Ok(response) = response.as_mut() {
+ 			response
+ 				.extensions_mut()
+ 				.insert(cel::ProxyContext::from_std_durations(
+ 					log.request_processing_duration,
+ 					log.upstream_duration,
+ 					log.response_processing_duration,
+ 				));
+ 		}
+ 		response
+ 	}
+ }
+ 
++/// The targets of `held` as the config in `binds` has them now.
++///
++/// `held` was read when the request's route was selected, and the config can change while route
++/// policies run. A target's backend is a reference, keyed by the target's position in local
++/// config, and its policies are read from `binds`: with a held target they could belong to its
++/// new address, or to another target. So every part of a target is read from `binds`.
++///
++/// A target that was removed is dropped. One that was added is not: this request's group
++/// policies, such as authorization, were read before it existed. A request whose group or whose
++/// every target was removed is refused, since the policies that guard them are gone too.
++fn current_targets(
++	binds: &BindStore,
++	group: &ResourceName,
++	held: &McpBackend,
++) -> Result<Vec<Arc<crate::types::agent::McpTarget>>, ProxyError> {
++	let current = binds
++		.backend(&strng::format!("{group}"))
++		.ok_or(ProxyError::ServiceNotFound)?;
++	let Backend::MCP(_, current) = &current.backend else {
++		return Err(ProxyError::InvalidBackendType);
++	};
++	let targets: Vec<_> = held
++		.targets
++		.iter()
++		.filter_map(|t| current.find(&t.name))
++		.collect();
++	if targets.is_empty() && !held.targets.is_empty() {
++		return Err(ProxyError::ServiceNotFound);
++	}
++	Ok(targets)
++}
++
+ #[derive(Debug, Clone)]
+ pub struct McpBackendGroup {
+ 	pub targets: Vec<Arc<McpTarget>>,
+ 	pub stateful: bool,
+ 	pub prefix_mode: McpPrefixMode,
+ 	pub failure_mode: FailureMode,
+ 	pub session_idle_ttl: Duration,
+ 	pub sse_keep_alive: Option<Duration>,
+ 	pub server: Option<McpServerOverrides>,
+ }
+ 
+ impl Default for McpBackendGroup {
+ 	fn default() -> Self {
+ 		Self {
+ 			targets: vec![],

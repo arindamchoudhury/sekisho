@@ -118,7 +118,7 @@ and `decisions.tsv` when this plan was written.
 | D350 | **(decided, 2026-12-21)** The PostgreSQL pin moves from 19 to 18 for the whole project, so TimescaleDB 2.32 works |
 | D351 | **(decided, 2026-12-21)** Retention in three classes: security records 365 days, usage records 90 days, daily spend totals 400 days, plus a legal hold; offboarding never deletes audit records. Replaces the single 90-day our call |
 | D352 | **(decided, 2026-12-21)** The FOCUS 1.5 export is conformant: BilledCost and EffectiveCost are 0, amounts are in ListCost, ContractedCost and `x_` columns, and the docs say which column to sum (plan 6b builds it) |
-| D353 | **(decided, 2026-12-21)** Sessions get an absolute lifetime, 7 days by default (settable 1 hour to 30 days), fixed at sign-in and never moved by a refresh; the idle limit is the shorter of 30 days and the absolute end; it bounds MCP clients' refresh tokens and `--as` tokens; Dex's `absoluteLifetime` must be at least as long, and a Dex refusal means "sign in again" |
+| D353 | **(decided, 2026-12-21)** Sessions get an absolute lifetime, 7 days by default (settable 1 hour to 30 days), fixed at sign-in and never moved by a refresh; the idle limit is the shorter of 30 days and the absolute end; it bounds MCP clients' refresh tokens and `--as` tokens; Dex's `absoluteLifetime` must be at least as long, and a Dex refusal means "sign in again". **(decided, 2026-12-26)** One limit: an unused session ends no sooner than one in use |
 | D354 | **(decided, 2026-12-21)** M3 is in plan 6: refusals are recorded, and the server's log level becomes a setting |
 | D355 | The hooks write the audit's records to PostgreSQL and are its system of record; OTLP traces are enrichment only, joined by request ID, best-effort (sampled, batched, never retried), and the receiver is off unless configured. Changes 9.11's first bullet |
 | D356 | Sekisho never runs `CREATE EXTENSION timescaledb`; the operator installs and preloads it, `SEKISHO_TRACES=timescaledb` turns traces on, and `serve` refuses to start, saying why, when the extension is missing. Only Apache-2.0 TimescaleDB features (hypertables, `drop_chunks`, `time_bucket`); Sekisho runs its own retention; the docs state the edition, the Timescale License's service restriction and `timescaledb.telemetry_level=off`. Traces are kept 30 days by default (1–90, within the Usage class) |
@@ -131,7 +131,7 @@ and `decisions.tsv` when this plan was written.
 | D363 | Each endpoint has a `format`: `standard` or `chat` (a body with a top-level `text`). Corrects 9.6's claim that a chat tool's incoming webhook can take the alerts as they were. One alert per budget, window and threshold, with a severity; a per-person budget alert names the person in a chat body only when the endpoint opts in |
 | D364 | Each model call is one `model_calls` row written by the charger, unique on its request ID: the row and the budget charges commit together and a repeated charge changes nothing (fixes the double count of `budgets.rs` `charge`). It keeps input, output, cache-read and cache-write counts and spend apart (null when the provider gives none), the coding tool, version, session, the raw User-Agent (256 characters), the credential's ID and the environment's labels as they were; `spend_daily` keeps the daily totals |
 | D365 | An MCP tool call's record keeps the HTTP status the server gave, its JSON-RPC error code and `isError` apart from what the client saw, and its outcome follows OTel's MCP rule; an agent call is recorded once, by `admit` (D106), its status added when it ends |
-| D366 | How the absolute lifetime is built: `sessions.absolute_expires_at`, existing sessions get `created_at` + the limit at the upgrade (some end at once, the docs say so); the hooks check it on every request; a session reaching it is recorded as `session.ended` with `absolute_limit` |
+| D366 | How the absolute lifetime is built: `sessions.absolute_expires_at`, existing sessions get `created_at` + 7 days at the upgrade (some end at once, the docs say so); the hooks check it on every request; a session reaching it is recorded as `session.ended` with `absolute_limit`. After Task 11's judged text review (our call, 2026-12-26): it is the session's only end, since with a maximum of 30 days it is also D353's idle limit; a task of its own ends sessions every minute, so running streams and calls are cut within about a minute; `expires_in` is capped with `exp`; the limit is set in whole hours; Dex's `absoluteLifetime` and `validIfNotUsedFor` stay unset, since a value there would also stop people's keys and delete their connected accounts |
 | D367 | Plan 6 is split: plan 6 (audit, refusals, sessions, alerts and webhooks, export, traces) and plan 6b (money and spend) |
 | D368 | Display currency details (plan 6b builds them): one exact stored rate "1 USD = r", no derived inverse; a budget's USD limit is the floor of its display amount over the rate; shown amounts are rounded once, half up, to the ISO 4217 minor unit, after summing in micro-USD; converted figures are labelled with the rate and its date; exports stay USD; a rate or currency change is recorded with a preview of the budgets it would push over |
 | D369 | The OTLP receiver: OTLP/gRPC on the hooks' gRPC listener and OTLP/HTTP `POST /v1/traces` on the services listener (protobuf, gzip; JSON answered 415), a bearer secret made like the services secrets and rendered as the tracing policy's `backendAuth`, 8 MiB after decompression, only request spans with allow-listed attributes kept, duplicates ignored, and the gateway rendered with `randomSampling` and `parentNotSampled` true |
@@ -242,8 +242,10 @@ task named owns each test.
    `webhook-id` stays the same across retries (Task 14).
 5. **A session at its absolute end in the middle of work:** a refresh, an
    MCP client's refresh, a `--as` exchange and a gateway request with a
-   token issued before the end all stop at the end, and Dex's own
-   `absoluteLifetime` refusal reads as "sign in again" (`invalid_grant`), never a 5xx (Task 11).
+   token issued before the end all stop at the end, a stream or call
+   running at the end is cut within about a minute, and Dex's own
+   `absoluteLifetime` refusal reads as "sign in again" (`invalid_grant`),
+   never a 5xx (Task 11).
 6. **A person reading audit** asks for someone else's records by filter,
    cursor or request ID, or reuses a cursor with another filter (Task 13).
 
@@ -1828,84 +1830,285 @@ do the sum again before adding a field or raising a cap.
 
 ### Task 11: Sessions end at an absolute limit (M4; D353, D366)
 
-**Found while writing this plan (2026-12-21):**
-- `crates/sekisho-store/src/sessions.rs:27` sets `SESSION_IDLE` to 30
-  days; `rotate` (`:114`) moves `idle_expires_at` to `now + SESSION_IDLE`
-  on every refresh, so a session used weekly never ends. MCP clients'
-  sessions are rows in the same table (`create_session_for`, `:258`,
-  with `resource`), so one change covers them.
-- The access token's `exp` is `now + access_lifetime`
-  (`sekisho-auth/src/tokens.rs:194`); a delegated token takes its
-  subject token's `exp` (`exchange.rs:120`) and the exchange checks
-  `session_live` (`exchange.rs:154`). So capping the access token's
-  `exp` at the absolute end, and checking it in `begin_refresh` and
-  `session_live`, bounds every token, `--as` included.
-- **Correction to the research note:** `plan-6-standards.md` says a
-  refresh Dex refuses at its `absoluteLifetime` surfaces as 503. In
-  `sekisho-auth/src/dex.rs:292`, `token_error` maps every HTTP 400 from
-  Dex to `DexError::Refused`, which Sekisho answers as `invalid_grant`
-  (sign in again). Dex answers an expired refresh token with 400
-  `invalid_request` "Refresh token expired", so it should be
-  `invalid_grant`. Not proven: Step 1 has a test that does.
-- `e2e/dex.yaml` sets `expiry.refreshTokens.reuseInterval: 30s` and no
-  `absoluteLifetime`.
+**Text reviewed before building (2026-12-26):** three Opus reviewers and a
+judge (`task-11-text-review-judge.md` in the ledger folder): 4 Important
+and 13 Minor points upheld and applied below, 11 rejected in whole or in
+part. The choices they settled are our calls and part of D366.
+
+**Found in the code (2026-12-21, checked again 2026-12-26):**
+- `SESSION_IDLE` in `sekisho-store/src/sessions.rs` is 30 days, and
+  `rotate` moves `idle_expires_at` to `now + SESSION_IDLE` on every
+  refresh, so a session used weekly never ends. MCP clients' sessions are
+  rows in the same table (`create_session_for`, with `resource`), so one
+  change covers them.
+- The access token's `exp` is `now + access_lifetime` (`tokens()` in
+  `sekisho-auth/src/tokens.rs`), and `expires_in` is the full lifetime
+  whatever `exp` is. The CLI trusts `expires_in`: capping `exp` alone would
+  give nearly every session's end up to 55 minutes of 401 `token_expired`
+  instead of "your Sekisho session has ended".
+- A delegated token takes its subject token's `exp`, and the exchanges ask
+  `session_live` (`exchange.rs`). So capping the access token's `exp`, and
+  checking the end in `begin_refresh` and `session_live`, bounds every
+  token, `--as` included, except the gateway's own subject token (60 s) and
+  the caller token (120 s), which can end that much later. Neither opens
+  anything at Sekisho past the end.
+- The hooks don't look at `exp` again once a stream runs: they ask only
+  whether the session has ended, which today a refresh or the hourly purge
+  writes. Without more, a stream would go on for up to an hour.
+- **Dex's own limits stay unset.** `e2e/dex.yaml` sets only
+  `reuseInterval: 30s`. Unset means no limit in Dex v2.46.1, which is "at
+  least as long" (D353). A value would do harm: Dex counts
+  `absoluteLifetime` from the last sign-in, and the daily check of key
+  owners uses the same Dex token, so at 720 h everyone's keys, and the
+  agent keys they made, would turn invalid and their connected accounts be
+  deleted 30 days after their last sign-in.
+- **Correction to the research note:** `plan-6-standards.md` says a refresh
+  Dex refuses at its `absoluteLifetime` surfaces as 503. Dex answers 400
+  `invalid_grant` "Refresh token expired.", and `token_error`
+  (`sekisho-auth/src/dex.rs`) maps every 400 to `DexError::Refused`, which
+  is `invalid_grant` to the client. Step 1 has a test against Dex.
+
+**The rules:**
+- **One end.** A session has one end, `absolute_expires_at`, set at sign-in
+  and never moved. With the limit at most 30 days it is also the idle limit
+  D353 names, so `idle_expires_at` goes. A comment beside the setting's
+  maximum says that raising it above 30 days needs an idle end again. The
+  owner confirmed one limit, with no shorter one for unused sessions
+  (2026-12-26, D353).
+- **Whole seconds.** The end is stored in whole seconds (rounded down), so
+  `exp` can be exactly the end.
+- **When it takes effect.** New requests stop at the end exactly, by `exp`.
+  Streams and calls already running are cut within about a minute of it.
+- **What it leaves alone.** `absolute_limit` removes no connected account
+  and touches no key.
+- **Order in `begin_refresh`** for the current token: another client;
+  already ended; `absolute_expires_at <= now` (end it as `absolute_limit`,
+  commit, `Expired`); live. A rotated-away token goes the way it does now,
+  also past the end: refused within 10 s, else the session ends as
+  `reused`, since that is theft. The first end written stays.
+- **A refresh that crosses the end.** After Dex answers and before the key
+  is read, if `absolute_expires_at <= now`, `refresh` ends the session
+  through its lock (`absolute_limit`), commits, records `session_expired`
+  and answers `invalid_grant`. It rotates nothing and doesn't store what Dex
+  said about the person; the next sign-in does.
+- **Records.** A refused refresh is recorded with `session_expired`, as
+  now. A `session.ended` of `absolute_limit` has the actor `system`, the
+  person as target, and `expired_at` (the end, RFC 3339) in `details`
+  beside `session` and `client_id`; `idle_since` goes.
+- **A session's last 5 minutes.** The CLI refreshes for every request then,
+  since no token has more left. Accepted: it is slower, nothing fails, and
+  it ends with "your Sekisho session has ended". No CLI code changes.
 
 **Files:**
-- Create: `crates/sekisho-store/migrations/0029_session_absolute_end.sql`
-- Modify: `crates/sekisho-store/src/sessions.rs` (`absolute_expires_at`;
-  `create_session_for` sets it; `rotate` sets the idle end to the
-  earlier of `now + SESSION_IDLE` and `absolute_expires_at`;
-  `begin_refresh` ends a session past it with `absolute_limit`, and so
-  does the purge's ending step from Task 8 for one nobody refreshes, where
-  the absolute end came no later than the idle one;
-  `session_live` and `purge_sign_in_records` read it),
-  `crates/sekisho-store/src/install.rs` (the setting
-  `session_absolute_lifetime`, default 7 days, 1 hour to 30 days),
-  `crates/sekisho-auth/src/tokens.rs` (the access token's `exp` is never
-  past the absolute end; the refresh answer's `refresh_token_expires_in`
-  is not sent, as before), `crates/sekisho-auth/src/dex.rs` (a refusal
-  says `idp_refused` in the record), `crates/sekisho-server/src/api/`
-  (the setting under `GET/PUT /api/v1/sign-in-settings`, admin only,
-  recorded as `setting.changed`, which Task 10 leaves to this one: the
-  setting's name, its old and new value), `e2e/dex.yaml`
-  (`expiry.refreshTokens.absoluteLifetime: 720h`, `validIfNotUsedFor:
-  720h`), the Helm or compose examples that render Dex's config, if any
-- Test: `crates/sekisho-store/tests/sessions.rs`,
-  `crates/sekisho-auth/tests/oauth.rs`, e2e `people`
-- Docs: `docs/people-and-sign-in.md` (sessions end 7 days after sign-in
-  by default, whatever their use; how to change it; Dex's
-  `absoluteLifetime` must be at least as long, and what happens if it
-  isn't; MCP clients and `--as` follow the same end), `docs/running.md`
-  (upgrading: existing sessions older than the limit end at once, so
-  people sign in again), `docs/api.md` (the route)
+- Create: `crates/sekisho-store/migrations/0029_session_absolute_end.sql`,
+  `crates/sekisho-server/src/api/sign_in_settings.rs`
+- Modify:
+  - `crates/sekisho-store/src/sessions.rs`: `create_session_for` sets the
+    end; `rotate` moves none; `begin_refresh` and `session_live` read it;
+    `RefreshCheck::Idle` becomes `RefreshCheck::Expired`;
+    `end_expired_sessions` replaces `end_idle_sessions`;
+    `purge_sign_in_records` no longer ends sessions and deletes those that
+    ended more than 7 days ago, as before. `SESSION_IDLE`, still used to
+    purge registered clients 30 days after their last use, is renamed
+    `CLIENTS_KEPT`
+  - `crates/sekisho-store/src/install.rs` (the setting),
+    `crates/sekisho-store/src/audit/change.rs` (`SignInSettingsRecord`)
+  - `crates/sekisho-core/src/audit.rs`: only a comment that `idle` stays in
+    `REASONS` for older records; `absolute_limit` is there already
+  - `crates/sekisho-auth/src/tokens.rs`: `tokens()` sets `exp` to the
+    earlier of `now + access_lifetime` and `absolute_expires_at`, and
+    `expires_in` to `exp - iat`; the refresh that crosses the end.
+    `refresh_token_expires_in` is not sent, as before
+  - `crates/sekisho-server/src/{app,main}.rs` (`start_session_ends`),
+    `src/api/mod.rs`, `src/api/audited.rs` (`PUT /api/v1/sign-in-settings`
+    in `AUDITED`; `setting.changed` leaves `ELSEWHERE`)
+  - `crates/sekisho-testkit/src/audit.rs` (`"setting."` in `CHANGES`)
+  - `e2e/dex.yaml`: a comment and no value: "`absoluteLifetime` and
+    `validIfNotUsedFor` stay unset, which in Dex means no limit. Sekisho
+    ends sessions itself, and the daily check of key owners uses the same
+    Dex token."
+- Test: the files Step 1 names, and
+  `crates/sekisho-server/tests/audit_coverage.rs` (`11..=17` becomes
+  `12..=17`)
 
 **Interfaces:**
-- Migration `0029`: `alter table sessions add column absolute_expires_at
-  timestamptz`; `update sessions set absolute_expires_at = created_at +
-  interval '7 days'`; `alter … set not null`. Sessions already older
-  than 7 days end on their next use (D366; the docs say so).
-- `Store::session_absolute_lifetime(&self) -> Result<Duration>`;
-  `Store::set_session_absolute_lifetime(&self, Duration, ctx, now)`
-  (refuses outside 1 h–30 d). A change applies to new sessions only.
+- Migration 0029, in one transaction (run once on `postgres:18` by the
+  review):
 
-- [ ] **Step 1: Write the failing tests:**
-  `refreshing_never_moves_the_absolute_end` (refresh daily for 8 days →
-  refused on day 7 with `invalid_grant`, a `session.ended`
-  `absolute_limit` record and a `token.refresh_refused` record);
-  `the_idle_end_never_passes_the_absolute_end`;
-  `an_access_token_never_outlives_its_session` (issued 2 minutes before
-  the end, `exp` is the end); `an_mcp_clients_session_has_the_same_end`;
-  `an_exchange_after_the_end_is_refused`; `existing_sessions_get_an_end_
-  at_the_upgrade` (a migration test with rows made before 0029);
-  `the_setting_is_bounded_and_recorded`; in `sekisho-auth`, against the
-  test Dex with `absoluteLifetime: 1m`: `a_dex_refusal_at_its_absolute_
-  lifetime_is_invalid_grant` (this proves or corrects the claim above;
-  record the result in the ledger).
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the tests and e2e `people` once. PASS.
-- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(auth): sessions
-  end at an absolute limit, 7 days by default (M4, D353, D366)`.
+  ```sql
+  alter table sessions add column absolute_expires_at timestamptz;
+  update sessions set absolute_expires_at =
+    date_trunc('second', created_at + interval '7 days');
+  alter table sessions alter column absolute_expires_at set not null,
+    drop column idle_expires_at;
+  create index sessions_open_end on sessions (absolute_expires_at)
+    where ended_at is null;
+  ```
+
+  No default: an insert that forgets the end must fail. Sessions older than
+  7 days are ended and recorded at the first tick after the new `serve`
+  starts, whether or not anybody uses them. The access tokens they still
+  have stop with them, since ended sessions are known for 65 minutes.
+- `Store::end_expired_sessions(&self, now, ctx) -> Result<u64>`: open
+  sessions with `absolute_expires_at <= now`, 500 a transaction, `for update
+  skip locked`, ended as `absolute_limit`, one record each, `Sessions`
+  announced in the same transaction. It locks session rows only, so the
+  order (person, sessions, Dex token) stands.
+- `start_session_ends(store: Store, every: Duration) -> JoinHandle<()>`
+  (`app.rs`, started in `main.rs`): a task of its own, `SESSION_END_EVERY` =
+  60 s, first tick at once, on every replica. A failure is logged and tried
+  again at the next tick. Not in `start_sign_in_upkeep`: its loop waits for
+  the daily check at Dex, which would delay the minute.
+- `GET /api/v1/sign-in-settings` → 200 `{"session_lifetime_hours": 168}`,
+  the default when never set. `PUT` takes and answers the same body, a whole
+  number from 1 to 720. Outside that: 422 on `session_lifetime_hours`. A
+  missing or unknown field, a fraction or a string: 400 (`ApiJson`,
+  `deny_unknown_fields`). Both admin only: 403, or 401 without a credential.
+- `Store::session_lifetime_hours(&self) -> Result<i64>` and
+  `Store::set_session_lifetime_hours(&self, hours: i64, now, ctx) ->
+  Result<()>` (`Validation` outside 1–720). Stored in `install_settings` as
+  `session_lifetime_hours`, in decimal; no row is 168. A value that can't be
+  read or is out of bounds is an error, so no session opens (fail closed).
+- The setter takes `lock_settings`, reads the value before under it, and
+  writes `record_change("setting.changed", Target { kind: "setting", id:
+  None, name: "session_lifetime_hours" }, before, after)` in the same
+  transaction, both states `{"session_lifetime_hours": n}`, `before` being
+  168 when it was never set. The same value again: 200, nothing written or
+  recorded (D378).
+- `create_session_for` reads the setting on its own transaction's
+  connection. No replica caches it. A change applies to new sessions only.
+
+- [x] **Step 1: Write the failing tests:**
+  - `sekisho-store/tests/sign_in_state.rs`:
+    `a_session_isnt_live_from_its_end_on` (`session_live` and
+    `begin_refresh` at one second before and at the end);
+    `a_new_limit_applies_to_new_sessions_only` (also through a refresh of
+    the old one); `sessions_get_an_end_at_the_upgrade`, made as
+    `migration_0008_keeps_existing_providers` (`providers_models.rs`):
+    0001–0028, rows (open for 8 days and refreshed an hour ago, open for 1
+    day, open for 8 days with a `resource`, already ended), then
+    `Store::migrate`; afterwards `end_expired_sessions` ends exactly the two
+    old open ones.
+  - `sekisho-store/tests/admin_changes.rs`:
+    `a_new_session_limit_is_recorded` (first `before` 168; the same value
+    and refused ones, 0 and 721, record nothing).
+  - `sekisho-auth/tests/oauth.rs`: `refreshing_never_moves_the_absolute_end`
+    (daily; refused on day 7; exactly one `session.ended` and one
+    `token.refresh_refused` `session_expired`);
+    `an_access_token_never_outlives_its_session` (a refresh 2 minutes before
+    the end: `exp` is the end and `expires_in` is 120; a session's first
+    token: `expires_in` is 3600); `a_refresh_that_crosses_the_end_is_refused`
+    (`T::refresh_racing` runs `t.advance(...)` while Dex answers; one
+    `session.ended`, no new token).
+  - `sekisho-auth/tests/mcp_sign_in.rs`:
+    `an_mcp_clients_session_has_the_same_end`.
+  - `sekisho-auth/tests/exchange.rs`: a token exchanged 2 minutes before the
+    end has that end as `exp`; a subject token signed with `signed()` and an
+    `exp` past the end, as one from before the upgrade, is refused and
+    recorded `session_ended`. `exchange_agent.rs`: the first of these for
+    `--as`.
+  - `sekisho-auth/tests/dex.rs`,
+    `dex_refuses_a_refresh_past_its_absolute_lifetime`, with a variant of
+    `dex_with` in `tests/common/mod.rs` that adds lines under
+    `refreshTokens`: with `absoluteLifetime: 5s`, sign in, wait 6 s, refresh
+    once: `DexError::Refused` whose text contains `expired`. Never refresh
+    within the 5 s. This one is expected to pass at once: it guards the next
+    Dex pin.
+  - `sekisho-mcp/tests/exchange.rs`: the gateway's exchange is refused once
+    the session's end has passed.
+  - `sekisho-hooks/tests/extproc.rs`,
+    `a_session_past_its_end_has_its_stream_cut`: open a stream, move
+    `absolute_expires_at` back by SQL, call `end_expired_sessions`, expect
+    `session_ended`.
+  - `sekisho-server/tests/people.rs`,
+    `sessions_past_their_end_are_ended_by_themselves`: `start_session_ends`
+    at 50 ms ends one, with no refresh and no purge.
+  - `sekisho-server/tests/api.rs`:
+    `admins_read_and_replace_the_sign_in_settings` (default, 1 and 720
+    taken, 0 and 721 are 422 naming the field, a fraction and an unknown
+    field 400, 403 for a person on GET and PUT, 401 for nobody).
+  - e2e `people`, `a_session_ends_at_its_limit`: move one session's
+    `absolute_expires_at` to `date_trunc('second', now()) + interval '10 s'`
+    with `psql`; a refresh gives `expires_in` of 10 or less, and that token
+    works at the gateway; after the end the gateway answers 401; **without a
+    refresh** the database has one `session.ended` `absolute_limit` within
+    75 s; then a refresh is 400 `invalid_grant`. Don't assert the gateway's
+    reason: it is `token_expired` or `session_ended`, depending on when the
+    minute's tick falls.
+
+  These tests change with the rule, not the rule for them:
+  `sign_in_state.rs` (`refresh_tokens_rotate_and_are_stored_hashed`: the end
+  is 7 days after sign-in and doesn't move; `sessions_end_after_30_idle_days`
+  is replaced by the ones above; the purge test calls `end_expired_sessions`
+  first), `account_events.rs` (the `idle` way becomes `absolute_limit`;
+  `an_idle_session_is_recorded_before_it_is_purged` becomes the same test
+  for sessions past their end, 600 rows and two callers at once;
+  `ending_3000_sessions_at_once_records_each`'s insert), the insert in
+  `sekisho-store/tests/people.rs`, `sekisho-server/tests/people.rs` (it ends
+  an unused session through the purge: `end_expired_sessions` instead), and
+  `sekisho-store/tests/oauth_clients.rs` (its refresh on day 20 moves to day
+  5).
+- [x] **Step 2: Run** them. Expected: FAIL, except the Dex test.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** the suites of `sekisho-store`, `-auth`, `-hooks`,
+  `-mcp`, `-server` and `-testkit`, then e2e `people` once. PASS.
+- [x] **Step 5: Docs:**
+  - `docs/people-and-sign-in.md`: sessions end 7 days after sign-in by
+    default, however much they are used, MCP clients' and `--as` too; how to
+    change it. "A change applies to sessions opened after it. Shortening the
+    limit ends no session: to end someone's now, disable or offboard them.
+    The limit doesn't touch environment keys or connected accounts, so CI
+    should use a key, not a signed-in session." Also the streams paragraph,
+    the "works for an hour" line and the claims table (`exp`: "an hour
+    later, or when the session ends, if sooner"). And: "Leave Dex's
+    `expiry.refreshTokens.absoluteLifetime` and `validIfNotUsedFor` unset.
+    Unset means no limit, and Sekisho ends sessions itself. If you must set
+    `absoluteLifetime`, it is also how often everyone who owns an
+    environment key has to sign in: when it runs out, the daily check ends
+    their sessions, removes their connected accounts, and makes their keys,
+    and the agent keys they made, invalid until they sign in again. Make it
+    at least a day longer than the session lifetime."
+  - `docs/running.md`: one sentence in the Dex row, linking to that;
+    upgrading: stop every old replica **before `sekisho migrate`** (from
+    then on one can't sign anybody in or refresh); people and coding tools
+    whose sign-in is older than 7 days sign in again, each with one
+    `session.ended` record; 7 days applies at the upgrade whatever is set
+    later; keys and connected accounts aren't affected.
+  - `docs/api.md`: the route.
+  - `docs/audit.md`: `absolute_limit` among `session.ended`'s reasons and in
+    "Why a session ended" ("its time was up; the record says when. Sekisho
+    looks once a minute"); `idle` only as "found in records from before
+    sessions had a limit"; `setting.changed` in "Providers, environments,
+    catalogs and settings"; "a session that nobody used" in "Who did it"
+    becomes "a session whose time is up".
+  - `docs/cli.md`: "or 30 days without a refresh" (`sekisho token`) becomes
+    "or its time is up: 7 days after signing in, unless your admin set
+    another limit"; after a `logout` that couldn't reach Sekisho, the
+    session lasts "until its time is up".
+  - `docs/mcp.md`: a tool's own session ends "7 days after it signed in,
+    however much it is used, unless an admin set another limit; the tool
+    then signs in again". Streams of a session that ran out are cut within
+    about a minute (here, and where the bridge's streams are described). Use
+    with nobody at the keyboard belongs on an environment key.
+  - `docs/gateway.md`, "While a request runs": the same minute.
+
+  Ask, then commit `feat(auth): sessions end at an absolute limit, 7 days by
+  default (M4, D353, D366)`.
+
+**As built (2026-12-26, `6bd650f`):** by an Opus 5.6 agent, reviewed by
+three others and a judge: 0 Critical, 0 Important, 7 Minor upheld, all fixed
+in one round, which the judge approved. As planned, with these additions:
+`purge_sign_in_records` lost its `AuditContext`, which it no longer uses;
+five more tests, one of them that a session's end leaves environment keys
+and connected accounts alone; `docs/README.md` and `docs/agents.md` changed
+too. A stored limit that can't be read stops sign-ins and also the `PUT`
+that would mend it, so mending one takes SQL; the API can't write such a
+value. The e2e run before the fixes met a race in the gateway, not in this
+task: a request that crosses a config change could mix the two configs
+(design 9.7). It is fixed in the fork (`3d250d1b`), and this task's last e2e
+run used a gateway built from it; the pinned image doesn't have the fix yet,
+so e2e `mcp` can still fail now and then in
+`a_gateway_on_an_old_config_gets_no_token_for_a_server_that_moved`.
 
 ---
 
@@ -2321,7 +2524,7 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
     is NDJSON and CSV with the right SHA-256 in `audit.exported`;
   - a budget crossing 80 % and 100 % sends one signed alert each to a
     `standard` endpoint and a `chat` endpoint; a quarantine alerts;
-  - a session refreshed daily ends on day 7 (with a short limit set);
+  - a session ends at its limit (Task 11's `a_session_ends_at_its_limit`);
   - traces on: a request's spans are joined to its record.
 - [ ] **Step 2: The full pass.** Every e2e suite once on a fresh stack,
   `cargo test --workspace`, clippy and fmt, in WSL2. A timing test in
@@ -2391,7 +2594,8 @@ Every item of the plans index's old row 6, and where it is built.
   `record_change` are defined once (Tasks 3, 4, 6, 7, 9) and used with the
   same names later.
 - **Corrections to the research made here:** Dex's absolute-lifetime
-  refusal is likely `invalid_grant`, not 503 (Task 11 tests it); D361
+  refusal is `invalid_grant`, not 503 (Task 11 tests it), and Dex's limits
+  stay unset (D366); D361
   pulls by `recorded_at`, not `occurred_at`, because rows arrive late; the
   outbound address checks miss several ranges (Task 14).
 - **Risks the owner should know:** Tasks 9 and 10 touch about 50 write

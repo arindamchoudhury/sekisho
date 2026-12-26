@@ -1268,3 +1268,28 @@ needed.
   don't touch it. Committed as `9e21adf`. The README and
   `.claude/CLAUDE.md` were out of date and are corrected; the design has
   the details settled while building (D378).
+- **Plan 6, Task 11's text reviewed before building (2026-12-26):** three
+  Opus reviewers and a judge; 36 raw findings, 4 Important and 13 Minor
+  upheld, 11 rejected in whole or in part. Applied to the plan, the design
+  (9.1, section 14) and D366: Dex's `absoluteLifetime` stays unset (720 h
+  would have made people's keys invalid and deleted their connected
+  accounts 30 days after their last sign-in); a task of its own ends
+  sessions every minute, so streams stop within about a minute, not an
+  hour; `expires_in` is capped with `exp`; one end instead of two. The
+  owner chose one limit (D353): an unused session ends no sooner than one
+  in use. No code changed.
+- **Plan 6, Task 11 built (2026-12-26, `6bd650f`):** sessions end 7 days
+  after sign-in by default (M4, D353, D366). An Opus 5.6 agent built it;
+  three reviewers and a judge: 0 Critical, 0 Important, 7 Minor, fixed in
+  one round and approved. WSL2 on the final code: fmt and clippy clean,
+  workspace 2052 passed; e2e people 15/15, audit 5/5, mcp 38/38, a2a 21/21.
+- **The fork's MCP race (2026-12-26, fork commit `3d250d1b`):** e2e `mcp`
+  failed once because agentgateway read a target's path from one config and
+  its host and token exchange from a newer one. A server added at that
+  moment could even take another's place. Upstream v1.8.1 and `main` at
+  `86fef7a4` have it too. Fixed in the fork, reviewed by three and a judge
+  (2 Important, 4 Minor, fixed), 2651 library and 424 other tests passed.
+  Not pushed, tagged or pinned yet. Both agentgateway folders now have the
+  fork as `origin` and agentgateway's repository as `upstream` (the user).
+- **Tests (the user, 2026-12-26):** quick checks on Windows, the full run in
+  WSL2 before a commit.

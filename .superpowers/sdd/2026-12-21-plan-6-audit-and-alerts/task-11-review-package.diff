@@ -1,0 +1,1625 @@
+diff --git a/crates/sekisho-auth/src/tokens.rs b/crates/sekisho-auth/src/tokens.rs
+index 744d142..65f3cd2 100644
+--- a/crates/sekisho-auth/src/tokens.rs
++++ b/crates/sekisho-auth/src/tokens.rs
+@@ -172,44 +172,46 @@ async fn still_allowed(
+ ) -> Result<bool, StoreError> {
+     let Some(resource) = resource else {
+         return Ok(true);
+     };
+     match parse_mcp_resource(state.cache.gateway_url(), resource) {
+         Some(env) => may_use(&state.store, user, &env).await,
+         None => Ok(false),
+     }
+ }
+ 
+-/// The token answer: a new access token for the session, and its refresh
+-/// token.
++/// The token answer: a new access token for the session, which never outlives
++/// it, and its refresh token.
+ pub(crate) fn tokens(
+     state: &AuthState,
+     key: &SigningKey,
+     session: &Session,
+     refresh_token: &str,
+     now: OffsetDateTime,
+ ) -> Response {
++    let exp = (now + state.access_lifetime).min(session.absolute_expires_at);
++    let (iat, exp) = (now.unix_timestamp(), exp.unix_timestamp());
+     let claims = SessionClaims {
+         iss: state.issuer(),
+         sub: session.user_id.to_string(),
+         aud: session.resource.as_deref().unwrap_or(AUDIENCE).to_owned(),
+         sid: session.id.to_string(),
+         client_id: session.client_id.clone(),
+-        iat: now.unix_timestamp(),
+-        exp: (now + state.access_lifetime).unix_timestamp(),
++        iat,
++        exp,
+     };
+     no_store(
+         StatusCode::OK,
+         json!({
+             "access_token": issue(key, &claims),
+             "token_type": "Bearer",
+-            "expires_in": state.access_lifetime.whole_seconds(),
++            "expires_in": exp - iat,
+             "refresh_token": refresh_token,
+         }),
+     )
+ }
+ 
+ /// The request's client, or the answer refusing it.
+ pub(crate) async fn client_of(state: &AuthState, params: &Params) -> Result<Client, Box<Response>> {
+     let unknown = || {
+         oauth_error(
+             StatusCode::UNAUTHORIZED,
+@@ -406,21 +408,21 @@ async fn refresh(
+         }
+         Ok(RefreshCheck::Reused) => {
+             info!("a rotated refresh token came back: its session has ended");
+             refused_refresh(state, refusals, presented, "refresh_reused").await;
+             return invalid_grant();
+         }
+         Ok(RefreshCheck::Ended) => {
+             refused_refresh(state, refusals, presented, "session_ended").await;
+             return invalid_grant();
+         }
+-        Ok(RefreshCheck::Idle) => {
++        Ok(RefreshCheck::Expired) => {
+             refused_refresh(state, refusals, presented, "session_expired").await;
+             return invalid_grant();
+         }
+         Ok(RefreshCheck::Unknown | RefreshCheck::OtherClient) => {
+             refused_refresh(state, refusals, presented, "invalid_grant").await;
+             return invalid_grant();
+         }
+         Err(e) => return server_error(&e),
+     };
+     let (user, held) = (lock.session().user_id, lock.session().id);
+@@ -450,20 +452,32 @@ async fn refresh(
+         Err(Revalidation::Unreachable | Revalidation::Unavailable) => {
+             refused("unavailable").await;
+             return unavailable("the identity provider can't be asked right now; try again");
+         }
+         Err(Revalidation::Internal) => {
+             return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", None);
+         }
+     };
+     // Dex may have taken seconds: issue at the time of answering.
+     let now = state.now();
++    // The session's time may have run out meanwhile. What Dex said about the
++    // person is stored at their next sign-in.
++    if lock.session().absolute_expires_at <= now {
++        if let Err(e) = lock.end("absolute_limit", now, &system).await {
++            return server_error(&e);
++        }
++        if let Err(e) = lock.commit().await {
++            return server_error(&e);
++        }
++        refused("session_expired").await;
++        return invalid_grant();
++    }
+     let key = match signing_key(state, now).await {
+         Ok(key) => key,
+         Err(no_key) => return no_key.answer(),
+     };
+     let session = lock.session().clone();
+     let refresh_token = match lock.rotate(now).await {
+         Ok(token) => token,
+         Err(e) => return server_error(&e),
+     };
+     if let Err(e) = lock.commit().await {
+diff --git a/crates/sekisho-core/src/audit.rs b/crates/sekisho-core/src/audit.rs
+index c1ed3f9..a29838d 100644
+--- a/crates/sekisho-core/src/audit.rs
++++ b/crates/sekisho-core/src/audit.rs
+@@ -631,20 +631,21 @@ pub const REASONS: &[&str] = &[
+     "server_failed",
+     "wrong_issuer",
+     "server_refused",
+     "superseded",
+     // Why a session ended, with `revoked` and `idp_refused` above. The first
+     // three end a person's connected accounts too.
+     "disabled",
+     "offboarded",
+     "connector_deleted",
+     "password_reset",
++    // Only in records from before sessions had an absolute limit.
+     "idle",
+     "reused",
+     "code_reused",
+     "absolute_limit",
+     // Why Sekisho or a person ended a connected account.
+     "by_person",
+     "source_removed",
+     "no_environment",
+     "client_removed",
+     "cap_changed",
+diff --git a/crates/sekisho-server/src/api/audited.rs b/crates/sekisho-server/src/api/audited.rs
+index 8dee6d4..f46f34b 100644
+--- a/crates/sekisho-server/src/api/audited.rs
++++ b/crates/sekisho-server/src/api/audited.rs
+@@ -277,20 +277,25 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
+     (
+         "DELETE",
+         "/api/v1/environments/{name}",
+         Events(&[
+             "environment.deleted",
+             "key.revoked",
+             "agent_key.revoked",
+             "account.disconnected",
+         ]),
+     ),
++    (
++        "PUT",
++        "/api/v1/sign-in-settings",
++        Events(&["setting.changed"]),
++    ),
+     (
+         "PUT",
+         "/api/v1/mcp-settings",
+         Events(&["mcp_settings.updated"]),
+     ),
+     (
+         "PUT",
+         "/api/v1/package-registries",
+         Events(&[
+             "package_registry.created",
+@@ -470,13 +475,12 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
+         Writer::By("`sekisho admin-link`"),
+     ),
+     (
+         "tool_grant.stale",
+         Writer::By("a probe of an MCP server, and a catalog sync being applied"),
+     ),
+     (
+         "tool.first_seen_read_only",
+         Writer::By("a probe of an MCP server"),
+     ),
+-    ("setting.changed", Writer::Pending(11)),
+     ("webhook.disabled", Writer::Pending(14)),
+ ];
+diff --git a/crates/sekisho-server/src/api/mod.rs b/crates/sekisho-server/src/api/mod.rs
+index 20acbc3..0655b29 100644
+--- a/crates/sekisho-server/src/api/mod.rs
++++ b/crates/sekisho-server/src/api/mod.rs
+@@ -24,20 +24,21 @@ mod git_mode;
+ mod groups;
+ mod keys;
+ mod local_accounts;
+ mod mcp_settings;
+ mod me;
+ mod models;
+ mod obot_vmcps;
+ mod package_registries;
+ mod providers;
+ mod registry_credentials;
++mod sign_in_settings;
+ mod signing_keys;
+ mod users;
+ 
+ use std::fmt::Display;
+ 
+ use axum::extract::{FromRequest, FromRequestParts, Request};
+ use axum::http::request::Parts;
+ use axum::http::{HeaderValue, StatusCode, header};
+ use axum::response::{IntoResponse, Response};
+ use axum::routing::{delete, get, patch, post, put};
+@@ -183,20 +184,24 @@ pub(crate) fn router(state: AppState) -> Router {
+         .route(
+             "/api/v1/local-accounts/{id}/reset",
+             post(local_accounts::reset),
+         )
+         .route("/api/v1/connectors", get(connectors::list))
+         .route(
+             "/api/v1/connectors/{id}",
+             put(connectors::put).delete(connectors::delete),
+         )
+         .route("/api/v1/signing-keys/rotate", post(signing_keys::rotate))
++        .route(
++            "/api/v1/sign-in-settings",
++            get(sign_in_settings::get).put(sign_in_settings::put),
++        )
+         .route(
+             "/api/v1/mcp-settings",
+             get(mcp_settings::get).put(mcp_settings::put),
+         )
+         .route(
+             "/api/v1/package-registries",
+             get(package_registries::get).put(package_registries::put),
+         )
+         .route(
+             "/api/v1/catalog-sources",
+diff --git a/crates/sekisho-server/src/api/sign_in_settings.rs b/crates/sekisho-server/src/api/sign_in_settings.rs
+new file mode 100644
+index 0000000..46f4495
+--- /dev/null
++++ b/crates/sekisho-server/src/api/sign_in_settings.rs
+@@ -0,0 +1,38 @@
++//! How long sessions last (D353, D366), for admins.
++
++use axum::Json;
++use axum::extract::State;
++use sekisho_core::audit::AuditContext;
++use serde::{Deserialize, Serialize};
++use time::OffsetDateTime;
++
++use super::{ApiError, ApiJson};
++use crate::app::AppState;
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct SignInSettings {
++    /// From sign-in, however much the session is used.
++    session_lifetime_hours: i64,
++}
++
++pub async fn get(State(state): State<AppState>) -> Result<Json<SignInSettings>, ApiError> {
++    Ok(Json(SignInSettings {
++        session_lifetime_hours: state.store().session_lifetime_hours().await?,
++    }))
++}
++
++/// For the sessions opened from now on. The store checks the bounds.
++pub async fn put(
++    State(state): State<AppState>,
++    ctx: AuditContext,
++    ApiJson(settings): ApiJson<SignInSettings>,
++) -> Result<Json<SignInSettings>, ApiError> {
++    let hours = settings.session_lifetime_hours;
++    state
++        .store()
++        .set_session_lifetime_hours(hours, OffsetDateTime::now_utc(), &ctx)
++        .await?;
++    tracing::info!(hours, "set how long sessions last");
++    Ok(Json(settings))
++}
+diff --git a/crates/sekisho-server/src/app.rs b/crates/sekisho-server/src/app.rs
+index 940d9fd..5ea0f48 100644
+--- a/crates/sekisho-server/src/app.rs
++++ b/crates/sekisho-server/src/app.rs
+@@ -433,21 +433,21 @@ pub fn start_sign_in_upkeep(
+         }
+         loop {
+             tokio::select! {
+                 _ = rotation.tick() => {
+                     let now = OffsetDateTime::now_utc();
+                     let rotated = state.store().rotate_signing_key(state.secret_box(), now, false, &AuditContext::system()).await;
+                     if let Err(error) = rotated {
+                         tracing::error!(%error, "rotating the signing key failed");
+                     }
+                     // Hourly too: what signing in no longer needs.
+-                    match state.store().purge_sign_in_records(now, &AuditContext::system()).await {
++                    match state.store().purge_sign_in_records(now).await {
+                         Ok(0) => {}
+                         Ok(purged) => tracing::info!(purged, "purged old sign-in records"),
+                         Err(error) => tracing::error!(%error, "purging old sign-in records failed"),
+                     }
+                     // And the A2A task and context IDs nobody has used for 30
+                     // days (D290).
+                     match state.store().prune_a2a_ids(now).await {
+                         Ok(0) => {}
+                         Ok(pruned) => tracing::info!(pruned, "pruned old A2A task and context IDs"),
+                         Err(error) => tracing::error!(%error, "pruning old A2A IDs failed"),
+@@ -457,20 +457,49 @@ pub fn start_sign_in_upkeep(
+                     let swept = sekisho_auth::sweep::check_key_owners(state.auth(), OffsetDateTime::now_utc()).await;
+                     if let Err(error) = swept {
+                         tracing::error!(%error, "checking key owners at Dex failed");
+                     }
+                 }
+             }
+         }
+     })
+ }
+ 
++/// How often sessions whose time is up are looked for. A stream that runs is
++/// cut only once its session has ended, so this is how long one can go on
++/// past that.
++pub const SESSION_END_EVERY: Duration = Duration::from_secs(60);
++
++/// Ends the sessions whose time is up, at once and then `every`, in a task of
++/// its own: [`start_sign_in_upkeep`] waits for the daily check at Dex, which
++/// must not delay it.
++pub fn start_session_ends(store: Store, every: Duration) -> JoinHandle<()> {
++    tokio::spawn(async move {
++        let mut timer = tokio::time::interval(every);
++        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
++        loop {
++            timer.tick().await;
++            let now = OffsetDateTime::now_utc();
++            match store
++                .end_expired_sessions(now, &AuditContext::system())
++                .await
++            {
++                Ok(0) => {}
++                Ok(ended) => tracing::info!(ended, "ended sessions whose time was up"),
++                Err(error) => {
++                    tracing::error!(%error, "ending sessions whose time is up failed");
++                }
++            }
++        }
++    })
++}
++
+ /// Kinds of change that alter the gateway config. Keys and budgets are
+ /// checked by the hooks at request time instead.
+ fn changes_config(kind: ChangeKind) -> bool {
+     matches!(
+         kind,
+         ChangeKind::Providers
+             | ChangeKind::Models
+             | ChangeKind::Environments
+             | ChangeKind::Catalog
+             | ChangeKind::McpServers
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index cb079f3..27c2817 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -18,22 +18,22 @@ use sekisho_hooks::cache::AuthCache;
+ use sekisho_hooks::drain::Drain;
+ use sekisho_hooks::extproc::StreamGuard;
+ use sekisho_hooks::mcp_guard::McpGuard;
+ use sekisho_hooks::ratelimit::{Charger, TALLY_WAIT};
+ use sekisho_hooks::tally::Tallies;
+ use sekisho_outbound::install_crypto;
+ use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
+ use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
+ use sekisho_server::app::{
+     AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, MCP_UPKEEP_EVERY, PARTITION_UPKEEP_EVERY,
+-    register_with_dex, service, start_mcp_upkeep, start_partition_upkeep, start_publisher,
+-    start_sign_in_upkeep, start_tool_probes,
++    SESSION_END_EVERY, register_with_dex, service, start_mcp_upkeep, start_partition_upkeep,
++    start_publisher, start_session_ends, start_sign_in_upkeep, start_tool_probes,
+ };
+ use sekisho_server::catalog::sync::start_scheduler;
+ use sekisho_server::config::ServerConfig;
+ use sekisho_store::audit::{AuditWriter, QUEUE_CAPACITY};
+ use sekisho_store::{Store, StoreOptions};
+ use time::OffsetDateTime;
+ use tokio::net::TcpStream;
+ use tokio_stream::StreamExt;
+ use tokio_stream::wrappers::TcpListenerStream;
+ use tracing_subscriber::filter::Targets;
+@@ -1032,20 +1032,21 @@ async fn serve() -> anyhow::Result<()> {
+         },
+         drain: drain.clone(),
+         audit: audit.clone(),
+     };
+     start_publisher(&state)
+         .await
+         .context("starting the gateway config publisher")?;
+     // Sign-ins answer 503 until Sekisho is registered at Dex.
+     register_with_dex(&state, Duration::from_secs(5));
+     start_sign_in_upkeep(&state, KEY_ROTATION_CHECK, IDP_SWEEP_EVERY);
++    start_session_ends(state.store().clone(), SESSION_END_EVERY);
+     start_mcp_upkeep(&state, MCP_UPKEEP_EVERY);
+     // The tick also decides when tool probes can run: short only when an
+     // end-to-end build asks for probes sooner than every 30 s.
+     start_tool_probes(
+         &state,
+         MCP_UPKEEP_EVERY.min(state.catalog().tool_probe_every),
+     );
+     if state.catalog().allow_plain_http {
+         tracing::warn!(
+             "SEKISHO_E2E_PLAIN_HTTP is on: catalog sources, registries and agents may be \
+diff --git a/crates/sekisho-store/migrations/0029_session_absolute_end.sql b/crates/sekisho-store/migrations/0029_session_absolute_end.sql
+new file mode 100644
+index 0000000..7bdf316
+--- /dev/null
++++ b/crates/sekisho-store/migrations/0029_session_absolute_end.sql
+@@ -0,0 +1,14 @@
++-- Sekisho plan 6, Task 11: sessions end at an absolute limit (D353, D366).
++
++-- A session's one end, set at sign-in and never moved, in whole seconds so
++-- that an access token's `exp` can be exactly it. Sessions already open get 7
++-- days from their sign-in; those older than that are ended, and recorded, by
++-- the first look for sessions whose time is up. No default: an insert that
++-- forgets the end must fail.
++alter table sessions add column absolute_expires_at timestamptz;
++update sessions set absolute_expires_at =
++  date_trunc('second', created_at + interval '7 days');
++alter table sessions alter column absolute_expires_at set not null,
++  drop column idle_expires_at;
++create index sessions_open_end on sessions (absolute_expires_at)
++  where ended_at is null;
+diff --git a/crates/sekisho-store/src/audit/change.rs b/crates/sekisho-store/src/audit/change.rs
+index c9f57b2..b03c750 100644
+--- a/crates/sekisho-store/src/audit/change.rs
++++ b/crates/sekisho-store/src/audit/change.rs
+@@ -736,20 +736,26 @@ impl From<&McpSettings> for McpSettingsRecord {
+     fn from(settings: &McpSettings) -> Self {
+         let hosts = |list: &Vec<String>| listed_within(list, HOSTS_MAX_BYTES);
+         Self {
+             allowed_redirect_hosts: hosts(&settings.allowed_redirect_hosts),
+             metadata_document_hosts: settings.metadata_document_hosts.as_ref().map(hosts),
+             dynamic_registration: settings.dynamic_registration,
+         }
+     }
+ }
+ 
++/// How long sessions last.
++#[derive(Clone, Debug, Serialize)]
++pub struct SignInSettingsRecord {
++    pub session_lifetime_hours: i64,
++}
++
+ /// The OAuth client an admin gave for an MCP server, without its secret.
+ #[derive(Clone, Debug, Serialize)]
+ pub struct McpClientRecord {
+     server: String,
+     issuer: String,
+     client_id: String,
+ }
+ 
+ impl McpClientRecord {
+     pub(crate) fn new(server: &EntryKey, issuer: &str, client_id: &str) -> Self {
+diff --git a/crates/sekisho-store/src/install.rs b/crates/sekisho-store/src/install.rs
+index 8002a88..556242d 100644
+--- a/crates/sekisho-store/src/install.rs
++++ b/crates/sekisho-store/src/install.rs
+@@ -1,30 +1,31 @@
+ //! Values made once per install.
+ 
+ use sekisho_core::audit::{AuditContext, Target};
+ use sekisho_core::keys::{hash_secret, random_secret};
+ use sekisho_core::secret_box::SecretBox;
+ use sekisho_core::subject_token::SubjectKey;
+ use sqlx::PgConnection;
+ use time::OffsetDateTime;
+ 
+-use crate::audit::change::{PackageRegistryRecord, record_change};
+-use crate::error::bad_column;
++use crate::audit::change::{PackageRegistryRecord, SignInSettingsRecord, record_change};
++use crate::error::{FieldError, bad_column};
+ use crate::notify::{ChangeKind, notify};
+ use crate::{Result, Store, StoreError};
+ 
+ const SETUP_COMPLETED: &str = "setup_completed";
+ const DEX_CLIENT_SECRET: &str = "dex_client_secret";
+ 
+ /// `pg_advisory_xact_lock` key that changes to install-wide settings take, one
+-/// at a time: the package registries, the MCP settings and the container
+-/// registries' credentials. One never set has no row to lock.
++/// at a time: the package registries, the MCP settings, how long sessions
++/// last and the container registries' credentials. One never set has no row to
++/// lock.
+ const SETTINGS_LOCK: i64 = 0x5e4b_a0d2;
+ 
+ /// Holds every other change to install-wide settings until the transaction
+ /// ends, so that a record's `before` is what the change replaces.
+ pub(crate) async fn lock_settings(conn: &mut PgConnection) -> Result<()> {
+     sqlx::query("select pg_advisory_xact_lock($1)")
+         .bind(SETTINGS_LOCK)
+         .execute(conn)
+         .await?;
+     Ok(())
+@@ -97,20 +98,110 @@ impl Store {
+     /// Made once, the same for every replica.
+     pub async fn gateway_secrets(&self, b: &SecretBox) -> Result<GatewaySecrets> {
+         let subject = self.install_secret(b, "gateway_subject_key").await?;
+         Ok(GatewaySecrets {
+             subject_key: SubjectKey::new(hash_secret(&subject)),
+             exchange_secret: self.install_secret(b, "gateway_exchange_secret").await?,
+         })
+     }
+ }
+ 
++const SESSION_LIFETIME_HOURS: &str = "session_lifetime_hours";
++/// How long a session lasts when no admin has set it: 7 days.
++const DEFAULT_SESSION_LIFETIME_HOURS: i64 = 168;
++/// 30 days. A session has no idle end, because its absolute end also bounds
++/// how long an unused one lasts. A maximum above 30 days needs an idle end
++/// again (D353, D366).
++const MAX_SESSION_LIFETIME_HOURS: i64 = 720;
++
++/// Reads the setting on the caller's connection. A value that can't be read,
++/// or is out of bounds, is an error, so that no session opens with it.
++pub(crate) async fn session_lifetime_hours_in(conn: &mut PgConnection) -> Result<i64> {
++    let value: Option<Vec<u8>> =
++        sqlx::query_scalar("select value from install_settings where name = $1")
++            .bind(SESSION_LIFETIME_HOURS)
++            .fetch_optional(conn)
++            .await?;
++    let Some(value) = value else {
++        return Ok(DEFAULT_SESSION_LIFETIME_HOURS);
++    };
++    std::str::from_utf8(&value)
++        .ok()
++        .and_then(|text| text.parse().ok())
++        .filter(|hours| (1..=MAX_SESSION_LIFETIME_HOURS).contains(hours))
++        .ok_or_else(|| {
++            bad_column(
++                SESSION_LIFETIME_HOURS,
++                "not a whole number of hours in bounds",
++            )
++        })
++}
++
++impl Store {
++    /// How long after its sign-in a session ends, however much it is used.
++    pub async fn session_lifetime_hours(&self) -> Result<i64> {
++        let mut conn = self.pool.acquire().await?;
++        session_lifetime_hours_in(&mut conn).await
++    }
++
++    /// Sets it for the sessions opened from now on. The same value again
++    /// isn't written or recorded.
++    pub async fn set_session_lifetime_hours(
++        &self,
++        hours: i64,
++        now: OffsetDateTime,
++        ctx: &AuditContext,
++    ) -> Result<()> {
++        if !(1..=MAX_SESSION_LIFETIME_HOURS).contains(&hours) {
++            return Err(StoreError::Validation(vec![FieldError::new(
++                SESSION_LIFETIME_HOURS,
++                format!("must be from 1 to {MAX_SESSION_LIFETIME_HOURS}"),
++            )]));
++        }
++        let mut tx = self.pool.begin().await?;
++        lock_settings(&mut tx).await?;
++        let before = session_lifetime_hours_in(&mut tx).await?;
++        if before == hours {
++            return Ok(());
++        }
++        sqlx::query(
++            "insert into install_settings (name, value, updated_at) values ($1, $2, $3) \
++             on conflict (name) \
++             do update set value = excluded.value, updated_at = excluded.updated_at",
++        )
++        .bind(SESSION_LIFETIME_HOURS)
++        .bind(hours.to_string().as_bytes())
++        .bind(now)
++        .execute(&mut *tx)
++        .await?;
++        let state = |session_lifetime_hours| SignInSettingsRecord {
++            session_lifetime_hours,
++        };
++        record_change(
++            &mut tx,
++            ctx,
++            "setting.changed",
++            Target {
++                kind: "setting",
++                id: None,
++                name: Some(SESSION_LIFETIME_HOURS.to_owned()),
++            },
++            Some(&state(before)),
++            Some(&state(hours)),
++            now,
++        )
++        .await?;
++        tx.commit().await?;
++        Ok(())
++    }
++}
++
+ const NPM_REGISTRY: &str = "npm_registry";
+ const PYTHON_REGISTRY: &str = "python_registry";
+ 
+ /// Install-wide package registries (D199): each machine's local MCP
+ /// servers fetch their packages from these. The API checks the URLs.
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ pub struct PackageRegistries {
+     pub npm: Option<String>,
+     pub python: Option<String>,
+ }
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index 21dfd57..2a00ee4 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -68,22 +68,21 @@ pub use notify::ChangeKind;
+ pub use oauth_clients::{McpSettings, OAuthClient};
+ pub use oauth_state::{
+     AUTH_REQUEST_LIFETIME, AuthFlow, AuthRequest, CODE_LIFETIME, CodeGrant, DEVICE_CODE_LIFETIME,
+     DEVICE_INTERVAL, Device, DevicePoll, DeviceStart, NewAuthRequest, NewCode, SLOW_DOWN_STEP,
+ };
+ pub use offboarding::{AgentCover, Offboarded};
+ pub use providers::{
+     CredentialKind, NewProvider, Provider, ProviderCredential, ProviderOptions, ProviderUpdate,
+ };
+ pub use sessions::{
+-    ENDED_SESSIONS_KEPT, REUSE_GRACE, RefreshCheck, RefreshLock, SESSION_IDLE,
+-    SIGN_IN_RECORDS_KEPT, Session,
++    ENDED_SESSIONS_KEPT, REUSE_GRACE, RefreshCheck, RefreshLock, SIGN_IN_RECORDS_KEPT, Session,
+ };
+ pub use setup_links::{SETUP_LINK_LIFETIME, SetupClaim};
+ pub use signing_keys::{KEY_LEAD, KEY_ROTATION, KEY_TAIL};
+ pub use tool_grants::{
+     Decided, Grant, GrantRef, GrantState, ProbeTarget, ProbedTool, ProbedTools, ToolAccess, ToolDef,
+ };
+ pub use users::{AdminVia, Confirmation, LOCAL_CONNECTOR, SignIn, SignInOutcome, User, UserAccess};
+ 
+ pub type Result<T, E = StoreError> = std::result::Result<T, E>;
+ 
+diff --git a/crates/sekisho-store/src/sessions.rs b/crates/sekisho-store/src/sessions.rs
+index 387cfe4..9753a2b 100644
+--- a/crates/sekisho-store/src/sessions.rs
++++ b/crates/sekisho-store/src/sessions.rs
+@@ -1,13 +1,17 @@
+ //! Sessions: made at sign-in, kept alive by rotating refresh tokens, ended
+-//! by revocation, disabling, offboarding, reuse, idleness or a refusal at the
+-//! identity provider.
++//! by revocation, disabling, offboarding, reuse, a refusal at the identity
++//! provider or their absolute limit.
++//!
++//! A session has one end, set at sign-in and never moved, however much it is
++//! used (D353, D366). It is in whole seconds, so that an access token's `exp`
++//! can be exactly it.
+ //!
+ //! A session's opening and its end are each recorded in the same transaction
+ //! (D358, D376): one `session.ended` beside every write of `end_reason`.
+ //!
+ //! Refresh tokens are 32 random bytes, stored only as SHA-256. Each refresh
+ //! rotates the token and keeps the previous hash, so a token presented again
+ //! is recognised: within [`REUSE_GRACE`] (two processes refreshing at once)
+ //! it is only refused; later it ends the session.
+ 
+ use std::fmt;
+@@ -16,88 +20,89 @@ use sekisho_core::audit::{
+     Actor, AuditContext, Credential, CredentialKind, Outcome, Target, URL_MAX, cut,
+ };
+ use sekisho_core::keys::{hash_secret, random_secret};
+ use serde_json::json;
+ use sqlx::postgres::PgRow;
+ use sqlx::{PgConnection, Postgres, Row, Transaction};
+ use time::format_description::well_known::Rfc3339;
+ use time::{Duration, OffsetDateTime};
+ use uuid::Uuid;
+ 
++use crate::install::session_lifetime_hours_in;
+ use crate::notify::{ChangeKind, notify};
+ use crate::oauth_state::EXPIRED_DEVICES_KEPT;
+ use crate::{Result, Store, audit};
+ 
+ /// How long an ended session stays in the auth cache: the 1-hour access
+ /// token's life plus a margin, so a token of an ended session is refused
+ /// until it expires anyway.
+ pub const ENDED_SESSIONS_KEPT: Duration = Duration::minutes(65);
+-/// A session ends after this long without a refresh.
+-pub const SESSION_IDLE: Duration = Duration::days(30);
+-/// How long sessions that ended or went idle, and setup links used or
+-/// expired, are kept before [`Store::purge_sign_in_records`] removes them.
++/// How long sessions that ended, and setup links used or expired, are kept
++/// before [`Store::purge_sign_in_records`] removes them.
+ pub const SIGN_IN_RECORDS_KEPT: Duration = Duration::days(7);
+ /// A rotated-away refresh token presented within this is refused, not
+ /// treated as theft.
+ pub const REUSE_GRACE: Duration = Duration::seconds(10);
+ /// How long a client that registered itself is kept without a session. One
+-/// that had one goes [`SESSION_IDLE`] after its last use.
++/// that had one goes [`CLIENTS_KEPT`] after its last use.
+ const UNUSED_CLIENTS_KEPT: Duration = Duration::hours(24);
+-/// How many idle sessions one transaction of the purge ends.
+-const IDLE_BATCH: i64 = 500;
++const CLIENTS_KEPT: Duration = Duration::days(30);
++/// How many sessions past their end one transaction ends.
++const EXPIRED_BATCH: i64 = 500;
+ 
+ /// An open or ended session, without its refresh token.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct Session {
+     pub id: Uuid,
+     pub user_id: Uuid,
+     pub client_id: String,
+     /// The MCP endpoint its tokens are bound to; `None` for the CLI.
+     pub resource: Option<String>,
+     pub created_at: OffsetDateTime,
+-    pub idle_expires_at: OffsetDateTime,
++    /// When it ends, in whole seconds. Never moved.
++    pub absolute_expires_at: OffsetDateTime,
+     pub last_refreshed_at: Option<OffsetDateTime>,
+ }
+ 
+ /// The columns [`from_row`] reads, with `ended_at` and `rotated_at`.
+ macro_rules! session_columns {
+     () => {
+-        "id, user_id, client_id, resource, created_at, idle_expires_at, last_refreshed_at, ended_at, \
+-         rotated_at"
++        "id, user_id, client_id, resource, created_at, absolute_expires_at, last_refreshed_at, \
++         ended_at, rotated_at"
+     };
+ }
+ 
+ fn from_row(row: &PgRow) -> Result<Session> {
+     Ok(Session {
+         id: row.try_get("id")?,
+         user_id: row.try_get("user_id")?,
+         client_id: row.try_get("client_id")?,
+         resource: row.try_get("resource")?,
+         created_at: row.try_get("created_at")?,
+-        idle_expires_at: row.try_get("idle_expires_at")?,
++        absolute_expires_at: row.try_get("absolute_expires_at")?,
+         last_refreshed_at: row.try_get("last_refreshed_at")?,
+     })
+ }
+ 
+ /// What a presented refresh token is.
+ #[derive(Debug)]
+ pub enum RefreshCheck {
+     /// The session's current token: its row is locked until the lock is
+     /// committed or dropped.
+     Live(RefreshLock),
+     Unknown,
+     /// Issued to another client.
+     OtherClient,
+     /// Its session has ended.
+     Ended,
+-    /// Its session went 30 days without a refresh, and has now ended.
+-    Idle,
++    /// Its session's time was up, and it has now ended.
++    Expired,
+     /// The previous token, presented again within the grace: refused.
+     ReusedInGrace,
+     /// The previous token, presented again after the grace: the session has
+     /// ended.
+     Reused,
+ }
+ 
+ /// A live session's row, locked (`FOR UPDATE`) in a transaction of its own.
+ /// Dropping it without [`RefreshLock::commit`] changes nothing.
+ pub struct RefreshLock {
+@@ -113,37 +118,33 @@ impl fmt::Debug for RefreshLock {
+             .finish_non_exhaustive()
+     }
+ }
+ 
+ impl RefreshLock {
+     pub fn session(&self) -> &Session {
+         &self.session
+     }
+ 
+     /// Gives the session a new refresh token, keeping the old one's hash as
+-    /// the previous, and moves its idle limit to `now` + [`SESSION_IDLE`].
++    /// the previous. The session's end stays.
+     pub async fn rotate(&mut self, now: OffsetDateTime) -> Result<String> {
+         let token = random_secret();
+-        let idle_expires_at = now + SESSION_IDLE;
+         sqlx::query(
+             "update sessions set previous_refresh_sha256 = refresh_sha256, \
+-             refresh_sha256 = $2, rotated_at = $3, last_refreshed_at = $3, \
+-             idle_expires_at = $4 where id = $1",
++             refresh_sha256 = $2, rotated_at = $3, last_refreshed_at = $3 where id = $1",
+         )
+         .bind(self.session.id)
+         .bind(&hash_secret(&token)[..])
+         .bind(now)
+-        .bind(idle_expires_at)
+         .execute(&mut *self.tx)
+         .await?;
+         client_used(&mut self.tx, &self.session.client_id, now).await?;
+-        self.session.idle_expires_at = idle_expires_at;
+         self.session.last_refreshed_at = Some(now);
+         Ok(token)
+     }
+ 
+     /// Ends the session.
+     pub async fn end(
+         &mut self,
+         reason: &'static str,
+         now: OffsetDateTime,
+         ctx: &AuditContext,
+@@ -161,29 +162,32 @@ impl RefreshLock {
+ /// Keeps a registered client from being purged; other clients have no row.
+ async fn client_used(conn: &mut PgConnection, client_id: &str, now: OffsetDateTime) -> Result<()> {
+     sqlx::query("update oauth_clients set last_used_at = $2 where id = $1")
+         .bind(client_id)
+         .bind(now)
+         .execute(conn)
+         .await?;
+     Ok(())
+ }
+ 
++/// Why a session whose time was up ended.
++const ABSOLUTE_LIMIT: &str = "absolute_limit";
++
+ /// Ends the open sessions `$which` picks (by `$3`), and answers what their
+ /// records need.
+ macro_rules! end_sessions {
+     ($which:literal) => {
+         concat!(
+             "with ended as (update sessions set ended_at = $1, end_reason = $2 where ",
+             $which,
+-            " and ended_at is null returning id, user_id, client_id, idle_expires_at) \
+-             select e.id, e.user_id, e.client_id, e.idle_expires_at, u.email \
++            " and ended_at is null returning id, user_id, client_id, absolute_expires_at) \
++             select e.id, e.user_id, e.client_id, e.absolute_expires_at, u.email \
+              from ended e join users u on u.id = e.user_id order by e.user_id, e.id"
+         )
+     };
+ }
+ 
+ fn session_credential(id: Uuid) -> Credential {
+     Credential {
+         kind: CredentialKind::Session,
+         id: id.to_string(),
+     }
+@@ -209,24 +213,23 @@ async fn ended(
+ ) -> Result<u64> {
+     if rows.is_empty() {
+         return Ok(0);
+     }
+     let mut events = Vec::with_capacity(rows.len());
+     for row in rows {
+         let mut details = json!({
+             "session": row.try_get::<Uuid, _>("id")?,
+             "client_id": cut(row.try_get("client_id")?, URL_MAX),
+         });
+-        if reason == "idle" {
+-            let expired: OffsetDateTime = row.try_get("idle_expires_at")?;
+-            let since = (expired - SESSION_IDLE).format(&Rfc3339);
+-            details["idle_since"] = since.expect("times format").into();
++        if reason == ABSOLUTE_LIMIT {
++            let end: OffsetDateTime = row.try_get("absolute_expires_at")?;
++            details["expired_at"] = end.format(&Rfc3339).expect("times format").into();
+         }
+         events.push(
+             ctx.event("session.ended", Outcome::Success, now)
+                 .with_reason(reason)
+                 .with_target(person(row.try_get("user_id")?, row.try_get("email")?))
+                 .with_details(details),
+         );
+     }
+     audit::record_many(conn, &events).await?;
+     notify(conn, ChangeKind::Sessions).await?;
+@@ -273,88 +276,92 @@ pub(crate) async fn end_user_sessions(
+     conn: &mut PgConnection,
+     user: &Uuid,
+     reason: &'static str,
+     now: OffsetDateTime,
+     ctx: &AuditContext,
+ ) -> Result<u64> {
+     end_sessions_of(conn, &[*user], reason, now, ctx).await
+ }
+ 
+ impl Store {
+-    /// Ends the sessions past their idle limit, then deletes what signing in
+-    /// no longer needs: sessions that ended more than [`SIGN_IN_RECORDS_KEPT`]
+-    /// ago; setup links used or expired as long ago; expired authorisation
+-    /// requests and codes and consents; device codes an hour past expiry;
+-    /// registered clients no one uses. Returns how many rows went.
+-    pub async fn purge_sign_in_records(
+-        &self,
+-        now: OffsetDateTime,
+-        ctx: &AuditContext,
+-    ) -> Result<u64> {
+-        self.end_idle_sessions(now, ctx).await?;
++    /// Deletes what signing in no longer needs: sessions that ended more than
++    /// [`SIGN_IN_RECORDS_KEPT`] ago; setup links used or expired as long ago;
++    /// expired authorisation requests and codes and consents; device codes an
++    /// hour past expiry; registered clients no one uses. Returns how many rows
++    /// went.
++    pub async fn purge_sign_in_records(&self, now: OffsetDateTime) -> Result<u64> {
+         let kept_since = now - SIGN_IN_RECORDS_KEPT;
+         let mut purged = 0;
+         for (statement, before) in [
+             ("delete from sessions where ended_at < $1", kept_since),
+             (
+                 "delete from setup_links where used_at < $1 or expires_at < $1",
+                 kept_since,
+             ),
+             ("delete from auth_requests where expires_at <= $1", now),
+             ("delete from auth_codes where expires_at <= $1", now),
+             ("delete from consents where expires_at <= $1", now),
+             (
+                 "delete from oauth_clients where last_used_at is null and created_at <= $1",
+                 now - UNUSED_CLIENTS_KEPT,
+             ),
+             (
+                 "delete from oauth_clients where last_used_at <= $1",
+-                now - SESSION_IDLE,
++                now - CLIENTS_KEPT,
+             ),
+             (
+                 "delete from device_codes where expires_at <= $1",
+                 now - EXPIRED_DEVICES_KEPT,
+             ),
+         ] {
+             purged += sqlx::query(statement)
+                 .bind(before)
+                 .execute(&self.pool)
+                 .await?
+                 .rows_affected();
+         }
+         Ok(purged)
+     }
+ 
+-    /// Ends every open session past its idle limit (`idle`), [`IDLE_BATCH`]
+-    /// at a time. A session another replica or a refresh holds is left to it.
+-    async fn end_idle_sessions(&self, now: OffsetDateTime, ctx: &AuditContext) -> Result<()> {
++    /// Ends every open session whose time is up (`absolute_limit`),
++    /// [`EXPIRED_BATCH`] at a time, and returns how many ended. One that
++    /// another replica or a refresh holds is left to it.
++    pub async fn end_expired_sessions(
++        &self,
++        now: OffsetDateTime,
++        ctx: &AuditContext,
++    ) -> Result<u64> {
++        let mut all = 0;
+         loop {
+             let mut tx = self.pool.begin().await?;
+             let rows = sqlx::query(end_sessions!(
+-                "id in (select id from sessions where ended_at is null and idle_expires_at <= $1 \
+-                 order by idle_expires_at, id limit $3 for update skip locked)"
++                "id in (select id from sessions \
++                 where ended_at is null and absolute_expires_at <= $1 \
++                 order by absolute_expires_at, id limit $3 for update skip locked)"
+             ))
+             .bind(now)
+-            .bind("idle")
+-            .bind(IDLE_BATCH)
++            .bind(ABSOLUTE_LIMIT)
++            .bind(EXPIRED_BATCH)
+             .fetch_all(&mut *tx)
+             .await?;
+-            ended(&mut tx, &rows, "idle", now, ctx).await?;
++            let some = ended(&mut tx, &rows, ABSOLUTE_LIMIT, now, ctx).await?;
+             tx.commit().await?;
+-            if rows.is_empty() {
+-                return Ok(());
++            if some == 0 {
++                return Ok(all);
+             }
++            all += some;
+         }
+     }
+ 
+     /// Opens a session for `user` through `client_id`, and returns it with
+-    /// its first refresh token, which is shown once.
++    /// its first refresh token, which is shown once. It ends as long after
++    /// `now` as [`Store::session_lifetime_hours`] says at this moment.
+     pub async fn create_session(
+         &self,
+         user: Uuid,
+         client_id: &str,
+         now: OffsetDateTime,
+         ctx: &AuditContext,
+     ) -> Result<(Session, String)> {
+         self.create_session_for(user, client_id, None, now, ctx)
+             .await
+     }
+@@ -363,29 +370,33 @@ impl Store {
+     pub async fn create_session_for(
+         &self,
+         user: Uuid,
+         client_id: &str,
+         resource: Option<&str>,
+         now: OffsetDateTime,
+         ctx: &AuditContext,
+     ) -> Result<(Session, String)> {
+         let token = random_secret();
+         let mut tx = self.pool.begin().await?;
++        let lifetime = Duration::hours(session_lifetime_hours_in(&mut tx).await?);
++        let end = (now + lifetime)
++            .replace_nanosecond(0)
++            .expect("0 nanoseconds is in range");
+         let row = sqlx::query(concat!(
+-            "insert into sessions (user_id, client_id, refresh_sha256, idle_expires_at, \
++            "insert into sessions (user_id, client_id, refresh_sha256, absolute_expires_at, \
+              created_at, resource) values ($1, $2, $3, $4, $5, $6) returning ",
+             session_columns!()
+         ))
+         .bind(user)
+         .bind(client_id)
+         .bind(&hash_secret(&token)[..])
+-        .bind(now + SESSION_IDLE)
++        .bind(end)
+         .bind(now)
+         .bind(resource)
+         .fetch_one(&mut *tx)
+         .await?;
+         client_used(&mut tx, client_id, now).await?;
+         let session = from_row(&row)?;
+         let mut details = json!({"client_id": cut(client_id, URL_MAX)});
+         if let Some(resource) = resource {
+             details["resource"] = cut(resource, URL_MAX).into();
+         }
+@@ -393,22 +404,22 @@ impl Store {
+             .event("session.opened", Outcome::Success, now)
+             .with_credential(session_credential(session.id))
+             .with_details(details);
+         audit::record(&mut tx, &opened).await?;
+         tx.commit().await?;
+         Ok((session, token))
+     }
+ 
+     /// Looks up a presented refresh token. A live session comes back locked,
+     /// for the caller to re-check the person and rotate the token. `ctx` is
+-    /// Sekisho's own (`system`), which ends an idle session or one whose token
+-    /// was used twice: whoever holds a stolen token is unknown.
++    /// Sekisho's own (`system`), which ends a session whose time is up or
++    /// whose token was used twice: whoever holds a stolen token is unknown.
+     pub async fn begin_refresh(
+         &self,
+         presented: &str,
+         client_id: &str,
+         now: OffsetDateTime,
+         ctx: &AuditContext,
+     ) -> Result<RefreshCheck> {
+         let sha = hash_secret(presented);
+         let mut tx = self.pool.begin().await?;
+         let current = sqlx::query(concat!(
+@@ -421,24 +432,24 @@ impl Store {
+         .await?;
+         if let Some(row) = current {
+             let session = from_row(&row)?;
+             let ended_at: Option<OffsetDateTime> = row.try_get("ended_at")?;
+             if session.client_id != client_id {
+                 return Ok(RefreshCheck::OtherClient);
+             }
+             if ended_at.is_some() {
+                 return Ok(RefreshCheck::Ended);
+             }
+-            if session.idle_expires_at <= now {
+-                end_session_in(&mut tx, &session.id, "idle", now, ctx).await?;
++            if session.absolute_expires_at <= now {
++                end_session_in(&mut tx, &session.id, ABSOLUTE_LIMIT, now, ctx).await?;
+                 tx.commit().await?;
+-                return Ok(RefreshCheck::Idle);
++                return Ok(RefreshCheck::Expired);
+             }
+             return Ok(RefreshCheck::Live(RefreshLock { tx, session }));
+         }
+ 
+         let previous = sqlx::query(concat!(
+             "select ",
+             session_columns!(),
+             " from sessions where previous_refresh_sha256 = $1 limit 1 for update"
+         ))
+         .bind(&sha[..])
+@@ -502,30 +513,31 @@ impl Store {
+             Some((id, user, email)) => {
+                 let ctx = ctx.acting(Actor::person(user, email), Some(session_credential(id)));
+                 end_session_in(&mut tx, &id, "revoked", now, &ctx).await?
+             }
+             None => false,
+         };
+         tx.commit().await?;
+         Ok(ended)
+     }
+ 
+-    /// Whether `user`'s session is open, read now rather than from a cache.
++    /// Whether `user`'s session is open and its time isn't up, read now rather
++    /// than from a cache.
+     pub async fn session_live(
+         &self,
+         session: &Uuid,
+         user: &Uuid,
+         now: OffsetDateTime,
+     ) -> Result<bool> {
+         Ok(sqlx::query_scalar(
+             "select exists (select 1 from sessions where id = $1 and user_id = $2 \
+-             and ended_at is null and idle_expires_at > $3)",
++             and ended_at is null and absolute_expires_at > $3)",
+         )
+         .bind(session)
+         .bind(user)
+         .bind(now)
+         .fetch_one(&self.pool)
+         .await?)
+     }
+ 
+     /// Ends one session; `false` if it had already ended or doesn't exist.
+     pub async fn end_session(
+diff --git a/crates/sekisho-testkit/src/audit.rs b/crates/sekisho-testkit/src/audit.rs
+index b05ba27..5365695 100644
+--- a/crates/sekisho-testkit/src/audit.rs
++++ b/crates/sekisho-testkit/src/audit.rs
+@@ -117,20 +117,21 @@ const CHANGES: &[&str] = &[
+     "budget.",
+     "connector.",
+     "signing_key.",
+     "provider.",
+     "model.",
+     "environment.",
+     "catalog_source.",
+     "catalog.",
+     "registry_credential.",
+     "package_registry.",
++    "setting.",
+     "mcp_settings.",
+     "mcp_client.",
+     "agent_credential.",
+     "git_mode.",
+ ];
+ 
+ /// [`rows_but_sessions`], but for those of what a test sets up: what the calls
+ /// it then makes recorded.
+ pub async fn rows_but_changes(pool: &PgPool) -> Vec<AuditRow> {
+     let mut rows = rows_but_sessions(pool).await;
+diff --git a/docs/README.md b/docs/README.md
+index 8f71739..7615bbe 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -46,21 +46,21 @@ models, servers and tools, acting as an agent with `--as`, and tokens signed
+ with ES384 (a forged one refused). Not proven end to end: a provider
+ *negotiating* the hybrid post-quantum key exchange (a test sees the gateway
+ offer it first, but the mock doesn't speak it and no real provider was
+ tried); MCP tasks on a server limited to some tools (proven by a render
+ test only); an EdDSA token from before the upgrade verifying through the
+ gateway (proven inside Sekisho only, since a fresh stack has no EdDSA key),
+ and an upgrade with old and new replicas running together (not supported and
+ unsafe: an old replica that is left running can't read the new ES384 key, so
+ its auth cache stops reloading and it keeps honouring revoked keys, offboarded
+ people and ended sessions as of its last good load; stop every old replica
+-before the first new `serve`, [Running Sekisho](running.md)); a delegated
++before `sekisho migrate`, [Running Sekisho](running.md)); a delegated
+ token being exchanged again a few minutes before its hour ends (no test waits
+ that hour); the `audit` lines in the server's log, which are checked inside
+ Sekisho's tests, never read back through a running stack; the [records of
+ changes](audit.md#changes), read from a running stack's database only for a
+ person's key that they made and an admin revoked, and a quarantine and its
+ lifting; the [records of
+ refusals](audit.md), read from a running stack's database only
+ for a revoked key and another environment's key on the model route and a
+ scope beyond its cap (the
+ rest inside Sekisho's tests), with no way to read them yet; and
+diff --git a/docs/api.md b/docs/api.md
+index 3406aae..ea6b39f 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -136,15 +136,16 @@ Every error is JSON with an `error` code and a `message` for people:
+ | `POST /api/v1/catalog-sources/import-obot` | Add Obot catalog repositories as sources | [Importing Obot catalogs](catalogs.md#importing-obot-catalogs) |
+ | `GET /api/v1/catalog-sources/{name}/vmcps` | Obot virtual servers offered as environments | [Virtual servers](catalogs.md#virtual-servers) |
+ | `POST /api/v1/catalog-sources/{name}/vmcps/{key}/environment` | Create an environment from one (never replacing one) | [Virtual servers](catalogs.md#virtual-servers) |
+ | `GET /api/v1/catalog/{kind}` | The catalog entries of a kind (`mcp-servers`, `a2a-agents`, `skills`, `plugins`, `prompts`, `instructions`, `toolkits`), each with the `toolkits` that list it | [Entries](catalogs.md#entries) |
+ | `GET`, `PATCH /api/v1/catalog/{kind}/{source}/{name}` | An entry with its revisions (a toolkit's with their `members`); change its owner | [Entries](catalogs.md#entries), [Toolkits](catalogs.md#toolkits), [Owners](catalogs.md#owners) |
+ | `GET /api/v1/catalog/{kind}/{source}/{name}/files/{path}` | A file of an entry's applied revision | [Entries](catalogs.md#entries) |
+ | `POST`, `DELETE /api/v1/catalog/{kind}/{source}/{name}/quarantine` | Quarantine an entry, or lift that | [Quarantine](catalogs.md#quarantine) |
+ | `PUT`, `DELETE /api/v1/catalog/a2a-agents/{source}/{name}/credential` | The one header Sekisho sends an A2A agent on every call (the value is never answered) | [Agent credentials](a2a-agents.md#agent-credentials) |
+ | `PUT`, `DELETE /api/v1/catalog/mcp-servers/{source}/{name}/oauth-client` | The OAuth client Sekisho uses at a server | [Clients](mcp.md#the-oauth-client-sekisho-uses) |
+ | `GET /api/v1/registry-credentials`, `PUT`, `DELETE /api/v1/registry-credentials/{host}` | Container registries' credentials | [Registry credentials](catalogs.md#registry-credentials) |
++| `GET`, `PUT /api/v1/sign-in-settings` | How long sessions last | [How long a session lasts](people-and-sign-in.md#how-long-a-session-lasts) |
+ | `GET`, `PUT /api/v1/mcp-settings` | How MCP clients may register | [MCP settings](mcp.md#settings) |
+ | `GET`, `PUT /api/v1/package-registries` | The npm and Python registries machines' local MCP servers use | [Package registries](catalogs.md#package-registries) |
+ 
+ Gateway agents use one more route, `GET /internal/gateway/config`, with
+ the gateway token ([Running Sekisho](running.md#the-gateway-agent)).
+diff --git a/docs/audit.md b/docs/audit.md
+index b21c58d..65c6bd5 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -66,31 +66,31 @@ recorded too.
+ 
+ ## Sign-ins, sessions and accounts
+ 
+ These are recorded whether they succeed or fail.
+ 
+ | Event | Recorded when | `reason` |
+ |---|---|---|
+ | `auth.succeeded` | A person signs in, in the browser or for a device or to connect an account. It holds the connector, the flow (`code`, `device` or `connect`) and the client's ID | |
+ | `auth.failed` | A sign-in fails after Sekisho sent the person to Dex, or a device's code is refused. It holds the flow and the client's ID, where they are known | `idp_refused`, `user_disabled`, `unknown_account`, `other_browser`, `expired`, `denied`, `unavailable` |
+ | `session.opened` | A session starts: a sign-in's code, or a device's, is exchanged for tokens. It holds the session, the client's ID and the MCP endpoint the session is for, if it is for one | |
+-| `session.ended` | A session ends. It holds the session and the client's ID | `revoked`, `disabled`, `offboarded`, `password_reset`, `connector_deleted`, `idp_refused`, `idle`, `reused`, `code_reused` |
++| `session.ended` | A session ends. It holds the session and the client's ID | `revoked`, `disabled`, `offboarded`, `password_reset`, `connector_deleted`, `idp_refused`, `absolute_limit`, `reused`, `code_reused` |
+ | `token.delegated_issued` | A person gets a [token for an agent](people-and-sign-in.md#a-token-for-an-agent). It holds the token's `jti`, the session, the environment and when the token ends | |
+ | `account.client_registered` | An MCP client registers itself. It holds the name it gave and its redirect URLs | |
+ | `account.client_approved` | A person approves an MCP client for an environment. It holds how the client is known to Sekisho (`cli`, `tool`, `metadata_document` or `registered`) and where it is sent back to | |
+ | `account.client_denied` | An MCP client isn't approved. It holds the same, where it is known | `denied`, `cancelled`, `no_access`, `other_browser`, `expired` |
+ | `account.connected` | A person connects their account at an [MCP server](mcp.md). It holds the server, its URL, the scopes granted and whether it replaced a connection | |
+ | `account.connect_refused` | A person can't connect one. It holds the server and its URL, where they are known | `not_found`, `not_needed`, `expired`, `other_browser`, `wrong_person`, `scope_beyond_cap`, `no_oauth_client`, `server_failed`, `wrong_issuer`, `server_refused`, `superseded` |
+ | `account.disconnected` | A connected account is removed. It holds the server, its URL, the scopes and the connection's ID | `by_person`, `disabled`, `offboarded`, `idp_refused`, `connector_deleted`, `source_removed`, `client_removed`, `cap_changed`, `server_moved`, `no_environment` |
+ 
+ **Who did it, and whom it is about.** A record says who acted: the person, the
+-admin, `system` where Sekisho acts by itself (a session that nobody used, a
++admin, `system` where Sekisho acts by itself (a session whose time is up, a
+ scheduled catalog sync), or `anonymous`. It also has a target. For
+ `session.ended`, `account.connected`, `account.connect_refused` and
+ `account.disconnected` that is the person whose session or account it is. So
+ when an admin offboards someone, the actor is the admin, the credential is the
+ admin's session, and the target is the person who left. For the
+ `account.client_…` events the target is the client.
+ 
+ Why a sign-in failed (`auth.failed`):
+ 
+ - `idp_refused`: Dex answered with a refusal, or didn't take the code it had
+@@ -105,26 +105,30 @@ Why a sign-in failed (`auth.failed`):
+ - `denied`: the person chose *Deny* for a device. Nobody is signed in on that
+   page, so the record names nobody.
+ - `unavailable`: Dex couldn't be reached, or failed.
+ 
+ Why a session ended (`session.ended`):
+ 
+ - `revoked`: its person signed out.
+ - `disabled`, `offboarded`, `password_reset`, `connector_deleted`: an admin
+   did that.
+ - `idp_refused`: the identity provider no longer vouches for the person.
+-- `idle`: nobody used it for 30 days. The record says since when. Sekisho
+-  looks once an hour, so the record can be later than the end.
++- `absolute_limit`: [its time was
++  up](people-and-sign-in.md#how-long-a-session-lasts); the record says when
++  (`expired_at`). Sekisho looks once a minute, so the record can be a little
++  later than the end.
+ - `reused`, `code_reused`: a refresh token, or a sign-in's code, was used
+   twice, so someone may have stolen it. The actor is `system`, because
+   Sekisho can't tell who sent it; the address is that of the request that
+   ended the session, which may be the person's own.
++- `idle`: nobody had used it for 30 days. Found in records from before
++  sessions had a limit.
+ 
+ Why an account can't be connected (`account.connect_refused`), where the word
+ doesn't say it: `wrong_person` is a link that someone else opened, and the
+ record names both; `server_failed` is a server whose sign-in Sekisho can't
+ use, and what the server answered isn't kept; `wrong_issuer` is an answer that
+ didn't come from the server's authorization server; `superseded` is a sign-in
+ that a newer one overtook.
+ 
+ Why a connected account was removed (`account.disconnected`): `by_person` is
+ the person's own doing. `cap_changed` means that the server's
+@@ -237,20 +241,21 @@ account is recorded each time, and so is
+ | `catalog_source.created`, `catalog_source.updated` | A [catalog source](catalogs.md#sources) is added or changed | `secret_replaced` when a token was given |
+ | `catalog_source.deleted` | A source is deleted | How many entries, MCP clients, agent credentials and tool approvals went with it |
+ | `catalog_source.synced` | A sync works and finds something: a source's first always, and another when it finds new or changed entries, or when other entries are missing than the last time | The commit, and how many entries are new, updated and missing. What the sync refused, such as an invalid file, is only in its report |
+ | `catalog_source.applied` | What a sync found is put to use, by the first sync or by an admin. `before` and `after` are the commits | How many entries were updated, removed and refused, and their paths. `refused` counts only what the apply refused; what the sync had refused, such as an invalid file, is in its report |
+ | `catalog.entry_owner_changed` | A catalog entry gets a new owner. A handover by offboarding is in `user.offboarded` alone | |
+ | `catalog.entry_quarantined`, `catalog.entry_quarantine_lifted` | An entry is [quarantined](catalogs.md#quarantine), or its quarantine is lifted | The reason, and the commit and digest of the version in use. A lifting has the reason of the quarantine it ends |
+ | `git_mode.enabled`, `git_mode.updated`, `git_mode.disabled` | [Git mode](environments-and-keys.md#git-mode) is turned on, given its settings again, or turned off | `secret_replaced` when its settings are given, since that takes a token |
+ | `git_mode.applied` | Git mode applies a commit. `before` and `after` are the commits | How many files were applied and refused, how many environments are no longer in Git, and the names of the last two |
+ | `registry_credential.created`, `registry_credential.updated`, `registry_credential.deleted` | A [container registry's credential](catalogs.md#registry-credentials) is set or deleted | `secret_replaced` when it was set |
+ | `package_registry.created`, `package_registry.updated`, `package_registry.deleted` | The [npm or the Python registry](catalogs.md#package-registries) that machines use is set, changed or taken away; one record for each of the two | |
++| `setting.changed` | [How long sessions last](people-and-sign-in.md#how-long-a-session-lasts) changes. The target's name is `session_lifetime_hours` | |
+ | `mcp_settings.updated` | The [settings for MCP clients](mcp.md#settings) change | |
+ | `mcp_client.set`, `mcp_client.deleted` | An admin sets or deletes [the OAuth client Sekisho uses](mcp.md#the-oauth-client-sekisho-uses) at an MCP server | `secret_replaced` when it was set |
+ | `agent_credential.set`, `agent_credential.deleted` | An admin sets or deletes the header Sekisho sends to an [A2A agent](a2a-agents.md#agent-credentials). The record has the header's name, never its value | `secret_replaced` when it was set |
+ 
+ **When only a secret changed.** Sekisho doesn't compare a key, token, password
+ or client secret that it is given with the one it has. So giving one is always
+ recorded, even if it is the same, and `secret_replaced` says so. No record
+ holds the secret, its hash or how long it is. A state says `has_token` where a
+ token can be missing.
+ 
+diff --git a/docs/cli.md b/docs/cli.md
+index 449f630..69559fd 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -97,28 +97,30 @@ If the store refuses to save after you have signed in, `login` warns that
+ the sign-in isn't kept.
+ 
+ ## Fresh tokens
+ 
+ ```bash
+ sekisho token
+ ```
+ 
+ prints a token and a newline on stdout, and nothing else, so a coding tool
+ can run it for its key. The access token is reused until 5 minutes before
+-it expires (it lasts an hour); then `token` refreshes it. Refresh tokens
+-work once, and a used one that comes back ends the session, so a refresh
+-runs under a lock file that other `sekisho` processes wait for:
+-`refresh.lock` in `~/.cache/sekisho`, or `%LOCALAPPDATA%\sekisho` on
+-Windows, which never roams. When the session has ended (signed out,
+-revoked, or 30 days without a refresh), `token` forgets it and exits with
+-4. Inside [`sekisho run`](#starting-a-tool-with-sekisho-run), `token`
+-asks the run's proxy instead.
++it expires (it lasts an hour, or until the session ends if that is sooner);
++then `token` refreshes it. Refresh tokens work once, and a used one that
++comes back ends the session, so a refresh runs under a lock file that other
++`sekisho` processes wait for: `refresh.lock` in `~/.cache/sekisho`, or
++`%LOCALAPPDATA%\sekisho` on Windows, which never roams. When the session has
++ended (signed out, revoked, or its time is up:
++[7 days after signing in](people-and-sign-in.md#how-long-a-session-lasts),
++unless your admin set another limit), `token` forgets it and exits with 4.
++Inside [`sekisho run`](#starting-a-tool-with-sekisho-run), `token` asks the
++run's proxy instead.
+ 
+ ### Working as an agent: `sekisho token --as`
+ 
+ ```bash
+ sekisho token --as report-bot --env pay
+ ```
+ 
+ prints a token for working as an [agent](agents.md#acting-as-an-agent) you
+ hold Run on, with the same one-line output. It works for that agent in that
+ environment alone, for up to an hour and never past your session, and the
+@@ -134,22 +136,21 @@ agent is disabled, or there is no such agent (exit 3, with the server's
+ words); a session that has ended is exit 4.
+ 
+ ## Signing out
+ 
+ ```bash
+ sekisho logout
+ ```
+ 
+ ends the session at Sekisho and forgets its tokens. They are forgotten even
+ when Sekisho can't be reached; then `logout` warns that Sekisho didn't
+-confirm the end, and the session lasts until its refresh token would have
+-expired.
++confirm the end, and the session lasts until its time is up.
+ 
+ ## Your environments
+ 
+ ```bash
+ sekisho env list
+ ```
+ 
+ lists the environments you may use, with their models and descriptions:
+ 
+ ```text
+diff --git a/docs/gateway.md b/docs/gateway.md
+index d42f31c..6484096 100644
+--- a/docs/gateway.md
++++ b/docs/gateway.md
+@@ -341,23 +341,25 @@ who may not call it because it is a Sekisho agent's address ([Who may call an
+ agent](a2a-agents.md#who-may-call-an-agent)), or because the key is limited to other agents ([Narrower keys](environments-and-keys.md#narrower-keys)). Both hooks fail closed
+ here. Every call route passes on the caller token the `authz` hook signed for
+ the call, if it signed one, and removes any `x-sekisho-caller` the client
+ sent: the hook alone decides which agents are told who calls, so linking an
+ agent changes no gateway config. [A2A agents](a2a-agents.md) has every case.
+ 
+ ## While a request runs
+ 
+ Sekisho checks a request when it starts, and keeps watching its stream: a
+ key that is revoked, suspended or expires, a key whose owner loses access,
+-or a session that ends cuts the stream about a second later. This includes
+-an MCP client's idle stream for server messages, and a tool call that is
+-running.
++or a session that ends cuts the stream about a second later. When a
++session's [time is up](people-and-sign-in.md#how-long-a-session-lasts), its
++next request is refused at once, and a stream that runs is cut within about a
++minute. This includes an MCP client's idle stream for server messages, and a
++tool call that is running.
+ 
+ A server that is quarantined, or removed from the environment, cuts the same
+ way every stream that was using it: a call for one of its tools, prompts,
+ resources, skills or tasks, and every request that went to all the
+ environment's servers and is still running, such as `initialize`, `ping`, a
+ list, or an MCP client's stream for server messages (a `GET`, or since
+ 2026-07-28 `subscriptions/listen`). A cut stops the answer, not the server: a
+ call that was cut may already have run, so trying it again once a quarantine
+ is lifted can run it a second time.
+ 
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 92b7e20..6fa27f1 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -155,25 +155,30 @@ it is gone, the answer is `invalid_grant`.
+ 
+ ### Ending it
+ 
+ `sekisho logout` ends the CLI's session, not a tool's, except for a tool
+ that uses [`sekisho mcp`](#over-ssh-and-in-ci-sekisho-mcp), whose tokens
+ belong to the CLI's session. A tool's own session ends:
+ 
+ - when the tool signs out through `/oauth/revoke`, if it does that;
+ - when an admin disables or [offboards](people-and-sign-in.md#offboarding)
+   the person;
+-- after 30 days without a refresh.
++- 7 days after it signed in, however much it is used, unless an admin set
++  [another limit](people-and-sign-in.md#how-long-a-session-lasts); the tool
++  then signs in again.
+ 
+ The tool's open streams end with it, within about a second, and so do those
+ of a key that is revoked or suspended
+-([While a request runs](gateway.md#while-a-request-runs)).
++([While a request runs](gateway.md#while-a-request-runs)). When a session's
++time is up, they are cut within about a minute. What runs with nobody at the
++keyboard to sign in again should use an
++[environment key](environments-and-keys.md#environment-keys).
+ 
+ ## What the eight tools do
+ 
+ Each of the eight coding tools signed in to an environment's endpoint with
+ its own flow in the end-to-end tests, with a script standing in for the
+ person's browser at Sekisho's sign-in pages. It then listed the endpoint's
+ tools to its model and called one, and the server behind the endpoint was
+ called with what the model sent. This is `sekisho use --mcp-sign-in tool`,
+ at the versions the [CLI page](cli.md#the-tools-tested-end-to-end) lists:
+ 
+@@ -361,23 +366,24 @@ key's [personal connections](environments-and-keys.md#environment-keys)
+ only when it was made with them.
+ 
+ ### Its token
+ 
+ With a session, the bridge
+ [exchanges](people-and-sign-in.md#a-token-for-one-mcp-endpoint) the CLI's
+ access token for one that works on this endpoint alone and expires no
+ later. It keeps the token in memory and gets a new one when under 2
+ minutes are left. On a 401 it gets a new one and tries once more, since a
+ refused request didn't run. When you log out, or the session ends
+-otherwise, the bridge's open streams end within about a second and each
+-request gets the sign-in error below; after `sekisho login` the same
+-process works again, so **the tool needn't restart**.
++otherwise, the bridge's open streams end within about a second (within
++about a minute when the session's time is up) and each request gets the
++sign-in error below; after `sekisho login` the same process works again, so
++**the tool needn't restart**.
+ 
+ ### What it speaks
+ 
+ The bridge speaks MCP 2025-11-25 and earlier, as a local server older
+ than a new tool. It answers `server/discover` itself with "method not
+ found", so tools that ask fall back to `initialize`. Every other message
+ goes to the endpoint unchanged, one POST each, and fields the bridge
+ doesn't know survive both ways. Messages that arrive before `initialize`
+ is answered wait for it; after that, requests run at the same time.
+ `notifications/cancelled` is passed on. After `initialized`, the bridge
+diff --git a/docs/people-and-sign-in.md b/docs/people-and-sign-in.md
+index 204e61b..ee44ee8 100644
+--- a/docs/people-and-sign-in.md
++++ b/docs/people-and-sign-in.md
+@@ -33,35 +33,68 @@ Programs with a browser can use the authorization code flow with PKCE
+ instead, redirecting to a loopback address (`http://127.0.0.1:<port>/…` or
+ `http://[::1]:<port>/…`, RFC 8252). The server's metadata is at
+ `/.well-known/oauth-authorization-server`, and its signing keys at
+ `/oauth/jwks`. The CLI's client is
+ `sekisho-cli`, a public client with no secret. Coding tools that sign in to
+ an environment's MCP endpoint do it [their own way](mcp.md#signing-in), with
+ an approval page and tokens for that endpoint only.
+ 
+ ### Tokens
+ 
+-- The **access token** works for an hour, as a bearer token on the API and
+-  on the gateway's environment routes.
++- The **access token** works for an hour, or until the session ends if that
++  is sooner, as a bearer token on the API and on the gateway's environment
++  routes.
+ - The **refresh token** gets a new access token, and a new refresh token
+   with it. Each works once: a used one that comes back later ends the
+-  session, since someone may have copied it. A session ends after 30 days
+-  without a refresh.
++  session, since someone may have copied it. The session itself
++  [ends 7 days after sign-in](#how-long-a-session-lasts) by default.
+ 
+ ```bash
+ curl -s -d client_id=sekisho-cli -d grant_type=refresh_token \
+   -d refresh_token=REFRESH_TOKEN https://sekisho.example.com/oauth/token
+ ```
+ 
+ `/oauth/revoke` (RFC 7009) ends a session, given its refresh token or an
+ access token.
+ 
++### How long a session lasts
++
++A session ends 7 days after sign-in by default, however much it is used. Then
++the person signs in again. This holds for the CLI's session, with the tokens
++[exchanged](#a-token-for-one-mcp-endpoint) from it and those for
++[working as an agent](#a-token-for-an-agent), and for the session of each
++[MCP client](mcp.md#signing-in).
++
++Admins read and replace the limit with `GET` and
++`PUT /api/v1/sign-in-settings`:
++
++```json
++{"session_lifetime_hours": 168}
++```
++
++It is a whole number of hours from 1 to 720 (30 days); 168, 7 days, is the
++default. A change is [recorded](audit.md#providers-environments-catalogs-and-settings)
++as `setting.changed`.
++
++A change applies to sessions opened after it. Shortening the limit ends no
++session: to end someone's now, disable or [offboard](#offboarding) them. The
++limit doesn't touch environment keys or connected accounts, so CI should use a
++[key](environments-and-keys.md#environment-keys), not a signed-in session.
++
++**Leave Dex's `expiry.refreshTokens.absoluteLifetime` and `validIfNotUsedFor`
++unset.** Unset means no limit, and Sekisho ends sessions itself. If you must
++set `absoluteLifetime`, it is also how often everyone who owns an environment
++key has to sign in: when it runs out, the daily check ends their sessions,
++removes their connected accounts, and makes their keys, and the agent keys
++they made, invalid until they sign in again. Make it at least a day longer
++than the session lifetime.
++
+ ### A token for one MCP endpoint
+ 
+ The CLI's access token can be exchanged for one that works on a single
+ [MCP endpoint](mcp.md) and nowhere else (RFC 8693 token exchange, with the
+ endpoint as an RFC 8707 `resource`). [`sekisho mcp`](mcp.md#over-ssh-and-in-ci-sekisho-mcp)
+ does this for you:
+ 
+ ```bash
+ curl -s -d client_id=sekisho-cli \
+   -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+@@ -136,36 +169,38 @@ Each refresh asks the identity provider again, through Dex. Keys never
+ refresh, so once a day Sekisho also asks again for each person who owns an
+ active environment key. Dex v2.46.1 reports a provider's refusal as a
+ failure of its own, which Sekisho treats as Dex being unavailable rather
+ than ending sessions, so **remove someone who leaves by
+ [offboarding](#offboarding) them in Sekisho**.
+ 
+ While Dex can't be reached, signing in and refreshing answer 503 and
+ change nothing; they never succeed unchecked.
+ 
+ On the gateway, a session that ends (logout, revocation, disabling,
+-offboarding) cuts that person's running streams about a second later. An
+-access token that merely expires during a stream doesn't cut it.
++offboarding) cuts that person's running streams about a second later. When a
++session's [time is up](#how-long-a-session-lasts), new requests are refused
++at once and its running streams are cut within about a minute. An access
++token that merely expires during a stream doesn't cut it.
+ 
+ ### Checking a session token
+ 
+ An access token is a JWT signed with ES384 (ECDSA on P-384 with SHA-384,
+ RFC 7518), with a `kid` in its header and these claims:
+ 
+ | Claim | Value |
+ |---|---|
+ | `iss` | `SEKISHO_PUBLIC_URL` |
+ | `aud` | `sekisho`; for an [MCP client](mcp.md#signing-in), or a token [exchanged](#a-token-for-one-mcp-endpoint) for one, that one endpoint |
+ | `sub` | the person's user ID |
+ | `sid` | the session's ID |
+ | `client_id` | the client that signed in, such as `sekisho-cli` |
+-| `iat`, `exp` | issued at, and an hour later; Sekisho allows no leeway |
++| `iat`, `exp` | issued at; and an hour later, or when the session ends, if sooner. Sekisho allows no leeway |
+ 
+ The public keys are at `/oauth/jwks`, each as an EC key on P-384 with exactly
+ these members: `kty` `EC`, `crv` `P-384`, `use` `sig`, `alg` `ES384`, `kid`,
+ and `x` and `y` of 48 bytes each (64 base64url characters, leading zeros
+ kept). The signature is the fixed 96 bytes RFC 7518 describes, not DER. A
+ client takes the algorithm from the key it finds by `kid`, never from the
+ token's header: a token whose `alg` isn't its key's is refused, as are
+ `none` and every other algorithm. A valid signature isn't the whole check:
+ Sekisho also refuses a token whose session has ended or whose person is
+ disabled, which only Sekisho knows. A token whose signature was checked is
+@@ -177,21 +212,21 @@ Sekisho rotates the signing key every 30 days by itself: the new key is
+ published a minute before it signs, and a retired key stays published for
+ 65 minutes, past the last token it signed. `POST
+ /api/v1/signing-keys/rotate` rotates it now, the same way.
+ 
+ Each signing key records its algorithm, so the next change of algorithm is a
+ rotation too. Installs from before ES384 signed with Ed25519 (`EdDSA`): the
+ first `sekisho serve` after the upgrade makes an ES384 key at once, it signs
+ a minute later, and the Ed25519 key stays published for 65 minutes after
+ that, so a session that started before the upgrade keeps working: its access
+ token verifies until it expires, and its next refresh gets an ES384 one.
+-Nobody signs in again.
++Nobody has to sign in again because of the new key.
+ 
+ ### What is recorded
+ 
+ Sign-ins, failed sign-ins, and every session that starts or ends are
+ [audit records](audit.md#sign-ins-sessions-and-accounts), with who ended it
+ and why. A wrong password isn't: Dex refuses it on its own page, and only
+ [Dex's log](audit.md#what-isnt-recorded) has it.
+ 
+ Changes to people, local accounts, groups, connectors and signing keys are
+ [audit records](audit.md#changes) too, with what was there before and after.
+diff --git a/docs/running.md b/docs/running.md
+index 51f7b7c..8e9371b 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -4,22 +4,22 @@ There is no packaged install yet: the Docker Compose file for trying
+ Sekisho and the Helm chart come later in release 1. Today Sekisho runs from
+ its `Dockerfile`, and `e2e/docker-compose.yml`, which the end-to-end tests
+ use, is a complete working example. It is built for the tests (with a test
+ route and a mock model), so copy its shape, not its secrets or its
+ `SEKISHO_TRUSTED_PROXIES`, which trusts every private address.
+ 
+ ## What it needs
+ 
+ | Part | Version | Notes |
+ |---|---|---|
+-| PostgreSQL | 18 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. A data directory made by PostgreSQL 19 can't be opened by 18, and PostgreSQL has no downgrade: nothing was released on 19, so only someone who kept a 19 volume is affected. Remove it (Compose: `docker compose down -v`), or dump it with 19's `pg_dump` and restore the dump into 18. **Stop every old replica before the first new `serve`; this release can't be upgraded by a rolling update** (on Kubernetes, use `strategy: Recreate` or scale to zero first). The first new `serve` makes an ES384 signing key, which an older replica can't read. An old replica that is still running can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, and worse, every reload of its auth cache fails from then on (the log says `auth cache reload failed; keeping the previous data`), so it keeps serving what it knew at its last good load and never loads anything again until it is stopped. On it, a key revoked or suspended, a person offboarded or disabled and a session ended after that moment stay in effect as they were; it ignores what this release adds (a key's creator, a key's narrower limits, the agents' read-only default and their grants), and it doesn't know a key made after that moment at all. An old replica restarted after the key exists can't start. Going back to an older release once an ES384 key exists is not supported: the older version can't read the key and there is no down migration |
+-| [Dex](https://github.com/dexidp/dex) | v2.46.1 | Run it with `DEX_API_CONNECTORS_CRUD=true`, or Sekisho can't manage identity providers. Its gRPC API must be on, and `enablePasswordDB: true` for local accounts. Use PostgreSQL storage: with Dex's in-memory storage, a local account's refresh hangs. Sekisho registers its own client with Dex (`sekisho`), so Dex's config needs none |
++| PostgreSQL | 18 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. A data directory made by PostgreSQL 19 can't be opened by 18, and PostgreSQL has no downgrade: nothing was released on 19, so only someone who kept a 19 volume is affected. Remove it (Compose: `docker compose down -v`), or dump it with 19's `pg_dump` and restore the dump into 18. **Stop every old replica before `sekisho migrate`; this release can't be upgraded by a rolling update** (on Kubernetes, use `strategy: Recreate` or scale to zero first). From `migrate` on, an old replica can't sign anybody in or refresh a session. The upgrade also gives every open session [an end, 7 days after its sign-in](people-and-sign-in.md#how-long-a-session-lasts), whatever limit is set later: people and coding tools whose sign-in is older than that sign in again, and each such session gets one [`session.ended`](audit.md#sign-ins-sessions-and-accounts) record. Environment keys and connected accounts aren't affected. The first new `serve` makes an ES384 signing key, which an older replica can't read. An old replica that is still running can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, and worse, every reload of its auth cache fails from then on (the log says `auth cache reload failed; keeping the previous data`), so it keeps serving what it knew at its last good load and never loads anything again until it is stopped. On it, a key revoked or suspended, a person offboarded or disabled and a session ended after that moment stay in effect as they were; it ignores what this release adds (a key's creator, a key's narrower limits, the agents' read-only default and their grants), and it doesn't know a key made after that moment at all. An old replica restarted after the key exists can't start. Going back to an older release once an ES384 key exists is not supported: the older version can't read the key and there is no down migration |
++| [Dex](https://github.com/dexidp/dex) | v2.46.1 | Run it with `DEX_API_CONNECTORS_CRUD=true`, or Sekisho can't manage identity providers. Its gRPC API must be on, and `enablePasswordDB: true` for local accounts. Use PostgreSQL storage: with Dex's in-memory storage, a local account's refresh hangs. Sekisho registers its own client with Dex (`sekisho`), so Dex's config needs none. Leave the limits on its refresh tokens unset: [Sekisho ends sessions itself](people-and-sign-in.md#how-long-a-session-lasts) |
+ | [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 with three fixes | Use `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2`, built from [this branch](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1); it isn't an official agentgateway release. Its fixes: it doesn't miss a config written while it loads one, and an MCP server gets its own address in `Host`, and every TLS connection to a provider, MCP server or agent offers the hybrid post-quantum key exchange (X25519MLKEM768) first. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts. MCP sessions need `SESSION_KEY`, the same on every gateway. It also listens on port 3001 of its own loopback address, so nothing else beside it may use that port or be let onto that loopback |
+ | `git` | 2.37 or later | On the server, which runs it to read catalog sources; the image has it. 2.37 brought `http.curloptResolve`, which Sekisho uses to pin each Git host to the addresses it checked: an older `git` ignores it, so with one every sync fails, saying so |
+ 
+ `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` keeps agentgateway on Bedrock's
+ Converse API. Without it, agentgateway v1.8 calls Bedrock's native
+ endpoints, which need other IAM permissions, and Sekisho's checks of which
+ client API reaches which model no longer match what the gateway does.
+ 
+ Sekisho reaches some places itself, so the server needs outbound HTTPS to
+ them: the Git hosts of catalog sources, the container registries of their
+diff --git a/e2e/dex.yaml b/e2e/dex.yaml
+index b4b1438..fc25555 100644
+--- a/e2e/dex.yaml
++++ b/e2e/dex.yaml
+@@ -21,10 +21,13 @@ web:
+ grpc:
+   addr: 0.0.0.0:5557
+ enablePasswordDB: true
+ oauth2:
+   skipApprovalScreen: true
+ expiry:
+   refreshTokens:
+     # Longer than Sekisho's 10 s wait for Dex, so a refresh whose answer was
+     # lost can be asked for again and get the rotated token back.
+     reuseInterval: 30s
++    # `absoluteLifetime` and `validIfNotUsedFor` stay unset, which in Dex means
++    # no limit. Sekisho ends sessions itself, and the daily check of key owners
++    # uses the same Dex token.

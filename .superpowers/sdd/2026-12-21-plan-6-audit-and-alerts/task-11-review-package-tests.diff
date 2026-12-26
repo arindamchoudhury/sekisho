@@ -1,0 +1,1811 @@
+diff --git a/crates/sekisho-auth/tests/common/mod.rs b/crates/sekisho-auth/tests/common/mod.rs
+index 7bfb401..73def96 100644
+--- a/crates/sekisho-auth/tests/common/mod.rs
++++ b/crates/sekisho-auth/tests/common/mod.rs
+@@ -72,45 +72,55 @@ pub fn config_for(http_port: u16, grpc_port: u16, secret: &str, redirect_uri: &s
+ 
+ /// Starts Dex with `dex.yaml` and the connectors API turned on.
+ pub async fn dex() -> TestDex {
+     dex_with(true).await
+ }
+ 
+ /// Starts PostgreSQL 18 and Dex on a network of their own, with or without
+ /// `DEX_API_CONNECTORS_CRUD=true`. A Dex whose ports don't answer is
+ /// replaced, with its database and network ([`retry_unreachable`]).
+ pub async fn dex_with(connectors_crud: bool) -> TestDex {
+-    retry_unreachable("Dex", CONTAINER_TRIES, || start_dex(connectors_crud)).await
++    retry_unreachable("Dex", CONTAINER_TRIES, || start_dex(connectors_crud, &[])).await
++}
++
++/// [`dex`] with these lines too under `expiry.refreshTokens`.
++pub async fn dex_with_refresh_tokens(lines: &[&str]) -> TestDex {
++    retry_unreachable("Dex", CONTAINER_TRIES, || start_dex(true, lines)).await
+ }
+ 
+ /// One try of [`dex_with`]: `Err` when a port of Dex's doesn't answer.
+-async fn start_dex(connectors_crud: bool) -> Result<TestDex, String> {
++async fn start_dex(connectors_crud: bool, refresh_tokens: &[&str]) -> Result<TestDex, String> {
+     let name = format!("sekisho-dex-{}", sekisho_core::keys::generate_key().id);
+     let db_host = format!("{name}-db");
+     leftovers::remove_leftovers_once().await;
+     let (label, started) = leftovers::started_label();
+     // The entrypoint's temporary initdb server logs its ready line to stdout;
+     // only the real server logs it to stderr.
+     let postgres = GenericImage::new("postgres", "18")
+         .with_wait_for(WaitFor::message_on_stderr(
+             "database system is ready to accept connections",
+         ))
+         .with_label(label, started.clone())
+         .with_network(&name)
+         .with_container_name(&db_host)
+         .with_env_var("POSTGRES_PASSWORD", "sekisho")
+         .with_cmd(["postgres", "-c", "fsync=off"])
+         .with_startup_timeout(Duration::from_secs(120))
+         .start()
+         .await
+         .expect("start postgres:18 (is Docker running?)");
+-    let config = DEX_YAML.replace("DEX_DB_HOST", &db_host);
++    let mut config = DEX_YAML.replace("DEX_DB_HOST", &db_host);
++    // The file ends with `refreshTokens`, whose keys are indented by four.
++    assert!(config.ends_with("  refreshTokens:\n    reuseInterval: 3s\n"));
++    for line in refresh_tokens {
++        config += &format!("    {line}\n");
++    }
+     let mut request = GenericImage::new("ghcr.io/dexidp/dex", "v2.46.1")
+         .with_exposed_port(5556.tcp())
+         .with_exposed_port(5557.tcp())
+         // Logged once both the HTTP and the gRPC server are set up.
+         .with_wait_for(WaitFor::message_on_stderr("server=grpc"))
+         .with_label(label, started)
+         .with_network(&name)
+         .with_cmd(["dex", "serve", "/etc/dex/sekisho.yaml"])
+         .with_copy_to("/etc/dex/sekisho.yaml", config.into_bytes())
+         .with_startup_timeout(Duration::from_secs(120));
+diff --git a/crates/sekisho-auth/tests/dex.rs b/crates/sekisho-auth/tests/dex.rs
+index 2464f79..5daad6e 100644
+--- a/crates/sekisho-auth/tests/dex.rs
++++ b/crates/sekisho-auth/tests/dex.rs
+@@ -14,21 +14,24 @@ use tokio::io::AsyncReadExt;
+ /// Signs `email` in through Dex's login form as `client`.
+ async fn sign_in_as(dex: &TestDex, client: &DexClient, email: &str) -> DexIdentity {
+     let (verifier, challenge) = pkce();
+     let url = client.authorize_url("s", "n", &challenge);
+     let code = browse_sign_in(dex, url, email, PASSWORD).await;
+     client.sign_in(&code, &verifier, "n").await.unwrap()
+ }
+ 
+ /// A Dex with Sekisho's client and ada's local account, and ada signed in.
+ async fn ada_signed_in() -> (TestDex, DexIdentity) {
+-    let dex = common::dex().await;
++    ada_signed_in_to(common::dex().await).await
++}
++
++async fn ada_signed_in_to(dex: TestDex) -> (TestDex, DexIdentity) {
+     dex.ensure_client().await.unwrap();
+     dex.put_password(&pw("ada@example.com", "u-ada"))
+         .await
+         .unwrap();
+     let id = sign_in_as(&dex, &dex, "ada@example.com").await;
+     (dex, id)
+ }
+ 
+ fn token(id: &DexIdentity) -> &str {
+     id.refresh_token.as_deref().expect("a refresh token")
+@@ -91,20 +94,37 @@ async fn refresh_rotates_the_token_and_keeps_the_identity() {
+     assert_eq!(
+         (again.subject.as_str(), again.connector_user_id.as_str()),
+         (id.subject.as_str(), "u-ada")
+     );
+     // The rotated-away token is refused once the reuse interval has passed.
+     tokio::time::sleep(PAST_REUSE).await;
+     let old = dex.refresh(token(&id)).await;
+     assert!(matches!(old, Err(DexError::Refused(_))), "{old:?}");
+ }
+ 
++/// An install that sets Dex's own limit: past it Dex refuses the token as
++/// expired, which is a refusal and no failure of Dex's, so people are told to
++/// sign in again and never see a 5xx.
++#[tokio::test]
++async fn dex_refuses_a_refresh_past_its_absolute_lifetime() {
++    let limited = common::dex_with_refresh_tokens(&["absoluteLifetime: 5s"]).await;
++    let (dex, id) = ada_signed_in_to(limited).await;
++    // Not before: a refresh would rotate the token, and the old one be
++    // refused for that.
++    tokio::time::sleep(Duration::from_secs(6)).await;
++    let r = dex.refresh(token(&id)).await;
++    assert!(
++        matches!(&r, Err(DexError::Refused(m)) if m.contains("expired")),
++        "{r:?}"
++    );
++}
++
+ /// Dex v2.46.1 answers a connector's refusal to refresh (here, a deleted
+ /// local password) with HTTP 500 `invalid_request` and no description, the
+ /// same answer as for its own failures, so Sekisho can't tell that the person
+ /// was refused. Dex's `master` returns `invalid_grant` instead
+ /// (dexidp/dex#5132, #5142, #5144), which this client already reads as
+ /// `Refused`; no release has it yet.
+ #[tokio::test]
+ async fn a_deleted_password_fails_refresh_as_dex_s_own_error() {
+     let (dex, id) = ada_signed_in().await;
+     dex.delete_password("ada@example.com").await.unwrap();
+diff --git a/crates/sekisho-auth/tests/exchange.rs b/crates/sekisho-auth/tests/exchange.rs
+index 2b288c1..69827c0 100644
+--- a/crates/sekisho-auth/tests/exchange.rs
++++ b/crates/sekisho-auth/tests/exchange.rs
+@@ -353,20 +353,58 @@ async fn an_ended_session_or_a_disabled_person_exchanges_nothing() {
+ 
+     let (t, cli) = world().await;
+     let sid: Uuid = t.claims(&cli.access).await.sid.parse().unwrap();
+     t.store
+         .end_session(&sid, "revoked", t.now(), &AuditContext::system())
+         .await
+         .unwrap();
+     assert_unusable(&exchange(&t, &ask(&cli.access, &dev)).await);
+ }
+ 
++/// Two minutes before a session's end, a token for an endpoint has two
++/// minutes; from its end on there is none, whatever the subject token says.
++#[tokio::test]
++async fn an_exchanged_token_ends_with_the_session() {
++    let (t, cli) = world().await;
++    let dev = resource("dev");
++    let first = t.claims(&cli.access).await;
++    let end = first.iat + 7 * 24 * 3600;
++    t.advance(Duration::days(7) - Duration::minutes(2));
++    let cli = t.refreshed(&cli.refresh).await;
++    let reply = exchange(&t, &ask(&cli.access, &dev)).await;
++    assert_eq!(reply.json()["expires_in"], 120, "{}", reply.text());
++    let token = reply.json()["access_token"].as_str().unwrap().to_owned();
++    let claims = sekisho_core::session_token::verify_for_resource(
++        &token,
++        |kid| t.state.cache.public_key(kid),
++        ISSUER,
++        &dev,
++        t.now(),
++    )
++    .unwrap();
++    assert_eq!(claims.exp, end);
++
++    // A subject token from before sessions had an end can say more.
++    let older = SessionClaims {
++        exp: end + 3000,
++        ..t.claims(&cli.access).await
++    };
++    let older = signed(&t, &older).await;
++    t.advance(Duration::minutes(2));
++    assert_unusable(&exchange(&t, &ask(&older, &dev)).await);
++    let refused = t.refusals().await;
++    assert_eq!(refused.len(), 1, "{refused:#?}");
++    assert_eq!(refused[0].event, "token.exchange_refused");
++    assert_eq!(refused[0].reason.as_deref(), Some("session_ended"));
++    assert_eq!(refused[0].credential_id, Some(first.sid));
++}
++
+ #[tokio::test]
+ async fn many_exchanges_at_once_rotate_nothing_and_never_ask_dex() {
+     let (t, cli) = world().await;
+     let dev = resource("dev");
+     let form = ask(&cli.access, &dev);
+     let mut all = tokio::task::JoinSet::new();
+     for _ in 0..20 {
+         let request = T::form_request("/oauth/token", &form);
+         all.spawn(tower::ServiceExt::oneshot(t.app.clone(), request));
+     }
+diff --git a/crates/sekisho-auth/tests/exchange_agent.rs b/crates/sekisho-auth/tests/exchange_agent.rs
+index 8cb877d..1931b89 100644
+--- a/crates/sekisho-auth/tests/exchange_agent.rs
++++ b/crates/sekisho-auth/tests/exchange_agent.rs
+@@ -179,20 +179,41 @@ async fn it_lasts_an_hour_at_most() {
+         |kid| w.t.state.cache.public_key(kid),
+         ISSUER,
+         GATEWAY,
+         w.t.now(),
+         None,
+     )
+     .unwrap();
+     assert!(claims.exp - claims.iat <= 3600);
+ }
+ 
++/// Acting as an agent ends with the person's session, at its limit too.
++#[tokio::test]
++async fn it_ends_with_the_session() {
++    let w = world().await;
++    let end = w.t.claims(&w.cli.access).await.iat + 7 * 24 * 3600;
++    w.t.advance(Duration::days(7) - Duration::minutes(2));
++    let cli = w.t.refreshed(&w.cli.refresh).await;
++    let reply = exchange(&w.t, &ask(&cli.access, "report-bot", "dev")).await;
++    assert_eq!(reply.json()["expires_in"], 120, "{}", reply.text());
++    let claims = delegated_token::verify(
++        reply.json()["access_token"].as_str().unwrap(),
++        |kid| w.t.state.cache.public_key(kid),
++        ISSUER,
++        GATEWAY,
++        w.t.now(),
++        None,
++    )
++    .unwrap();
++    assert_eq!(claims.exp, end);
++}
++
+ #[tokio::test]
+ async fn a_stranger_a_call_only_holder_and_an_unknown_agent_are_refused_alike() {
+     let w = world().await;
+     let name = AgentName::parse("report-bot").unwrap();
+     // Grace holds Call, and Manage, but not Run; Stan holds nothing.
+     let grace =
+         w.t.session(person("grace-subject", "grace@example.com", &["eng"]))
+             .await;
+     let grace_id = w.t.user_of(&grace.access).await;
+     for level in [AgentLevel::Call, AgentLevel::Manage] {
+diff --git a/crates/sekisho-auth/tests/mcp_sign_in.rs b/crates/sekisho-auth/tests/mcp_sign_in.rs
+index e56ceb1..574b7c3 100644
+--- a/crates/sekisho-auth/tests/mcp_sign_in.rs
++++ b/crates/sekisho-auth/tests/mcp_sign_in.rs
+@@ -231,20 +231,53 @@ async fn a_token_is_for_one_environment_and_a_refresh_keeps_it() {
+     );
+     // Left out at a refresh, it stays.
+     let reply = refresh(&t, &first.refresh, &[]).await;
+     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+     let second = tokens(&reply);
+     assert_eq!(claims(&t, &second.access, &dev).await.aud, dev);
+     let reply = refresh(&t, &second.refresh, &[&dev]).await;
+     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+ }
+ 
++/// A coding tool's session ends when a person's own does: 7 days after its
++/// sign-in, however much it is used.
++#[tokio::test]
++async fn an_mcp_clients_session_has_the_same_end() {
++    let (t, _) = world().await;
++    let dev = resource("dev");
++    let signed_in_at = t.now();
++    let (code, verifier) = code(&t, "dev").await;
++    let reply = redeem(&t, &code, &verifier, &[&dev]).await;
++    assert_eq!(reply.json()["expires_in"], 3600, "{}", reply.text());
++    let mut held = tokens(&reply);
++    for _ in 1..7 {
++        t.advance(Duration::days(1));
++        let reply = refresh(&t, &held.refresh, &[&dev]).await;
++        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
++        held = tokens(&reply);
++    }
++    t.advance(Duration::days(1) - Duration::minutes(2));
++    let reply = refresh(&t, &held.refresh, &[&dev]).await;
++    assert_eq!(reply.json()["expires_in"], 120, "{}", reply.text());
++    let held = tokens(&reply);
++    let end = signed_in_at + Duration::days(7);
++    let last = claims(&t, &held.access, &dev).await;
++    assert_eq!(last.exp, end.unix_timestamp());
++
++    t.advance(Duration::minutes(2));
++    let reply = refresh(&t, &held.refresh, &[&dev]).await;
++    assert_eq!(reply.oauth_error(), invalid_grant());
++    let ended = only(&t, "session.ended").await;
++    assert_eq!(ended.reason.as_deref(), Some("absolute_limit"));
++    assert_eq!(details(&ended)["client_id"], TOOL);
++}
++
+ #[tokio::test]
+ async fn a_missing_or_wrong_resource_is_an_invalid_target() {
+     let (t, _) = world().await;
+     let dev = resource("dev");
+     let (_, challenge) = pkce();
+     let asks: [(&str, &[&str]); 5] = [
+         ("none", &[]),
+         ("two", &[&dev, &dev]),
+         ("another origin", &["https://evil.test/env/dev/mcp"]),
+         ("not an MCP endpoint", &["https://gw.test/env/dev/openai"]),
+diff --git a/crates/sekisho-auth/tests/oauth.rs b/crates/sekisho-auth/tests/oauth.rs
+index 74f202e..94c262e 100644
+--- a/crates/sekisho-auth/tests/oauth.rs
++++ b/crates/sekisho-auth/tests/oauth.rs
+@@ -3,23 +3,24 @@
+ mod common;
+ 
+ use std::collections::HashSet;
+ use std::time::Duration as StdDuration;
+ 
+ use axum::http::{StatusCode, header};
+ use common::app::*;
+ use sekisho_auth::dex::{DexError, DexIdentity};
+ use sekisho_auth::sweep::{SweepReport, check_key_owners};
+ use sekisho_core::audit::AuditContext;
+-use sekisho_core::keys::KeyState;
++use sekisho_core::keys::{KeyState, hash_secret};
+ use serde_json::json;
+-use time::Duration;
++use time::format_description::well_known::Rfc3339;
++use time::{Duration, OffsetDateTime};
+ use tower::ServiceExt;
+ use uuid::Uuid;
+ 
+ #[tokio::test]
+ async fn metadata_names_every_endpoint_and_iss_support() {
+     let t = setup().await;
+     let reply = t.get("/.well-known/oauth-authorization-server").await;
+     assert_eq!(reply.status, StatusCode::OK);
+     let m = reply.json();
+     assert_eq!(m["issuer"], ISSUER);
+@@ -407,20 +408,123 @@ async fn access_tokens_last_the_configured_lifetime() {
+     let s = tokens(&reply);
+     let claims = t.claims(&s.access).await;
+     assert_eq!(claims.exp - claims.iat, 20);
+ 
+     let reply = t.refresh(&s.refresh).await;
+     assert_eq!(reply.json()["expires_in"], 20, "{:?}", reply.json());
+     let claims = t.claims(&tokens(&reply).access).await;
+     assert_eq!(claims.exp - claims.iat, 20);
+ }
+ 
++/// Refreshed every day, a session still ends 7 days after its sign-in.
++#[tokio::test]
++async fn refreshing_never_moves_the_absolute_end() {
++    let t = setup().await;
++    let (mut s, user, session) = signed_in(&t, "ada").await;
++    for _ in 1..7 {
++        t.advance(Duration::days(1));
++        s = t.refreshed(&s.refresh).await;
++    }
++    let ends = t.now() + Duration::days(1);
++    t.advance(Duration::days(1));
++    let reply = t.refresh(&s.refresh).await;
++    assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
++    // It has ended now: the same token again is one more refusal, no more.
++    let again = t.refresh(&s.refresh).await;
++    assert_eq!(again.oauth_error(), (400, "invalid_grant".to_owned()));
++
++    let ended = t.events("session.ended").await;
++    assert_eq!(ended.len(), 1, "{ended:#?}");
++    assert_eq!(ended[0].reason.as_deref(), Some("absolute_limit"));
++    assert_eq!(ended[0].actor_kind, "system");
++    assert_eq!(ended[0].target_id, Some(user.to_string()));
++    let expired_at = ends.format(&Rfc3339).unwrap();
++    assert_eq!(
++        details(&ended[0]),
++        json!({"session": session, "client_id": CLI, "expired_at": expired_at})
++    );
++    let refused = t.events("token.refresh_refused").await;
++    let reasons: Vec<_> = refused.iter().map(|r| r.reason.as_deref()).collect();
++    assert_eq!(reasons, [Some("session_expired"), Some("session_ended")]);
++    assert_eq!(refused[0].actor_id, Some(user));
++    assert_eq!(refused[0].credential_id, Some(session));
++}
++
++/// The CLI trusts `expires_in`, and everyone else `exp`: both say when the
++/// session ends, if that comes first.
++#[tokio::test]
++async fn an_access_token_never_outlives_its_session() {
++    let t = setup().await;
++    let signed_in_at = t.now();
++    let (code, verifier) = t.code(ada()).await;
++    let reply = t.redeem(&code, &verifier).await;
++    assert_eq!(reply.json()["expires_in"], 3600);
++    let first = tokens(&reply);
++    let claims = t.claims(&first.access).await;
++    assert_eq!(claims.exp, signed_in_at.unix_timestamp() + 3600);
++
++    let end = signed_in_at + Duration::days(7);
++    t.advance(Duration::days(7) - Duration::minutes(2));
++    let reply = t.refresh(&first.refresh).await;
++    assert_eq!(reply.json()["expires_in"], 120, "{}", reply.text());
++    // How long the refresh token has isn't said, as before.
++    assert!(reply.json().get("refresh_token_expires_in").is_none());
++    let claims = t.claims(&tokens(&reply).access).await;
++    assert_eq!(claims.exp, end.unix_timestamp());
++    assert_eq!(claims.iat, t.now().unix_timestamp());
++}
++
++/// A session whose time is up while Dex answers ends there: nothing rotates,
++/// and what Dex said about the person waits for their next sign-in.
++#[tokio::test]
++async fn a_refresh_that_crosses_the_end_is_refused() {
++    let t = setup().await;
++    let (s, user, session) = signed_in(&t, "ada").await;
++    t.advance(Duration::days(7) - Duration::seconds(1));
++    let moved = person("github-ada", "ada@example.com", &["eng", "ops"]);
++    t.dex.set_identity(moved);
++    let reply = t
++        .refresh_racing(&s.refresh, async { t.advance(Duration::seconds(1)) })
++        .await;
++    assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
++    assert!(reply.json().get("access_token").is_none());
++
++    let ended = t.events("session.ended").await;
++    assert_eq!(ended.len(), 1, "{ended:#?}");
++    assert_eq!(ended[0].reason.as_deref(), Some("absolute_limit"));
++    assert_eq!(ended[0].actor_kind, "system");
++    let hidden = [s.refresh.clone(), s.access.clone()];
++    let expected = [(
++        "token.refresh_refused",
++        "session_expired",
++        Some(user),
++        Some(session.clone()),
++    )];
++    assert_recorded(&t, &expected, &hidden).await;
++
++    // The session's refresh token is the one it had.
++    let (stored, rotated_at): (Vec<u8>, Option<OffsetDateTime>) =
++        sqlx::query_as("select refresh_sha256, rotated_at from sessions where id = $1")
++            .bind(session.parse::<Uuid>().unwrap())
++            .fetch_one(t.store.pool())
++            .await
++            .unwrap();
++    assert_eq!(stored, hash_secret(&s.refresh));
++    assert_eq!(rotated_at, None);
++    let known = t.store.user(&user).await.unwrap();
++    assert_eq!(known.idp_groups, ["github/eng"]);
++    // They were refused by no one: they sign in again.
++    assert!(known.idp_refused_at.is_none());
++    t.session(person("github-ada", "ada@example.com", &["eng"]))
++        .await;
++}
++
+ #[tokio::test]
+ async fn refresh_rechecks_dex_and_rotates() {
+     let t = setup().await;
+     let s = t.session(ada()).await;
+     let user = t.user_of(&s.access).await;
+     let before = t.stored_dex_token(user).await.unwrap();
+ 
+     // The identity provider moved Ada to another group.
+     t.dex
+         .set_identity(person("github-ada", "ada@example.com", &["eng", "ops"]));
+diff --git a/crates/sekisho-e2e/tests/people.rs b/crates/sekisho-e2e/tests/people.rs
+index d291100..f9a2a0c 100644
+--- a/crates/sekisho-e2e/tests/people.rs
++++ b/crates/sekisho-e2e/tests/people.rs
+@@ -348,20 +348,88 @@ async fn logging_out_cuts_the_running_stream_under_2s() {
+     let env = env_for("logout", &tokens.access).await;
+     let mut stream = Stream::open(&env, &tokens.access).await;
+     stream.read(3).await;
+     revoke(&tokens).await;
+     stream.ends_after(Instant::now()).await;
+     let (status, body) = chat(&env, &tokens.access, 1).await;
+     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+     assert_eq!(body["reason"], "session_ended", "{body}");
+ }
+ 
++/// Refreshes, and gives how long the new access token lasts too.
++async fn refresh_for(tokens: &Tokens) -> (Tokens, i64) {
++    let form = [
++        ("grant_type", "refresh_token"),
++        ("client_id", CLI),
++        ("refresh_token", tokens.refresh.as_str()),
++    ];
++    let request = http().post(format!("{ADMIN}/oauth/token")).form(&form);
++    let response = request.send().await.unwrap();
++    let status = response.status();
++    let body: Value = response.json().await.unwrap();
++    assert_eq!(status, StatusCode::OK, "{body}");
++    let text = |name: &str| body[name].as_str().unwrap().to_owned();
++    let tokens = Tokens {
++        access: text("access_token"),
++        refresh: text("refresh_token"),
++    };
++    (tokens, body["expires_in"].as_i64().unwrap())
++}
++
++/// A session ends at its limit although it was refreshed seconds before, and
++/// Sekisho ends and records it by itself.
++#[tokio::test]
++#[ignore]
++async fn a_session_ends_at_its_limit() {
++    let (id, _, _, tokens) = member("limit").await;
++    let env = env_for("limit", &tokens.access).await;
++    let moved = format!(
++        "update sessions set absolute_expires_at = \
++         date_trunc('second', now()) + interval '10 s' where user_id = '{id}'"
++    );
++    let moved = compose_output(&[
++        "exec", "-T", "postgres", "psql", "-U", "postgres", "-tAc", &moved,
++    ]);
++    assert_eq!(moved.trim(), "UPDATE 1");
++    let (tokens, expires_in) = refresh_for(&tokens).await;
++    assert!((1..=10).contains(&expires_in), "{expires_in}");
++    let (status, body) = chat(&env, &tokens.access, 1).await;
++    assert_eq!(status, StatusCode::OK, "{body}");
++
++    let over = Instant::now() + Duration::from_secs(expires_in.unsigned_abs());
++    tokio::time::sleep_until(over).await;
++    // `token_expired` or `session_ended`, by when the minute's look falls.
++    until(&env, &tokens.access, StatusCode::UNAUTHORIZED).await;
++
++    let ended = loop {
++        let mut rows = audit_rows("target_id", &id.to_string());
++        rows.retain(|row| row["event"] == "session.ended");
++        if !rows.is_empty() {
++            break rows;
++        }
++        assert!(
++            over.elapsed() < Duration::from_secs(75),
++            "the session didn't end by itself"
++        );
++        sleep(Duration::from_secs(1)).await;
++    };
++    assert_eq!(ended.len(), 1, "{ended:#?}");
++    assert_eq!(ended[0]["reason"], "absolute_limit", "{ended:#?}");
++    assert_eq!(ended[0]["actor_kind"], "system", "{ended:#?}");
++
++    let (status, body) = refresh(&tokens).await.expect_err("a refresh");
++    assert_eq!(
++        (status, &body["error"]),
++        (StatusCode::BAD_REQUEST, &json!("invalid_grant"))
++    );
++}
++
+ #[tokio::test]
+ #[ignore]
+ async fn a_session_is_charged_to_its_person() {
+     let (id, _, _, tokens) = member("charged").await;
+     let env = env_for("charged", &tokens.access).await;
+     let (s, budget) = admin(
+         "POST",
+         "/api/v1/budgets",
+         Some(json!({ "name": unique("person"), "scope": "person", "person": id, "limit": "1", "window": "month" })),
+     )
+diff --git a/crates/sekisho-hooks/tests/extproc.rs b/crates/sekisho-hooks/tests/extproc.rs
+index ab49216..c58c160 100644
+--- a/crates/sekisho-hooks/tests/extproc.rs
++++ b/crates/sekisho-hooks/tests/extproc.rs
+@@ -698,20 +698,44 @@ async fn ending_a_session_cuts_its_stream() {
+             "revoked",
+             OffsetDateTime::now_utc(),
+             &AuditContext::system(),
+         )
+         .await
+         .unwrap();
+     wait_cache(&rig, "the ended session", |c| c.session_ended(&session)).await;
+     assert_cut(&tx, &mut out, "session_ended").await;
+ }
+ 
++/// Nothing looks at a running stream's token again, so what cuts it at its
++/// session's end is the minute's look for sessions whose time is up.
++#[tokio::test]
++async fn a_session_past_its_end_has_its_stream_cut() {
++    let rig = rig().await;
++    let (authorization, session) = session(&rig, rig.alice).await;
++    let (tx, mut out) = streaming(&rig, &authorization).await;
++    sqlx::query(
++        "update sessions set absolute_expires_at = now() - interval '1 second' where id = $1",
++    )
++    .bind(session)
++    .execute(rig.store.pool())
++    .await
++    .unwrap();
++    let ended = rig
++        .store
++        .end_expired_sessions(OffsetDateTime::now_utc(), &AuditContext::system())
++        .await
++        .unwrap();
++    assert_eq!(ended, 1);
++    wait_cache(&rig, "the ended session", |c| c.session_ended(&session)).await;
++    assert_cut(&tx, &mut out, "session_ended").await;
++}
++
+ #[tokio::test]
+ async fn disabling_the_user_cuts_their_stream() {
+     let rig = rig().await;
+     let (authorization, _) = session(&rig, rig.alice).await;
+     let (tx, mut out) = streaming(&rig, &authorization).await;
+     rig.store
+         .set_disabled(
+             &rig.alice,
+             true,
+             OffsetDateTime::now_utc(),
+diff --git a/crates/sekisho-mcp/tests/exchange.rs b/crates/sekisho-mcp/tests/exchange.rs
+index 0c70edb..64f273d 100644
+--- a/crates/sekisho-mcp/tests/exchange.rs
++++ b/crates/sekisho-mcp/tests/exchange.rs
+@@ -320,20 +320,36 @@ async fn the_credential_is_checked_again() {
+             true,
+             OffsetDateTime::now_utc(),
+             &AuditContext::system(),
+         )
+         .await
+         .unwrap();
+     let subject = x.token(&x.subject(SubjectCredential::Session(session.id)));
+     x.refused(&subject, "a", A, "invalid_grant").await;
+ }
+ 
++/// A subject token signed just before its session's end buys nothing past it,
++/// before anything has written that the session ended.
++#[tokio::test]
++async fn a_session_past_its_end_gets_no_token() {
++    let x = connected().await;
++    let subject = x.by_session();
++    let (status, body) = x.exchange(&subject, "a", A).await;
++    assert_eq!(status, StatusCode::OK, "{body}");
++    sqlx::query("update sessions set absolute_expires_at = now() where id = $1")
++        .bind(x.session)
++        .execute(x.w.store.pool())
++        .await
++        .unwrap();
++    x.refused(&subject, "a", A, "invalid_grant").await;
++}
++
+ #[tokio::test]
+ async fn no_connection_is_invalid_grant_and_a_silent_server_is_503() {
+     let x = connected().await;
+     x.w.resync(&[("a", A.into()), ("b", B.into())], &["a", "b"])
+         .await;
+     x.refused(&x.by_session(), "b", B, "invalid_grant").await;
+ 
+     x.w.control(json!({ "lifetimeSeconds": 30 })).await;
+     x.w.connect("b").await;
+     x.w.control(json!({ "tokenDown": true })).await;
+diff --git a/crates/sekisho-server/tests/api.rs b/crates/sekisho-server/tests/api.rs
+index 236faf9..7e702b8 100644
+--- a/crates/sekisho-server/tests/api.rs
++++ b/crates/sekisho-server/tests/api.rs
+@@ -1665,20 +1665,71 @@ async fn admins_read_and_replace_the_mcp_settings() {
+         body[field] = json!([host]);
+         let r = app.admin("PUT", path, Some(body)).await;
+         assert_eq!(r.status, 422, "{host}: {}", r.text);
+         assert!(r.text.contains(field), "{}", r.text);
+     }
+     let (_, developer) = app.sign_in("dev@example.com", &["eng"]).await;
+     assert_eq!(app.by(&developer, "GET", path, None).await.status, 403);
+     assert_eq!(app.call("GET", path, None, None).await.status, 401);
+ }
+ 
++#[tokio::test]
++async fn admins_read_and_replace_the_sign_in_settings() {
++    let app = common::app().await;
++    let path = "/api/v1/sign-in-settings";
++    let hours = |n: i64| json!({ "session_lifetime_hours": n });
++    let r = app.admin("GET", path, None).await;
++    assert_eq!((r.status, &r.body), (200, &hours(168)), "{}", r.text);
++    for n in [1, 720] {
++        let r = app.admin("PUT", path, Some(hours(n))).await;
++        assert_eq!((r.status, &r.body), (200, &hours(n)), "{}", r.text);
++        assert_eq!(app.admin("GET", path, None).await.body, hours(n));
++    }
++    for n in [0, 721, -1] {
++        let r = app.admin("PUT", path, Some(hours(n))).await;
++        assert_eq!(r.status, 422, "{n}: {}", r.text);
++        assert_eq!(r.body["fields"][0]["field"], "session_lifetime_hours");
++    }
++    for body in [
++        json!({}),
++        json!({ "session_lifetime_hours": null }),
++        json!({ "session_lifetime_hours": 1.5 }),
++        json!({ "session_lifetime_hours": "24" }),
++        json!({ "session_lifetime_hours": 24, "session_idle_hours": 1 }),
++    ] {
++        let r = app.admin("PUT", path, Some(body.clone())).await;
++        assert_eq!(
++            (r.status, &r.body["error"]),
++            (400, &json!("bad_request")),
++            "{body}: {}",
++            r.text
++        );
++    }
++    assert_eq!(app.admin("GET", path, None).await.body, hours(720));
++
++    let (_, developer) = app.sign_in("dev@example.com", &["eng"]).await;
++    for (method, body) in [("GET", None), ("PUT", Some(hours(24)))] {
++        let r = app.by(&developer, method, path, body.clone()).await;
++        assert_eq!(r.status, 403, "{method}: {}", r.text);
++        let r = app.call(method, path, None, body).await;
++        assert_eq!(r.status, 401, "{method}: {}", r.text);
++    }
++
++    // Who changed it, and from what.
++    let rows = app.events("setting.changed").await;
++    assert_eq!(rows.len(), 2, "{rows:#?}");
++    assert_eq!(rows[0].actor_id, Some(app.owner));
++    assert_eq!(rows[0].credential_kind.as_deref(), Some("session"));
++    let states = (&rows[0].before, &rows[0].after);
++    assert_eq!(states, (&Some(hours(168)), &Some(hours(1))));
++}
++
+ #[tokio::test]
+ async fn registration_is_limited_by_the_address_a_trusted_proxy_names() {
+     let app = common::app_from(sekisho_server::app::Settings {
+         trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],
+         ..common::settings()
+     })
+     .await;
+     let register = |from: &'static str| {
+         app.http
+             .post(format!("{}/oauth/register", app.base))
+diff --git a/crates/sekisho-server/tests/audit_coverage.rs b/crates/sekisho-server/tests/audit_coverage.rs
+index f6fa0f8..98572b2 100644
+--- a/crates/sekisho-server/tests/audit_coverage.rs
++++ b/crates/sekisho-server/tests/audit_coverage.rs
+@@ -128,21 +128,21 @@ fn every_event_has_a_writer() {
+                 *count.unwrap_or_else(|| panic!("{method} {path}: {event} is no event")) += 1;
+             }
+         }
+     }
+     let mut elsewhere = BTreeSet::new();
+     for (event, writer) in ELSEWHERE {
+         assert!(elsewhere.insert(*event), "{event} is listed twice");
+         let count = writers.get_mut(event);
+         let count = count.unwrap_or_else(|| panic!("{event} is no event"));
+         if let Writer::Pending(task) = writer {
+-            assert!((11..=17).contains(task), "{event}: task {task}");
++            assert!((12..=17).contains(task), "{event}: task {task}");
+             assert_eq!(*count, 0, "{event} is pending, and a route writes it");
+         }
+         *count += 1;
+     }
+     let without: Vec<_> = writers.iter().filter(|(_, n)| **n == 0).collect();
+     assert!(without.is_empty(), "nothing writes {without:?}");
+ }
+ 
+ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+     for entry in std::fs::read_dir(dir).unwrap() {
+diff --git a/crates/sekisho-server/tests/people.rs b/crates/sekisho-server/tests/people.rs
+index dd12245..8511627 100644
+--- a/crates/sekisho-server/tests/people.rs
++++ b/crates/sekisho-server/tests/people.rs
+@@ -3,20 +3,21 @@
+ //! offboarding.
+ 
+ mod common;
+ 
+ use std::time::{Duration, Instant};
+ 
+ use common::*;
+ use sekisho_auth::dex::{Dex, DexError};
+ use sekisho_core::audit::AuditContext;
+ use sekisho_core::names::ConnectorId;
++use sekisho_server::app::start_session_ends;
+ use sekisho_testkit::FakeDex;
+ use serde_json::{Value, json};
+ use uuid::Uuid;
+ 
+ fn field(reply: &Reply) -> &Value {
+     &reply.body["fields"][0]["field"]
+ }
+ 
+ #[tokio::test]
+ async fn admin_routes_need_an_admin_session() {
+@@ -1754,34 +1755,101 @@ async fn sessions_admins_end_name_the_admin_and_the_person() {
+         assert_eq!(row.actor_name.as_deref(), Some("admin@example.com"));
+         assert_eq!(row.credential_kind.as_deref(), Some("session"));
+         assert_eq!(row.credential_id.as_ref(), Some(&session));
+         assert_eq!(row.client_address.as_deref(), Some("127.0.0.1"));
+         assert_eq!(row.target_kind.as_deref(), Some("person"));
+         assert_eq!(row.target_id, Some(user.to_string()));
+         assert_eq!(row.target_name.as_deref(), Some(email));
+         assert!(row.details.contains(theirs), "{}", row.details);
+     }
+ 
+-    // The hourly purge acts for nobody.
+-    let later = time::OffsetDateTime::now_utc() + time::Duration::days(31);
++    // A session whose time is up is ended for nobody.
++    let later = time::OffsetDateTime::now_utc() + time::Duration::days(8);
+     app.store.ensure_partitions(later).await.unwrap();
+     app.store
+-        .purge_sign_in_records(later, &AuditContext::system())
++        .end_expired_sessions(later, &AuditContext::system())
+         .await
+         .unwrap();
+     let rows = app.events("session.ended").await;
+     assert_eq!(rows.len(), 4, "{rows:#?}");
+-    let idle = rows.last().unwrap();
+-    assert_eq!(idle.reason.as_deref(), Some("idle"));
+-    assert_eq!(idle.actor_kind, "system");
+-    assert_eq!(idle.credential_id, None);
+-    assert_eq!(idle.target_id, Some(app.owner.to_string()));
++    let expired = rows.last().unwrap();
++    assert_eq!(expired.reason.as_deref(), Some("absolute_limit"));
++    assert_eq!(expired.actor_kind, "system");
++    assert_eq!(expired.credential_id, None);
++    assert_eq!(expired.target_id, Some(app.owner.to_string()));
++}
++
++/// Moves the end of `user`'s session to a second ago.
++async fn time_is_up(app: &TestApp, user: Uuid) {
++    sqlx::query(
++        "update sessions set absolute_expires_at = now() - interval '1 second' \
++         where user_id = $1",
++    )
++    .bind(user)
++    .execute(app.store.pool())
++    .await
++    .unwrap();
++}
++
++/// Waits until the audit says that the sessions of `users`, and no other,
++/// ended at their limit.
++async fn ended_at_their_limit(app: &TestApp, users: &[Uuid]) {
++    let start = Instant::now();
++    loop {
++        let rows = app.events("session.ended").await;
++        if rows.len() >= users.len() {
++            for (row, user) in rows.iter().zip(users) {
++                assert_eq!(row.reason.as_deref(), Some("absolute_limit"));
++                assert_eq!(row.actor_kind, "system");
++                assert_eq!(row.target_id, Some(user.to_string()));
++            }
++            assert_eq!(rows.len(), users.len(), "{rows:#?}");
++            return;
++        }
++        let waited = start.elapsed();
++        assert!(waited < Duration::from_secs(5), "{} ended", rows.len());
++        tokio::time::sleep(Duration::from_millis(20)).await;
++    }
++}
++
++/// With no refresh and no purge: at the start of `serve`, and at each tick
++/// after it, also after one that failed.
++#[tokio::test]
++async fn sessions_past_their_end_are_ended_by_themselves() {
++    let app = app().await;
++    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
++    let (bo, _) = app.sign_in("bo@example.com", &["eng"]).await;
++    let (cy, _) = app.sign_in("cy@example.com", &["eng"]).await;
++    let start = |every| start_session_ends((*app.store).clone(), every);
++
++    time_is_up(&app, ada).await;
++    let hourly = start(Duration::from_secs(3600));
++    ended_at_their_limit(&app, &[ada]).await;
++    hourly.abort();
++
++    let often = start(Duration::from_millis(50));
++    time_is_up(&app, bo).await;
++    ended_at_their_limit(&app, &[ada, bo]).await;
++
++    let rename = async |from: &str, to: &str| {
++        let sql = format!("alter table {from} rename to {to}");
++        sqlx::query(sqlx::AssertSqlSafe(sql))
++            .execute(app.store.pool())
++            .await
++            .unwrap();
++    };
++    rename("sessions", "away").await;
++    tokio::time::sleep(Duration::from_millis(200)).await;
++    rename("away", "sessions").await;
++    time_is_up(&app, cy).await;
++    ended_at_their_limit(&app, &[ada, bo, cy]).await;
++    often.abort();
+ }
+ 
+ #[tokio::test]
+ async fn deleting_a_connector_ends_its_sessions_as_that_admin() {
+     let app = app().await;
+     let saved = app
+         .admin(
+             "PUT",
+             "/api/v1/connectors/gitlab",
+             Some(json!({ "type": "gitlab", "name": "GitLab", "config": {} })),
+diff --git a/crates/sekisho-store/tests/account_events.rs b/crates/sekisho-store/tests/account_events.rs
+index 342f217..f76c1f4 100644
+--- a/crates/sekisho-store/tests/account_events.rs
++++ b/crates/sekisho-store/tests/account_events.rs
+@@ -7,27 +7,29 @@ use std::collections::{BTreeMap, HashSet};
+ 
+ use sekisho_catalog::environment::McpServerUse;
+ use sekisho_catalog::model::{CheckedEntry, EntrySpec, McpRuntime, McpServerSpec, SignIn};
+ use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
+ use sekisho_catalog::source::{Folder, SourceUrl};
+ use sekisho_core::audit::{Actor, AuditContext, Credential, CredentialKind, EnvRef, REASONS};
+ use sekisho_core::names::EnvName;
+ use sekisho_core::secret::Secret;
+ use sekisho_core::secret_box::SecretBox;
+ use sekisho_store::{
+-    ConnectionKey, ConsentAbout, EntryKey, EnvironmentSpec, FoundEntry, IssuedBy, NewCode,
+-    NewConnection, NewConsent, NewSource, RefreshCheck, SignedInVia, Store, StoreError, SyncFound,
+-    SyncOutcome, SyncRecord,
++    ChangeKind, ConnectionKey, ConsentAbout, EntryKey, EnvironmentSpec, FoundEntry, IssuedBy,
++    NewCode, NewConnection, NewConsent, NewSource, RefreshCheck, SignedInVia, Store, StoreError,
++    SyncFound, SyncOutcome, SyncRecord,
+ };
+ use sekisho_testkit::audit::{AuditRow, rows};
+ use serde_json::{Value, json};
++use time::format_description::well_known::Rfc3339;
+ use time::{Duration, OffsetDateTime};
++use tokio_stream::StreamExt;
+ use url::Url;
+ use uuid::Uuid;
+ 
+ const CLI: &str = "sekisho-cli";
+ const ISSUER: &str = "https://auth.example.com";
+ const URL: &str = "https://mcp.example.com/issues";
+ 
+ fn now() -> OffsetDateTime {
+     OffsetDateTime::now_utc()
+ }
+@@ -97,29 +99,29 @@ async fn each_way_a_session_ends_is_recorded_once() {
+ 
+     // Each reason: whose session ends, and who ended it.
+     let mut expected: BTreeMap<&str, (Uuid, Uuid, &str)> = BTreeMap::new();
+     let ways = [
+         ("revoked", "person"),
+         ("disabled", "admin"),
+         ("offboarded", "admin"),
+         ("password_reset", "admin"),
+         ("connector_deleted", "admin"),
+         ("idp_refused", "system"),
+-        ("idle", "system"),
++        ("absolute_limit", "system"),
+         ("reused", "system"),
+         ("code_reused", "system"),
+     ];
+     for (reason, actor) in ways {
+         let email = format!("{reason}@example.com");
+         let user = common::person(&store, &email, &["eng"]).await;
+-        let started = if reason == "idle" {
+-            t - Duration::days(31)
++        let started = if reason == "absolute_limit" {
++            t - Duration::days(8)
+         } else {
+             t - Duration::hours(1)
+         };
+         let (id, token) = session(&store, user, started).await;
+         expected.insert(reason, (user, id, actor));
+         match reason {
+             "revoked" => assert!(
+                 store
+                     .end_session_by_refresh(&token, CLI, t, &nobody())
+                     .await
+@@ -140,23 +142,23 @@ async fn each_way_a_session_ends_is_recorded_once() {
+                     .bind(user)
+                     .execute(store.pool())
+                     .await
+                     .unwrap();
+                 assert_eq!(
+                     store.connector_deleted("gone", t, &admins).await.unwrap(),
+                     1
+                 );
+             }
+             "idp_refused" => store.mark_idp_refused(user, t, &system).await.unwrap(),
+-            "idle" => assert!(matches!(
++            "absolute_limit" => assert!(matches!(
+                 store.begin_refresh(&token, CLI, t, &system).await.unwrap(),
+-                RefreshCheck::Idle
++                RefreshCheck::Expired
+             )),
+             "reused" => {
+                 let check = store
+                     .begin_refresh(&token, CLI, t - Duration::minutes(1), &system)
+                     .await
+                     .unwrap();
+                 let RefreshCheck::Live(mut lock) = check else {
+                     panic!("{check:?}")
+                 };
+                 lock.rotate(t - Duration::minutes(1)).await.unwrap();
+@@ -251,87 +253,133 @@ async fn an_opened_session_is_recorded_with_who_opened_it() {
+     assert_eq!(row.actor_id, Some(ada));
+     assert_eq!(row.credential_kind.as_deref(), Some("session"));
+     assert_eq!(row.credential_id, Some(session.id.to_string()));
+     assert_eq!(
+         details(row),
+         json!({"client_id": "editor", "resource": resource})
+     );
+     assert!(!row.text.contains(&token));
+ }
+ 
+-#[tokio::test]
+-async fn an_idle_session_is_recorded_before_it_is_purged() {
+-    let (store, _) = common::store().await;
+-    let t = now();
+-    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+-    // More than one batch of the purge.
+-    let idle_since = t - Duration::hours(1);
+-    let sql = "insert into sessions (user_id, client_id, refresh_sha256, idle_expires_at, \
++/// Gives `user` this many sessions whose time was up at `end`.
++async fn past_their_end(store: &Store, user: Uuid, count: i32, end: OffsetDateTime) {
++    let sql = "insert into sessions (user_id, client_id, refresh_sha256, absolute_expires_at, \
+                created_at) select $1, 'sekisho-cli', sha256(i::text::bytea), $2, $3 \
+-               from generate_series(1, 600) i";
++               from generate_series(1, $4) i";
+     sqlx::query(sql)
+-        .bind(ada)
+-        .bind(idle_since)
+-        .bind(t - Duration::days(30))
++        .bind(user)
++        .bind(end)
++        .bind(end - Duration::days(7))
++        .bind(count)
+         .execute(store.pool())
+         .await
+         .unwrap();
++}
++
++#[tokio::test]
++async fn sessions_past_their_end_are_each_recorded_once() {
++    let (store, _) = common::store().await;
++    let t = now();
++    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
++    // More than one transaction ends.
++    let end = (t - Duration::hours(1)).replace_nanosecond(0).unwrap();
++    past_their_end(&store, ada, 600, end).await;
+     let (open, _) = session(&store, ada, t).await;
+ 
++    // Two replicas at once share them out.
+     let system = AuditContext::system();
+     let (a, b) = tokio::join!(
+-        store.purge_sign_in_records(t, &system),
+-        store.purge_sign_in_records(t, &system)
++        store.end_expired_sessions(t, &system),
++        store.end_expired_sessions(t, &system)
+     );
+-    a.unwrap();
+-    b.unwrap();
++    assert_eq!(a.unwrap() + b.unwrap(), 600);
+ 
+     let ended = events(&store, "session.ended").await;
+     let sessions: HashSet<String> = ended
+         .iter()
+         .map(|r| details(r)["session"].as_str().unwrap().to_owned())
+         .collect();
+     assert_eq!((ended.len(), sessions.len()), (600, 600));
+     assert!(!sessions.contains(&open.to_string()));
+     let row = &ended[0];
+-    assert_eq!(row.reason.as_deref(), Some("idle"));
++    assert_eq!(row.reason.as_deref(), Some("absolute_limit"));
+     assert_eq!(row.actor_kind, "system");
+-    let since = details(row)["idle_since"].as_str().unwrap().to_owned();
+-    let since =
+-        OffsetDateTime::parse(&since, &time::format_description::well_known::Rfc3339).unwrap();
+-    assert!((since - (idle_since - sekisho_store::SESSION_IDLE)).abs() < Duration::seconds(1));
++    assert_eq!((row.actor_id, &row.credential_id), (None, &None));
++    assert_eq!(row.target_id, Some(ada.to_string()));
++    // When its time was up, not when Sekisho noticed.
++    assert_eq!(
++        details(row),
++        json!({
++            "session": details(row)["session"], "client_id": CLI,
++            "expired_at": end.format(&Rfc3339).unwrap(),
++        })
++    );
+ 
+     // Ended now, so kept another seven days, then deleted without a word.
+     let left = || async {
+-        sqlx::query_scalar::<_, i64>("select count(*) from sessions where end_reason = 'idle'")
+-            .fetch_one(store.pool())
+-            .await
+-            .unwrap()
++        sqlx::query_scalar::<_, i64>(
++            "select count(*) from sessions where end_reason = 'absolute_limit'",
++        )
++        .fetch_one(store.pool())
++        .await
++        .unwrap()
+     };
+     assert_eq!(left().await, 600);
+-    store
+-        .purge_sign_in_records(t + Duration::days(8), &system)
+-        .await
+-        .unwrap();
+-    assert_eq!(left().await, 0);
++    for (days, kept) in [(6, 600), (8, 0)] {
++        store
++            .purge_sign_in_records(t + Duration::days(days))
++            .await
++            .unwrap();
++        assert_eq!(left().await, kept, "after {days} days");
++    }
+     assert_eq!(events(&store, "session.ended").await.len(), 600);
+ }
+ 
++/// One look ends them all, however many transactions that takes.
++#[tokio::test]
++async fn one_replica_ends_every_session_past_its_end() {
++    let (store, _) = common::store().await;
++    let t = now();
++    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
++    past_their_end(&store, ada, 501, t).await;
++    let system = AuditContext::system();
++    assert_eq!(store.end_expired_sessions(t, &system).await.unwrap(), 501);
++    assert_eq!(events(&store, "session.ended").await.len(), 501);
++}
++
++/// The hooks hear of it: they cut what runs on a session that ended.
++#[tokio::test]
++async fn sessions_past_their_end_are_announced() {
++    let (store, _) = common::store().await;
++    let t = now();
++    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
++    let system = AuditContext::system();
++    session(&store, ada, t).await;
++    let mut changes = store.listen().await.unwrap();
++    // None is due: nothing to say.
++    assert_eq!(store.end_expired_sessions(t, &system).await.unwrap(), 0);
++    let late = t + Duration::days(7);
++    store.ensure_partitions(late).await.unwrap();
++    assert_eq!(store.end_expired_sessions(late, &system).await.unwrap(), 1);
++    let change = tokio::time::timeout(std::time::Duration::from_secs(2), changes.next());
++    assert_eq!(change.await.unwrap(), Some(ChangeKind::Sessions));
++}
++
+ #[tokio::test]
+ async fn ending_3000_sessions_at_once_records_each() {
+     let (store, _) = common::store().await;
+     let t = now();
+     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+     let bob = common::person(&store, "bob@example.com", &["eng"]).await;
+     for user in [ada, bob] {
+         sqlx::query(
+-            "insert into sessions (user_id, client_id, refresh_sha256, idle_expires_at, \
++            "insert into sessions (user_id, client_id, refresh_sha256, absolute_expires_at, \
+              created_at) select $1, 'sekisho-cli', sha256(($1::text || i)::bytea), $2, $3 \
+              from generate_series(1, 1500) i",
+         )
+         .bind(user)
+         .bind(t + Duration::days(1))
+         .bind(t)
+         .execute(store.pool())
+         .await
+         .unwrap();
+     }
+diff --git a/crates/sekisho-store/tests/admin_changes.rs b/crates/sekisho-store/tests/admin_changes.rs
+index 163742a..77d3acc 100644
+--- a/crates/sekisho-store/tests/admin_changes.rs
++++ b/crates/sekisho-store/tests/admin_changes.rs
+@@ -3348,20 +3348,59 @@ async fn new_mcp_settings_are_recorded() {
+     settings.allowed_redirect_hosts = hosts.clone();
+     settings.metadata_document_hosts = Some(hosts);
+     w.store
+         .set_mcp_settings(&settings, now(), &w.admins)
+         .await
+         .unwrap();
+     let rows = of(w.store.pool(), "mcp_settings.updated").await;
+     assert!(change(&rows[1], "metadata_document_hosts").1.is_array());
+ }
+ 
++#[tokio::test]
++async fn a_new_session_limit_is_recorded() {
++    let w = world().await;
++    let hours = |n: i64| Some(json!({"session_lifetime_hours": n}));
++    for (n, before) in [(12, 168), (720, 12), (1, 720)] {
++        w.store
++            .set_session_lifetime_hours(n, now(), &w.admins)
++            .await
++            .unwrap();
++        assert_eq!(w.store.session_lifetime_hours().await.unwrap(), n);
++        let rows = of(w.store.pool(), "setting.changed").await;
++        let row = rows.last().unwrap();
++        acted(row, "person", Some(w.admin));
++        assert_eq!(row.target_kind.as_deref(), Some("setting"));
++        assert_eq!(row.target_id, None);
++        assert_eq!(row.target_name.as_deref(), Some("session_lifetime_hours"));
++        // What was never set is the default.
++        assert_eq!((&row.before, &row.after), (&hours(before), &hours(n)));
++    }
++    // The same again, and what is refused, change and record nothing.
++    w.store
++        .set_session_lifetime_hours(1, now(), &w.admins)
++        .await
++        .unwrap();
++    for refused in [0, 721, -1, i64::MAX] {
++        let answer = w
++            .store
++            .set_session_lifetime_hours(refused, now(), &w.admins)
++            .await;
++        let Err(StoreError::Validation(fields)) = answer else {
++            panic!("{refused}: {answer:?}");
++        };
++        assert_eq!(fields.len(), 1);
++        assert_eq!(fields[0].field, "session_lifetime_hours");
++    }
++    assert_eq!(w.store.session_lifetime_hours().await.unwrap(), 1);
++    assert_eq!(of(w.store.pool(), "setting.changed").await.len(), 3);
++}
++
+ fn client(issuer: &str, id: &str) -> Option<Value> {
+     Some(json!({
+         "server": "mcp-servers/tools/alpha", "issuer": issuer, "client_id": id,
+     }))
+ }
+ 
+ impl World {
+     async fn set_client(&self, issuer: &str, id: &str) -> Uuid {
+         self.store
+             .set_admin_oauth_client(
+@@ -3562,40 +3601,50 @@ async fn settings_changed_at_once_are_recorded_one_after_the_other() {
+             let settings = McpSettings {
+                 allowed_redirect_hosts: vec![host.clone()],
+                 ..McpSettings::default()
+             };
+             let registries = PackageRegistries {
+                 npm: Some(format!("https://{host}/")),
+                 python: None,
+             };
+             let t = now();
+             store.set_mcp_settings(&settings, t, &admins).await.unwrap();
++            store
++                .set_session_lifetime_hours(i + 1, t, &admins)
++                .await
++                .unwrap();
+             store
+                 .set_package_registries(&registries, t, &admins)
+                 .await
+                 .unwrap();
+             store
+                 .set_registry_credential(&sb, "ghcr.io", &host, "p", &admins)
+                 .await
+                 .unwrap();
+         }));
+     }
+     for task in going {
+         task.await.unwrap();
+     }
+-    for prefix in ["mcp_settings.", "package_registry.", "registry_credential."] {
++    for prefix in [
++        "mcp_settings.",
++        "setting.",
++        "package_registry.",
++        "registry_credential.",
++    ] {
+         let mut rows = w.since(w.made).await;
+         rows.retain(|r| r.event.starts_with(prefix));
+         assert_eq!(rows.len(), 6, "{prefix}");
+         // Followed from the first, each state leads to the next.
+         let first = |r: &AuditRow| match prefix {
+             "mcp_settings." => r.before.clone().unwrap()["allowed_redirect_hosts"] == json!([]),
++            "setting." => r.before.clone().unwrap()["session_lifetime_hours"] == 168,
+             _ => r.before.is_none(),
+         };
+         let start = rows.iter().position(first).unwrap();
+         let mut state = rows.remove(start).after;
+         while !rows.is_empty() {
+             let next = rows.iter().position(|r| r.before == state);
+             state = rows.remove(next.expect(prefix)).after;
+         }
+     }
+ }
+@@ -3993,20 +4042,25 @@ async fn a_change_that_changes_nothing_writes_nothing() {
+         .await
+         .unwrap();
+     let again = store.get_environment(&env()).await.unwrap();
+     assert_eq!(again.updated_at, saved.updated_at, "nothing was written");
+     store
+         .check_environment(with_tools(&["search"]), w.admin)
+         .await
+         .unwrap();
+     let mcp = store.mcp_settings().await.unwrap();
+     store.set_mcp_settings(&mcp, t, admins).await.unwrap();
++    // The default, which was never written.
++    store
++        .set_session_lifetime_hours(168, t, admins)
++        .await
++        .unwrap();
+     store.set_package_registries(&npm, t, admins).await.unwrap();
+     store
+         .set_entry_owner(&alpha(), w.ada, admins)
+         .await
+         .unwrap();
+     store
+         .delete_admin_oauth_client(&alpha(), admins)
+         .await
+         .unwrap();
+     let rows = w.since(before).await;
+diff --git a/crates/sekisho-store/tests/oauth_clients.rs b/crates/sekisho-store/tests/oauth_clients.rs
+index 59e6618..1d3a434 100644
+--- a/crates/sekisho-store/tests/oauth_clients.rs
++++ b/crates/sekisho-store/tests/oauth_clients.rs
+@@ -39,30 +39,29 @@ async fn unused_clients_go_after_a_day_and_used_ones_30_days_after_their_last_se
+         .unwrap();
+     let used = store
+         .register_oauth_client("B", &uris, t, &AuditContext::system())
+         .await
+         .unwrap();
+     let (_, token) = store
+         .create_session(ada, &used, t, &AuditContext::system())
+         .await
+         .unwrap();
+ 
+-    let system = AuditContext::system();
+-    let purge = |at| store.purge_sign_in_records(at, &system);
++    let purge = |at| store.purge_sign_in_records(at);
+     purge(t + Duration::hours(23)).await.unwrap();
+     assert!(there(&store, &unused).await);
+     purge(t + Duration::hours(25)).await.unwrap();
+     assert!(!there(&store, &unused).await);
+     assert!(there(&store, &used).await);
+ 
+     // A refresh counts as use.
+-    let later = t + Duration::days(20);
++    let later = t + Duration::days(5);
+     let RefreshCheck::Live(mut lock) = store
+         .begin_refresh(&token, &used, later, &AuditContext::system())
+         .await
+         .unwrap()
+     else {
+         panic!("the session is live");
+     };
+     lock.rotate(later).await.unwrap();
+     lock.commit().await.unwrap();
+     purge(later + Duration::days(29)).await.unwrap();
+diff --git a/crates/sekisho-store/tests/people.rs b/crates/sekisho-store/tests/people.rs
+index e306e85..9de8b5e 100644
+--- a/crates/sekisho-store/tests/people.rs
++++ b/crates/sekisho-store/tests/people.rs
+@@ -76,23 +76,23 @@ fn fields(err: StoreError) -> Vec<String> {
+ fn message(err: StoreError) -> String {
+     match err {
+         StoreError::Validation(f) => f.into_iter().map(|e| e.message).collect(),
+         other => panic!("expected Validation, got {other:?}"),
+     }
+ }
+ 
+ /// A session as Task 4's sign-in will make one.
+ async fn session(store: &Store, user: Uuid) -> Uuid {
+     sqlx::query_scalar(
+-        "insert into sessions (user_id, client_id, refresh_sha256, idle_expires_at) \
++        "insert into sessions (user_id, client_id, refresh_sha256, absolute_expires_at) \
+          values ($1, 'sekisho-cli', sha256(gen_random_uuid()::text::bytea), \
+-         now() + interval '30 days') returning id",
++         now() + interval '7 days') returning id",
+     )
+     .bind(user)
+     .fetch_one(store.pool())
+     .await
+     .unwrap()
+ }
+ 
+ async fn ended(store: &Store, session: Uuid) -> Option<String> {
+     sqlx::query_scalar("select end_reason from sessions where id = $1")
+         .bind(session)
+diff --git a/crates/sekisho-store/tests/sign_in_state.rs b/crates/sekisho-store/tests/sign_in_state.rs
+index 9325696..a4286f3 100644
+--- a/crates/sekisho-store/tests/sign_in_state.rs
++++ b/crates/sekisho-store/tests/sign_in_state.rs
+@@ -1,23 +1,24 @@
+ mod common;
+ 
++use std::borrow::Cow;
+ use std::collections::{BTreeSet, HashSet};
+ use std::time::Duration as StdDuration;
+ 
+ use sekisho_core::audit::AuditContext;
+ use sekisho_core::keys::hash_secret;
+ use sekisho_core::names::{EnvName, ModelName};
+ use sekisho_core::secret_box::SecretBox;
+ use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
+ use sekisho_store::{
+     AuthFlow, ChangeKind, ConsentAbout, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode,
+-    NewConsent, RefreshCheck, Store,
++    NewConsent, RefreshCheck, Store, StoreOptions,
+ };
+ use time::{Duration, OffsetDateTime};
+ use tokio_stream::StreamExt;
+ use uuid::Uuid;
+ 
+ const CLI: &str = "sekisho-cli";
+ const CONSONANTS: &str = "BCDFGHJKLMNPQRSTVWXZ";
+ 
+ fn t0() -> OffsetDateTime {
+     OffsetDateTime::now_utc()
+@@ -72,21 +73,23 @@ fn is_live(check: &RefreshCheck) -> bool {
+ #[tokio::test]
+ async fn refresh_tokens_rotate_and_are_stored_hashed() {
+     let (store, _) = common::store().await;
+     let ada = person(&store, "ada@example.com").await;
+     let t = t0();
+     let (session, token) = store
+         .create_session(ada, CLI, t, &AuditContext::system())
+         .await
+         .unwrap();
+     assert_eq!((session.user_id, session.client_id.as_str()), (ada, CLI));
+-    assert!(close(session.idle_expires_at, t + Duration::days(30)));
++    // Seven days, unless an admin set another limit, in whole seconds.
++    let end = (t + Duration::days(7)).replace_nanosecond(0).unwrap();
++    assert_eq!(session.absolute_expires_at, end);
+     assert_eq!(token.len(), 43);
+     let stored: Vec<u8> = sqlx::query_scalar("select refresh_sha256 from sessions where id = $1")
+         .bind(session.id)
+         .fetch_one(store.pool())
+         .await
+         .unwrap();
+     assert_eq!(stored, hash_secret(&token));
+ 
+     let later = t + Duration::hours(1);
+     let check = store
+@@ -94,31 +97,32 @@ async fn refresh_tokens_rotate_and_are_stored_hashed() {
+         .await
+         .unwrap();
+     let RefreshCheck::Live(mut lock) = check else {
+         panic!("expected Live, got {check:?}");
+     };
+     assert_eq!(lock.session().id, session.id);
+     let new = lock.rotate(later).await.unwrap();
+     lock.commit().await.unwrap();
+     assert_ne!(new, token);
+     let stored: (Vec<u8>, Vec<u8>, OffsetDateTime) = sqlx::query_as(
+-        "select refresh_sha256, previous_refresh_sha256, idle_expires_at from sessions where id = $1",
++        "select refresh_sha256, previous_refresh_sha256, absolute_expires_at from sessions \
++         where id = $1",
+     )
+     .bind(session.id)
+     .fetch_one(store.pool())
+     .await
+     .unwrap();
+     assert_eq!(
+         (stored.0, stored.1),
+         (hash_secret(&new).to_vec(), hash_secret(&token).to_vec())
+     );
+-    assert!(close(stored.2, later + Duration::days(30)));
++    assert_eq!(stored.2, end, "a refresh moves nothing");
+ 
+     assert!(is_live(
+         &store
+             .begin_refresh(&new, CLI, later, &AuditContext::system())
+             .await
+             .unwrap()
+     ));
+     assert!(matches!(
+         store
+             .begin_refresh(&new, "another-client", later, &AuditContext::system())
+@@ -233,60 +237,244 @@ async fn a_reused_refresh_token_after_the_grace_ends_the_session() {
+                 CLI,
+                 t1 + Duration::seconds(12),
+                 &AuditContext::system()
+             )
+             .await
+             .unwrap(),
+         RefreshCheck::Ended
+     ));
+ }
+ 
++/// From the second a session ends on, however often it was refreshed.
+ #[tokio::test]
+-async fn sessions_end_after_30_idle_days() {
++async fn a_session_isnt_live_from_its_end_on() {
+     let (store, _) = common::store().await;
+     let ada = person(&store, "ada@example.com").await;
++    let system = AuditContext::system();
+     let t = t0();
+-    let (_, token) = store
+-        .create_session(ada, CLI, t, &AuditContext::system())
++    store
++        .ensure_partitions(t + Duration::days(7))
+         .await
+         .unwrap();
+-    // Each refresh moves the limit: 29 days, then 29 more, is fine.
+-    let t1 = t + Duration::days(29);
+-    let token = rotated(&store, &token, t1).await;
+-    let (idle, idle_token) = store
+-        .create_session(ada, CLI, t1, &AuditContext::system())
++    let (session, token) = store.create_session(ada, CLI, t, &system).await.unwrap();
++    let token = rotated(&store, &token, t + Duration::days(6)).await;
++    let end = session.absolute_expires_at;
++    let live = async |at| store.session_live(&session.id, &ada, at).await.unwrap();
++    let refresh = async |at| store.begin_refresh(&token, CLI, at, &system).await.unwrap();
++
++    let before = end - Duration::seconds(1);
++    assert!(live(before).await);
++    assert!(is_live(&refresh(before).await));
++
++    assert!(!live(end).await);
++    // Another client learns nothing and ends nothing.
++    let other = store.begin_refresh(&token, "another-client", end, &system);
++    assert!(matches!(other.await.unwrap(), RefreshCheck::OtherClient));
++    assert_eq!(ended(&store, session.id).await, None);
++
++    assert!(matches!(refresh(end).await, RefreshCheck::Expired));
++    assert_eq!(
++        ended(&store, session.id).await.as_deref(),
++        Some("absolute_limit")
++    );
++    assert!(matches!(refresh(end).await, RefreshCheck::Ended));
++}
++
++/// A rotated-away token past the end is still a sign of theft, and the end
++/// written first stays.
++#[tokio::test]
++async fn a_reused_token_past_the_end_ends_the_session_as_reused() {
++    let (store, _) = common::store().await;
++    let ada = person(&store, "ada@example.com").await;
++    let system = AuditContext::system();
++    let t = t0();
++    store
++        .ensure_partitions(t + Duration::days(7))
+         .await
+         .unwrap();
+-    let t2 = t1 + Duration::days(29);
+-    assert!(is_live(
+-        &store
+-            .begin_refresh(&token, CLI, t2, &AuditContext::system())
+-            .await
+-            .unwrap()
+-    ));
++    let (session, old) = store.create_session(ada, CLI, t, &system).await.unwrap();
++    let end = session.absolute_expires_at;
++    let new = rotated(&store, &old, end - Duration::seconds(2)).await;
+ 
+-    let late = t1 + Duration::days(30) + Duration::seconds(1);
+-    assert!(matches!(
+-        store
+-            .begin_refresh(&idle_token, CLI, late, &AuditContext::system())
++    let in_grace = store.begin_refresh(&old, CLI, end, &system).await.unwrap();
++    assert!(matches!(in_grace, RefreshCheck::ReusedInGrace));
++    assert_eq!(ended(&store, session.id).await, None);
++    let late = end + Duration::seconds(10);
++    let reused = store.begin_refresh(&old, CLI, late, &system).await.unwrap();
++    assert!(matches!(reused, RefreshCheck::Reused));
++    let after = store.begin_refresh(&new, CLI, late, &system).await.unwrap();
++    assert!(matches!(after, RefreshCheck::Ended));
++    assert_eq!(store.end_expired_sessions(late, &system).await.unwrap(), 0);
++    assert_eq!(ended(&store, session.id).await.as_deref(), Some("reused"));
++}
++
++/// The limit is read at sign-in: a change moves no session that is open, not
++/// at its next refresh either.
++#[tokio::test]
++async fn a_new_limit_applies_to_new_sessions_only() {
++    let (store, _) = common::store().await;
++    let ada = person(&store, "ada@example.com").await;
++    let system = AuditContext::system();
++    let t = t0();
++    assert_eq!(store.session_lifetime_hours().await.unwrap(), 168);
++    let (old, token) = store.create_session(ada, CLI, t, &system).await.unwrap();
++    store
++        .set_session_lifetime_hours(1, t, &system)
++        .await
++        .unwrap();
++    assert_eq!(store.session_lifetime_hours().await.unwrap(), 1);
++
++    let (new, _) = store.create_session(ada, CLI, t, &system).await.unwrap();
++    let whole = |at: OffsetDateTime| at.replace_nanosecond(0).unwrap();
++    assert_eq!(new.absolute_expires_at, whole(t + Duration::hours(1)));
++
++    let later = t + Duration::hours(2);
++    let RefreshCheck::Live(mut lock) = store
++        .begin_refresh(&token, CLI, later, &system)
++        .await
++        .unwrap()
++    else {
++        panic!("the old session is live");
++    };
++    let token = lock.rotate(later).await.unwrap();
++    lock.commit().await.unwrap();
++    let refreshed = store.refresh_session(&token).await.unwrap().unwrap();
++    assert_eq!(refreshed.absolute_expires_at, old.absolute_expires_at);
++    assert_eq!(store.end_expired_sessions(later, &system).await.unwrap(), 1);
++    assert_eq!(ended(&store, old.id).await, None);
++    assert!(ended(&store, new.id).await.is_some());
++    assert_eq!(old.absolute_expires_at, whole(t + Duration::days(7)));
++}
++
++/// A limit Sekisho can't read, or one no admin could set, opens no session.
++#[tokio::test]
++async fn an_unreadable_limit_opens_no_session() {
++    let (store, _) = common::store().await;
++    let ada = person(&store, "ada@example.com").await;
++    let system = AuditContext::system();
++    for value in [&b"0"[..], b"721", b"-1", b"seven", b"", b"\xff"] {
++        sqlx::query(
++            "insert into install_settings (name, value) values ('session_lifetime_hours', $1) \
++             on conflict (name) do update set value = excluded.value",
++        )
++        .bind(value)
++        .execute(store.pool())
++        .await
++        .unwrap();
++        assert!(store.session_lifetime_hours().await.is_err(), "{value:?}");
++        let opened = store.create_session(ada, CLI, t0(), &system).await;
++        assert!(opened.is_err(), "{value:?}");
++    }
++    let sessions: i64 = sqlx::query_scalar("select count(*) from sessions")
++        .fetch_one(store.pool())
++        .await
++        .unwrap();
++    assert_eq!(sessions, 0);
++}
++
++/// An upgrade gives every session the end it would have had: 7 days from its
++/// sign-in, whenever it was last refreshed and whomever it is for.
++#[tokio::test]
++async fn sessions_get_an_end_at_the_upgrade() {
++    let (server, _) = common::store().await;
++    sqlx::query("create database pre29")
++        .execute(server.pool())
++        .await
++        .unwrap();
++    let url = format!(
++        "postgres://postgres:sekisho@127.0.0.1:{}/pre29",
++        server.pool().connect_options().get_port()
++    );
++    let pool = sqlx::PgPool::connect(&url).await.unwrap();
++    let mut before = sqlx::migrate!("./migrations");
++    before.migrations = Cow::Owned(
++        before
++            .migrations
++            .iter()
++            .filter(|m| m.version <= 28)
++            .cloned()
++            .collect(),
++    );
++    before.run(&pool).await.unwrap();
++    let ada: Uuid =
++        sqlx::query_scalar("insert into users (email) values ('ada@example.com') returning id")
++            .fetch_one(&pool)
+             .await
+-            .unwrap(),
+-        RefreshCheck::Idle
+-    ));
+-    assert_eq!(ended(&store, idle.id).await.as_deref(), Some("idle"));
+-    assert!(matches!(
+-        store
+-            .begin_refresh(&idle_token, CLI, late, &AuditContext::system())
++            .unwrap();
++    let t = t0();
++    let ago = |days| t - Duration::days(days);
++    let hour_ago = Some(t - Duration::hours(1));
++    let endpoint = Some("https://gw.example.com/env/dev/mcp");
++    let mut ids = Vec::new();
++    for (n, (created, refreshed, resource, ended_at)) in [
++        (ago(8), hour_ago, None, None),
++        (ago(1), None, None, None),
++        (ago(8), hour_ago, endpoint, None),
++        (ago(9), None, None, Some(ago(8))),
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        let id: Uuid = sqlx::query_scalar(
++            "insert into sessions (user_id, client_id, refresh_sha256, created_at, \
++             last_refreshed_at, idle_expires_at, resource, ended_at, end_reason) \
++             values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id",
++        )
++        .bind(ada)
++        .bind(CLI)
++        .bind(&hash_secret(&format!("token-{n}"))[..])
++        .bind(created)
++        .bind(refreshed)
++        .bind(refreshed.unwrap_or(created) + Duration::days(30))
++        .bind(resource)
++        .bind(ended_at)
++        .bind(ended_at.map(|_| "revoked"))
++        .fetch_one(&pool)
++        .await
++        .unwrap();
++        ids.push(id);
++    }
++    let [old, young, old_tool, over] = ids[..] else {
++        unreachable!()
++    };
++
++    let store = Store::connect(&url, StoreOptions::default()).await.unwrap();
++    store.migrate().await.unwrap();
++    let ends: Vec<(Uuid, OffsetDateTime)> =
++        sqlx::query_as("select id, absolute_expires_at from sessions")
++            .fetch_all(store.pool())
+             .await
+-            .unwrap(),
+-        RefreshCheck::Ended
+-    ));
++            .unwrap();
++    assert_eq!(ends.len(), 4);
++    for (id, end) in ends {
++        let created = [(young, ago(1)), (over, ago(9))];
++        let created = created
++            .iter()
++            .find(|(s, _)| *s == id)
++            .map_or(ago(8), |c| c.1);
++        assert_eq!(end.nanosecond(), 0);
++        let exact = created + Duration::days(7);
++        assert!(end <= exact && exact - end < Duration::seconds(1), "{end}");
++    }
++
++    let system = AuditContext::system();
++    store.ensure_partitions(t).await.unwrap();
++    assert_eq!(store.end_expired_sessions(t, &system).await.unwrap(), 2);
++    for (session, reason) in [
++        (old, Some("absolute_limit")),
++        (young, None),
++        (old_tool, Some("absolute_limit")),
++        (over, Some("revoked")),
++    ] {
++        assert_eq!(ended(&store, session).await.as_deref(), reason);
++    }
++    assert_eq!(store.end_expired_sessions(t, &system).await.unwrap(), 0);
+ }
+ 
+ #[tokio::test]
+ async fn requests_and_codes_work_once_and_expire() {
+     let (store, sb) = common::store().await;
+     let ada = person(&store, "ada@example.com").await;
+     let t = t0();
+     let request = || NewAuthRequest {
+         client_id: CLI.into(),
+         flow: AuthFlow::Code {
+@@ -633,22 +821,21 @@ async fn setup_links_work_once_expire_and_replace_older_ones() {
+         store
+             .claim_setup_link(&third, t)
+             .await
+             .unwrap()
+             .expect("unused"),
+     );
+     assert!(store.setup_link(&third, t).await.unwrap().is_some());
+     assert_eq!(store.setup_link("unknown", t).await.unwrap(), None);
+ }
+ 
+-/// Sessions that ended or went idle, and setup links used or expired, are
+-/// kept for a week, then purged; so are expired authorisation requests,
++/// Sessions that ended, and setup links used or expired, are kept for a week, then purged; so are expired authorisation requests,
+ /// codes and device codes.
+ #[tokio::test]
+ async fn old_sign_in_records_are_purged() {
+     let (store, _) = common::store().await;
+     let user = |email: &'static str| {
+         let store = store.clone();
+         async move {
+             store
+                 .create_local_user(email, "", &AuditContext::system())
+                 .await
+@@ -686,22 +873,22 @@ async fn old_sign_in_records_are_purged() {
+         .unwrap();
+     store
+         .end_session(
+             &ended_long_ago.id,
+             "revoked",
+             t - Duration::days(8),
+             &AuditContext::system(),
+         )
+         .await
+         .unwrap();
+-    // Idle for longer than a session may be: it ends now, and goes a week on.
+-    let (idle, _) = store
++    // Its time is long up: it ends now, and goes a week on.
++    let (expired, _) = store
+         .create_session(ada, CLI, t - Duration::days(38), &AuditContext::system())
+         .await
+         .unwrap();
+ 
+     let (fresh_link, _) = store
+         .create_setup_link(
+             user("bob@example.com").await,
+             false,
+             t,
+             &AuditContext::system(),
+@@ -728,45 +915,49 @@ async fn old_sign_in_records_are_purged() {
+         .unwrap();
+     store
+         .claim_setup_link(&used_link, t - Duration::days(8))
+         .await
+         .unwrap()
+         .expect("unused")
+         .use_up(t - Duration::days(8), &AuditContext::system())
+         .await
+         .unwrap();
+ 
++    // The purge ends no session itself.
++    store.purge_sign_in_records(t).await.unwrap();
++    assert_eq!(ended(&store, expired.id).await, None);
+     store
+-        .purge_sign_in_records(t, &AuditContext::system())
++        .end_expired_sessions(t, &AuditContext::system())
+         .await
+         .unwrap();
++    store.purge_sign_in_records(t).await.unwrap();
+ 
+     let sessions = async || -> BTreeSet<Uuid> {
+         sqlx::query_scalar("select id from sessions")
+             .fetch_all(store.pool())
+             .await
+             .unwrap()
+             .into_iter()
+             .collect()
+     };
+     let kept = sessions().await;
+-    assert_eq!(kept, [live.id, ended_recently.id, idle.id].into());
++    assert_eq!(kept, [live.id, ended_recently.id, expired.id].into());
+     assert!(!kept.contains(&ended_long_ago.id));
+     let links: Vec<Vec<u8>> = sqlx::query_scalar("select token_sha256 from setup_links")
+         .fetch_all(store.pool())
+         .await
+         .unwrap();
+     assert_eq!(links, [hash_secret(&fresh_link).to_vec()]);
+     let _ = expired_link;
+ 
+     store
+-        .purge_sign_in_records(t + Duration::days(8), &AuditContext::system())
++        .purge_sign_in_records(t + Duration::days(8))
+         .await
+         .unwrap();
+     assert_eq!(sessions().await, [live.id].into());
+ }
+ 
+ #[tokio::test]
+ async fn install_settings_are_made_once() {
+     let (store, sb) = common::store().await;
+     let t = t0();
+     assert!(!store.setup_completed().await.unwrap());
