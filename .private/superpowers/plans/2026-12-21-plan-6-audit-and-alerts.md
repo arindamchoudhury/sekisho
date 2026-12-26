@@ -1701,8 +1701,13 @@ so they target the key's owner or agent (D377).
 `set_registry_credential` read, compare
 and write in one transaction, under one advisory lock, since a setting never
 set has no row to lock. `set_agent_credential` locks its catalog entry `for
-no key update`, as `set_admin_oauth_client` does. Deletions take `before`
-from `delete … returning`.
+no key update`, as `set_admin_oauth_client` does, and
+`delete_admin_oauth_client` now does too, before it reads the connections:
+a deletion racing a replacement would otherwise remove only the replaced
+client. Deletions take `before` from `delete … returning`. Deleting an MCP
+client also removes the replaced ones kept for older connections, so several
+rows can come back: `before` is the current one, whose `replaced_at` is null.
+With no current one, nothing is recorded.
 
 *An MCP client's issuer.* `put_client` refuses (400) an issuer with user
 info, a query or a fragment, as `api/git_mode.rs`'s `api_url` does: it would
@@ -1766,6 +1771,10 @@ before the server listens:
       `an_entry_newly_missing_is_recorded_once`,
       `the_largest_apply_keeps_its_counts` (a source's and Git mode's);
     - `an_entrys_new_owner_is_recorded`;
+    - `deleting_a_replaced_mcp_client_records_the_current_one` (one row,
+      with a connection keeping the replaced client), and
+      `an_mcp_client_deleted_while_it_is_replaced_is_recorded_as_the_new_one`
+      (the replacement's transaction is open when the deletion starts);
     - `git_mode_turns_on_whole_or_not_at_all`;
     - `deleting_an_environment_records_its_keys_and_budgets` (with a
       suspended key, an expired one and an agent's; each key's `after` says
