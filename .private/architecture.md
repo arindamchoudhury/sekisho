@@ -4,8 +4,8 @@
 > compiler over agentgateway, Microsoft APM, an identity provider and optional
 > tools. It was replaced by the approved
 > [release 1 design](superpowers/specs/2026-11-08-sekisho-release-1-design.md):
-> a Rust platform shaped like Obot, with ACH's features, built on an unmodified
-> agentgateway. That design changes, among other things, sign-in (Dex plus
+> a Rust platform shaped like Obot, with ACH's features, built on agentgateway
+> (since D310, a patched fork of it). That design changes, among other things, sign-in (Dex plus
 > Sekisho's own OAuth server), delivery (built into Sekisho, not APM) and budgets
 > (USD for people too). Kept as history; don't build from it.
 
