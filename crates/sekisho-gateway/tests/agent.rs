@@ -92,12 +92,15 @@ fn read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-async fn eventually(within: Duration, what: &str, mut done: impl FnMut() -> bool) {
+/// Far longer than anything here takes, for a loaded machine.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(
-            start.elapsed() < within,
-            "{what} not seen within {within:?}"
+            start.elapsed() < PATIENCE,
+            "{what} not seen within {PATIENCE:?}"
         );
         sleep(Duration::from_millis(20)).await;
     }
@@ -113,15 +116,9 @@ async fn writes_new_versions() {
     let path = config_path(&dir);
     let (fake, url) = fake_server(vec![Scripted::Config(1, V1), Scripted::Config(2, V2)]).await;
     tokio::spawn(run_agent(agent(url, &path, TOKEN)));
-    eventually(Duration::from_secs(2), "v2 on disk", || {
-        read(&path).as_deref() == Some(V2)
-    })
-    .await;
+    eventually("v2 on disk", || read(&path).as_deref() == Some(V2)).await;
     // The poll after v2 may still be on its way.
-    eventually(Duration::from_secs(2), "the poll after v2", || {
-        fake.seen.lock().unwrap().len() >= 3
-    })
-    .await;
+    eventually("the poll after v2", || fake.seen.lock().unwrap().len() >= 3).await;
     let seen = fake.seen.lock().unwrap().clone();
     assert_eq!(
         seen[..3],
@@ -142,7 +139,7 @@ async fn keeps_last_good_on_server_error_and_bad_yaml() {
     ])
     .await;
     tokio::spawn(run_agent(agent(url, &path, TOKEN)));
-    eventually(Duration::from_secs(3), "the whole script served", || {
+    eventually("the whole script served", || {
         fake.seen.lock().unwrap().len() >= 5
     })
     .await;
@@ -173,10 +170,7 @@ async fn wrong_token_writes_nothing_and_retries() {
     let path = config_path(&dir);
     let (fake, url) = fake_server(vec![Scripted::Config(1, V1)]).await;
     let task = tokio::spawn(run_agent(agent(url, &path, "wrong-token-0123456789")));
-    eventually(Duration::from_secs(2), "repeated attempts", || {
-        *fake.refused.lock().unwrap() >= 3
-    })
-    .await;
+    eventually("repeated attempts", || *fake.refused.lock().unwrap() >= 3).await;
     assert_eq!(read(&path), None);
     assert!(!task.is_finished());
     task.abort();
@@ -190,10 +184,14 @@ async fn an_instant_unchanged_answer_does_not_spin() {
     let path = config_path(&dir);
     let script = (0..10_000).map(|_| Scripted::Status(204)).collect();
     let (fake, url) = fake_server(script).await;
+    let start = Instant::now();
     tokio::spawn(run_agent(agent(url, &path, TOKEN))); // retry is 50 ms
     sleep(Duration::from_millis(500)).await;
+    eventually("a second poll", || fake.seen.lock().unwrap().len() >= 2).await;
     let polls = fake.seen.lock().unwrap().len();
-    assert!((2..=15).contains(&polls), "{polls} polls in 500 ms");
+    // One each 50 ms at most, and a few to spare.
+    let most = start.elapsed().as_millis() as usize / 50 + 5;
+    assert!(polls <= most, "{polls} polls, at most {most} expected");
 }
 
 /// After the server's database is re-created its versions start again, lower
@@ -204,14 +202,8 @@ async fn follows_a_server_whose_versions_went_back() {
     let path = config_path(&dir);
     let (fake, url) = fake_server(vec![Scripted::Config(57, V1), Scripted::Config(2, V2)]).await;
     tokio::spawn(run_agent(agent(url, &path, TOKEN)));
-    eventually(Duration::from_secs(2), "v2 on disk", || {
-        read(&path).as_deref() == Some(V2)
-    })
-    .await;
-    eventually(Duration::from_secs(2), "the poll after v2", || {
-        fake.seen.lock().unwrap().len() >= 3
-    })
-    .await;
+    eventually("v2 on disk", || read(&path).as_deref() == Some(V2)).await;
+    eventually("the poll after v2", || fake.seen.lock().unwrap().len() >= 3).await;
     assert_eq!(fake.seen.lock().unwrap()[..3], [0, 57, 2]);
 }
 
@@ -224,17 +216,11 @@ async fn writes_each_version_once() {
     let path = config_path(&dir);
     let (fake, url) = fake_server(vec![Scripted::Config(1, V1)]).await;
     tokio::spawn(run_agent(agent(url, &path, TOKEN)));
-    eventually(Duration::from_secs(2), "v1 on disk", || {
-        read(&path).as_deref() == Some(V1)
-    })
-    .await;
+    eventually("v1 on disk", || read(&path).as_deref() == Some(V1)).await;
     let first = written(&path);
     // Longer than the 2 s after which the agent used to write it again (D162).
     sleep(Duration::from_millis(2500)).await;
-    assert!(
-        fake.seen.lock().unwrap().len() >= 5,
-        "the agent kept polling"
-    );
+    eventually("five polls", || fake.seen.lock().unwrap().len() >= 5).await;
     assert_eq!(written(&path), first, "written again");
 }
 

@@ -1984,7 +1984,9 @@ async fn a_verified_token_is_not_verified_twice() {
     }
     assert_eq!(app.cache.token_verifications() - before, 2);
     // A forged token is never remembered: it is checked every time.
-    let forged = format!("{}x", &token[..token.len() - 1]);
+    // Its last character is changed to one it isn't.
+    let last = if token.ends_with('x') { 'y' } else { 'x' };
+    let forged = format!("{}{last}", &token[..token.len() - 1]);
     for _ in 0..2 {
         let r = call(&app, PATH, Some(&bearer(&forged))).await;
         assert_eq!((r.status, reason(&r)), (401, "invalid_token"));

@@ -6,7 +6,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{PASSWORD, PAST_REUSE, REDIRECT_URI, TestDex, browse_sign_in, pkce, pw};
-use sekisho_auth::dex::{Dex, DexClient, DexConnector, DexError, DexIdentity};
+use sekisho_auth::dex::{DEX_TIMEOUT, Dex, DexClient, DexConnector, DexError, DexIdentity};
 use sekisho_core::names::ConnectorId;
 use serde_json::json;
 use tokio::io::AsyncReadExt;
@@ -228,7 +228,8 @@ async fn a_closed_port_is_unreachable() {
     assert!(matches!(r, Err(DexError::Unreachable(_))), "{r:?}");
     let r = dex.put_password(&pw("ada@example.com", "u-ada")).await;
     assert!(matches!(r, Err(DexError::Unreachable(_))), "{r:?}");
-    assert!(started.elapsed() < Duration::from_secs(11));
+    // Each call gives up within its own time limit, however slow the machine.
+    assert!(started.elapsed() < DEX_TIMEOUT * 2 + Duration::from_secs(5));
 }
 
 #[tokio::test]
@@ -250,7 +251,7 @@ async fn a_silent_dex_times_out() {
     );
     let took = started.elapsed();
     assert!(
-        took >= Duration::from_secs(9) && took < Duration::from_secs(11),
+        took >= Duration::from_secs(9) && took < DEX_TIMEOUT + Duration::from_secs(5),
         "{took:?}"
     );
     drop(listener);

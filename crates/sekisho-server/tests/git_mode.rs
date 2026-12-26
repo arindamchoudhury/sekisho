@@ -174,7 +174,8 @@ impl Git {
 #[tokio::test]
 async fn git_mode_applies_the_repository() {
     let g = git_mode().await;
-    g.wait_for_env("ops").await;
+    // The environments can be read before the sync's report is stored.
+    g.synced("environments", 1).await;
     for name in ["team", "ops"] {
         let env = g.env(name).await;
         assert_eq!(env["owner"], json!(g.app.owner), "{name}");
