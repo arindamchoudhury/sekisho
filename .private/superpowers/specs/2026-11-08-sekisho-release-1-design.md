@@ -2833,6 +2833,11 @@ migrations **(our call** on the libraries).
   use, `delegation_refused`, refused exchanges, refused gateway
   requests), and the server's log level becomes a setting
   (`SEKISHO_LOG`, and an admin setting at run time, recorded).
+  **How (our call, 2026-12-26, D354):** the level is `error`, `warn`, `info`
+  or `debug`, for Sekisho's own lines; the libraries' stay at `info` or
+  quieter, since `rmcp`'s `debug` lines hold prompts and answers. A level an
+  admin set wins over `SEKISHO_LOG` on every replica, which reads it every 10
+  seconds; clearing it goes back to the variable.
 - **What is recorded:**
   - model calls: who (a person, or an agent with its key's creator),
     environment, key, model, tokens, cost, status; input, output, cache
@@ -2963,8 +2968,22 @@ migrations **(our call** on the libraries).
   account and admin events) 365 days, usage records (model, MCP and agent
   calls) 90 days, daily spend totals 400 days, each settable, plus a
   legal hold that stops every deletion. Offboarding never deletes audit
-  records. PCI DSS 10.5.1 and SOC 2 expect 12 months for security
-  records.
+  records. PCI DSS 10.5.1 asks for 12 months of security records; SOC 2
+  audits often cover 12 months.
+  **How (our call, 2026-12-26, D351):** security records can be set from 90
+  to 3,650 days, usage records from 30 to 730, daily totals from 90 to 3,650.
+  A month's records go together once the last of them is old enough, so one
+  is kept up to 31 days longer; there is no further margin, and a shorter
+  setting acts at the next hourly run. Each month is dropped in one
+  transaction with its record, which takes the lock that changing a setting
+  takes, so nothing more goes once turning on the hold has answered. A table
+  in use is left for the next run, a setting that can't be read deletes
+  nothing, and the time is the database's. The hold covers what retention
+  deletes, for the whole install, not used-up sign-in state or what an admin
+  deletes. A model call's ID, which keeps a repeat from being charged, goes
+  only after its month, when no report can come any more. The end of an agent
+  call is kept as a security record. Log level, retention and hold are three
+  resources, so saving one can't undo another.
 
 ### 9.12 Web UI
 
@@ -4453,6 +4472,10 @@ Each joins the later item it extends, so it shares that item's design work:
   and neither an MCP client's issuer nor a URL in a record can hold a
   password (D378); how the absolute session lifetime is built: one end per
   session, looked for every minute, with Dex's own limits unset (D366);
+  retention's bounds, by whole months without a margin, each dropped with
+  its record, and a hold that covers what retention deletes (D351); a log
+  level of four words for Sekisho's own lines, where the admin's wins over
+  the variable (D354);
   plan 6 is split into plan 6 and plan 6b (D367); the
   display currency's rate, rounding and labels (D368); the OTLP
   receiver's listeners, secret, limits and sampling (D369).

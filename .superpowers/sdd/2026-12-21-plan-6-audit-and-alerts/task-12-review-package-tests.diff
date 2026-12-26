@@ -1,0 +1,1399 @@
+diff --git a/crates/sekisho-server/tests/api.rs b/crates/sekisho-server/tests/api.rs
+index 7e702b8..f23a351 100644
+--- a/crates/sekisho-server/tests/api.rs
++++ b/crates/sekisho-server/tests/api.rs
+@@ -5,10 +5,11 @@ mod common;
+ 
+ use std::time::{Duration, Instant};
+ 
+ use common::*;
+ use sekisho_core::money::MicroUsd;
++use sekisho_server::app::{RETENTION_EVERY, start_retention};
+ use serde_json::{Value, json};
+ use uuid::Uuid;
+ 
+ #[tokio::test]
+ async fn gateway_config_needs_gateway_token() {
+@@ -1721,10 +1722,217 @@ async fn admins_read_and_replace_the_sign_in_settings() {
+     assert_eq!(rows[0].credential_kind.as_deref(), Some("session"));
+     let states = (&rows[0].before, &rows[0].after);
+     assert_eq!(states, (&Some(hours(168)), &Some(hours(1))));
+ }
+ 
++/// `path` is only for admins, to read as to change.
++async fn assert_only_for_admins(app: &TestApp, path: &str, body: Value) {
++    let (_, developer) = app.sign_in("dev@example.com", &["eng"]).await;
++    for (method, body) in [("GET", None), ("PUT", Some(body))] {
++        let r = app.by(&developer, method, path, body.clone()).await;
++        assert_eq!(r.status, 403, "{method}: {}", r.text);
++        let r = app.call(method, path, None, body).await;
++        assert_eq!(r.status, 401, "{method}: {}", r.text);
++    }
++}
++
++async fn assert_bad_requests(app: &TestApp, path: &str, bodies: &[Value]) {
++    for body in bodies {
++        let r = app.admin("PUT", path, Some(body.clone())).await;
++        assert_eq!(
++            (r.status, &r.body["error"]),
++            (400, &json!("bad_request")),
++            "{body}: {}",
++            r.text
++        );
++    }
++}
++
++/// `body` is refused with 422 on `field` alone.
++async fn assert_field_refused(app: &TestApp, path: &str, body: Value, field: &str) {
++    let r = app.admin("PUT", path, Some(body.clone())).await;
++    assert_eq!(r.status, 422, "{body}: {}", r.text);
++    assert_eq!(r.body["fields"].as_array().unwrap().len(), 1, "{}", r.text);
++    assert_eq!(r.body["fields"][0]["field"], field, "{body}");
++}
++
++#[tokio::test]
++async fn admins_read_and_replace_the_log_level() {
++    let app = common::app().await;
++    let path = "/api/v1/log-level";
++    let level = |level: Option<&str>| json!({ "log_level": level });
++    let r = app.admin("GET", path, None).await;
++    assert_eq!((r.status, &r.body), (200, &level(None)), "{}", r.text);
++    for word in ["error", "warn", "info", "debug"] {
++        let r = app.admin("PUT", path, Some(level(Some(word)))).await;
++        assert_eq!((r.status, &r.body), (200, &level(Some(word))), "{}", r.text);
++        assert_eq!(app.admin("GET", path, None).await.body, level(Some(word)));
++    }
++    for word in ["inof", "off", "trace", "", "sekisho=debug", "DEBUG"] {
++        assert_field_refused(&app, path, level(Some(word)), "log_level").await;
++    }
++    let bad = [
++        json!({}),
++        json!({ "log_level": 1 }),
++        json!({ "log_level": "info", "for_minutes": 5 }),
++    ];
++    assert_bad_requests(&app, path, &bad).await;
++    assert_eq!(
++        app.admin("GET", path, None).await.body,
++        level(Some("debug"))
++    );
++    let r = app.admin("PUT", path, Some(level(None))).await;
++    assert_eq!((r.status, &r.body), (200, &level(None)), "{}", r.text);
++    assert_eq!(app.admin("GET", path, None).await.body, level(None));
++    assert_only_for_admins(&app, path, level(Some("info"))).await;
++
++    let rows = app.events("audit.log_level_changed").await;
++    assert_eq!(rows.len(), 5, "{rows:#?}");
++    assert_eq!(rows[0].actor_id, Some(app.owner));
++    let states = (&rows[0].before, &rows[0].after);
++    assert_eq!(states, (&Some(level(None)), &Some(level(Some("error")))));
++}
++
++#[tokio::test]
++async fn admins_read_and_replace_the_audit_retention() {
++    let app = common::app().await;
++    let path = "/api/v1/audit-retention";
++    let days = |security: i64, usage: i64, spend: i64| json!({ "security_days": security, "usage_days": usage, "spend_days": spend });
++    let r = app.admin("GET", path, None).await;
++    assert_eq!(
++        (r.status, &r.body),
++        (200, &days(365, 90, 400)),
++        "{}",
++        r.text
++    );
++    for body in [days(90, 30, 90), days(3650, 730, 3650)] {
++        let r = app.admin("PUT", path, Some(body.clone())).await;
++        assert_eq!((r.status, &r.body), (200, &body), "{}", r.text);
++        assert_eq!(app.admin("GET", path, None).await.body, body);
++    }
++    for (body, field) in [
++        (days(89, 90, 400), "security_days"),
++        (days(3651, 90, 400), "security_days"),
++        (days(365, 29, 400), "usage_days"),
++        (days(365, 731, 400), "usage_days"),
++        (days(365, 90, 89), "spend_days"),
++        (days(365, 90, 3651), "spend_days"),
++    ] {
++        assert_field_refused(&app, path, body, field).await;
++    }
++    let mut unknown = days(365, 90, 400);
++    unknown["traces_days"] = json!(14);
++    let bad = [
++        json!({}),
++        json!({ "security_days": 365, "usage_days": 90 }),
++        json!({ "security_days": 365, "usage_days": 90, "spend_days": null }),
++        json!({ "security_days": 365, "usage_days": 90.5, "spend_days": 400 }),
++        json!({ "security_days": "365", "usage_days": 90, "spend_days": 400 }),
++        unknown,
++    ];
++    assert_bad_requests(&app, path, &bad).await;
++    let last = days(3650, 730, 3650);
++    assert_eq!(app.admin("GET", path, None).await.body, last);
++    assert_only_for_admins(&app, path, days(365, 90, 400)).await;
++
++    let rows = app.events("audit.retention_changed").await;
++    assert_eq!(rows.len(), 2, "{rows:#?}");
++    assert_eq!(rows[0].actor_id, Some(app.owner));
++    assert_eq!(rows[0].before, Some(days(365, 90, 400)));
++    assert_eq!(rows[1].after, Some(last));
++}
++
++#[tokio::test]
++async fn admins_read_and_replace_the_legal_hold() {
++    let app = common::app().await;
++    let path = "/api/v1/legal-hold";
++    let off = json!({ "on": false, "reason": null, "since": null });
++    let r = app.admin("GET", path, None).await;
++    assert_eq!((r.status, &r.body), (200, &off), "{}", r.text);
++
++    let on = |reason: &str| json!({ "on": true, "reason": reason });
++    let r = app.admin("PUT", path, Some(on(" case 12 "))).await;
++    assert_eq!(r.status, 200, "{}", r.text);
++    assert_eq!(r.body["reason"], "case 12");
++    let since = r.body["since"].clone();
++    assert!(since.is_string(), "{}", r.text);
++    assert_eq!(app.admin("GET", path, None).await.body, r.body);
++    // Another reason, the same hold.
++    let r = app.admin("PUT", path, Some(on("case 13"))).await;
++    let held = json!({ "on": true, "reason": "case 13", "since": since });
++    assert_eq!((r.status, &r.body), (200, &held), "{}", r.text);
++
++    // Another setting saved meanwhile leaves the hold on.
++    let level = json!({ "log_level": "warn" });
++    let r = app.admin("PUT", "/api/v1/log-level", Some(level)).await;
++    assert_eq!(r.status, 200, "{}", r.text);
++    assert_eq!(app.admin("GET", path, None).await.body, held);
++
++    let long = "x".repeat(501);
++    for body in [
++        json!({ "on": true }),
++        json!({ "on": true, "reason": null }),
++        on(""),
++        on("   "),
++        on(&long),
++        on("two\nlines"),
++        json!({ "on": false, "reason": "case 13" }),
++    ] {
++        assert_field_refused(&app, path, body, "reason").await;
++    }
++    let bad = [
++        json!({}),
++        json!({ "reason": "case 13" }),
++        json!({ "on": null, "reason": "case 13" }),
++        json!({ "on": "true", "reason": "case 13" }),
++        json!({ "on": true, "reason": 13 }),
++        held.clone(),
++    ];
++    assert_bad_requests(&app, path, &bad).await;
++    assert_eq!(app.admin("GET", path, None).await.body, held);
++    assert_only_for_admins(&app, path, json!({ "on": false })).await;
++
++    let r = app.admin("PUT", path, Some(json!({ "on": false }))).await;
++    assert_eq!((r.status, &r.body), (200, &off), "{}", r.text);
++    assert_eq!(app.admin("GET", path, None).await.body, off);
++
++    let rows = app.events("audit.legal_hold_changed").await;
++    assert_eq!(rows.len(), 3, "{rows:#?}");
++    assert_eq!(rows[0].actor_id, Some(app.owner));
++    assert_eq!(rows[0].before, Some(off.clone()));
++    assert_eq!((&rows[2].before, &rows[2].after), (&Some(held), &Some(off)));
++}
++
++#[tokio::test]
++async fn old_records_go_by_themselves() {
++    let app = common::app().await;
++    let store = (*app.store).clone();
++    let month = time::macros::datetime!(2024-02-10 12:00 UTC);
++    store.ensure_partition_for(month).await.unwrap();
++    let is_there = async || {
++        let sql = "select to_regclass('audit_events_y2024m02') is not null";
++        let there: bool = sqlx::query_scalar(sql)
++            .fetch_one(app.store.pool())
++            .await
++            .unwrap();
++        there
++    };
++    // Not as the server starts: an admin may have a hold to turn on first.
++    let hourly = start_retention(store.clone(), RETENTION_EVERY);
++    tokio::time::sleep(Duration::from_millis(200)).await;
++    assert!(is_there().await);
++    hourly.abort();
++
++    let often = start_retention(store, Duration::from_millis(50));
++    let started = Instant::now();
++    while is_there().await {
++        assert!(started.elapsed() < Duration::from_secs(10), "still there");
++        tokio::time::sleep(Duration::from_millis(20)).await;
++    }
++    often.abort();
++}
++
+ #[tokio::test]
+ async fn registration_is_limited_by_the_address_a_trusted_proxy_names() {
+     let app = common::app_from(sekisho_server::app::Settings {
+         trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],
+         ..common::settings()
+diff --git a/crates/sekisho-server/tests/audit_coverage.rs b/crates/sekisho-server/tests/audit_coverage.rs
+index 98572b2..ddaa99c 100644
+--- a/crates/sekisho-server/tests/audit_coverage.rs
++++ b/crates/sekisho-server/tests/audit_coverage.rs
+@@ -133,11 +133,11 @@ fn every_event_has_a_writer() {
+     for (event, writer) in ELSEWHERE {
+         assert!(elsewhere.insert(*event), "{event} is listed twice");
+         let count = writers.get_mut(event);
+         let count = count.unwrap_or_else(|| panic!("{event} is no event"));
+         if let Writer::Pending(task) = writer {
+-            assert!((12..=17).contains(task), "{event}: task {task}");
++            assert!((13..=17).contains(task), "{event}: task {task}");
+             assert_eq!(*count, 0, "{event} is pending, and a route writes it");
+         }
+         *count += 1;
+     }
+     let without: Vec<_> = writers.iter().filter(|(_, n)| **n == 0).collect();
+diff --git a/crates/sekisho-server/tests/log.rs b/crates/sekisho-server/tests/log.rs
+new file mode 100644
+index 0000000..904628b
+--- /dev/null
++++ b/crates/sekisho-server/tests/log.rs
+@@ -0,0 +1,178 @@
++//! The log's level: the variable's, then the one an admin sets (D354).
++//!
++//! In a process of its own: the subscriber is installed once for all of it,
++//! as the server does.
++
++use std::io::Write;
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
++
++use sekisho_core::audit::AuditContext;
++use sekisho_server::app::start_log_level;
++use sekisho_server::log;
++use sekisho_store::LogLevel;
++use time::OffsetDateTime;
++use tracing_subscriber::util::SubscriberInitExt as _;
++
++/// What was logged so far.
++#[derive(Clone, Default)]
++struct Lines(Arc<Mutex<Vec<u8>>>);
++
++impl Write for Lines {
++    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
++        self.0.lock().unwrap().write(bytes)
++    }
++
++    fn flush(&mut self) -> std::io::Result<()> {
++        Ok(())
++    }
++}
++
++impl Lines {
++    fn has(&self, text: &str) -> bool {
++        String::from_utf8_lossy(&self.0.lock().unwrap()).contains(text)
++    }
++
++    fn clear(&self) {
++        self.0.lock().unwrap().clear();
++    }
++}
++
++/// One line of each kind the test looks for.
++fn say() {
++    tracing::warn!(target: "sekisho_server", "ours at warn");
++    tracing::info!(target: "sekisho_server", "ours at info");
++    tracing::debug!(target: "sekisho_server", "ours at debug");
++    tracing::debug!(target: "audit", "the audit's at debug");
++    tracing::warn!(target: "rmcp::service", "theirs at warn");
++    tracing::info!(target: "rmcp::service", "theirs at info");
++    tracing::debug!(target: "rmcp::service", "theirs at debug");
++}
++
++impl Lines {
++    /// Which of [`say`]'s lines show now, in its order.
++    fn shown(&self) -> [bool; 7] {
++        self.clear();
++        say();
++        [
++            "ours at warn",
++            "ours at info",
++            "ours at debug",
++            "the audit's at debug",
++            "theirs at warn",
++            "theirs at info",
++            "theirs at debug",
++        ]
++        .map(|line| self.has(line))
++    }
++
++    /// Says them again until these show, and only these.
++    async fn until(&self, expected: [bool; 7]) {
++        let started = Instant::now();
++        while self.shown() != expected {
++            assert!(
++                started.elapsed() < Duration::from_secs(10),
++                "{expected:?}, not {:?}",
++                self.shown()
++            );
++            tokio::time::sleep(Duration::from_millis(10)).await;
++        }
++    }
++}
++
++const AT_ERROR: [bool; 7] = [false; 7];
++const AT_WARN: [bool; 7] = [true, false, false, false, true, false, false];
++/// Sekisho's own lines and the audit's, but not the libraries', which can
++/// hold prompts and answers.
++const AT_DEBUG: [bool; 7] = [true, true, true, true, true, true, false];
++
++#[tokio::test]
++async fn the_level_follows_the_variable_then_the_setting() {
++    let (store, _) = sekisho_testkit::store().await;
++    let lines = Lines::default();
++    let writer = lines.clone();
++    let (subscriber, handle) = log::subscriber(LogLevel::Warn, move || writer.clone());
++    subscriber.init();
++    assert_eq!(lines.shown(), AT_WARN);
++
++    start_log_level((*store).clone(), handle, Duration::from_millis(50));
++    let set = async |level| {
++        store
++            .set_log_level(level, OffsetDateTime::now_utc(), &AuditContext::system())
++            .await
++            .unwrap();
++    };
++    set(Some(LogLevel::Debug)).await;
++    lines.until(AT_DEBUG).await;
++    set(Some(LogLevel::Error)).await;
++    lines.until(AT_ERROR).await;
++    set(Some(LogLevel::Debug)).await;
++    lines.until(AT_DEBUG).await;
++
++    // A level that can't be read leaves the one in use, and says so.
++    let store_it = async |value: &str| {
++        sqlx::query("update install_settings set value = $1 where name = 'log_level'")
++            .bind(value.as_bytes())
++            .execute(store.pool())
++            .await
++            .unwrap();
++    };
++    lines.clear();
++    store_it("loud").await;
++    let started = Instant::now();
++    while !lines.has("reading the log level failed") {
++        assert!(started.elapsed() < Duration::from_secs(10), "no error");
++        tokio::time::sleep(Duration::from_millis(10)).await;
++    }
++    assert_eq!(lines.shown(), AT_DEBUG);
++
++    // None stored: the variable's again.
++    store_it("debug").await;
++    set(None).await;
++    lines.until(AT_WARN).await;
++}
++
++#[test]
++fn a_bad_log_level_stops_the_start() {
++    for command in [
++        &["migrate"][..],
++        &["serve"],
++        &["admin-link", "--email", "ada@example.com"],
++        &[
++            "gateway-agent",
++            "--server",
++            "http://127.0.0.1:1",
++            "--config-path",
++            "unused.yaml",
++        ],
++    ] {
++        let output = std::process::Command::new(env!("CARGO_BIN_EXE_sekisho"))
++            .args(command)
++            .env("SEKISHO_LOG", "inof")
++            .env_remove("SEKISHO_DATABASE_URL")
++            .env_remove("SEKISHO_GATEWAY_TOKEN")
++            .output()
++            .unwrap();
++        assert_eq!(output.status.code(), Some(1), "{command:?}: {output:?}");
++        let said = String::from_utf8_lossy(&output.stderr);
++        assert!(said.contains("SEKISHO_LOG"), "{command:?}: {said}");
++        assert!(said.contains("error, warn, info or debug"), "{said}");
++        assert!(output.stdout.is_empty(), "{command:?}: {output:?}");
++    }
++}
++
++#[test]
++fn a_level_is_one_of_four_words() {
++    for (word, level) in [
++        ("error", LogLevel::Error),
++        ("warn", LogLevel::Warn),
++        ("info", LogLevel::Info),
++        ("debug", LogLevel::Debug),
++    ] {
++        assert_eq!(LogLevel::parse(word), Some(level));
++        assert_eq!(level.as_str(), word);
++    }
++    for word in ["", "INFO", " info", "trace", "off", "sekisho=debug"] {
++        assert_eq!(LogLevel::parse(word), None, "{word:?}");
++    }
++}
+diff --git a/crates/sekisho-store/tests/admin_changes.rs b/crates/sekisho-store/tests/admin_changes.rs
+index 77d3acc..43ebdb4 100644
+--- a/crates/sekisho-store/tests/admin_changes.rs
++++ b/crates/sekisho-store/tests/admin_changes.rs
+@@ -26,13 +26,14 @@ use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName
+ use sekisho_core::secret::Secret;
+ use sekisho_core::secret_box::SecretBox;
+ use sekisho_core::window::{BudgetWindow, WindowKind};
+ use sekisho_store::{
+     AdminVia, Agent, BudgetScope, Confirmation, ConnectionKey, EntryKey, EnvironmentSpec,
+-    FoundEntry, GitModeSettings, IssuedBy, LimitsSpec, McpSettings, NewBudget, NewConnection,
+-    NewModel, NewProvider, NewSource, PackageRegistries, ProviderCredential, ProviderOptions,
+-    ProviderUpdate, SourcePatch, Store, StoreError, SyncFound, SyncOutcome, SyncRecord, ToolDef,
++    FoundEntry, GitModeSettings, IssuedBy, LimitsSpec, LogLevel, McpSettings, NewBudget,
++    NewConnection, NewModel, NewProvider, NewSource, PackageRegistries, ProviderCredential,
++    ProviderOptions, ProviderUpdate, Retention, SourcePatch, Store, StoreError, SyncFound,
++    SyncOutcome, SyncRecord, ToolDef,
+ };
+ use sekisho_testkit::TestStore;
+ use sekisho_testkit::audit::{AuditRow, of, rows, rows_but_sessions};
+ use serde_json::{Value, json};
+ use time::format_description::well_known::Rfc3339;
+@@ -3392,10 +3393,148 @@ async fn a_new_session_limit_is_recorded() {
+     }
+     assert_eq!(w.store.session_lifetime_hours().await.unwrap(), 1);
+     assert_eq!(of(w.store.pool(), "setting.changed").await.len(), 3);
+ }
+ 
++/// The one row of `event` since the last look, about the setting `name`: its
++/// states.
++async fn setting_change(w: &World, event: &str, name: &str, seen: &mut usize) -> (Value, Value) {
++    let rows = of(w.store.pool(), event).await;
++    *seen += 1;
++    assert_eq!(rows.len(), *seen, "{event}: {rows:#?}");
++    let row = rows.last().unwrap();
++    acted(row, "person", Some(w.admin));
++    assert_eq!(row.target_kind.as_deref(), Some("setting"));
++    assert_eq!(row.target_id, None);
++    assert_eq!(row.target_name.as_deref(), Some(name));
++    assert_eq!(row.detail(), json!({}));
++    (row.before.clone().unwrap(), row.after.clone().unwrap())
++}
++
++#[tokio::test]
++async fn the_log_level_retention_and_hold_are_recorded() {
++    let w = world().await;
++
++    // The log level: null while none is stored.
++    let (event, name) = ("audit.log_level_changed", "log_level");
++    let mut seen = 0;
++    let mut before = Value::Null;
++    for level in [Some(LogLevel::Debug), Some(LogLevel::Error), None] {
++        for _ in 0..2 {
++            // The second time it is the same value.
++            w.store
++                .set_log_level(level, now(), &w.admins)
++                .await
++                .unwrap();
++        }
++        assert_eq!(w.store.log_level().await.unwrap(), level);
++        let after = json!(level.map(LogLevel::as_str));
++        let states = setting_change(&w, event, name, &mut seen).await;
++        let state = |level: &Value| json!({ "log_level": level });
++        assert_eq!(states, (state(&before), state(&after)));
++        before = after;
++    }
++
++    // The days: the defaults before the first change.
++    let (event, name) = ("audit.retention_changed", "audit_retention");
++    let mut seen = 0;
++    let days = |security_days, usage_days, spend_days| Retention {
++        security_days,
++        usage_days,
++        spend_days,
++    };
++    let shown = |d: &Retention| {
++        json!({
++            "security_days": d.security_days, "usage_days": d.usage_days,
++            "spend_days": d.spend_days,
++        })
++    };
++    let mut before = days(365, 90, 400);
++    assert_eq!(w.store.audit_retention().await.unwrap(), before);
++    // What is in use already is no change, stored or not.
++    let defaults = before;
++    w.store
++        .set_audit_retention(&defaults, now(), &w.admins)
++        .await
++        .unwrap();
++    for after in [days(90, 30, 3650), days(3650, 730, 90)] {
++        for _ in 0..2 {
++            w.store
++                .set_audit_retention(&after, now(), &w.admins)
++                .await
++                .unwrap();
++        }
++        assert_eq!(w.store.audit_retention().await.unwrap(), after);
++        let states = setting_change(&w, event, name, &mut seen).await;
++        assert_eq!(states, (shown(&before), shown(&after)));
++        before = after;
++    }
++    let answer = w
++        .store
++        .set_audit_retention(&days(89, 731, 0), now(), &w.admins)
++        .await;
++    let Err(StoreError::Validation(fields)) = answer else {
++        panic!("{answer:?}");
++    };
++    let fields: Vec<&str> = fields.iter().map(|f| f.field.as_str()).collect();
++    assert_eq!(fields, ["security_days", "usage_days", "spend_days"]);
++    assert_eq!(w.store.audit_retention().await.unwrap(), before);
++
++    // The hold: another reason keeps when it began.
++    let (event, name) = ("audit.legal_hold_changed", "legal_hold");
++    let mut seen = 0;
++    let off = json!({ "on": false, "reason": null, "since": null });
++    let since = now();
++    let on = |reason: &str| {
++        let since = since.format(&Rfc3339).unwrap();
++        json!({ "on": true, "reason": reason, "since": since })
++    };
++    assert_eq!(w.store.legal_hold().await.unwrap(), None);
++    // Turned off while it is off: nothing.
++    let hold = w.store.set_legal_hold(None, since, &w.admins).await;
++    assert_eq!(hold.unwrap(), None);
++    let mut before = off.clone();
++    for (reason, after) in [
++        (Some("case 12"), on("case 12")),
++        (Some("  case 13 "), on("case 13")),
++        (None, off.clone()),
++    ] {
++        for later in 0..2 {
++            let at = since + Duration::minutes(seen as i64 + later);
++            let hold = w.store.set_legal_hold(reason, at, &w.admins).await.unwrap();
++            assert_eq!(hold, w.store.legal_hold().await.unwrap());
++            let held = hold.map(|h| (h.reason, h.since));
++            let expected = reason.map(|r| (r.trim().to_owned(), since));
++            assert_eq!(held, expected);
++        }
++        let states = setting_change(&w, event, name, &mut seen).await;
++        assert_eq!(states, (before, after.clone()));
++        before = after;
++    }
++    let too_long = "x".repeat(501);
++    for refused in ["", " \t ", "two\nlines", too_long.as_str()] {
++        let answer = w
++            .store
++            .set_legal_hold(Some(refused), now(), &w.admins)
++            .await;
++        let Err(StoreError::Validation(fields)) = answer else {
++            panic!("{refused:?}: {answer:?}");
++        };
++        assert_eq!((fields.len(), fields[0].field.as_str()), (1, "reason"));
++    }
++    let longest = "é".repeat(500);
++    // After the changes above, whose times are minutes ahead.
++    let later = since + Duration::hours(1);
++    let hold = w
++        .store
++        .set_legal_hold(Some(&longest), later, &w.admins)
++        .await;
++    assert_eq!(hold.unwrap().unwrap().reason, longest);
++    let states = setting_change(&w, event, name, &mut seen).await;
++    assert_eq!(states.1["reason"], longest);
++}
++
+ fn client(issuer: &str, id: &str) -> Option<Value> {
+     Some(json!({
+         "server": "mcp-servers/tools/alpha", "issuer": issuer, "client_id": id,
+     }))
+ }
+diff --git a/crates/sekisho-store/tests/offboarding.rs b/crates/sekisho-store/tests/offboarding.rs
+index 49d084c..51c9d8c 100644
+--- a/crates/sekisho-store/tests/offboarding.rs
++++ b/crates/sekisho-store/tests/offboarding.rs
+@@ -1,8 +1,8 @@
+ //! Offboarding and agents (D336): the keys a person made for agents are
+ //! revoked, and who else holds Run and Manage on each of their agents is
+-//! said.
++//! said. The person's records stay as they are (D351).
+ 
+ mod common;
+ 
+ use sekisho_core::agents::{AgentLevel, Subject};
+ use sekisho_core::audit::AuditContext;
+@@ -290,5 +290,65 @@ async fn an_agent_with_no_one_else_is_left_with_admins() {
+                 admins_only: true,
+             },
+         ]
+     );
+ }
++
++/// Nothing about the person goes or changes in the audit, the calls or the
++/// daily totals: the copied name stays.
++#[tokio::test]
++async fn offboarding_keeps_the_persons_records() {
++    let (store, _sb) = common::store().await;
++    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
++    let at = now();
++    for sql in [
++        "insert into audit_events (occurred_at, schema_version, event, outcome, actor_kind, \
++         actor_id, actor_name, first_seen, last_seen) \
++         values ($1, 1, 'key.created', 'success', 'person', $2, 'ada@example.com', $1, $1)",
++        "insert into tool_calls (occurred_at, schema_version, kind, actor_kind, actor_id, \
++         actor_name, environment_id, environment_name, outcome) \
++         values ($1, 1, 'mcp', 'person', $2, 'ada@example.com', gen_random_uuid(), 'team', \
++         'success')",
++        "insert into model_calls (occurred_at, schema_version, request_id, actor_kind, actor_id, \
++         actor_name, environment_id, environment_name, labels, provider, model, input_tokens, \
++         output_tokens, priced_by, estimated, tool_name) \
++         values ($1, 1, 'r1', 'person', $2, 'ada@example.com', gen_random_uuid(), 'team', '{}', \
++         'p', 'm', 1, 1, 'unpriced', false, 'claude-code')",
++        "insert into spend_daily (day, payer_id, payer_name, environment_id, key_id, model, \
++         tool_name, labels_sha256, labels, environment_name, calls, input_tokens, output_tokens) \
++         values (($1 at time zone 'UTC')::date, $2, 'ada@example.com', gen_random_uuid(), '', \
++         'm', 'claude-code', sha256(''), '{}', 'team', 1, 1, 1)",
++    ] {
++        sqlx::query(sql)
++            .bind(at)
++            .bind(ada)
++            .execute(store.pool())
++            .await
++            .unwrap();
++    }
++    let hers = async || {
++        let mut found = Vec::new();
++        for (table, who) in [
++            ("audit_events", "actor_id"),
++            ("tool_calls", "actor_id"),
++            ("model_calls", "actor_id"),
++            ("spend_daily", "payer_id"),
++        ] {
++            let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
++                "select to_jsonb(t)::text from {table} t where {who} = $1 order by 1"
++            )))
++            .bind(ada)
++            .fetch_all(store.pool())
++            .await
++            .unwrap();
++            assert!(rows.iter().any(|row| row.contains("ada@example.com")));
++            found.push((table, rows));
++        }
++        found
++    };
++    let before = hers().await;
++    store
++        .offboard(&ada, None, at, &AuditContext::system())
++        .await
++        .unwrap();
++    assert_eq!(hers().await, before);
++}
+diff --git a/crates/sekisho-store/tests/retention.rs b/crates/sekisho-store/tests/retention.rs
+new file mode 100644
+index 0000000..3c9ffda
+--- /dev/null
++++ b/crates/sekisho-store/tests/retention.rs
+@@ -0,0 +1,707 @@
++//! How long records are kept: each class for its own days, a whole month at a
++//! time, and nothing deleted under a legal hold (D351, D360).
++//!
++//! `now` is always in 2025, so the partitions that migrating makes, today's
++//! and the next months', are newer than every month here.
++
++mod common;
++
++use std::time::{Duration, Instant};
++
++use sekisho_core::audit::{Actor, AuditContext, AuditEvent, EnvRef, Outcome};
++use sekisho_core::coding_tool::{ToolInfo, ToolName};
++use sekisho_core::money::MicroUsd;
++use sekisho_core::names::EnvName;
++use sekisho_core::window::{BudgetWindow, WindowKind};
++use sekisho_store::model_calls::{ModelCall, PartSpend, PricedBy, Tokens};
++use sekisho_store::{BudgetScope, EnvironmentSpec, NewBudget, Retention, RetentionReport, Store};
++use sekisho_testkit::audit::of;
++use serde_json::{Value, json};
++use time::macros::datetime;
++use time::{Date, OffsetDateTime};
++use uuid::Uuid;
++
++const TABLES: [&str; 3] = ["audit_events", "tool_calls", "model_calls"];
++
++const APRIL: OffsetDateTime = datetime!(2025-04-01 00:00 UTC);
++
++const DEFAULTS: Retention = Retention {
++    security_days: 365,
++    usage_days: 90,
++    spend_days: 400,
++};
++
++fn system() -> AuditContext {
++    AuditContext::system()
++}
++
++/// The last moment of a month, as PostgreSQL keeps it.
++fn end_of(month: &str) -> OffsetDateTime {
++    let (year, number) = month.split_once('-').unwrap();
++    let number: u8 = number.parse().unwrap();
++    let month = time::Month::try_from(number).unwrap();
++    let year = year.parse().unwrap();
++    Date::from_calendar_date(year, month, month.length(year))
++        .unwrap()
++        .with_hms_micro(23, 59, 59, 999_999)
++        .unwrap()
++        .assume_utc()
++}
++
++async fn run(store: &Store, sql: &str) {
++    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
++        .execute(store.pool())
++        .await
++        .unwrap_or_else(|e| panic!("{sql}: {e}"));
++}
++
++async fn one(store: &Store, sql: &str) -> i64 {
++    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
++        .fetch_one(store.pool())
++        .await
++        .unwrap()
++}
++
++async fn add_tool_call(store: &Store, at: OffsetDateTime) {
++    sqlx::query(
++        "insert into tool_calls (occurred_at, schema_version, kind, actor_kind, \
++         environment_id, environment_name, outcome) \
++         values ($1, 1, 'mcp', 'system', gen_random_uuid(), 'team', 'success')",
++    )
++    .bind(at)
++    .execute(store.pool())
++    .await
++    .unwrap();
++}
++
++/// A row in each of the three tables at the last moment of each month.
++async fn fill(store: &Store, months: &[&str]) {
++    for month in months {
++        let at = end_of(month);
++        store.ensure_partition_for(at).await.unwrap();
++        let event = AuditEvent::new("session.opened", Outcome::Success, Actor::system(), at);
++        let mut conn = store.pool().acquire().await.unwrap();
++        sekisho_store::audit::record(&mut conn, &event)
++            .await
++            .unwrap();
++        drop(conn);
++        add_tool_call(store, at).await;
++        sqlx::query(
++            "insert into model_calls (occurred_at, schema_version, request_id, actor_kind, \
++             environment_id, environment_name, labels, provider, model, input_tokens, \
++             output_tokens, priced_by, estimated, tool_name) \
++             values ($1, 1, $2, 'system', gen_random_uuid(), 'team', '{}', 'p', 'm', 1, 1, \
++             'unpriced', false, 'claude-code')",
++        )
++        .bind(at)
++        .bind(*month)
++        .execute(store.pool())
++        .await
++        .unwrap();
++    }
++}
++
++/// The day's total of one payer.
++async fn add_total(store: &Store, day: &str) {
++    run(
++        store,
++        &format!(
++            "insert into spend_daily (day, payer_id, environment_id, key_id, model, tool_name, \
++             labels_sha256, labels, environment_name, calls, input_tokens, output_tokens) \
++             values ('{day}', gen_random_uuid(), gen_random_uuid(), '', 'm', 'claude-code', \
++             sha256(''), '{{}}', 'team', 1, 1, 1)"
++        ),
++    )
++    .await;
++}
++
++async fn add_id(store: &Store, id: &str, at: OffsetDateTime) {
++    sqlx::query("insert into model_call_ids (request_id, occurred_at) values ($1, $2)")
++        .bind(id)
++        .bind(at)
++        .execute(store.pool())
++        .await
++        .unwrap();
++}
++
++async fn texts(store: &Store, sql: &str) -> Vec<String> {
++    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
++        .fetch_all(store.pool())
++        .await
++        .unwrap()
++}
++
++/// The months of `table` still attached, today's left out. The rows of
++/// [`fill`] are those of exactly these.
++async fn left(store: &Store, table: &str) -> Vec<String> {
++    let attached = texts(
++        store,
++        &format!(
++            "select replace(replace(inhrelid::regclass::text, '{table}_y', ''), 'm', '-') \
++             from pg_inherits where inhparent = '{table}'::regclass order by 1"
++        ),
++    )
++    .await;
++    let mut attached = attached;
++    attached.retain(|month| month.as_str() < "2026");
++    let own = match table {
++        "audit_events" => "and event = 'session.opened'",
++        _ => "",
++    };
++    let rows = texts(
++        store,
++        &format!(
++            "select distinct to_char(occurred_at at time zone 'UTC', 'YYYY-MM') from {table} \
++             where occurred_at < '2026-01-01' {own} order by 1"
++        ),
++    )
++    .await;
++    assert_eq!(rows, attached, "{table}");
++    attached
++}
++
++async fn totals(store: &Store) -> Vec<String> {
++    texts(store, "select day::text from spend_daily order by day").await
++}
++
++async fn ids(store: &Store) -> Vec<String> {
++    texts(
++        store,
++        "select request_id from model_call_ids order by request_id",
++    )
++    .await
++}
++
++/// What the runs recorded, by table, oldest first.
++async fn applied(store: &Store) -> Vec<(String, Value)> {
++    let rows = of(store.pool(), "audit.retention_applied").await;
++    let of_row = |row: &sekisho_testkit::audit::AuditRow| {
++        assert_eq!(
++            (row.actor_kind.as_str(), row.outcome.as_str()),
++            ("system", "success")
++        );
++        assert_eq!(row.target_kind.as_deref(), Some("table"));
++        (row.target_name.clone().unwrap(), row.detail())
++    };
++    let mut out: Vec<(String, Value)> = rows.iter().map(of_row).collect();
++    out.sort_by_key(|(table, detail)| (table.clone(), detail.to_string()));
++    out
++}
++
++fn months_of(table: &str, days: i64, months: &[&str]) -> Vec<(String, Value)> {
++    let record = |month: &&str| (table.to_owned(), json!({ "month": month, "days": days }));
++    months.iter().map(record).collect()
++}
++
++/// Waits until some session waits for a lock that `which` describes.
++async fn until_waiting(store: &Store, which: &str) {
++    let started = Instant::now();
++    let sql = format!("select count(*) from pg_locks where not granted and {which}");
++    while one(store, &sql).await == 0 {
++        assert!(
++            started.elapsed() < Duration::from_secs(10),
++            "nobody waits for {which}"
++        );
++        tokio::time::sleep(Duration::from_millis(2)).await;
++    }
++}
++
++/// A transaction that read `table` and stays open.
++async fn reader(store: &Store, table: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
++    let mut tx = store.pool().begin().await.unwrap();
++    let sql = format!("select count(*) from {table}");
++    sqlx::query(sqlx::AssertSqlSafe(sql))
++        .execute(&mut *tx)
++        .await
++        .unwrap();
++    tx
++}
++
++const MONTHS: [&str; 7] = [
++    "2024-02", "2024-03", "2024-11", "2024-12", "2025-01", "2025-03", "2025-04",
++];
++
++#[tokio::test]
++async fn each_class_keeps_its_own_days_to_the_second() {
++    let (store, _) = common::store().await;
++    fill(&store, &MONTHS).await;
++
++    let second_before = datetime!(2025-03-31 23:59:59 UTC);
++    let report = store.apply_retention(second_before).await.unwrap();
++    assert_eq!(
++        report,
++        RetentionReport {
++            dropped: [
++                "audit_events_y2024m02",
++                "tool_calls_y2024m02",
++                "tool_calls_y2024m03",
++                "tool_calls_y2024m11",
++                "model_calls_y2024m02",
++                "model_calls_y2024m03",
++                "model_calls_y2024m11",
++            ]
++            .map(str::to_owned)
++            .to_vec(),
++            ..RetentionReport::default()
++        }
++    );
++    assert_eq!(left(&store, "audit_events").await, MONTHS[1..]);
++    assert_eq!(left(&store, "tool_calls").await, MONTHS[3..]);
++    assert_eq!(left(&store, "model_calls").await, MONTHS[3..]);
++
++    let report = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(
++        report.dropped,
++        [
++            "audit_events_y2024m03",
++            "tool_calls_y2024m12",
++            "model_calls_y2024m12"
++        ]
++    );
++    assert_eq!(left(&store, "audit_events").await, MONTHS[2..]);
++    assert_eq!(left(&store, "tool_calls").await, MONTHS[4..]);
++    assert_eq!(left(&store, "model_calls").await, MONTHS[4..]);
++
++    let mut expected = months_of("audit_events", 365, &["2024-02", "2024-03"]);
++    for table in ["model_calls", "tool_calls"] {
++        expected.extend(months_of(
++            table,
++            90,
++            &["2024-02", "2024-03", "2024-11", "2024-12"],
++        ));
++    }
++    assert_eq!(applied(&store).await, expected);
++
++    // A shorter setting acts at the next run, on its own class only.
++    let shorter = Retention {
++        usage_days: 30,
++        ..DEFAULTS
++    };
++    store
++        .set_audit_retention(&shorter, APRIL, &system())
++        .await
++        .unwrap();
++    let report = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(
++        report.dropped,
++        ["tool_calls_y2025m01", "model_calls_y2025m01"]
++    );
++    assert_eq!(left(&store, "audit_events").await, MONTHS[2..]);
++    assert_eq!(left(&store, "tool_calls").await, MONTHS[5..]);
++    assert_eq!(left(&store, "model_calls").await, MONTHS[5..]);
++    let recorded = applied(&store).await;
++    assert!(recorded.contains(&months_of("tool_calls", 30, &["2025-01"])[0]));
++}
++
++#[tokio::test]
++async fn daily_totals_go_by_their_day() {
++    let (store, _) = common::store().await;
++    fill(&store, &["2024-12", "2025-04"]).await;
++    for day in ["2024-02-24", "2024-02-25", "2024-02-26", "2024-12-31"] {
++        add_total(&store, day).await;
++    }
++    let report = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(report.spend_rows, 2);
++    // The calls of 31 December went with their month; their total stays.
++    assert_eq!(left(&store, "model_calls").await, ["2025-04"]);
++    assert_eq!(totals(&store).await, ["2024-02-26", "2024-12-31"]);
++    let records = applied(&store).await;
++    let own: Vec<_> = records.iter().filter(|r| r.0 == "spend_daily").collect();
++    assert_eq!(
++        own,
++        [&(
++            "spend_daily".to_owned(),
++            json!({ "before": "2024-02-26", "days": 400, "rows": 2 })
++        )]
++    );
++    // Nothing more is due, so nothing more is recorded.
++    let again = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(again, RetentionReport::default());
++    assert_eq!(applied(&store).await.len(), records.len());
++}
++
++fn call(request: &str, at: OffsetDateTime) -> ModelCall {
++    ModelCall {
++        request_id: request.into(),
++        occurred_at: at,
++        actor: Actor::person(Uuid::from_u128(1), "ada@example.com"),
++        key_id: None,
++        environment: EnvRef {
++            id: Uuid::from_u128(2),
++            name: "team".into(),
++        },
++        labels: json!({}),
++        provider: "anthropic".into(),
++        model: "claude-priced".into(),
++        tokens: Tokens::default(),
++        spend: PartSpend::default(),
++        total: MicroUsd(100),
++        priced_by: PricedBy::Admin,
++        estimated: false,
++        status: Some(200),
++        tool: ToolInfo {
++            name: ToolName::ClaudeCode,
++            version: None,
++            session: None,
++        },
++        user_agent: None,
++        trace_id: None,
++    }
++}
++
++#[tokio::test]
++async fn an_id_goes_only_after_its_call() {
++    let (store, _) = common::store().await;
++    let env = EnvName::parse("team").unwrap();
++    let spec = EnvironmentSpec {
++        access_groups: vec!["github/eng".into()],
++        ..EnvironmentSpec::new(env.clone())
++    };
++    store
++        .upsert_environment(spec, common::admin(&store).await, &system())
++        .await
++        .unwrap();
++    let budget = NewBudget {
++        name: "month".into(),
++        scope: BudgetScope::Environment(env),
++        limit: MicroUsd(1_000_000),
++        window: BudgetWindow {
++            kind: WindowKind::Month,
++            calendar: true,
++        },
++    };
++    let budget = store.create_budget(budget, &system()).await.unwrap();
++    store.ensure_partition_for(APRIL).await.unwrap();
++
++    let (goes, stays) = (
++        call("goes", datetime!(2024-12-15 12:00 UTC)),
++        call("stays", datetime!(2025-03-15 12:00 UTC)),
++    );
++    for call in [&goes, &stays] {
++        let charged = store.record_model_call(call, &[budget.id], APRIL).await;
++        assert!(charged.unwrap().new);
++    }
++    // The oldest month left is March, so what is before it goes.
++    add_id(&store, "february", datetime!(2025-02-28 23:59:59.9 UTC)).await;
++    add_id(&store, "march", datetime!(2025-03-01 00:00 UTC)).await;
++
++    // While its month is in use, a call's row and its ID both stay.
++    let reading = reader(&store, "model_calls").await;
++    let report = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!((report.busy, report.ids), (vec!["model_calls"], 0));
++    assert_eq!(
++        ids(&store).await,
++        ["february", "goes", "march", "stays"],
++        "the month is still there"
++    );
++    assert_eq!(one(&store, "select count(*) from model_calls").await, 2);
++    reading.rollback().await.unwrap();
++
++    let report = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(report.dropped, ["model_calls_y2024m12"]);
++    assert_eq!(report.ids, 2);
++    assert_eq!(ids(&store).await, ["march", "stays"]);
++
++    let spent = async || {
++        let status = store.status(std::slice::from_ref(&budget), APRIL).await;
++        status.unwrap()[0].spent.0
++    };
++    assert_eq!(spent().await, 200);
++    let again = store.record_model_call(&stays, &[budget.id], APRIL).await;
++    assert!(!again.unwrap().new);
++    assert_eq!(spent().await, 200);
++
++    // Without a partition, no month says which IDs are old.
++    run(
++        &store,
++        "do $$ declare p regclass; begin \
++         for p in select inhrelid from pg_inherits where inhparent = 'model_calls'::regclass \
++         loop execute format('drop table %s', p); end loop; end $$",
++    )
++    .await;
++    assert_eq!(store.apply_retention(APRIL).await.unwrap().ids, 0);
++    assert_eq!(ids(&store).await, ["march", "stays"]);
++}
++
++/// Something due in every table: a month in each of the three, a day's total
++/// and an ID.
++async fn everything_due(store: &Store) {
++    fill(store, &["2024-02", "2025-04"]).await;
++    add_total(store, "2024-02-25").await;
++    add_id(store, "old", datetime!(2024-02-25 00:00 UTC)).await;
++}
++
++async fn assert_nothing_went(store: &Store, why: &str) {
++    for table in TABLES {
++        assert_eq!(
++            left(store, table).await,
++            ["2024-02", "2025-04"],
++            "{why}: {table}"
++        );
++    }
++    assert_eq!(totals(store).await, ["2024-02-25"], "{why}");
++    assert_eq!(ids(store).await, ["old"], "{why}");
++    assert_eq!(applied(store).await, [], "{why}");
++}
++
++async fn assert_everything_goes(store: &Store) {
++    let report = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(
++        (report.held, report.dropped.len()),
++        (false, 3),
++        "{report:?}"
++    );
++    assert_eq!((report.spend_rows, report.ids), (1, 1));
++    for table in TABLES {
++        assert_eq!(left(store, table).await, ["2025-04"]);
++    }
++    assert_eq!(totals(store).await, Vec::<String>::new());
++    assert_eq!(ids(store).await, Vec::<String>::new());
++    assert_eq!(applied(store).await.len(), 4);
++}
++
++#[tokio::test]
++async fn a_legal_hold_stops_every_deletion() {
++    let (store, _) = common::store().await;
++    everything_due(&store).await;
++    store
++        .set_legal_hold(Some("case 12"), APRIL, &system())
++        .await
++        .unwrap();
++    let report = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(
++        report,
++        RetentionReport {
++            held: true,
++            ..RetentionReport::default()
++        }
++    );
++    assert_nothing_went(&store, "held").await;
++
++    store.set_legal_hold(None, APRIL, &system()).await.unwrap();
++    assert_everything_goes(&store).await;
++}
++
++/// A run that has begun stops at the next thing it would delete, whether that
++/// is a month (usage records are due) or the daily totals (they aren't).
++#[tokio::test]
++async fn a_hold_turned_on_during_a_run_stops_the_rest() {
++    for usage_days in [90, 730] {
++        let (store, _) = common::store().await;
++        everything_due(&store).await;
++        let days = Retention {
++            usage_days,
++            ..DEFAULTS
++        };
++        store
++            .set_audit_retention(&days, APRIL, &system())
++            .await
++            .unwrap();
++
++        let reading = reader(&store, "audit_events").await;
++        let running = (*store).clone();
++        let running = tokio::spawn(async move { running.apply_retention(APRIL).await });
++        until_waiting(&store, "relation = 'audit_events'::regclass").await;
++        let holding = (*store).clone();
++        let holding = tokio::spawn(async move {
++            holding
++                .set_legal_hold(Some("case 12"), APRIL, &system())
++                .await
++        });
++        until_waiting(&store, "locktype = 'advisory'").await;
++        reading.rollback().await.unwrap();
++
++        let report = running.await.unwrap().unwrap();
++        assert!(holding.await.unwrap().unwrap().is_some());
++        assert!(report.held, "{usage_days}: {report:?}");
++        assert_eq!(report.dropped, ["audit_events_y2024m02"], "{usage_days}");
++        for table in ["tool_calls", "model_calls"] {
++            assert_eq!(left(&store, table).await, ["2024-02", "2025-04"]);
++        }
++        assert_eq!(totals(&store).await, ["2024-02-25"], "{usage_days}");
++        assert_eq!(ids(&store).await, ["old"], "{usage_days}");
++    }
++}
++
++/// The IDs go last and without the settings' lock, so they look at the hold
++/// themselves.
++#[tokio::test]
++async fn a_hold_turned_on_before_the_ids_go_keeps_them() {
++    let (store, _) = common::store().await;
++    everything_due(&store).await;
++    let mut using = store.pool().begin().await.unwrap();
++    sqlx::query("lock table model_call_ids in access exclusive mode")
++        .execute(&mut *using)
++        .await
++        .unwrap();
++    let running = (*store).clone();
++    let running = tokio::spawn(async move { running.apply_retention(APRIL).await });
++    until_waiting(&store, "relation = 'model_call_ids'::regclass").await;
++    store
++        .set_legal_hold(Some("case 12"), APRIL, &system())
++        .await
++        .unwrap();
++    using.rollback().await.unwrap();
++
++    let report = running.await.unwrap().unwrap();
++    assert_eq!((report.spend_rows, report.ids), (1, 0));
++    assert_eq!(ids(&store).await, ["old"]);
++}
++
++#[tokio::test]
++async fn a_table_in_use_is_left_for_the_next_run() {
++    let (store, _) = common::store().await;
++    fill(&store, &["2024-02", "2024-03", "2025-04"]).await;
++
++    let reading = reader(&store, "tool_calls").await;
++    let running = (*store).clone();
++    let running = tokio::spawn(async move { running.apply_retention(APRIL).await });
++    until_waiting(&store, "relation = 'tool_calls'::regclass").await;
++    // Behind the drop, which gives up within a second.
++    add_tool_call(&store, end_of("2025-04")).await;
++    let report = running.await.unwrap().unwrap();
++    assert_eq!(report.busy, ["tool_calls"]);
++    assert_eq!(
++        report.dropped,
++        [
++            "audit_events_y2024m02",
++            "audit_events_y2024m03",
++            "model_calls_y2024m02",
++            "model_calls_y2024m03"
++        ]
++    );
++    assert_eq!(
++        left(&store, "tool_calls").await,
++        ["2024-02", "2024-03", "2025-04"]
++    );
++    assert_eq!(one(&store, "select count(*) from tool_calls").await, 4);
++    let of_tools = async || {
++        let mut records = applied(&store).await;
++        records.retain(|(table, _)| table == "tool_calls");
++        records
++    };
++    assert_eq!(of_tools().await, []);
++    reading.rollback().await.unwrap();
++
++    let report = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(
++        report,
++        RetentionReport {
++            dropped: vec!["tool_calls_y2024m02".into(), "tool_calls_y2024m03".into()],
++            ..RetentionReport::default()
++        }
++    );
++    assert_eq!(
++        of_tools().await,
++        months_of("tool_calls", 90, &["2024-02", "2024-03"])
++    );
++}
++
++#[tokio::test]
++async fn two_runs_at_once_drop_and_record_once() {
++    let (store, _) = common::store().await;
++    fill(&store, &["2024-01", "2024-02", "2024-03", "2025-04"]).await;
++    add_total(&store, "2024-02-25").await;
++    let (one, other) = tokio::join!(store.apply_retention(APRIL), store.apply_retention(APRIL));
++    let (one, other) = (one.unwrap(), other.unwrap());
++    assert_eq!((&one.busy, &other.busy), (&vec![], &vec![]));
++    let mut dropped = [one.dropped, other.dropped].concat();
++    dropped.sort();
++    let mut expected = Vec::new();
++    for table in ["audit_events", "model_calls", "tool_calls"] {
++        for month in ["2024m01", "2024m02", "2024m03"] {
++            expected.push(format!("{table}_y{month}"));
++        }
++    }
++    assert_eq!(dropped, expected);
++    assert_eq!(one.spend_rows + other.spend_rows, 1);
++
++    let months = ["2024-01", "2024-02", "2024-03"];
++    let mut records = months_of("audit_events", 365, &months);
++    records.extend(months_of("model_calls", 90, &months));
++    records.push((
++        "spend_daily".to_owned(),
++        json!({ "before": "2024-02-26", "days": 400, "rows": 1 }),
++    ));
++    records.extend(months_of("tool_calls", 90, &months));
++    assert_eq!(applied(&store).await, records);
++
++    let third = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(third, RetentionReport::default());
++    assert_eq!(applied(&store).await, records);
++}
++
++#[tokio::test]
++async fn an_unreadable_setting_deletes_nothing() {
++    let (store, _) = common::store().await;
++    everything_due(&store).await;
++    let broken: [(&str, &[u8]); 11] = [
++        ("audit_retention", b""),
++        ("audit_retention", b"\xff"),
++        ("audit_retention", b"90"),
++        (
++            "audit_retention",
++            br#"{"security_days":365,"usage_days":90}"#,
++        ),
++        (
++            "audit_retention",
++            br#"{"security_days":365,"usage_days":90,"spend_days":400,"x":1}"#,
++        ),
++        (
++            "audit_retention",
++            br#"{"security_days":89,"usage_days":90,"spend_days":400}"#,
++        ),
++        (
++            "audit_retention",
++            br#"{"security_days":365,"usage_days":29,"spend_days":400}"#,
++        ),
++        (
++            "audit_retention",
++            br#"{"security_days":365,"usage_days":90,"spend_days":3651}"#,
++        ),
++        ("legal_hold", b""),
++        ("legal_hold", br#"{"reason":"case 12"}"#),
++        ("legal_hold", br#"{"reason":"case 12","since":"yesterday"}"#),
++    ];
++    for (name, value) in broken {
++        sqlx::query("insert into install_settings (name, value) values ($1, $2)")
++            .bind(name)
++            .bind(value)
++            .execute(store.pool())
++            .await
++            .unwrap();
++        let shown = format!("{name} {}", String::from_utf8_lossy(value));
++        let answer = store.apply_retention(APRIL).await;
++        assert!(answer.is_err(), "{shown}: {answer:?}");
++        assert_nothing_went(&store, &shown).await;
++        let read = match name {
++            "legal_hold" => store.legal_hold().await.is_err(),
++            _ => store.audit_retention().await.is_err(),
++        };
++        assert!(read, "{shown}");
++        run(
++            &store,
++            &format!("delete from install_settings where name = '{name}'"),
++        )
++        .await;
++    }
++    assert_everything_goes(&store).await;
++}
++
++/// The month comes from the partition's name, so one that Sekisho didn't
++/// make stops the run before anything of its table goes.
++#[tokio::test]
++async fn a_partition_with_another_name_ends_the_run() {
++    let (store, _) = common::store().await;
++    fill(&store, &["2024-02", "2025-04"]).await;
++    run(
++        &store,
++        "create table tool_calls_archive partition of tool_calls \
++         for values from ('2023-01-01 00:00+00') to ('2023-02-01 00:00+00')",
++    )
++    .await;
++    let error = store.apply_retention(APRIL).await.unwrap_err().to_string();
++    assert!(error.contains("tool_calls_archive"), "{error}");
++    let tools = one(&store, "select count(*) from tool_calls").await;
++    assert_eq!(tools, 2);
++}

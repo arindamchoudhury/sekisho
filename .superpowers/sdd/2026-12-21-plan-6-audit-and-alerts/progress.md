@@ -202,3 +202,13 @@ Gateway race (the owner, 2026-12-26: fix the fork first, locally, hold Task 11's
 Gateway race: committed in the fork as 3d250d1b (not pushed, not tagged). A gateway built from it (quick-release, laid over the pinned image) served the run below.
 Task 11: final code, WSL2: fmt and clippy clean, workspace 2052 passed, 0 failed; e2e mcp 38/38 (the test that failed among them), people 15/15, audit 5/5, a2a 21/21.
 Task 11: complete (commit 6bd650f on 37c5582, review clean).
+Task 12: text review before building started (2026-12-26, the owner's word), against 1511b30: three Opus 5.6 reviewers at high effort, then a judge. Files task-12-text-review-{plan,correctness,tests-docs,judge}.md. No code is to change.
+Task 12: three text reviews done: plan 0C/8I/8M, correctness 0C/7I/5M, tests and docs 0C/9I/6M. Judge dispatched (task-12-text-review-judge.md).
+Task 12: text judged (task-12-text-review-judge.md): 0 Critical, 11 Important, 6 Minor upheld (K1-K17), 14 rejected, no owner's question. The judge's replacement text is Task 12 now; Tasks 13 and 16, design 9.11 and section 14, and decisions.tsv (D351, D354) match. No code changed.
+Task 12: started (2026-12-26, the owner's word), BASE 1511b30 (HEAD), an Opus 5.6 implementer at high effort; brief task-12-brief.md from the judged text. Quick tests on Windows, the full run in WSL2 (the owner's rule). Everything stays uncommitted until reviewed and tested.
+Task 12: implementer DONE (uncommitted, tree f7c472faf54b45de7946eb4ab91d98269f545e39 on 1511b30). Claims WSL2 store and server 648 passed, 0 failed, fmt and clippy clean; e2e not run by it. Three Opus 5.6 reviewers and a judge follow; packages task-12-review-package.diff and -tests.diff.
+Task 12: three reviews done (Opus 5.6, high effort): plan 0C/0I/1M, correctness 0C/0I/1M, tests and docs 0C/2I/8M (task-12-review-{plan,correctness,tests-docs}.md). Judge dispatched; writes task-12-review-judge.md.
+Task 12: judge (task-12-review-judge.md): approve once fixed; 1 Important, 9 Minor upheld (J1-J10), C1 and T5 rejected, no owner's question. Fix round 1 sent to the builder: all ten (the design's part of J5 is the controller's). Pre-fix tree f7c472faf54b45de7946eb4ab91d98269f545e39.
+Task 12: fix round 1 DONE (J1-J10; tree d4e237fb1d5b05b80daf8659e8c748d2f897a970; store and server 650 passed, 0 failed, fmt and clippy clean; all eight deliberate breaks fail their test). The judge checks the fixes (task-12-fix-round-1.diff); final run on this tree: e2e hosts and audit, then the workspace.
+Task 12: the judge approved fix round 1. Final code (tree d4e237fb), WSL2: fmt and clippy clean, workspace 2074 passed, 0 failed; e2e hosts 22/22, audit 5/5.
+Task 12: complete (commit 9dbb650 on 1511b30, review clean).

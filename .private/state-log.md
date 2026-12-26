@@ -1293,3 +1293,18 @@ needed.
   fork as `origin` and agentgateway's repository as `upstream` (the user).
 - **Tests (the user, 2026-12-26):** quick checks on Windows, the full run in
   WSL2 before a commit.
+- **Plan 6, Task 12's text reviewed before building (2026-12-26):** three
+  Opus reviewers and a judge: 0 Critical, 11 Important and 6 Minor upheld,
+  14 rejected. Rewritten: three settings instead of one document, so saving
+  a log level can't lift a legal hold; each old month is dropped in one
+  transaction with its record; a hold stops a run in progress; a rule for
+  `model_call_ids`, so a repeat is never charged again; the log level is one
+  of four words and leaves libraries at `info`, since `rmcp`'s `debug` lines
+  hold prompts and answers; no extra month of margin. All our calls, within
+  D351 and D354. No code changed.
+- **Plan 6, Task 12 built (2026-12-26, `9dbb650`):** retention in three
+  classes, a legal hold and the log level as a setting (D351, D354, D360).
+  An Opus 5.6 agent built it; three reviewers and a judge: 0 Critical, 1
+  Important, 9 Minor, fixed in one round and approved. WSL2 on the final
+  code: fmt and clippy clean, workspace 2074 passed; e2e hosts 22/22, audit
+  5/5, on the pinned gateway.

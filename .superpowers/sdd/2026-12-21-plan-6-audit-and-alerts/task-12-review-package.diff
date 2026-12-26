@@ -1,0 +1,2131 @@
+ crates/sekisho-server/src/api/audit_settings.rs | 130 +++++
+ crates/sekisho-server/src/api/audited.rs        |  23 +-
+ crates/sekisho-server/src/api/mod.rs            |  13 +
+ crates/sekisho-server/src/app.rs                |  62 +++
+ crates/sekisho-server/src/lib.rs                |   1 +
+ crates/sekisho-server/src/log.rs                | 101 ++++
+ crates/sekisho-server/src/main.rs               |  42 +-
+ crates/sekisho-server/tests/api.rs              | 208 +++++++
+ crates/sekisho-server/tests/audit_coverage.rs   |   2 +-
+ crates/sekisho-server/tests/log.rs              | 178 ++++++
+ crates/sekisho-store/src/audit/change.rs        |  51 ++
+ crates/sekisho-store/src/audit/mod.rs           |   7 +-
+ crates/sekisho-store/src/audit/partitions.rs    |  42 +-
+ crates/sekisho-store/src/audit/retention.rs     | 275 +++++++++
+ crates/sekisho-store/src/install.rs             | 341 +++++++++++-
+ crates/sekisho-store/src/lib.rs                 |   3 +-
+ crates/sekisho-store/tests/admin_changes.rs     | 145 ++++-
+ crates/sekisho-store/tests/offboarding.rs       |  62 ++-
+ crates/sekisho-store/tests/retention.rs         | 707 ++++++++++++++++++++++++
+ docs/README.md                                  |   7 +-
+ docs/api.md                                     |   3 +
+ docs/audit.md                                   |  86 ++-
+ docs/budgets-and-spend.md                       |  11 +-
+ docs/people-and-sign-in.md                      |   3 +
+ docs/running.md                                 |  39 +-
+ 25 files changed, 2483 insertions(+), 59 deletions(-)
+diff --git a/crates/sekisho-server/src/api/audit_settings.rs b/crates/sekisho-server/src/api/audit_settings.rs
+new file mode 100644
+index 0000000..0aecd6c
+--- /dev/null
++++ b/crates/sekisho-server/src/api/audit_settings.rs
+@@ -0,0 +1,130 @@
++//! How much is logged (D354), how long records are kept and the legal hold
++//! (D351), for admins. Each is a resource of its own, so saving one never
++//! undoes another.
++
++use axum::Json;
++use axum::extract::State;
++use sekisho_core::audit::AuditContext;
++use sekisho_store::{FieldError, LegalHold, LogLevel, Retention};
++use serde::{Deserialize, Serialize};
++use time::OffsetDateTime;
++
++use super::{ApiError, ApiJson};
++use crate::app::AppState;
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct LogLevelSetting {
++    /// Null for the one `SEKISHO_LOG` names. A missing field is refused, or
++    /// `{}` would pass for null.
++    #[serde(deserialize_with = "Option::deserialize")]
++    log_level: Option<String>,
++}
++
++pub async fn get_log_level(
++    State(state): State<AppState>,
++) -> Result<Json<LogLevelSetting>, ApiError> {
++    let level = state.store().log_level().await?;
++    Ok(Json(LogLevelSetting {
++        log_level: level.map(|level| level.as_str().to_owned()),
++    }))
++}
++
++/// Every replica follows within seconds.
++pub async fn put_log_level(
++    State(state): State<AppState>,
++    ctx: AuditContext,
++    ApiJson(setting): ApiJson<LogLevelSetting>,
++) -> Result<Json<LogLevelSetting>, ApiError> {
++    let level = match &setting.log_level {
++        Some(word) => Some(
++            LogLevel::parse(word)
++                .ok_or_else(|| refused("log_level", "use error, warn, info or debug, or null"))?,
++        ),
++        None => None,
++    };
++    state
++        .store()
++        .set_log_level(level, OffsetDateTime::now_utc(), &ctx)
++        .await?;
++    let level = level.map_or("SEKISHO_LOG's", LogLevel::as_str);
++    tracing::info!(level, "set the log level");
++    Ok(Json(setting))
++}
++
++pub async fn get_audit_retention(
++    State(state): State<AppState>,
++) -> Result<Json<Retention>, ApiError> {
++    Ok(Json(state.store().audit_retention().await?))
++}
++
++/// The store checks the bounds.
++pub async fn put_audit_retention(
++    State(state): State<AppState>,
++    ctx: AuditContext,
++    ApiJson(days): ApiJson<Retention>,
++) -> Result<Json<Retention>, ApiError> {
++    state
++        .store()
++        .set_audit_retention(&days, OffsetDateTime::now_utc(), &ctx)
++        .await?;
++    tracing::info!(?days, "set how long records are kept");
++    Ok(Json(days))
++}
++
++#[derive(Debug, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct LegalHoldBody {
++    on: bool,
++    reason: Option<String>,
++}
++
++#[derive(Debug, Serialize)]
++pub struct LegalHoldView {
++    on: bool,
++    reason: Option<String>,
++    #[serde(with = "time::serde::rfc3339::option")]
++    since: Option<OffsetDateTime>,
++}
++
++impl From<Option<LegalHold>> for LegalHoldView {
++    fn from(hold: Option<LegalHold>) -> Self {
++        Self {
++            on: hold.is_some(),
++            since: hold.as_ref().map(|hold| hold.since),
++            reason: hold.map(|hold| hold.reason),
++        }
++    }
++}
++
++pub async fn get_legal_hold(
++    State(state): State<AppState>,
++) -> Result<Json<LegalHoldView>, ApiError> {
++    Ok(Json(state.store().legal_hold().await?.into()))
++}
++
++/// The store checks the reason. It stays out of the log: the audit has it.
++pub async fn put_legal_hold(
++    State(state): State<AppState>,
++    ctx: AuditContext,
++    ApiJson(body): ApiJson<LegalHoldBody>,
++) -> Result<Json<LegalHoldView>, ApiError> {
++    let reason = match (body.on, body.reason) {
++        // None is as good as blank, which the store refuses.
++        (true, reason) => Some(reason.unwrap_or_default()),
++        (false, None) => None,
++        (false, Some(_)) => {
++            return Err(refused("reason", "only with a hold that is on"));
++        }
++    };
++    let hold = state
++        .store()
++        .set_legal_hold(reason.as_deref(), OffsetDateTime::now_utc(), &ctx)
++        .await?;
++    tracing::info!(on = body.on, "set the legal hold");
++    Ok(Json(hold.into()))
++}
++
++fn refused(field: &str, why: &str) -> ApiError {
++    ApiError::Validation(vec![FieldError::new(field, why)])
++}
+diff --git a/crates/sekisho-server/src/api/audited.rs b/crates/sekisho-server/src/api/audited.rs
+index f46f34b..8b14204 100644
+--- a/crates/sekisho-server/src/api/audited.rs
++++ b/crates/sekisho-server/src/api/audited.rs
+@@ -282,20 +282,35 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
+             "key.revoked",
+             "agent_key.revoked",
+             "account.disconnected",
+         ]),
+     ),
+     (
+         "PUT",
+         "/api/v1/sign-in-settings",
+         Events(&["setting.changed"]),
+     ),
++    (
++        "PUT",
++        "/api/v1/log-level",
++        Events(&["audit.log_level_changed"]),
++    ),
++    (
++        "PUT",
++        "/api/v1/audit-retention",
++        Events(&["audit.retention_changed"]),
++    ),
++    (
++        "PUT",
++        "/api/v1/legal-hold",
++        Events(&["audit.legal_hold_changed"]),
++    ),
+     (
+         "PUT",
+         "/api/v1/mcp-settings",
+         Events(&["mcp_settings.updated"]),
+     ),
+     (
+         "PUT",
+         "/api/v1/package-registries",
+         Events(&[
+             "package_registry.created",
+@@ -403,24 +418,24 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
+     ),
+ ];
+ 
+ /// The events no route of [`AUDITED`] writes, and who does.
+ pub const ELSEWHERE: &[(&str, Writer)] = &[
+     ("audit.started", Writer::By("`sekisho serve`, as it starts")),
+     (
+         "audit.records_lost",
+         Writer::By("the audit writer, once it can write again"),
+     ),
+-    ("audit.log_level_changed", Writer::Pending(12)),
+-    ("audit.retention_changed", Writer::Pending(12)),
+-    ("audit.retention_applied", Writer::Pending(12)),
+-    ("audit.legal_hold_changed", Writer::Pending(12)),
++    (
++        "audit.retention_applied",
++        Writer::By("retention, every hour"),
++    ),
+     ("audit.viewed", Writer::Pending(13)),
+     ("audit.exported", Writer::Pending(13)),
+     (
+         "auth.refused",
+         Writer::By("the checks in front of the API, the hooks and `/oauth/*`"),
+     ),
+     (
+         "access.refused",
+         Writer::By("the checks in front of the API, the hooks and Sekisho's MCP server"),
+     ),
+diff --git a/crates/sekisho-server/src/api/mod.rs b/crates/sekisho-server/src/api/mod.rs
+index 0655b29..fcbfd2a 100644
+--- a/crates/sekisho-server/src/api/mod.rs
++++ b/crates/sekisho-server/src/api/mod.rs
+@@ -3,20 +3,21 @@
+ //! `/api/v1/me` routes are for any signed-in person, and those machines
+ //! read (an environment's delivery and files, spend, reference checks) for
+ //! environment keys too; every other `/api/v1`
+ //! route is for admins. JSON fields are snake_case and named like the
+ //! store's validation fields. Money is an exact USD decimal string; times
+ //! are RFC 3339.
+ 
+ mod agent_grants;
+ mod agent_keys;
+ mod agents;
++mod audit_settings;
+ pub mod audited;
+ mod budgets;
+ mod catalog_entries;
+ mod catalog_sources;
+ mod check;
+ mod connections;
+ mod connectors;
+ mod delivery;
+ mod environments;
+ mod gateway;
+@@ -188,20 +189,32 @@ pub(crate) fn router(state: AppState) -> Router {
+         .route("/api/v1/connectors", get(connectors::list))
+         .route(
+             "/api/v1/connectors/{id}",
+             put(connectors::put).delete(connectors::delete),
+         )
+         .route("/api/v1/signing-keys/rotate", post(signing_keys::rotate))
+         .route(
+             "/api/v1/sign-in-settings",
+             get(sign_in_settings::get).put(sign_in_settings::put),
+         )
++        .route(
++            "/api/v1/log-level",
++            get(audit_settings::get_log_level).put(audit_settings::put_log_level),
++        )
++        .route(
++            "/api/v1/audit-retention",
++            get(audit_settings::get_audit_retention).put(audit_settings::put_audit_retention),
++        )
++        .route(
++            "/api/v1/legal-hold",
++            get(audit_settings::get_legal_hold).put(audit_settings::put_legal_hold),
++        )
+         .route(
+             "/api/v1/mcp-settings",
+             get(mcp_settings::get).put(mcp_settings::put),
+         )
+         .route(
+             "/api/v1/package-registries",
+             get(package_registries::get).put(package_registries::put),
+         )
+         .route(
+             "/api/v1/catalog-sources",
+diff --git a/crates/sekisho-server/src/app.rs b/crates/sekisho-server/src/app.rs
+index 5ea0f48..fb56d65 100644
+--- a/crates/sekisho-server/src/app.rs
++++ b/crates/sekisho-server/src/app.rs
+@@ -27,20 +27,21 @@ use sekisho_mcp::McpState;
+ use sekisho_outbound::{Outbound, OwnAddresses};
+ use sekisho_store::audit::AuditWriter;
+ use sekisho_store::{ChangeKind, Store, StoreError};
+ use time::OffsetDateTime;
+ use tokio::sync::watch;
+ use tokio::task::JoinHandle;
+ use tokio_stream::StreamExt;
+ use url::Url;
+ 
+ use crate::catalog::CatalogSettings;
++use crate::log::LogHandle;
+ 
+ /// What the server needs besides the store and the encryption key.
+ #[derive(Clone)]
+ pub struct Settings {
+     /// Only for `/setup`, until the first admin exists.
+     pub bootstrap_token: String,
+     /// Bearer token of the gateway agents.
+     pub gateway_token: String,
+     pub hooks: HookTargets,
+     pub render: RenderOptions,
+@@ -383,20 +384,81 @@ pub fn start_partition_upkeep(store: sekisho_store::Store, every: Duration) -> J
+             if let Err(error) = store
+                 .ensure_partitions(time::OffsetDateTime::now_utc())
+                 .await
+             {
+                 tracing::error!(%error, "making the audit partitions failed");
+             }
+         }
+     })
+ }
+ 
++/// How often what is too old is deleted (D351).
++pub const RETENTION_EVERY: Duration = Duration::from_secs(60 * 60);
++
++/// Deletes the records whose time is over, `every` so often, in a task of its
++/// own. The first run comes one `every` after the start, so that an admin who
++/// restored an old backup can turn a legal hold on first. A failure is logged
++/// and tried again at the next tick.
++pub fn start_retention(store: Store, every: Duration) -> JoinHandle<()> {
++    tokio::spawn(async move {
++        let mut timer = tokio::time::interval(every);
++        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
++        timer.tick().await;
++        loop {
++            timer.tick().await;
++            if let Err(error) = apply_retention(&store).await {
++                tracing::error!(%error, "deleting old records failed");
++            }
++        }
++    })
++}
++
++async fn apply_retention(store: &Store) -> Result<(), StoreError> {
++    let now = store.database_time().await?;
++    let report = store.apply_retention(now).await?;
++    if !report.dropped.is_empty() || report.spend_rows > 0 || report.ids > 0 {
++        tracing::info!(
++            dropped = ?report.dropped,
++            spend_rows = report.spend_rows,
++            ids = report.ids,
++            "deleted old records"
++        );
++    }
++    if !report.busy.is_empty() {
++        tracing::warn!(
++            tables = ?report.busy,
++            "old records stay for now: their tables were in use"
++        );
++    }
++    Ok(())
++}
++
++/// How often the log level an admin set is read, and so how soon every
++/// replica follows (D354).
++pub const LOG_LEVEL_EVERY: Duration = Duration::from_secs(10);
++
++/// Logs at the level an admin set, at once and then as it changes, in a task
++/// of its own. A level that can't be read leaves the one in use.
++pub fn start_log_level(store: Store, handle: LogHandle, every: Duration) -> JoinHandle<()> {
++    tokio::spawn(async move {
++        let mut timer = tokio::time::interval(every);
++        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
++        loop {
++            timer.tick().await;
++            match store.log_level().await {
++                Ok(level) => handle.apply(level),
++                Err(error) => tracing::error!(%error, "reading the log level failed"),
++            }
++        }
++    })
++}
++
+ /// Probes the tools of the MCP servers that are due every `tick` (D339), in a
+ /// task of its own: a server that hangs costs 30 s, which must not delay the
+ /// checks and revocations of [`start_mcp_upkeep`].
+ pub fn start_tool_probes(state: &AppState, tick: Duration) -> JoinHandle<()> {
+     let state = state.clone();
+     tokio::spawn(async move {
+         let mut timer = tokio::time::interval(tick);
+         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+         loop {
+             timer.tick().await;
+diff --git a/crates/sekisho-server/src/lib.rs b/crates/sekisho-server/src/lib.rs
+index 3eba6bb..18f9ac3 100644
+--- a/crates/sekisho-server/src/lib.rs
++++ b/crates/sekisho-server/src/lib.rs
+@@ -1,13 +1,14 @@
+ //! The `sekisho` server: the API for people and admins, sign-in, gateway
+ //! config publishing, agentgateway's hooks and catalog syncs (served by
+ //! `sekisho serve`).
+ 
+ mod api;
+ pub mod app;
+ pub mod auth;
+ pub mod catalog;
+ pub mod config;
++pub mod log;
+ 
+ pub use api::ApiError;
+ #[doc(hidden)]
+ pub use api::audited;
+diff --git a/crates/sekisho-server/src/log.rs b/crates/sekisho-server/src/log.rs
+new file mode 100644
+index 0000000..a5543cd
+--- /dev/null
++++ b/crates/sekisho-server/src/log.rs
+@@ -0,0 +1,101 @@
++//! What Sekisho logs, and how much: at the level `SEKISHO_LOG` names, until
++//! an admin sets another (D354).
++
++use std::sync::{Mutex, PoisonError};
++
++use sekisho_store::LogLevel;
++use tracing::level_filters::LevelFilter;
++use tracing::{Level, Subscriber};
++use tracing_subscriber::filter::Targets;
++use tracing_subscriber::fmt::MakeWriter;
++use tracing_subscriber::layer::SubscriberExt as _;
++use tracing_subscriber::util::SubscriberInitExt as _;
++use tracing_subscriber::{Registry, fmt, reload};
++
++use crate::config::ConfigError;
++
++/// Changes the level while Sekisho runs.
++pub struct LogHandle {
++    levels: reload::Handle<Targets, Registry>,
++    /// The variable's level, for when no admin set one.
++    variable: LogLevel,
++    in_use: Mutex<LogLevel>,
++}
++
++impl LogHandle {
++    /// Logs at `stored`, the level an admin set, or at the variable's when
++    /// there is none.
++    pub fn apply(&self, stored: Option<LogLevel>) {
++        let level = stored.unwrap_or(self.variable);
++        let mut in_use = self.in_use.lock().unwrap_or_else(PoisonError::into_inner);
++        // A reload makes every log line's check anew: only for a change. It
++        // fails only once the subscriber is gone, and the log with it.
++        if *in_use != level && self.levels.reload(targets(level)).is_ok() {
++            *in_use = level;
++        }
++    }
++}
++
++/// Starts the log on standard output, at the level `variable` (the value of
++/// `SEKISHO_LOG`) names: `info` when it is unset or blank.
++pub fn init(variable: Option<&str>) -> Result<LogHandle, ConfigError> {
++    let level = match variable {
++        Some(word) if !word.trim().is_empty() => {
++            LogLevel::parse(word).ok_or_else(|| ConfigError::Invalid {
++                name: "SEKISHO_LOG",
++                reason: "use error, warn, info or debug".to_owned(),
++            })?
++        }
++        _ => LogLevel::Info,
++    };
++    let (subscriber, handle) = subscriber(level, std::io::stdout);
++    subscriber.init();
++    Ok(handle)
++}
++
++/// A log on `writer` at `level`, not yet installed, and what changes it.
++pub fn subscriber<W>(level: LogLevel, writer: W) -> (impl Subscriber + Send + Sync, LogHandle)
++where
++    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
++{
++    // The filter is the whole subscriber's, not the output layer's: a
++    // per-layer filter (`with_filter`) lost some of the hook's lines in the
++    // e2e stack.
++    let (filter, levels) = reload::Layer::new(targets(level));
++    let subscriber = tracing_subscriber::registry()
++        .with(filter)
++        .with(fmt::layer().with_writer(writer));
++    let handle = LogHandle {
++        levels,
++        variable: level,
++        in_use: Mutex::new(level),
++    };
++    (subscriber, handle)
++}
++
++/// Sekisho's own lines and the audit's at `level`. The libraries' never below
++/// `info`: their `debug` lines can hold what a request or an answer does. The
++/// e2e build always shows the hook's `debug` line about each request's
++/// client, which its tests read.
++fn targets(level: LogLevel) -> Targets {
++    let own = filter(level);
++    let levels = Targets::new()
++        .with_default(own.min(LevelFilter::INFO))
++        // A prefix: every `sekisho_*` crate.
++        .with_target("sekisho", own)
++        .with_target("audit", own);
++    if cfg!(feature = "e2e") {
++        levels.with_target(sekisho_hooks::context::LOG_TARGET, Level::DEBUG)
++    } else {
++        levels
++    }
++}
++
++fn filter(level: LogLevel) -> LevelFilter {
++    match level {
++        LogLevel::Error => LevelFilter::ERROR,
++        LogLevel::Warn => LevelFilter::WARN,
++        LogLevel::Info => LevelFilter::INFO,
++        LogLevel::Debug => LevelFilter::DEBUG,
++    }
++}
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index 27c2817..d645ee7 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -17,35 +17,34 @@ use sekisho_hooks::authz::{self, A2aAuthz, HooksState, McpAuthz};
+ use sekisho_hooks::cache::AuthCache;
+ use sekisho_hooks::drain::Drain;
+ use sekisho_hooks::extproc::StreamGuard;
+ use sekisho_hooks::mcp_guard::McpGuard;
+ use sekisho_hooks::ratelimit::{Charger, TALLY_WAIT};
+ use sekisho_hooks::tally::Tallies;
+ use sekisho_outbound::install_crypto;
+ use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
+ use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
+ use sekisho_server::app::{
+-    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, MCP_UPKEEP_EVERY, PARTITION_UPKEEP_EVERY,
+-    SESSION_END_EVERY, register_with_dex, service, start_mcp_upkeep, start_partition_upkeep,
+-    start_publisher, start_session_ends, start_sign_in_upkeep, start_tool_probes,
++    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, LOG_LEVEL_EVERY, MCP_UPKEEP_EVERY,
++    PARTITION_UPKEEP_EVERY, RETENTION_EVERY, SESSION_END_EVERY, register_with_dex, service,
++    start_log_level, start_mcp_upkeep, start_partition_upkeep, start_publisher, start_retention,
++    start_session_ends, start_sign_in_upkeep, start_tool_probes,
+ };
+ use sekisho_server::catalog::sync::start_scheduler;
+ use sekisho_server::config::ServerConfig;
++use sekisho_server::log::{self, LogHandle};
+ use sekisho_store::audit::{AuditWriter, QUEUE_CAPACITY};
+ use sekisho_store::{Store, StoreOptions};
+ use time::OffsetDateTime;
+ use tokio::net::TcpStream;
+ use tokio_stream::StreamExt;
+ use tokio_stream::wrappers::TcpListenerStream;
+-use tracing_subscriber::filter::Targets;
+-use tracing_subscriber::layer::SubscriberExt as _;
+-use tracing_subscriber::util::SubscriberInitExt as _;
+ 
+ #[derive(Parser)]
+ #[command(name = "sekisho", version, about = "Control plane for coding agents")]
+ struct Cli {
+     #[command(subcommand)]
+     command: Command,
+ }
+ 
+ #[derive(Subcommand)]
+ enum Command {
+@@ -844,42 +843,35 @@ async fn agents(command: AgentsCommand) -> Result<(), sekisho_cli::output::CliEr
+                 })
+                 .await
+             }
+             AgentKeysCommand::Suspend(target) => act(KeyAction::Suspend, target).await,
+             AgentKeysCommand::Resume(target) => act(KeyAction::Resume, target).await,
+             AgentKeysCommand::Revoke(target) => act(KeyAction::Revoke, target).await,
+         },
+     }
+ }
+ 
+-/// Logs at `info`. The e2e build also shows the hook's `debug` line about
+-/// each request's client, which its tests read.
+-fn init_logs() {
+-    let levels = Targets::new().with_default(tracing::Level::INFO);
+-    #[cfg(feature = "e2e")]
+-    let levels = levels.with_target(sekisho_hooks::context::LOG_TARGET, tracing::Level::DEBUG);
+-    // The filter is the whole subscriber's, not the output layer's: a
+-    // per-layer filter (`with_filter`) lost some of the hook's lines in the
+-    // e2e stack.
+-    tracing_subscriber::registry()
+-        .with(tracing_subscriber::fmt::layer())
+-        .with(levels)
+-        .init();
+-}
+-
+ async fn run_service(command: Command) -> ExitCode {
+-    init_logs();
++    let level = std::env::var_os("SEKISHO_LOG").map(|value| value.to_string_lossy().into_owned());
++    let log = match log::init(level.as_deref()) {
++        Ok(log) => log,
++        Err(error) => {
++            // There is no log yet.
++            eprintln!("error: {error}");
++            return ExitCode::FAILURE;
++        }
++    };
+     // rustls' crypto for what Sekisho fetches itself: ring, not aws-lc-rs
+     // (D178).
+     install_crypto();
+     let result = match command {
+-        Command::Serve => serve().await,
++        Command::Serve => serve(log).await,
+         Command::Migrate => migrate().await,
+         Command::AdminLink { email } => admin_link(&email).await,
+         Command::GatewayAgent {
+             server,
+             config_path,
+         } => gateway_agent(server, config_path).await,
+         Command::Login { .. }
+         | Command::Logout
+         | Command::Token { .. }
+         | Command::Mcp { .. }
+@@ -896,46 +888,48 @@ async fn run_service(command: Command) -> ExitCode {
+     };
+     match result {
+         Ok(()) => ExitCode::SUCCESS,
+         Err(error) => {
+             tracing::error!("{error:#}");
+             ExitCode::FAILURE
+         }
+     }
+ }
+ 
+-async fn serve() -> anyhow::Result<()> {
++async fn serve(log: LogHandle) -> anyhow::Result<()> {
+     let mut config = ServerConfig::from_env()?;
+     let store = Store::connect(
+         &config.database_url,
+         StoreOptions {
+             max_connections: config.database_max_connections,
+         },
+     )
+     .await
+     .context("connecting to SEKISHO_DATABASE_URL")?;
++    start_log_level(store.clone(), log, LOG_LEVEL_EVERY);
+     // An A2A agent at Sekisho's own address has no interface (D265).
+     let store = store.with_own_addresses(sekisho_server::app::own_addresses(&config.settings));
+ 
+     // The audit tables take no record without this month's partition: refuse
+     // to start with the database's error rather than lose records later.
+     store
+         .ensure_partitions(OffsetDateTime::now_utc())
+         .await
+         .context("making the audit partitions")?;
+     // Quarantines and liftings from before the audit recorded them, once per
+     // install (D378).
+     store
+         .backfill_quarantines()
+         .await
+         .context("recording earlier quarantines in the audit")?;
+     start_partition_upkeep(store.clone(), PARTITION_UPKEEP_EVERY);
++    start_retention(store.clone(), RETENTION_EVERY);
+     let (audit, audit_task) = AuditWriter::start(store.clone(), QUEUE_CAPACITY);
+ 
+     // A key signs from the start, before any replica answers a sign-in.
+     store
+         .rotate_signing_key(
+             &config.secret_box,
+             OffsetDateTime::now_utc(),
+             false,
+             &sekisho_core::audit::AuditContext::system(),
+         )
+diff --git a/crates/sekisho-store/src/audit/change.rs b/crates/sekisho-store/src/audit/change.rs
+index b03c750..5fdb889 100644
+--- a/crates/sekisho-store/src/audit/change.rs
++++ b/crates/sekisho-store/src/audit/change.rs
+@@ -29,20 +29,21 @@ use sqlx::PgConnection;
+ use time::OffsetDateTime;
+ use time::format_description::well_known::Rfc3339;
+ use uuid::Uuid;
+ 
+ use crate::Result;
+ use crate::agents::Agent;
+ use crate::audit::record;
+ use crate::budgets::{Budget, BudgetScope};
+ use crate::catalog::{EntryKey, Source};
+ use crate::environments::{EnvEntry, Environment};
++use crate::install::{LegalHold, LogLevel, Retention};
+ use crate::key_limits::LimitsView;
+ use crate::keys::EnvKey;
+ use crate::models::Model;
+ use crate::oauth_clients::McpSettings;
+ use crate::providers::{Provider, ProviderOptions};
+ use crate::tool_grants::{Grant, GrantState};
+ use crate::users::User;
+ 
+ /// The record of a change to `target`. `before` is `None` for what was made,
+ /// `after` for what is gone.
+@@ -742,20 +743,70 @@ impl From<&McpSettings> for McpSettingsRecord {
+         }
+     }
+ }
+ 
+ /// How long sessions last.
+ #[derive(Clone, Debug, Serialize)]
+ pub struct SignInSettingsRecord {
+     pub session_lifetime_hours: i64,
+ }
+ 
++/// The log level an admin set; null when none is stored.
++#[derive(Clone, Debug, Serialize)]
++pub struct LogLevelRecord {
++    log_level: Option<&'static str>,
++}
++
++impl LogLevelRecord {
++    pub(crate) fn new(level: Option<LogLevel>) -> Self {
++        Self {
++            log_level: level.map(LogLevel::as_str),
++        }
++    }
++}
++
++/// How many days each class of records is kept.
++#[derive(Clone, Debug, Serialize)]
++pub struct RetentionRecord {
++    security_days: i64,
++    usage_days: i64,
++    spend_days: i64,
++}
++
++impl From<&Retention> for RetentionRecord {
++    fn from(days: &Retention) -> Self {
++        Self {
++            security_days: days.security_days,
++            usage_days: days.usage_days,
++            spend_days: days.spend_days,
++        }
++    }
++}
++
++/// The legal hold, and why and since when it is on.
++#[derive(Clone, Debug, Serialize)]
++pub struct LegalHoldRecord {
++    on: bool,
++    reason: Option<String>,
++    since: Option<String>,
++}
++
++impl From<Option<&LegalHold>> for LegalHoldRecord {
++    fn from(hold: Option<&LegalHold>) -> Self {
++        Self {
++            on: hold.is_some(),
++            reason: hold.map(|hold| hold.reason.clone()),
++            since: hold.map(|hold| at(hold.since)),
++        }
++    }
++}
++
+ /// The OAuth client an admin gave for an MCP server, without its secret.
+ #[derive(Clone, Debug, Serialize)]
+ pub struct McpClientRecord {
+     server: String,
+     issuer: String,
+     client_id: String,
+ }
+ 
+ impl McpClientRecord {
+     pub(crate) fn new(server: &EntryKey, issuer: &str, client_id: &str) -> Self {
+diff --git a/crates/sekisho-store/src/audit/mod.rs b/crates/sekisho-store/src/audit/mod.rs
+index 6d54709..602dfe6 100644
+--- a/crates/sekisho-store/src/audit/mod.rs
++++ b/crates/sekisho-store/src/audit/mod.rs
+@@ -5,37 +5,40 @@
+ //!
+ //! - [`record`] writes inside the caller's transaction: an admin change or an
+ //!   account event commits, or is rolled back, with the change itself
+ //!   (D358). It never goes through the queue.
+ //! - [`AuditWriter`] takes the records of the hooks, which have no
+ //!   transaction to share and must not wait for the database: a bounded
+ //!   queue, batches, retries for 30 s, and a count of what was lost, itself
+ //!   recorded once the database is back. MCP tool calls and agent calls
+ //!   ([`ToolCall`]) go through it too.
+ //!
+-//! Nothing here updates or deletes a row. The tables refuse it (migration
+-//! 0026), and retention drops whole monthly partitions.
++//! Nothing here updates or deletes a row of these tables. They refuse it
++//! (migration 0026), and [`Store::apply_retention`](crate::Store::apply_retention)
++//! drops whole monthly partitions once their class's days are over.
+ 
+ mod backfill;
+ mod calls;
+ pub mod change;
+ mod partitions;
++mod retention;
+ mod writer;
+ 
+ use sekisho_core::audit::{AuditEvent, USER_AGENT_MAX, cut};
+ use sekisho_core::semconv::SCHEMA_VERSION;
+ use serde_json::Value;
+ use sqlx::{PgConnection, Postgres, QueryBuilder};
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+ 
+ pub use calls::{CallKind, ToolCall, mcp_outcome};
++pub use retention::RetentionReport;
+ pub use writer::{AuditWriter, QUEUE_CAPACITY, WriterOptions};
+ 
+ use crate::Result;
+ 
+ /// The largest `details`, as JSON text. The column holds 8 KiB, which JSON
+ /// text of about half the size stays under.
+ const DETAILS_MAX_BYTES: usize = 4096;
+ 
+ /// The largest `before` or `after`, as JSON text. The records of [`change`]
+ /// cut their lists and stay below it.
+diff --git a/crates/sekisho-store/src/audit/partitions.rs b/crates/sekisho-store/src/audit/partitions.rs
+index e123cce..c711a4d 100644
+--- a/crates/sekisho-store/src/audit/partitions.rs
++++ b/crates/sekisho-store/src/audit/partitions.rs
+@@ -4,20 +4,23 @@
+ //! UTC, and has no default partition: a record whose month has none fails to
+ //! insert instead of landing in a catch-all that retention could never drop.
+ //! So the server makes the current month's partition and two ahead before it
+ //! listens and then every day, and `migrate` does the same.
+ //!
+ //! A partition is made as a table of its own (`CREATE TABLE ... (LIKE parent
+ //! INCLUDING ALL)`) and then attached. `CREATE TABLE ... PARTITION OF` takes
+ //! ACCESS EXCLUSIVE on the parent and holds every insert behind it for as
+ //! long as it waits for a lock; `ATTACH PARTITION` takes only SHARE UPDATE
+ //! EXCLUSIVE on the parent, which inserts don't conflict with.
++//!
++//! One leaves by a plain `DROP TABLE` ([`super::retention`]), never detached
++//! first: its month is read back from its name ([`partition_month`]).
+ 
+ use time::{Date, Month, OffsetDateTime, UtcOffset};
+ 
+ use crate::{Result, Store};
+ 
+ /// The tables partitioned by month, as `ensure_partitions` knows them.
+ pub(crate) const PARTITIONED: &[&str] = &["audit_events", "tool_calls", "model_calls"];
+ 
+ /// How many months are made ahead of the current one.
+ const MONTHS_AHEAD: u8 = 2;
+@@ -111,27 +114,39 @@ impl Store {
+             .fetch_one(&self.pool)
+             .await?)
+     }
+ }
+ 
+ /// `audit_events_y2026m12`.
+ pub(crate) fn partition_name(table: &str, month: Date) -> String {
+     format!("{table}_y{}m{:02}", month.year(), u8::from(month.month()))
+ }
+ 
++/// The first day of the month a partition of `table` is for: the inverse of
++/// [`partition_name`]. `None` for any name that one doesn't make.
++pub(crate) fn partition_month(table: &str, name: &str) -> Option<Date> {
++    let (year, month) = name
++        .strip_prefix(table)?
++        .strip_prefix("_y")?
++        .split_once('m')?;
++    let month = Month::try_from(month.parse::<u8>().ok()?).ok()?;
++    let month = Date::from_calendar_date(year.parse().ok()?, month, 1).ok()?;
++    (partition_name(table, month) == name).then_some(month)
++}
++
+ /// The first day of the UTC month `at` falls in.
+ fn month_start(at: OffsetDateTime) -> Date {
+     let at = at.to_offset(UtcOffset::UTC);
+     Date::from_calendar_date(at.year(), at.month(), 1).expect("the first of a month exists")
+ }
+ 
+-fn next_month(month: Date) -> Date {
++pub(crate) fn next_month(month: Date) -> Date {
+     let (year, next) = match month.month() {
+         Month::December => (month.year() + 1, Month::January),
+         other => (month.year(), other.next()),
+     };
+     Date::from_calendar_date(year, next, 1).expect("the first of a month exists")
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -143,19 +158,44 @@ mod tests {
+         assert_eq!(
+             partition_name("audit_events", december),
+             "audit_events_y2026m12"
+         );
+         assert_eq!(
+             partition_name("audit_events", next_month(december)),
+             "audit_events_y2027m01"
+         );
+     }
+ 
++    #[test]
++    fn a_name_gives_its_month_back() {
++        let mut month = Date::from_calendar_date(2024, Month::October, 1).unwrap();
++        for _ in 0..15 {
++            let name = partition_name("tool_calls", month);
++            assert_eq!(partition_month("tool_calls", &name), Some(month), "{name}");
++            assert_eq!(partition_month("model_calls", &name), None);
++            month = next_month(month);
++        }
++        for other in [
++            "tool_calls",
++            "tool_calls_archive",
++            "tool_calls_y2024",
++            "tool_calls_y2024m",
++            "tool_calls_y2024m1",
++            "tool_calls_y2024m00",
++            "tool_calls_y2024m13",
++            "tool_calls_y+2024m01",
++            "tool_calls_y2024m01_old",
++            "tool_calls_y2024m01; drop table users",
++        ] {
++            assert_eq!(partition_month("tool_calls", other), None, "{other}");
++        }
++    }
++
+     #[test]
+     fn a_month_starts_in_utc_whatever_the_offset() {
+         // 2027-01-01 01:00 in +02:00 is still December 31 in UTC.
+         let at = OffsetDateTime::from_unix_timestamp(1_798_761_600 - 3600)
+             .unwrap()
+             .to_offset(UtcOffset::from_hms(2, 0, 0).unwrap());
+         assert_eq!(month_start(at).month(), Month::December);
+     }
+ }
+diff --git a/crates/sekisho-store/src/audit/retention.rs b/crates/sekisho-store/src/audit/retention.rs
+new file mode 100644
+index 0000000..c60510b
+--- /dev/null
++++ b/crates/sekisho-store/src/audit/retention.rs
+@@ -0,0 +1,275 @@
++//! Deletes the records whose time is over, by class (D351): `audit_events`
++//! after the security days, `tool_calls` and `model_calls` after the usage
++//! days, `spend_daily` after the spend days.
++//!
++//! The monthly tables lose whole partitions, each in one short transaction:
++//! `DROP TABLE` together with the record that it went. The drop takes ACCESS
++//! EXCLUSIVE on the parent too, so inserts wait behind it; it gives up after
++//! [`LOCK_WAIT`] and leaves the table for the next run. (`DETACH ...
++//! CONCURRENTLY` wouldn't hold them up, but can't run in a transaction, so not
++//! with its record.)
++//!
++//! **A legal hold stops everything here.** Each deletion of a record first
++//! takes the lock that turning a hold on takes, and only then reads the hold
++//! and the days: once the hold is saved, no record goes. A setting that can't
++//! be read is an error, and deletes nothing.
++
++use sekisho_core::audit::{Actor, AuditEvent, Outcome, Target};
++use serde_json::{Value, json};
++use sqlx::{PgConnection, Postgres, Transaction};
++use time::{Date, Duration, OffsetDateTime, UtcOffset};
++
++use crate::audit::partitions::{next_month, partition_month};
++use crate::audit::record;
++use crate::error::bad_column;
++use crate::install::{Retention, audit_retention_in, legal_hold_in, lock_settings};
++use crate::{Result, Store, StoreError};
++
++/// How long a deletion waits for each lock, and so holds inserts up.
++const LOCK_WAIT: &str = "set local lock_timeout = '1s'";
++
++const SPEND_DAILY: &str = "spend_daily";
++
++/// Which of the settings says how long a table keeps its records.
++type DaysOf = fn(&Retention) -> i64;
++
++/// The tables with a partition a month, in the order they are looked at.
++const MONTHLY: [(&str, DaysOf); 3] = [
++    ("audit_events", |days| days.security_days),
++    ("tool_calls", |days| days.usage_days),
++    ("model_calls", |days| days.usage_days),
++];
++
++/// What one run of [`Store::apply_retention`] did.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct RetentionReport {
++    /// A legal hold is on: the run stopped where it saw it.
++    pub held: bool,
++    /// The partitions dropped, by name.
++    pub dropped: Vec<String>,
++    /// How many of the daily totals' rows were deleted.
++    pub spend_rows: u64,
++    /// How many request IDs of model calls were deleted.
++    pub ids: u64,
++    /// The tables that were in use, and so are left for the next run.
++    pub busy: Vec<&'static str>,
++}
++
++/// What came of one deletion.
++enum Deletion {
++    /// This many rows or partitions went.
++    Done(u64),
++    Held,
++}
++
++impl Store {
++    /// The database's own time. What is old enough to go is decided by it,
++    /// since a host whose clock is years ahead would delete everything.
++    pub async fn database_time(&self) -> Result<OffsetDateTime> {
++        Ok(sqlx::query_scalar("select clock_timestamp()")
++            .fetch_one(&self.pool)
++            .await?)
++    }
++
++    /// Deletes what is older at `now` (the database's time) than its class's
++    /// days, unless a legal hold is on. Safe to run at once on several
++    /// replicas, and to break off: the next run does the rest.
++    pub async fn apply_retention(&self, now: OffsetDateTime) -> Result<RetentionReport> {
++        let mut report = RetentionReport::default();
++        let mut conn = self.pool.acquire().await?;
++        if legal_hold_in(&mut conn).await?.is_some() {
++            report.held = true;
++            return Ok(report);
++        }
++        let days = audit_retention_in(&mut conn).await?;
++        drop(conn);
++
++        for (table, days_of) in MONTHLY {
++            for (name, month) in self.attached(table).await? {
++                if !is_due(month, days_of(&days), now) {
++                    break;
++                }
++                match self.drop_month(table, days_of, &name, month, now).await {
++                    Ok(Deletion::Done(0)) => {}
++                    Ok(Deletion::Done(_)) => report.dropped.push(name),
++                    Ok(Deletion::Held) => {
++                        report.held = true;
++                        return Ok(report);
++                    }
++                    Err(error) if in_use(&error) => {
++                        report.busy.push(table);
++                        break;
++                    }
++                    Err(error) => return Err(error),
++                }
++            }
++        }
++
++        match self.delete_totals(now).await {
++            Ok(Deletion::Done(rows)) => report.spend_rows = rows,
++            Ok(Deletion::Held) => {
++                report.held = true;
++                return Ok(report);
++            }
++            Err(error) if in_use(&error) => report.busy.push(SPEND_DAILY),
++            Err(error) => return Err(error),
++        }
++
++        report.ids = self.delete_ids().await?;
++        Ok(report)
++    }
++
++    /// The partitions attached to `table` and their months, oldest first. One
++    /// whose name says no month is an error: Sekisho didn't make it.
++    async fn attached(&self, table: &str) -> Result<Vec<(String, Date)>> {
++        let names: Vec<String> = sqlx::query_scalar(
++            "select c.relname::text from pg_inherits i \
++             join pg_class c on c.oid = i.inhrelid \
++             join pg_class p on p.oid = i.inhparent \
++             where p.relname = $1 and p.relnamespace = current_schema()::regnamespace",
++        )
++        .bind(table)
++        .fetch_all(&self.pool)
++        .await?;
++        let mut months = Vec::with_capacity(names.len());
++        for name in names {
++            let month = partition_month(table, &name)
++                .ok_or_else(|| bad_column("name of a partition", &name))?;
++            months.push((name, month));
++        }
++        months.sort_by_key(|(_, month)| *month);
++        Ok(months)
++    }
++
++    /// A transaction to delete records in, with the days as they are now;
++    /// `None` when a legal hold is on. No hold can be turned on until it ends.
++    async fn deleting(&self) -> Result<Option<(Transaction<'static, Postgres>, Retention)>> {
++        let mut tx = self.pool.begin().await?;
++        sqlx::query(LOCK_WAIT).execute(&mut *tx).await?;
++        lock_settings(&mut tx).await?;
++        if legal_hold_in(&mut tx).await?.is_some() {
++            return Ok(None);
++        }
++        let days = audit_retention_in(&mut tx).await?;
++        Ok(Some((tx, days)))
++    }
++
++    /// Drops the partition `name` of `table`, and records it. `Done(0)` when
++    /// another replica already did, or the days were raised meanwhile.
++    async fn drop_month(
++        &self,
++        table: &'static str,
++        days_of: DaysOf,
++        name: &str,
++        month: Date,
++        now: OffsetDateTime,
++    ) -> Result<Deletion> {
++        let Some((mut tx, days)) = self.deleting().await? else {
++            return Ok(Deletion::Held);
++        };
++        let days = days_of(&days);
++        if !is_due(month, days, now) || !is_attached(&mut tx, table, name).await? {
++            return Ok(Deletion::Done(0));
++        }
++        // The name is one `partition_name` makes: `partition_month` checked.
++        sqlx::query(sqlx::AssertSqlSafe(format!("drop table {name}")))
++            .execute(&mut *tx)
++            .await?;
++        let month = format!("{}-{:02}", month.year(), u8::from(month.month()));
++        let details = json!({ "month": month, "days": days });
++        record_applied(&mut tx, table, details, now).await?;
++        tx.commit().await?;
++        Ok(Deletion::Done(1))
++    }
++
++    /// Deletes the daily totals of the days before the one `now` is that many
++    /// days after, and records it when one went.
++    async fn delete_totals(&self, now: OffsetDateTime) -> Result<Deletion> {
++        let Some((mut tx, days)) = self.deleting().await? else {
++            return Ok(Deletion::Held);
++        };
++        let days = days.spend_days;
++        let before = (now - Duration::days(days))
++            .to_offset(UtcOffset::UTC)
++            .date();
++        let rows = sqlx::query("delete from spend_daily where day < $1")
++            .bind(before)
++            .execute(&mut *tx)
++            .await?
++            .rows_affected();
++        if rows > 0 {
++            let details = json!({ "before": before.to_string(), "days": days, "rows": rows });
++            record_applied(&mut tx, SPEND_DAILY, details, now).await?;
++            tx.commit().await?;
++        }
++        Ok(Deletion::Done(rows))
++    }
++
++    /// Deletes the request IDs of model calls older than every month of
++    /// `model_calls` there is, so an ID never goes before its call. Until
++    /// then it stops a repeat from being charged. Not recorded: an ID is no
++    /// record, and its call's month was.
++    async fn delete_ids(&self) -> Result<u64> {
++        let months = self.attached("model_calls").await?;
++        let Some((_, oldest)) = months.first() else {
++            return Ok(0);
++        };
++        // The hold is only looked at, without its lock: an ID is no record.
++        Ok(sqlx::query(
++            "delete from model_call_ids where occurred_at < $1 \
++             and not exists (select from install_settings where name = 'legal_hold')",
++        )
++        .bind(oldest.midnight().assume_utc())
++        .execute(&self.pool)
++        .await?
++        .rows_affected())
++    }
++}
++
++/// Whether every record of `month` is at least `days` old at `now`.
++fn is_due(month: Date, days: i64, now: OffsetDateTime) -> bool {
++    next_month(month).midnight().assume_utc() <= now - Duration::days(days)
++}
++
++/// Whether `name` is still a partition of `table`.
++async fn is_attached(conn: &mut PgConnection, table: &str, name: &str) -> Result<bool> {
++    Ok(sqlx::query_scalar(
++        "select exists (select 1 from pg_inherits i \
++         join pg_class c on c.oid = i.inhrelid \
++         join pg_class p on p.oid = i.inhparent \
++         where p.relname = $1 and p.relnamespace = current_schema()::regnamespace \
++         and c.relname = $2 and c.relnamespace = p.relnamespace)",
++    )
++    .bind(table)
++    .bind(name)
++    .fetch_one(conn)
++    .await?)
++}
++
++async fn record_applied(
++    conn: &mut PgConnection,
++    table: &str,
++    details: Value,
++    now: OffsetDateTime,
++) -> Result<()> {
++    let event = AuditEvent::new(
++        "audit.retention_applied",
++        Outcome::Success,
++        Actor::system(),
++        now,
++    )
++    .with_target(Target {
++        kind: "table",
++        id: None,
++        name: Some(table.to_owned()),
++    })
++    .with_details(details);
++    record(conn, &event).await?;
++    Ok(())
++}
++
++/// Whether `error` says that a lock wasn't had in time.
++fn in_use(error: &StoreError) -> bool {
++    matches!(error, StoreError::Db(sqlx::Error::Database(d))
++        if d.code().as_deref() == Some("55P03"))
++}
+diff --git a/crates/sekisho-store/src/install.rs b/crates/sekisho-store/src/install.rs
+index 556242d..4785b72 100644
+--- a/crates/sekisho-store/src/install.rs
++++ b/crates/sekisho-store/src/install.rs
+@@ -1,31 +1,38 @@
+ //! Values made once per install.
+ 
+ use sekisho_core::audit::{AuditContext, Target};
+ use sekisho_core::keys::{hash_secret, random_secret};
+ use sekisho_core::secret_box::SecretBox;
+ use sekisho_core::subject_token::SubjectKey;
++use serde::{Deserialize, Serialize};
+ use sqlx::PgConnection;
+ use time::OffsetDateTime;
++use time::format_description::well_known::Rfc3339;
+ 
+-use crate::audit::change::{PackageRegistryRecord, SignInSettingsRecord, record_change};
+-use crate::error::{FieldError, bad_column};
++use crate::audit::change::{
++    LegalHoldRecord, LogLevelRecord, PackageRegistryRecord, RetentionRecord, SignInSettingsRecord,
++    at, record_change,
++};
++use crate::error::{FieldError, bad_column, check};
+ use crate::notify::{ChangeKind, notify};
+ use crate::{Result, Store, StoreError};
+ 
+ const SETUP_COMPLETED: &str = "setup_completed";
+ const DEX_CLIENT_SECRET: &str = "dex_client_secret";
+ 
+ /// `pg_advisory_xact_lock` key that changes to install-wide settings take, one
+ /// at a time: the package registries, the MCP settings, how long sessions
+-/// last and the container registries' credentials. One never set has no row to
+-/// lock.
++/// last, the log level, how long records are kept, the legal hold and the
++/// container registries' credentials. One never set has no row to lock. Each
++/// deletion of old records takes it too, so that no hold is turned on while
++/// it runs.
+ const SETTINGS_LOCK: i64 = 0x5e4b_a0d2;
+ 
+ /// Holds every other change to install-wide settings until the transaction
+ /// ends, so that a record's `before` is what the change replaces.
+ pub(crate) async fn lock_settings(conn: &mut PgConnection) -> Result<()> {
+     sqlx::query("select pg_advisory_xact_lock($1)")
+         .bind(SETTINGS_LOCK)
+         .execute(conn)
+         .await?;
+     Ok(())
+@@ -188,20 +195,346 @@ impl Store {
+             Some(&state(before)),
+             Some(&state(hours)),
+             now,
+         )
+         .await?;
+         tx.commit().await?;
+         Ok(())
+     }
+ }
+ 
++/// One setting's value, on the caller's connection.
++async fn setting_in(conn: &mut PgConnection, name: &str) -> Result<Option<Vec<u8>>> {
++    Ok(
++        sqlx::query_scalar("select value from install_settings where name = $1")
++            .bind(name)
++            .fetch_optional(conn)
++            .await?,
++    )
++}
++
++/// Writes one setting's value, or deletes its row for `None`.
++async fn write_setting(
++    conn: &mut PgConnection,
++    name: &str,
++    value: Option<&[u8]>,
++    now: OffsetDateTime,
++) -> Result<()> {
++    let query = match value {
++        Some(value) => sqlx::query(
++            "insert into install_settings (name, value, updated_at) values ($1, $2, $3) \
++             on conflict (name) \
++             do update set value = excluded.value, updated_at = excluded.updated_at",
++        )
++        .bind(name)
++        .bind(value)
++        .bind(now),
++        None => sqlx::query("delete from install_settings where name = $1").bind(name),
++    };
++    query.execute(conn).await?;
++    Ok(())
++}
++
++/// The setting `name` as a record's target.
++fn setting_target(name: &str) -> Target {
++    Target {
++        kind: "setting",
++        id: None,
++        name: Some(name.to_owned()),
++    }
++}
++
++const LOG_LEVEL: &str = "log_level";
++
++/// How much Sekisho logs, from least to most (D354).
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub enum LogLevel {
++    Error,
++    Warn,
++    Info,
++    Debug,
++}
++
++impl LogLevel {
++    pub fn as_str(self) -> &'static str {
++        match self {
++            LogLevel::Error => "error",
++            LogLevel::Warn => "warn",
++            LogLevel::Info => "info",
++            LogLevel::Debug => "debug",
++        }
++    }
++
++    /// Exactly one of the four words: a mistyped one must not pass for a
++    /// filter that hides everything.
++    pub fn parse(word: &str) -> Option<Self> {
++        [Self::Error, Self::Warn, Self::Info, Self::Debug]
++            .into_iter()
++            .find(|level| level.as_str() == word)
++    }
++}
++
++async fn log_level_in(conn: &mut PgConnection) -> Result<Option<LogLevel>> {
++    let Some(value) = setting_in(conn, LOG_LEVEL).await? else {
++        return Ok(None);
++    };
++    std::str::from_utf8(&value)
++        .ok()
++        .and_then(LogLevel::parse)
++        .map(Some)
++        .ok_or_else(|| bad_column(LOG_LEVEL, "not a level"))
++}
++
++impl Store {
++    /// The level an admin set, which wins over `SEKISHO_LOG` on every
++    /// replica; `None` when none is stored.
++    pub async fn log_level(&self) -> Result<Option<LogLevel>> {
++        let mut conn = self.pool.acquire().await?;
++        log_level_in(&mut conn).await
++    }
++
++    /// Sets it, or goes back to `SEKISHO_LOG` for `None`. The same again
++    /// isn't written or recorded.
++    pub async fn set_log_level(
++        &self,
++        level: Option<LogLevel>,
++        now: OffsetDateTime,
++        ctx: &AuditContext,
++    ) -> Result<()> {
++        let mut tx = self.pool.begin().await?;
++        lock_settings(&mut tx).await?;
++        let before = log_level_in(&mut tx).await?;
++        if before == level {
++            return Ok(());
++        }
++        let value = level.map(|level| level.as_str().as_bytes());
++        write_setting(&mut tx, LOG_LEVEL, value, now).await?;
++        record_change(
++            &mut tx,
++            ctx,
++            "audit.log_level_changed",
++            setting_target(LOG_LEVEL),
++            Some(&LogLevelRecord::new(before)),
++            Some(&LogLevelRecord::new(level)),
++            now,
++        )
++        .await?;
++        tx.commit().await?;
++        Ok(())
++    }
++}
++
++const AUDIT_RETENTION: &str = "audit_retention";
++
++/// How many days each class of records is kept (D351): `security_days` for
++/// `audit_events`, `usage_days` for `model_calls` and `tool_calls`,
++/// `spend_days` for `spend_daily`.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Retention {
++    pub security_days: i64,
++    pub usage_days: i64,
++    pub spend_days: i64,
++}
++
++impl Default for Retention {
++    fn default() -> Self {
++        Self {
++            security_days: 365,
++            usage_days: 90,
++            spend_days: 400,
++        }
++    }
++}
++
++impl Retention {
++    /// The fields out of bounds, each with what is wrong.
++    fn errors(&self) -> Vec<FieldError> {
++        // The 30 must stay far above `FALLBACK_MAX` (24 h, in
++        // `sekisho_hooks::ratelimit`): for that long after a model call, its
++        // charge can come again, and only the call's ID, which goes with the
++        // usage records, stops it from being charged twice.
++        [
++            ("security_days", self.security_days, 90, 3650),
++            ("usage_days", self.usage_days, 30, 730),
++            ("spend_days", self.spend_days, 90, 3650),
++        ]
++        .into_iter()
++        .filter(|(_, days, least, most)| !(least..=most).contains(&days))
++        .map(|(field, _, least, most)| {
++            FieldError::new(field, format!("must be from {least} to {most}"))
++        })
++        .collect()
++    }
++}
++
++/// Reads the setting on the caller's connection. A value that can't be read,
++/// or is out of bounds, is an error, so that nothing is deleted by it.
++pub(crate) async fn audit_retention_in(conn: &mut PgConnection) -> Result<Retention> {
++    let Some(value) = setting_in(conn, AUDIT_RETENTION).await? else {
++        return Ok(Retention::default());
++    };
++    serde_json::from_slice(&value)
++        .ok()
++        .filter(|days: &Retention| days.errors().is_empty())
++        .ok_or_else(|| bad_column(AUDIT_RETENTION, "not three numbers of days in bounds"))
++}
++
++impl Store {
++    pub async fn audit_retention(&self) -> Result<Retention> {
++        let mut conn = self.pool.acquire().await?;
++        audit_retention_in(&mut conn).await
++    }
++
++    /// Sets it from the next run of [`Store::apply_retention`] on. The same
++    /// again isn't written or recorded.
++    pub async fn set_audit_retention(
++        &self,
++        days: &Retention,
++        now: OffsetDateTime,
++        ctx: &AuditContext,
++    ) -> Result<()> {
++        check(days.errors())?;
++        let mut tx = self.pool.begin().await?;
++        lock_settings(&mut tx).await?;
++        let before = audit_retention_in(&mut tx).await?;
++        if before == *days {
++            return Ok(());
++        }
++        let value = json(AUDIT_RETENTION, days)?;
++        write_setting(&mut tx, AUDIT_RETENTION, Some(&value), now).await?;
++        record_change(
++            &mut tx,
++            ctx,
++            "audit.retention_changed",
++            setting_target(AUDIT_RETENTION),
++            Some(&RetentionRecord::from(&before)),
++            Some(&RetentionRecord::from(days)),
++            now,
++        )
++        .await?;
++        tx.commit().await?;
++        Ok(())
++    }
++}
++
++/// `value` as it is stored.
++fn json<T: Serialize>(name: &str, value: &T) -> Result<Vec<u8>> {
++    serde_json::to_vec(value).map_err(|_| bad_column(name, "not JSON"))
++}
++
++const LEGAL_HOLD: &str = "legal_hold";
++
++/// The longest reason for a hold, in characters.
++const HOLD_REASON_MAX: usize = 500;
++
++/// While there is one, no old record is deleted (D351).
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct LegalHold {
++    pub reason: String,
++    pub since: OffsetDateTime,
++}
++
++/// A [`LegalHold`] as its row holds it.
++#[derive(Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++struct StoredHold {
++    reason: String,
++    /// RFC 3339.
++    since: String,
++}
++
++/// Reads the hold on the caller's connection. It is on while its row is
++/// there; one that can't be read is an error, never "off".
++pub(crate) async fn legal_hold_in(conn: &mut PgConnection) -> Result<Option<LegalHold>> {
++    let Some(value) = setting_in(conn, LEGAL_HOLD).await? else {
++        return Ok(None);
++    };
++    let bad = || bad_column(LEGAL_HOLD, "not a reason and a time");
++    let stored: StoredHold = serde_json::from_slice(&value).map_err(|_| bad())?;
++    Ok(Some(LegalHold {
++        since: OffsetDateTime::parse(&stored.since, &Rfc3339).map_err(|_| bad())?,
++        reason: stored.reason,
++    }))
++}
++
++/// A reason as it is kept: trimmed, on one line and not too long.
++fn check_reason(reason: &str) -> Result<String> {
++    let reason = reason.trim();
++    let refuse = |why: String| Err(StoreError::Validation(vec![FieldError::new("reason", why)]));
++    if reason.is_empty() {
++        return refuse("say why the hold is on".to_owned());
++    }
++    if reason.chars().count() > HOLD_REASON_MAX {
++        return refuse(format!("use at most {HOLD_REASON_MAX} characters"));
++    }
++    if reason.chars().any(char::is_control) {
++        return refuse("must not contain control characters".to_owned());
++    }
++    Ok(reason.to_owned())
++}
++
++impl Store {
++    pub async fn legal_hold(&self) -> Result<Option<LegalHold>> {
++        let mut conn = self.pool.acquire().await?;
++        legal_hold_in(&mut conn).await
++    }
++
++    /// Turns the hold on for `reason`, or changes the reason of the one that
++    /// is on, which keeps its `since`; `None` turns it off. Returns the hold
++    /// as it is now. The same again isn't written or recorded.
++    ///
++    /// It waits for a deletion under way, so once this returns with a hold,
++    /// no record goes.
++    pub async fn set_legal_hold(
++        &self,
++        reason: Option<&str>,
++        now: OffsetDateTime,
++        ctx: &AuditContext,
++    ) -> Result<Option<LegalHold>> {
++        let reason = reason.map(check_reason).transpose()?;
++        let mut tx = self.pool.begin().await?;
++        lock_settings(&mut tx).await?;
++        let before = legal_hold_in(&mut tx).await?;
++        let after = reason.map(|reason| LegalHold {
++            reason,
++            since: before.as_ref().map_or(now, |hold| hold.since),
++        });
++        if before == after {
++            return Ok(after);
++        }
++        let value = after
++            .as_ref()
++            .map(|hold| {
++                let stored = StoredHold {
++                    reason: hold.reason.clone(),
++                    since: at(hold.since),
++                };
++                json(LEGAL_HOLD, &stored)
++            })
++            .transpose()?;
++        write_setting(&mut tx, LEGAL_HOLD, value.as_deref(), now).await?;
++        record_change(
++            &mut tx,
++            ctx,
++            "audit.legal_hold_changed",
++            setting_target(LEGAL_HOLD),
++            Some(&LegalHoldRecord::from(before.as_ref())),
++            Some(&LegalHoldRecord::from(after.as_ref())),
++            now,
++        )
++        .await?;
++        tx.commit().await?;
++        Ok(after)
++    }
++}
++
+ const NPM_REGISTRY: &str = "npm_registry";
+ const PYTHON_REGISTRY: &str = "python_registry";
+ 
+ /// Install-wide package registries (D199): each machine's local MCP
+ /// servers fetch their packages from these. The API checks the URLs.
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ pub struct PackageRegistries {
+     pub npm: Option<String>,
+     pub python: Option<String>,
+ }
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index 2a00ee4..4f6a572 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -36,31 +36,32 @@ mod users;
+ use std::sync::Arc;
+ 
+ use sekisho_core::audit::AuditContext;
+ use sqlx::PgPool;
+ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+ use tokio::sync::Semaphore;
+ 
+ use crate::address::OwnAddresses;
+ 
+ pub use agents::Agent;
++pub use audit::RetentionReport;
+ pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
+ pub use catalog::{
+     Applied, Entry, EntryKey, FileMeta, FoundEntry, GitMode, GitModeSettings, NewSource,
+     Quarantine, QuarantineRecord, ResolveError, Revision, Source, SourcePatch, SyncFound,
+     SyncOutcome, SyncOutcomeKind, SyncRecord, SyncReport, SyncSummary, ToolkitMember,
+ };
+ pub use consents::{CONSENT_LIFETIME, Consent, ConsentAbout, NewConsent, consent_event};
+ pub use dex_tokens::{DexTokenLock, IDP_CHECK_EVERY, SignedInVia};
+ pub use environments::{Delivered, EffectiveDefaults, EnvEntry, Environment, EnvironmentSpec};
+ pub use error::{FieldError, StoreError};
+-pub use install::{GatewaySecrets, PackageRegistries};
++pub use install::{GatewaySecrets, LegalHold, LogLevel, PackageRegistries, Retention};
+ pub use key_limits::{LimitEntry, LimitTools, LimitsSpec, LimitsView};
+ pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
+ pub use mcp::{
+     A2A_ID_LIFETIME, AgentCredential, CONNECT_LINK_LIFETIME, ConnectFlow, ConnectLink,
+     ConnectionInfo, ConnectionKey, ConnectionLock, Conversation, Disconnected, EnvAgent, EnvServer,
+     IdsAdmitted, IssuedBy, NewConnection, OAuthServerClient, QuarantinedTargets, RegisteredKind,
+     RemoteServer, RevocationClient, ScopeCap, ServerSignIn, ServerState, check_credential_header,
+     check_credential_value, effective_cap, named, targets,
+ };
+ pub use models::{Model, ModelPricing, NewModel};
+diff --git a/docs/README.md b/docs/README.md
+index 035f69a..de86df6 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -61,39 +61,42 @@ session on a model route: a running stream cut by it, a coding tool's session,
+ a token exchanged for an MCP endpoint or an agent, a limit that an admin set,
+ and the end that an upgrade gives to open sessions (each proven inside Sekisho
+ only); the `audit` lines in the server's log, which are checked inside
+ Sekisho's tests, never read back through a running stack; the [records of
+ changes](audit.md#changes), read from a running stack's database only for a
+ person's key that they made and an admin revoked, and a quarantine and its
+ lifting; the [records of
+ refusals](audit.md), read from a running stack's database only
+ for a revoked key and another environment's key on the model route and a
+ scope beyond its cap (the
+-rest inside Sekisho's tests), with no way to read them yet; and
++rest inside Sekisho's tests), with no way to read them yet; a [log
++level](running.md#logs) set by an admin, the [deletion of old
++records](audit.md#how-long-records-are-kept) and the [legal
++hold](audit.md#legal-hold) (each proven inside Sekisho only); and
+ exchanging a Kubernetes service account's token for an agent's, which doesn't
+ exist yet.
+ The end-to-end tests send every request through agentgateway to a mock
+ provider that speaks each API (Anthropic Messages, Chat Completions,
+ Responses, Gemini, Bedrock Converse and Azure's paths), and check what
+ reached it and what was charged. **None of them calls a real provider
+ yet**, so nothing is proven against the real services: not Anthropic,
+ OpenAI or Gemini, not Bedrock (its AWS signing and cloud identity are
+ checked only as the mock receives them), not Azure (a key, an Entra
+ service principal, the cloud identity or Claude on Foundry), and not the
+ open-weight hosts or the host presets. Where a page says how a provider
+ answers, it comes from agentgateway's source and the providers' own
+ documentation.
+ 
+ | Page | What it covers |
+ |---|---|
+ | [Running Sekisho](running.md) | The `sekisho` binary's commands, its settings, and what it needs from PostgreSQL, Dex and agentgateway |
+-| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, and what is kept of model, MCP and agent calls |
++| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, what is kept of model, MCP and agent calls, how long all of it is kept, and the legal hold |
+ | [The API](api.md) | Who may call what, JSON conventions, error answers, and every route |
+ | [Providers and models](providers-and-models.md) | Model providers, their credentials, OpenAI-compatible hosts and presets, models and their prices |
+ | [Environments and keys](environments-and-keys.md) | Environments, who may use them, their catalog entries and toolkits, default models, labels, YAML, what machines read to install one, and environment keys |
+ | [Agents](agents.md) | Agents as service accounts: who may Run, Call and Manage them, their keys and budgets, and what an admin alone does |
+ | [Budgets and spend](budgets-and-spend.md) | Dollar budgets, and how each request is charged |
+ | [The gateway](gateway.md) | Calling models through an environment's routes, which client API reaches which model, and every refusal |
+ | [MCP](mcp.md) | How MCP clients register and sign in, `sekisho mcp` over SSH and in CI, redirect addresses and the MCP settings |
+ | [A2A agents](a2a-agents.md) | Calling A2A agents through an environment: routes and served cards, what may be asked, whose tasks are whose, agent credentials and the caller token |
+ | [Catalogs](catalogs.md) | Catalog sources (MCP servers, A2A agents, skills, plugins, prompts, instructions and toolkits), syncs, entries, owners, quarantine, registry credentials and importing Obot catalogs |
+ | [The `sekisho` CLI](cli.md) | Installing it, the tool versions tested end to end, signing in with `sekisho login`, where tokens are kept on each system, `sekisho token` and `logout`, `env list`, `keys` and `agents`, installing an environment with `sekisho use` and `uninstall` (what each of the eight coding tools gets), starting a tool with `sekisho run`, `sekisho mcp`, `sekisho status`, `sekisho check`, `SEKISHO_URL` and `SEKISHO_KEY`, exit codes |
+diff --git a/docs/api.md b/docs/api.md
+index ea6b39f..1528033 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -137,15 +137,18 @@ Every error is JSON with an `error` code and a `message` for people:
+ | `GET /api/v1/catalog-sources/{name}/vmcps` | Obot virtual servers offered as environments | [Virtual servers](catalogs.md#virtual-servers) |
+ | `POST /api/v1/catalog-sources/{name}/vmcps/{key}/environment` | Create an environment from one (never replacing one) | [Virtual servers](catalogs.md#virtual-servers) |
+ | `GET /api/v1/catalog/{kind}` | The catalog entries of a kind (`mcp-servers`, `a2a-agents`, `skills`, `plugins`, `prompts`, `instructions`, `toolkits`), each with the `toolkits` that list it | [Entries](catalogs.md#entries) |
+ | `GET`, `PATCH /api/v1/catalog/{kind}/{source}/{name}` | An entry with its revisions (a toolkit's with their `members`); change its owner | [Entries](catalogs.md#entries), [Toolkits](catalogs.md#toolkits), [Owners](catalogs.md#owners) |
+ | `GET /api/v1/catalog/{kind}/{source}/{name}/files/{path}` | A file of an entry's applied revision | [Entries](catalogs.md#entries) |
+ | `POST`, `DELETE /api/v1/catalog/{kind}/{source}/{name}/quarantine` | Quarantine an entry, or lift that | [Quarantine](catalogs.md#quarantine) |
+ | `PUT`, `DELETE /api/v1/catalog/a2a-agents/{source}/{name}/credential` | The one header Sekisho sends an A2A agent on every call (the value is never answered) | [Agent credentials](a2a-agents.md#agent-credentials) |
+ | `PUT`, `DELETE /api/v1/catalog/mcp-servers/{source}/{name}/oauth-client` | The OAuth client Sekisho uses at a server | [Clients](mcp.md#the-oauth-client-sekisho-uses) |
+ | `GET /api/v1/registry-credentials`, `PUT`, `DELETE /api/v1/registry-credentials/{host}` | Container registries' credentials | [Registry credentials](catalogs.md#registry-credentials) |
+ | `GET`, `PUT /api/v1/sign-in-settings` | How long sessions last | [How long a session lasts](people-and-sign-in.md#how-long-a-session-lasts) |
++| `GET`, `PUT /api/v1/log-level` | How much `serve` logs | [Logs](running.md#logs) |
++| `GET`, `PUT /api/v1/audit-retention` | How long audit records, calls and daily totals are kept | [How long records are kept](audit.md#how-long-records-are-kept) |
++| `GET`, `PUT /api/v1/legal-hold` | The hold that stops the deletion of old records | [Legal hold](audit.md#legal-hold) |
+ | `GET`, `PUT /api/v1/mcp-settings` | How MCP clients may register | [MCP settings](mcp.md#settings) |
+ | `GET`, `PUT /api/v1/package-registries` | The npm and Python registries machines' local MCP servers use | [Package registries](catalogs.md#package-registries) |
+ 
+ Gateway agents use one more route, `GET /internal/gateway/config`, with
+ the gateway token ([Running Sekisho](running.md#the-gateway-agent)).
+diff --git a/docs/audit.md b/docs/audit.md
+index 65c6bd5..a1e05dc 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -1,43 +1,46 @@
+ # Audit records
+ 
+ Sekisho keeps a record of the requests it refuses, and why, and of
+ [sign-ins, sessions and connected accounts](#sign-ins-sessions-and-accounts),
+ and of [changes](#changes): to people, keys, agents, budgets and how people
+ sign in, and to providers, models, environments, catalogs and settings.
+ Not every refusal is recorded: [What isn't recorded](#what-isnt-recorded)
+ lists those that aren't. Each model call it lets through is recorded too, in
+ another form ([Model calls](#model-calls)), and so is each call to an MCP
+ server's tool or to an agent ([MCP and agent calls](#mcp-and-agent-calls)).
+-The records are stored in PostgreSQL. **There is no
+-command, API or page to read them yet**, and Sekisho doesn't delete them.
++The records are stored in PostgreSQL. **There is no command, API or page to
++read them yet.** Sekisho [deletes them when they are old
++enough](#how-long-records-are-kept).
+ 
+ No record, and no `audit` line in the server's log, holds a token, a key's
+ secret, a cookie, a prompt, an answer, or a tool's arguments or result. agentgateway's
+ log is its own: at its `TRACE` level it writes whole requests, query
+ included, so a token can appear there. A record can't be changed or deleted
+ in place: its tables are append-only, and the database refuses `UPDATE`,
+-`DELETE` and `TRUNCATE` on them.
++`DELETE` and `TRUNCATE` on them. The only way a record leaves is with its
++whole month.
+ 
+ ## What is recorded
+ 
+ | Event | Recorded when | `reason` |
+ |---|---|---|
+ | `auth.refused` | A credential doesn't authenticate, or a model, MCP or agent request has none. Also an A2A request that spells a JSON key in another way (`respelled_key`) | `no_credential`, `malformed_credential`, `unknown_key`, `revoked`, `expired`, `suspended`, `invalid`, `invalid_token`, `token_expired`, `session_ended`, `user_disabled`, `invalid_client`, `invalid_grant`, `respelled_key`, `unavailable` |
+ | `access.refused` | A caller whose credential passed is refused; also a request refused for what it is or asks for, whoever sends it (`bad_origin`, `not_found`) | `wrong_environment`, `no_access`, `delegation_refused`, `not_admin`, `forbidden`, `bad_origin`, `not_found`, `server_quarantined`, `tool_not_granted`, `model_not_found`, `model_not_allowed`, `api_not_served`, `budget_exhausted`, `key_limits`, `limits_too_large`, `agent_tools_too_many`, `wrong_person`, `invalid_target`, `unauthorized_client`, `not_json`, `batch`, `duplicate_key`, `method_not_allowed`, `push_notifications`, `list_tasks`, `too_large`, `invalid_request`, `unavailable` |
+ | `token.refresh_refused` | A refresh token is refused | `session_expired`, `session_ended`, `refresh_reused`, `invalid_grant`, `invalid_target`, `idp_refused`, `user_disabled`, `no_access`, `unavailable` |
+ | `token.exchange_refused` | An exchange for a token [for an MCP endpoint](people-and-sign-in.md#a-token-for-one-mcp-endpoint) or [for an agent](people-and-sign-in.md#a-token-for-an-agent) is refused | `invalid_token`, `token_expired`, `session_ended`, `user_disabled`, `no_access`, `delegation_refused`, `invalid_target` |
+ | `mcp.scope_beyond_cap` | A call to an MCP server needs more than its [scope cap](mcp.md#scope-caps) allows | `scope_beyond_cap` |
+ | `agent.call_ended` | A call to an agent that was let through ends ([MCP and agent calls](#mcp-and-agent-calls)) | |
+ | `tool_probe.failed` | A [probe](agents.md#what-an-agent-may-call) of an MCP server's tools fails. It names the server, and one word says why: `sign_in`, `unreachable`, `too_many_pages`, `too_many_tools`, `unreadable`, `invalid_header`, `not_kept` or `entry_unreadable` | |
+ | `audit.started` | A `serve` replica starts, with its version and an ID for this run | |
+ | `audit.records_lost` | Records were lost ([below](#when-records-are-lost)), with how many | |
++| `audit.retention_applied` | Sekisho deletes [records that are old enough](#how-long-records-are-kept): one record for each month of a table, with the month and the days that were set, and one for the daily totals, with the day before which they went, the days and how many rows. It is saved with the deletion, or neither is. The target is the table | |
+ 
+ The reasons are the ones the answers carry, where the answer names one
+ ([When the gateway says no](gateway.md#when-the-gateway-says-no)). Some
+ cover more than their name says:
+ 
+ - `no_credential`: no `Authorization` header. Sekisho reads no other, so a
+   key sent only as `x-api-key` or `x-goog-api-key` is recorded this way.
+ - `wrong_person`: an `mcp-session-id` that isn't this person's, whether it
+   is another person's or one that was made up.
+ - `invalid_request`: two `mcp-session-id` headers.
+@@ -77,21 +80,21 @@ These are recorded whether they succeed or fail.
+ | `token.delegated_issued` | A person gets a [token for an agent](people-and-sign-in.md#a-token-for-an-agent). It holds the token's `jti`, the session, the environment and when the token ends | |
+ | `account.client_registered` | An MCP client registers itself. It holds the name it gave and its redirect URLs | |
+ | `account.client_approved` | A person approves an MCP client for an environment. It holds how the client is known to Sekisho (`cli`, `tool`, `metadata_document` or `registered`) and where it is sent back to | |
+ | `account.client_denied` | An MCP client isn't approved. It holds the same, where it is known | `denied`, `cancelled`, `no_access`, `other_browser`, `expired` |
+ | `account.connected` | A person connects their account at an [MCP server](mcp.md). It holds the server, its URL, the scopes granted and whether it replaced a connection | |
+ | `account.connect_refused` | A person can't connect one. It holds the server and its URL, where they are known | `not_found`, `not_needed`, `expired`, `other_browser`, `wrong_person`, `scope_beyond_cap`, `no_oauth_client`, `server_failed`, `wrong_issuer`, `server_refused`, `superseded` |
+ | `account.disconnected` | A connected account is removed. It holds the server, its URL, the scopes and the connection's ID | `by_person`, `disabled`, `offboarded`, `idp_refused`, `connector_deleted`, `source_removed`, `client_removed`, `cap_changed`, `server_moved`, `no_environment` |
+ 
+ **Who did it, and whom it is about.** A record says who acted: the person, the
+ admin, `system` where Sekisho acts by itself (a session whose time is up, a
+-scheduled catalog sync), or `anonymous`. It also has a target. For
++scheduled catalog sync, the deletion of old records), or `anonymous`. It also has a target. For
+ `session.ended`, `account.connected`, `account.connect_refused` and
+ `account.disconnected` that is the person whose session or account it is. So
+ when an admin offboards someone, the actor is the admin, the credential is the
+ admin's session, and the target is the person who left. For the
+ `account.client_…` events the target is the client.
+ 
+ Why a sign-in failed (`auth.failed`):
+ 
+ - `idp_refused`: Dex answered with a refusal, or didn't take the code it had
+   given. [A wrong password isn't one](#what-isnt-recorded).
+@@ -242,20 +245,23 @@ account is recorded each time, and so is
+ | `catalog_source.deleted` | A source is deleted | How many entries, MCP clients, agent credentials and tool approvals went with it |
+ | `catalog_source.synced` | A sync works and finds something: a source's first always, and another when it finds new or changed entries, or when other entries are missing than the last time | The commit, and how many entries are new, updated and missing. What the sync refused, such as an invalid file, is only in its report |
+ | `catalog_source.applied` | What a sync found is put to use, by the first sync or by an admin. `before` and `after` are the commits | How many entries were updated, removed and refused, and their paths. `refused` counts only what the apply refused; what the sync had refused, such as an invalid file, is in its report |
+ | `catalog.entry_owner_changed` | A catalog entry gets a new owner. A handover by offboarding is in `user.offboarded` alone | |
+ | `catalog.entry_quarantined`, `catalog.entry_quarantine_lifted` | An entry is [quarantined](catalogs.md#quarantine), or its quarantine is lifted | The reason, and the commit and digest of the version in use. A lifting has the reason of the quarantine it ends |
+ | `git_mode.enabled`, `git_mode.updated`, `git_mode.disabled` | [Git mode](environments-and-keys.md#git-mode) is turned on, given its settings again, or turned off | `secret_replaced` when its settings are given, since that takes a token |
+ | `git_mode.applied` | Git mode applies a commit. `before` and `after` are the commits | How many files were applied and refused, how many environments are no longer in Git, and the names of the last two |
+ | `registry_credential.created`, `registry_credential.updated`, `registry_credential.deleted` | A [container registry's credential](catalogs.md#registry-credentials) is set or deleted | `secret_replaced` when it was set |
+ | `package_registry.created`, `package_registry.updated`, `package_registry.deleted` | The [npm or the Python registry](catalogs.md#package-registries) that machines use is set, changed or taken away; one record for each of the two | |
+ | `setting.changed` | [How long sessions last](people-and-sign-in.md#how-long-a-session-lasts) changes. The target's name is `session_lifetime_hours` | |
++| `audit.log_level_changed` | An admin sets [how much `serve` logs](running.md#logs), or goes back to `SEKISHO_LOG`. The level is `null` where none is set | |
++| `audit.retention_changed` | An admin changes [how long records are kept](#how-long-records-are-kept) | |
++| `audit.legal_hold_changed` | An admin turns the [legal hold](#legal-hold) on or off, or gives another reason. The states hold whether it is on, its reason and since when, so when it is turned off, `before` has the reason it had | |
+ | `mcp_settings.updated` | The [settings for MCP clients](mcp.md#settings) change | |
+ | `mcp_client.set`, `mcp_client.deleted` | An admin sets or deletes [the OAuth client Sekisho uses](mcp.md#the-oauth-client-sekisho-uses) at an MCP server | `secret_replaced` when it was set |
+ | `agent_credential.set`, `agent_credential.deleted` | An admin sets or deletes the header Sekisho sends to an [A2A agent](a2a-agents.md#agent-credentials). The record has the header's name, never its value | `secret_replaced` when it was set |
+ 
+ **When only a secret changed.** Sekisho doesn't compare a key, token, password
+ or client secret that it is given with the one it has. So giving one is always
+ recorded, even if it is the same, and `secret_replaced` says so. No record
+ holds the secret, its hash or how long it is. A state says `has_token` where a
+ token can be missing.
+ 
+@@ -274,21 +280,23 @@ environment it changed and one `git_mode.applied`. If a sync fails partway, the
+ environments it had already saved have their records; the next sync writes
+ `git_mode.applied`.
+ 
+ **Quarantines from before.** When this version first starts, it copies the
+ quarantines Sekisho already knew of into the audit, once, each at the time it
+ was made or lifted and with the person who did it. Those records have
+ `backfilled: true` and don't say which version of the entry was in use. A
+ person's email is the one they have now. If the copy fails, Sekisho doesn't
+ start. During an upgrade with several replicas, a quarantine made or lifted by
+ one that still runs the older version after the copy isn't in the audit. It is
+-in the entry's `quarantine_history`.
++in the entry's `quarantine_history`. Those older than the
++[retention](#how-long-records-are-kept) of security records are deleted again
++with their month; the entry's `quarantine_history` keeps them.
+ 
+ ## What a record holds
+ 
+ This is for the events above. Model, MCP and agent calls have records of their
+ own, described below.
+ 
+ - When it happened, the event, the reason, and the outcome (`failure` for a
+   refusal, `unknown` for a change Dex [never answered
+   for](#when-records-are-lost)).
+ - Who: a person or an agent, with their ID and their name or email as they
+@@ -325,21 +333,22 @@ trace ID or a request ID. Also:
+ 
+ What a client chooses is cut to a fixed length before it is stored. The name
+ of a model, an agent or a tool that was asked for is not recorded, nor is the
+ name of an environment that doesn't exist.
+ 
+ An event that isn't a refusal is never merged with another.
+ 
+ Each refusal is also a line in the server's log at `info`, target `audit`,
+ with the event, the reason and the request ID where there is one. The
+ exception is a client that a person turns down: that is saved with the change
+-it makes.
++it makes. At the [levels](running.md#logs) `warn` and `error` those lines
++stop; the records don't.
+ 
+ ## Identical refusals are one record
+ 
+ A client that keeps trying doesn't fill the database. Refusals with the same
+ event, reason, person or agent, credential, client address and route within
+ 60 seconds become one record with a `count`, a first and a last time. Refused
+ clients and connected accounts must also be about the same client or person. For
+ this, IPv6 addresses in one /64 count as one address, and an IPv4-mapped
+ address (`::ffff:192.0.2.1`) counts as its IPv4 address. The rest of the
+ record (the environment, the MCP server, the coding tool, the address in full)
+@@ -502,20 +511,85 @@ not `delegated`.
+ 
+ While Sekisho is upgraded, a gateway that still has the older version's
+ configuration doesn't tell Sekisho which agent call ended. Such a call has no
+ `agent.call_ended`, and the server logs a warning. The calls themselves go on.
+ Nor does such a gateway remove an `x-sekisho-request` header that a client
+ sends with a tool call. If the client makes up an ID in Sekisho's form (32
+ lowercase hexadecimal digits) and the tool asks an agent, the client's ID is
+ recorded as the parent of those requests. The tool call's own ID is always
+ Sekisho's.
+ 
++## How long records are kept
++
++| Records | Tables | Kept for, by default | You can set | A record stays at most |
++|---|---|---|---|---|
++| Security records: everything [above](#what-is-recorded) but the calls | `audit_events` | 365 days | `security_days`, 90 to 3,650 | 31 days longer than set |
++| [Model calls](#model-calls), and [MCP and agent calls](#mcp-and-agent-calls) | `model_calls`, `tool_calls` | 90 days | `usage_days`, 30 to 730 | 31 days longer than set |
++| [Daily totals of spend](budgets-and-spend.md#what-is-kept-of-each-call) | `spend_daily` | 400 days | `spend_days`, 90 to 3,650 | a day longer than set |
++
++An admin reads the three with `GET /api/v1/audit-retention` and sets them, all
++at once, with `PUT`:
++
++```bash
++curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
++  -H 'content-type: application/json' \
++  https://sekisho.example.com/api/v1/audit-retention \
++  -d '{"security_days": 730, "usage_days": 90, "spend_days": 400}'
++```
++
++Records leave a whole month (UTC) at a time, once the month's last record is
++old enough; daily totals leave by the day. Sekisho looks every hour, first an
++hour after it starts, and goes by the database's clock. **A shorter setting
++acts at the next look, and what is deleted can't be brought back.** To keep
++more, raise the setting or turn on the [legal hold](#legal-hold) before the
++records are due. If Sekisho can't read the setting or the hold, it deletes
++nothing and logs an error.
++
++Good to know:
++
++- PCI DSS and SOC 2 expect 12 months for security records, which the default
++  keeps. A shorter `security_days` doesn't.
++- The end of an agent call (`agent.call_ended`) is kept as long as security
++  records, so it outlives the call's own record.
++- Deleting a month needs its table for a moment. A long read of the table,
++  such as a `pg_dump`, puts the deletion off to a later hour, and the log says
++  so at `warn`.
++- A backup of the database keeps records past their time. If you restore an
++  old one to look at its records, turn the legal hold on in the first hour.
++- `serve` drops tables that `migrate` made, so both must use the same database
++  role.
++- Budgets don't go by these records: deleting them changes no budget.
++
++### Legal hold
++
++An admin stops every deletion of old records with
++`PUT /api/v1/legal-hold`:
++
++```bash
++curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
++  -H 'content-type: application/json' \
++  https://sekisho.example.com/api/v1/legal-hold \
++  -d '{"on": true, "reason": "Case 2026-114"}'
++```
++
++The answer, and that of `GET`, is `{"on", "reason", "since"}`. A `PUT` while
++the hold is on changes the reason and keeps `since`. `{"on": false}`, without
++a reason, turns it off, and what is due by then goes at the next look. The
++reason is one line of at most 500 characters.
++
++While it is on, Sekisho deletes no audit record, model, MCP or agent call or
++daily total, for the whole install. Once the request has answered, nothing
++more goes. It doesn't bring back what is gone. It doesn't cover ended sessions
++and used links, which are removed after a week and whose events are in the
++audit, what an admin deletes, or the logs of Sekisho, Dex and agentgateway.
++The reason is kept in the audit: put no personal data in it.
++
+ ## What isn't recorded
+ 
+ - What Dex refuses by itself: **a wrong password, an unknown email address,
+   and a refusal at the identity provider** (the person says no there, or isn't
+   in a group the connector requires). Dex answers on its own page and never
+   sends the browser back, so Sekisho doesn't hear of it. Look in Dex's log: a
+   wrong password or an unknown address is `failed login attempt: Invalid
+   credentials.` with the address that was typed, and a refusal at the provider
+   is `failed to authenticate` with the provider's reason. For an OIDC
+   connector's required groups that reason is `user not a member of allowed
+diff --git a/docs/budgets-and-spend.md b/docs/budgets-and-spend.md
+index cf21c0d..a720670 100644
+--- a/docs/budgets-and-spend.md
++++ b/docs/budgets-and-spend.md
+@@ -195,23 +195,24 @@ replica that relays its answer:
+ 
+ Run one version of Sekisho at a time: an older replica doesn't check with the
+ others, so an old and a new one running together can charge a request twice.
+ 
+ ## What is kept of each call
+ 
+ Every model request that got past Sekisho's checks becomes one record, saved
+ together with what it adds to the budgets: both are there, or neither is.
+ It is there a moment after the answer ends. A request that failed or was cut
+ off can take about five seconds more, while Sekisho waits for its usage.
+-**There is no command, API or page to read them yet**, and Sekisho doesn't
+-delete them: they are in PostgreSQL, in the table `model_calls`. A record
+-can't be changed or deleted in place. It never holds a prompt, an answer, a
++**There is no command, API or page to read them yet**: they are in
++PostgreSQL, in the table `model_calls`, and Sekisho deletes them after [90 days
++or more](audit.md#how-long-records-are-kept). A record can't be changed or
++deleted in place. It never holds a prompt, an answer, a
+ token or the client's address. It holds:
+ 
+ - when the request started, and its ID;
+ - who is charged: the person or the agent, with their name or email as it
+   was, and for an agent the person behind it (its key's creator, or whoever
+   acts as it); and the key's ID, if a key was used;
+ - the environment, with the [labels](environments-and-keys.md#labels) it had
+   when the request started: changing them later doesn't change old records;
+ - the provider and the model;
+ - the tokens: input, output, cache reads and cache writes, each apart, so
+@@ -238,10 +239,14 @@ differ from the total by a few of those. The total is the figure that counts.
+ An `unpriced` record has no cost, rather than a cost of 0. It is a request
+ nothing can price; one that was answered, but nobody counted anything of the
+ answer; or one that failed: that has the provider's error status, or none if
+ no provider answered, and no tokens.
+ 
+ Sekisho also adds each call to a total for its day (UTC), in the table
+ `spend_daily`, by person or agent, environment, key, model, coding tool and
+ labels. A request that runs past midnight, or into a new month, belongs to
+ the day it started. Budgets go by when it is charged, which is as it ends
+ unless another replica had to [do it later](#with-several-replicas).
++Sekisho deletes daily totals after [400
++days](audit.md#how-long-records-are-kept), so they normally outlive the calls
++they add up. An admin can set another time for either.
++No budget changes when calls or totals are deleted.
+diff --git a/docs/people-and-sign-in.md b/docs/people-and-sign-in.md
+index 9d88382..11ccec7 100644
+--- a/docs/people-and-sign-in.md
++++ b/docs/people-and-sign-in.md
+@@ -379,19 +379,22 @@ on (the refusal names them all), and must be someone else who isn't
+ disabled. The answer lists `ended_sessions`, `revoked_keys`,
+ `handed_over` (the environments), `handed_over_entries` (the entries, as
+ `<kind>/<source>/<name>`, such as `skills/team/pdf`),
+ `handed_over_sources` (the sources whose new entries are now the new
+ owner's), `handed_over_git_mode` (environments Git mode creates are now
+ theirs), and
+ `dex_refresh_revoked`: whether Dex
+ dropped their sign-in too. It is `false` when Dex couldn't be reached;
+ Sekisho's part is done anyway. Nobody can offboard themselves.
+ 
++Their audit records, calls and daily totals stay, with their name, until they
++are [old enough](audit.md#how-long-records-are-kept).
++
+ The agent keys the person made are revoked too, and stay revoked if they
+ come back ([Keys an agent owns](environments-and-keys.md#keys-an-agent-owns)).
+ `revoked_agent_keys` lists each as `{"key", "agent"}`. `agents` names every
+ agent the person held a level on, directly or through a group, and who is
+ left to run it: each entry has `agent`, `run` and `manage` (the people, as
+ `{"user": id}`, and groups, as `{"group": name}`, who still hold that level),
+ and `admins_only`, which is `true` when nobody but the admins can Run or
+ Manage the agent now. It is the list to read before the person's agents are
+ left without an owner.
+diff --git a/docs/running.md b/docs/running.md
+index 8e9371b..0b3f063 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -4,21 +4,21 @@ There is no packaged install yet: the Docker Compose file for trying
+ Sekisho and the Helm chart come later in release 1. Today Sekisho runs from
+ its `Dockerfile`, and `e2e/docker-compose.yml`, which the end-to-end tests
+ use, is a complete working example. It is built for the tests (with a test
+ route and a mock model), so copy its shape, not its secrets or its
+ `SEKISHO_TRUSTED_PROXIES`, which trusts every private address.
+ 
+ ## What it needs
+ 
+ | Part | Version | Notes |
+ |---|---|---|
+-| PostgreSQL | 18 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. A data directory made by PostgreSQL 19 can't be opened by 18, and PostgreSQL has no downgrade: nothing was released on 19, so only someone who kept a 19 volume is affected. Remove it (Compose: `docker compose down -v`), or dump it with 19's `pg_dump` and restore the dump into 18. **Stop every old replica before `sekisho migrate`; this release can't be upgraded by a rolling update** (on Kubernetes, use `strategy: Recreate` or scale to zero first). From `migrate` on, an old replica can't sign anybody in or refresh a session. The upgrade also gives every open session [an end, 7 days after its sign-in](people-and-sign-in.md#how-long-a-session-lasts), whatever limit is set later: people and coding tools whose sign-in is older than that sign in again, and each such session gets one [`session.ended`](audit.md#sign-ins-sessions-and-accounts) record. Environment keys and connected accounts aren't affected. The first new `serve` makes an ES384 signing key, which an older replica can't read. An old replica that is still running can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, and worse, every reload of its auth cache fails from then on (the log says `auth cache reload failed; keeping the previous data`), so it keeps serving what it knew at its last good load and never loads anything again until it is stopped. On it, a key revoked or suspended, a person offboarded or disabled and a session ended after that moment stay in effect as they were; it ignores what this release adds (a key's creator, a key's narrower limits, the agents' read-only default and their grants), and it doesn't know a key made after that moment at all. An old replica restarted after the key exists can't start. Going back to an older release once an ES384 key exists is not supported: the older version can't read the key and there is no down migration |
++| PostgreSQL | 18 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. A data directory made by PostgreSQL 19 can't be opened by 18, and PostgreSQL has no downgrade: nothing was released on 19, so only someone who kept a 19 volume is affected. Remove it (Compose: `docker compose down -v`), or dump it with 19's `pg_dump` and restore the dump into 18. **Stop every old replica before `sekisho migrate`; this release can't be upgraded by a rolling update** (on Kubernetes, use `strategy: Recreate` or scale to zero first). From `migrate` on, an old replica can't sign anybody in or refresh a session. The upgrade also gives every open session [an end, 7 days after its sign-in](people-and-sign-in.md#how-long-a-session-lasts), whatever limit is set later: people and coding tools whose sign-in is older than that sign in again, and each such session gets one [`session.ended`](audit.md#sign-ins-sessions-and-accounts) record. Environment keys and connected accounts aren't affected. This version also starts to delete old records: audit records, calls and daily totals that are [old enough](audit.md#how-long-records-are-kept), the first an hour after `serve` starts. To keep them, raise the setting or turn on the [legal hold](audit.md#legal-hold) before that. The first new `serve` makes an ES384 signing key, which an older replica can't read. An old replica that is still running can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, and worse, every reload of its auth cache fails from then on (the log says `auth cache reload failed; keeping the previous data`), so it keeps serving what it knew at its last good load and never loads anything again until it is stopped. On it, a key revoked or suspended, a person offboarded or disabled and a session ended after that moment stay in effect as they were; it ignores what this release adds (a key's creator, a key's narrower limits, the agents' read-only default and their grants), and it doesn't know a key made after that moment at all. An old replica restarted after the key exists can't start. Going back to an older release once an ES384 key exists is not supported: the older version can't read the key and there is no down migration |
+ | [Dex](https://github.com/dexidp/dex) | v2.46.1 | Run it with `DEX_API_CONNECTORS_CRUD=true`, or Sekisho can't manage identity providers. Its gRPC API must be on, and `enablePasswordDB: true` for local accounts. Use PostgreSQL storage: with Dex's in-memory storage, a local account's refresh hangs. Sekisho registers its own client with Dex (`sekisho`), so Dex's config needs none. Leave the limits on its refresh tokens unset: [Sekisho ends sessions itself](people-and-sign-in.md#how-long-a-session-lasts) |
+ | [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 with three fixes | Use `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2`, built from [this branch](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1); it isn't an official agentgateway release. Its fixes: it doesn't miss a config written while it loads one, and an MCP server gets its own address in `Host`, and every TLS connection to a provider, MCP server or agent offers the hybrid post-quantum key exchange (X25519MLKEM768) first. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts. MCP sessions need `SESSION_KEY`, the same on every gateway. It also listens on port 3001 of its own loopback address, so nothing else beside it may use that port or be let onto that loopback |
+ | `git` | 2.37 or later | On the server, which runs it to read catalog sources; the image has it. 2.37 brought `http.curloptResolve`, which Sekisho uses to pin each Git host to the addresses it checked: an older `git` ignores it, so with one every sync fails, saying so |
+ 
+ `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` keeps agentgateway on Bedrock's
+ Converse API. Without it, agentgateway v1.8 calls Bedrock's native
+ endpoints, which need other IAM permissions, and Sekisho's checks of which
+ client API reaches which model no longer match what the gateway does.
+ 
+ Sekisho reaches some places itself, so the server needs outbound HTTPS to
+@@ -95,20 +95,21 @@ but never quoting a secret.
+ | `SEKISHO_ADMIN_GROUPS` | no | Comma-separated groups whose members are admins: Sekisho groups, or identity providers' groups as `<connector>/<group>` |
+ | `SEKISHO_HOOKS_HTTP_TARGET` | yes | Where agentgateway reaches Sekisho's HTTP hook, `host:port`, such as `sekisho:9080` |
+ | `SEKISHO_HOOKS_GRPC_TARGET` | yes | Where agentgateway reaches Sekisho's gRPC hooks, such as `sekisho:9081` |
+ | `SEKISHO_SERVICES_TARGET` | yes | Where agentgateway reaches the services listener, as `host:port`, such as `sekisho:9082` |
+ | `SEKISHO_HOOKS_FAIL_OPEN` | no | Comma-separated hooks agentgateway lets requests past when Sekisho can't be reached: `authz`, `ratelimit`, `extproc`. Unset, every hook fails closed, which is safest: an open `authz` lets anyone through while Sekisho is down. MCP and A2A requests always fail closed |
+ | `SEKISHO_LISTEN` | no | The API and sign-in listener; default `0.0.0.0:8080` |
+ | `SEKISHO_HOOKS_HTTP_LISTEN` | no | The HTTP hook (agentgateway's `extAuthz`); default `0.0.0.0:9080` |
+ | `SEKISHO_HOOKS_GRPC_LISTEN` | no | The gRPC hooks (spend recording and the stream guard); default `0.0.0.0:9081` |
+ | `SEKISHO_SERVICES_LISTEN` | no | The services listener: the gateway's token exchange and Sekisho's own MCP server; default `0.0.0.0:9082`. Only agentgateway may reach it |
+ | `SEKISHO_TRUSTED_PROXIES` | no | IP addresses and ranges, comma-separated, such as `10.0.5.10,10.0.6.0/28`: proxies and load balancers in front of Sekisho. List only their own addresses, never a range that also holds clients: a client at a listed address can choose the address Sekisho reads. List a proxy only if it adds the address that connected to it to the end of `X-Forwarded-For`, or replaces the header with it. One that passes the header on unchanged, as a TCP load balancer does, lets every client choose. A request from one of them is taken to come from the client its `X-Forwarded-For` names (read from the right, past listed addresses); otherwise the header is ignored. [Registration](mcp.md#dynamic-registration) is limited by this address, so list your proxy, or everyone shares its allowance. It applies to [requests through the gateway](gateway.md#which-coding-tool-made-a-call) too: there the address Sekisho starts from is the one connected to agentgateway, so list the proxies in front of the gateway as well. Default: none |
++| `SEKISHO_LOG` | no | How much Sekisho [logs](#logs): `error`, `warn`, `info` or `debug`; default `info`. Also read by `migrate`, `admin-link` and `gateway-agent`. A level that an admin set wins over it on every `serve` |
+ | `SEKISHO_SHUTDOWN_GRACE` | no | How long answers still streaming get to finish when Sekisho stops ([Commands](#commands)): a whole number and a unit, such as `45s` or `2m`; from `0s` to `1h`; default `20s` |
+ | `SEKISHO_CATALOG_SYNC_INTERVAL` | no | How long after a catalog source's sync the next is due: a whole number and a unit, `s`, `m`, `h` or `d`, such as `30m`; from `1m` to `7d`; default `1h`. Sekisho looks for due sources every 30 seconds, and syncs one at a time |
+ 
+ `SEKISHO_E2E_PLAIN_HTTP=1` lets catalog sources, registries and agents be
+ reached over plain HTTP, and the [package registries](catalogs.md#package-registries)
+ be `http://` URLs. `SEKISHO_E2E_ACCESS_TOKEN_SECONDS` (10 to 3600) makes
+ access tokens last that long instead of an hour.
+ `SEKISHO_E2E_TOOL_PROBE_SECONDS` (5 to 3600) makes the
+ [probes of MCP servers' tools](agents.md#what-an-agent-may-call) run that
+ often instead of every 10 minutes. `SEKISHO_E2E_RATELIMIT_TARGET`
+@@ -144,26 +145,50 @@ yet.
+ ## Checking MCP servers
+ 
+ Every 30 seconds `serve` asks the remote MCP servers that are due
+ [whether they sign people in](mcp.md#how-sekisho-knows-a-server-signs-people-in),
+ and asks servers to revoke the tokens of connections that were removed. So
+ Sekisho needs outbound HTTPS to the servers in your catalogs and to their
+ authorization servers.
+ 
+ ## Logs
+ 
+-Sekisho logs to standard output at `info` level; there is no setting for
+-the level yet. Logs name people by user ID and never contain secrets:
+-provider credentials, tokens, passwords, setup links and connector
+-settings are left out. A request Sekisho estimated is logged at `info`
+-with who paid (person and key), the model, the token counts and the
+-amount, and a request nothing could price at `warn`.
++Sekisho logs to standard output, at one of four levels. Each adds to the one
++before:
++
++| Level | What it adds |
++|---|---|
++| `error` | What failed, such as a charge or a record the database didn't take |
++| `warn` | What an operator should look at, such as a request nothing could price |
++| `info` (the default) | What Sekisho did: what admins changed, each [refusal](audit.md#what-is-recorded), and each request Sekisho estimated, with who paid (person and key), the model, the token counts and the amount |
++| `debug` | Details of single requests, such as the coding tool and the client's address |
++
++`SEKISHO_LOG` sets the level. An admin can change it while Sekisho runs, for
++instance to look into a problem:
++
++```bash
++curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
++  -H 'content-type: application/json' \
++  https://sekisho.example.com/api/v1/log-level \
++  -d '{"log_level": "debug"}'
++```
++
++Every replica of `serve` takes it within 10 seconds, and keeps it after a
++restart. `{"log_level": null}` goes back to `SEKISHO_LOG`. It doesn't reach
++the gateway agent, which goes by its own `SEKISHO_LOG`. No level changes what
++the [audit](audit.md) records.
++
++Logs name people by user ID and never contain secrets: provider credentials,
++tokens, passwords, setup links and connector settings are left out. `debug` is
++for Sekisho's own lines: the libraries it uses stay at `info`, since theirs can
++hold prompts and answers. No level logs a token, a prompt, a tool's arguments
++or an answer.
+ 
+ ## The gateway agent
+ 
+ Run one gateway agent beside each agentgateway, sharing a volume for the
+ config file:
+ 
+ ```bash
+ sekisho gateway-agent --server http://sekisho:8080/ --config-path /config/config.yaml
+ ```
+ 

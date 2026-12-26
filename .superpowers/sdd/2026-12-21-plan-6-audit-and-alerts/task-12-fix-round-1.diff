@@ -1,0 +1,343 @@
+diff --git a/crates/sekisho-server/src/app.rs b/crates/sekisho-server/src/app.rs
+index fb56d65..71796d3 100644
+--- a/crates/sekisho-server/src/app.rs
++++ b/crates/sekisho-server/src/app.rs
+@@ -415,12 +415,10 @@ pub fn start_retention(store: Store, every: Duration) -> JoinHandle<()> {
+ async fn apply_retention(store: &Store) -> Result<(), StoreError> {
+     let now = store.database_time().await?;
+     let report = store.apply_retention(now).await?;
+-    if !report.dropped.is_empty() || report.spend_rows > 0 || report.ids > 0 {
++    if report.ids > 0 {
+         tracing::info!(
+-            dropped = ?report.dropped,
+-            spend_rows = report.spend_rows,
+             ids = report.ids,
+-            "deleted old records"
++            "deleted the request IDs of old model calls"
+         );
+     }
+     if !report.busy.is_empty() {
+diff --git a/crates/sekisho-server/src/log.rs b/crates/sekisho-server/src/log.rs
+index a5543cd..638d77a 100644
+--- a/crates/sekisho-server/src/log.rs
++++ b/crates/sekisho-server/src/log.rs
+@@ -39,18 +39,22 @@ impl LogHandle {
+ /// Starts the log on standard output, at the level `variable` (the value of
+ /// `SEKISHO_LOG`) names: `info` when it is unset or blank.
+ pub fn init(variable: Option<&str>) -> Result<LogHandle, ConfigError> {
+-    let level = match variable {
++    let (subscriber, handle) = subscriber(level_of(variable)?, std::io::stdout);
++    subscriber.init();
++    Ok(handle)
++}
++
++/// The level `SEKISHO_LOG` names: `info` when it is unset or blank.
++fn level_of(variable: Option<&str>) -> Result<LogLevel, ConfigError> {
++    match variable {
+         Some(word) if !word.trim().is_empty() => {
+             LogLevel::parse(word).ok_or_else(|| ConfigError::Invalid {
+                 name: "SEKISHO_LOG",
+                 reason: "use error, warn, info or debug".to_owned(),
+-            })?
++            })
+         }
+-        _ => LogLevel::Info,
+-    };
+-    let (subscriber, handle) = subscriber(level, std::io::stdout);
+-    subscriber.init();
+-    Ok(handle)
++        _ => Ok(LogLevel::Info),
++    }
+ }
+ 
+ /// A log on `writer` at `level`, not yet installed, and what changes it.
+@@ -99,3 +103,17 @@ fn filter(level: LogLevel) -> LevelFilter {
+         LogLevel::Debug => LevelFilter::DEBUG,
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_variable_names_the_level() {
++        for unset in [None, Some(""), Some(" ")] {
++            assert_eq!(level_of(unset).unwrap(), LogLevel::Info, "{unset:?}");
++        }
++        assert_eq!(level_of(Some("debug")).unwrap(), LogLevel::Debug);
++        assert!(level_of(Some("inof")).is_err());
++    }
++}
+diff --git a/crates/sekisho-server/tests/log.rs b/crates/sekisho-server/tests/log.rs
+index 904628b..dbb1137 100644
+--- a/crates/sekisho-server/tests/log.rs
++++ b/crates/sekisho-server/tests/log.rs
+@@ -47,11 +47,14 @@ fn say() {
+     tracing::warn!(target: "rmcp::service", "theirs at warn");
+     tracing::info!(target: "rmcp::service", "theirs at info");
+     tracing::debug!(target: "rmcp::service", "theirs at debug");
++    tracing::debug!(target: "sekisho_hooks::authz", "another crate at debug");
++    tracing::error!(target: "sekisho_server", "ours at error");
++    tracing::error!(target: "rmcp::service", "theirs at error");
+ }
+ 
+ impl Lines {
+     /// Which of [`say`]'s lines show now, in its order.
+-    fn shown(&self) -> [bool; 7] {
++    fn shown(&self) -> [bool; 10] {
+         self.clear();
+         say();
+         [
+@@ -62,12 +65,15 @@ impl Lines {
+             "theirs at warn",
+             "theirs at info",
+             "theirs at debug",
++            "another crate at debug",
++            "ours at error",
++            "theirs at error",
+         ]
+         .map(|line| self.has(line))
+     }
+ 
+     /// Says them again until these show, and only these.
+-    async fn until(&self, expected: [bool; 7]) {
++    async fn until(&self, expected: [bool; 10]) {
+         let started = Instant::now();
+         while self.shown() != expected {
+             assert!(
+@@ -80,11 +86,15 @@ impl Lines {
+     }
+ }
+ 
+-const AT_ERROR: [bool; 7] = [false; 7];
+-const AT_WARN: [bool; 7] = [true, false, false, false, true, false, false];
++const AT_ERROR: [bool; 10] = [
++    false, false, false, false, false, false, false, false, true, true,
++];
++const AT_WARN: [bool; 10] = [
++    true, false, false, false, true, false, false, false, true, true,
++];
+ /// Sekisho's own lines and the audit's, but not the libraries', which can
+ /// hold prompts and answers.
+-const AT_DEBUG: [bool; 7] = [true, true, true, true, true, true, false];
++const AT_DEBUG: [bool; 10] = [true, true, true, true, true, true, false, true, true, true];
+ 
+ #[tokio::test]
+ async fn the_level_follows_the_variable_then_the_setting() {
+diff --git a/crates/sekisho-store/src/audit/retention.rs b/crates/sekisho-store/src/audit/retention.rs
+index c60510b..f99a076 100644
+--- a/crates/sekisho-store/src/audit/retention.rs
++++ b/crates/sekisho-store/src/audit/retention.rs
+@@ -179,6 +179,7 @@ impl Store {
+         let details = json!({ "month": month, "days": days });
+         record_applied(&mut tx, table, details, now).await?;
+         tx.commit().await?;
++        tracing::info!(table, month, days, "deleted a month of old records");
+         Ok(Deletion::Done(1))
+     }
+ 
+@@ -201,6 +202,7 @@ impl Store {
+             let details = json!({ "before": before.to_string(), "days": days, "rows": rows });
+             record_applied(&mut tx, SPEND_DAILY, details, now).await?;
+             tx.commit().await?;
++            tracing::info!(%before, days, rows, "deleted old daily totals");
+         }
+         Ok(Deletion::Done(rows))
+     }
+diff --git a/crates/sekisho-store/tests/retention.rs b/crates/sekisho-store/tests/retention.rs
+index 3c9ffda..c991a22 100644
+--- a/crates/sekisho-store/tests/retention.rs
++++ b/crates/sekisho-store/tests/retention.rs
+@@ -193,19 +193,53 @@ fn months_of(table: &str, days: i64, months: &[&str]) -> Vec<(String, Value)> {
+     months.iter().map(record).collect()
+ }
+ 
+-/// Waits until some session waits for a lock that `which` describes.
+-async fn until_waiting(store: &Store, which: &str) {
++/// Waits until some session has or waits for a lock that `which` describes.
++async fn until(store: &Store, which: &str) {
+     let started = Instant::now();
+-    let sql = format!("select count(*) from pg_locks where not granted and {which}");
++    let sql = format!("select count(*) from pg_locks where {which}");
+     while one(store, &sql).await == 0 {
+         assert!(
+             started.elapsed() < Duration::from_secs(10),
+-            "nobody waits for {which}"
++            "no lock: {which}"
+         );
+         tokio::time::sleep(Duration::from_millis(2)).await;
+     }
+ }
+ 
++async fn until_waiting(store: &Store, which: &str) {
++    until(store, &format!("not granted and {which}")).await;
++}
++
++/// A run during which `change`, which changes a setting, is asked for while
++/// the first month of `audit_events` is being deleted. The record of that
++/// deletion waits, inside its transaction, until the change waits for the
++/// settings' lock, so the change comes next however slow the machine is.
++async fn run_with(store: &Store, change: impl Future<Output = ()>) -> RetentionReport {
++    run(
++        store,
++        "create function wait_for_the_change() returns trigger language plpgsql as $$ \
++         begin \
++             for i in 1..6000 loop \
++                 if exists (select from pg_locks \
++                            where locktype = 'advisory' and not granted) then \
++                     return new; \
++                 end if; \
++                 perform pg_sleep(0.005); \
++             end loop; \
++             raise 'nothing waits for the lock of the settings'; \
++         end $$; \
++         create trigger wait_for_the_change before insert on audit_events for each row \
++         when (new.event = 'audit.retention_applied' and new.target_name = 'audit_events') \
++         execute function wait_for_the_change()",
++    )
++    .await;
++    let (report, ()) = tokio::join!(store.apply_retention(APRIL), async {
++        until(store, "granted and locktype = 'advisory'").await;
++        change.await;
++    });
++    report.unwrap()
++}
++
+ /// A transaction that read `table` and stays open.
+ async fn reader(store: &Store, table: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+     let mut tx = store.pool().begin().await.unwrap();
+@@ -498,22 +532,18 @@ async fn a_hold_turned_on_during_a_run_stops_the_rest() {
+             .await
+             .unwrap();
+ 
+-        let reading = reader(&store, "audit_events").await;
+-        let running = (*store).clone();
+-        let running = tokio::spawn(async move { running.apply_retention(APRIL).await });
+-        until_waiting(&store, "relation = 'audit_events'::regclass").await;
+-        let holding = (*store).clone();
+-        let holding = tokio::spawn(async move {
+-            holding
++        let report = run_with(&store, async {
++            let hold = store
+                 .set_legal_hold(Some("case 12"), APRIL, &system())
+-                .await
+-        });
+-        until_waiting(&store, "locktype = 'advisory'").await;
+-        reading.rollback().await.unwrap();
+-
+-        let report = running.await.unwrap().unwrap();
+-        assert!(holding.await.unwrap().unwrap().is_some());
+-        assert!(report.held, "{usage_days}: {report:?}");
++                .await;
++            assert!(hold.unwrap().is_some());
++        })
++        .await;
++        // `busy` only if saving the hold took over a second.
++        assert!(
++            report.held || !report.busy.is_empty(),
++            "{usage_days}: {report:?}"
++        );
+         assert_eq!(report.dropped, ["audit_events_y2024m02"], "{usage_days}");
+         for table in ["tool_calls", "model_calls"] {
+             assert_eq!(left(&store, table).await, ["2024-02", "2025-04"]);
+@@ -523,6 +553,32 @@ async fn a_hold_turned_on_during_a_run_stops_the_rest() {
+     }
+ }
+ 
++/// The days are read again before each deletion, for a month and for the
++/// daily totals.
++#[tokio::test]
++async fn days_raised_during_a_run_count_at_once() {
++    let (store, _) = common::store().await;
++    everything_due(&store).await;
++    let longer = Retention {
++        usage_days: 730,
++        spend_days: 3650,
++        ..DEFAULTS
++    };
++    let report = run_with(&store, async {
++        store
++            .set_audit_retention(&longer, APRIL, &system())
++            .await
++            .unwrap();
++    })
++    .await;
++    assert!(!report.held);
++    assert_eq!(report.dropped, ["audit_events_y2024m02"]);
++    for table in ["tool_calls", "model_calls"] {
++        assert_eq!(left(&store, table).await, ["2024-02", "2025-04"]);
++    }
++    assert_eq!(totals(&store).await, ["2024-02-25"]);
++}
++
+ /// The IDs go last and without the settings' lock, so they look at the hold
+ /// themselves.
+ #[tokio::test]
+@@ -557,8 +613,12 @@ async fn a_table_in_use_is_left_for_the_next_run() {
+     let running = (*store).clone();
+     let running = tokio::spawn(async move { running.apply_retention(APRIL).await });
+     until_waiting(&store, "relation = 'tool_calls'::regclass").await;
+-    // Behind the drop, which gives up within a second.
++    // Behind the drop, which gives up within a second. Without a limit of its
++    // own it would wait for the connection's 30.
++    let asked = Instant::now();
+     add_tool_call(&store, end_of("2025-04")).await;
++    let waited = asked.elapsed();
++    assert!(waited < Duration::from_secs(10), "waited {waited:?}");
+     let report = running.await.unwrap().unwrap();
+     assert_eq!(report.busy, ["tool_calls"]);
+     assert_eq!(
+diff --git a/docs/audit.md b/docs/audit.md
+index a1e05dc..fd2e17c 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -536,9 +536,9 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+   -d '{"security_days": 730, "usage_days": 90, "spend_days": 400}'
+ ```
+ 
+-Records leave a whole month (UTC) at a time, once the month's last record is
+-old enough; daily totals leave by the day. Sekisho looks every hour, first an
+-hour after it starts, and goes by the database's clock. **A shorter setting
++Records leave a whole month (UTC) at a time, once the month ended as many days
++ago as you set; daily totals leave by the day. Sekisho looks every hour, first
++an hour after it starts, and goes by the database's clock. **A shorter setting
+ acts at the next look, and what is deleted can't be brought back.** To keep
+ more, raise the setting or turn on the [legal hold](#legal-hold) before the
+ records are due. If Sekisho can't read the setting or the hold, it deletes
+@@ -546,13 +546,15 @@ nothing and logs an error.
+ 
+ Good to know:
+ 
+-- PCI DSS and SOC 2 expect 12 months for security records, which the default
+-  keeps. A shorter `security_days` doesn't.
++- PCI DSS asks for 12 months of security records, and a SOC 2 audit often
++  covers 12 months. The default keeps that long; a shorter `security_days`
++  doesn't.
+ - The end of an agent call (`agent.call_ended`) is kept as long as security
+-  records, so it outlives the call's own record.
+-- Deleting a month needs its table for a moment. A long read of the table,
+-  such as a `pg_dump`, puts the deletion off to a later hour, and the log says
+-  so at `warn`.
++  records: by default, longer than the call's own record.
++- Deleting a month needs its table for a moment. While it waits for the table,
++  for two seconds at most, new records of that table wait too. A long read of
++  the table, such as a `pg_dump`, puts the deletion off to a later hour, and
++  the log says so at `warn`.
+ - A backup of the database keeps records past their time. If you restore an
+   old one to look at its records, turn the legal hold on in the first hour.
+ - `serve` drops tables that `migrate` made, so both must use the same database
+diff --git a/docs/running.md b/docs/running.md
+index 0b3f063..30e877c 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -45,7 +45,8 @@ The `sekisho` binary (the image's entry point) has these commands:
+ | `sekisho mcp <env>` | For coding tools over SSH and in CI: a local MCP server that forwards to the environment's MCP endpoint. See [MCP](mcp.md#over-ssh-and-in-ci-sekisho-mcp) |
+ 
+ `sekisho serve` stops on SIGTERM (what Docker and Kubernetes send; on Unix
+-only) or Ctrl-C, and logs `shutting down`:
++only) or Ctrl-C, and logs `shutting down` at
++[`info`](#logs):
+ 
+ 1. The API and the `extAuthz` hook stop taking connections and finish the
+    requests already running. Gateway agents' waiting polls answer at
