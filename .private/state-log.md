@@ -1257,3 +1257,14 @@ needed.
 - **2026-12-26, plan 6 Task 10's text judged:** the first review under the
   judge rule. 23 findings became 13 upheld points (2 Important), all applied
   to the text, D378 extended (our call). No code changed.
+
+- **2026-12-26, plan 6 Task 10 built (admin changes, part 2; the
+  quarantine history, D177):** by an Opus 5.6 agent, reviewed by three
+  others and a judge: 0 Critical, 1 Important (Git mode without a token no
+  longer applied its commit again after the same settings were sent) and 9
+  Minor upheld, 13 rejected; all ten fixed in one round, approved. WSL2 on
+  the final code: fmt and clippy clean, workspace 2033 passed; e2e catalogs
+  8/8, audit 5/5, a2a 21/21; mcp 38/38 on the code before the fixes, which
+  don't touch it. Committed as `9e21adf`. The README and
+  `.claude/CLAUDE.md` were out of date and are corrected; the design has
+  the details settled while building (D378).

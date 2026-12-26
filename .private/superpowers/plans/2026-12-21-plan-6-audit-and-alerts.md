@@ -1743,7 +1743,7 @@ before the server listens:
   the old version after the backfill isn't in the audit, only in the entry's
   `quarantine_history`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - Store, `admin_changes.rs`: one test per event family for the row, its
     actor, target, `before` and `after`; and
     - `a_change_that_changes_nothing_writes_nothing` (a provider, a source,
@@ -1798,17 +1798,31 @@ before the server listens:
   - e2e `audit`: a quarantine and its lifting name the admin, the entry and
     its revision, and `install_settings` has `audit_quarantine_backfilled`,
     which shows that `serve` runs the backfill.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement** in this order, compiling after each: core and
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement** in this order, compiling after each: core and
   `change.rs`; providers and models; environments; sources, syncs and
   entries; Git mode; MCP clients, agent credentials and settings; the
   backfill; coverage.
-- [ ] **Step 4: Run** in WSL2: fmt, clippy, `cargo test --workspace` (the
+- [x] **Step 4: Run** in WSL2: fmt, clippy, `cargo test --workspace` (the
   new parameters reach seven crates' tests), then e2e `catalogs`, `audit`,
   `mcp` and `a2a` once each. PASS.
-- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): admin
+- [x] **Step 5: Docs** as listed. Ask, then commit `feat(audit): admin
   changes to providers, models, environments and catalogs; quarantine
   history kept (D177)`.
+
+**As built (2026-12-26):** by an Opus 5.6 agent, reviewed by three others
+and a judge: 0 Critical, 1 Important and 9 Minor upheld, all fixed in one
+round, which the judge approved. The Important one: Git mode without a token
+no longer applied its commit again after a `PUT` of the same settings, so
+`enable_git_mode` now always moves its source's `updated_at`, while
+`update_source` writes nothing for an unchanged patch. The backfill is in a
+file of its own, `audit/backfill.rs`. Differences from the text: URLs in
+records lose user info, query and fragment; `owner_email` is beside `owner`;
+`catalog_source.synced`'s "first" means no earlier sync was `ok`; control
+characters in an environment's description and notice are recorded as spaces;
+`account.disconnected` is in the coverage table for each route that can end
+connections. An environment's largest state is about 16,370 of 16,384 bytes:
+do the sum again before adding a field or raising a cap.
 
 ---
 

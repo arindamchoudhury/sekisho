@@ -2915,6 +2915,15 @@ migrations **(our call** on the libraries).
     so a Git mode commit isn't skipped. An MCP client's issuer with user
     info, a query or a fragment is refused, since the audit would keep a
     password in it for good.
+    **As built (our call, 2026-12-26, D378):** a URL in a record has no
+    user info, query or fragment, since one saved before those were refused
+    can still hold a password. Control characters in an environment's
+    description and notice, line breaks included, are recorded as spaces;
+    `changed` still names the field. Offboarding hands over environments
+    and entries in `user.offboarded` alone, with no `environment.updated`
+    or `catalog.entry_owner_changed`. An environment's largest state is
+    about 16,370 of the 16,384 bytes, so a new field in it, or a higher cap,
+    needs the sum done again.
 - Prompt and response contents are not recorded in release 1.
 - Admins browse and filter by user, environment, key, model, coding tool,
   server, tool and time, and export CSV or JSON. Users see their own
@@ -4415,8 +4424,8 @@ Each joins the later item it extends, so it shares that item's design work:
   sync only when it found something new, each apply, an environment's
   access groups on their own, what changed in an environment by name, and the
   old quarantine history copied once; a save that loses a race is tried again
-  and an MCP client's issuer can't hold a password (D378); how the absolute session lifetime is
-  built (D366); plan 6 is split into plan 6 and plan 6b (D367); the
+  and neither an MCP client's issuer nor a URL in a record can hold a
+  password (D378); how the absolute session lifetime is built (D366); plan 6 is split into plan 6 and plan 6b (D367); the
   display currency's rate, rounding and labels (D368); the OTLP
   receiver's listeners, secret, limits and sampling (D369).
 

@@ -1,0 +1,997 @@
+ crates/sekisho-server/tests/git_mode.rs      |  44 +++-
+ crates/sekisho-store/src/audit/change.rs     |  11 +-
+ crates/sekisho-store/src/budgets.rs          |   5 +-
+ crates/sekisho-store/src/catalog/git_mode.rs |  17 +-
+ crates/sekisho-store/src/mcp/agents.rs       |   6 +
+ crates/sekisho-store/src/providers.rs        |   7 +-
+ crates/sekisho-store/tests/admin_changes.rs  | 290 ++++++++++++++++++++++++---
+ docs/audit.md                                |  20 +-
+ 8 files changed, 346 insertions(+), 54 deletions(-)
+diff --git a/crates/sekisho-server/tests/git_mode.rs b/crates/sekisho-server/tests/git_mode.rs
+index 74b03e9..bccf6a6 100644
+--- a/crates/sekisho-server/tests/git_mode.rs
++++ b/crates/sekisho-server/tests/git_mode.rs
+@@ -88,29 +88,34 @@ async fn git_mode() -> Git {
+     // The environments can be read before the sync's report, and the record
+     // of what it applied, are stored.
+     g.synced("environments", 1).await;
+     g
+ }
+ 
+ impl Git {
+     /// The admin turns Git mode on, which starts a sync; again when it is on
+     /// already.
+     async fn turn_on(&self) {
++        self.put_settings(Some(GIT_TOKEN)).await;
++    }
++
++    /// Reads the repository with `token`; the testkit's asks for none.
++    async fn put_settings(&self, token: Option<&str>) {
+         let r = self
+             .app
+             .admin(
+                 "PUT",
+                 "/api/v1/git-mode",
+                 Some(json!({
+                     "url": format!("{}/git/envs.git", self.git_base),
+                     "folder": "environments",
+-                    "token": GIT_TOKEN,
++                    "token": token,
+                     "allow_private_network": true,
+                     "github_api_url": self.gh_base,
+                     "github_token": GITHUB_TOKEN,
+                 })),
+             )
+             .await;
+         assert_eq!(r.status, 200, "{}", r.text);
+     }
+ 
+     async fn wait_for_env(&self, name: &str) {
+@@ -270,20 +275,57 @@ async fn a_commit_records_only_the_environments_it_changed() {
+ 
+     // Its source is Git mode's own, with no record as a source.
+     for row in g.app.audit_rows().await {
+         assert!(!row.event.starts_with("catalog_source."), "{}", row.event);
+         for secret in [GIT_TOKEN, GITHUB_TOKEN] {
+             assert!(!row.text.contains(secret), "{}", row.event);
+         }
+     }
+ }
+ 
++/// The way to have a file read again that a commit alone didn't get in: also
++/// for a repository read without a token, where the same settings change
++/// nothing of its source.
++#[tokio::test]
++async fn the_same_settings_again_apply_the_same_commit_again() {
++    let g = git_mode().await;
++    let commit = g.repo.commit(
++        &[(
++            "environments/late.yaml",
++            &env_yaml("late", "v1", &["late-model"]),
++        )],
++        "late",
++    );
++    g.put_settings(None).await;
++    g.synced("environments", 2).await;
++    let missing = g.app.admin("GET", "/api/v1/environments/late", None).await;
++    assert_eq!(missing.status, 404, "its model doesn't exist yet");
++    let applied = g.app.events("git_mode.applied").await;
++    assert_eq!(applied.len(), 2);
++    assert_eq!(applied[1].detail()["refused_environments"], json!(["late"]));
++
++    let model = json!({
++        "name": "late-model", "provider": "mock", "input_price": "3", "output_price": "15"
++    });
++    let r = g.app.admin("POST", "/api/v1/models", Some(model)).await;
++    assert_eq!(r.status, 201, "{}", r.text);
++    g.put_settings(None).await;
++    g.wait_for_env("late").await;
++    g.synced("environments", 3).await;
++    let applied = g.app.events("git_mode.applied").await;
++    assert_eq!(applied.len(), 3);
++    for state in [&applied[2].before, &applied[2].after] {
++        assert_eq!(state.as_ref().unwrap()["commit"], commit.as_str());
++    }
++    assert_eq!(applied[2].detail()["refused"], 0);
++}
++
+ /// `team` with the server `issues`, under a cap of `scopes`.
+ fn with_server(scopes: &str) -> Vec<u8> {
+     let mut file = env_yaml("team", "v1", &["mock-model"]);
+     file.extend(format!("mcp_servers:\n- server: issues\n  scopes: [{scopes}]\n").bytes());
+     file
+ }
+ 
+ fn issues_at(url: &str) -> Vec<u8> {
+     format!("name: issues\nruntime: remote\nremoteConfig:\n  fixedURL: {url}\n").into_bytes()
+ }
+diff --git a/crates/sekisho-store/src/audit/change.rs b/crates/sekisho-store/src/audit/change.rs
+index f8c8eb0..bc3265b 100644
+--- a/crates/sekisho-store/src/audit/change.rs
++++ b/crates/sekisho-store/src/audit/change.rs
+@@ -481,37 +481,44 @@ impl EnvironmentRecord {
+         let spec = &env.spec;
+         let name = |model: &Option<ModelName>| model.as_ref().map(ToString::to_string);
+         let labels: Vec<String> = spec
+             .labels
+             .as_map()
+             .iter()
+             .map(|(key, value)| format!("{key}={value}"))
+             .collect();
+         Self {
+             name: spec.name.to_string(),
+-            description: cut(&spec.description, ENV_TEXT_MAX).to_owned(),
+-            notice: cut(&spec.notice, ENV_TEXT_MAX).to_owned(),
++            description: env_text(&spec.description),
++            notice: env_text(&spec.notice),
+             access_groups: listed_within(&spec.access_groups, ENV_GROUPS_MAX_BYTES),
+             models: listed_within(&model_names(env), ENV_MODELS_MAX_BYTES),
+             default_anthropic: name(&spec.default_models.anthropic),
+             default_openai: name(&spec.default_models.openai),
+             default_gemini: name(&spec.default_models.gemini),
+             small_model: name(&spec.small_model),
+             labels: listed_within(&labels, ENV_LABELS_MAX_BYTES),
+             entries: listed_within(&entry_paths(env), ENV_ENTRIES_MAX_BYTES),
+             tools: listed_within(&allowed_tools(env), ENV_TOOLS_MAX_BYTES),
+             scopes: listed_within(&narrowed_scopes(env), ENV_SCOPES_MAX_BYTES),
+             owner: OwnerRecord::new(env.owner, people),
+         }
+     }
+ }
+ 
++/// The start of a text, each control character as a space: escaped, it would
++/// take six bytes.
++fn env_text(text: &str) -> String {
++    let shown = |c: char| if c.is_control() { ' ' } else { c };
++    text.chars().take(ENV_TEXT_MAX).map(shown).collect()
++}
++
+ fn model_names(env: &Environment) -> Vec<String> {
+     env.spec.models.iter().map(ToString::to_string).collect()
+ }
+ 
+ fn entry_paths(env: &Environment) -> Vec<String> {
+     env.entries.iter().map(|e| entry_path(&e.key)).collect()
+ }
+ 
+ /// A server that allows them all is told apart from one that lists none, so
+ /// that dropping its list doesn't look like allowing less.
+diff --git a/crates/sekisho-store/src/budgets.rs b/crates/sekisho-store/src/budgets.rs
+index a7ad501..276ef99 100644
+--- a/crates/sekisho-store/src/budgets.rs
++++ b/crates/sekisho-store/src/budgets.rs
+@@ -142,30 +142,31 @@ async fn environment_id(conn: &mut PgConnection, name: &EnvName) -> Result<Uuid>
+         .await?
+         .ok_or_else(|| {
+             StoreError::Validation(vec![FieldError::new(
+                 "environment",
+                 format!("no environment named {name}"),
+             )])
+         })
+ }
+ 
+ /// The budgets that go with the environment (its own, those of a person in
+-/// it and those of its keys), each in a line, by name.
++/// it and those of its keys), each in a line, by name. They stay locked: one
++/// being changed or deleted is waited for.
+ pub(crate) async fn budgets_of_environment(
+     conn: &mut PgConnection,
+     environment: Uuid,
+ ) -> Result<Vec<String>> {
+     let rows = sqlx::query(concat!(
+         select_budgets!(),
+         " where b.environment_id = $1 \
+           or b.key_id in (select id from env_keys where environment_id = $1) \
+-          order by b.name, b.id"
++          order by b.name, b.id for update of b"
+     ))
+     .bind(environment)
+     .fetch_all(&mut *conn)
+     .await?;
+     let budgets = rows.iter().map(from_row).collect::<Result<Vec<_>>>()?;
+     let people: Vec<Uuid> = budgets
+         .iter()
+         .filter_map(|b| match b.scope {
+             BudgetScope::Person { person, .. } => Some(person),
+             BudgetScope::Environment(_) | BudgetScope::Key(_) => None,
+diff --git a/crates/sekisho-store/src/catalog/git_mode.rs b/crates/sekisho-store/src/catalog/git_mode.rs
+index cb1c522..aed5994 100644
+--- a/crates/sekisho-store/src/catalog/git_mode.rs
++++ b/crates/sekisho-store/src/catalog/git_mode.rs
+@@ -4,21 +4,21 @@
+ 
+ use sekisho_catalog::names::{SourceKind, SourceName};
+ use sekisho_catalog::source::{Folder, GitRef, SourceUrl};
+ use sekisho_core::audit::{AuditContext, Target};
+ use sekisho_core::secret_box::SecretBox;
+ use serde_json::json;
+ use sqlx::{PgConnection, Row};
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+ 
+-use super::sources::{add_in, locked_source, open_token, update_in};
++use super::sources::{add_in, locked_source, open_token, source_in, update_in};
+ use super::{NewSource, Source, SourcePatch};
+ use crate::audit::change::{GitModeRecord, OwnerRecord, change_event, record_change, who};
+ use crate::audit::record;
+ use crate::error::{FieldError, check};
+ use crate::notify::{ChangeKind, notify};
+ use crate::users::agent_cannot;
+ use crate::{Result, Store, StoreError};
+ 
+ const MAX_TOKEN: usize = 4096;
+ 
+@@ -132,21 +132,34 @@ impl Store {
+         let source = match &current {
+             Some(current) => {
+                 let patch = SourcePatch {
+                     url: Some(settings.url),
+                     git_ref: Some(settings.git_ref),
+                     folder: Some(settings.folder),
+                     username: Some(settings.username),
+                     token: Some(settings.token),
+                     allow_private_network: Some(settings.allow_private_network),
+                 };
+-                update_in(&mut tx, secret_box, current, patch).await?.after
++                let change = update_in(&mut tx, secret_box, current, patch).await?;
++                if change.changed {
++                    change.after
++                } else {
++                    // Turned on again, its commit is read again, though
++                    // nothing of the source differs.
++                    sqlx::query("update catalog_sources set updated_at = now() where id = $1")
++                        .bind(current.id)
++                        .execute(&mut *tx)
++                        .await?;
++                    source_in(&mut tx, &name)
++                        .await?
++                        .ok_or(StoreError::NotFound)?
++                }
+             }
+             None => {
+                 let new = NewSource {
+                     name: name.clone(),
+                     kind: SourceKind::Environments,
+                     url: settings.url,
+                     git_ref: settings.git_ref,
+                     folder: settings.folder,
+                     username: settings.username,
+                     token: settings.token,
+diff --git a/crates/sekisho-store/src/mcp/agents.rs b/crates/sekisho-store/src/mcp/agents.rs
+index 5fef888..4cb42ab 100644
+--- a/crates/sekisho-store/src/mcp/agents.rs
++++ b/crates/sekisho-store/src/mcp/agents.rs
+@@ -333,20 +333,26 @@ impl Store {
+ 
+     /// Removes the credential, if there is one.
+     pub async fn delete_agent_credential(
+         &self,
+         entry: &EntryKey,
+         ctx: &AuditContext,
+     ) -> Result<()> {
+         let key = entry;
+         let entry = self.entry_id(key).await?;
+         let mut tx = self.pool.begin().await?;
++        // As a replacement does, so that the header deleted is the one the
++        // record names.
++        sqlx::query("select 1 from catalog_entries where id = $1 for no key update")
++            .bind(entry)
++            .execute(&mut *tx)
++            .await?;
+         let header: String = sqlx::query_scalar(
+             "delete from a2a_agent_credentials where entry_id = $1 returning header",
+         )
+         .bind(entry)
+         .fetch_optional(&mut *tx)
+         .await?
+         .ok_or(StoreError::NotFound)?;
+         record_change(
+             &mut tx,
+             ctx,
+diff --git a/crates/sekisho-store/src/providers.rs b/crates/sekisho-store/src/providers.rs
+index fb3cd54..8527176 100644
+--- a/crates/sekisho-store/src/providers.rs
++++ b/crates/sekisho-store/src/providers.rs
+@@ -882,32 +882,27 @@ impl Store {
+         .bind(settings.allow_private_network)
+         .bind(credential.as_ref().map(|(kind, _)| *kind))
+         .bind(credential.and_then(|(_, sealed)| sealed))
+         .bind(apis.as_ref().map(apis_json))
+         .bind(&catalog_key)
+         .fetch_one(&mut *tx)
+         .await?;
+         let saved = from_row(&row)?;
+         let now = OffsetDateTime::now_utc();
+         if changed {
+-            // The credential's kind is the other record's to say.
+-            let after = ProviderRecord {
+-                credential: current.credential.as_str(),
+-                ..ProviderRecord::from(&saved)
+-            };
+             record_change(
+                 &mut tx,
+                 ctx,
+                 "provider.updated",
+                 saved.target(),
+                 Some(&ProviderRecord::from(&current)),
+-                Some(&after),
++                Some(&ProviderRecord::from(&saved)),
+                 now,
+             )
+             .await?;
+         }
+         if replaced {
+             let of = |provider: &Provider| ProviderCredentialRecord {
+                 credential: provider.credential.as_str(),
+             };
+             let mut event = change_event(
+                 ctx,
+diff --git a/crates/sekisho-store/tests/admin_changes.rs b/crates/sekisho-store/tests/admin_changes.rs
+index 2eb8efd..163742a 100644
+--- a/crates/sekisho-store/tests/admin_changes.rs
++++ b/crates/sekisho-store/tests/admin_changes.rs
+@@ -8,20 +8,21 @@ mod common;
+ 
+ use std::collections::BTreeSet;
+ use std::future::Future;
+ 
+ use sekisho_catalog::environment::McpServerUse;
+ use sekisho_catalog::labels::Labels;
+ use sekisho_catalog::model::{
+     A2aAgentSpec, CheckedEntry, EntrySpec, McpRuntime, McpServerSpec, ServerInstructions, SignIn,
+ };
+ use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
++use sekisho_catalog::pins::NpmPackage;
+ use sekisho_catalog::source::{Folder, GitRef, SourceUrl};
+ use sekisho_core::agents::{AgentLevel, Subject};
+ use sekisho_core::audit::{Actor, AuditContext, AuditEvent, Credential, CredentialKind, Outcome};
+ use sekisho_core::formats::ProviderKind;
+ use sekisho_core::keys::hash_secret;
+ use sekisho_core::money::MicroUsd;
+ use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName};
+ use sekisho_core::secret::Secret;
+ use sekisho_core::secret_box::SecretBox;
+ use sekisho_core::window::{BudgetWindow, WindowKind};
+@@ -90,35 +91,53 @@ fn entry(kind: EntryKind, name: &str) -> EntryKey {
+ 
+ fn alpha() -> EntryKey {
+     entry(EntryKind::McpServer, "alpha")
+ }
+ 
+ fn weather() -> EntryKey {
+     entry(EntryKind::A2aAgent, "weather")
+ }
+ 
+ fn mcp_entry(name: &str) -> FoundEntry {
++    let url = format!("https://mcp.example.com/{name}");
++    server_entry(name, McpRuntime::Remote { url }, SignIn::None)
++}
++
++/// A remote server people sign in to, so that it takes scopes.
++fn signed_in_entry(name: &str) -> FoundEntry {
++    let url = format!("https://mcp.example.com/{name}");
++    server_entry(name, McpRuntime::Remote { url }, SignIn::Auto)
++}
++
++/// A server that runs on the developer's machine: one source has its name.
++fn local_entry(name: &str) -> FoundEntry {
++    let runtime = McpRuntime::Npx {
++        package: NpmPackage::parse_exact("pkg@1.0.0").unwrap(),
++        args: Vec::new(),
++    };
++    server_entry(name, runtime, SignIn::Auto)
++}
++
++fn server_entry(name: &str, runtime: McpRuntime, sign_in: SignIn) -> FoundEntry {
+     FoundEntry::from_checked(CheckedEntry {
+         kind: EntryKind::McpServer,
+         name: EntryName::parse(name).unwrap(),
+         path: format!("{name}.yaml"),
+         spec: EntrySpec::McpServer(McpServerSpec {
+             description: String::new(),
+-            runtime: McpRuntime::Remote {
+-                url: format!("https://mcp.example.com/{name}"),
+-            },
++            runtime,
+             config: Vec::new(),
+             tool_preview: Vec::new(),
+             unsupported_tools: Vec::new(),
+             static_oauth: false,
+             oauth_scopes: None,
+-            sign_in: SignIn::None,
++            sign_in,
+             instructions: ServerInstructions::Drop,
+         }),
+         files: Vec::new(),
+     })
+ }
+ 
+ fn a2a_entry(name: &str, version: &str) -> FoundEntry {
+     let url = format!("https://{name}.example.com/a2a");
+     let card = json!({
+         "name": "Agent", "description": "An agent.", "version": version,
+@@ -1610,20 +1629,61 @@ async fn a_provider_that_takes_the_cloud_identity_says_so() {
+     }
+     let rows = w.since(before).await;
+     assert_eq!(names(&rows), ["provider.key_replaced"]);
+     assert_eq!(
+         change(&rows[0], "credential"),
+         (json!("key"), json!("cloud_identity"))
+     );
+     assert_eq!(rows[0].detail(), json!({}));
+ }
+ 
++/// Its record is the provider as it was saved: the credential's kind too.
++#[tokio::test]
++async fn a_provider_moved_with_another_kind_of_credential_is_recorded_as_saved() {
++    let w = world().await;
++    let region = |region: &str| ProviderOptions::Bedrock {
++        region: region.into(),
++    };
++    let bedrock = NewProvider {
++        options: region("us-east-1"),
++        ..NewProvider::keyed(provider("bedrock"), ProviderKind::Bedrock, None, "first")
++    };
++    w.store
++        .create_provider(&w.sb, bedrock, &w.admins)
++        .await
++        .unwrap();
++    let before = w.count().await;
++    let both = ProviderUpdate {
++        options: Some(region("eu-west-1")),
++        credential: Some(ProviderCredential::CloudIdentity),
++        ..ProviderUpdate::default()
++    };
++    w.store
++        .update_provider(&w.sb, &provider("bedrock"), both, &w.admins)
++        .await
++        .unwrap();
++    let rows = w.since(before).await;
++    assert_eq!(names(&rows), ["provider.updated", "provider.key_replaced"]);
++    assert_eq!(
++        change(&rows[0], "region"),
++        (json!("us-east-1"), json!("eu-west-1"))
++    );
++    for row in &rows {
++        assert_eq!(
++            change(row, "credential"),
++            (json!("key"), json!("cloud_identity")),
++            "{}",
++            row.event
++        );
++    }
++}
++
+ /// Sekisho refuses a URL that carries a password, but a row saved before it
+ /// did can hold one, and it is that row's `before`.
+ #[tokio::test]
+ async fn a_url_saved_with_a_password_is_recorded_without_it() {
+     let w = world().await;
+     let old = "https://user:hunter2@llm.example.com/v1?key=hunter2";
+     for name in ["old", "odd"] {
+         w.store
+             .create_provider(
+                 &w.sb,
+@@ -1725,20 +1785,40 @@ fn with_tools(tools: &[&str]) -> EnvironmentSpec {
+ }
+ 
+ impl World {
+     async fn save(&self, spec: EnvironmentSpec) -> sekisho_store::Environment {
+         self.store
+             .upsert_environment(spec, self.admin, &self.admins)
+             .await
+             .unwrap()
+     }
+ 
++    /// Models on a provider of their own, which every API reaches.
++    async fn gemini_models(&self, names: &[ModelName]) {
++        let google = NewProvider::keyed(provider("google"), ProviderKind::Gemini, None, "k");
++        self.store
++            .create_provider(&self.sb, google, &self.admins)
++            .await
++            .unwrap();
++        for name in names {
++            let new = NewModel {
++                name: name.clone(),
++                provider: provider("google"),
++                input_price: None,
++                output_price: None,
++                cache_read_price: None,
++                cache_write_price: None,
++            };
++            self.store.create_model(new, &self.admins).await.unwrap();
++        }
++    }
++
+     async fn env_id(&self) -> Uuid {
+         self.store.get_environment(&env()).await.unwrap().id
+     }
+ }
+ 
+ #[tokio::test]
+ async fn an_environments_life_is_recorded() {
+     let w = world().await;
+     let lab = EnvName::parse("lab").unwrap();
+     let labels = [("cost-centre".to_owned(), "4711".to_owned())];
+@@ -1884,86 +1964,137 @@ async fn a_group_list_longer_than_the_environments_share_is_whole_there() {
+     spec.access_groups = (0..600).map(|i| format!("github/{i:0>40}")).collect();
+     w.save(spec).await;
+     let rows = w.since(w.made + 2).await;
+     assert_eq!(names(&rows), ["environment.access_changed"]);
+     let after = rows[0].after.clone().unwrap();
+     let last = after["access_groups"].as_array().unwrap().last().unwrap();
+     assert!(last.as_str().unwrap().starts_with("… and "), "{last}");
+     assert_eq!(rows[0].detail().get("dropped"), None);
+ }
+ 
+-/// An environment with as much as it can hold in each field, `n` telling one
+-/// from another: nothing in it is shared by two.
++/// Each is recorded when nothing else changed.
++#[tokio::test]
++async fn new_scopes_or_one_new_default_are_recorded() {
++    let w = world().await;
++    let found = vec![signed_in_entry("alpha"), a2a_entry("weather", "1.0.0")];
++    w.found("tools", "c2", found).await;
++    w.apply("tools").await;
++    w.gemini_models(&[model("gemini-pro")]).await;
++    let scoped = |scopes: &[&str]| {
++        let mut spec = team();
++        spec.models.push(model("gemini-pro"));
++        let scopes = scopes.iter().map(|s| (*s).to_owned()).collect();
++        spec.mcp_servers[0].scopes = Some(scopes);
++        spec
++    };
++    w.save(scoped(&["read"])).await;
++
++    let before = w.count().await;
++    let mut spec = scoped(&["read", "write"]);
++    w.save(spec.clone()).await;
++    let rows = w.since(before).await;
++    assert_eq!(names(&rows), ["environment.updated"]);
++    assert_eq!(rows[0].detail()["changed"], json!(["scopes"]));
++    let path = "mcp-servers/tools/alpha";
++    assert_eq!(
++        change(&rows[0], "scopes"),
++        (
++            json!([format!("{path}: read")]),
++            json!([format!("{path}: read"), format!("{path}: write")])
++        )
++    );
++
++    // Every API reaches a model of a Gemini provider.
++    for field in ["default_anthropic", "default_openai", "default_gemini"] {
++        let defaults = &mut spec.default_models;
++        let default = match field {
++            "default_anthropic" => &mut defaults.anthropic,
++            "default_openai" => &mut defaults.openai,
++            _ => &mut defaults.gemini,
++        };
++        *default = Some(model("gemini-pro"));
++        let before = w.count().await;
++        w.save(spec.clone()).await;
++        let rows = w.since(before).await;
++        assert_eq!(names(&rows), ["environment.updated"], "{field}");
++        assert_eq!(rows[0].detail()["changed"], json!([field]));
++        assert_eq!(change(&rows[0], field), (json!(null), json!("gemini-pro")));
++    }
++}
++
++fn longest_env() -> EnvName {
++    EnvName::parse(&"e".repeat(63)).unwrap()
++}
++
++/// An environment with more in each list than a record keeps, `n` telling one
++/// from another: nothing in it is shared by two. An item takes 128 bytes of
++/// JSON (96 a group, 64 an entry), so that each list fills the room it has.
+ fn huge(n: usize) -> EnvironmentSpec {
+     let named = |what: &str, len: usize| -> Vec<String> {
+         let pad = |i: usize| format!("{what}{n}{}{i:0>3}", "x".repeat(len - what.len() - 4));
+         (0..60).map(pad).collect()
+     };
+     let refs = |what: &str| -> Vec<EntryRef> {
+-        let names = named(what, 60);
++        let names = named(what, 43);
+         let refs = names.iter().map(|n| format!("{n}@tools"));
+         refs.map(|r| EntryRef::parse(&r).unwrap()).collect()
+     };
+-    let label = |i: usize| (format!("k{n}{i:0>60}"), "v".repeat(256));
+-    let models: Vec<ModelName> = named("m", 128).iter().map(|m| model(m)).collect();
++    let label = |i: usize| (format!("k{n}{i:0>60}"), "v".repeat(62));
++    let models: Vec<ModelName> = named("m", 125).iter().map(|m| model(m)).collect();
++    // Six bytes to a character once escaped, or four.
++    let text = if n == 1 { "\u{1}" } else { "𝕏" };
+     let mut spec = EnvironmentSpec {
+-        // Four bytes, or six once escaped, to a character.
+-        description: format!("{n}{}", "𝕏".repeat(3_000)),
+-        notice: format!("{n}{}", "\u{1}".repeat(3_000)),
+-        access_groups: named("github/\"\\", 200),
++        description: format!("{}{n}", text.repeat(3_000)),
++        notice: format!("{}{n}", text.repeat(3_000)),
++        access_groups: named("github/\"\\", 91),
+         small_model: Some(models[0].clone()),
+         models,
+         labels: Labels::new((0..32).map(label).collect()).unwrap(),
+         a2a_agents: Vec::new(),
+-        ..EnvironmentSpec::new(env())
++        ..EnvironmentSpec::new(longest_env())
+     };
+-    spec.default_models.openai = Some(spec.models[1].clone());
++    spec.default_models.anthropic = Some(spec.models[1].clone());
++    spec.default_models.openai = Some(spec.models[2].clone());
++    spec.default_models.gemini = Some(spec.models[3].clone());
+     spec.mcp_servers = refs("s")
+         .into_iter()
+         .map(|server| McpServerUse {
+             server,
+-            tools: Some(named("t", 100)),
+-            scopes: None,
++            tools: Some(named("t", 62)),
++            scopes: Some(named("o", 62)),
+         })
+         .collect();
+     spec
+ }
+ 
+ #[tokio::test]
+ async fn the_largest_environment_fits_a_record() {
+     let w = world().await;
+     let mut found = vec![mcp_entry("alpha"), a2a_entry("weather", "1.0.0")];
++    let mut models = Vec::new();
+     for n in 1..=2 {
+         let spec = huge(n);
+-        for name in &spec.models {
+-            let new = NewModel {
+-                name: name.clone(),
+-                provider: provider("openai"),
+-                input_price: None,
+-                output_price: None,
+-                cache_read_price: None,
+-                cache_write_price: None,
+-            };
+-            w.store.create_model(new, &w.admins).await.unwrap();
+-        }
++        models.extend(spec.models);
+         let servers = spec.mcp_servers.iter().map(|u| u.server.name.as_str());
+-        found.extend(servers.map(mcp_entry));
++        found.extend(servers.map(signed_in_entry));
+     }
++    w.gemini_models(&models).await;
+     sync(&w.store, &w.sb, "c2", found).await;
+     let tools = SourceName::parse("tools").unwrap();
+     w.store
+         .apply_source(&tools, now(), &w.admins)
+         .await
+         .unwrap();
+     // Whose name is the longest too.
+-    let long = format!("{}@example.com", "é".repeat(240));
++    let long = "𝕏".repeat(254);
+     let owner = common::person(&w.store, &long, &["eng"]).await;
++    w.save(EnvironmentSpec::new(longest_env())).await;
+ 
+     let before = w.count().await;
+     for n in 1..=2 {
+         let mut spec = huge(n);
+         spec.owner = Some(owner);
+         w.save(spec.clone()).await;
+         // What was stored is what was sent: the same again changes nothing.
+         let made = w.count().await;
+         w.save(spec).await;
+         assert_eq!(w.count().await, made);
+@@ -1980,25 +2111,28 @@ async fn the_largest_environment_fits_a_record() {
+         assert_eq!(row.detail().get("dropped"), None, "{}", row.event);
+     }
+     let changed = rows[2].detail()["changed"].clone();
+     assert_eq!(
+         changed,
+         json!([
+             "description",
+             "notice",
+             "access_groups",
+             "models",
++            "default_anthropic",
+             "default_openai",
++            "default_gemini",
+             "small_model",
+             "labels",
+             "entries",
+-            "tools"
++            "tools",
++            "scopes"
+         ])
+     );
+ }
+ 
+ #[tokio::test]
+ async fn a_change_past_a_lists_cut_names_what_changed() {
+     let w = world().await;
+     let tools: Vec<String> = (0..90).map(|i| format!("tool_{i:0>60}")).collect();
+     let mut all: Vec<&str> = tools.iter().map(String::as_str).collect();
+     let mut spec = with_tools(&all);
+@@ -2343,20 +2477,46 @@ async fn a_key_or_budget_made_meanwhile_is_recorded_too() {
+             keys.sort_by_key(ToString::to_string);
+             assert_eq!(keys, [json!("laptop"), json!("meanwhile")]);
+         } else {
+             assert_eq!(names(&rows), ["environment.deleted", "key.revoked"]);
+             let said = format!("meanwhile: key {}, 1 micro-USD, rolling day", laptop.id);
+             assert_eq!(budgets, json!([said]));
+         }
+     }
+ }
+ 
++/// It has a record of its own.
++#[tokio::test]
++async fn a_budget_deleted_meanwhile_is_not_the_environments() {
++    let w = world().await;
++    for name in ["kept", "deleted"] {
++        budget(&w, name, BudgetScope::Environment(env())).await;
++    }
++    let mut tx = w.store.pool().begin().await.unwrap();
++    sqlx::query("delete from budgets where name = 'deleted'")
++        .execute(&mut *tx)
++        .await
++        .unwrap();
++    let (store, admins) = (w.store.clone(), w.admins.clone());
++    let deletion = waits(&w.store, async move {
++        store.delete_environment(&env(), &admins).await
++    })
++    .await;
++    tx.commit().await.unwrap();
++    deletion.await.unwrap().unwrap();
++    let row = one(&w.store, "environment.deleted").await;
++    assert_eq!(
++        row.detail()["budgets"],
++        json!(["kept: environment, 5000000 micro-USD, calendar month"])
++    );
++}
++
+ // ---- sources, syncs and entries ----
+ 
+ fn source(name: &str) -> SourceName {
+     SourceName::parse(name).unwrap()
+ }
+ 
+ fn new_source(name: &str, token: Option<&str>) -> NewSource {
+     NewSource {
+         name: source(name),
+         kind: SourceKind::Catalog,
+@@ -2485,32 +2645,43 @@ async fn a_sources_life_is_recorded() {
+     w.store
+         .set_agent_credential(
+             &w.sb,
+             &key(EntryKind::A2aAgent, "bot"),
+             "x-api-key",
+             &Secret::new("s"),
+             &w.admins,
+         )
+         .await
+         .unwrap();
++    w.store
++        .request_grants(
++            &bot_name(),
++            &key(EntryKind::A2aAgent, "bot"),
++            &["*".into()],
++            w.ada,
++            now(),
++            &w.adas,
++        )
++        .await
++        .unwrap();
+     w.store
+         .delete_source(&source("more"), &w.admins)
+         .await
+         .unwrap();
+     let row = one(&w.store, "catalog_source.deleted").await;
+     acted(&row, "person", Some(w.admin));
+     about(&row, "catalog_source", made.id, "more");
+     assert_eq!(row.after, None);
+     assert_eq!(row.before.clone().unwrap()["folder"], "catalog");
+     assert_eq!(
+         row.detail(),
+-        json!({"entries": 3, "mcp_clients": 1, "agent_credentials": 1, "tool_grants": 0})
++        json!({"entries": 3, "mcp_clients": 1, "agent_credentials": 1, "tool_grants": 1})
+     );
+ }
+ 
+ #[tokio::test]
+ async fn a_sources_first_token_is_kept_and_recorded() {
+     let w = world().await;
+     w.store
+         .add_source(&w.sb, new_source("more", None), w.owen, &w.admins)
+         .await
+         .unwrap();
+@@ -2694,20 +2865,47 @@ async fn an_apply_is_recorded() {
+     );
+     // Applied again with nothing in it, the commit still moves.
+     let found = vec![mcp_entry("beta"), a2a_entry("weather", "2.0.0")];
+     w.found("tools", "c3", found).await;
+     w.apply("tools").await;
+     let rows = of(w.store.pool(), "catalog_source.applied").await;
+     assert_eq!(change(&rows[2], "commit"), (json!("c2"), json!("c3")));
+     assert_eq!(rows[2].detail()["updated"], 0);
+ }
+ 
++/// Another source took its name after the sync that found it, which reported
++/// no refusal.
++#[tokio::test]
++async fn an_apply_names_what_it_refused() {
++    let w = world().await;
++    let mut found = both();
++    found.push(local_entry("shared"));
++    w.found("tools", "c2", found).await;
++    w.store
++        .add_source(&w.sb, new_source("more", None), w.owen, &w.admins)
++        .await
++        .unwrap();
++    w.found("more", "m1", vec![local_entry("shared")]).await;
++    let before = w.count().await;
++    w.apply("tools").await;
++    let rows = w.since(before).await;
++    assert_eq!(names(&rows), ["catalog_source.applied"]);
++    assert_eq!(
++        rows[0].detail(),
++        json!({
++            "updated": 0, "removed": 0, "refused": 1,
++            "updated_entries": [], "removed_entries": [],
++            "refused_entries": ["mcp-servers/tools/shared"],
++        })
++    );
++}
++
+ #[tokio::test]
+ async fn the_largest_apply_keeps_its_counts() {
+     let w = world().await;
+     let many = |what: &str| -> Vec<FoundEntry> {
+         (0..120)
+             .map(|i| mcp_entry(&format!("{what}{i:0>50}")))
+             .collect()
+     };
+     w.store
+         .add_source(&w.sb, new_source("more", None), w.owen, &w.admins)
+@@ -3315,20 +3513,48 @@ async fn an_agent_credentials_life_is_recorded() {
+     ];
+     for (row, (before, after)) in rows.iter().zip(states) {
+         acted(row, "person", Some(w.admin));
+         assert_eq!(row.target_kind.as_deref(), Some("agent_credential"));
+         assert_eq!(row.target_name.as_deref(), Some(path));
+         assert_eq!((&row.before, &row.after), (&before, &after));
+     }
+     assert_eq!(rows[0].detail(), json!({"secret_replaced": true}));
+ }
+ 
++#[tokio::test]
++async fn an_agent_credential_deleted_while_it_is_replaced_is_recorded_as_the_new_one() {
++    let w = world().await;
++    w.store
++        .set_agent_credential(&w.sb, &weather(), "x-old", &Secret::new("s"), &w.admins)
++        .await
++        .unwrap();
++    // As a replacement does: the entry, then the credential.
++    let mut tx = w.store.pool().begin().await.unwrap();
++    sqlx::query("select 1 from catalog_entries where name = 'weather' for no key update")
++        .execute(&mut *tx)
++        .await
++        .unwrap();
++    let (store, admins) = (w.store.clone(), w.admins.clone());
++    let deletion = waits(&w.store, async move {
++        store.delete_agent_credential(&weather(), &admins).await
++    })
++    .await;
++    sqlx::query("update a2a_agent_credentials set header = 'x-new'")
++        .execute(&mut *tx)
++        .await
++        .unwrap();
++    tx.commit().await.unwrap();
++    deletion.await.unwrap().unwrap();
++    let row = one(&w.store, "agent_credential.deleted").await;
++    assert_eq!(row.before.unwrap()["header"], "x-new");
++}
++
+ /// Two changes of one setting at once: the second's `before` is the first's
+ /// `after`, also when it was never set and has no row to lock.
+ #[tokio::test]
+ async fn settings_changed_at_once_are_recorded_one_after_the_other() {
+     let w = world().await;
+     let mut going = Vec::new();
+     for i in 0..6 {
+         let (store, admins) = (w.store.clone(), w.admins.clone());
+         let sb = SecretBox::from_base64_key(common::TEST_ENCRYPTION_KEY).unwrap();
+         going.push(tokio::spawn(async move {
+diff --git a/docs/audit.md b/docs/audit.md
+index 9e36f96..692fff4 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -192,22 +192,23 @@ was and as it is: what was made has only `after`, what is gone only `before`.
+ They hold what decides access, such as a person's admin mark and their identity
+ provider's groups, a key's expiry and [limits](environments-and-keys.md#narrower-keys),
+ or a budget's limit and window. They never hold a password, a key's secret or
+ its hash, a link, a client secret or any of a connector's `config`, and they
+ leave out when something was last used and what was spent. A group shows how
+ many are in it, not who. A long list is cut, with a note of how many were left
+ out; a person's identity provider groups, and the access groups in
+ `environment.access_changed`, are cut only past about 14 KB, which is
+ a few hundred groups. A state over 16 KiB is replaced by its size. Some records
+ have neither,
+-because `details` says it all: joining a group, getting a level, and what
+-happens to a local account's password and links.
++because `details` says it all: joining a group, getting a level, what
++happens to a local account's password and links, a quarantine and its lifting,
++and a catalog sync.
+ 
+ **Connectors.** They live at Dex, so a connector's record is written once Dex
+ has taken the change, or [may have](#when-records-are-lost), through the queue.
+ `before` is
+ what Dex had, so Sekisho asks Dex first, and changes nothing if it can't be
+ asked. A record shows a connector's ID, type and name. Because the `config`
+ isn't shown, an update that changed only a client secret would look like no
+ change: `config_replaced` is `true` on every update, and nothing of the
+ `config` is kept. When Dex no longer had a connector that is deleted, but
+ some of its people hadn't been refused yet or still had a session,
+@@ -223,45 +224,46 @@ Nor is a change that is refused or that fails. (Deleting or resetting a local
+ account is recorded each time, and so is
+ [a secret that is given again](#providers-environments-catalogs-and-settings).)
+ 
+ ### Providers, environments, catalogs and settings
+ 
+ | Event | Recorded when | What `details` holds |
+ |---|---|---|
+ | `provider.created`, `provider.updated`, `provider.deleted` | A [provider](providers-and-models.md) is added, changed or deleted | |
+ | `provider.key_replaced` | A provider's key or other credential is given again. If something else changed too, `provider.updated` is there as well | `secret_replaced` when a key was given, and not a cloud identity |
+ | `model.created`, `model.deleted` | A [model](providers-and-models.md) is added, with its provider and prices, or deleted | |
+-| `environment.created`, `environment.updated` | An [environment](environments-and-keys.md) is made or changed, by an admin or by [Git mode](environments-and-keys.md#git-mode), or gets a new owner | For an update, `changed` names the fields, with the models, catalog entries and tools added and removed |
++| `environment.created`, `environment.updated` | An [environment](environments-and-keys.md) is made or changed, by an admin or by [Git mode](environments-and-keys.md#git-mode), or gets a new owner. A handover by offboarding is in `user.offboarded` alone | For an update, `changed` names the fields, with the models, catalog entries and tools added and removed |
+ | `environment.access_changed` | An environment admits other groups, or is made with some. If nothing else changed, it is the only record | The groups added and removed |
+ | `environment.deleted` | An environment is deleted. `key.revoked` or `agent_key.revoked`, with the reason `no_environment`, is there for each of its keys that wasn't revoked yet | How many keys were revoked, and the budgets that went with it |
+ | `catalog_source.created`, `catalog_source.updated` | A [catalog source](catalogs.md#sources) is added or changed | `secret_replaced` when a token was given |
+ | `catalog_source.deleted` | A source is deleted | How many entries, MCP clients, agent credentials and tool approvals went with it |
+-| `catalog_source.synced` | A sync works and finds something: a source's first always, and another when it finds new or changed entries, or when other entries are missing than the last time | The commit, and how many entries are new, updated and missing |
+-| `catalog_source.applied` | What a sync found is put to use, by the first sync or by an admin. `before` and `after` are the commits | How many entries were updated, removed and refused, and their paths |
+-| `catalog.entry_owner_changed` | A catalog entry gets a new owner | |
++| `catalog_source.synced` | A sync works and finds something: a source's first always, and another when it finds new or changed entries, or when other entries are missing than the last time | The commit, and how many entries are new, updated and missing. What the sync refused, such as an invalid file, is only in its report |
++| `catalog_source.applied` | What a sync found is put to use, by the first sync or by an admin. `before` and `after` are the commits | How many entries were updated, removed and refused, and their paths. `refused` counts only what the apply refused; what the sync had refused, such as an invalid file, is in its report |
++| `catalog.entry_owner_changed` | A catalog entry gets a new owner. A handover by offboarding is in `user.offboarded` alone | |
+ | `catalog.entry_quarantined`, `catalog.entry_quarantine_lifted` | An entry is [quarantined](catalogs.md#quarantine), or its quarantine is lifted | The reason, and the commit and digest of the version in use. A lifting has the reason of the quarantine it ends |
+ | `git_mode.enabled`, `git_mode.updated`, `git_mode.disabled` | [Git mode](environments-and-keys.md#git-mode) is turned on, given its settings again, or turned off | `secret_replaced` when its settings are given, since that takes a token |
+ | `git_mode.applied` | Git mode applies a commit. `before` and `after` are the commits | How many files were applied and refused, how many environments are no longer in Git, and the names of the last two |
+ | `registry_credential.created`, `registry_credential.updated`, `registry_credential.deleted` | A [container registry's credential](catalogs.md#registry-credentials) is set or deleted | `secret_replaced` when it was set |
+ | `package_registry.created`, `package_registry.updated`, `package_registry.deleted` | The [npm or the Python registry](catalogs.md#package-registries) that machines use is set, changed or taken away; one record for each of the two | |
+ | `mcp_settings.updated` | The [settings for MCP clients](mcp.md#settings) change | |
+ | `mcp_client.set`, `mcp_client.deleted` | An admin sets or deletes [the OAuth client Sekisho uses](mcp.md#the-oauth-client-sekisho-uses) at an MCP server | `secret_replaced` when it was set |
+ | `agent_credential.set`, `agent_credential.deleted` | An admin sets or deletes the header Sekisho sends to an [A2A agent](a2a-agents.md#agent-credentials). The record has the header's name, never its value | `secret_replaced` when it was set |
+ 
+ **When only a secret changed.** Sekisho doesn't compare a key, token, password
+ or client secret that it is given with the one it has. So giving one is always
+ recorded, even if it is the same, and `secret_replaced` says so. No record
+ holds the secret, its hash or how long it is. A state says `has_token` where a
+ token can be missing.
+ 
+ **Long lists.** An environment's record cuts its lists to a few kilobytes each
+-and its description and notice to 200 characters. `changed` and the lists of
++and its description and notice to 200 characters, with control characters such
++as line breaks as spaces. `changed` and the lists of
+ what was added and removed are worked out before the cut, so they name a change
+ that the cut leaves out of `before` and `after`. They are cut too, to about 500
+ bytes each.
+ 
+ **Syncs.** A sync that finds nothing new, or that fails, isn't recorded: its
+ report says what happened (`GET …/syncs/latest`). Who asked for the sync is the
+ actor, or `system` for a scheduled one. Git mode's repository has no
+ `catalog_source.…` records of its own. A new commit there has a record for each
+ environment it changed and one `git_mode.applied`. If a sync fails partway, the
+ environments it had already saved have their records; the next sync writes
+@@ -538,14 +540,14 @@ Sekisho's.
+   agents, would have the same name. None of that kind is served there, for the
+   clash and not for the quarantine, so nothing is recorded as
+   `server_quarantined`: a call to an MCP server's tool records nothing, and a
+   request to an agent's address is recorded as `not_found`.
+ - A token request that is malformed: a parameter is missing, or there is one
+   Sekisho doesn't take.
+ - A stream cut because the MCP server or the agent it was using was removed
+   or changed.
+ - Why an apply kept an entry's old version, because of a key's
+   [limits](environments-and-keys.md#narrower-keys) for one.
+-  `catalog_source.applied` names the entry; the answer to the apply, or the
+-  sync's report, gives the reason.
++  `catalog_source.applied` names the entry; the reason is only in the answer
++  to the apply.
+ - A catalog sync that fails or finds nothing new, and a proposal in Git mode,
+   which only opens a pull request.

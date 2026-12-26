@@ -62,8 +62,8 @@ Values from the design, and rules for this plan. Every task includes them.
 - **A new decision** goes into the design's body and section 14 and into
   `decisions.tsv`, then `auditing-sekisho-docs` runs. Mark "(decided)"
   only what the user decided.
-- **Independent review at the end.** A reviewer with a fresh context, on
-  the most capable model (Opus), reviews the plan's whole commit range
+- **Independent review at the end.** Three reviewers and a judge (above),
+  with fresh contexts, on the most capable model (Opus), review the plan's whole commit range
   before it is pushed: the code, and also `docs/` and the README against
   the code as built (every claim the range touched is true; everything that
   changed for anyone is documented and nothing is described the old way;

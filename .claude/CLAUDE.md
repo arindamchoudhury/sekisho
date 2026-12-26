@@ -13,9 +13,11 @@ plan 1b (Bedrock and Azure providers), plan 1c (spend accuracy), plan 2
 (sign-in through Dex, session tokens through the gateway, people, groups,
 local accounts and offboarding), plan 1d (open-weight hosts, providers
 chosen by model, one `llm:` block, Sekisho's model checks), plan 3
-(catalogs, toolkits, environments listing entries, Git mode) and plan 4
-(the delivery CLI for the eight coding tools) are built and merged; plans
-5–8 are next, each written just before it starts.
+(catalogs, toolkits, environments listing entries, Git mode), plan 4
+(the delivery CLI for the eight coding tools), plan 5 (MCP and A2A) and
+plan 5b (agents and narrower keys) are built and merged. Plan 6 (audit and
+alerts) is in progress; plans 6b, 7 and 8 are next, each written just
+before it starts.
 
 ## Maintainers' private notes
 
