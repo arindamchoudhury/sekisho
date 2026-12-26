@@ -345,7 +345,7 @@ flowchart LR
     CLI --> SK
     AG -- "models, MCP, A2A" --> AGW
     AGW -- "checks: keys, access, budgets" --> SK
-    AGW -. "audit (OpenTelemetry)" .-> SK
+    AGW -. "traces (optional)" .-> SK
     SK --> GA --> AGW
     AGW --> UP
     SK --> DEX
@@ -358,9 +358,10 @@ flowchart LR
   [patched fork](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1):
   agentgateway v1.8.1 with three fixes.
 - **The Sekisho server** (Rust) holds environments, keys, budgets and catalogs
-  in PostgreSQL. It is the OAuth 2.1 server for its CLI, UI and MCP clients,
-  and receives agentgateway's traces for the audit. It can run as several
-  replicas.
+  in PostgreSQL. It is the OAuth 2.1 server for its CLI, UI and MCP clients.
+  It writes the audit records itself, as it answers agentgateway's calls and
+  as changes are made; agentgateway's OpenTelemetry traces are an optional
+  extra. It can run as several replicas.
 - **The gateway agent** runs next to each agentgateway. It receives
   configuration from the Sekisho server and writes agentgateway's config file,
   which agentgateway reloads live without ending running streams.
