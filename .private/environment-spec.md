@@ -5,14 +5,17 @@
 > [release 1 design](superpowers/specs/2026-11-08-sekisho-release-1-design.md)
 > replaces it:
 >
-> - the API's JSON is defined in plan 1, and the YAML format in plan 3;
-> - budgets are USD objects per person, environment or key, not token limits;
+> - the API's JSON is defined in plan 1, and the YAML format in plan 3. The
+>   current YAML also says `kind: Environment`, but its fields differ: see
+>   [Environments and keys](../docs/environments-and-keys.md#yaml);
+> - budgets are USD objects per person, agent, environment or key, not token
+>   limits;
 > - routes go through Sekisho's hooks (`extAuthz`, rate limit, `ext_proc`);
 > - delivery is built into Sekisho rather than generated as APM packages.
 >
 > Kept as history; don't build from it. The `examples/` files it links to were
-> removed from the repo on 2026-11-08; they remain in Git history (commit
-> `30fd659`).
+> removed on 2026-11-08 and aren't in this repository's Git history, so those
+> links are dead.
 
 Sekisho has two input files and three kinds of output. The compiler is a pure
 function: same inputs, same outputs, no network access.
