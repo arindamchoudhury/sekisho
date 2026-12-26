@@ -4,6 +4,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use sekisho_core::audit::AuditContext;
 use serde::{Deserialize, Serialize};
 
 use super::{ApiError, ApiJson};
@@ -37,12 +38,19 @@ pub struct CredentialRequest {
 /// Sets the credential for `host` (`host[:port]`), replacing any.
 pub async fn put(
     State(state): State<AppState>,
+    ctx: AuditContext,
     Path(host): Path<String>,
     ApiJson(body): ApiJson<CredentialRequest>,
 ) -> Result<Json<CredentialBody>, ApiError> {
     let host = state
         .store()
-        .set_registry_credential(state.secret_box(), &host, &body.username, &body.password)
+        .set_registry_credential(
+            state.secret_box(),
+            &host,
+            &body.username,
+            &body.password,
+            &ctx,
+        )
         .await?;
     tracing::info!(%host, "set a registry credential");
     Ok(Json(CredentialBody {
@@ -53,9 +61,13 @@ pub async fn put(
 
 pub async fn delete(
     State(state): State<AppState>,
+    ctx: AuditContext,
     Path(host): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    state.store().delete_registry_credential(&host).await?;
+    state
+        .store()
+        .delete_registry_credential(&host, &ctx)
+        .await?;
     tracing::info!(%host, "deleted a registry credential");
     Ok(StatusCode::NO_CONTENT)
 }

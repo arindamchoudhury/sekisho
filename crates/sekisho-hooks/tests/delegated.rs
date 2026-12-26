@@ -471,18 +471,22 @@ async fn world_with(admin_groups: &[&str]) -> World {
                 None,
                 "k",
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     store
-        .create_model(NewModel {
-            name: ModelName::parse(GPT5).unwrap(),
-            provider: ProviderName::parse("openai").unwrap(),
-            input_price: None,
-            output_price: None,
-            cache_read_price: None,
-            cache_write_price: None,
-        })
+        .create_model(
+            NewModel {
+                name: ModelName::parse(GPT5).unwrap(),
+                provider: ProviderName::parse("openai").unwrap(),
+                input_price: None,
+                output_price: None,
+                cache_read_price: None,
+                cache_write_price: None,
+            },
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let name = AgentName::parse("report-bot").unwrap();
@@ -552,6 +556,7 @@ async fn world_with(admin_groups: &[&str]) -> World {
                 allow_private_network: false,
             },
             owen,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -589,7 +594,10 @@ async fn world_with(admin_groups: &[&str]) -> World {
         entry(EntryKind::A2aAgent, "weather"),
         entry(EntryKind::A2aAgent, "news"),
     ] {
-        w.store.set_entry_owner(&key, owen).await.unwrap();
+        w.store
+            .set_entry_owner(&key, owen, &AuditContext::system())
+            .await
+            .unwrap();
     }
     w.list(
         &["github/eng", "bots"],

@@ -7,6 +7,7 @@ mod world;
 
 use sekisho_catalog::model::{McpServerSpec, ServerInstructions, SignIn};
 use sekisho_catalog::names::SourceName;
+use sekisho_core::audit::AuditContext;
 use sekisho_hooks::mcp_guard::Caller;
 use sekisho_mcp::check::{acceptable, check_now};
 use sekisho_mcp::{McpState, Upstream, upstream_token};
@@ -203,6 +204,7 @@ async fn a_token_is_never_sent_to_an_address_the_source_doesnt_allow() {
                 allow_private_network: Some(false),
                 ..SourcePatch::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();

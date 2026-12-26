@@ -120,6 +120,7 @@ async fn world(h: &Harness, actor: Uuid) {
                 allow_private_network: false,
             },
             actor,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

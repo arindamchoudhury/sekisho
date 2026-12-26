@@ -148,6 +148,54 @@ async fn environment_id(conn: &mut PgConnection, name: &EnvName) -> Result<Uuid>
         })
 }
 
+/// The budgets that go with the environment (its own, those of a person in
+/// it and those of its keys), each in a line, by name. They stay locked: one
+/// being changed or deleted is waited for.
+pub(crate) async fn budgets_of_environment(
+    conn: &mut PgConnection,
+    environment: Uuid,
+) -> Result<Vec<String>> {
+    let rows = sqlx::query(concat!(
+        select_budgets!(),
+        " where b.environment_id = $1 \
+          or b.key_id in (select id from env_keys where environment_id = $1) \
+          order by b.name, b.id for update of b"
+    ))
+    .bind(environment)
+    .fetch_all(&mut *conn)
+    .await?;
+    let budgets = rows.iter().map(from_row).collect::<Result<Vec<_>>>()?;
+    let people: Vec<Uuid> = budgets
+        .iter()
+        .filter_map(|b| match b.scope {
+            BudgetScope::Person { person, .. } => Some(person),
+            BudgetScope::Environment(_) | BudgetScope::Key(_) => None,
+        })
+        .collect();
+    let people = who(conn, &people).await?;
+    Ok(budgets
+        .iter()
+        .map(|b| {
+            let of = match &b.scope {
+                BudgetScope::Environment(_) => "environment".to_owned(),
+                BudgetScope::Key(id) => format!("key {id}"),
+                BudgetScope::Person { person, .. } => match people.get(person) {
+                    Some(who) if who.agent => format!("agent {}", who.name),
+                    Some(who) => format!("person {}", who.name),
+                    None => format!("person {person}"),
+                },
+            };
+            let kind = b.window.kind.as_str();
+            let how = if b.window.calendar {
+                "calendar"
+            } else {
+                "rolling"
+            };
+            format!("{}: {of}, {} micro-USD, {how} {kind}", b.name, b.limit.0)
+        })
+        .collect())
+}
+
 /// What happens to a budget in its record.
 #[derive(Clone, Copy)]
 enum BudgetChange {

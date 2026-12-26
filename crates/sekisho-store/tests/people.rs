@@ -1183,6 +1183,7 @@ async fn owned_skill(
                 allow_private_network: false,
             },
             by,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1294,6 +1295,7 @@ async fn offboarding_hands_over_sources_and_git_mode() {
                 github_token: "ghp-token".into(),
             },
             ada.id,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

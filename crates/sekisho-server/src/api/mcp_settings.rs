@@ -2,6 +2,7 @@
 
 use axum::Json;
 use axum::extract::State;
+use sekisho_core::audit::AuditContext;
 use sekisho_store::McpSettings;
 use time::OffsetDateTime;
 use url::Url;
@@ -29,6 +30,7 @@ pub async fn get(State(state): State<AppState>) -> Result<Json<McpSettings>, Api
 /// Replaces all three.
 pub async fn put(
     State(state): State<AppState>,
+    ctx: AuditContext,
     ApiJson(body): ApiJson<McpSettings>,
 ) -> Result<Json<McpSettings>, ApiError> {
     let mut fields = Fields::default();
@@ -48,7 +50,7 @@ pub async fn put(
     fields.finish()?;
     state
         .store()
-        .set_mcp_settings(&settings, OffsetDateTime::now_utc())
+        .set_mcp_settings(&settings, OffsetDateTime::now_utc(), &ctx)
         .await?;
     tracing::info!(?settings, "set the MCP settings");
     Ok(Json(settings))

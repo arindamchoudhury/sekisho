@@ -85,6 +85,7 @@ async fn catalog(store: &Store, sb: &SecretBox, source: &str, entries: Vec<Check
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -292,7 +293,13 @@ async fn a_quarantined_agent_is_not_listed() {
     let (env, agent) = one_agent(&store, &sb).await;
     let admin = common::admin(&store).await;
     store
-        .quarantine(&agent.entry, "leaks tokens", admin, now())
+        .quarantine(
+            &agent.entry,
+            "leaks tokens",
+            admin,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(agents(&store, env, false).await.is_empty());
@@ -307,7 +314,7 @@ async fn a_quarantined_agent_is_not_listed() {
     );
     assert!(snapshot.quarantined[&dev].mcp_servers.is_empty());
     store
-        .lift_quarantine(&agent.entry, admin, now())
+        .lift_quarantine(&agent.entry, admin, now(), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(agents(&store, env, false).await.len(), 1);
@@ -340,6 +347,7 @@ async fn a_credential_is_sealed_replaced_and_deleted() {
             &agent.entry,
             "X-Agent-Key",
             &Secret::new("hunter2-secret"),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -370,6 +378,7 @@ async fn a_credential_is_sealed_replaced_and_deleted() {
             &agent.entry,
             "Authorization",
             &Secret::new("Bearer abc"),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -380,7 +389,10 @@ async fn a_credential_is_sealed_replaced_and_deleted() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[&agent.entry_id].header, "Authorization");
 
-    store.delete_agent_credential(&agent.entry).await.unwrap();
+    store
+        .delete_agent_credential(&agent.entry, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(
         store
             .agent_credentials(&sb, &[agent.entry_id])
@@ -389,7 +401,9 @@ async fn a_credential_is_sealed_replaced_and_deleted() {
             .is_empty()
     );
     assert!(matches!(
-        store.delete_agent_credential(&agent.entry).await,
+        store
+            .delete_agent_credential(&agent.entry, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -414,7 +428,13 @@ async fn a_credential_header_or_value_sekisho_would_not_send_is_refused() {
         assert!(
             matches!(
                 store
-                    .set_agent_credential(&sb, &agent.entry, header, &Secret::new("v"))
+                    .set_agent_credential(
+                        &sb,
+                        &agent.entry,
+                        header,
+                        &Secret::new("v"),
+                        &AuditContext::system()
+                    )
                     .await,
                 Err(StoreError::Conflict(_))
             ),
@@ -425,7 +445,13 @@ async fn a_credential_header_or_value_sekisho_would_not_send_is_refused() {
         assert!(
             matches!(
                 store
-                    .set_agent_credential(&sb, &agent.entry, "X-Key", &Secret::new(value))
+                    .set_agent_credential(
+                        &sb,
+                        &agent.entry,
+                        "X-Key",
+                        &Secret::new(value),
+                        &AuditContext::system()
+                    )
                     .await,
                 Err(StoreError::Conflict(_))
             ),
@@ -435,7 +461,7 @@ async fn a_credential_header_or_value_sekisho_would_not_send_is_refused() {
     let long = Secret::new("a".repeat(8 * 1024 + 1));
     assert!(matches!(
         store
-            .set_agent_credential(&sb, &agent.entry, "X-Key", &long)
+            .set_agent_credential(&sb, &agent.entry, "X-Key", &long, &AuditContext::system())
             .await,
         Err(StoreError::Conflict(_))
     ));
@@ -453,7 +479,13 @@ async fn only_an_agent_has_a_credential() {
     other.kind = EntryKind::McpServer;
     assert!(
         store
-            .set_agent_credential(&sb, &other, "X-Key", &Secret::new("v"))
+            .set_agent_credential(
+                &sb,
+                &other,
+                "X-Key",
+                &Secret::new("v"),
+                &AuditContext::system()
+            )
             .await
             .is_err()
     );

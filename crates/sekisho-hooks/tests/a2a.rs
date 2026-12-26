@@ -115,6 +115,7 @@ async fn catalog(store: &Store, sb: &SecretBox, entries: Vec<CheckedEntry>) {
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -635,6 +636,7 @@ impl Rig {
                 "reported",
                 self.admin,
                 OffsetDateTime::now_utc(),
+                &AuditContext::system(),
             )
             .await
             .unwrap();

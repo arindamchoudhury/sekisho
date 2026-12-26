@@ -15,6 +15,7 @@
 //! Nothing here updates or deletes a row. The tables refuse it (migration
 //! 0026), and retention drops whole monthly partitions.
 
+mod backfill;
 mod calls;
 pub mod change;
 mod partitions;

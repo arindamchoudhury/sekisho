@@ -98,6 +98,7 @@ async fn snapshot_reflects_the_store() {
                     allow_private_network: base_url.is_some(),
                     ..NewProvider::keyed(provider(name), kind, base_url.map(String::from), key)
                 },
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -113,14 +114,17 @@ async fn snapshot_reflects_the_store() {
         ("unused-model", "mock", Some((1, 2))),
     ] {
         store
-            .create_model(NewModel {
-                name: model(name),
-                provider: provider(provider_name),
-                input_price: prices.map(|p| MicroUsd(p.0)),
-                output_price: prices.map(|p| MicroUsd(p.1)),
-                cache_read_price: None,
-                cache_write_price: None,
-            })
+            .create_model(
+                NewModel {
+                    name: model(name),
+                    provider: provider(provider_name),
+                    input_price: prices.map(|p| MicroUsd(p.0)),
+                    output_price: prices.map(|p| MicroUsd(p.1)),
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -250,6 +254,7 @@ async fn a_bedrock_provider_carries_its_credential_and_region() {
                 apis: None,
                 catalog_key: None,
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -262,6 +267,7 @@ async fn a_bedrock_provider_carries_its_credential_and_region() {
                 None,
                 "sk-ant",
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -271,14 +277,17 @@ async fn a_bedrock_provider_carries_its_credential_and_region() {
         ("claude-sonnet-5-5", "anthropic"),
     ] {
         store
-            .create_model(NewModel {
-                name: model(name),
-                provider: provider(provider_name),
-                input_price: Some(MicroUsd(3_000_000)),
-                output_price: Some(MicroUsd(15_000_000)),
-                cache_read_price: None,
-                cache_write_price: None,
-            })
+            .create_model(
+                NewModel {
+                    name: model(name),
+                    provider: provider(provider_name),
+                    input_price: Some(MicroUsd(3_000_000)),
+                    output_price: Some(MicroUsd(15_000_000)),
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -374,6 +383,7 @@ async fn host_apis_and_catalog_keys_reach_the_snapshot() {
                         "k",
                     )
                 },
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -384,14 +394,17 @@ async fn host_apis_and_catalog_keys_reach_the_snapshot() {
         ("qwen3-235b", "scaleway", Some(2)),
     ] {
         store
-            .create_model(NewModel {
-                name: model(name),
-                provider: provider(provider_name),
-                input_price: prices.map(MicroUsd),
-                output_price: prices.map(MicroUsd),
-                cache_read_price: None,
-                cache_write_price: None,
-            })
+            .create_model(
+                NewModel {
+                    name: model(name),
+                    provider: provider(provider_name),
+                    input_price: prices.map(MicroUsd),
+                    output_price: prices.map(MicroUsd),
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -453,18 +466,22 @@ async fn a_credential_renders_with_the_settings_saved_with_it() {
                 },
                 ..NewProvider::keyed(provider("azure"), ProviderKind::Azure, None, "azure-key")
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     store
-        .create_model(NewModel {
-            name: model("gpt-deployment"),
-            provider: provider("azure"),
-            input_price: Some(MicroUsd(3_000_000)),
-            output_price: Some(MicroUsd(15_000_000)),
-            cache_read_price: None,
-            cache_write_price: None,
-        })
+        .create_model(
+            NewModel {
+                name: model("gpt-deployment"),
+                provider: provider("azure"),
+                input_price: Some(MicroUsd(3_000_000)),
+                output_price: Some(MicroUsd(15_000_000)),
+                cache_read_price: None,
+                cache_write_price: None,
+            },
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     put_env(&store, "cloud", &["gpt-deployment"]).await;
@@ -507,6 +524,7 @@ async fn a_credential_renders_with_the_settings_saved_with_it() {
                 base_url: Some(None),
                 ..ProviderUpdate::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -542,6 +560,7 @@ async fn every_environment_has_an_mcp_route() {
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -652,6 +671,7 @@ async fn an_agent_an_environment_lists_gets_its_routes_with_the_card_and_credent
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -725,7 +745,13 @@ async fn an_agent_an_environment_lists_gets_its_routes_with_the_card_and_credent
         name: EntryName::parse("weather").unwrap(),
     };
     store
-        .set_agent_credential(&sb, &weather, "x-agent-key", &Secret::new("s3cr3t-value"))
+        .set_agent_credential(
+            &sb,
+            &weather,
+            "x-agent-key",
+            &Secret::new("s3cr3t-value"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store

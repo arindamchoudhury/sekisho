@@ -9,16 +9,24 @@ use sekisho_catalog::labels::Labels;
 use sekisho_catalog::model::{EntrySpec, McpRuntime, SignIn};
 use sekisho_catalog::names::{EntryKind, EntryRef};
 use sekisho_core::access::{GROUP_RULE, is_group_reference};
-use sekisho_core::audit::AuditContext;
+use sekisho_core::audit::{AuditContext, AuditEvent, EnvRef, Target, listed, listed_within};
 use sekisho_core::formats::{ApiFormat, ProviderKind, reaches_format};
 use sekisho_core::names::{EnvName, ModelName};
+use serde_json::json;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::audit::change::{
+    AccessGroupsRecord, EnvironmentChange, EnvironmentRecord, GROUPS_CHANGED_MAX_BYTES,
+    change_event, not_in, who,
+};
+use crate::audit::record_many;
+use crate::budgets::budgets_of_environment;
 use crate::catalog::{EntryKey, entry_kind, entry_name, source_name, toolkits};
 use crate::error::{FieldError, bad_column, check};
+use crate::keys::about_keys;
 use crate::notify::{ChangeKind, notify};
 use crate::users::agent_cannot;
 use crate::{Result, Store, StoreError};
@@ -264,6 +272,21 @@ enum Save<'a> {
     /// Create or replace from Git mode's file at this path.
     Git(&'a str),
 }
+
+/// How a save ended.
+enum Saved {
+    /// The environment as it now is, changed or not.
+    Done(Box<Environment>),
+    /// A check found nothing wrong, and wrote nothing.
+    Checked,
+    /// What the save had read changed before it could lock the environment,
+    /// and nothing was written.
+    Stale,
+}
+
+/// How often a save starts over before it gives up. An admin can save again,
+/// but Git mode doesn't read a refused file again until the next commit.
+const SAVE_TRIES: usize = 3;
 
 /// An environment name agentgateway's Gemini paths can't carry.
 const RESERVED_NAME: &str = "models";
@@ -560,30 +583,20 @@ pub(crate) async fn instructions_over(
     .await?)
 }
 
-/// Binds every reference of `spec`. A reference saved before, written the
-/// same way, keeps its entry (D167); any other is resolved now, and must
+/// Binds every reference of `spec`. A reference saved before (`stored`, from
+/// [`stored_references`]), written the same way, keeps its entry (D167); any other is resolved now, and must
 /// name an applied entry that is neither quarantined nor removed. Problems
 /// go to `errors`, one per field.
 async fn bind_references(
     conn: &mut PgConnection,
-    environment: Option<Uuid>,
+    stored: &[(String, String, Uuid)],
     spec: &EnvironmentSpec,
     errors: &mut Vec<FieldError>,
 ) -> Result<Vec<Bound>> {
-    let stored: Vec<(String, String, Uuid)> =
-        match environment {
-            Some(id) => sqlx::query_as(
-                "select kind, written, entry_id from environment_entries where environment_id = $1",
-            )
-            .bind(id)
-            .fetch_all(&mut *conn)
-            .await?,
-            None => Vec::new(),
-        };
     let kept: HashSet<Uuid> = stored.iter().map(|(_, _, id)| *id).collect();
     let stored: HashMap<(String, String), Uuid> = stored
-        .into_iter()
-        .map(|(kind, written, id)| ((kind, written), id))
+        .iter()
+        .map(|(kind, written, id)| ((kind.clone(), written.clone()), *id))
         .collect();
     let mut bound = Vec::new();
     let mut first: HashMap<Uuid, String> = HashMap::new();
@@ -651,22 +664,30 @@ async fn bind_references(
     Ok(bound)
 }
 
+/// The environment a save left.
+fn done(saved: Saved) -> Result<Environment> {
+    match saved {
+        Saved::Done(environment) => Ok(*environment),
+        Saved::Checked | Saved::Stale => Err(StoreError::NotFound),
+    }
+}
+
 impl Store {
     /// Creates the environment, or replaces the spec of the one with this
     /// name (keeping its id, keys and budgets). `actor` is who saves it: the
     /// owner of a new environment unless the spec names one, and of an
-    /// environment that has none. The owner must be an enabled user.
+    /// environment that has none. The owner must be an enabled user. A save
+    /// that changes nothing writes nothing.
     pub async fn upsert_environment(
         &self,
         spec: EnvironmentSpec,
         actor: Uuid,
         ctx: &AuditContext,
     ) -> Result<Environment> {
-        self.saved(
+        done(
             self.save_environment(spec, actor, Save::Upsert, ctx)
                 .await?,
         )
-        .await
     }
 
     /// Creates the environment, never replacing one: Conflict when the name
@@ -677,11 +698,10 @@ impl Store {
         actor: Uuid,
         ctx: &AuditContext,
     ) -> Result<Environment> {
-        self.saved(
+        done(
             self.save_environment(spec, actor, Save::Create, ctx)
                 .await?,
         )
-        .await
     }
 
     /// Checks the environment as a save would, saving nothing: Git mode's
@@ -703,40 +723,60 @@ impl Store {
         ctx: &AuditContext,
     ) -> Result<Environment> {
         spec.owner = None;
-        self.saved(
+        done(
             self.save_environment(spec, owner, Save::Git(git_path), ctx)
                 .await?,
         )
-        .await
     }
 
-    /// The environment a save wrote.
-    async fn saved(&self, name: Option<EnvName>) -> Result<Environment> {
-        self.get_environment(&name.ok_or(StoreError::NotFound)?)
-            .await
-    }
-
+    /// Saves in one of [`SAVE_TRIES`] tries: another starts over from a
+    /// fresh read when what this one read has changed before it could lock
+    /// the environment.
     async fn save_environment(
+        &self,
+        spec: EnvironmentSpec,
+        actor: Uuid,
+        mode: Save<'_>,
+        ctx: &AuditContext,
+    ) -> Result<Saved> {
+        for _ in 0..SAVE_TRIES {
+            match self.try_save(spec.clone(), actor, mode, ctx).await? {
+                Saved::Stale => {}
+                saved => return Ok(saved),
+            }
+        }
+        Err(StoreError::Conflict(format!(
+            "environment {} kept changing while it was saved; try again",
+            spec.name
+        )))
+    }
+
+    async fn try_save(
         &self,
         mut spec: EnvironmentSpec,
         actor: Uuid,
         mode: Save<'_>,
         ctx: &AuditContext,
-    ) -> Result<Option<EnvName>> {
+    ) -> Result<Saved> {
         let create_only = matches!(mode, Save::Create);
         let names: Vec<String> = spec.models.iter().map(|m| m.as_str().to_owned()).collect();
         let name_text = spec.name.to_string();
         let taken = || StoreError::Conflict(format!("an environment named {name_text} exists"));
         let mut tx = self.pool.begin().await?;
-        let stored: Option<(Uuid, Option<Uuid>)> =
+        let first: Option<(Uuid, Option<Uuid>)> =
             sqlx::query_as("select id, owner_id from environments where name = $1")
                 .bind(spec.name.as_str())
                 .fetch_optional(&mut *tx)
                 .await?;
-        if create_only && stored.is_some() {
+        if create_only && first.is_some() {
             return Err(taken());
         }
-        let owner = spec.owner.or(stored.and_then(|(_, o)| o)).unwrap_or(actor);
+        let bound_before = match first {
+            Some((id, _)) => stored_references(&mut tx, id).await?,
+            None => Vec::new(),
+        };
+        let keeps_owner = spec.owner.is_none();
+        let owner = spec.owner.or(first.and_then(|(_, o)| o)).unwrap_or(actor);
         // Locked before the environment (users before environments, as in
         // offboarding), so offboarding the owner waits for this save.
         let owner_state: Option<(bool, bool)> = sqlx::query_as(
@@ -774,7 +814,35 @@ impl Store {
             }
             Some((false, false)) => {}
         }
-        let bound = bind_references(&mut tx, stored.map(|(id, _)| id), &spec, &mut errors).await?;
+        let bound = bind_references(&mut tx, &bound_before, &spec, &mut errors).await?;
+        // Locked as the update below locks it: `for update` would hold up
+        // new keys. What this save does, and its record's `before`, are
+        // decided on the row as it stands from here on.
+        let id: Option<Uuid> =
+            sqlx::query_scalar("select id from environments where name = $1 for no key update")
+                .bind(spec.name.as_str())
+                .fetch_optional(&mut *tx)
+                .await?;
+        if create_only && id.is_some() {
+            return Err(taken());
+        }
+        if id != first.map(|(id, _)| id) {
+            return Ok(Saved::Stale);
+        }
+        let before = match id {
+            Some(id) => {
+                let before = environment_in(&mut tx, &spec.name)
+                    .await?
+                    .ok_or(StoreError::NotFound)?;
+                if (keeps_owner && Some(before.owner) != first.map(|(_, o)| o))
+                    || stored_references(&mut tx, id).await? != bound_before
+                {
+                    return Ok(Saved::Stale);
+                }
+                Some(before)
+            }
+            None => None,
+        };
         if errors.is_empty() {
             let of = |kind: EntryKind| -> Vec<Uuid> {
                 bound
@@ -802,26 +870,38 @@ impl Store {
         check(errors)?;
         spec.owner = Some(owner);
 
+        // The same spec: a reference written as it was keeps its entry, so
+        // the bound entries are the same too, and there is nothing to write.
+        let before = match before {
+            Some(mut before) if before.spec == spec => {
+                if let Save::Git(path) = mode
+                    && before.git_path.as_deref() != Some(path)
+                {
+                    set_git_path(&mut tx, before.id, path).await?;
+                    tx.commit().await?;
+                    before.git_path = Some(path.to_owned());
+                }
+                return Ok(match mode {
+                    Save::Check => Saved::Checked,
+                    _ => Saved::Done(Box::new(before)),
+                });
+            }
+            before => before,
+        };
+
         let id_of = |m: &Option<ModelName>| m.as_ref().map(|m| known[m.as_str()].0);
         let labels = serde_json::to_value(spec.labels.as_map()).expect("labels serialise");
+        // Never replaces: a row made meanwhile was not locked or read.
         const INSERT: &str = "insert into environments (name, description, notice, \
              access_groups, owner_id, labels, default_anthropic_model_id, \
              default_openai_model_id, default_gemini_model_id, small_model_id) \
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ";
-        const REPLACE: &str = "on conflict (name) do update set \
-             description = excluded.description, \
-             notice = excluded.notice, access_groups = excluded.access_groups, \
-             owner_id = excluded.owner_id, labels = excluded.labels, \
-             default_anthropic_model_id = excluded.default_anthropic_model_id, \
-             default_openai_model_id = excluded.default_openai_model_id, \
-             default_gemini_model_id = excluded.default_gemini_model_id, \
-             small_model_id = excluded.small_model_id, updated_at = now() \
-             returning id";
-        // A create never replaces: a row saved meanwhile wins, and this is
-        // Conflict.
-        const KEEP: &str = "on conflict (name) do nothing returning id";
-        let sql = format!("{INSERT}{}", if create_only { KEEP } else { REPLACE });
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+             on conflict (name) do nothing returning id";
+        const UPDATE: &str = "update environments set description = $2, notice = $3, \
+             access_groups = $4, owner_id = $5, labels = $6, default_anthropic_model_id = $7, \
+             default_openai_model_id = $8, default_gemini_model_id = $9, small_model_id = $10, \
+             updated_at = now() where name = $1 returning id";
+        let row = sqlx::query(if before.is_some() { UPDATE } else { INSERT })
             .bind(spec.name.as_str())
             .bind(&spec.description)
             .bind(&spec.notice)
@@ -833,15 +913,17 @@ impl Store {
             .bind(id_of(&spec.default_models.gemini))
             .bind(id_of(&spec.small_model))
             .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(taken)?;
+            .await?;
+        let Some(row) = row else {
+            return if create_only {
+                Err(taken())
+            } else {
+                Ok(Saved::Stale)
+            };
+        };
         let id: Uuid = row.try_get("id")?;
         if let Save::Git(path) = mode {
-            sqlx::query("update environments set git_path = $2 where id = $1")
-                .bind(id)
-                .bind(path)
-                .execute(&mut *tx)
-                .await?;
+            set_git_path(&mut tx, id, path).await?;
         }
         sqlx::query("delete from environment_models where environment_id = $1")
             .bind(id)
@@ -889,12 +971,17 @@ impl Store {
         }
         if matches!(mode, Save::Check) {
             // Dropped, the transaction rolls back: nothing was written.
-            return Ok(None);
+            return Ok(Saved::Checked);
         }
-        crate::mcp::prune(&mut tx, ctx, OffsetDateTime::now_utc()).await?;
+        let now = OffsetDateTime::now_utc();
+        let after = environment_in(&mut tx, &spec.name)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        record_save(&mut tx, ctx, before.as_ref(), &after, now).await?;
+        crate::mcp::prune(&mut tx, ctx, now).await?;
         notify(&mut tx, ChangeKind::Environments).await?;
         tx.commit().await?;
-        Ok(Some(spec.name))
+        Ok(Saved::Done(Box::new(after)))
     }
 
     /// Clears the Git path of every environment of Git mode that the latest
@@ -931,7 +1018,12 @@ impl Store {
 
     /// Hands the environment to `owner`, an enabled user; nothing else
     /// changes. Works in Git mode too, where owners aren't in the files.
-    pub async fn set_environment_owner(&self, name: &EnvName, owner: Uuid) -> Result<Environment> {
+    pub async fn set_environment_owner(
+        &self,
+        name: &EnvName,
+        owner: Uuid,
+        ctx: &AuditContext,
+    ) -> Result<Environment> {
         let mut tx = self.pool.begin().await?;
         // Users before environments, as everywhere.
         let disabled: Option<(bool, bool)> = sqlx::query_as(
@@ -940,14 +1032,13 @@ impl Store {
         .bind(owner)
         .fetch_optional(&mut *tx)
         .await?;
-        let exists: bool =
-            sqlx::query_scalar("select exists (select 1 from environments where name = $1)")
-                .bind(name.as_str())
-                .fetch_one(&mut *tx)
-                .await?;
-        if !exists {
-            return Err(StoreError::NotFound);
-        }
+        sqlx::query("select 1 from environments where name = $1 for no key update")
+            .bind(name.as_str())
+            .execute(&mut *tx)
+            .await?;
+        let before = environment_in(&mut tx, name)
+            .await?
+            .ok_or(StoreError::NotFound)?;
         match disabled {
             None => check(vec![FieldError::new("owner", format!("no user {owner}"))])?,
             Some((_, true)) => check(vec![agent_cannot("owner", "own an environment")])?,
@@ -957,131 +1048,45 @@ impl Store {
             )])?,
             Some((false, false)) => {}
         }
-        sqlx::query("update environments set owner_id = $2, updated_at = now() where name = $1")
-            .bind(name.as_str())
+        if before.owner == Some(owner) {
+            return Ok(before);
+        }
+        sqlx::query("update environments set owner_id = $2, updated_at = now() where id = $1")
+            .bind(before.id)
             .bind(owner)
             .execute(&mut *tx)
             .await?;
+        let after = environment_in(&mut tx, name)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        let now = OffsetDateTime::now_utc();
+        record_save(&mut tx, ctx, Some(&before), &after, now).await?;
         notify(&mut tx, ChangeKind::Environments).await?;
         tx.commit().await?;
-        self.get_environment(name).await
+        Ok(after)
     }
 
     pub async fn get_environment(&self, name: &EnvName) -> Result<Environment> {
-        let row = sqlx::query(concat!(
-            select_environments!(),
-            " where e.name = $1 group by e.id"
-        ))
-        .bind(name.as_str())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::NotFound)?;
-        let mut environments = vec![from_row(&row)?];
-        self.complete(&mut environments).await?;
-        Ok(environments.pop().expect("one"))
+        let mut conn = self.pool.acquire().await?;
+        environment_in(&mut conn, name)
+            .await?
+            .ok_or(StoreError::NotFound)
     }
 
     /// All environments, sorted by name.
     pub async fn list_environments(&self) -> Result<Vec<Environment>> {
+        let mut conn = self.pool.acquire().await?;
         let mut environments = sqlx::query(concat!(
             select_environments!(),
             " group by e.id order by e.name"
         ))
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         .iter()
         .map(from_row)
         .collect::<Result<Vec<_>>>()?;
-        self.complete(&mut environments).await?;
+        complete(&mut conn, &mut environments).await?;
         Ok(environments)
-    }
-
-    /// Fills in the catalog references and effective defaults, in two
-    /// queries for any number of environments.
-    async fn complete(&self, environments: &mut [Environment]) -> Result<()> {
-        let ids: Vec<Uuid> = environments.iter().map(|e| e.id).collect();
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "select ee.environment_id, ee.kind, ee.written, ee.tools, ee.scopes, s.name as source, \
-             c.name, c.quarantined_at is not null as quarantined, \
-             c.removed_at is not null as removed \
-             from environment_entries ee \
-             join catalog_entries c on c.id = ee.entry_id \
-             join catalog_sources s on s.id = c.source_id \
-             where ee.environment_id = any($1) \
-             order by ee.environment_id, array_position({KIND_ORDER}, ee.kind), ee.position"
-        )))
-        .bind(&ids)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut entries: HashMap<Uuid, Vec<EnvEntry>> = HashMap::new();
-        for row in rows {
-            let kind = entry_kind(&row.try_get::<String, _>("kind")?)?;
-            entries
-                .entry(row.try_get("environment_id")?)
-                .or_default()
-                .push(EnvEntry {
-                    kind,
-                    written: row.try_get("written")?,
-                    key: EntryKey {
-                        kind,
-                        source: source_name(&row.try_get::<String, _>("source")?)?,
-                        name: entry_name(&row.try_get::<String, _>("name")?)?,
-                    },
-                    tools: row.try_get("tools")?,
-                    scopes: row.try_get("scopes")?,
-                    quarantined: row.try_get("quarantined")?,
-                    removed: row.try_get("removed")?,
-                });
-        }
-        let kinds: Vec<(Uuid, String, String)> = sqlx::query_as(
-            "select em.environment_id, m.name, p.kind from environment_models em \
-             join models m on m.id = em.model_id join providers p on p.id = m.provider_id \
-             where em.environment_id = any($1)",
-        )
-        .bind(&ids)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut model_kinds: HashMap<Uuid, HashMap<String, ProviderKind>> = HashMap::new();
-        for (env, model, kind) in kinds {
-            let kind =
-                ProviderKind::parse(&kind).ok_or_else(|| bad_column("provider kind", &kind))?;
-            model_kinds.entry(env).or_default().insert(model, kind);
-        }
-        for e in environments {
-            let listed = entries.remove(&e.id).unwrap_or_default();
-            let refs = |kind: EntryKind| -> Result<Vec<EntryRef>> {
-                listed
-                    .iter()
-                    .filter(|l| l.kind == kind)
-                    .map(|l| {
-                        EntryRef::parse(&l.written)
-                            .map_err(|_| bad_column("entry reference", &l.written))
-                    })
-                    .collect()
-            };
-            e.spec.mcp_servers = listed
-                .iter()
-                .filter(|l| l.kind == EntryKind::McpServer)
-                .map(|l| {
-                    Ok(McpServerUse {
-                        server: EntryRef::parse(&l.written)
-                            .map_err(|_| bad_column("entry reference", &l.written))?,
-                        tools: l.tools.clone(),
-                        scopes: l.scopes.clone(),
-                    })
-                })
-                .collect::<Result<_>>()?;
-            e.spec.a2a_agents = refs(EntryKind::A2aAgent)?;
-            e.spec.skills = refs(EntryKind::Skill)?;
-            e.spec.plugins = refs(EntryKind::Plugin)?;
-            e.spec.prompts = refs(EntryKind::Prompt)?;
-            e.spec.instructions = refs(EntryKind::Instruction)?;
-            e.spec.toolkits = refs(EntryKind::Toolkit)?;
-            e.effective_defaults =
-                effective_defaults(&e.spec, &model_kinds.remove(&e.id).unwrap_or_default());
-            e.entries = listed;
-        }
-        Ok(())
     }
 
     /// The environment's models in its order, with their providers' kinds,
@@ -1127,6 +1132,215 @@ impl Store {
         let mut conn = self.pool.acquire().await?;
         catalogs_in(&mut conn, environments).await
     }
+}
+
+/// The environment as it stands on `conn`.
+async fn environment_in(conn: &mut PgConnection, name: &EnvName) -> Result<Option<Environment>> {
+    let row = sqlx::query(concat!(
+        select_environments!(),
+        " where e.name = $1 group by e.id"
+    ))
+    .bind(name.as_str())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let mut environments = vec![from_row(&row)?];
+    complete(conn, &mut environments).await?;
+    Ok(environments.pop())
+}
+
+/// Fills in the catalog references and effective defaults, in two
+/// queries for any number of environments.
+async fn complete(conn: &mut PgConnection, environments: &mut [Environment]) -> Result<()> {
+    let ids: Vec<Uuid> = environments.iter().map(|e| e.id).collect();
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "select ee.environment_id, ee.kind, ee.written, ee.tools, ee.scopes, s.name as source, \
+         c.name, c.quarantined_at is not null as quarantined, \
+         c.removed_at is not null as removed \
+         from environment_entries ee \
+         join catalog_entries c on c.id = ee.entry_id \
+         join catalog_sources s on s.id = c.source_id \
+         where ee.environment_id = any($1) \
+         order by ee.environment_id, array_position({KIND_ORDER}, ee.kind), ee.position"
+    )))
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut entries: HashMap<Uuid, Vec<EnvEntry>> = HashMap::new();
+    for row in rows {
+        let kind = entry_kind(&row.try_get::<String, _>("kind")?)?;
+        entries
+            .entry(row.try_get("environment_id")?)
+            .or_default()
+            .push(EnvEntry {
+                kind,
+                written: row.try_get("written")?,
+                key: EntryKey {
+                    kind,
+                    source: source_name(&row.try_get::<String, _>("source")?)?,
+                    name: entry_name(&row.try_get::<String, _>("name")?)?,
+                },
+                tools: row.try_get("tools")?,
+                scopes: row.try_get("scopes")?,
+                quarantined: row.try_get("quarantined")?,
+                removed: row.try_get("removed")?,
+            });
+    }
+    let kinds: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "select em.environment_id, m.name, p.kind from environment_models em \
+         join models m on m.id = em.model_id join providers p on p.id = m.provider_id \
+         where em.environment_id = any($1)",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut model_kinds: HashMap<Uuid, HashMap<String, ProviderKind>> = HashMap::new();
+    for (env, model, kind) in kinds {
+        let kind = ProviderKind::parse(&kind).ok_or_else(|| bad_column("provider kind", &kind))?;
+        model_kinds.entry(env).or_default().insert(model, kind);
+    }
+    for e in environments {
+        let listed = entries.remove(&e.id).unwrap_or_default();
+        let refs = |kind: EntryKind| -> Result<Vec<EntryRef>> {
+            listed
+                .iter()
+                .filter(|l| l.kind == kind)
+                .map(|l| {
+                    EntryRef::parse(&l.written)
+                        .map_err(|_| bad_column("entry reference", &l.written))
+                })
+                .collect()
+        };
+        e.spec.mcp_servers = listed
+            .iter()
+            .filter(|l| l.kind == EntryKind::McpServer)
+            .map(|l| {
+                Ok(McpServerUse {
+                    server: EntryRef::parse(&l.written)
+                        .map_err(|_| bad_column("entry reference", &l.written))?,
+                    tools: l.tools.clone(),
+                    scopes: l.scopes.clone(),
+                })
+            })
+            .collect::<Result<_>>()?;
+        e.spec.a2a_agents = refs(EntryKind::A2aAgent)?;
+        e.spec.skills = refs(EntryKind::Skill)?;
+        e.spec.plugins = refs(EntryKind::Plugin)?;
+        e.spec.prompts = refs(EntryKind::Prompt)?;
+        e.spec.instructions = refs(EntryKind::Instruction)?;
+        e.spec.toolkits = refs(EntryKind::Toolkit)?;
+        e.effective_defaults =
+            effective_defaults(&e.spec, &model_kinds.remove(&e.id).unwrap_or_default());
+        e.entries = listed;
+    }
+    Ok(())
+}
+
+/// The environment's references with the entries they were bound to, in one
+/// order, so that two reads compare.
+async fn stored_references(
+    conn: &mut PgConnection,
+    environment: Uuid,
+) -> Result<Vec<(String, String, Uuid)>> {
+    Ok(sqlx::query_as(
+        "select kind, written, entry_id from environment_entries where environment_id = $1 \
+         order by kind, position",
+    )
+    .bind(environment)
+    .fetch_all(&mut *conn)
+    .await?)
+}
+
+async fn set_git_path(conn: &mut PgConnection, environment: Uuid, path: &str) -> Result<()> {
+    sqlx::query("update environments set git_path = $2 where id = $1")
+        .bind(environment)
+        .bind(path)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// What a record about the environment says it is about.
+fn about(event: AuditEvent, env: &Environment) -> AuditEvent {
+    event.with_environment(EnvRef {
+        id: env.id,
+        name: env.spec.name.to_string(),
+    })
+}
+
+fn target(env: &Environment) -> Target {
+    Target {
+        kind: "environment",
+        id: Some(env.id.to_string()),
+        name: Some(env.spec.name.to_string()),
+    }
+}
+
+/// Records a save: `environment.created` or `environment.updated`, and
+/// `environment.access_changed` when the access groups differ, or a new
+/// environment has any. Nothing when nothing changed.
+async fn record_save(
+    conn: &mut PgConnection,
+    ctx: &AuditContext,
+    before: Option<&Environment>,
+    after: &Environment,
+    now: OffsetDateTime,
+) -> Result<()> {
+    let owners: Vec<Uuid> = [before.and_then(|e| e.owner), after.owner]
+        .into_iter()
+        .flatten()
+        .collect();
+    let people = who(conn, &owners).await?;
+    let state = |env: &Environment| EnvironmentRecord::new(env, &people);
+    let mut events = Vec::new();
+    let groups_differ = match before {
+        None => {
+            let event = change_event(
+                ctx,
+                "environment.created",
+                target(after),
+                None,
+                Some(&state(after)),
+                now,
+            );
+            events.push(about(event, after));
+            !after.spec.access_groups.is_empty()
+        }
+        Some(before) => {
+            let change = EnvironmentChange::of(before, after);
+            if change.beside_groups() {
+                let event = change_event(
+                    ctx,
+                    "environment.updated",
+                    target(after),
+                    Some(&state(before)),
+                    Some(&state(after)),
+                    now,
+                );
+                events.push(about(event, after).with_details(change.details(before, after)));
+            }
+            change.groups()
+        }
+    };
+    if groups_differ {
+        let had: &[String] = before.map_or(&[], |e| &e.spec.access_groups);
+        let has = &after.spec.access_groups;
+        let some = |groups: Vec<String>| listed_within(&groups, GROUPS_CHANGED_MAX_BYTES);
+        let event = change_event(
+            ctx,
+            "environment.access_changed",
+            target(after),
+            before.map(AccessGroupsRecord::from).as_ref(),
+            Some(&AccessGroupsRecord::from(after)),
+            now,
+        );
+        events.push(about(event, after).with_details(json!({
+            "groups_added": some(not_in(has, had)),
+            "groups_removed": some(not_in(had, has)),
+        })));
+    }
+    record_many(conn, &events).await?;
+    Ok(())
 }
 
 /// [`Store::environment_catalogs`] inside a transaction.
@@ -1235,18 +1449,59 @@ pub(crate) async fn catalogs_in(
 
 impl Store {
     /// Deletes the environment with its keys, its budgets and the budgets of
-    /// its keys.
+    /// its keys. Each key it ends has a record of its own, as offboarding's
+    /// do.
     pub async fn delete_environment(&self, name: &EnvName, ctx: &AuditContext) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let deleted = sqlx::query("delete from environments where name = $1")
+        // `for update`: a new key or budget of the environment waits for it,
+        // and then finds no environment.
+        sqlx::query("select 1 from environments where name = $1 for update")
             .bind(name.as_str())
             .execute(&mut *tx)
+            .await?;
+        let env = environment_in(&mut tx, name)
             .await?
-            .rows_affected();
-        if deleted == 0 {
-            return Err(StoreError::NotFound);
-        }
-        crate::mcp::prune(&mut tx, ctx, OffsetDateTime::now_utc()).await?;
+            .ok_or(StoreError::NotFound)?;
+        // Revoked keys too: a new budget of any of them waits as well, so
+        // that the budgets read below are all there are.
+        sqlx::query("select 1 from env_keys where environment_id = $1 order by id for update")
+            .bind(env.id)
+            .execute(&mut *tx)
+            .await?;
+        let now = OffsetDateTime::now_utc();
+        let ended: Vec<String> = sqlx::query_scalar(
+            "update env_keys set revoked_at = $2 \
+             where environment_id = $1 and revoked_at is null returning id",
+        )
+        .bind(env.id)
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await?;
+        let keys = about_keys(&mut tx, &ended).await?;
+        let budgets = budgets_of_environment(&mut tx, env.id).await?;
+        let people = who(&mut tx, &Vec::from_iter(env.owner)).await?;
+        sqlx::query("delete from environments where id = $1")
+            .bind(env.id)
+            .execute(&mut *tx)
+            .await?;
+        let event = change_event(
+            ctx,
+            "environment.deleted",
+            target(&env),
+            Some(&EnvironmentRecord::new(&env, &people)),
+            None,
+            now,
+        );
+        let mut events = vec![about(event, &env).with_details(json!({
+            "revoked_keys": keys.len(),
+            "budgets": listed(&budgets),
+        }))];
+        events.extend(
+            keys.iter()
+                .map(|key| key.revoked(ctx, "no_environment", now)),
+        );
+        record_many(&mut tx, &events).await?;
+        crate::mcp::prune(&mut tx, ctx, now).await?;
         for kind in [
             ChangeKind::Environments,
             ChangeKind::Keys,

@@ -4,6 +4,7 @@
 
 mod common;
 
+use sekisho_core::audit::AuditContext;
 use std::time::Duration;
 
 use axum::Router;
@@ -422,6 +423,7 @@ async fn a_running_sync_conflicts() {
                 allow_private_network: true,
             },
             app.owner,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

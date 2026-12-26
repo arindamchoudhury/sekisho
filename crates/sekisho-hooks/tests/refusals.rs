@@ -79,19 +79,23 @@ async fn rig() -> Rig {
                 None,
                 "k",
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     for model in [GPT5, GPT4] {
         store
-            .create_model(NewModel {
-                name: ModelName::parse(model).unwrap(),
-                provider: ProviderName::parse("openai").unwrap(),
-                input_price: None,
-                output_price: None,
-                cache_read_price: None,
-                cache_write_price: None,
-            })
+            .create_model(
+                NewModel {
+                    name: ModelName::parse(model).unwrap(),
+                    provider: ProviderName::parse("openai").unwrap(),
+                    input_price: None,
+                    output_price: None,
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }

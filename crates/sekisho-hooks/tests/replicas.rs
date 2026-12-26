@@ -144,7 +144,10 @@ async fn rig() -> Rig {
     ] {
         let name = ProviderName::parse(provider).unwrap();
         let new = NewProvider::keyed(name, kind, None, "k");
-        store.create_provider(&secret_box, new).await.unwrap();
+        store
+            .create_provider(&secret_box, new, &AuditContext::system())
+            .await
+            .unwrap();
     }
     let usd = |n: i64| Some(MicroUsd(n * 1_000_000));
     for (model, provider, input_price, output_price) in [
@@ -153,14 +156,17 @@ async fn rig() -> Rig {
         ("claude-fable-5", "anthropic", None, None),
     ] {
         store
-            .create_model(NewModel {
-                name: ModelName::parse(model).unwrap(),
-                provider: ProviderName::parse(provider).unwrap(),
-                input_price,
-                output_price,
-                cache_read_price: None,
-                cache_write_price: None,
-            })
+            .create_model(
+                NewModel {
+                    name: ModelName::parse(model).unwrap(),
+                    provider: ProviderName::parse(provider).unwrap(),
+                    input_price,
+                    output_price,
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }

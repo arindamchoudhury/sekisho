@@ -537,6 +537,7 @@ async fn catalog(store: &Store, sb: &SecretBox) {
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -670,7 +671,14 @@ async fn each_way_a_connection_ends_is_recorded_with_its_reason() {
         let id = if way == "client_removed" {
             // Only a connection made through the admin's client goes with it.
             let client = store
-                .set_admin_oauth_client(&sb, &issues(), ISSUER, "sekisho", &Secret::new("s1"))
+                .set_admin_oauth_client(
+                    &sb,
+                    &issues(),
+                    ISSUER,
+                    "sekisho",
+                    &Secret::new("s1"),
+                    &AuditContext::system(),
+                )
                 .await
                 .unwrap();
             let key = key_for(&store, env, ada).await;

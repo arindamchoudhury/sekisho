@@ -166,19 +166,23 @@ async fn world() -> World {
                 None,
                 "k",
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     for model in [GPT5, GPT4O, "unlisted"] {
         store
-            .create_model(NewModel {
-                name: ModelName::parse(model).unwrap(),
-                provider: ProviderName::parse("openai").unwrap(),
-                input_price: None,
-                output_price: None,
-                cache_read_price: None,
-                cache_write_price: None,
-            })
+            .create_model(
+                NewModel {
+                    name: ModelName::parse(model).unwrap(),
+                    provider: ProviderName::parse("openai").unwrap(),
+                    input_price: None,
+                    output_price: None,
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -197,6 +201,7 @@ async fn world() -> World {
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -333,6 +338,7 @@ impl World {
                     allow_private_network: false,
                 },
                 self.admin,
+                &AuditContext::system(),
             )
             .await
             .unwrap();
@@ -604,6 +610,7 @@ async fn an_entry_the_environment_doesnt_list_is_refused() {
             "reported",
             w.admin,
             OffsetDateTime::now_utc(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -992,14 +999,20 @@ async fn a_server_whose_quarantine_is_lifted_past_a_keys_cap_stays_quarantined()
         .await;
     let now = OffsetDateTime::now_utc();
     w.store
-        .quarantine(&server("delta"), "looks odd", w.admin, now)
+        .quarantine(
+            &server("delta"),
+            "looks odd",
+            w.admin,
+            now,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.make("near", &near_the_cap()).await.unwrap();
 
     let err = w
         .store
-        .lift_quarantine(&server("delta"), w.admin, now)
+        .lift_quarantine(&server("delta"), w.admin, now, &AuditContext::system())
         .await
         .unwrap_err();
     let refused = refusal_of(err);

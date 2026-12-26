@@ -198,18 +198,22 @@ async fn world_with(admin_groups: &[&str]) -> World {
                 None,
                 "k",
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     store
-        .create_model(NewModel {
-            name: ModelName::parse(MODEL).unwrap(),
-            provider: ProviderName::parse("openai").unwrap(),
-            input_price: None,
-            output_price: None,
-            cache_read_price: None,
-            cache_write_price: None,
-        })
+        .create_model(
+            NewModel {
+                name: ModelName::parse(MODEL).unwrap(),
+                provider: ProviderName::parse("openai").unwrap(),
+                input_price: None,
+                output_price: None,
+                cache_read_price: None,
+                cache_write_price: None,
+            },
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     environment(&store, &["github/eng", "bots"], operator).await;

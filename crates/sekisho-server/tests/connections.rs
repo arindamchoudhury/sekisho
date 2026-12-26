@@ -67,6 +67,7 @@ async fn world() -> (TestApp, String) {
                 allow_private_network: true,
             },
             t.owner,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -474,6 +475,48 @@ async fn a_personal_header_is_typed_into_sekishos_own_form() {
         .await
         .unwrap();
     assert!(!sealed.windows(VALUE.len()).any(|w| w == VALUE.as_bytes()));
+}
+
+#[tokio::test]
+async fn an_issuer_with_credentials_is_refused() {
+    let (t, _) = world().await;
+    let path = "/api/v1/catalog/mcp-servers/tools/oauth/oauth-client";
+    let put = async |issuer: &str| {
+        let client = json!({
+            "issuer": issuer, "client_id": "abc", "client_secret": "s3cret-value"
+        });
+        t.admin("PUT", path, Some(client)).await
+    };
+    for issuer in [
+        "https://ada@as.example.com",
+        "https://ada:hunter2@as.example.com",
+        "https://:hunter2@as.example.com",
+        "https://as.example.com?key=hunter2",
+        "https://as.example.com/#hunter2",
+        "https://as.example.com:hunter2",
+    ] {
+        let refused = put(issuer).await;
+        assert_eq!(refused.status, 400, "{issuer}: {}", refused.text);
+        assert!(!refused.text.contains("hunter2"), "{}", refused.text);
+    }
+    assert!(t.events("mcp_client.set").await.is_empty());
+    assert!(
+        t.audit_rows()
+            .await
+            .iter()
+            .all(|r| !r.text.contains("hunter2"))
+    );
+
+    // One that is fine is kept as typed, since issuers are compared as text.
+    for issuer in ["https://AS.example.com", "https://as.example.com/t/one/"] {
+        let set = put(issuer).await;
+        assert_eq!(set.status, 200, "{}", set.text);
+        let rows = t.events("mcp_client.set").await;
+        let row = rows.last().unwrap();
+        assert_eq!(row.after.as_ref().unwrap()["issuer"], issuer);
+        assert_eq!(row.actor_id, Some(t.owner));
+        assert!(!row.text.contains("s3cret-value"), "{}", row.text);
+    }
 }
 
 #[tokio::test]

@@ -94,6 +94,7 @@ async fn catalog(store: &Store, sb: &SecretBox, name: &str, entries: Vec<Checked
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -348,7 +349,13 @@ async fn an_environments_servers_come_with_their_sign_in() {
     // Quarantined servers are left out.
     let admin = common::admin(&store).await;
     store
-        .quarantine(&entry("tools", "open"), "broken", admin, now())
+        .quarantine(
+            &entry("tools", "open"),
+            "broken",
+            admin,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(
@@ -457,7 +464,13 @@ async fn the_auth_snapshot_names_what_quarantine_keeps_out() {
 
     // Not delivered to the environment: its name means nothing here.
     store
-        .quarantine(&entry("b", "unused"), "bad", admin, now())
+        .quarantine(
+            &entry("b", "unused"),
+            "bad",
+            admin,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(quarantined(&store).await, Vec::<String>::new());
@@ -465,7 +478,13 @@ async fn the_auth_snapshot_names_what_quarantine_keeps_out() {
     // One of two with a name: the other takes the bare name, which is
     // therefore never the quarantined one's.
     store
-        .quarantine(&entry("b", "echo"), "bad", admin, now())
+        .quarantine(
+            &entry("b", "echo"),
+            "bad",
+            admin,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(listed().await, ["echo", "lone", "boxed"]);
@@ -473,16 +492,22 @@ async fn the_auth_snapshot_names_what_quarantine_keeps_out() {
 
     // Both: either name, bare or with its source.
     store
-        .quarantine(&entry("a", "echo"), "bad", admin, now())
+        .quarantine(
+            &entry("a", "echo"),
+            "bad",
+            admin,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(quarantined(&store).await, ["echo", "echo-a", "echo-b"]);
     store
-        .lift_quarantine(&entry("a", "echo"), admin, now())
+        .lift_quarantine(&entry("a", "echo"), admin, now(), &AuditContext::system())
         .await
         .unwrap();
     store
-        .lift_quarantine(&entry("b", "echo"), admin, now())
+        .lift_quarantine(&entry("b", "echo"), admin, now(), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(quarantined(&store).await, Vec::<String>::new());
@@ -493,14 +518,26 @@ async fn the_auth_snapshot_names_what_quarantine_keeps_out() {
         kind: EntryKind::Toolkit,
         ..entry("kits", "kit")
     };
-    store.quarantine(&kit, "bad", admin, now()).await.unwrap();
+    store
+        .quarantine(&kit, "bad", admin, now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(listed().await, ["echo-a", "echo-b", "lone"]);
     assert_eq!(quarantined(&store).await, ["boxed", "boxed-a"]);
-    store.lift_quarantine(&kit, admin, now()).await.unwrap();
+    store
+        .lift_quarantine(&kit, admin, now(), &AuditContext::system())
+        .await
+        .unwrap();
 
     // A member quarantined itself, listed both ways.
     store
-        .quarantine(&entry("a", "lone"), "bad", admin, now())
+        .quarantine(
+            &entry("a", "lone"),
+            "bad",
+            admin,
+            now(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(quarantined(&store).await, ["lone", "lone-a"]);
@@ -583,7 +620,14 @@ async fn a_replaced_admin_client_stays_while_a_connection_uses_it() {
     let bob = common::person(&store, "bob@example.com", &["eng"]).await;
     let issues = entry("tools", "issues");
     let old = store
-        .set_admin_oauth_client(&sb, &issues, ISSUER, "old", &Secret::new("s1"))
+        .set_admin_oauth_client(
+            &sb,
+            &issues,
+            ISSUER,
+            "old",
+            &Secret::new("s1"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let ada_key = key_for(&store, env, ada, "issues").await;
@@ -598,7 +642,14 @@ async fn a_replaced_admin_client_stays_while_a_connection_uses_it() {
         .await
         .unwrap();
     let new = store
-        .set_admin_oauth_client(&sb, &issues, ISSUER, "new", &Secret::new("s2"))
+        .set_admin_oauth_client(
+            &sb,
+            &issues,
+            ISSUER,
+            "new",
+            &Secret::new("s2"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_ne!(old, new);
@@ -896,6 +947,7 @@ async fn deleting_an_environment_or_source_leaves_no_rows() {
             ISSUER,
             "c",
             &Secret::new("s"),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -938,6 +990,7 @@ async fn tokens_are_sealed_and_never_shown() {
             ISSUER,
             "c",
             &Secret::new("plain-secret"),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

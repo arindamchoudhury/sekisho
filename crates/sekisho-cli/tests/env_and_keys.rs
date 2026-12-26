@@ -91,18 +91,22 @@ async fn environments(h: &Harness, actor: Uuid) {
                     "k",
                 )
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     h.store
-        .create_model(NewModel {
-            name: ModelName::parse("mock-model").unwrap(),
-            provider: ProviderName::parse("mock").unwrap(),
-            input_price: Some(MicroUsd(1_000_000)),
-            output_price: Some(MicroUsd(2_000_000)),
-            cache_read_price: None,
-            cache_write_price: None,
-        })
+        .create_model(
+            NewModel {
+                name: ModelName::parse("mock-model").unwrap(),
+                provider: ProviderName::parse("mock").unwrap(),
+                input_price: Some(MicroUsd(1_000_000)),
+                output_price: Some(MicroUsd(2_000_000)),
+                cache_read_price: None,
+                cache_write_price: None,
+            },
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     for (name, description, group, models) in [

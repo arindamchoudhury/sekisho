@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{ModelName, ProviderName};
 use sekisho_store::{Model, NewModel};
@@ -58,6 +59,7 @@ impl From<Model> for ModelBody {
 
 pub async fn create(
     State(state): State<AppState>,
+    ctx: AuditContext,
     ApiJson(body): ApiJson<NewModelBody>,
 ) -> Result<(StatusCode, Json<ModelBody>), ApiError> {
     let mut fields = Fields::default();
@@ -91,14 +93,17 @@ pub async fn create(
     };
     let model = state
         .store()
-        .create_model(NewModel {
-            name,
-            provider,
-            input_price,
-            output_price,
-            cache_read_price,
-            cache_write_price,
-        })
+        .create_model(
+            NewModel {
+                name,
+                provider,
+                input_price,
+                output_price,
+                cache_read_price,
+                cache_write_price,
+            },
+            &ctx,
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(model.into())))
 }
@@ -110,9 +115,10 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ModelBody>>,
 
 pub async fn delete(
     State(state): State<AppState>,
+    ctx: AuditContext,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let name = ModelName::parse(&name).map_err(|_| ApiError::NotFound)?;
-    state.store().delete_model(&name).await?;
+    state.store().delete_model(&name, &ctx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

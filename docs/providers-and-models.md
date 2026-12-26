@@ -209,6 +209,11 @@ doesn't. Giving a credential alone replaces the stored one.
 `DELETE /api/v1/providers/{name}` answers 409 `in_use`, naming the models,
 while the provider has any.
 
+Adding, changing or deleting a provider or a model is an [audit
+record](audit.md#providers-environments-catalogs-and-settings) with what it was
+and what it is. So is replacing a provider's credential, even with the same
+one; the record never holds the credential.
+
 ## Models
 
 A model's name is the ID its provider knows it by, such as

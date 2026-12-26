@@ -58,7 +58,8 @@ token being exchanged again a few minutes before its hour ends (no test waits
 that hour); the `audit` lines in the server's log, which are checked inside
 Sekisho's tests, never read back through a running stack; the [records of
 changes](audit.md#changes), read from a running stack's database only for a
-person's key that they made and an admin revoked; the [records of
+person's key that they made and an admin revoked, and a quarantine and its
+lifting; the [records of
 refusals](audit.md), read from a running stack's database only
 for a revoked key and another environment's key on the model route and a
 scope beyond its cap (the

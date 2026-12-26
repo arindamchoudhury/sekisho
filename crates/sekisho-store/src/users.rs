@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::audit::change::{
-    AgentRecord, GROUPS_CHANGED_MAX_BYTES, PersonRecord, Who, at, change_event,
+    AgentRecord, GROUPS_CHANGED_MAX_BYTES, PersonRecord, Who, at, change_event, not_in,
 };
 use crate::audit::record;
 use crate::error::{FieldError, bad_column, check, is_unique_violation};
@@ -324,10 +324,6 @@ async fn record_identity(
 ) -> Result<()> {
     let none = Vec::new();
     let was = before.map_or(&none, |user| &user.idp_groups);
-    let not_in = |list: &[String], other: &[String]| -> Vec<String> {
-        let new = list.iter().filter(|g| !other.contains(g));
-        new.cloned().collect()
-    };
     let some = |groups: Vec<String>| listed_within(&groups, GROUPS_CHANGED_MAX_BYTES);
     let event = change_event(
         &AuditContext::system(),

@@ -120,7 +120,7 @@ async fn catalog(
 ) {
     let admin = common::admin(store).await;
     store
-        .add_source(sb, new_source(source, kind), admin)
+        .add_source(sb, new_source(source, kind), admin, &AuditContext::system())
         .await
         .unwrap();
     let record = SyncRecord {
@@ -498,7 +498,7 @@ async fn an_agent_cannot_own_an_environment_entry_or_source() {
         .await
         .unwrap();
     let err = store
-        .set_environment_owner(&env("mine"), agent.id)
+        .set_environment_owner(&env("mine"), agent.id, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["owner"]);
@@ -515,7 +515,11 @@ async fn an_agent_cannot_own_an_environment_entry_or_source() {
 
     // Catalog entries.
     let err = store
-        .set_entry_owner(&a2a_key("agents", "weather"), agent.id)
+        .set_entry_owner(
+            &a2a_key("agents", "weather"),
+            agent.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["owner"]);
@@ -527,7 +531,12 @@ async fn an_agent_cannot_own_an_environment_entry_or_source() {
 
     // Sources, and so the entries a later sync finds.
     let err = store
-        .add_source(&sb, new_source("agent-added", SourceKind::Skills), agent.id)
+        .add_source(
+            &sb,
+            new_source("agent-added", SourceKind::Skills),
+            agent.id,
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["added_by"]);

@@ -5,10 +5,12 @@ use sekisho_core::audit::{AuditContext, Outcome, Target, listed};
 use sekisho_core::keys::random_secret;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 
+use crate::audit::change::{McpSettingsRecord, record_change};
 use crate::error::bad_column;
+use crate::install::lock_settings;
 use crate::{Result, Store, audit};
 
 const MCP_SETTINGS: &str = "mcp_settings";
@@ -92,25 +94,24 @@ impl Store {
     }
 
     pub async fn mcp_settings(&self) -> Result<McpSettings> {
-        let value: Option<Vec<u8>> =
-            sqlx::query_scalar("select value from install_settings where name = $1")
-                .bind(MCP_SETTINGS)
-                .fetch_optional(self.pool())
-                .await?;
-        match value {
-            Some(v) => {
-                serde_json::from_slice(&v).map_err(|_| bad_column("MCP settings", "not valid"))
-            }
-            None => Ok(McpSettings::default()),
-        }
+        let mut conn = self.pool().acquire().await?;
+        mcp_settings_in(&mut conn).await
     }
 
+    /// Saves the settings; the same ones again write nothing.
     pub async fn set_mcp_settings(
         &self,
         settings: &McpSettings,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<()> {
         let value = serde_json::to_vec(settings).map_err(|_| bad_column("MCP settings", "JSON"))?;
+        let mut tx = self.pool().begin().await?;
+        lock_settings(&mut tx).await?;
+        let current = mcp_settings_in(&mut tx).await?;
+        if current == *settings {
+            return Ok(());
+        }
         sqlx::query(
             "insert into install_settings (name, value, updated_at) values ($1, $2, $3) \
              on conflict (name) do update set value = excluded.value, \
@@ -119,8 +120,36 @@ impl Store {
         .bind(MCP_SETTINGS)
         .bind(value)
         .bind(now)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        record_change(
+            &mut tx,
+            ctx,
+            "mcp_settings.updated",
+            Target {
+                kind: "mcp_settings",
+                id: None,
+                name: None,
+            },
+            Some(&McpSettingsRecord::from(&current)),
+            Some(&McpSettingsRecord::from(settings)),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
         Ok(())
+    }
+}
+
+/// The settings on `conn`, or the ones an install starts with.
+async fn mcp_settings_in(conn: &mut PgConnection) -> Result<McpSettings> {
+    let value: Option<Vec<u8>> =
+        sqlx::query_scalar("select value from install_settings where name = $1")
+            .bind(MCP_SETTINGS)
+            .fetch_optional(conn)
+            .await?;
+    match value {
+        Some(v) => serde_json::from_slice(&v).map_err(|_| bad_column("MCP settings", "not valid")),
+        None => Ok(McpSettings::default()),
     }
 }

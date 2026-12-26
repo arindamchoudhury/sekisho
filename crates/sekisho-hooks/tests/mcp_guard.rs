@@ -158,6 +158,7 @@ async fn world_with(open_sign_in: ServerSignIn) -> World {
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1411,7 +1412,13 @@ async fn quarantine(w: &World, name: &str) {
         name: EntryName::parse(name).unwrap(),
     };
     w.store
-        .quarantine(&key, "reported", admin, OffsetDateTime::now_utc())
+        .quarantine(
+            &key,
+            "reported",
+            admin,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     wait_cache(w, "the quarantine", |c| {
@@ -1430,7 +1437,12 @@ async fn lift(w: &World, name: &str) {
         name: EntryName::parse(name).unwrap(),
     };
     w.store
-        .lift_quarantine(&key, admin, OffsetDateTime::now_utc())
+        .lift_quarantine(
+            &key,
+            admin,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     wait_cache(w, "the lift", |c| c.mcp_server_listed(&env(), name)).await;

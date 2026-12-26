@@ -4,20 +4,25 @@ use std::collections::HashSet;
 
 use base64::Engine;
 use sekisho_catalog::model::{EntrySpec, ObotVmcp, Refusal, Warning};
-use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
-use sekisho_core::audit::AuditContext;
+use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
+use sekisho_core::audit::{AuditContext, Outcome, Target, listed_within};
 use sekisho_core::secret_box::SecretBox;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::sources::open_token;
+use super::git_mode::git_mode_target;
+use super::sources::{open_token, source_target};
 use super::{
-    Applied, SyncOutcome, SyncOutcomeKind, SyncRecord, SyncReport, entry_kind, entry_name,
+    Applied, EntryKey, SyncOutcome, SyncOutcomeKind, SyncRecord, SyncReport, entry_kind,
+    entry_name, source_kind, source_name,
 };
 use super::{holders, toolkits};
+use crate::audit::change::{CommitRecord, change_event, entry_path};
+use crate::audit::record as audit_record;
 use crate::error::bad_column;
 use crate::notify::{ChangeKind, notify};
 use crate::tool_grants::record_a2a_gone_stale;
@@ -25,6 +30,11 @@ use crate::{Result, Store, StoreError};
 
 /// A stored error is cut to this many bytes.
 const MAX_ERROR: usize = 2048;
+/// How many bytes of JSON each list of paths in an apply's `details` takes
+/// at most: the three and their counts fit it.
+const APPLIED_LIST_MAX_BYTES: usize = 1_024;
+/// The same for each of the two lists in `git_mode.applied`'s.
+const GIT_MODE_LIST_MAX_BYTES: usize = 1_536;
 const REDACTED: &str = "[redacted]";
 
 /// The report kept with a sync.
@@ -125,9 +135,8 @@ impl Store {
         let source_id: Uuid = row.try_get("id")?;
         let username: Option<String> = row.try_get("username")?;
         let token = open_token(secret_box, row.try_get("sealed_token")?)?;
-        let first = row
-            .try_get::<Option<String>, _>("applied_commit")?
-            .is_none();
+        let was: Option<String> = row.try_get("applied_commit")?;
+        let first = was.is_none();
         let redact = Redactor::new(username.as_deref(), token.as_deref());
 
         // A sync that read the source's settings before they last changed
@@ -276,9 +285,27 @@ impl Store {
         // Git mode's syncs apply themselves: each new commit is applied
         // (D175).
         let environments = row.try_get::<String, _>("kind")? == "environments";
+        if outcome == SyncOutcomeKind::Ok && !environments {
+            let target = source_target(source_id, name);
+            record_synced(&mut tx, ctx, target, source_id, sync_id, &stored).await?;
+        }
         if outcome == SyncOutcomeKind::Ok && (first || environments) {
             apply_in(&mut tx, source_id, sync_id, record.finished_at, ctx).await?;
             applied = true;
+        }
+        if outcome == SyncOutcomeKind::Ok && environments {
+            // Its environments were saved, each with its own records, before
+            // this: a sync that failed in between left theirs alone.
+            let event = change_event(
+                ctx,
+                "git_mode.applied",
+                git_mode_target(source_id),
+                Some(&CommitRecord::new(was.as_deref())),
+                Some(&CommitRecord::new(commit.as_deref())),
+                OffsetDateTime::now_utc(),
+            )
+            .with_details(git_mode_applied(&stored["environments"]));
+            audit_record(&mut tx, &event).await?;
         }
         sqlx::query(
             "update catalog_sources set next_sync_at = $2, claimed_until = null where id = $1",
@@ -528,9 +555,115 @@ async fn store_entry(
     Ok((change, made.then_some(revision_id)))
 }
 
+/// Records a sync that found something: a source's first one always, and
+/// another when it found new or updated entries, or when the missing ones
+/// aren't those of the last sync that was `ok`.
+async fn record_synced(
+    conn: &mut PgConnection,
+    ctx: &AuditContext,
+    target: Target,
+    source_id: Uuid,
+    sync_id: Uuid,
+    stored: &serde_json::Value,
+) -> Result<()> {
+    let previous: Option<Option<serde_json::Value>> = sqlx::query_scalar(
+        "select report from catalog_syncs \
+         where source_id = $1 and outcome = 'ok' and id <> $2 order by seq desc limit 1",
+    )
+    .bind(source_id)
+    .bind(sync_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let count =
+        |report: &serde_json::Value, list: &str| report[list].as_array().map_or(0, Vec::len);
+    let (new, updated) = (count(stored, "new"), count(stored, "updated"));
+    // Both lists are sorted by kind and name.
+    let same = previous
+        .is_some_and(|report| report.is_some_and(|report| report["missing"] == stored["missing"]));
+    if new == 0 && updated == 0 && same {
+        return Ok(());
+    }
+    let commit: Option<String> =
+        sqlx::query_scalar("select commit from catalog_syncs where id = $1")
+            .bind(sync_id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let event = ctx
+        .event(
+            "catalog_source.synced",
+            Outcome::Success,
+            OffsetDateTime::now_utc(),
+        )
+        .with_target(target)
+        .with_details(json!({
+            "commit": CommitRecord::new(commit.as_deref()).commit,
+            "new": new,
+            "updated": updated,
+            "missing": count(stored, "missing"),
+        }));
+    audit_record(conn, &event).await?;
+    Ok(())
+}
+
+/// `git_mode.applied`'s `details`, from the report Git mode's applier made:
+/// how many files were applied and refused, how many environments are no
+/// longer in Git, and the names of the last two.
+fn git_mode_applied(report: &serde_json::Value) -> serde_json::Value {
+    let list = |name: &str| report[name].as_array().map_or(&[][..], Vec::as_slice);
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+    // A file that couldn't be read has no name: its path says which it is.
+    let refused: Vec<String> = list("refused")
+        .iter()
+        .filter_map(|r| text(&r["name"]).or_else(|| text(&r["path"])))
+        .collect();
+    let gone: Vec<String> = list("not_in_git").iter().filter_map(text).collect();
+    json!({
+        "applied": list("applied").len(),
+        "refused": list("refused").len(),
+        "not_in_git": list("not_in_git").len(),
+        "refused_environments": listed_within(&refused, GIT_MODE_LIST_MAX_BYTES),
+        "not_in_git_environments": listed_within(&gone, GIT_MODE_LIST_MAX_BYTES),
+    })
+}
+
+/// `catalog_source.applied`'s `details`: how many entries, and which.
+fn applied_details(source: &SourceName, applied: &Applied) -> serde_json::Value {
+    let path = |kind: EntryKind, name: &EntryName| {
+        entry_path(&EntryKey {
+            kind,
+            source: source.clone(),
+            name: name.clone(),
+        })
+    };
+    let paths = |list: &[(EntryKind, EntryName)]| {
+        let paths: Vec<String> = list.iter().map(|(kind, name)| path(*kind, name)).collect();
+        listed_within(&paths, APPLIED_LIST_MAX_BYTES)
+    };
+    let refused: Vec<String> = applied
+        .refused
+        .iter()
+        .map(|r| {
+            let name = r.name.as_deref().and_then(|n| EntryName::parse(n).ok());
+            match (r.kind, name) {
+                (Some(kind), Some(name)) => path(kind, &name),
+                _ => r.path.clone(),
+            }
+        })
+        .collect();
+    json!({
+        "updated": applied.updated.len(),
+        "removed": applied.removed.len(),
+        "refused": applied.refused.len(),
+        "updated_entries": paths(&applied.updated),
+        "removed_entries": paths(&applied.removed),
+        "refused_entries": listed_within(&refused, APPLIED_LIST_MAX_BYTES),
+    })
+}
+
 /// Applies a successful sync: each entry it found uses its latest revision
 /// and is no longer removed; each it neither found nor refused, by name or
-/// by its folder, is marked removed and keeps its revision.
+/// by its folder, is marked removed and keeps its revision. Recorded always,
+/// since it moves the applied commit; Git mode's caller records its own.
 async fn apply_in(
     conn: &mut PgConnection,
     source_id: Uuid,
@@ -698,10 +831,29 @@ async fn apply_in(
         .bind(now)
         .execute(&mut *conn)
         .await?;
+    // The caller holds the source locked.
+    let (name, kind, was): (String, String, Option<String>) =
+        sqlx::query_as("select name, kind, applied_commit from catalog_sources where id = $1")
+            .bind(source_id)
+            .fetch_one(&mut *conn)
+            .await?;
     sqlx::query("update catalog_sources set applied_commit = $2 where id = $1")
         .bind(source_id)
-        .bind(commit)
+        .bind(&commit)
         .execute(&mut *conn)
         .await?;
+    if source_kind(&kind)? != SourceKind::Environments {
+        let name = source_name(&name)?;
+        let event = change_event(
+            ctx,
+            "catalog_source.applied",
+            source_target(source_id, &name),
+            Some(&CommitRecord::new(was.as_deref())),
+            Some(&CommitRecord::new(commit.as_deref())),
+            OffsetDateTime::now_utc(),
+        )
+        .with_details(applied_details(&name, &applied));
+        audit_record(conn, &event).await?;
+    }
     Ok(applied)
 }

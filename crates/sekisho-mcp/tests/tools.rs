@@ -156,7 +156,13 @@ impl Rig {
         };
         self.w
             .store
-            .quarantine(&key, "reported", admin, OffsetDateTime::now_utc())
+            .quarantine(
+                &key,
+                "reported",
+                admin,
+                OffsetDateTime::now_utc(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         self.hooks.cache.reload(&self.w.store).await.unwrap();
@@ -537,7 +543,13 @@ async fn the_agent_is_told_who_calls_only_when_its_entry_says_so() {
         name: EntryName::parse("weather").unwrap(),
     };
     r.w.store
-        .set_agent_credential(&r.w.sb, &key, "x-agent-key", &Secret::new("agent-secret"))
+        .set_agent_credential(
+            &r.w.sb,
+            &key,
+            "x-agent-key",
+            &Secret::new("agent-secret"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     r.hooks.cache.reload(&r.w.store).await.unwrap();

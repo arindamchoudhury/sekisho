@@ -61,6 +61,7 @@ async fn provider_with_models(
                     "k",
                 )
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -68,14 +69,17 @@ async fn provider_with_models(
     let price = (kind == ProviderKind::OpenAiCompatible).then_some(MicroUsd(1_000_000));
     for model in models {
         store
-            .create_model(NewModel {
-                name: ModelName::parse(model).unwrap(),
-                provider: ProviderName::parse(name).unwrap(),
-                input_price: price,
-                output_price: price,
-                cache_read_price: None,
-                cache_write_price: None,
-            })
+            .create_model(
+                NewModel {
+                    name: ModelName::parse(model).unwrap(),
+                    provider: ProviderName::parse(name).unwrap(),
+                    input_price: price,
+                    output_price: price,
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -266,18 +270,22 @@ async fn an_environment_mixes_providers_of_one_format() {
                         "bedrock-api-key",
                     )
                 },
+                &AuditContext::system(),
             )
             .await
             .unwrap();
         store
-            .create_model(NewModel {
-                name: ModelName::parse(&format!("{name}-model")).unwrap(),
-                provider: ProviderName::parse(name).unwrap(),
-                input_price: None,
-                output_price: None,
-                cache_read_price: None,
-                cache_write_price: None,
-            })
+            .create_model(
+                NewModel {
+                    name: ModelName::parse(&format!("{name}-model")).unwrap(),
+                    provider: ProviderName::parse(name).unwrap(),
+                    input_price: None,
+                    output_price: None,
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }
@@ -322,7 +330,10 @@ async fn delete_model_in_use_is_refused() {
         .await
         .unwrap();
     let model = ModelName::parse("claude-sonnet-5-5").unwrap();
-    let err = store.delete_model(&model).await.unwrap_err();
+    let err = store
+        .delete_model(&model, &AuditContext::system())
+        .await
+        .unwrap_err();
     assert!(
         matches!(err, StoreError::InUse(ref m) if m == "environments: data-team"),
         "{err:?}"
@@ -336,7 +347,10 @@ async fn delete_model_in_use_is_refused() {
         )
         .await
         .unwrap();
-    store.delete_model(&model).await.unwrap();
+    store
+        .delete_model(&model, &AuditContext::system())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1015,6 +1029,7 @@ async fn catalog(store: &Store, sb: &SecretBox, name: &str, entries: Vec<Checked
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1378,6 +1393,7 @@ async fn a_quarantined_toolkit_drops_only_what_it_alone_brings() {
             "Bad.",
             admin,
             OffsetDateTime::now_utc(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1420,6 +1436,7 @@ async fn quarantined_and_removed_entries_cannot_be_added_but_stay() {
             "Bad.",
             admin,
             OffsetDateTime::now_utc(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1530,7 +1547,9 @@ async fn defaults_must_be_listed_and_reach_their_format() {
     assert_eq!(env.spec.default_models, s.default_models);
     assert_eq!(env.spec.small_model, s.small_model);
     assert!(matches!(
-        store.delete_model(&ModelName::parse("gpt").unwrap()).await,
+        store
+            .delete_model(&ModelName::parse("gpt").unwrap(), &AuditContext::system())
+            .await,
         Err(StoreError::InUse(_))
     ));
 }
@@ -1647,21 +1666,27 @@ async fn the_owner_changes_on_its_own() {
         .await
         .unwrap();
     let env = store
-        .set_environment_owner(&env_name("team"), ada)
+        .set_environment_owner(&env_name("team"), ada, &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(env.owner, Some(ada));
     assert_eq!(
         fields(
             store
-                .set_environment_owner(&env_name("team"), uuid::Uuid::nil())
+                .set_environment_owner(
+                    &env_name("team"),
+                    uuid::Uuid::nil(),
+                    &AuditContext::system()
+                )
                 .await
                 .unwrap_err()
         ),
         ["owner"]
     );
     assert!(matches!(
-        store.set_environment_owner(&env_name("nope"), ada).await,
+        store
+            .set_environment_owner(&env_name("nope"), ada, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }

@@ -299,6 +299,7 @@ pub async fn create(
                 allow_private_network: body.allow_private_network,
             },
             caller.user.id,
+            &ctx,
         )
         .await?;
     tracing::info!(source = %name, kind = kind.as_str(), by = %caller.user.id, "added a catalog source");
@@ -328,6 +329,7 @@ pub struct SourcePatchBody {
 pub async fn update(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(name): Path<String>,
     ApiJson(body): ApiJson<SourcePatchBody>,
 ) -> Result<Json<SourceBody>, ApiError> {
@@ -356,7 +358,7 @@ pub async fn update(
     fields.finish()?;
     let source = state
         .store()
-        .update_source(state.secret_box(), &name, patch)
+        .update_source(state.secret_box(), &name, patch, &ctx)
         .await?;
     tracing::info!(source = %name, by = %caller.user.id, "changed a catalog source");
     Ok(Json(source.into()))
@@ -493,7 +495,7 @@ pub async fn import_obot(
                 allow_private_network: false,
             };
             match store
-                .add_source(state.secret_box(), new, caller.user.id)
+                .add_source(state.secret_box(), new, caller.user.id, &ctx)
                 .await
             {
                 // Added meanwhile by someone else: the next number.

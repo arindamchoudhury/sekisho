@@ -173,6 +173,7 @@ pub async fn world(servers: Vec<Server<'_>>, allow_private: bool) -> World {
                 allow_private_network: allow_private,
             },
             user,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -347,6 +348,7 @@ impl World {
                     allow_private_network: true,
                 },
                 self.user,
+                &AuditContext::system(),
             )
             .await;
         let entries = agents

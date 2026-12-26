@@ -262,6 +262,7 @@ async fn add_source(w: &World, source: &str, entries: Vec<FoundEntry>) {
                 allow_private_network: false,
             },
             w.admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -503,18 +504,22 @@ async fn world() -> World {
                 None,
                 "k",
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     store
-        .create_model(NewModel {
-            name: ModelName::parse(GPT5).unwrap(),
-            provider: ProviderName::parse("openai").unwrap(),
-            input_price: None,
-            output_price: None,
-            cache_read_price: None,
-            cache_write_price: None,
-        })
+        .create_model(
+            NewModel {
+                name: ModelName::parse(GPT5).unwrap(),
+                provider: ProviderName::parse("openai").unwrap(),
+                input_price: None,
+                output_price: None,
+                cache_read_price: None,
+                cache_write_price: None,
+            },
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let name = AgentName::parse("report-bot").unwrap();
@@ -592,7 +597,10 @@ async fn world() -> World {
         entry(EntryKind::A2aAgent, "tools", "weather"),
         entry(EntryKind::A2aAgent, "tools", "news"),
     ] {
-        w.store.set_entry_owner(&key, owen).await.unwrap();
+        w.store
+            .set_entry_owner(&key, owen, &AuditContext::system())
+            .await
+            .unwrap();
     }
     w.list(
         &["alpha@tools", "beta@tools", "gamma@tools", "signin@tools"],

@@ -2,8 +2,8 @@
 
 Sekisho keeps a record of the requests it refuses, and why, and of
 [sign-ins, sessions and connected accounts](#sign-ins-sessions-and-accounts),
-and of [changes to people, keys, agents, budgets and how people sign
-in](#changes).
+and of [changes](#changes): to people, keys, agents, budgets and how people
+sign in, and to providers, models, environments, catalogs and settings.
 Not every refusal is recorded: [What isn't recorded](#what-isnt-recorded)
 lists those that aren't. Each model call it lets through is recorded too, in
 another form ([Model calls](#model-calls)), and so is each call to an MCP
@@ -141,7 +141,10 @@ and its tokens. Disabling or offboarding the person does remove them.
 
 A change to a person, a group, a key, an agent, a budget or how people sign in
 is a record, whoever made it: an admin, someone who holds Manage on an agent,
-or a person with their own keys.
+or a person with their own keys. So is a change to
+[a provider, a model, an environment, a catalog or a
+setting](#providers-environments-catalogs-and-settings), whether an admin made
+it or a catalog sync.
 
 | Event | Recorded when | What `details` holds |
 |---|---|---|
@@ -180,6 +183,9 @@ whom or what the change is about:
   leaving a group: the agent.
 - For a group made or deleted, a budget, a connector or a signing key: itself.
 - For a tool first seen: the MCP server.
+- For everything [below](#providers-environments-catalogs-and-settings): the
+  thing itself. A catalog entry's name is its path, such as
+  `mcp-servers/tools/github`.
 
 **Before and after.** `before` and `after` hold what the change is about as it
 was and as it is: what was made has only `after`, what is gone only `before`.
@@ -189,11 +195,13 @@ or a budget's limit and window. They never hold a password, a key's secret or
 its hash, a link, a client secret or any of a connector's `config`, and they
 leave out when something was last used and what was spent. A group shows how
 many are in it, not who. A long list is cut, with a note of how many were left
-out; a person's identity provider groups are cut only past about 14 KB, which is
+out; a person's identity provider groups, and the access groups in
+`environment.access_changed`, are cut only past about 14 KB, which is
 a few hundred groups. A state over 16 KiB is replaced by its size. Some records
 have neither,
-because `details` says it all: joining a group, getting a level, and what
-happens to a local account's password and links.
+because `details` says it all: joining a group, getting a level, what
+happens to a local account's password and links, a quarantine and its lifting,
+and a catalog sync.
 
 **Connectors.** They live at Dex, so a connector's record is written once Dex
 has taken the change, or [may have](#when-records-are-lost), through the queue.
@@ -210,9 +218,65 @@ longer known. That record is written with the change, not through the queue.
 
 **What changes nothing is not recorded:** disabling someone who is disabled,
 revoking a revoked key, adding someone to a group they are in, giving a level
-that is already held, asking for a tool again, or saving the same description.
+that is already held, asking for a tool again, or saving the same description,
+environment, source or settings.
 Nor is a change that is refused or that fails. (Deleting or resetting a local
-account is recorded each time.)
+account is recorded each time, and so is
+[a secret that is given again](#providers-environments-catalogs-and-settings).)
+
+### Providers, environments, catalogs and settings
+
+| Event | Recorded when | What `details` holds |
+|---|---|---|
+| `provider.created`, `provider.updated`, `provider.deleted` | A [provider](providers-and-models.md) is added, changed or deleted | |
+| `provider.key_replaced` | A provider's key or other credential is given again. If something else changed too, `provider.updated` is there as well | `secret_replaced` when a key was given, and not a cloud identity |
+| `model.created`, `model.deleted` | A [model](providers-and-models.md) is added, with its provider and prices, or deleted | |
+| `environment.created`, `environment.updated` | An [environment](environments-and-keys.md) is made or changed, by an admin or by [Git mode](environments-and-keys.md#git-mode), or gets a new owner. A handover by offboarding is in `user.offboarded` alone | For an update, `changed` names the fields, with the models, catalog entries and tools added and removed |
+| `environment.access_changed` | An environment admits other groups, or is made with some. If nothing else changed, it is the only record | The groups added and removed |
+| `environment.deleted` | An environment is deleted. `key.revoked` or `agent_key.revoked`, with the reason `no_environment`, is there for each of its keys that wasn't revoked yet | How many keys were revoked, and the budgets that went with it |
+| `catalog_source.created`, `catalog_source.updated` | A [catalog source](catalogs.md#sources) is added or changed | `secret_replaced` when a token was given |
+| `catalog_source.deleted` | A source is deleted | How many entries, MCP clients, agent credentials and tool approvals went with it |
+| `catalog_source.synced` | A sync works and finds something: a source's first always, and another when it finds new or changed entries, or when other entries are missing than the last time | The commit, and how many entries are new, updated and missing. What the sync refused, such as an invalid file, is only in its report |
+| `catalog_source.applied` | What a sync found is put to use, by the first sync or by an admin. `before` and `after` are the commits | How many entries were updated, removed and refused, and their paths. `refused` counts only what the apply refused; what the sync had refused, such as an invalid file, is in its report |
+| `catalog.entry_owner_changed` | A catalog entry gets a new owner. A handover by offboarding is in `user.offboarded` alone | |
+| `catalog.entry_quarantined`, `catalog.entry_quarantine_lifted` | An entry is [quarantined](catalogs.md#quarantine), or its quarantine is lifted | The reason, and the commit and digest of the version in use. A lifting has the reason of the quarantine it ends |
+| `git_mode.enabled`, `git_mode.updated`, `git_mode.disabled` | [Git mode](environments-and-keys.md#git-mode) is turned on, given its settings again, or turned off | `secret_replaced` when its settings are given, since that takes a token |
+| `git_mode.applied` | Git mode applies a commit. `before` and `after` are the commits | How many files were applied and refused, how many environments are no longer in Git, and the names of the last two |
+| `registry_credential.created`, `registry_credential.updated`, `registry_credential.deleted` | A [container registry's credential](catalogs.md#registry-credentials) is set or deleted | `secret_replaced` when it was set |
+| `package_registry.created`, `package_registry.updated`, `package_registry.deleted` | The [npm or the Python registry](catalogs.md#package-registries) that machines use is set, changed or taken away; one record for each of the two | |
+| `mcp_settings.updated` | The [settings for MCP clients](mcp.md#settings) change | |
+| `mcp_client.set`, `mcp_client.deleted` | An admin sets or deletes [the OAuth client Sekisho uses](mcp.md#the-oauth-client-sekisho-uses) at an MCP server | `secret_replaced` when it was set |
+| `agent_credential.set`, `agent_credential.deleted` | An admin sets or deletes the header Sekisho sends to an [A2A agent](a2a-agents.md#agent-credentials). The record has the header's name, never its value | `secret_replaced` when it was set |
+
+**When only a secret changed.** Sekisho doesn't compare a key, token, password
+or client secret that it is given with the one it has. So giving one is always
+recorded, even if it is the same, and `secret_replaced` says so. No record
+holds the secret, its hash or how long it is. A state says `has_token` where a
+token can be missing.
+
+**Long lists.** An environment's record cuts its lists to a few kilobytes each
+and its description and notice to 200 characters, and shows control characters
+in those two, such as line breaks, as spaces. `changed` and the lists of what
+was added and removed are worked out before that, so they name a change that the
+cut or the spaces hide in `before` and `after`. They are cut too, to about 500
+bytes each.
+
+**Syncs.** A sync that finds nothing new, or that fails, isn't recorded: its
+report says what happened (`GET …/syncs/latest`). Who asked for the sync is the
+actor, or `system` for a scheduled one. Git mode's repository has no
+`catalog_source.…` records of its own. A new commit there has a record for each
+environment it changed and one `git_mode.applied`. If a sync fails partway, the
+environments it had already saved have their records; the next sync writes
+`git_mode.applied`.
+
+**Quarantines from before.** When this version first starts, it copies the
+quarantines Sekisho already knew of into the audit, once, each at the time it
+was made or lifted and with the person who did it. Those records have
+`backfilled: true` and don't say which version of the entry was in use. A
+person's email is the one they have now. If the copy fails, Sekisho doesn't
+start. During an upgrade with several replicas, a quarantine made or lifted by
+one that still runs the older version after the copy isn't in the audit. It is
+in the entry's `quarantine_history`.
 
 ## What a record holds
 
@@ -452,10 +516,6 @@ Sekisho's.
   connector's required groups that reason is `user not a member of allowed
   groups`, which doesn't say who it was. Dex's metrics count its 401 answers
   by route.
-- Changes to providers, models, prices, environments, catalogs and their
-  sources, quarantines, Git mode, and the credentials Sekisho holds for MCP
-  servers and agents, except for the sessions, connected accounts and tool
-  approvals they end.
 - A request to Sekisho's API with no credential at all, which is only asked
   to sign in, and a 404 for something the caller may not see.
 - A device's request for its tokens while its sign-in is pending or was
@@ -485,6 +545,9 @@ Sekisho's.
   Sekisho doesn't take.
 - A stream cut because the MCP server or the agent it was using was removed
   or changed.
-- A catalog sync that keeps an entry's old version because of a key's
-  [limits](environments-and-keys.md#narrower-keys): the sync's report says
-  so.
+- Why an apply kept an entry's old version, because of a key's
+  [limits](environments-and-keys.md#narrower-keys) for one.
+  `catalog_source.applied` names the entry; the reason is only in the answer
+  to the apply.
+- A catalog sync that fails or finds nothing new, and a proposal in Git mode,
+  which only opens a pull request.

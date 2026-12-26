@@ -531,10 +531,12 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/j
   -d '{"issuer": "https://auth.example.com", "client_id": "…", "client_secret": "…"}'
 ```
 
-The secret is never returned. If the server later names another issuer,
-sign-ins are refused until an admin sets the client again, so a secret never
-goes to an authorization server it wasn't registered with. `DELETE` on the
-same path removes it.
+The issuer is an `https://` URL without a user name, password, query or
+fragment (400 otherwise), kept exactly as you type it, since it is compared as
+text with the one the server names. The secret is never returned. If the
+server later names another issuer, sign-ins are refused until an admin sets
+the client again, so a secret never goes to an authorization server it wasn't
+registered with. `DELETE` on the same path removes it.
 
 ### How Sekisho knows a server signs people in
 

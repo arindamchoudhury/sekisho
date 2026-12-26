@@ -5,8 +5,10 @@ use std::collections::HashMap;
 
 use sekisho_catalog::model::EntrySpec;
 use sekisho_catalog::names::{EntryKind, EntryRef};
-use sqlx::Row;
+use sekisho_core::audit::{AuditContext, AuditEvent, Outcome};
+use serde_json::json;
 use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -14,6 +16,8 @@ use super::{
     Entry, EntryKey, FileMeta, Quarantine, QuarantineRecord, ResolveError, Revision, entry_kind,
     entry_name, source_name,
 };
+use crate::audit::change::{OwnerRecord, entry_target, record_change, who};
+use crate::audit::record;
 use crate::error::{FieldError, bad_column, check};
 use crate::notify::{ChangeKind, notify};
 use crate::users::agent_cannot;
@@ -42,6 +46,32 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
         .collect()
+}
+
+/// The record of an entry's quarantine or its lifting: the reason it was
+/// given, and the revision environments use, if one is applied. The caller
+/// holds the entry locked.
+async fn quarantine_event(
+    conn: &mut PgConnection,
+    ctx: &AuditContext,
+    event: &'static str,
+    id: Uuid,
+    key: &EntryKey,
+    reason: &str,
+    now: OffsetDateTime,
+) -> Result<AuditEvent> {
+    let applied: Option<(String, String)> = sqlx::query_as(
+        "select r.commit, r.digest from catalog_entries e \
+         join catalog_revisions r on r.id = e.applied_revision_id where e.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    let (commit, digest) = applied.unzip();
+    Ok(ctx
+        .event(event, Outcome::Success, now)
+        .with_target(entry_target(id, key))
+        .with_details(json!({ "reason": reason, "commit": commit, "digest": digest })))
 }
 
 impl Store {
@@ -318,8 +348,14 @@ impl Store {
             .ok_or(StoreError::NotFound)
     }
 
-    /// Hands an entry to another owner, who must be an enabled user.
-    pub async fn set_entry_owner(&self, key: &EntryKey, owner: Uuid) -> Result<()> {
+    /// Hands an entry to another owner, who must be an enabled user. Nothing
+    /// is written when they own it already.
+    pub async fn set_entry_owner(
+        &self,
+        key: &EntryKey,
+        owner: Uuid,
+        ctx: &AuditContext,
+    ) -> Result<()> {
         let id = self.entry_id(key).await?;
         let mut tx = self.pool.begin().await?;
         // Users before entries, as offboarding locks them.
@@ -338,14 +374,34 @@ impl Store {
             )])?,
             Some((false, false)) => {}
         }
-        let updated = sqlx::query("update catalog_entries set owner_id = $2 where id = $1")
+        let was: Option<Uuid> = sqlx::query_scalar(
+            "select owner_id from catalog_entries where id = $1 for no key update",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        if was == Some(owner) {
+            return Ok(());
+        }
+        sqlx::query("update catalog_entries set owner_id = $2 where id = $1")
             .bind(id)
             .bind(owner)
             .execute(&mut *tx)
             .await?;
-        if updated.rows_affected() == 0 {
-            return Err(StoreError::NotFound);
-        }
+        let mut owners = Vec::from_iter(was);
+        owners.push(owner);
+        let people = who(&mut tx, &owners).await?;
+        record_change(
+            &mut tx,
+            ctx,
+            "catalog.entry_owner_changed",
+            entry_target(id, key),
+            Some(&OwnerRecord::new(was, &people)),
+            Some(&OwnerRecord::new(Some(owner), &people)),
+            OffsetDateTime::now_utc(),
+        )
+        .await?;
         notify(&mut tx, ChangeKind::Catalog).await?;
         tx.commit().await?;
         Ok(())
@@ -359,6 +415,7 @@ impl Store {
         reason: &str,
         actor: Uuid,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<()> {
         let reason = reason.trim();
         if reason.is_empty()
@@ -407,6 +464,9 @@ impl Store {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        let event = "catalog.entry_quarantined";
+        let event = quarantine_event(&mut tx, ctx, event, id, key, reason, now).await?;
+        record(&mut tx, &event).await?;
         notify(&mut tx, ChangeKind::Catalog).await?;
         // What environments deliver changes (D186).
         notify(&mut tx, ChangeKind::Environments).await?;
@@ -420,11 +480,13 @@ impl Store {
         key: &EntryKey,
         actor: Uuid,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<()> {
         let id = self.entry_id(key).await?;
         let mut tx = self.pool.begin().await?;
-        let quarantined: Option<OffsetDateTime> = sqlx::query_scalar(
-            "select quarantined_at from catalog_entries where id = $1 for update",
+        let (quarantined, reason): (Option<OffsetDateTime>, Option<String>) = sqlx::query_as(
+            "select quarantined_at, quarantine_reason from catalog_entries \
+             where id = $1 for update",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -467,6 +529,10 @@ impl Store {
                 ]));
             }
         }
+        let event = "catalog.entry_quarantine_lifted";
+        let reason = reason.unwrap_or_default();
+        let event = quarantine_event(&mut tx, ctx, event, id, key, &reason, now).await?;
+        record(&mut tx, &event).await?;
         notify(&mut tx, ChangeKind::Catalog).await?;
         // What environments deliver changes (D186).
         notify(&mut tx, ChangeKind::Environments).await?;

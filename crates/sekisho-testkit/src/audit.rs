@@ -101,7 +101,8 @@ pub async fn rows_but_sessions(pool: &PgPool) -> Vec<AuditRow> {
 }
 
 /// The starts of the names of the events that record a change: to a person, a
-/// group, a key, an agent, a grant, a budget or how people sign in.
+/// group, a key, an agent, a grant, a budget, how people sign in, a provider,
+/// a model, an environment, a catalog or a setting.
 const CHANGES: &[&str] = &[
     "user.",
     "group.",
@@ -116,10 +117,21 @@ const CHANGES: &[&str] = &[
     "budget.",
     "connector.",
     "signing_key.",
+    "provider.",
+    "model.",
+    "environment.",
+    "catalog_source.",
+    "catalog.",
+    "registry_credential.",
+    "package_registry.",
+    "mcp_settings.",
+    "mcp_client.",
+    "agent_credential.",
+    "git_mode.",
 ];
 
-/// [`rows_but_sessions`], but for those of the people, keys and agents a test
-/// sets up: what the calls it then makes recorded.
+/// [`rows_but_sessions`], but for those of what a test sets up: what the calls
+/// it then makes recorded.
 pub async fn rows_but_changes(pool: &PgPool) -> Vec<AuditRow> {
     let mut rows = rows_but_sessions(pool).await;
     rows.retain(|row| {

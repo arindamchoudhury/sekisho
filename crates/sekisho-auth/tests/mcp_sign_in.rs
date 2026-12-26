@@ -517,7 +517,10 @@ async fn the_page_says_who_asks_and_where_the_answer_goes() {
         metadata_document_hosts: None,
         dynamic_registration: true,
     };
-    t.store.set_mcp_settings(&settings, t.now()).await.unwrap();
+    t.store
+        .set_mcp_settings(&settings, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
     let dev = resource("dev");
     const WARNING: &str = "Any program on this computer can claim to be it";
 
@@ -653,6 +656,7 @@ async fn keyed_server(t: &T, owner: Uuid) {
                 allow_private_network: false,
             },
             owner,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

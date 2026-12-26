@@ -13,6 +13,7 @@ use sekisho_store::{ConnectionInfo, EntryKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
+use url::Url;
 use uuid::Uuid;
 
 use super::{ApiError, ApiJson};
@@ -164,11 +165,24 @@ pub struct OAuthClientRequest {
     client_secret: String,
 }
 
+/// Whether an issuer is a URL that holds no credentials, which would reach
+/// the audit, and no query or fragment, which RFC 8414 doesn't allow it. It
+/// is kept as typed: issuers are compared as text.
+fn plain_issuer(issuer: &str) -> bool {
+    Url::parse(issuer).is_ok_and(|url| {
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
 /// The client an admin registered at the server's authorization server. The
 /// secret is never returned.
 pub async fn put_client(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((source, name)): Path<(String, String)>,
     ApiJson(body): ApiJson<OAuthClientRequest>,
 ) -> Result<Json<Value>, ApiError> {
@@ -180,6 +194,11 @@ pub async fn put_client(
             "give an https:// issuer, a client_id and a client_secret".into(),
         ));
     }
+    if !plain_issuer(&body.issuer) {
+        return Err(ApiError::BadRequest(
+            "the issuer must be a URL without a user name, password, query or fragment".into(),
+        ));
+    }
     state
         .store()
         .set_admin_oauth_client(
@@ -188,6 +207,7 @@ pub async fn put_client(
             &body.issuer,
             &body.client_id,
             &Secret::new(body.client_secret),
+            &ctx,
         )
         .await?;
     tracing::info!(server = %name, by = %caller.user.id, "set a server's OAuth client");

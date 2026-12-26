@@ -60,6 +60,7 @@ async fn world() -> World {
                 allow_private_network: false,
             },
             app.owner,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -119,7 +120,10 @@ async fn world() -> World {
     let ada = app.sign_in("ada@example.com", &["eng"]).await;
     let rob = app.sign_in("rob@example.com", &["eng"]).await;
     let eve = app.sign_in("eve@example.com", &["sales"]).await;
-    app.store.set_entry_owner(&key, owen.0).await.unwrap();
+    app.store
+        .set_entry_owner(&key, owen.0, &AuditContext::system())
+        .await
+        .unwrap();
     let made = app
         .admin(
             "POST",

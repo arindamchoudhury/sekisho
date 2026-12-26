@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::{AzureEndpoint, HostApi, HostApiPath, HostApis, ProviderKind};
 use sekisho_core::names::ProviderName;
 use sekisho_core::presets::{self, HostPreset, PRESETS};
@@ -333,6 +334,7 @@ fn settings(
 
 pub async fn create(
     State(state): State<AppState>,
+    ctx: AuditContext,
     ApiJson(body): ApiJson<NewProviderBody>,
 ) -> Result<(StatusCode, Json<ProviderBody>), ApiError> {
     let mut fields = Fields::default();
@@ -395,6 +397,7 @@ pub async fn create(
                 apis,
                 catalog_key,
             },
+            &ctx,
         )
         .await?;
     Ok((StatusCode::CREATED, Json(provider.into())))
@@ -407,6 +410,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ProviderBody
 
 pub async fn update(
     State(state): State<AppState>,
+    ctx: AuditContext,
     Path(name): Path<String>,
     ApiJson(body): ApiJson<ProviderUpdateBody>,
 ) -> Result<Json<ProviderBody>, ApiError> {
@@ -442,6 +446,7 @@ pub async fn update(
                 apis,
                 catalog_key: body.catalog_key,
             },
+            &ctx,
         )
         .await?;
     Ok(Json(provider.into()))
@@ -449,10 +454,11 @@ pub async fn update(
 
 pub async fn delete(
     State(state): State<AppState>,
+    ctx: AuditContext,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let name = ProviderName::parse(&name).map_err(|_| ApiError::NotFound)?;
-    state.store().delete_provider(&name).await?;
+    state.store().delete_provider(&name, &ctx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -413,6 +413,7 @@ async fn with_a2a_entries(app: &TestApp) {
                 allow_private_network: false,
             },
             app.owner,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

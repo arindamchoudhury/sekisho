@@ -135,7 +135,10 @@ async fn rig_waiting(tally_wait: Duration) -> Rig {
             allow_private_network: base_url.is_some(),
             ..NewProvider::keyed(name, kind, base_url.map(Into::into), "k")
         };
-        store.create_provider(&secret_box, new).await.unwrap();
+        store
+            .create_provider(&secret_box, new, &AuditContext::system())
+            .await
+            .unwrap();
     }
     for (model, provider, prices) in [
         ("claude-priced", "anthropic", Some((3, 15))),
@@ -146,14 +149,17 @@ async fn rig_waiting(tally_wait: Duration) -> Rig {
     ] {
         let usd = |n: i64| MicroUsd(n * 1_000_000);
         store
-            .create_model(NewModel {
-                name: ModelName::parse(model).unwrap(),
-                provider: ProviderName::parse(provider).unwrap(),
-                input_price: prices.map(|(input, _)| usd(input)),
-                output_price: prices.map(|(_, output)| usd(output)),
-                cache_read_price: None,
-                cache_write_price: None,
-            })
+            .create_model(
+                NewModel {
+                    name: ModelName::parse(model).unwrap(),
+                    provider: ProviderName::parse(provider).unwrap(),
+                    input_price: prices.map(|(input, _)| usd(input)),
+                    output_price: prices.map(|(_, output)| usd(output)),
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }

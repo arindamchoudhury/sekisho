@@ -372,19 +372,23 @@ async fn the_cache_holds_each_environments_models() {
             .create_provider(
                 &sb,
                 NewProvider::keyed(ProviderName::parse(provider).unwrap(), kind, None, "k"),
+                &AuditContext::system(),
             )
             .await
             .unwrap();
         for model in models {
             store
-                .create_model(NewModel {
-                    name: ModelName::parse(model).unwrap(),
-                    provider: ProviderName::parse(provider).unwrap(),
-                    input_price: None,
-                    output_price: None,
-                    cache_read_price: None,
-                    cache_write_price: None,
-                })
+                .create_model(
+                    NewModel {
+                        name: ModelName::parse(model).unwrap(),
+                        provider: ProviderName::parse(provider).unwrap(),
+                        input_price: None,
+                        output_price: None,
+                        cache_read_price: None,
+                        cache_write_price: None,
+                    },
+                    &AuditContext::system(),
+                )
                 .await
                 .unwrap();
         }

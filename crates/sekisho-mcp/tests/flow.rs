@@ -141,6 +141,7 @@ async fn an_admins_client_goes_only_to_its_issuer() {
             "https://old.example.com",
             "admin-client",
             &Secret::new("top-secret"),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

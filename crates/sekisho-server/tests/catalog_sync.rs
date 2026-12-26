@@ -83,7 +83,10 @@ async fn add_source(app: &TestApp, name: &str, kind: SourceKind, url: &str, priv
         token: None,
         allow_private_network: private,
     };
-    app.store.add_source(&app.sb, new, app.owner).await.unwrap();
+    app.store
+        .add_source(&app.sb, new, app.owner, &AuditContext::system())
+        .await
+        .unwrap();
 }
 
 fn skill_md(name: &str, text: &str) -> Vec<u8> {
@@ -221,7 +224,10 @@ async fn a_ref_and_a_folder_choose_what_is_read() {
         token: None,
         allow_private_network: true,
     };
-    app.store.add_source(&app.sb, new, app.owner).await.unwrap();
+    app.store
+        .add_source(&app.sb, new, app.owner, &AuditContext::system())
+        .await
+        .unwrap();
     let report = sync_source(
         &app.state,
         &source_name("rel"),
@@ -248,7 +254,7 @@ async fn a_ref_and_a_folder_choose_what_is_read() {
         ..Default::default()
     };
     app.store
-        .update_source(&app.sb, &source_name("rel"), patch)
+        .update_source(&app.sb, &source_name("rel"), patch, &AuditContext::system())
         .await
         .unwrap();
     let report = sync_source(
@@ -755,7 +761,10 @@ async fn the_token_never_appears_in_errors_or_argv() {
         token: Some(token.into()),
         allow_private_network: true,
     };
-    app.store.add_source(&app.sb, new, app.owner).await.unwrap();
+    app.store
+        .add_source(&app.sb, new, app.owner, &AuditContext::system())
+        .await
+        .unwrap();
     let report = sync_source(
         &app.state,
         &source_name("private"),

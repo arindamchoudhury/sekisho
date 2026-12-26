@@ -139,17 +139,23 @@ async fn providers(store: &Store, secret_box: &SecretBox) {
         (foundry, &[FOUNDRY_CLAUDE][..]),
     ] {
         let name = provider.name.clone();
-        store.create_provider(secret_box, provider).await.unwrap();
+        store
+            .create_provider(secret_box, provider, &AuditContext::system())
+            .await
+            .unwrap();
         for model in models {
             store
-                .create_model(NewModel {
-                    name: ModelName::parse(model).unwrap(),
-                    provider: name.clone(),
-                    input_price: None,
-                    output_price: None,
-                    cache_read_price: None,
-                    cache_write_price: None,
-                })
+                .create_model(
+                    NewModel {
+                        name: ModelName::parse(model).unwrap(),
+                        provider: name.clone(),
+                        input_price: None,
+                        output_price: None,
+                        cache_read_price: None,
+                        cache_write_price: None,
+                    },
+                    &AuditContext::system(),
+                )
                 .await
                 .unwrap();
         }
@@ -1217,6 +1223,7 @@ async fn with_servers(app: &Hook, entries: Vec<FoundEntry>) {
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1352,7 +1359,13 @@ async fn mcp_world(app: &Hook) {
         name: EntryName::parse("quar").unwrap(),
     };
     app.store
-        .quarantine(&quar, "reported", admin, OffsetDateTime::now_utc())
+        .quarantine(
+            &quar,
+            "reported",
+            admin,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 }
@@ -1676,7 +1689,13 @@ async fn the_cache_picks_up_connections_and_quarantines() {
         name: EntryName::parse("open").unwrap(),
     };
     app.store
-        .quarantine(&open, "reported", admin, OffsetDateTime::now_utc())
+        .quarantine(
+            &open,
+            "reported",
+            admin,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     listed("").await;

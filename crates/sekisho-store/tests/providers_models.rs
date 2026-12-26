@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::{
     AzureEndpoint, AzureResourceType, HostApi, HostApiPath, HostApis, ProviderKind,
 };
@@ -100,7 +101,12 @@ async fn refused(
     sb: &sekisho_core::secret_box::SecretBox,
     new: NewProvider,
 ) -> Vec<String> {
-    fields(store.create_provider(sb, new).await.unwrap_err())
+    fields(
+        store
+            .create_provider(sb, new, &AuditContext::system())
+            .await
+            .unwrap_err(),
+    )
 }
 
 /// The message of a refused write's only error.
@@ -148,6 +154,7 @@ async fn provider_key_is_encrypted_and_readable() {
         .create_provider(
             &sb,
             new_provider("anthropic", ProviderKind::Anthropic, "sk-ant-test"),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -166,11 +173,15 @@ async fn provider_key_is_encrypted_and_readable() {
 async fn provider_round_trip_and_lookups() {
     let (store, sb) = common::store().await;
     let mock = store
-        .create_provider(&sb, mock_provider("mock", "k"))
+        .create_provider(&sb, mock_provider("mock", "k"), &AuditContext::system())
         .await
         .unwrap();
     let anthropic = store
-        .create_provider(&sb, new_provider("anthropic", ProviderKind::Anthropic, "k"))
+        .create_provider(
+            &sb,
+            new_provider("anthropic", ProviderKind::Anthropic, "k"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(mock.name.as_str(), "mock");
@@ -195,7 +206,9 @@ async fn provider_round_trip_and_lookups() {
         Err(StoreError::NotFound)
     ));
     assert!(matches!(
-        store.delete_provider(&unknown).await,
+        store
+            .delete_provider(&unknown, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
     assert!(matches!(
@@ -204,7 +217,9 @@ async fn provider_round_trip_and_lookups() {
     ));
     let unknown_model = ModelName::parse("nope").unwrap();
     assert!(matches!(
-        store.delete_model(&unknown_model).await,
+        store
+            .delete_model(&unknown_model, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -226,17 +241,26 @@ async fn provider_key_and_url_can_be_changed() {
         .create_provider(
             &sb,
             new_provider("anthropic", ProviderKind::Anthropic, "old-key"),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     store
-        .create_model(new_model("claude-sonnet-5-5", "anthropic", None))
+        .create_model(
+            new_model("claude-sonnet-5-5", "anthropic", None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let mut rx = store.listen().await.unwrap();
 
     let rotated = store
-        .update_provider(&sb, &p.name, update(Some("new-key"), None))
+        .update_provider(
+            &sb,
+            &p.name,
+            update(Some("new-key"), None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(rotated, p); // nothing listed changed
@@ -252,6 +276,7 @@ async fn provider_key_and_url_can_be_changed() {
             &sb,
             &p.name,
             update(Some("proxy-key"), Some(Some("https://203.0.113.10/v1"))),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -262,7 +287,12 @@ async fn provider_key_and_url_can_be_changed() {
     );
     assert_eq!(next_change(&mut rx).await, ChangeKind::Providers);
     let cleared = store
-        .update_provider(&sb, &p.name, update(Some("direct-key"), Some(None)))
+        .update_provider(
+            &sb,
+            &p.name,
+            update(Some("direct-key"), Some(None)),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(cleared.base_url, None);
@@ -273,7 +303,7 @@ async fn provider_key_and_url_can_be_changed() {
 async fn provider_updates_are_validated() {
     let (store, sb) = common::store().await;
     let mock = store
-        .create_provider(&sb, mock_provider("mock", "k"))
+        .create_provider(&sb, mock_provider("mock", "k"), &AuditContext::system())
         .await
         .unwrap();
     let mut rx = store.listen().await.unwrap();
@@ -284,7 +314,7 @@ async fn provider_updates_are_validated() {
         (update(Some("k2"), Some(Some("ftp://mock"))), "base_url"),
     ] {
         let err = store
-            .update_provider(&sb, &mock.name, refused)
+            .update_provider(&sb, &mock.name, refused, &AuditContext::system())
             .await
             .unwrap_err();
         assert_eq!(fields(err), [field]);
@@ -292,7 +322,12 @@ async fn provider_updates_are_validated() {
     let unknown = ProviderName::parse("nope").unwrap();
     assert!(matches!(
         store
-            .update_provider(&sb, &unknown, update(Some("k2"), None))
+            .update_provider(
+                &sb,
+                &unknown,
+                update(Some("k2"), None),
+                &AuditContext::system()
+            )
             .await,
         Err(StoreError::NotFound)
     ));
@@ -313,11 +348,19 @@ async fn provider_updates_are_validated() {
 async fn duplicate_provider_is_conflict() {
     let (store, sb) = common::store().await;
     store
-        .create_provider(&sb, new_provider("openai", ProviderKind::OpenAi, "k"))
+        .create_provider(
+            &sb,
+            new_provider("openai", ProviderKind::OpenAi, "k"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let err = store
-        .create_provider(&sb, new_provider("openai", ProviderKind::Gemini, "k2"))
+        .create_provider(
+            &sb,
+            new_provider("openai", ProviderKind::Gemini, "k2"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -331,30 +374,54 @@ async fn inputs_are_validated() {
     let (store, sb) = common::store().await;
     let no_url = new_provider("compat", ProviderKind::OpenAiCompatible, "");
     assert_eq!(
-        fields(store.create_provider(&sb, no_url).await.unwrap_err()),
+        fields(
+            store
+                .create_provider(&sb, no_url, &AuditContext::system())
+                .await
+                .unwrap_err()
+        ),
         ["base_url", "api_key"]
     );
     let mut bad_url = new_provider("compat", ProviderKind::OpenAiCompatible, "k");
     bad_url.base_url = Some("ftp://mock".into());
     assert_eq!(
-        fields(store.create_provider(&sb, bad_url).await.unwrap_err()),
+        fields(
+            store
+                .create_provider(&sb, bad_url, &AuditContext::system())
+                .await
+                .unwrap_err()
+        ),
         ["base_url"]
     );
     assert!(store.list_providers().await.unwrap().is_empty());
 
     store
-        .create_provider(&sb, new_provider("anthropic", ProviderKind::Anthropic, "k"))
+        .create_provider(
+            &sb,
+            new_provider("anthropic", ProviderKind::Anthropic, "k"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let mut one_price = new_model("m", "anthropic", None);
     one_price.input_price = Some(MicroUsd(3_000_000));
     assert_eq!(
-        fields(store.create_model(one_price).await.unwrap_err()),
+        fields(
+            store
+                .create_model(one_price, &AuditContext::system())
+                .await
+                .unwrap_err()
+        ),
         ["output_price"]
     );
     let negative = new_model("m", "anthropic", Some((-1, 15)));
     assert_eq!(
-        fields(store.create_model(negative).await.unwrap_err()),
+        fields(
+            store
+                .create_model(negative, &AuditContext::system())
+                .await
+                .unwrap_err()
+        ),
         ["input_price"]
     );
     assert!(store.list_models().await.unwrap().is_empty());
@@ -366,13 +433,13 @@ async fn inputs_are_validated() {
 async fn openai_compatible_models_need_prices() {
     let (store, sb) = common::store().await;
     store
-        .create_provider(&sb, mock_provider("mock", "k"))
+        .create_provider(&sb, mock_provider("mock", "k"), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(
         fields(
             store
-                .create_model(new_model("local", "mock", None))
+                .create_model(new_model("local", "mock", None), &AuditContext::system())
                 .await
                 .unwrap_err()
         ),
@@ -380,7 +447,10 @@ async fn openai_compatible_models_need_prices() {
     );
     assert!(store.list_models().await.unwrap().is_empty());
     let priced = store
-        .create_model(new_model("local", "mock", Some((0, 0))))
+        .create_model(
+            new_model("local", "mock", Some((0, 0))),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(priced.input_price, Some(MicroUsd(0))); // free is a price
@@ -390,19 +460,29 @@ async fn openai_compatible_models_need_prices() {
 async fn model_round_trip() {
     let (store, sb) = common::store().await;
     store
-        .create_provider(&sb, new_provider("anthropic", ProviderKind::Anthropic, "k"))
+        .create_provider(
+            &sb,
+            new_provider("anthropic", ProviderKind::Anthropic, "k"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let priced = store
-        .create_model(new_model(
-            "claude-sonnet-5-5",
-            "anthropic",
-            Some((3_000_000, 15_000_000)),
-        ))
+        .create_model(
+            new_model(
+                "claude-sonnet-5-5",
+                "anthropic",
+                Some((3_000_000, 15_000_000)),
+            ),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let catalog = store
-        .create_model(new_model("claude-haiku-5-5", "anthropic", None))
+        .create_model(
+            new_model("claude-haiku-5-5", "anthropic", None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(priced.provider.as_str(), "anthropic");
@@ -415,7 +495,10 @@ async fn model_round_trip() {
     assert_eq!(store.list_models().await.unwrap(), vec![catalog, priced]); // sorted by name
 
     let err = store
-        .create_model(new_model("claude-sonnet-5-5", "anthropic", None))
+        .create_model(
+            new_model("claude-sonnet-5-5", "anthropic", None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -428,7 +511,7 @@ async fn model_round_trip() {
 async fn model_requires_existing_provider() {
     let (store, _sb) = common::store().await;
     let err = store
-        .create_model(new_model("gpt-5", "openai", None))
+        .create_model(new_model("gpt-5", "openai", None), &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["provider"]);
@@ -438,21 +521,37 @@ async fn model_requires_existing_provider() {
 async fn delete_provider_in_use_is_refused() {
     let (store, sb) = common::store().await;
     let p = store
-        .create_provider(&sb, new_provider("anthropic", ProviderKind::Anthropic, "k"))
+        .create_provider(
+            &sb,
+            new_provider("anthropic", ProviderKind::Anthropic, "k"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let m = store
-        .create_model(new_model("claude-sonnet-5-5", "anthropic", None))
+        .create_model(
+            new_model("claude-sonnet-5-5", "anthropic", None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
-    let err = store.delete_provider(&p.name).await.unwrap_err();
+    let err = store
+        .delete_provider(&p.name, &AuditContext::system())
+        .await
+        .unwrap_err();
     assert!(
         matches!(err, StoreError::InUse(ref m) if m == "models: claude-sonnet-5-5"),
         "{err:?}"
     );
 
-    store.delete_model(&m.name).await.unwrap();
-    store.delete_provider(&p.name).await.unwrap();
+    store
+        .delete_model(&m.name, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .delete_provider(&p.name, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(matches!(
         store.get_provider(&p.name).await,
         Err(StoreError::NotFound)
@@ -464,7 +563,11 @@ async fn changes_are_notified() {
     let (store, sb) = common::store().await;
     let mut rx = store.listen().await.unwrap();
     store
-        .create_provider(&sb, new_provider("openai", ProviderKind::OpenAi, "k"))
+        .create_provider(
+            &sb,
+            new_provider("openai", ProviderKind::OpenAi, "k"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -480,12 +583,16 @@ async fn every_write_notifies_its_kind_and_failures_notify_nothing() {
     let (store, sb) = common::store().await;
     let mut rx = store.listen().await.unwrap();
     let p = store
-        .create_provider(&sb, new_provider("openai", ProviderKind::OpenAi, "k"))
+        .create_provider(
+            &sb,
+            new_provider("openai", ProviderKind::OpenAi, "k"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Providers);
     let m = store
-        .create_model(new_model("gpt-5", "openai", None))
+        .create_model(new_model("gpt-5", "openai", None), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Models);
@@ -493,21 +600,36 @@ async fn every_write_notifies_its_kind_and_failures_notify_nothing() {
     // Refused writes roll back, and their notifications with them.
     assert!(
         store
-            .create_provider(&sb, new_provider("openai", ProviderKind::OpenAi, "k"))
+            .create_provider(
+                &sb,
+                new_provider("openai", ProviderKind::OpenAi, "k"),
+                &AuditContext::system()
+            )
             .await
             .is_err()
     );
-    assert!(store.delete_provider(&p.name).await.is_err());
     assert!(
         store
-            .create_model(new_model("gpt-5", "openai", None))
+            .delete_provider(&p.name, &AuditContext::system())
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .create_model(new_model("gpt-5", "openai", None), &AuditContext::system())
             .await
             .is_err()
     );
 
-    store.delete_model(&m.name).await.unwrap();
+    store
+        .delete_model(&m.name, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Models);
-    store.delete_provider(&p.name).await.unwrap();
+    store
+        .delete_provider(&p.name, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Providers);
     assert!(
         tokio::time::timeout(Duration::from_millis(300), rx.next())
@@ -582,7 +704,12 @@ async fn bedrock_and_azure_round_trip() {
         azure("azure-gpt", AZURE_OPENAI, credentials[2].1.clone()),
         azure("azure-claude", AZURE_FOUNDRY, credentials[3].1.clone()),
     ] {
-        created.push(store.create_provider(&sb, new).await.unwrap());
+        created.push(
+            store
+                .create_provider(&sb, new, &AuditContext::system())
+                .await
+                .unwrap(),
+        );
     }
 
     let listed = store.list_providers().await.unwrap();
@@ -759,7 +886,10 @@ async fn cloud_settings_are_validated() {
             name: pname(&format!("bedrock-{i}")),
             ..in_region(good)
         };
-        store.create_provider(&sb, new).await.unwrap();
+        store
+            .create_provider(&sb, new, &AuditContext::system())
+            .await
+            .unwrap();
     }
 
     let at = |endpoint: AzureEndpoint| NewProvider {
@@ -871,7 +1001,10 @@ async fn cloud_settings_are_validated() {
             name: pname(&format!("azure-{i}")),
             ..sp(tenant, CLIENT, "s")
         };
-        store.create_provider(&sb, new).await.unwrap();
+        store
+            .create_provider(&sb, new, &AuditContext::system())
+            .await
+            .unwrap();
     }
 }
 
@@ -886,6 +1019,7 @@ async fn switching_credentials_drops_the_old_secret() {
                 "us-east-1",
                 aws_keys("AKIAEXAMPLE0000001", "aws-secret", Some("aws-session")),
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -911,6 +1045,7 @@ async fn switching_credentials_drops_the_old_secret() {
                 credential: Some(ProviderCredential::CloudIdentity),
                 ..ProviderUpdate::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -923,7 +1058,12 @@ async fn switching_credentials_drops_the_old_secret() {
     assert_eq!(next_change(&mut rx).await, ChangeKind::Providers);
 
     let keyed = store
-        .update_provider(&sb, &p.name, update(Some("k2"), None))
+        .update_provider(
+            &sb,
+            &p.name,
+            update(Some("k2"), None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(keyed.credential, CredentialKind::Key);
@@ -936,7 +1076,11 @@ async fn switching_credentials_drops_the_old_secret() {
 
     // A refused update changes nothing.
     let az = store
-        .create_provider(&sb, azure("azure", AZURE_OPENAI, key("az-key")))
+        .create_provider(
+            &sb,
+            azure("azure", AZURE_OPENAI, key("az-key")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(next_change(&mut rx).await, ChangeKind::Providers);
@@ -948,6 +1092,7 @@ async fn switching_credentials_drops_the_old_secret() {
                 credential: Some(aws_keys("AKIAEXAMPLE0000001", "aws-secret", None)),
                 ..ProviderUpdate::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -1010,7 +1155,7 @@ async fn cloud_credentials_only_go_to_cloud_hosts() {
             "https://Bedrock-Runtime.us-east-1.AmazonAWS.com:443/",
         ] {
             store
-                .create_provider(&sb, at(b(), url))
+                .create_provider(&sb, at(b(), url), &AuditContext::system())
                 .await
                 .unwrap_or_else(|e| panic!("{url}: {e}"));
         }
@@ -1040,7 +1185,7 @@ async fn cloud_credentials_only_go_to_cloud_hosts() {
             "https://my-resource.cognitiveservices.azure.com/",
         ] {
             store
-                .create_provider(&sb, at(a(), url))
+                .create_provider(&sb, at(a(), url), &AuditContext::system())
                 .await
                 .unwrap_or_else(|e| panic!("{url}: {e}"));
         }
@@ -1051,7 +1196,10 @@ async fn cloud_credentials_only_go_to_cloud_hosts() {
         base_url: Some("http://203.0.113.10:8000".into()),
         ..bedrock("bedrock-key", "us-east-1", key("k"))
     };
-    store.create_provider(&sb, keyed).await.unwrap();
+    store
+        .create_provider(&sb, keyed, &AuditContext::system())
+        .await
+        .unwrap();
 
     // Updates follow the same rule.
     let cloud = store
@@ -1062,6 +1210,7 @@ async fn cloud_credentials_only_go_to_cloud_hosts() {
                 "us-east-1",
                 ProviderCredential::CloudIdentity,
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1074,6 +1223,7 @@ async fn cloud_credentials_only_go_to_cloud_hosts() {
                 allow_private_network: Some(true),
                 ..ProviderUpdate::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -1110,26 +1260,47 @@ async fn moving_a_stored_secret_needs_it_again() {
         .create_provider(
             &sb,
             new_provider("anthropic", ProviderKind::Anthropic, "k1"),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     let err = store
-        .update_provider(&sb, &p.name, update(None, Some(Some(public))))
+        .update_provider(
+            &sb,
+            &p.name,
+            update(None, Some(Some(public))),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(message(err), AGAIN);
     let moved = store
-        .update_provider(&sb, &p.name, update(Some("k2"), Some(Some(public))))
+        .update_provider(
+            &sb,
+            &p.name,
+            update(Some("k2"), Some(Some(public))),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(moved.base_url.as_deref(), Some(public));
     // Rotation alone, or setting the URL it already has, moves nothing.
     store
-        .update_provider(&sb, &p.name, update(Some("k3"), None))
+        .update_provider(
+            &sb,
+            &p.name,
+            update(Some("k3"), None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
-        .update_provider(&sb, &p.name, update(None, Some(Some(public))))
+        .update_provider(
+            &sb,
+            &p.name,
+            update(None, Some(Some(public))),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1143,11 +1314,15 @@ async fn moving_a_stored_secret_needs_it_again() {
     };
     let aws = || aws_keys("AKIAEXAMPLE0000001", "aws-secret", None);
     let b = store
-        .create_provider(&sb, bedrock("bedrock-aws", "us-east-1", aws()))
+        .create_provider(
+            &sb,
+            bedrock("bedrock-aws", "us-east-1", aws()),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let err = store
-        .update_provider(&sb, &b.name, region("eu-west-1"))
+        .update_provider(&sb, &b.name, region("eu-west-1"), &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["credential"]);
@@ -1159,6 +1334,7 @@ async fn moving_a_stored_secret_needs_it_again() {
                 credential: Some(aws()),
                 ..region("eu-west-1")
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1173,6 +1349,7 @@ async fn moving_a_stored_secret_needs_it_again() {
         .create_provider(
             &sb,
             azure("azure-sp", AZURE_OPENAI, entra(TENANT, CLIENT, "sp-secret")),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1183,7 +1360,7 @@ async fn moving_a_stored_secret_needs_it_again() {
         ..ProviderUpdate::default()
     };
     let err = store
-        .update_provider(&sb, &az.name, elsewhere)
+        .update_provider(&sb, &az.name, elsewhere, &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["credential"]);
@@ -1195,7 +1372,10 @@ async fn moving_a_stored_secret_needs_it_again() {
         }),
         ..ProviderUpdate::default()
     };
-    store.update_provider(&sb, &az.name, same).await.unwrap();
+    store
+        .update_provider(&sb, &az.name, same, &AuditContext::system())
+        .await
+        .unwrap();
 
     // The gateway's cloud identity is no stored secret.
     let cloud = store
@@ -1206,11 +1386,17 @@ async fn moving_a_stored_secret_needs_it_again() {
                 "us-east-1",
                 ProviderCredential::CloudIdentity,
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     let moved = store
-        .update_provider(&sb, &cloud.name, region("eu-west-1"))
+        .update_provider(
+            &sb,
+            &cloud.name,
+            region("eu-west-1"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1252,17 +1438,29 @@ async fn provider_addresses_are_checked() {
     .enumerate()
     {
         let err = store
-            .create_provider(&sb, at(&format!("private-{i}"), url, false))
+            .create_provider(
+                &sb,
+                at(&format!("private-{i}"), url, false),
+                &AuditContext::system(),
+            )
             .await
             .unwrap_err();
         assert_eq!(fields(err), ["base_url"], "{url}");
         store
-            .create_provider(&sb, at(&format!("private-{i}"), url, true))
+            .create_provider(
+                &sb,
+                at(&format!("private-{i}"), url, true),
+                &AuditContext::system(),
+            )
             .await
             .unwrap_or_else(|e| panic!("{url}: {e}"));
     }
     let err = store
-        .create_provider(&sb, at("ten", "http://10.1.2.3", false))
+        .create_provider(
+            &sb,
+            at("ten", "http://10.1.2.3", false),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -1270,7 +1468,11 @@ async fn provider_addresses_are_checked() {
         "10.1.2.3 is a private network address, which needs allow_private_network"
     );
     store
-        .create_provider(&sb, at("public", "http://203.0.113.10", false))
+        .create_provider(
+            &sb,
+            at("public", "http://203.0.113.10", false),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 
@@ -1290,7 +1492,11 @@ async fn provider_addresses_are_checked() {
     .enumerate()
     {
         let err = store
-            .create_provider(&sb, at(&format!("never-{i}"), url, true))
+            .create_provider(
+                &sb,
+                at(&format!("never-{i}"), url, true),
+                &AuditContext::system(),
+            )
             .await
             .unwrap_err();
         assert_eq!(fields(err), ["base_url"], "{url}");
@@ -1298,12 +1504,20 @@ async fn provider_addresses_are_checked() {
     // A second colon would reach agentgateway as a host override it can't
     // read, which stops every later config from loading.
     let err = store
-        .create_provider(&sb, at("two-colons", "http://ollama:11434:11434/v1", true))
+        .create_provider(
+            &sb,
+            at("two-colons", "http://ollama:11434:11434/v1", true),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["base_url"]);
     let err = store
-        .create_provider(&sb, at("metadata", "http://169.254.169.254/", true))
+        .create_provider(
+            &sb,
+            at("metadata", "http://169.254.169.254/", true),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -1313,7 +1527,11 @@ async fn provider_addresses_are_checked() {
 
     // Turning the setting off checks the stored URL again.
     let p = store
-        .create_provider(&sb, at("lan", "http://10.1.2.3", true))
+        .create_provider(
+            &sb,
+            at("lan", "http://10.1.2.3", true),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let err = store
@@ -1324,6 +1542,7 @@ async fn provider_addresses_are_checked() {
                 allow_private_network: Some(false),
                 ..ProviderUpdate::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -1351,6 +1570,7 @@ async fn one_bedrock_or_azure_provider_needs_no_format() {
                 "us-east-1",
                 aws_keys("AKIAEXAMPLE0000001", "s", None),
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1358,13 +1578,18 @@ async fn one_bedrock_or_azure_provider_needs_no_format() {
         .create_provider(
             &sb,
             azure("foundry", AZURE_FOUNDRY, entra(TENANT, CLIENT, "s")),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     // GPT on Foundry with a key, and on Azure OpenAI with the gateway's
     // identity: no route decides the credential any more.
     store
-        .create_provider(&sb, azure("foundry-key", AZURE_FOUNDRY, key("k")))
+        .create_provider(
+            &sb,
+            azure("foundry-key", AZURE_FOUNDRY, key("k")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
@@ -1375,6 +1600,7 @@ async fn one_bedrock_or_azure_provider_needs_no_format() {
                 AZURE_OPENAI,
                 ProviderCredential::CloudIdentity,
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1387,7 +1613,7 @@ async fn one_bedrock_or_azure_provider_needs_no_format() {
         ("gpt-5-nano", "azure-cloud"),
     ] {
         store
-            .create_model(new_model(model, provider, None))
+            .create_model(new_model(model, provider, None), &AuditContext::system())
             .await
             .unwrap();
     }
@@ -1428,6 +1654,7 @@ async fn an_open_weight_host_declares_its_apis() {
                 catalog_key: Some("deepseek".into()),
                 ..mock_provider("deepseek", "k")
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1477,7 +1704,10 @@ async fn an_open_weight_host_declares_its_apis() {
         ),
     ] {
         let what = format!("{new:?}");
-        let err = store.create_provider(&sb, new).await.unwrap_err();
+        let err = store
+            .create_provider(&sb, new, &AuditContext::system())
+            .await
+            .unwrap_err();
         assert!(!format!("{err:?}").contains("Bad Key"), "{err:?}");
         assert_eq!(fields(err), [field], "{what}");
     }
@@ -1493,6 +1723,7 @@ async fn an_open_weight_host_declares_its_apis() {
                 catalog_key: Some(None),
                 ..ProviderUpdate::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1501,7 +1732,11 @@ async fn an_open_weight_host_declares_its_apis() {
         (Some(HostApis::chat_only()), None)
     );
     let bedrock = store
-        .create_provider(&sb, bedrock("bedrock", "us-east-1", key("k")))
+        .create_provider(
+            &sb,
+            bedrock("bedrock", "us-east-1", key("k")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let err = store
@@ -1512,6 +1747,7 @@ async fn an_open_weight_host_declares_its_apis() {
                 apis: Some(HostApis::chat_only()),
                 ..ProviderUpdate::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap_err();
@@ -1539,6 +1775,7 @@ async fn base_urls_with_user_info_query_or_fragment_are_refused() {
                     base_url: Some(url.into()),
                     ..mock_provider("p", "k")
                 },
+                &AuditContext::system(),
             )
             .await
             .unwrap_err();
@@ -1552,12 +1789,17 @@ async fn base_urls_with_user_info_query_or_fragment_are_refused() {
         assert_eq!(got, [("base_url", NO_EXTRAS)], "{url}");
     }
     let p = store
-        .create_provider(&sb, mock_provider("p", "k"))
+        .create_provider(&sb, mock_provider("p", "k"), &AuditContext::system())
         .await
         .unwrap();
     for url in bad {
         let err = store
-            .update_provider(&sb, &p.name, update(Some("k2"), Some(Some(url))))
+            .update_provider(
+                &sb,
+                &p.name,
+                update(Some("k2"), Some(Some(url))),
+                &AuditContext::system(),
+            )
             .await
             .unwrap_err();
         assert_eq!(message(err), NO_EXTRAS, "{url}");
@@ -1568,6 +1810,7 @@ async fn base_urls_with_user_info_query_or_fragment_are_refused() {
             &sb,
             &p.name,
             update(Some("k2"), Some(Some("http://mock:8000/v1/@team"))),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1585,16 +1828,23 @@ async fn a_preset_hosts_model_known_to_the_catalog_needs_no_price() {
                 catalog_key: Some("togetherai".into()),
                 ..mock_provider("together", "k")
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     let model = store
-        .create_model(new_model("zai-org/GLM-5.3", "together", None))
+        .create_model(
+            new_model("zai-org/GLM-5.3", "together", None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(model.prices(), None);
     let err = store
-        .create_model(new_model("unknown-model", "together", None))
+        .create_model(
+            new_model("unknown-model", "together", None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     let StoreError::Validation(errors) = err else {
@@ -1608,7 +1858,10 @@ async fn a_preset_hosts_model_known_to_the_catalog_needs_no_price() {
         errors[0].message
     );
     store
-        .create_model(new_model("unknown-model", "together", Some((1, 2))))
+        .create_model(
+            new_model("unknown-model", "together", Some((1, 2))),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 }
@@ -1625,11 +1878,15 @@ async fn changing_the_catalog_key_keeps_every_model_priced() {
                 catalog_key: Some("togetherai".into()),
                 ..mock_provider("together", "k")
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     store
-        .create_model(new_model("zai-org/GLM-5.3", "together", None))
+        .create_model(
+            new_model("zai-org/GLM-5.3", "together", None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let change = |key: Option<&str>| ProviderUpdate {
@@ -1638,7 +1895,7 @@ async fn changing_the_catalog_key_keeps_every_model_priced() {
     };
     for key in [None, Some("mistral")] {
         let err = store
-            .update_provider(&sb, &together.name, change(key))
+            .update_provider(&sb, &together.name, change(key), &AuditContext::system())
             .await
             .unwrap_err();
         let StoreError::Validation(errors) = err else {
@@ -1661,20 +1918,31 @@ async fn changing_the_catalog_key_keeps_every_model_priced() {
         );
     }
     store
-        .update_provider(&sb, &together.name, change(Some("togetherai")))
+        .update_provider(
+            &sb,
+            &together.name,
+            change(Some("togetherai")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     // Once the model has its own prices, the key can go.
     store
-        .delete_model(&ModelName::parse("zai-org/GLM-5.3").unwrap())
+        .delete_model(
+            &ModelName::parse("zai-org/GLM-5.3").unwrap(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
-        .create_model(new_model("zai-org/GLM-5.3", "together", Some((1, 2))))
+        .create_model(
+            new_model("zai-org/GLM-5.3", "together", Some((1, 2))),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let updated = store
-        .update_provider(&sb, &together.name, change(None))
+        .update_provider(&sb, &together.name, change(None), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(updated.catalog_key, None);
@@ -1695,11 +1963,14 @@ async fn claude_on_azure_needs_foundry_and_entra() {
         azure("foundry-sp", AZURE_FOUNDRY, sp()),
         azure("azure-gpt", AZURE_OPENAI, key("k")),
     ] {
-        store.create_provider(&sb, new).await.unwrap();
+        store
+            .create_provider(&sb, new, &AuditContext::system())
+            .await
+            .unwrap();
     }
     let refusal = async |model: &str, provider: &str| {
         let err = store
-            .create_model(new_model(model, provider, None))
+            .create_model(new_model(model, provider, None), &AuditContext::system())
             .await
             .unwrap_err();
         let StoreError::Validation(errors) = err else {
@@ -1720,12 +1991,15 @@ async fn claude_on_azure_needs_foundry_and_entra() {
     );
     for name in ["claude-sonnet", "Claude-Opus"] {
         store
-            .create_model(new_model(name, "foundry-sp", None))
+            .create_model(new_model(name, "foundry-sp", None), &AuditContext::system())
             .await
             .unwrap();
     }
     store
-        .create_model(new_model("gpt-5", "azure-gpt", None))
+        .create_model(
+            new_model("gpt-5", "azure-gpt", None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 
@@ -1750,7 +2024,10 @@ async fn claude_on_azure_needs_foundry_and_entra() {
             "endpoint",
         ),
     ] {
-        let err = store.update_provider(&sb, &name, update).await.unwrap_err();
+        let err = store
+            .update_provider(&sb, &name, update, &AuditContext::system())
+            .await
+            .unwrap_err();
         let StoreError::Validation(errors) = err else {
             panic!("{err:?}")
         };
@@ -1769,6 +2046,7 @@ async fn claude_on_azure_needs_foundry_and_entra() {
                 credential: Some(key("k2")),
                 ..ProviderUpdate::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -1959,15 +2237,22 @@ fn debug_hides_cloud_secrets() {
 async fn cache_prices_round_trip() {
     let (store, sb) = common::store().await;
     store
-        .create_provider(&sb, new_provider("anthropic", ProviderKind::Anthropic, "k"))
+        .create_provider(
+            &sb,
+            new_provider("anthropic", ProviderKind::Anthropic, "k"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let priced = store
-        .create_model(NewModel {
-            cache_read_price: Some(MicroUsd(300_000)),
-            cache_write_price: Some(MicroUsd(3_750_000)),
-            ..new_model("claude-x", "anthropic", Some((3_000_000, 15_000_000)))
-        })
+        .create_model(
+            NewModel {
+                cache_read_price: Some(MicroUsd(300_000)),
+                cache_write_price: Some(MicroUsd(3_750_000)),
+                ..new_model("claude-x", "anthropic", Some((3_000_000, 15_000_000)))
+            },
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1984,7 +2269,10 @@ async fn cache_prices_round_trip() {
         })
     );
     let input_and_output = store
-        .create_model(new_model("claude-y", "anthropic", Some((1, 2))))
+        .create_model(
+            new_model("claude-y", "anthropic", Some((1, 2))),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1997,7 +2285,10 @@ async fn cache_prices_round_trip() {
         })
     );
     let catalog = store
-        .create_model(new_model("claude-z", "anthropic", None))
+        .create_model(
+            new_model("claude-z", "anthropic", None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(catalog.prices(), None);
@@ -2011,7 +2302,11 @@ async fn cache_prices_round_trip() {
 async fn cache_prices_need_input_and_output() {
     let (store, sb) = common::store().await;
     store
-        .create_provider(&sb, new_provider("anthropic", ProviderKind::Anthropic, "k"))
+        .create_provider(
+            &sb,
+            new_provider("anthropic", ProviderKind::Anthropic, "k"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     for (model, want) in [
@@ -2038,7 +2333,10 @@ async fn cache_prices_need_input_and_output() {
             vec!["cache_write_price"],
         ),
     ] {
-        let err = store.create_model(model).await.unwrap_err();
+        let err = store
+            .create_model(model, &AuditContext::system())
+            .await
+            .unwrap_err();
         assert_eq!(fields(err), want);
     }
     assert!(store.list_models().await.unwrap().is_empty());
@@ -2048,18 +2346,28 @@ async fn cache_prices_need_input_and_output() {
 async fn model_pricing_reads_one_model() {
     let (store, sb) = common::store().await;
     store
-        .create_provider(&sb, bedrock("bedrock-oss", "us-east-1", key("k")))
+        .create_provider(
+            &sb,
+            bedrock("bedrock-oss", "us-east-1", key("k")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
-        .create_model(NewModel {
-            cache_read_price: Some(MicroUsd(3)),
-            ..new_model("gpt-oss", "bedrock-oss", Some((1, 2)))
-        })
+        .create_model(
+            NewModel {
+                cache_read_price: Some(MicroUsd(3)),
+                ..new_model("gpt-oss", "bedrock-oss", Some((1, 2)))
+            },
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
-        .create_model(new_model("gpt-oss-catalog", "bedrock-oss", None))
+        .create_model(
+            new_model("gpt-oss-catalog", "bedrock-oss", None),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let name = |n: &str| ModelName::parse(n).unwrap();
@@ -2097,11 +2405,19 @@ async fn model_pricing_reads_one_model() {
 async fn model_pricing_names_the_cache_defaults_and_catalog_key() {
     let (store, sb) = common::store().await;
     store
-        .create_provider(&sb, bedrock("bedrock", "us-east-1", key("k")))
+        .create_provider(
+            &sb,
+            bedrock("bedrock", "us-east-1", key("k")),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
-        .create_provider(&sb, mock_provider("qwen-host", "k"))
+        .create_provider(
+            &sb,
+            mock_provider("qwen-host", "k"),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     for (model, provider, prices) in [
@@ -2110,7 +2426,7 @@ async fn model_pricing_names_the_cache_defaults_and_catalog_key() {
         ("qwen3", "qwen-host", Some((1, 2))),
     ] {
         store
-            .create_model(new_model(model, provider, prices))
+            .create_model(new_model(model, provider, prices), &AuditContext::system())
             .await
             .unwrap();
     }
@@ -2170,7 +2486,10 @@ async fn base_urls_agentgateway_cannot_read_are_refused() {
             base_url: Some(url.into()),
             ..mock_provider(&format!("ok{i}"), "k")
         };
-        store.create_provider(&sb, new).await.unwrap();
+        store
+            .create_provider(&sb, new, &AuditContext::system())
+            .await
+            .unwrap();
     }
 }
 

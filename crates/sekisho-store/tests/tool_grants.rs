@@ -127,6 +127,7 @@ async fn add_source(w: &TestStore, sb: &SecretBox, name: &str, admin: Uuid) {
             allow_private_network: false,
         },
         admin,
+        &AuditContext::system(),
     )
     .await
     .unwrap();
@@ -173,18 +174,22 @@ async fn world() -> World {
                 None,
                 "k",
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     store
-        .create_model(NewModel {
-            name: ModelName::parse("gpt-5").unwrap(),
-            provider: ProviderName::parse("openai").unwrap(),
-            input_price: None,
-            output_price: None,
-            cache_read_price: None,
-            cache_write_price: None,
-        })
+        .create_model(
+            NewModel {
+                name: ModelName::parse("gpt-5").unwrap(),
+                provider: ProviderName::parse("openai").unwrap(),
+                input_price: None,
+                output_price: None,
+                cache_read_price: None,
+                cache_write_price: None,
+            },
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     add_source(&store, &sb, "tools", admin).await;
@@ -201,10 +206,17 @@ async fn world() -> World {
     )
     .await;
     for name in ["alpha", "beta"] {
-        store.set_entry_owner(&server(name), owen).await.unwrap();
+        store
+            .set_entry_owner(&server(name), owen, &AuditContext::system())
+            .await
+            .unwrap();
     }
     store
-        .set_entry_owner(&entry(EntryKind::A2aAgent, "weather"), owen)
+        .set_entry_owner(
+            &entry(EntryKind::A2aAgent, "weather"),
+            owen,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let bot = store
@@ -832,7 +844,10 @@ async fn pending_grants_are_the_owners_own_and_an_admins_all() {
         .await
         .unwrap();
     let kim = common::person(&w.store, "kim@example.com", &["eng"]).await;
-    w.store.set_entry_owner(&server("beta"), kim).await.unwrap();
+    w.store
+        .set_entry_owner(&server("beta"), kim, &AuditContext::system())
+        .await
+        .unwrap();
     w.request(&["write"]).await;
     w.store
         .request_grants(

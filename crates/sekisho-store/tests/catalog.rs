@@ -44,7 +44,7 @@ fn new_source(name: &str, token: Option<&str>) -> NewSource {
 
 async fn add(store: &Store, sb: &SecretBox, name: &str, actor: uuid::Uuid) -> Source {
     store
-        .add_source(sb, new_source(name, None), actor)
+        .add_source(sb, new_source(name, None), actor, &AuditContext::system())
         .await
         .unwrap()
 }
@@ -124,7 +124,10 @@ async fn a_source_is_added_with_a_sealed_token() {
     let token = "ghp_TOKENVALUE1234567890";
     let mut new = new_source("team-skills", Some(token));
     new.username = Some("x-access-token".into());
-    let source = store.add_source(&sb, new, admin).await.unwrap();
+    let source = store
+        .add_source(&sb, new, admin, &AuditContext::system())
+        .await
+        .unwrap();
     assert!(source.has_token);
     assert_eq!(source.name.as_str(), "team-skills");
     assert_eq!(source.kind, SourceKind::Skills);
@@ -154,7 +157,12 @@ async fn a_source_is_added_with_a_sealed_token() {
     );
 
     let taken = store
-        .add_source(&sb, new_source("team-skills", None), admin)
+        .add_source(
+            &sb,
+            new_source("team-skills", None),
+            admin,
+            &AuditContext::system(),
+        )
         .await;
     assert!(matches!(taken, Err(StoreError::Conflict(_))), "{taken:?}");
     assert_eq!(store.list_sources().await.unwrap().len(), 1);
@@ -162,7 +170,10 @@ async fn a_source_is_added_with_a_sealed_token() {
     // What reaches git's header and URL can't break out of them.
     let mut bad = new_source("bad", Some("tok\r\nX-Evil: 1"));
     bad.username = Some("user:name".into());
-    match store.add_source(&sb, bad, admin).await {
+    match store
+        .add_source(&sb, bad, admin, &AuditContext::system())
+        .await
+    {
         Err(StoreError::Validation(errors)) => {
             let mut fields: Vec<&str> = errors.iter().map(|e| e.field.as_str()).collect();
             fields.sort();
@@ -174,7 +185,7 @@ async fn a_source_is_added_with_a_sealed_token() {
     let mut envs = new_source("team-envs", None);
     envs.kind = SourceKind::Environments;
     assert!(matches!(
-        store.add_source(&sb, envs, admin).await,
+        store.add_source(&sb, envs, admin, &AuditContext::system()).await,
         Err(StoreError::Validation(e)) if e[0].field == "kind"
     ));
 }
@@ -184,7 +195,12 @@ async fn changing_the_url_needs_the_token_again() {
     let (store, sb) = store().await;
     let admin = person(&store, "admin@example.com", &[]).await;
     store
-        .add_source(&sb, new_source("private", Some("tok-1")), admin)
+        .add_source(
+            &sb,
+            new_source("private", Some("tok-1")),
+            admin,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let elsewhere = SourceUrl::parse("https://evil.example.com/x.git", false).unwrap();
@@ -196,6 +212,7 @@ async fn changing_the_url_needs_the_token_again() {
                 url: Some(elsewhere.clone()),
                 ..SourcePatch::default()
             },
+            &AuditContext::system(),
         )
         .await;
     assert!(
@@ -211,6 +228,7 @@ async fn changing_the_url_needs_the_token_again() {
                 token: Some(Some("tok-2".into())),
                 ..SourcePatch::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -232,6 +250,7 @@ async fn changing_the_url_needs_the_token_again() {
                 token: Some(None),
                 ..SourcePatch::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -250,7 +269,7 @@ async fn changing_the_url_needs_the_token_again() {
         .unwrap()
         .updated_at;
     let public = store
-        .update_source(&sb, &source_name("public"), patch)
+        .update_source(&sb, &source_name("public"), patch, &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(public.git_ref, None);
@@ -259,7 +278,12 @@ async fn changing_the_url_needs_the_token_again() {
     assert!(public.updated_at > before);
     assert!(matches!(
         store
-            .update_source(&sb, &source_name("nope"), SourcePatch::default())
+            .update_source(
+                &sb,
+                &source_name("nope"),
+                SourcePatch::default(),
+                &AuditContext::system()
+            )
             .await,
         Err(StoreError::NotFound)
     ));
@@ -749,31 +773,46 @@ async fn quarantine_is_kept_with_its_history() {
 
     for bad in ["", "   ", &"r".repeat(501)] {
         assert!(matches!(
-            store.quarantine(&pdf, bad, admin, t0).await,
+            store.quarantine(&pdf, bad, admin, t0, &AuditContext::system()).await,
             Err(StoreError::Validation(e)) if e[0].field == "reason"
         ));
     }
     assert!(matches!(
-        store.lift_quarantine(&pdf, admin, t0).await,
+        store
+            .lift_quarantine(&pdf, admin, t0, &AuditContext::system())
+            .await,
         Err(StoreError::Conflict(_))
     ));
     store
-        .quarantine(&pdf, "leaks tokens", admin, t0)
+        .quarantine(&pdf, "leaks tokens", admin, t0, &AuditContext::system())
         .await
         .unwrap();
     assert!(matches!(
-        store.quarantine(&pdf, "again", admin, t0).await,
+        store
+            .quarantine(&pdf, "again", admin, t0, &AuditContext::system())
+            .await,
         Err(StoreError::Conflict(_))
     ));
     let q = store.get_entry(&pdf).await.unwrap().quarantine.unwrap();
     assert_eq!((q.reason.as_str(), q.by), ("leaks tokens", admin));
     store
-        .lift_quarantine(&pdf, other, t0 + Duration::minutes(1))
+        .lift_quarantine(
+            &pdf,
+            other,
+            t0 + Duration::minutes(1),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(store.get_entry(&pdf).await.unwrap().quarantine.is_none());
     store
-        .quarantine(&pdf, "still leaks", other, t0 + Duration::minutes(2))
+        .quarantine(
+            &pdf,
+            "still leaks",
+            other,
+            t0 + Duration::minutes(2),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
 
@@ -815,7 +854,10 @@ async fn owners_must_be_enabled_users() {
         .unwrap();
     let pdf = key("a", "pdf");
     for owner in [leaver, uuid::Uuid::from_u128(42)] {
-        match store.set_entry_owner(&pdf, owner).await {
+        match store
+            .set_entry_owner(&pdf, owner, &AuditContext::system())
+            .await
+        {
             Err(StoreError::Validation(errors)) => {
                 assert_eq!(
                     errors,
@@ -825,10 +867,15 @@ async fn owners_must_be_enabled_users() {
             other => panic!("{other:?}"),
         }
     }
-    store.set_entry_owner(&pdf, heir).await.unwrap();
+    store
+        .set_entry_owner(&pdf, heir, &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(store.get_entry(&pdf).await.unwrap().owner, heir);
     assert!(matches!(
-        store.set_entry_owner(&key("a", "nope"), heir).await,
+        store
+            .set_entry_owner(&key("a", "nope"), heir, &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -838,11 +885,11 @@ async fn registry_passwords_are_sealed() {
     let (store, sb) = store().await;
     let password = "registry-password-123";
     store
-        .set_registry_credential(&sb, "GHCR.io", "robot", password)
+        .set_registry_credential(&sb, "GHCR.io", "robot", password, &AuditContext::system())
         .await
         .unwrap();
     store
-        .set_registry_credential(&sb, "localhost:5000", "me", "pw")
+        .set_registry_credential(&sb, "localhost:5000", "me", "pw", &AuditContext::system())
         .await
         .unwrap();
     let sealed: Vec<u8> = sqlx::query_scalar(
@@ -875,19 +922,26 @@ async fn registry_passwords_are_sealed() {
     ] {
         assert!(
             matches!(
-                store.set_registry_credential(&sb, host, user, pass).await,
+                store
+                    .set_registry_credential(&sb, host, user, pass, &AuditContext::system())
+                    .await,
                 Err(StoreError::Validation(_))
             ),
             "{host} {user} {pass}"
         );
     }
-    store.delete_registry_credential("ghcr.io").await.unwrap();
+    store
+        .delete_registry_credential("ghcr.io", &AuditContext::system())
+        .await
+        .unwrap();
     assert_eq!(
         store.registry_credential(&sb, "ghcr.io").await.unwrap(),
         None
     );
     assert!(matches!(
-        store.delete_registry_credential("ghcr.io").await,
+        store
+            .delete_registry_credential("ghcr.io", &AuditContext::system())
+            .await,
         Err(StoreError::NotFound)
     ));
 }
@@ -899,7 +953,10 @@ async fn sync_reports_never_hold_the_token() {
     let token = "glpat-SECRETVALUE987";
     let mut new = new_source("private", Some(token));
     new.username = Some("oauth2".into());
-    store.add_source(&sb, new, admin).await.unwrap();
+    store
+        .add_source(&sb, new, admin, &AuditContext::system())
+        .await
+        .unwrap();
     let basic = base64::engine::general_purpose::STANDARD.encode(format!("oauth2:{token}"));
     let now = OffsetDateTime::now_utc();
     let message = format!(
@@ -967,7 +1024,13 @@ async fn deleting_a_source_deletes_its_entries() {
         .await
         .unwrap();
     store
-        .quarantine(&key("a", "pdf"), "bad", admin, OffsetDateTime::now_utc())
+        .quarantine(
+            &key("a", "pdf"),
+            "bad",
+            admin,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
@@ -1536,13 +1599,24 @@ async fn quarantine_tells_environments_too() {
     .await;
     let mut rx = store.listen().await.unwrap();
     store
-        .quarantine(&key("a", "pdf"), "Bad.", admin, OffsetDateTime::now_utc())
+        .quarantine(
+            &key("a", "pdf"),
+            "Bad.",
+            admin,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let seen = changes(&mut rx, std::time::Duration::from_millis(500)).await;
     assert!(seen.contains("Environments"), "{seen:?}");
     store
-        .lift_quarantine(&key("a", "pdf"), admin, OffsetDateTime::now_utc())
+        .lift_quarantine(
+            &key("a", "pdf"),
+            admin,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let seen = changes(&mut rx, std::time::Duration::from_millis(500)).await;
@@ -1563,7 +1637,13 @@ async fn a_toolkit_cannot_bind_a_quarantined_or_removed_entry() {
     )
     .await;
     store
-        .quarantine(&key("a", "pdf"), "Bad.", admin, OffsetDateTime::now_utc())
+        .quarantine(
+            &key("a", "pdf"),
+            "Bad.",
+            admin,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     // notes leaves its source, applied.
@@ -1690,6 +1770,7 @@ async fn a_sync_of_settings_changed_meanwhile_is_not_kept() {
                 folder: Some(Folder::parse("other").unwrap()),
                 ..SourcePatch::default()
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();

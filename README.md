@@ -69,9 +69,12 @@ and what they carried.
 > GitHub ([the check to run by hand](docs/mcp.md#trying-it-with-a-real-server-github)).
 > [Each model call](docs/budgets-and-spend.md#what-is-kept-of-each-call) is
 > recorded with what it cost, [each MCP tool call and agent
-> call](docs/audit.md#mcp-and-agent-calls) with how it went, and refused
-> requests with why, though [not every refusal yet](docs/audit.md#what-isnt-recorded), and there is no
-> way to read the records yet. The web UI comes next.
+> call](docs/audit.md#mcp-and-agent-calls) with how it went, [sign-ins and
+> connected accounts](docs/audit.md#sign-ins-sessions-and-accounts), [each
+> change an admin makes](docs/audit.md#changes) with what was there before
+> and after, and refused requests with why, though [not every
+> refusal](docs/audit.md#what-isnt-recorded). There is no way to read the
+> records yet. The web UI comes next.
 > Everything below describes what release 1 will do; the
 > [documentation](docs/README.md) describes what works today.
 

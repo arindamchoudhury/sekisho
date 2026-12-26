@@ -102,6 +102,7 @@ async fn world(h: &Harness, admin: Uuid, owner: Uuid, manager: Uuid) {
                 allow_private_network: false,
             },
             admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -152,7 +153,10 @@ async fn world(h: &Harness, admin: Uuid, owner: Uuid, manager: Uuid) {
         source,
         name: EntryName::parse("alpha").unwrap(),
     };
-    h.store.set_entry_owner(&key, owner).await.unwrap();
+    h.store
+        .set_entry_owner(&key, owner, &AuditContext::system())
+        .await
+        .unwrap();
     let mut spec = EnvironmentSpec::new(EnvName::parse("pay").unwrap());
     spec.access_groups = vec!["github/eng".into()];
     spec.mcp_servers = vec![McpServerUse {

@@ -85,6 +85,9 @@ async fn git_mode() -> Git {
         .eventually(Duration::from_secs(30), "the first sync", || true)
         .await;
     g.wait_for_env("team").await;
+    // The environments can be read before the sync's report, and the record
+    // of what it applied, are stored.
+    g.synced("environments", 1).await;
     g
 }
 
@@ -92,6 +95,11 @@ impl Git {
     /// The admin turns Git mode on, which starts a sync; again when it is on
     /// already.
     async fn turn_on(&self) {
+        self.put_settings(Some(GIT_TOKEN)).await;
+    }
+
+    /// Reads the repository with `token`; the testkit's asks for none.
+    async fn put_settings(&self, token: Option<&str>) {
         let r = self
             .app
             .admin(
@@ -100,7 +108,7 @@ impl Git {
                 Some(json!({
                     "url": format!("{}/git/envs.git", self.git_base),
                     "folder": "environments",
-                    "token": GIT_TOKEN,
+                    "token": token,
                     "allow_private_network": true,
                     "github_api_url": self.gh_base,
                     "github_token": GITHUB_TOKEN,
@@ -174,8 +182,6 @@ impl Git {
 #[tokio::test]
 async fn git_mode_applies_the_repository() {
     let g = git_mode().await;
-    // The environments can be read before the sync's report is stored.
-    g.synced("environments", 1).await;
     for name in ["team", "ops"] {
         let env = g.env(name).await;
         assert_eq!(env["owner"], json!(g.app.owner), "{name}");
@@ -214,6 +220,103 @@ async fn each_new_commit_is_applied() {
     let report = g.sync().await;
     assert!(report.applied, "{report:?}");
     assert_eq!(g.env("team").await["description"], "v2");
+}
+
+#[tokio::test]
+async fn a_commit_records_only_the_environments_it_changed() {
+    let g = git_mode().await;
+    let made: Vec<_> = g.app.events("environment.created").await;
+    let mut names: Vec<_> = made.iter().filter_map(|r| r.target_name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["ops", "team"]);
+    // The admin turned it on, which started the sync that applied them.
+    let enabled = g.app.events("git_mode.enabled").await;
+    assert_eq!(enabled.len(), 1);
+    for row in made.iter().chain(&enabled) {
+        assert_eq!(row.actor_kind, "person", "{}", row.event);
+        assert_eq!(row.actor_id, Some(g.app.owner), "{}", row.event);
+        assert_eq!(
+            row.credential_id,
+            Some(g.app.session_of(g.app.owner).await),
+            "{}",
+            row.event
+        );
+    }
+    let first = g.app.events("git_mode.applied").await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].actor_id, Some(g.app.owner));
+    assert_eq!(first[0].before.as_ref().unwrap()["commit"], json!(null));
+    assert_eq!(first[0].detail()["applied"], 2);
+
+    let earlier = g.app.audit_rows().await.len();
+    let commit = g.repo.commit(
+        &[(
+            "environments/team.yaml",
+            &env_yaml("team", "v2", &["mock-model"]),
+        )],
+        "v2",
+    );
+    let report = g.sync().await;
+    assert!(report.applied, "{report:?}");
+    let rows = g.app.audit_rows().await.split_off(earlier);
+    let events: Vec<&str> = rows.iter().map(|r| r.event.as_str()).collect();
+    assert_eq!(events, ["environment.updated", "git_mode.applied"]);
+    // Nobody asked for this sync.
+    assert!(rows.iter().all(|r| r.actor_kind == "system"));
+    assert_eq!(rows[0].target_name.as_deref(), Some("team"));
+    assert_eq!(rows[0].detail()["changed"], json!(["description"]));
+    assert_eq!(rows[0].before.as_ref().unwrap()["description"], "v1");
+    assert_eq!(rows[0].after.as_ref().unwrap()["description"], "v2");
+    assert_eq!(
+        rows[1].before.as_ref().unwrap()["commit"],
+        first[0].after.as_ref().unwrap()["commit"]
+    );
+    assert_eq!(rows[1].after.as_ref().unwrap()["commit"], commit.as_str());
+
+    // Its source is Git mode's own, with no record as a source.
+    for row in g.app.audit_rows().await {
+        assert!(!row.event.starts_with("catalog_source."), "{}", row.event);
+        for secret in [GIT_TOKEN, GITHUB_TOKEN] {
+            assert!(!row.text.contains(secret), "{}", row.event);
+        }
+    }
+}
+
+/// The way to have a file read again that a commit alone didn't get in: also
+/// for a repository read without a token, where the same settings change
+/// nothing of its source.
+#[tokio::test]
+async fn the_same_settings_again_apply_the_same_commit_again() {
+    let g = git_mode().await;
+    let commit = g.repo.commit(
+        &[(
+            "environments/late.yaml",
+            &env_yaml("late", "v1", &["late-model"]),
+        )],
+        "late",
+    );
+    g.put_settings(None).await;
+    g.synced("environments", 2).await;
+    let missing = g.app.admin("GET", "/api/v1/environments/late", None).await;
+    assert_eq!(missing.status, 404, "its model doesn't exist yet");
+    let applied = g.app.events("git_mode.applied").await;
+    assert_eq!(applied.len(), 2);
+    assert_eq!(applied[1].detail()["refused_environments"], json!(["late"]));
+
+    let model = json!({
+        "name": "late-model", "provider": "mock", "input_price": "3", "output_price": "15"
+    });
+    let r = g.app.admin("POST", "/api/v1/models", Some(model)).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+    g.put_settings(None).await;
+    g.wait_for_env("late").await;
+    g.synced("environments", 3).await;
+    let applied = g.app.events("git_mode.applied").await;
+    assert_eq!(applied.len(), 3);
+    for state in [&applied[2].before, &applied[2].after] {
+        assert_eq!(state.as_ref().unwrap()["commit"], commit.as_str());
+    }
+    assert_eq!(applied[2].detail()["refused"], 0);
 }
 
 /// `team` with the server `issues`, under a cap of `scopes`.
@@ -419,6 +522,7 @@ async fn the_api_refuses_edits_in_git_mode() {
 #[tokio::test]
 async fn a_proposal_opens_a_pull_request() {
     let g = git_mode().await;
+    let records = g.app.audit_rows().await.len();
     let r = g
         .app
         .admin(
@@ -473,8 +577,11 @@ async fn a_proposal_opens_a_pull_request() {
     assert_eq!(pull.base, "main");
     assert!(pull.body.contains("admin@example.com"), "{}", pull.body);
     assert!(pull.body.contains("Proposed in Sekisho"), "{}", pull.body);
-    // Nothing changes until it is merged.
+    // Nothing changes until it is merged, so nothing is recorded.
     assert_eq!(g.env("team").await["description"], "v1");
+    let rows = g.app.audit_rows().await.split_off(records);
+    let events: Vec<&str> = rows.iter().map(|r| r.event.as_str()).collect();
+    assert_eq!(events, [""; 0]);
 
     let merged = g
         .app

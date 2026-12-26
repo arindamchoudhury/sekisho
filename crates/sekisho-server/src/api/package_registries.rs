@@ -6,6 +6,7 @@
 
 use axum::Json;
 use axum::extract::State;
+use sekisho_core::audit::AuditContext;
 use sekisho_store::PackageRegistries;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -57,6 +58,7 @@ pub async fn get(State(state): State<AppState>) -> Result<Json<RegistriesBody>, 
 /// Replaces both; a missing field is `null`.
 pub async fn put(
     State(state): State<AppState>,
+    ctx: AuditContext,
     ApiJson(body): ApiJson<RegistriesBody>,
 ) -> Result<Json<RegistriesBody>, ApiError> {
     let mut fields = Fields::default();
@@ -71,7 +73,7 @@ pub async fn put(
     fields.finish()?;
     state
         .store()
-        .set_package_registries(&registries, OffsetDateTime::now_utc())
+        .set_package_registries(&registries, OffsetDateTime::now_utc(), &ctx)
         .await?;
     tracing::info!(
         npm = registries.npm.as_deref(),

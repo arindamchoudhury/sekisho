@@ -1,3 +1,4 @@
+use sekisho_core::audit::{AuditContext, Target};
 use sekisho_core::catalog;
 use sekisho_core::formats::{ProviderKind, is_claude};
 use sekisho_core::money::MicroUsd;
@@ -5,8 +6,10 @@ use sekisho_core::names::{ModelName, ProviderName};
 use sekisho_core::pricing::{CacheDefaults, ModelPrices};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::audit::change::{ModelRecord, record_change};
 use crate::error::{FieldError, bad_column, check, is_foreign_key_violation, is_unique_violation};
 use crate::notify::{ChangeKind, notify};
 use crate::providers::{
@@ -134,8 +137,19 @@ fn from_row(row: &PgRow) -> Result<Model> {
     })
 }
 
+impl Model {
+    /// What its records are about.
+    fn target(&self) -> Target {
+        Target {
+            kind: "model",
+            id: Some(self.id.to_string()),
+            name: Some(self.name.to_string()),
+        }
+    }
+}
+
 impl Store {
-    pub async fn create_model(&self, new: NewModel) -> Result<Model> {
+    pub async fn create_model(&self, new: NewModel, ctx: &AuditContext) -> Result<Model> {
         check(validate(&new))?;
         let unknown_provider = || {
             StoreError::Validation(vec![FieldError::new(
@@ -217,9 +231,20 @@ impl Store {
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
+        let model = from_row(&row)?;
+        record_change(
+            &mut tx,
+            ctx,
+            "model.created",
+            model.target(),
+            None,
+            Some(&ModelRecord::from(&model)),
+            OffsetDateTime::now_utc(),
+        )
+        .await?;
         notify(&mut tx, ChangeKind::Models).await?;
         tx.commit().await?;
-        from_row(&row)
+        Ok(model)
     }
 
     /// The model named `name` with what charging needs, or `None` when there
@@ -258,13 +283,15 @@ impl Store {
     }
 
     /// Deletes a model that no environment lists.
-    pub async fn delete_model(&self, name: &ModelName) -> Result<()> {
+    pub async fn delete_model(&self, name: &ModelName, ctx: &AuditContext) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let id: Uuid = sqlx::query_scalar("select id from models where name = $1 for update")
+        let row = sqlx::query(concat!(select!(), " where m.name = $1 for update of m"))
             .bind(name.as_str())
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(StoreError::NotFound)?;
+        let model = from_row(&row)?;
+        let id = model.id;
         let environments: Vec<String> = sqlx::query_scalar(
             "select e.name from environment_models em \
              join environments e on e.id = em.environment_id \
@@ -290,6 +317,16 @@ impl Store {
                     e.into()
                 }
             })?;
+        record_change(
+            &mut tx,
+            ctx,
+            "model.deleted",
+            model.target(),
+            Some(&ModelRecord::from(&model)),
+            None,
+            OffsetDateTime::now_utc(),
+        )
+        .await?;
         notify(&mut tx, ChangeKind::Models).await?;
         tx.commit().await?;
         Ok(())

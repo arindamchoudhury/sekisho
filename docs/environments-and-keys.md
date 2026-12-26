@@ -63,8 +63,17 @@ A change usually reaches the gateway within a second, and within a few
 seconds after a burst of changes ([Running Sekisho](running.md#the-gateway-agent)),
 without ending requests already running.
 
+If other changes to the same environment keep getting in first, a `PUT` is
+409 `conflict` and nothing is saved: send it again.
+
 `DELETE /api/v1/environments/{name}` deletes the environment with its
 keys, its budgets and its keys' budgets.
+
+Each change is an [audit
+record](audit.md#providers-environments-catalogs-and-settings) with what the
+environment was and what it is; a change to its access groups has a record of
+its own. A deletion records the budgets that went with it and each key it
+revoked. Saving an environment as it already is records nothing.
 
 ### Catalog entries
 
@@ -293,6 +302,11 @@ proposed it by email, so keep the repository private if that matters.
 The answer (201) is `{"number", "url"}`. When the pull
 request is merged, the next sync applies it. GitHub's refusals, such as
 a token without the permissions above, answer 503 with GitHub's message.
+
+Each commit Git mode applies is an [audit
+record](audit.md#providers-environments-catalogs-and-settings), with the commit
+before and after, and so is each environment it changed. A proposal isn't one:
+it changes nothing in Sekisho.
 
 `DELETE /api/v1/git-mode` turns Git mode off: its source and syncs go,
 the environments stay as ordinary ones, and the API edits them again.

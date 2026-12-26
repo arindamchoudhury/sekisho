@@ -105,6 +105,13 @@ report (404 before the first):
 Kinds in reports and entries are `mcp_server`, `a2a_agent`, `skill`,
 `plugin`, `prompt`, `instruction` and `toolkit`.
 
+A source's first sync, and each one that finds new or changed entries or
+misses others than the last one did, is also an [audit
+record](audit.md#providers-environments-catalogs-and-settings) with its commit
+and counts. So is each apply, with the commit before and after and the entries
+it changed. Adding, changing or deleting a source is recorded too, never with
+its token.
+
 **Anything Sekisho can't read with certainty is refused, never guessed.**
 A refused entry keeps the revision environments use, and so does an entry
 whose file or folder can't be read at all: a broken file never removes
@@ -544,7 +551,9 @@ An entry's owner is, at first, the admin who added its source.
 exist and not be disabled (else 422). [Offboarding](people-and-sign-in.md#offboarding)
 hands a person's entries to their new owner, with the sources they added.
 An entry a later sync finds is owned by whoever added its source, or
-whoever it was handed to.
+whoever it was handed to. A new owner given with `PATCH` is an [audit
+record](audit.md#providers-environments-catalogs-and-settings), with the owner
+before and after.
 
 The owner of an MCP server or A2A agent also decides which of its tools
 [agents](agents.md#what-an-agent-may-call) may call beyond the read-only
@@ -564,7 +573,11 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
 that is quarantined already, or lifting one that isn't, is 409. Lifting the quarantine of a server or
 toolkit that would take a key's list of tools past 64 KiB is refused (422
 on `quarantine`), and the entry stays quarantined. Every
-period is kept in the entry's `quarantine_history`. Environments that
+period is kept in the entry's `quarantine_history`, and each quarantine and
+each lifting is an [audit
+record](audit.md#providers-environments-catalogs-and-settings) that says who
+did it, why, and which version was in use. The record stays when the entry is
+deleted; the history doesn't. Environments that
 list a quarantined entry keep listing it, flagged in their
 `catalog_status` and `delivered`, and new ones can't add it; a quarantined
 toolkit brings nothing to any environment. Delivery documents

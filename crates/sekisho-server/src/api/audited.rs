@@ -15,8 +15,6 @@ pub enum Audit {
     Events(&'static [&'static str]),
     /// Nothing, and why.
     None(&'static str),
-    /// Not yet: this task of the plan does it.
-    Pending(u8),
 }
 
 /// Who writes an event outside the routes of [`AUDITED`].
@@ -28,7 +26,7 @@ pub enum Writer {
     Pending(u8),
 }
 
-use Audit::{Events, None as Nothing, Pending};
+use Audit::{Events, None as Nothing};
 
 /// Every route of the API that changes something, by method and path, as
 /// `api/mod.rs` spells it.
@@ -222,67 +220,182 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
         Events(&["signing_key.rotated"]),
     ),
     // Providers, models, environments, catalogs and settings.
-    ("POST", "/api/v1/providers", Pending(10)),
-    ("PATCH", "/api/v1/providers/{name}", Pending(10)),
-    ("DELETE", "/api/v1/providers/{name}", Pending(10)),
-    ("POST", "/api/v1/models", Pending(10)),
-    ("DELETE", "/api/v1/models/{name}", Pending(10)),
-    ("PUT", "/api/v1/git-mode", Pending(10)),
-    ("DELETE", "/api/v1/git-mode", Pending(10)),
-    ("POST", "/api/v1/environments/{name}/proposals", Pending(10)),
-    ("PUT", "/api/v1/environments/{name}", Pending(10)),
-    ("PATCH", "/api/v1/environments/{name}", Pending(10)),
-    ("DELETE", "/api/v1/environments/{name}", Pending(10)),
-    ("PUT", "/api/v1/mcp-settings", Pending(10)),
-    ("PUT", "/api/v1/package-registries", Pending(10)),
-    ("POST", "/api/v1/catalog-sources", Pending(10)),
-    ("POST", "/api/v1/catalog-sources/import-obot", Pending(10)),
-    ("PATCH", "/api/v1/catalog-sources/{name}", Pending(10)),
-    ("DELETE", "/api/v1/catalog-sources/{name}", Pending(10)),
-    ("POST", "/api/v1/catalog-sources/{name}/sync", Pending(10)),
-    ("POST", "/api/v1/catalog-sources/{name}/apply", Pending(10)),
+    ("POST", "/api/v1/providers", Events(&["provider.created"])),
+    (
+        "PATCH",
+        "/api/v1/providers/{name}",
+        Events(&["provider.updated", "provider.key_replaced"]),
+    ),
+    (
+        "DELETE",
+        "/api/v1/providers/{name}",
+        Events(&["provider.deleted"]),
+    ),
+    ("POST", "/api/v1/models", Events(&["model.created"])),
+    (
+        "DELETE",
+        "/api/v1/models/{name}",
+        Events(&["model.deleted"]),
+    ),
+    // With what the sync it starts in the background records.
+    (
+        "PUT",
+        "/api/v1/git-mode",
+        Events(&[
+            "git_mode.enabled",
+            "git_mode.updated",
+            "git_mode.applied",
+            "environment.created",
+            "environment.updated",
+            "environment.access_changed",
+            "account.disconnected",
+        ]),
+    ),
+    ("DELETE", "/api/v1/git-mode", Events(&["git_mode.disabled"])),
+    (
+        "POST",
+        "/api/v1/environments/{name}/proposals",
+        Nothing(
+            "opens a pull request at GitHub and changes nothing here; the merged commit's apply is recorded, as `git_mode.applied`",
+        ),
+    ),
+    (
+        "PUT",
+        "/api/v1/environments/{name}",
+        Events(&[
+            "environment.created",
+            "environment.updated",
+            "environment.access_changed",
+            "account.disconnected",
+        ]),
+    ),
+    (
+        "PATCH",
+        "/api/v1/environments/{name}",
+        Events(&["environment.updated"]),
+    ),
+    (
+        "DELETE",
+        "/api/v1/environments/{name}",
+        Events(&[
+            "environment.deleted",
+            "key.revoked",
+            "agent_key.revoked",
+            "account.disconnected",
+        ]),
+    ),
+    (
+        "PUT",
+        "/api/v1/mcp-settings",
+        Events(&["mcp_settings.updated"]),
+    ),
+    (
+        "PUT",
+        "/api/v1/package-registries",
+        Events(&[
+            "package_registry.created",
+            "package_registry.updated",
+            "package_registry.deleted",
+        ]),
+    ),
+    // With what the first sync, in the background, records.
+    (
+        "POST",
+        "/api/v1/catalog-sources",
+        Events(&[
+            "catalog_source.created",
+            "catalog_source.synced",
+            "catalog_source.applied",
+        ]),
+    ),
+    (
+        "POST",
+        "/api/v1/catalog-sources/import-obot",
+        Events(&[
+            "catalog_source.created",
+            "catalog_source.synced",
+            "catalog_source.applied",
+        ]),
+    ),
+    (
+        "PATCH",
+        "/api/v1/catalog-sources/{name}",
+        Events(&["catalog_source.updated"]),
+    ),
+    (
+        "DELETE",
+        "/api/v1/catalog-sources/{name}",
+        Events(&["catalog_source.deleted", "account.disconnected"]),
+    ),
+    (
+        "POST",
+        "/api/v1/catalog-sources/{name}/sync",
+        Events(&[
+            "catalog_source.synced",
+            "catalog_source.applied",
+            "tool_grant.stale",
+            "account.disconnected",
+        ]),
+    ),
+    (
+        "POST",
+        "/api/v1/catalog-sources/{name}/apply",
+        Events(&[
+            "catalog_source.applied",
+            "tool_grant.stale",
+            "account.disconnected",
+        ]),
+    ),
     (
         "POST",
         "/api/v1/catalog-sources/{name}/vmcps/{key}/environment",
-        Pending(10),
+        Events(&["environment.created", "environment.access_changed"]),
     ),
     (
         "PUT",
         "/api/v1/catalog/mcp-servers/{source}/{name}/oauth-client",
-        Pending(10),
+        Events(&["mcp_client.set"]),
     ),
     (
         "DELETE",
         "/api/v1/catalog/mcp-servers/{source}/{name}/oauth-client",
-        Pending(10),
+        Events(&["mcp_client.deleted", "account.disconnected"]),
     ),
     (
         "PUT",
         "/api/v1/catalog/a2a-agents/{source}/{name}/credential",
-        Pending(10),
+        Events(&["agent_credential.set"]),
     ),
     (
         "DELETE",
         "/api/v1/catalog/a2a-agents/{source}/{name}/credential",
-        Pending(10),
+        Events(&["agent_credential.deleted"]),
     ),
     (
         "PATCH",
         "/api/v1/catalog/{kind}/{source}/{name}",
-        Pending(10),
+        Events(&["catalog.entry_owner_changed"]),
     ),
     (
         "POST",
         "/api/v1/catalog/{kind}/{source}/{name}/quarantine",
-        Pending(10),
+        Events(&["catalog.entry_quarantined"]),
     ),
     (
         "DELETE",
         "/api/v1/catalog/{kind}/{source}/{name}/quarantine",
-        Pending(10),
+        Events(&["catalog.entry_quarantine_lifted"]),
     ),
-    ("PUT", "/api/v1/registry-credentials/{host}", Pending(10)),
-    ("DELETE", "/api/v1/registry-credentials/{host}", Pending(10)),
+    (
+        "PUT",
+        "/api/v1/registry-credentials/{host}",
+        Events(&["registry_credential.created", "registry_credential.updated"]),
+    ),
+    (
+        "DELETE",
+        "/api/v1/registry-credentials/{host}",
+        Events(&["registry_credential.deleted"]),
+    ),
 ];
 
 /// The events no route of [`AUDITED`] writes, and who does.
@@ -364,32 +477,6 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
         "tool.first_seen_read_only",
         Writer::By("a probe of an MCP server"),
     ),
-    ("provider.created", Writer::Pending(10)),
-    ("provider.updated", Writer::Pending(10)),
-    ("provider.deleted", Writer::Pending(10)),
-    ("provider.key_replaced", Writer::Pending(10)),
-    ("model.created", Writer::Pending(10)),
-    ("model.updated", Writer::Pending(10)),
-    ("model.deleted", Writer::Pending(10)),
-    ("model.prices_changed", Writer::Pending(10)),
-    ("environment.created", Writer::Pending(10)),
-    ("environment.updated", Writer::Pending(10)),
-    ("environment.deleted", Writer::Pending(10)),
-    ("environment.access_changed", Writer::Pending(10)),
-    ("catalog_source.created", Writer::Pending(10)),
-    ("catalog_source.updated", Writer::Pending(10)),
-    ("catalog_source.deleted", Writer::Pending(10)),
-    ("catalog_source.synced", Writer::Pending(10)),
-    ("catalog.entry_quarantined", Writer::Pending(10)),
-    ("catalog.entry_quarantine_lifted", Writer::Pending(10)),
-    ("registry_credential.created", Writer::Pending(10)),
-    ("registry_credential.updated", Writer::Pending(10)),
-    ("registry_credential.deleted", Writer::Pending(10)),
-    ("package_registry.created", Writer::Pending(10)),
-    ("package_registry.updated", Writer::Pending(10)),
-    ("package_registry.deleted", Writer::Pending(10)),
-    ("mcp_settings.updated", Writer::Pending(10)),
-    ("git_mode.applied", Writer::Pending(10)),
-    ("setting.changed", Writer::Pending(10)),
+    ("setting.changed", Writer::Pending(11)),
     ("webhook.disabled", Writer::Pending(14)),
 ];

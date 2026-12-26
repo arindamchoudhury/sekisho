@@ -129,6 +129,65 @@ async fn an_admin_revoking_a_persons_key_is_recorded() {
     }
 }
 
+/// A quarantine and its lifting say who did it, to which entry and to which
+/// revision of it. `sekisho serve` copied the quarantines from before the
+/// audit recorded them when it started, once.
+#[tokio::test]
+#[ignore]
+async fn a_quarantine_is_recorded() {
+    let (repo, source, pdf) = (unique("aq"), unique("aq"), unique("pdf"));
+    let file = format!("---\nname: {pdf}\ndescription: Reads PDFs.\n---\nReads PDFs.\n");
+    let commit = git_commit(&repo, &[(&format!("{pdf}/SKILL.md"), &file)]).await;
+    let report = add_source(&source, "skills", &repo).await;
+    assert_eq!(report["outcome"], "ok", "{report}");
+    let entry = format!("/api/v1/catalog/skills/{source}/{pdf}");
+    let (_, body) = admin("GET", &entry, None).await;
+    let digest = body["applied"]["digest"].clone();
+    assert!(digest.is_string(), "{body}");
+    let path = format!("{entry}/quarantine");
+    let reason = json!({"reason": "Leaks data."});
+    for (method, body) in [("POST", Some(reason)), ("DELETE", None)] {
+        let (status, body) = admin(method, &path, body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let (_, me) = admin("GET", "/api/v1/me", None).await;
+    let name = format!("skills/{source}/{pdf}");
+    let rows = audit_rows("target_name", &name);
+    let events: Vec<&Value> = rows.iter().map(|r| &r["event"]).collect();
+    assert_eq!(
+        events,
+        [
+            "catalog.entry_quarantined",
+            "catalog.entry_quarantine_lifted"
+        ],
+        "{rows:#?}"
+    );
+    for row in &rows {
+        assert_eq!(row["actor_kind"], "person");
+        assert_eq!(row["actor_id"], me["id"]);
+        assert_eq!(row["actor_name"], me["email"]);
+        assert_eq!(row["credential_kind"], "session");
+        assert_eq!(row["target_kind"], "skill");
+        assert_eq!(
+            row["details"],
+            json!({"reason": "Leaks data.", "commit": commit, "digest": digest})
+        );
+    }
+
+    let copied = compose_output(&[
+        "exec",
+        "-T",
+        "postgres",
+        "psql",
+        "-U",
+        "postgres",
+        "-tAc",
+        "select count(*) from install_settings where name = 'audit_quarantine_backfilled'",
+    ]);
+    assert_eq!(copied.trim(), "1");
+}
+
 /// agentgateway's access log writes each request's path; a `?key=` must not
 /// be in any line of its log, on an answered request or a refused one.
 #[tokio::test]

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use sekisho_a2a::{Interface, NoInterface, interface};
 use sekisho_catalog::model::{A2aAgentSpec, EntrySpec, PinnedCard};
 use sekisho_catalog::names::EntryKind;
+use sekisho_core::audit::{AuditContext, Target};
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
 use sha2::{Digest, Sha256};
@@ -21,6 +22,8 @@ use uuid::Uuid;
 use super::connections::open;
 use super::names::named;
 use crate::address::is_own_address;
+use crate::audit::change::{AgentCredentialRecord, change_event, entry_path, record_change};
+use crate::audit::record;
 use crate::catalog::EntryKey;
 use crate::error::bad_column;
 use crate::notify::{ChangeKind, notify};
@@ -240,6 +243,15 @@ pub(crate) async fn agents_in(
     Ok(out)
 }
 
+/// What the records of an agent's credential are about.
+fn credential_target(id: Uuid, agent: &EntryKey) -> Target {
+    Target {
+        kind: "agent_credential",
+        id: Some(id.to_string()),
+        name: Some(entry_path(agent)),
+    }
+}
+
 impl Store {
     /// The A2A agents of each environment, without quarantined, removed and
     /// unapplied ones. An environment whose names clash gets the reason
@@ -263,13 +275,14 @@ impl Store {
     }
 
     /// Sets the one header sent to an agent on every call. Sealed; never
-    /// returned.
+    /// returned. The value is always given, so the call is always recorded.
     pub async fn set_agent_credential(
         &self,
         secret_box: &SecretBox,
         entry: &EntryKey,
         header: &str,
         value: &Secret,
+        ctx: &AuditContext,
     ) -> Result<()> {
         check_credential_header(header).map_err(StoreError::Conflict)?;
         check_credential_value(value.expose()).map_err(StoreError::Conflict)?;
@@ -278,8 +291,19 @@ impl Store {
                 "only an A2A agent has a credential".into(),
             ));
         }
-        let entry = self.entry_id(entry).await?;
+        let key = entry;
+        let entry = self.entry_id(key).await?;
         let mut tx = self.pool.begin().await?;
+        // One change at a time: a first credential has no row to lock.
+        sqlx::query("select 1 from catalog_entries where id = $1 for no key update")
+            .bind(entry)
+            .execute(&mut *tx)
+            .await?;
+        let was: Option<String> =
+            sqlx::query_scalar("select header from a2a_agent_credentials where entry_id = $1")
+                .bind(entry)
+                .fetch_optional(&mut *tx)
+                .await?;
         sqlx::query(
             "insert into a2a_agent_credentials (entry_id, header, value_ciphertext) \
              values ($1, $2, $3) on conflict (entry_id) do update \
@@ -291,23 +315,54 @@ impl Store {
         .bind(secret_box.seal(value.expose().as_bytes()))
         .execute(&mut *tx)
         .await?;
+        let event = change_event(
+            ctx,
+            "agent_credential.set",
+            credential_target(entry, key),
+            was.map(|was| AgentCredentialRecord::new(key, &was))
+                .as_ref(),
+            Some(&AgentCredentialRecord::new(key, header)),
+            OffsetDateTime::now_utc(),
+        )
+        .with_details(serde_json::json!({ "secret_replaced": true }));
+        record(&mut tx, &event).await?;
         notify(&mut tx, ChangeKind::McpServers).await?;
         tx.commit().await?;
         Ok(())
     }
 
     /// Removes the credential, if there is one.
-    pub async fn delete_agent_credential(&self, entry: &EntryKey) -> Result<()> {
-        let entry = self.entry_id(entry).await?;
+    pub async fn delete_agent_credential(
+        &self,
+        entry: &EntryKey,
+        ctx: &AuditContext,
+    ) -> Result<()> {
+        let key = entry;
+        let entry = self.entry_id(key).await?;
         let mut tx = self.pool.begin().await?;
-        let gone = sqlx::query("delete from a2a_agent_credentials where entry_id = $1")
+        // As a replacement does, so that the header deleted is the one the
+        // record names.
+        sqlx::query("select 1 from catalog_entries where id = $1 for no key update")
             .bind(entry)
             .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        if gone == 0 {
-            return Err(StoreError::NotFound);
-        }
+            .await?;
+        let header: String = sqlx::query_scalar(
+            "delete from a2a_agent_credentials where entry_id = $1 returning header",
+        )
+        .bind(entry)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        record_change(
+            &mut tx,
+            ctx,
+            "agent_credential.deleted",
+            credential_target(entry, key),
+            Some(&AgentCredentialRecord::new(key, &header)),
+            None,
+            OffsetDateTime::now_utc(),
+        )
+        .await?;
         notify(&mut tx, ChangeKind::McpServers).await?;
         tx.commit().await?;
         Ok(())

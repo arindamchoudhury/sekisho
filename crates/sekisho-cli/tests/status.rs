@@ -148,18 +148,22 @@ async fn world(h: &Harness, actor: Uuid) {
                     "provider-key",
                 )
             },
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     h.store
-        .create_model(NewModel {
-            name: ModelName::parse("mock-model").unwrap(),
-            provider: ProviderName::parse("mock").unwrap(),
-            input_price: Some(MicroUsd(1_000_000)),
-            output_price: Some(MicroUsd(2_000_000)),
-            cache_read_price: None,
-            cache_write_price: None,
-        })
+        .create_model(
+            NewModel {
+                name: ModelName::parse("mock-model").unwrap(),
+                provider: ProviderName::parse("mock").unwrap(),
+                input_price: Some(MicroUsd(1_000_000)),
+                output_price: Some(MicroUsd(2_000_000)),
+                cache_read_price: None,
+                cache_write_price: None,
+            },
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     h.store
@@ -176,6 +180,7 @@ async fn world(h: &Harness, actor: Uuid) {
                 allow_private_network: false,
             },
             actor,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -332,6 +337,7 @@ async fn quarantined_entries_still_installed_are_named() {
             "leaks secrets",
             ada,
             OffsetDateTime::now_utc(),
+            &AuditContext::system(),
         )
         .await
         .unwrap();

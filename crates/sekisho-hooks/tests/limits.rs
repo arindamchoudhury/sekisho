@@ -228,6 +228,7 @@ async fn catalog(w: &World, source: &str, entries: Vec<FoundEntry>) {
                 allow_private_network: false,
             },
             w.admin,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
@@ -303,19 +304,23 @@ async fn world() -> World {
                 None,
                 "k",
             ),
+            &AuditContext::system(),
         )
         .await
         .unwrap();
     for model in [GPT5, GPT4O] {
         store
-            .create_model(NewModel {
-                name: ModelName::parse(model).unwrap(),
-                provider: ProviderName::parse("openai").unwrap(),
-                input_price: None,
-                output_price: None,
-                cache_read_price: None,
-                cache_write_price: None,
-            })
+            .create_model(
+                NewModel {
+                    name: ModelName::parse(model).unwrap(),
+                    provider: ProviderName::parse("openai").unwrap(),
+                    input_price: None,
+                    output_price: None,
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     }

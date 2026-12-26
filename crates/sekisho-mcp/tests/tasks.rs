@@ -165,7 +165,13 @@ impl Rig {
         };
         self.w
             .store
-            .quarantine(&key, "reported", admin, OffsetDateTime::now_utc())
+            .quarantine(
+                &key,
+                "reported",
+                admin,
+                OffsetDateTime::now_utc(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
         self.hooks.cache.reload(&self.w.store).await.unwrap();

@@ -70,6 +70,7 @@ async fn world() -> TestApp {
                 allow_private_network: false,
             },
             t.owner,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

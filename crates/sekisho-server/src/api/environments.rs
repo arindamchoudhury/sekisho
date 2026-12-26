@@ -342,6 +342,7 @@ pub struct OwnerPatch {
 pub async fn patch(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path(name): Path<String>,
     ApiJson(body): ApiJson<OwnerPatch>,
 ) -> Result<Response, ApiError> {
@@ -351,7 +352,10 @@ pub async fn patch(
         fields.push("owner", "required");
         return Err(fields.fail());
     };
-    let environment = state.store().set_environment_owner(&name, owner).await?;
+    let environment = state
+        .store()
+        .set_environment_owner(&name, owner, &ctx)
+        .await?;
     tracing::info!(environment = %name, %owner, by = %caller.user.id, "changed an environment's owner");
     answer(&state, environment, false).await
 }

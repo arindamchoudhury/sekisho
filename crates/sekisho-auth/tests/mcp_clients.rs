@@ -3,6 +3,7 @@
 
 mod common;
 
+use sekisho_core::audit::AuditContext;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -163,7 +164,10 @@ async fn a_host_that_is_not_listed_is_refused_before_anything_is_fetched() {
         metadata_document_hosts: Some(vec!["a.example".to_owned()]),
         ..McpSettings::default()
     };
-    t.store.set_mcp_settings(&settings, t.now()).await.unwrap();
+    t.store
+        .set_mcp_settings(&settings, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
     assert!(matches!(
         resolve(&t.state, &id).await,
         Err(ClientError::Refused(_))
@@ -287,7 +291,10 @@ async fn the_metadata_names_what_registration_is_on() {
         dynamic_registration: false,
         ..McpSettings::default()
     };
-    t.store.set_mcp_settings(&settings, t.now()).await.unwrap();
+    t.store
+        .set_mcp_settings(&settings, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
     let metadata = t
         .get("/.well-known/oauth-authorization-server")
         .await

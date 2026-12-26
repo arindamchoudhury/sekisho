@@ -922,6 +922,12 @@ async fn serve() -> anyhow::Result<()> {
         .ensure_partitions(OffsetDateTime::now_utc())
         .await
         .context("making the audit partitions")?;
+    // Quarantines and liftings from before the audit recorded them, once per
+    // install (D378).
+    store
+        .backfill_quarantines()
+        .await
+        .context("recording earlier quarantines in the audit")?;
     start_partition_upkeep(store.clone(), PARTITION_UPKEEP_EVERY);
     let (audit, audit_task) = AuditWriter::start(store.clone(), QUEUE_CAPACITY);
 

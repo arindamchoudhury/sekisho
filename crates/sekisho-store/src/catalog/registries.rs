@@ -1,10 +1,16 @@
 //! Container registries' credentials, used to resolve image tags to
 //! digests at sync. Passwords are sealed.
 
+use sekisho_core::audit::{AuditContext, Target};
 use sekisho_core::secret_box::SecretBox;
+use serde_json::json;
 use sqlx::Row;
+use time::OffsetDateTime;
 
+use crate::audit::change::{RegistryCredentialRecord, change_event, record_change};
+use crate::audit::record;
 use crate::error::{FieldError, bad_column, check};
+use crate::install::lock_settings;
 use crate::notify::{ChangeKind, notify};
 use crate::{Result, Store, StoreError};
 
@@ -29,19 +35,29 @@ fn normal_host(host: &str) -> Option<String> {
     ok.then_some(host)
 }
 
+fn target(host: &str) -> Target {
+    Target {
+        kind: "registry_credential",
+        id: None,
+        name: Some(host.to_owned()),
+    }
+}
+
 impl Store {
     /// Sets the credential for `host`, replacing any; answers the host as
-    /// stored (lowercase).
+    /// stored (lowercase). The password is always given, so the call is
+    /// always recorded.
     pub async fn set_registry_credential(
         &self,
         secret_box: &SecretBox,
         host: &str,
         username: &str,
         password: &str,
+        ctx: &AuditContext,
     ) -> Result<String> {
         let mut errors = Vec::new();
-        let host = normal_host(host);
-        if host.is_none() {
+        let normal = normal_host(host);
+        if normal.is_none() {
             errors.push(FieldError::new(
                 "host",
                 "use a registry's host, with an optional :port",
@@ -54,8 +70,15 @@ impl Store {
             errors.push(FieldError::new("password", "must not be empty"));
         }
         check(errors)?;
+        let host = normal.unwrap_or_default();
         let sealed = secret_box.seal(password.as_bytes());
         let mut tx = self.pool.begin().await?;
+        lock_settings(&mut tx).await?;
+        let was: Option<String> =
+            sqlx::query_scalar("select username from registry_credentials where host = $1")
+                .bind(&host)
+                .fetch_optional(&mut *tx)
+                .await?;
         sqlx::query(
             "insert into registry_credentials (host, username, sealed_password) \
              values ($1, $2, $3) \
@@ -67,21 +90,47 @@ impl Store {
         .bind(sealed)
         .execute(&mut *tx)
         .await?;
+        let event = change_event(
+            ctx,
+            if was.is_some() {
+                "registry_credential.updated"
+            } else {
+                "registry_credential.created"
+            },
+            target(&host),
+            was.map(|was| RegistryCredentialRecord::new(&host, &was))
+                .as_ref(),
+            Some(&RegistryCredentialRecord::new(&host, username)),
+            OffsetDateTime::now_utc(),
+        )
+        .with_details(json!({ "secret_replaced": true }));
+        record(&mut tx, &event).await?;
         notify(&mut tx, ChangeKind::Catalog).await?;
         tx.commit().await?;
-        Ok(host.unwrap_or_default())
+        Ok(host)
     }
 
-    pub async fn delete_registry_credential(&self, host: &str) -> Result<()> {
+    pub async fn delete_registry_credential(&self, host: &str, ctx: &AuditContext) -> Result<()> {
         let host = normal_host(host).ok_or(StoreError::NotFound)?;
         let mut tx = self.pool.begin().await?;
-        let deleted = sqlx::query("delete from registry_credentials where host = $1")
-            .bind(host)
-            .execute(&mut *tx)
-            .await?;
-        if deleted.rows_affected() == 0 {
-            return Err(StoreError::NotFound);
-        }
+        lock_settings(&mut tx).await?;
+        let username: String = sqlx::query_scalar(
+            "delete from registry_credentials where host = $1 returning username",
+        )
+        .bind(&host)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        record_change(
+            &mut tx,
+            ctx,
+            "registry_credential.deleted",
+            target(&host),
+            Some(&RegistryCredentialRecord::new(&host, &username)),
+            None,
+            OffsetDateTime::now_utc(),
+        )
+        .await?;
         notify(&mut tx, ChangeKind::Catalog).await?;
         tx.commit().await?;
         Ok(())

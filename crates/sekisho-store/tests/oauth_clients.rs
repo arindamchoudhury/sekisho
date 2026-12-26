@@ -85,7 +85,7 @@ async fn mcp_settings_have_defaults_and_are_replaced_whole() {
         dynamic_registration: false,
     };
     store
-        .set_mcp_settings(&changed, OffsetDateTime::now_utc())
+        .set_mcp_settings(&changed, OffsetDateTime::now_utc(), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(store.mcp_settings().await.unwrap(), changed);

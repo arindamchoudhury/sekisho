@@ -147,6 +147,7 @@ async fn add_source(app: &TestApp, name: &str) {
                 allow_private_network: false,
             },
             app.owner,
+            &AuditContext::system(),
         )
         .await
         .unwrap();

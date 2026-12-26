@@ -1,5 +1,6 @@
 use std::fmt;
 
+use sekisho_core::audit::{AuditContext, Target};
 use sekisho_core::catalog;
 use sekisho_core::formats::{
     AzureEndpoint, AzureResourceType, HostApi, HostApiPath, HostApis, ProviderKind, is_claude,
@@ -14,6 +15,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::address::{BaseUrl, check_destination, parse_base_url};
+use crate::audit::change::{ProviderCredentialRecord, ProviderRecord, change_event, record_change};
+use crate::audit::record;
 use crate::error::{FieldError, bad_column, check, is_foreign_key_violation, is_unique_violation};
 use crate::notify::{ChangeKind, notify};
 use crate::{Result, Store, StoreError};
@@ -659,12 +662,24 @@ fn from_row(row: &PgRow) -> Result<Provider> {
     })
 }
 
+impl Provider {
+    /// What its records are about.
+    fn target(&self) -> Target {
+        Target {
+            kind: "provider",
+            id: Some(self.id.to_string()),
+            name: Some(self.name.to_string()),
+        }
+    }
+}
+
 impl Store {
     /// Adds a provider, sealing its credential with `secret_box`.
     pub async fn create_provider(
         &self,
         secret_box: &SecretBox,
         new: NewProvider,
+        ctx: &AuditContext,
     ) -> Result<Provider> {
         let settings = Settings {
             kind: new.kind,
@@ -702,9 +717,20 @@ impl Store {
                 e.into()
             }
         })?;
+        let provider = from_row(&row)?;
+        record_change(
+            &mut tx,
+            ctx,
+            "provider.created",
+            provider.target(),
+            None,
+            Some(&ProviderRecord::from(&provider)),
+            OffsetDateTime::now_utc(),
+        )
+        .await?;
         notify(&mut tx, ChangeKind::Providers).await?;
         tx.commit().await?;
-        from_row(&row)
+        Ok(provider)
     }
 
     /// All providers, sorted by name.
@@ -741,12 +767,15 @@ impl Store {
     /// while a secret is stored. A change its models can't follow is refused:
     /// Claude on Azure needs Foundry and an Entra credential, and an unpriced
     /// model needs the catalog key that prices it. Its models and
-    /// environments keep using it; the gateway config is re-rendered.
+    /// environments keep using it; the gateway config is re-rendered. An
+    /// update that changes nothing writes nothing; a secret that is given is
+    /// always stored and recorded, since it isn't compared with the old one.
     pub async fn update_provider(
         &self,
         secret_box: &SecretBox,
         name: &ProviderName,
         update: ProviderUpdate,
+        ctx: &AuditContext,
     ) -> Result<Provider> {
         // Validation resolves the base URL's host, so it reads the provider
         // first and runs outside the transaction.
@@ -809,6 +838,18 @@ impl Store {
                 "provider {name} changed while this update was checked; try again"
             )));
         }
+        // The gateway's identity again is the same one.
+        let replaced = update
+            .credential
+            .as_ref()
+            .is_some_and(|c| c.kind().is_secret() || c.kind() != current.credential);
+        let changed = moves
+            || settings.allow_private_network != current.allow_private_network
+            || apis != current.apis
+            || catalog_key != current.catalog_key;
+        if !replaced && !changed {
+            return Ok(current);
+        }
         // The lock makes create_model, which share-locks the provider,
         // wait, so no model is added under the old settings meanwhile.
         let models: Vec<(String, bool)> = sqlx::query_as(
@@ -845,9 +886,40 @@ impl Store {
         .bind(&catalog_key)
         .fetch_one(&mut *tx)
         .await?;
+        let saved = from_row(&row)?;
+        let now = OffsetDateTime::now_utc();
+        if changed {
+            record_change(
+                &mut tx,
+                ctx,
+                "provider.updated",
+                saved.target(),
+                Some(&ProviderRecord::from(&current)),
+                Some(&ProviderRecord::from(&saved)),
+                now,
+            )
+            .await?;
+        }
+        if replaced {
+            let of = |provider: &Provider| ProviderCredentialRecord {
+                credential: provider.credential.as_str(),
+            };
+            let mut event = change_event(
+                ctx,
+                "provider.key_replaced",
+                saved.target(),
+                Some(&of(&current)),
+                Some(&of(&saved)),
+                now,
+            );
+            if saved.credential.is_secret() {
+                event = event.with_details(json!({ "secret_replaced": true }));
+            }
+            record(&mut tx, &event).await?;
+        }
         notify(&mut tx, ChangeKind::Providers).await?;
         tx.commit().await?;
-        from_row(&row)
+        Ok(saved)
     }
 
     /// Decrypts a provider's credential, for rendering the gateway config.
@@ -884,15 +956,21 @@ impl Store {
     }
 
     /// Deletes a provider that no model uses.
-    pub async fn delete_provider(&self, name: &ProviderName) -> Result<()> {
+    pub async fn delete_provider(&self, name: &ProviderName, ctx: &AuditContext) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         // The row lock makes a concurrent create_model for this provider wait,
         // then fail on its foreign key.
-        let id: Uuid = sqlx::query_scalar("select id from providers where name = $1 for update")
-            .bind(name.as_str())
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(StoreError::NotFound)?;
+        let row = sqlx::query(concat!(
+            "select ",
+            columns!(),
+            " from providers where name = $1 for update"
+        ))
+        .bind(name.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        let provider = from_row(&row)?;
+        let id = provider.id;
         let models: Vec<String> =
             sqlx::query_scalar("select name from models where provider_id = $1 order by name")
                 .bind(id)
@@ -912,6 +990,16 @@ impl Store {
                     e.into()
                 }
             })?;
+        record_change(
+            &mut tx,
+            ctx,
+            "provider.deleted",
+            provider.target(),
+            Some(&ProviderRecord::from(&provider)),
+            None,
+            OffsetDateTime::now_utc(),
+        )
+        .await?;
         notify(&mut tx, ChangeKind::Providers).await?;
         tx.commit().await?;
         Ok(())

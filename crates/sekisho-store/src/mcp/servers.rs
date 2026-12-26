@@ -6,7 +6,7 @@ use sekisho_catalog::model::{
     ConfigTarget, EntrySpec, McpRuntime, McpServerSpec, ServerInstructions, SignIn,
 };
 use sekisho_catalog::names::EntryKind;
-use sekisho_core::audit::AuditContext;
+use sekisho_core::audit::{AuditContext, Target};
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
 use sqlx::{PgConnection, Row};
@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 use super::connections::{open, retire};
 use super::names::targets;
+use crate::audit::change::{McpClientRecord, change_event, entry_path, record_change};
+use crate::audit::record;
 use crate::catalog::EntryKey;
 use crate::error::bad_column;
 use crate::notify::{ChangeKind, notify};
@@ -386,6 +388,24 @@ pub(super) async fn drop_unused_clients(conn: &mut PgConnection) -> Result<()> {
     Ok(())
 }
 
+/// One change to an entry's admin clients at a time.
+async fn lock_clients(conn: &mut PgConnection, entry: Uuid) -> Result<()> {
+    sqlx::query("select 1 from catalog_entries where id = $1 for no key update")
+        .bind(entry)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// What a client's records are about.
+fn client_target(id: Uuid, server: &EntryKey) -> Target {
+    Target {
+        kind: "mcp_client",
+        id: Some(id.to_string()),
+        name: Some(entry_path(server)),
+    }
+}
+
 impl Store {
     /// The remote servers of each environment, without quarantined, removed
     /// and unapplied ones. An environment whose names clash gets the reason
@@ -435,7 +455,8 @@ impl Store {
     }
 
     /// Sets the admin's client for an entry's server at `issuer`. The one
-    /// before is kept for the connections it issued, and no others.
+    /// before is kept for the connections it issued, and no others. The
+    /// secret is always given, so the call is always recorded.
     pub async fn set_admin_oauth_client(
         &self,
         secret_box: &SecretBox,
@@ -443,20 +464,19 @@ impl Store {
         issuer: &str,
         client_id: &str,
         secret: &Secret,
+        ctx: &AuditContext,
     ) -> Result<Uuid> {
-        let entry = self.entry_id(entry).await?;
+        let key = entry;
+        let entry = self.entry_id(key).await?;
         let mut tx = self.pool.begin().await?;
-        // One change to an entry's clients at a time.
-        sqlx::query("select 1 from catalog_entries where id = $1 for no key update")
-            .bind(entry)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
+        lock_clients(&mut tx, entry).await?;
+        let was: Option<(String, String)> = sqlx::query_as(
             "update mcp_oauth_clients set replaced_at = now() \
-             where entry_id = $1 and kind = 'admin' and replaced_at is null",
+             where entry_id = $1 and kind = 'admin' and replaced_at is null \
+             returning issuer, client_id",
         )
         .bind(entry)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
         let id: Uuid = sqlx::query_scalar(
             "insert into mcp_oauth_clients \
@@ -470,19 +490,36 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
         drop_unused_clients(&mut tx).await?;
+        let event = change_event(
+            ctx,
+            "mcp_client.set",
+            client_target(id, key),
+            was.map(|(issuer, id)| McpClientRecord::new(key, &issuer, &id))
+                .as_ref(),
+            Some(&McpClientRecord::new(key, issuer, client_id)),
+            OffsetDateTime::now_utc(),
+        )
+        .with_details(serde_json::json!({ "secret_replaced": true }));
+        record(&mut tx, &event).await?;
         notify(&mut tx, ChangeKind::McpServers).await?;
         tx.commit().await?;
         Ok(id)
     }
 
-    /// Removes the entry's admin clients, ending their connections.
+    /// Removes the entry's admin clients, ending their connections. The record
+    /// is of the current one; replaced ones kept for older connections go
+    /// with it.
     pub async fn delete_admin_oauth_client(
         &self,
         entry: &EntryKey,
         ctx: &AuditContext,
     ) -> Result<()> {
-        let entry = self.entry_id(entry).await?;
+        let key = entry;
+        let entry = self.entry_id(key).await?;
         let mut tx = self.pool.begin().await?;
+        // Before the connections are read: a client set meanwhile would
+        // otherwise outlive the deletion, which found only the one it replaced.
+        lock_clients(&mut tx, entry).await?;
         let ids: Vec<Uuid> = sqlx::query_scalar(
             "select m.id from mcp_connections m \
              join mcp_oauth_clients c on c.id = m.oauth_client_id \
@@ -492,11 +529,30 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         let ended: Vec<_> = ids.into_iter().map(|id| (id, "client_removed")).collect();
-        retire(&mut tx, &ended, ctx, OffsetDateTime::now_utc()).await?;
-        sqlx::query("delete from mcp_oauth_clients where entry_id = $1 and kind = 'admin'")
-            .bind(entry)
-            .execute(&mut *tx)
+        let now = OffsetDateTime::now_utc();
+        retire(&mut tx, &ended, ctx, now).await?;
+        let gone: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+            "delete from mcp_oauth_clients where entry_id = $1 and kind = 'admin' \
+             returning id, issuer, client_id, replaced_at is null",
+        )
+        .bind(entry)
+        .fetch_all(&mut *tx)
+        .await?;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        if let Some((id, issuer, client_id, _)) = gone.iter().find(|c| c.3) {
+            record_change(
+                &mut tx,
+                ctx,
+                "mcp_client.deleted",
+                client_target(*id, key),
+                Some(&McpClientRecord::new(key, issuer, client_id)),
+                None,
+                now,
+            )
             .await?;
+        }
         notify(&mut tx, ChangeKind::McpServers).await?;
         tx.commit().await?;
         Ok(())

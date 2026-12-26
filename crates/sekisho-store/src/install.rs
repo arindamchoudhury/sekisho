@@ -1,16 +1,34 @@
 //! Values made once per install.
 
+use sekisho_core::audit::{AuditContext, Target};
 use sekisho_core::keys::{hash_secret, random_secret};
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::subject_token::SubjectKey;
+use sqlx::PgConnection;
 use time::OffsetDateTime;
 
+use crate::audit::change::{PackageRegistryRecord, record_change};
 use crate::error::bad_column;
 use crate::notify::{ChangeKind, notify};
 use crate::{Result, Store, StoreError};
 
 const SETUP_COMPLETED: &str = "setup_completed";
 const DEX_CLIENT_SECRET: &str = "dex_client_secret";
+
+/// `pg_advisory_xact_lock` key that changes to install-wide settings take, one
+/// at a time: the package registries, the MCP settings and the container
+/// registries' credentials. One never set has no row to lock.
+const SETTINGS_LOCK: i64 = 0x5e4b_a0d2;
+
+/// Holds every other change to install-wide settings until the transaction
+/// ends, so that a record's `before` is what the change replaces.
+pub(crate) async fn lock_settings(conn: &mut PgConnection) -> Result<()> {
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(SETTINGS_LOCK)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
 
 impl Store {
     /// Whether the first admin has been made on `/setup`.
@@ -97,37 +115,56 @@ pub struct PackageRegistries {
     pub python: Option<String>,
 }
 
+async fn package_registries_in(conn: &mut PgConnection) -> Result<PackageRegistries> {
+    let rows: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("select name, value from install_settings where name = any($1)")
+            .bind([NPM_REGISTRY, PYTHON_REGISTRY])
+            .fetch_all(conn)
+            .await?;
+    let mut out = PackageRegistries::default();
+    for (name, value) in rows {
+        let value = String::from_utf8(value).map_err(|_| bad_column(&name, "not UTF-8"))?;
+        match name.as_str() {
+            NPM_REGISTRY => out.npm = Some(value),
+            _ => out.python = Some(value),
+        }
+    }
+    Ok(out)
+}
+
 impl Store {
     pub async fn package_registries(&self) -> Result<PackageRegistries> {
-        let rows: Vec<(String, Vec<u8>)> =
-            sqlx::query_as("select name, value from install_settings where name = any($1)")
-                .bind([NPM_REGISTRY, PYTHON_REGISTRY])
-                .fetch_all(&self.pool)
-                .await?;
-        let mut out = PackageRegistries::default();
-        for (name, value) in rows {
-            let value = String::from_utf8(value).map_err(|_| bad_column(&name, "not UTF-8"))?;
-            match name.as_str() {
-                NPM_REGISTRY => out.npm = Some(value),
-                _ => out.python = Some(value),
-            }
-        }
-        Ok(out)
+        let mut conn = self.pool.acquire().await?;
+        package_registries_in(&mut conn).await
     }
 
-    /// Replaces both registries; `None` removes one. Environments are
-    /// announced as changed, since every delivery document carries them.
+    /// Replaces both registries; `None` removes one, and one that stays as it
+    /// was isn't written or recorded. Environments are announced as changed,
+    /// since every delivery document carries them.
     pub async fn set_package_registries(
         &self,
         registries: &PackageRegistries,
         now: OffsetDateTime,
+        ctx: &AuditContext,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        for (name, value) in [
-            (NPM_REGISTRY, &registries.npm),
-            (PYTHON_REGISTRY, &registries.python),
+        lock_settings(&mut tx).await?;
+        let current = package_registries_in(&mut tx).await?;
+        let mut changed = false;
+        for (name, kind, was, is) in [
+            (NPM_REGISTRY, "npm", &current.npm, &registries.npm),
+            (
+                PYTHON_REGISTRY,
+                "python",
+                &current.python,
+                &registries.python,
+            ),
         ] {
-            match value {
+            if was == is {
+                continue;
+            }
+            changed = true;
+            match is {
                 Some(value) => {
                     sqlx::query(
                         "insert into install_settings (name, value, updated_at) \
@@ -147,6 +184,28 @@ impl Store {
                         .await?;
                 }
             }
+            let state = |url: &Option<String>| url.as_deref().map(PackageRegistryRecord::new);
+            record_change(
+                &mut tx,
+                ctx,
+                match (was, is) {
+                    (None, _) => "package_registry.created",
+                    (_, None) => "package_registry.deleted",
+                    _ => "package_registry.updated",
+                },
+                Target {
+                    kind: "package_registry",
+                    id: None,
+                    name: Some(kind.to_owned()),
+                },
+                state(was).as_ref(),
+                state(is).as_ref(),
+                now,
+            )
+            .await?;
+        }
+        if !changed {
+            return Ok(());
         }
         notify(&mut tx, ChangeKind::Environments).await?;
         tx.commit().await?;

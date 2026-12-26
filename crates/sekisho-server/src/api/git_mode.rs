@@ -209,6 +209,7 @@ pub async fn put(
                 github_token,
             },
             caller.user.id,
+            &ctx,
         )
         .await?;
     tracing::info!(by = %caller.user.id, "Git mode is on");
@@ -220,8 +221,9 @@ pub async fn put(
 pub async fn delete(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
 ) -> Result<StatusCode, ApiError> {
-    state.store().disable_git_mode().await?;
+    state.store().disable_git_mode(&ctx).await?;
     tracing::info!(by = %caller.user.id, "Git mode is off");
     Ok(StatusCode::NO_CONTENT)
 }

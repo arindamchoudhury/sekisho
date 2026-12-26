@@ -9,6 +9,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sekisho_catalog::model::EntrySpec;
 use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+use sekisho_core::audit::AuditContext;
 use sekisho_core::secret::Secret;
 use sekisho_store::{
     Entry, EntryKey, FileMeta, Quarantine, QuarantineRecord, Revision, ToolkitMember,
@@ -350,6 +351,7 @@ pub struct EntryPatchBody {
 pub async fn patch(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((kind, source, name)): Path<(String, String, String)>,
     ApiJson(body): ApiJson<EntryPatchBody>,
 ) -> Result<Json<EntryBody>, ApiError> {
@@ -359,7 +361,7 @@ pub async fn patch(
         fields.push("owner", "required");
         return Err(fields.fail());
     };
-    state.store().set_entry_owner(&key, owner).await?;
+    state.store().set_entry_owner(&key, owner, &ctx).await?;
     tracing::info!(entry = %format_args!("{kind}/{source}/{name}"), %owner, by = %caller.user.id, "changed a catalog entry's owner");
     Ok(Json(entry_body(&state, &key).await?))
 }
@@ -401,6 +403,7 @@ pub struct QuarantineRequest {
 pub async fn quarantine(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((kind, source, name)): Path<(String, String, String)>,
     ApiJson(body): ApiJson<QuarantineRequest>,
 ) -> Result<Json<EntryBody>, ApiError> {
@@ -412,6 +415,7 @@ pub async fn quarantine(
             &body.reason,
             caller.user.id,
             OffsetDateTime::now_utc(),
+            &ctx,
         )
         .await?;
     tracing::warn!(entry = %format_args!("{kind}/{source}/{name}"), by = %caller.user.id, "quarantined a catalog entry");
@@ -422,12 +426,13 @@ pub async fn quarantine(
 pub async fn lift(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((kind, source, name)): Path<(String, String, String)>,
 ) -> Result<Json<EntryBody>, ApiError> {
     let key = entry_key(&kind, &source, &name)?;
     state
         .store()
-        .lift_quarantine(&key, caller.user.id, OffsetDateTime::now_utc())
+        .lift_quarantine(&key, caller.user.id, OffsetDateTime::now_utc(), &ctx)
         .await?;
     tracing::info!(entry = %format_args!("{kind}/{source}/{name}"), by = %caller.user.id, "lifted a catalog entry's quarantine");
     Ok(Json(entry_body(&state, &key).await?))
@@ -451,6 +456,7 @@ fn agent_key(source: &str, name: &str) -> Result<EntryKey, ApiError> {
 pub async fn put_agent_credential(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((source, name)): Path<(String, String)>,
     ApiJson(body): ApiJson<AgentCredentialRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -467,6 +473,7 @@ pub async fn put_agent_credential(
             &key,
             &body.header,
             &Secret::new(body.value),
+            &ctx,
         )
         .await?;
     tracing::info!(agent = %format_args!("{source}/{name}"), header = %body.header, by = %caller.user.id, "set an A2A agent's credential");
@@ -476,10 +483,11 @@ pub async fn put_agent_credential(
 pub async fn delete_agent_credential(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    ctx: AuditContext,
     Path((source, name)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let key = agent_key(&source, &name)?;
-    state.store().delete_agent_credential(&key).await?;
+    state.store().delete_agent_credential(&key, &ctx).await?;
     tracing::info!(agent = %format_args!("{source}/{name}"), by = %caller.user.id, "removed an A2A agent's credential");
     Ok(StatusCode::NO_CONTENT)
 }

@@ -110,7 +110,6 @@ fn every_route_that_changes_something_says_what_it_records() {
         match audit {
             Audit::Events(events) => assert!(!events.is_empty(), "{method} {path}: no event"),
             Audit::None(why) => assert!(!why.is_empty(), "{method} {path}: no reason"),
-            Audit::Pending(task) => assert_eq!(*task, 10, "{method} {path}"),
         }
     }
     let missing: Vec<_> = routes.difference(&listed).collect();
@@ -136,7 +135,7 @@ fn every_event_has_a_writer() {
         let count = writers.get_mut(event);
         let count = count.unwrap_or_else(|| panic!("{event} is no event"));
         if let Writer::Pending(task) = writer {
-            assert!((10..=17).contains(task), "{event}: task {task}");
+            assert!((11..=17).contains(task), "{event}: task {task}");
             assert_eq!(*count, 0, "{event} is pending, and a route writes it");
         }
         *count += 1;

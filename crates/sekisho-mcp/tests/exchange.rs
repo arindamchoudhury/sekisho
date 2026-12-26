@@ -242,7 +242,13 @@ async fn a_quarantined_server_gets_no_token() {
         name: EntryName::parse("a").unwrap(),
     };
     x.w.store
-        .quarantine(&key, "bad", x.w.user, OffsetDateTime::now_utc())
+        .quarantine(
+            &key,
+            "bad",
+            x.w.user,
+            OffsetDateTime::now_utc(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     x.refused(&x.by_session(), "a", A, "invalid_target").await;

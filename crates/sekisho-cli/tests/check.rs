@@ -179,6 +179,7 @@ async fn sync_team(h: &Harness, actor: uuid::Uuid) {
                 allow_private_network: false,
             },
             actor,
+            &AuditContext::system(),
         )
         .await
         .unwrap();
