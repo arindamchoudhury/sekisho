@@ -11,6 +11,16 @@
 > names; checks the result in the code (never from the agent's report)
 > before ticking a box; and asks the user before every commit. Task agents
 > never commit.
+>
+> **Every review uses a judge (the owner's rule, 2026-12-26):** three Opus
+> 5.6 reviewers at high effort, none seeing the others' findings: plan and
+> decisions; correctness (locks, races, transactions, error paths, secrets);
+> tests and docs. A fourth agent with a fresh context, the judge, tries to
+> disprove each finding in the code, merges duplicates, grades what is left
+> by its effect, and lists what it rejected and why. A finding needs a file
+> and line or a failing case. The builder fixes what the judge upheld, and
+> the judge checks the fixes. Reviewers and judge only read; the
+> orchestrator runs the tests in WSL2. Tasks 1-9 had one reviewer.
 
 **Goal:** Sekisho records what happened (model, MCP and agent calls,
 every refusal, sign-in and account events, admin changes) in its own
@@ -132,7 +142,7 @@ and `decisions.tsv` when this plan was written.
 | D375 | The owner's (2026-12-25, before Task 8): when someone else ends a person's session or connected account, the record's actor is who did it (an admin, or `system`) and its target is the person; a person reads the records where they are the actor, the `on_behalf_of` or the target |
 | D376 | Before Task 8 (our call, 2026-12-25): a change's record commits with it, and what changes nothing (a refused sign-in or connection, a delegated token) goes through the writer; refused sign-ins, approvals and connections collapse like refusals, `account.*` ones per target too; `session.opened` is recorded; a session's reason is its `end_reason`; idle sessions are ended and recorded before the purge deletes them; a person who is only a record's target doesn't see the actor's address, User-Agent, credential, coding tool or request ID |
 | D377 | The owner's (2026-12-25, before Task 9): people see what an admin changes in their environment keys and their group memberships. The record of such a change targets the person, with the key or the group in `details`, so D375 lets them read it, without the admin's address (D376) |
-| D378 | Before Task 9 (our call, 2026-12-25): the store records changes in types made for it, field by field, without secrets, `before` and `after` at most 16,384 bytes each; a call that changes nothing writes no record; a group's changes are one record per person or agent, never the member list; one probe's new read-only tools are one record; connector changes go through the writer, since they live at Dex, and say only that the config was replaced, with outcome `unknown` when Dex may have made the change but never answered; identity provider groups have about 14 KiB in a state, not `listed`'s 2,048 bytes; deleting a local account again is recorded again, for retries (these three after Task 9's review); a change of someone's identity provider groups or email is recorded; events nothing writes leave the list; `agent_key.used`, `delegated_token.used` and `a2a.call` become `debug` lines. Before Task 10 (our call, 2026-12-26): a secret that is given is always recorded as replaced, never compared; `before` is read under the change's lock; a sync is recorded only when it found something new, a failed one never, and each apply on its own; an environment's access groups have a record of their own, with room for about 14 KiB; Git mode is turned on in one transaction and has its own events instead of its source's; deleting an environment records each key not yet revoked; the old quarantine history is copied once, before the server listens, without the revision |
+| D378 | Before Task 9 (our call, 2026-12-25): the store records changes in types made for it, field by field, without secrets, `before` and `after` at most 16,384 bytes each; a call that changes nothing writes no record; a group's changes are one record per person or agent, never the member list; one probe's new read-only tools are one record; connector changes go through the writer, since they live at Dex, and say only that the config was replaced, with outcome `unknown` when Dex may have made the change but never answered; identity provider groups have about 14 KiB in a state, not `listed`'s 2,048 bytes; deleting a local account again is recorded again, for retries (these three after Task 9's review); a change of someone's identity provider groups or email is recorded; events nothing writes leave the list; `agent_key.used`, `delegated_token.used` and `a2a.call` become `debug` lines. Before Task 10 (our call, 2026-12-26): a secret that is given is always recorded as replaced, never compared; `before` is read under the change's lock; a sync is recorded only when it found something new, a failed one never, and each apply on its own; an environment's access groups have a record of their own, with room for about 14 KiB; Git mode is turned on in one transaction and has its own events instead of its source's; deleting an environment records each key not yet revoked; the old quarantine history is copied once, before the server listens, without the revision. After its judged review (our call, 2026-12-26): `environment.updated` names the fields that changed and the models, entries and tools added and removed; a save that loses a race is tried again, three tries in all, before a Conflict; an MCP client's issuer with user info, a query or a fragment is refused |
 
 ## Global Constraints
 
@@ -198,8 +208,8 @@ Values from the design, and rules for this plan. Every task includes them.
 - **A new decision** goes into the design's body and section 14 and into
   `decisions.tsv`, then `auditing-sekisho-docs` runs. Mark "(decided)"
   only what the user decided.
-- **Independent review at the end.** A reviewer with a fresh context, on
-  the most capable model (Opus), reviews the plan's whole commit range
+- **Independent review at the end.** Three reviewers and a judge (above),
+  with fresh contexts, on the most capable model (Opus), review the plan's whole commit range
   before it is pushed: the code, and also `docs/` and the README against
   the code as built (every claim the range touched is true; everything that
   changed for anyone is documented and nothing is described the old way;
@@ -1500,6 +1510,12 @@ mode on takes two transactions; and the text didn't say what a replaced
 secret, an unchanged sync or a save of an unchanged environment records.
 The choices are ours, under D378.
 
+**Reviewed the same day by three reviewers and a judge**, who upheld 13
+points (2 Important, 11 Minor), all in the text below: the keys of a deleted
+environment are locked and revoked before they are recorded,
+`environment.updated` says what changed, a save that loses a race is tried
+again, and Git mode has a lock order.
+
 **What the code does today (`67b5c15`):**
 - A source's first sync applies itself, and so does each new commit of Git
   mode. Every other sync only stores what it found: environments change when
@@ -1529,6 +1545,11 @@ The choices are ours, under D378.
 - Modify, `crates/sekisho-server/src/`:
   `api/{audited,providers,models,environments,catalog_sources,catalog_entries,connections,package_registries,registry_credentials,mcp_settings,obot_vmcps,git_mode}.rs`,
   `catalog/{sync,git_mode}.rs`, `main.rs` (the one-time quarantine backfill)
+- Modify, `crates/sekisho-testkit/src/audit.rs`: `CHANGES` gains
+  `provider.`, `model.`, `environment.`, `catalog_source.`, `catalog.`,
+  `registry_credential.`, `package_registry.`, `mcp_settings.`,
+  `mcp_client.`, `agent_credential.` and `git_mode.`, or every test that
+  counts rows after its set-up (`rows_but_changes`) fails
 - Modify: every test that calls a changed store function, in the auth, cli,
   gateway, hooks, mcp, server and store crates (`add_source` alone is
   called in 30 test files)
@@ -1541,7 +1562,13 @@ The choices are ours, under D378.
   new owner is recorded; a Git mode apply is recorded with its commit),
   `docs/providers-and-models.md` and `docs/environments-and-keys.md`
   (changes are recorded; a provider key's replacement is recorded, never the
-  key; deleting an environment records its keys and budgets)
+  key; deleting an environment records its keys and budgets; a save that
+  keeps losing to other changes of the same environment is 409, send it
+  again), `docs/mcp.md` (which issuers a client's `PUT` refuses),
+  `docs/README.md`'s list of what isn't proven end to end (the e2e suite now
+  reads a quarantine's records too), and `docs/audit.md`'s last "not
+  recorded" bullet (a sync that keeps an old version because of a key's
+  limits: the apply's record now names the entry)
 
 **Interfaces:**
 
@@ -1578,16 +1605,16 @@ first setting without an event of its own.
 | `catalog_source.created`, `catalog_source.updated` | `add_source`, `update_source` | Kind, URL, ref, folder, username, `has_token`, `allow_private_network`; `secret_replaced` when a token is given |
 | `catalog_source.deleted` | `delete_source` | `details`: how many entries, MCP clients, agent credentials and tool grants went with it |
 | `catalog_source.synced` | `record_sync` | See below |
-| `catalog_source.applied` **+** | `apply_in`, for a source other than Git mode's | The commit applied before and after; `details`: how many entries were updated, removed and refused, and their paths through `listed` |
+| `catalog_source.applied` **+** | `apply_in`, for a source other than Git mode's | The commit applied before and after; `details`: how many entries were updated, removed and refused, and their paths, `listed_within` 1,024 bytes for each of the three |
 | `catalog.entry_owner_changed` **+** | `set_entry_owner` | The owner's ID and email, before and after |
 | `catalog.entry_quarantined`, `catalog.entry_quarantine_lifted` | `quarantine`, `lift_quarantine` | `details`: the reason, and the applied revision's commit and digest (null when none is applied); for a lifting, the reason it had |
 | `registry_credential.created`, `.updated`, `.deleted` | `set_registry_credential`, `delete_registry_credential` | Host and username. A `PUT` always gives the password, so it is always recorded |
 | `package_registry.created`, `.updated`, `.deleted` | `set_package_registries`: one row for each of `npm` and `python` that changed, by whether it was and is set | The URL |
-| `mcp_settings.updated` | `set_mcp_settings` | The hosts, through `listed`, and dynamic registration |
+| `mcp_settings.updated` | `set_mcp_settings` | The two host lists, `listed_within` 7,000 bytes each, and dynamic registration |
 | `mcp_client.set` **+**, `mcp_client.deleted` **+** | `set_admin_oauth_client`, `delete_admin_oauth_client` (when there was one) | The server; issuer and client ID |
 | `agent_credential.set` **+**, `agent_credential.deleted` **+** | `set_agent_credential`, `delete_agent_credential` | The entry; the header's name, never its value |
 | `git_mode.enabled` **+**, `git_mode.updated` **+**, `git_mode.disabled` **+** | `enable_git_mode` (off before, or on), `disable_git_mode` | URL, ref, folder, username, `has_token`, `allow_private_network`, GitHub API URL, who owns what it creates |
-| `git_mode.applied` | `record_sync`, for each commit applied | The commit before and after; `details`: how many files were applied and refused and how many environments are no longer in Git, and the names of the last two through `listed` |
+| `git_mode.applied` | `record_sync`, for each commit applied | The commit before and after; `details`: how many files were applied and refused and how many environments are no longer in Git, and the names of the last two (a refused file without one, its path), `listed_within` 1,536 bytes each |
 
 *Environments.*
 - `EnvironmentRecord` has every field of the spec and the owner. Its lists
@@ -1597,6 +1624,13 @@ first setting without an event of its own.
   characters each. `environment.access_changed`
   has the access groups in full, up to its 14 KiB, and a longer list says it
   was cut (`listed_within`).
+- `environment.updated` has `details.changed`, the names of the record's
+  fields that differ, and for models, entries and tools those added and those
+  removed, `listed_within` 512 bytes each: the six lists and the names fit
+  `details`. So a change past a list's cut, or past the 200th character of
+  the notice, still says what it was. A server with no list of tools is
+  `<server>: every tool`, so dropping the list doesn't look like allowing
+  less.
 - Whether anything changed is decided on the whole stored spec, the bound
   entries and the owner, never on the cut record. A save that changes only
   the access groups writes `environment.access_changed` alone; one that
@@ -1605,17 +1639,26 @@ first setting without an event of its own.
 - A save that changes nothing writes and announces nothing, so a new commit
   in Git mode has rows only for the environments it changed. A new
   `git_path` is stored but isn't a change to record.
-- **The lock.** `save_environment` locks the environment's row after the
+- **The lock.** `save_environment` locks the environment's row `for no key
+  update`, as its upsert does (`for update` would hold up new keys), after the
   owner's and the models', where its upsert locks it today, and reads
   `before` under it. If the owner it kept, or the entries it bound from,
-  changed since its first read, it answers Conflict ("try again"). If there
-  was no row, the insert never replaces one (`KEEP`), so an environment made
-  meanwhile is Conflict too, never an update recorded as a creation.
+  changed since its first read, or an environment was made meanwhile, that
+  try rolls back. `upsert_environment` and `apply_git_environment` then save
+  again from a fresh read, three tries in all, then Conflict ("try again"):
+  Git mode doesn't read a refused file again until the next commit.
+  `create_environment` never tries again: a taken name is Conflict. An insert
+  uses `KEEP`, so an update is never recorded as a creation.
 - `check_environment` (`Save::Check`) records nothing.
 
 *Deleting an environment* ends its keys and budgets by cascade.
-`delete_environment` first locks the row `for update`, which a key or budget
-being made for it waits for, and reads its keys and budgets. The same
+`delete_environment` locks the row `for update`, which a new key or a budget
+of the environment waits for, then every key of it `for update` in ID order,
+revoked ones too, which a key's budget, suspension and revocation wait for.
+It then sets `revoked_at` on the keys not yet revoked, as `offboard` does,
+since `KeyAbout::revoked` takes `after` from the stored row. Only then does
+it read those keys with `about_keys`, and the budgets, and delete the
+environment. The same
 transaction then writes `environment.deleted`, with its budgets (its own,
 those of a person in it and those of its keys) through `listed` in
 `details`, and one `key.revoked` or `agent_key.revoked`, reason
@@ -1626,11 +1669,12 @@ so they target the key's owner or agent (D377).
 *Sources.*
 - `update_source` locks the source, then reads it, checks the patch and
   merges it under that lock. This also ends the lost edit.
-- `catalog_source.synced` is written when a sync found new or updated
-  entries, or when the entries missing from it aren't those missing from
-  the last successful one: the commit, and how many are new, updated and
-  missing. A sync that found nothing new writes none, and neither does one
-  that failed: `GET …/syncs/latest` has its error.
+- `catalog_source.synced` is written only for a sync whose outcome is `ok`: a
+  source's first always, and another when it found new or updated entries, or
+  when its missing entries aren't those of the last sync whose outcome was
+  `ok`. It has the commit, and how many are new, updated and missing. An
+  `unchanged` sync's report is empty and is never compared; a failed sync has
+  its error in `GET …/syncs/latest`.
 - A first sync writes `catalog_source.synced` and `catalog_source.applied`.
   An apply is always recorded: it moves the applied commit. The actor is who
   asked for the sync or the apply, `system` for the scheduler.
@@ -1639,15 +1683,31 @@ so they target the key's owner or agent (D377).
 - `enable_git_mode` adds or updates its source and writes the `git_mode` row
   in one transaction, through inner functions that `add_source` and
   `update_source` share. Two first enables at once: the second is Conflict.
+- **Lock order**, which is offboarding's: `enable_git_mode` locks the actor
+  `for share`, then the source, then the `git_mode` row. `disable_git_mode`
+  locks the source first, then the environments, then the `git_mode` row,
+  where it reads `before`, and then deletes the source.
 - Its source has no `catalog_source.*` rows. Were a source route to reach
   it, a change is `git_mode.updated` and a deletion `git_mode.disabled`.
 - `git_mode.applied` commits with the sync's report, after the environments'
   own transactions: a sync that fails in between leaves their rows, which
-  are true, and the next one writes `git_mode.applied`.
+  are true, and the next one writes `git_mode.applied`, without the
+  environments that sync found gone from Git, whose paths are cleared
+  already.
+- The same commit applied again, after a `PUT` of the settings, is recorded
+  again, with the same commit before and after.
 
-*Settings.* `set_mcp_settings` and `set_package_registries` read, compare
+*Settings and credentials.* `set_mcp_settings`, `set_package_registries` and
+`set_registry_credential` read, compare
 and write in one transaction, under one advisory lock, since a setting never
-set has no row to lock.
+set has no row to lock. `set_agent_credential` locks its catalog entry `for
+no key update`, as `set_admin_oauth_client` does. Deletions take `before`
+from `delete … returning`.
+
+*An MCP client's issuer.* `put_client` refuses (400) an issuer with user
+info, a query or a fragment, as `api/git_mode.rs`'s `api_url` does: it would
+put a password in the audit, and RFC 8414 allows neither of the last two.
+The issuer is stored exactly as typed, since it is compared as text.
 
 *Routes that need care in the coverage table.* Git mode's proposal opens a
 pull request at GitHub and changes nothing here, so it writes none. Making an
@@ -1674,7 +1734,7 @@ before the server listens:
   would copy again what this version has recorded since.
 - It writes records only, so Task 15 sends no alert for them. Rows older
   than the retention go with their month (Task 12).
-- Known limit, for `docs/audit.md`: a quarantine made by a replica still on
+- Known limit, for `docs/audit.md`: a quarantine made or lifted by a replica still on
   the old version after the backfill isn't in the audit, only in the entry's
   `quarantine_history`.
 
@@ -1682,23 +1742,36 @@ before the server listens:
   - Store, `admin_changes.rs`: one test per event family for the row, its
     actor, target, `before` and `after`; and
     - `a_change_that_changes_nothing_writes_nothing` (a provider, a source,
-      an environment, both settings);
+      an environment, both settings, the same owner again for an entry and an
+      environment, a cloud identity given again, removing an MCP client that
+      isn't there);
     - `a_replaced_secret_is_recorded_though_nothing_else_changed` (a source
       token, a registry password, an MCP client secret, an agent
       credential, a provider key, Git mode's tokens);
     - `new_access_groups_have_a_row_of_their_own`, and
       `a_group_list_longer_than_the_environments_share_is_whole_there`;
-    - `the_largest_environment_fits_a_record`;
-    - `a_save_racing_a_save_records_the_right_before`, and
-      `an_environment_made_meanwhile_is_a_conflict`;
+    - `the_largest_environment_fits_a_record`, and
+      `a_change_past_a_lists_cut_names_what_changed` (a tool, and a tool list
+      dropped);
+    - `a_save_racing_a_save_records_the_right_before` (the test holds the
+      row's lock until the save waits on it, `wait_event_type = 'Lock'`, as
+      `tests/model_calls.rs` does);
+    - `an_environment_made_meanwhile_is_a_conflict_for_a_create_and_an_update_for_a_put`;
+    - `a_save_whose_owner_changed_meanwhile_keeps_the_new_owner` (by `PUT` and
+      by Git mode);
     - `two_edits_of_a_source_at_once_both_stay`;
     - `a_sync_that_finds_nothing_new_is_not_recorded`,
       `a_failed_sync_is_not_recorded`, `a_sync_is_one_record_with_counts`,
-      `a_first_sync_records_its_apply`, `an_apply_is_recorded`;
+      `a_first_sync_records_its_apply`, `an_apply_is_recorded`,
+      `an_entry_newly_missing_is_recorded_once`,
+      `the_largest_apply_keeps_its_counts` (a source's and Git mode's);
     - `an_entrys_new_owner_is_recorded`;
     - `git_mode_turns_on_whole_or_not_at_all`;
     - `deleting_an_environment_records_its_keys_and_budgets` (with a
-      suspended key, an expired one and an agent's);
+      suspended key, an expired one and an agent's; each key's `after` says
+      `revoked: true`), and `a_key_or_budget_made_meanwhile_is_recorded_too`
+      (a key, and a budget for a key, whose transactions are open when the
+      deletion starts);
     - `deleting_an_entry_keeps_its_quarantine_records` (the cascade on
       `catalog_quarantines` no longer loses history);
     - `the_backfill_runs_once_across_replicas`, and
@@ -1706,11 +1779,16 @@ before the server listens:
     - `no_secret_reaches_an_admin_record` for provider keys, source tokens,
       registry credentials, MCP client secrets, agent credentials and Git
       mode's tokens.
-  - Server: `a_commit_records_only_the_environments_it_changed`; a proposal
-    writes no row; `audit_coverage` with no `Audit::Pending`, and no
+  - Server: `a_commit_records_only_the_environments_it_changed` (and Git
+    mode's source has no `catalog_source.*` row);
+    `an_issuer_with_credentials_is_refused`; a proposal writes no row;
+    `git_mode()` in `tests/git_mode.rs` also waits for
+    `synced("environments", 1)`, so `git_mode.applied` can't land between
+    the counts `call()` compares; `audit_coverage` with no `Audit::Pending`, and no
     `Writer::Pending` under 11.
   - e2e `audit`: a quarantine and its lifting name the admin, the entry and
-    its revision.
+    its revision, and `install_settings` has `audit_quarantine_backfilled`,
+    which shows that `serve` runs the backfill.
 - [ ] **Step 2: Run** them. Expected: FAIL.
 - [ ] **Step 3: Implement** in this order, compiling after each: core and
   `change.rs`; providers and models; environments; sources, syncs and
@@ -2300,8 +2378,8 @@ Every item of the plans index's old row 6, and where it is built.
 
 ## Independent review
 
-When Task 17's Step 5 passes, a reviewer with a fresh context on Opus
-reviews the whole commit range of this plan: the code against this plan
+When Task 17's Step 5 passes, three reviewers and a judge with fresh
+contexts on Opus (the owner's rule at the top) review the whole commit range of this plan: the code against this plan
 and the design (9.1, 9.6, 9.11, 9.12, section 14's D349–D369 and
 D371–D378), and
 `docs/` and the README against the code as built. It looks hardest at:

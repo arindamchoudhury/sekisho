@@ -80,7 +80,7 @@ Global Constraints, Review Focus, test-first tasks and self-review.
   - Global Constraints' bookkeeping list includes "update `docs/` in the
     same task".
 - **An independent review when the plan is done.** Global Constraints say
-  that a reviewer with a fresh context, on the most capable model, reviews
+  that three reviewers and a judge (below), on the most capable model, review
   the plan's whole commit range before it is pushed: the code, and also
   `docs/` and the README against the code as built. For the docs it checks
   that every claim the range touched is true (statuses, error codes, fields,
@@ -90,6 +90,13 @@ Global Constraints, Review Focus, test-first tasks and self-review.
   and anchors resolve. Wrong docs are findings like wrong code, graded by
   their effect: docs that would lead to an insecure setup, a broken install
   or a wrong spend figure are Important.
+- **Every review uses a judge** (the owner's rule, 2026-12-26): of a task's
+  text, a built task and the whole plan. Three reviewers who don't see each
+  other's findings (plan and decisions; correctness; tests and docs), then a
+  judge with a fresh context who tries to disprove each finding in the code,
+  merges duplicates, grades by effect and lists what it rejected and why. A
+  finding needs a file and line or a failing case. The builder fixes what
+  was upheld and the judge checks the fixes. Put this in the plan's header.
 - End with an acceptance task that proves the design sections this plan owns,
   against a real agentgateway where traffic is involved. It also updates
   `docs/README.md`'s list of what isn't yet proven end to end, and the

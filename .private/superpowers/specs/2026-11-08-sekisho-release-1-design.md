@@ -2908,6 +2908,13 @@ migrations **(our call** on the libraries).
     and names its budgets. The quarantine history kept before plan 6 is
     copied once, at its original times, before the server listens (D177); it
     doesn't say which revision was quarantined.
+    An environment's record names the fields that changed and the models,
+    entries and tools added and removed, so a change past a list's cut still
+    shows. A save that loses a race to another change of the same
+    environment is tried again, three tries in all, before it answers 409,
+    so a Git mode commit isn't skipped. An MCP client's issuer with user
+    info, a query or a fragment is refused, since the audit would keep a
+    password in it for good.
 - Prompt and response contents are not recorded in release 1.
 - Admins browse and filter by user, environment, key, model, coding tool,
   server, tool and time, and export CSV or JSON. Users see their own
@@ -4406,8 +4413,9 @@ Each joins the later item it extends, so it shares that item's design work:
   when nothing changed, one per person for a group's changes, and through
   the writer for connectors, with a replaced secret always recorded, a
   sync only when it found something new, each apply, an environment's
-  access groups on their own, and the old quarantine history copied once
-  (D378); how the absolute session lifetime is
+  access groups on their own, what changed in an environment by name, and the
+  old quarantine history copied once; a save that loses a race is tried again
+  and an MCP client's issuer can't hold a password (D378); how the absolute session lifetime is
   built (D366); plan 6 is split into plan 6 and plan 6b (D367); the
   display currency's rate, rounding and labels (D368); the OTLP
   receiver's listeners, secret, limits and sampling (D369).

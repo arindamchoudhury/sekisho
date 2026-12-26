@@ -1248,3 +1248,12 @@ needed.
   groups could be cut from the record), and Git mode was turned on in two
   transactions. Task 10 rewritten, Task 11 matched, D378 extended (our
   call). No code changed.
+
+- **2026-12-26, reviews use a judge (the user's rule):** every review is
+  three independent Opus reviewers and a judge who tries to disprove their
+  findings, from plan 6's Task 10 on. Written into plan 6's header, the
+  `writing-sekisho-plans` skill and `CLAUDE.local.md`.
+
+- **2026-12-26, plan 6 Task 10's text judged:** the first review under the
+  judge rule. 23 findings became 13 upheld points (2 Important), all applied
+  to the text, D378 extended (our call). No code changed.
