@@ -4,11 +4,16 @@ use sekisho_core::audit::{AuditContext, Target};
 use sekisho_core::keys::{hash_secret, random_secret};
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::subject_token::SubjectKey;
+use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
-use crate::audit::change::{PackageRegistryRecord, SignInSettingsRecord, record_change};
-use crate::error::{FieldError, bad_column};
+use crate::audit::change::{
+    LegalHoldRecord, LogLevelRecord, PackageRegistryRecord, RetentionRecord, SignInSettingsRecord,
+    at, record_change,
+};
+use crate::error::{FieldError, bad_column, check};
 use crate::notify::{ChangeKind, notify};
 use crate::{Result, Store, StoreError};
 
@@ -17,8 +22,10 @@ const DEX_CLIENT_SECRET: &str = "dex_client_secret";
 
 /// `pg_advisory_xact_lock` key that changes to install-wide settings take, one
 /// at a time: the package registries, the MCP settings, how long sessions
-/// last and the container registries' credentials. One never set has no row to
-/// lock.
+/// last, the log level, how long records are kept, the legal hold and the
+/// container registries' credentials. One never set has no row to lock. Each
+/// deletion of old records takes it too, so that no hold is turned on while
+/// it runs.
 const SETTINGS_LOCK: i64 = 0x5e4b_a0d2;
 
 /// Holds every other change to install-wide settings until the transaction
@@ -192,6 +199,332 @@ impl Store {
         .await?;
         tx.commit().await?;
         Ok(())
+    }
+}
+
+/// One setting's value, on the caller's connection.
+async fn setting_in(conn: &mut PgConnection, name: &str) -> Result<Option<Vec<u8>>> {
+    Ok(
+        sqlx::query_scalar("select value from install_settings where name = $1")
+            .bind(name)
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
+/// Writes one setting's value, or deletes its row for `None`.
+async fn write_setting(
+    conn: &mut PgConnection,
+    name: &str,
+    value: Option<&[u8]>,
+    now: OffsetDateTime,
+) -> Result<()> {
+    let query = match value {
+        Some(value) => sqlx::query(
+            "insert into install_settings (name, value, updated_at) values ($1, $2, $3) \
+             on conflict (name) \
+             do update set value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(name)
+        .bind(value)
+        .bind(now),
+        None => sqlx::query("delete from install_settings where name = $1").bind(name),
+    };
+    query.execute(conn).await?;
+    Ok(())
+}
+
+/// The setting `name` as a record's target.
+fn setting_target(name: &str) -> Target {
+    Target {
+        kind: "setting",
+        id: None,
+        name: Some(name.to_owned()),
+    }
+}
+
+const LOG_LEVEL: &str = "log_level";
+
+/// How much Sekisho logs, from least to most (D354).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+impl LogLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LogLevel::Error => "error",
+            LogLevel::Warn => "warn",
+            LogLevel::Info => "info",
+            LogLevel::Debug => "debug",
+        }
+    }
+
+    /// Exactly one of the four words: a mistyped one must not pass for a
+    /// filter that hides everything.
+    pub fn parse(word: &str) -> Option<Self> {
+        [Self::Error, Self::Warn, Self::Info, Self::Debug]
+            .into_iter()
+            .find(|level| level.as_str() == word)
+    }
+}
+
+async fn log_level_in(conn: &mut PgConnection) -> Result<Option<LogLevel>> {
+    let Some(value) = setting_in(conn, LOG_LEVEL).await? else {
+        return Ok(None);
+    };
+    std::str::from_utf8(&value)
+        .ok()
+        .and_then(LogLevel::parse)
+        .map(Some)
+        .ok_or_else(|| bad_column(LOG_LEVEL, "not a level"))
+}
+
+impl Store {
+    /// The level an admin set, which wins over `SEKISHO_LOG` on every
+    /// replica; `None` when none is stored.
+    pub async fn log_level(&self) -> Result<Option<LogLevel>> {
+        let mut conn = self.pool.acquire().await?;
+        log_level_in(&mut conn).await
+    }
+
+    /// Sets it, or goes back to `SEKISHO_LOG` for `None`. The same again
+    /// isn't written or recorded.
+    pub async fn set_log_level(
+        &self,
+        level: Option<LogLevel>,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        lock_settings(&mut tx).await?;
+        let before = log_level_in(&mut tx).await?;
+        if before == level {
+            return Ok(());
+        }
+        let value = level.map(|level| level.as_str().as_bytes());
+        write_setting(&mut tx, LOG_LEVEL, value, now).await?;
+        record_change(
+            &mut tx,
+            ctx,
+            "audit.log_level_changed",
+            setting_target(LOG_LEVEL),
+            Some(&LogLevelRecord::new(before)),
+            Some(&LogLevelRecord::new(level)),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+const AUDIT_RETENTION: &str = "audit_retention";
+
+/// How many days each class of records is kept (D351): `security_days` for
+/// `audit_events`, `usage_days` for `model_calls` and `tool_calls`,
+/// `spend_days` for `spend_daily`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retention {
+    pub security_days: i64,
+    pub usage_days: i64,
+    pub spend_days: i64,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            security_days: 365,
+            usage_days: 90,
+            spend_days: 400,
+        }
+    }
+}
+
+impl Retention {
+    /// The fields out of bounds, each with what is wrong.
+    fn errors(&self) -> Vec<FieldError> {
+        // The 30 must stay far above `FALLBACK_MAX` (24 h, in
+        // `sekisho_hooks::ratelimit`): for that long after a model call, its
+        // charge can come again, and only the call's ID, which goes with the
+        // usage records, stops it from being charged twice.
+        [
+            ("security_days", self.security_days, 90, 3650),
+            ("usage_days", self.usage_days, 30, 730),
+            ("spend_days", self.spend_days, 90, 3650),
+        ]
+        .into_iter()
+        .filter(|(_, days, least, most)| !(least..=most).contains(&days))
+        .map(|(field, _, least, most)| {
+            FieldError::new(field, format!("must be from {least} to {most}"))
+        })
+        .collect()
+    }
+}
+
+/// Reads the setting on the caller's connection. A value that can't be read,
+/// or is out of bounds, is an error, so that nothing is deleted by it.
+pub(crate) async fn audit_retention_in(conn: &mut PgConnection) -> Result<Retention> {
+    let Some(value) = setting_in(conn, AUDIT_RETENTION).await? else {
+        return Ok(Retention::default());
+    };
+    serde_json::from_slice(&value)
+        .ok()
+        .filter(|days: &Retention| days.errors().is_empty())
+        .ok_or_else(|| bad_column(AUDIT_RETENTION, "not three numbers of days in bounds"))
+}
+
+impl Store {
+    pub async fn audit_retention(&self) -> Result<Retention> {
+        let mut conn = self.pool.acquire().await?;
+        audit_retention_in(&mut conn).await
+    }
+
+    /// Sets it from the next run of [`Store::apply_retention`] on. The same
+    /// again isn't written or recorded.
+    pub async fn set_audit_retention(
+        &self,
+        days: &Retention,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<()> {
+        check(days.errors())?;
+        let mut tx = self.pool.begin().await?;
+        lock_settings(&mut tx).await?;
+        let before = audit_retention_in(&mut tx).await?;
+        if before == *days {
+            return Ok(());
+        }
+        let value = json(AUDIT_RETENTION, days)?;
+        write_setting(&mut tx, AUDIT_RETENTION, Some(&value), now).await?;
+        record_change(
+            &mut tx,
+            ctx,
+            "audit.retention_changed",
+            setting_target(AUDIT_RETENTION),
+            Some(&RetentionRecord::from(&before)),
+            Some(&RetentionRecord::from(days)),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+/// `value` as it is stored.
+fn json<T: Serialize>(name: &str, value: &T) -> Result<Vec<u8>> {
+    serde_json::to_vec(value).map_err(|_| bad_column(name, "not JSON"))
+}
+
+const LEGAL_HOLD: &str = "legal_hold";
+
+/// The longest reason for a hold, in characters.
+const HOLD_REASON_MAX: usize = 500;
+
+/// While there is one, no old record is deleted (D351).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegalHold {
+    pub reason: String,
+    pub since: OffsetDateTime,
+}
+
+/// A [`LegalHold`] as its row holds it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredHold {
+    reason: String,
+    /// RFC 3339.
+    since: String,
+}
+
+/// Reads the hold on the caller's connection. It is on while its row is
+/// there; one that can't be read is an error, never "off".
+pub(crate) async fn legal_hold_in(conn: &mut PgConnection) -> Result<Option<LegalHold>> {
+    let Some(value) = setting_in(conn, LEGAL_HOLD).await? else {
+        return Ok(None);
+    };
+    let bad = || bad_column(LEGAL_HOLD, "not a reason and a time");
+    let stored: StoredHold = serde_json::from_slice(&value).map_err(|_| bad())?;
+    Ok(Some(LegalHold {
+        since: OffsetDateTime::parse(&stored.since, &Rfc3339).map_err(|_| bad())?,
+        reason: stored.reason,
+    }))
+}
+
+/// A reason as it is kept: trimmed, on one line and not too long.
+fn check_reason(reason: &str) -> Result<String> {
+    let reason = reason.trim();
+    let refuse = |why: String| Err(StoreError::Validation(vec![FieldError::new("reason", why)]));
+    if reason.is_empty() {
+        return refuse("say why the hold is on".to_owned());
+    }
+    if reason.chars().count() > HOLD_REASON_MAX {
+        return refuse(format!("use at most {HOLD_REASON_MAX} characters"));
+    }
+    if reason.chars().any(char::is_control) {
+        return refuse("must not contain control characters".to_owned());
+    }
+    Ok(reason.to_owned())
+}
+
+impl Store {
+    pub async fn legal_hold(&self) -> Result<Option<LegalHold>> {
+        let mut conn = self.pool.acquire().await?;
+        legal_hold_in(&mut conn).await
+    }
+
+    /// Turns the hold on for `reason`, or changes the reason of the one that
+    /// is on, which keeps its `since`; `None` turns it off. Returns the hold
+    /// as it is now. The same again isn't written or recorded.
+    ///
+    /// It waits for a deletion under way, so once this returns with a hold,
+    /// no record goes.
+    pub async fn set_legal_hold(
+        &self,
+        reason: Option<&str>,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> Result<Option<LegalHold>> {
+        let reason = reason.map(check_reason).transpose()?;
+        let mut tx = self.pool.begin().await?;
+        lock_settings(&mut tx).await?;
+        let before = legal_hold_in(&mut tx).await?;
+        let after = reason.map(|reason| LegalHold {
+            reason,
+            since: before.as_ref().map_or(now, |hold| hold.since),
+        });
+        if before == after {
+            return Ok(after);
+        }
+        let value = after
+            .as_ref()
+            .map(|hold| {
+                let stored = StoredHold {
+                    reason: hold.reason.clone(),
+                    since: at(hold.since),
+                };
+                json(LEGAL_HOLD, &stored)
+            })
+            .transpose()?;
+        write_setting(&mut tx, LEGAL_HOLD, value.as_deref(), now).await?;
+        record_change(
+            &mut tx,
+            ctx,
+            "audit.legal_hold_changed",
+            setting_target(LEGAL_HOLD),
+            Some(&LegalHoldRecord::from(before.as_ref())),
+            Some(&LegalHoldRecord::from(after.as_ref())),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(after)
     }
 }
 

@@ -24,21 +24,20 @@ use sekisho_outbound::install_crypto;
 use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
 use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
 use sekisho_server::app::{
-    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, MCP_UPKEEP_EVERY, PARTITION_UPKEEP_EVERY,
-    SESSION_END_EVERY, register_with_dex, service, start_mcp_upkeep, start_partition_upkeep,
-    start_publisher, start_session_ends, start_sign_in_upkeep, start_tool_probes,
+    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, LOG_LEVEL_EVERY, MCP_UPKEEP_EVERY,
+    PARTITION_UPKEEP_EVERY, RETENTION_EVERY, SESSION_END_EVERY, register_with_dex, service,
+    start_log_level, start_mcp_upkeep, start_partition_upkeep, start_publisher, start_retention,
+    start_session_ends, start_sign_in_upkeep, start_tool_probes,
 };
 use sekisho_server::catalog::sync::start_scheduler;
 use sekisho_server::config::ServerConfig;
+use sekisho_server::log::{self, LogHandle};
 use sekisho_store::audit::{AuditWriter, QUEUE_CAPACITY};
 use sekisho_store::{Store, StoreOptions};
 use time::OffsetDateTime;
 use tokio::net::TcpStream;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::TcpListenerStream;
-use tracing_subscriber::filter::Targets;
-use tracing_subscriber::layer::SubscriberExt as _;
-use tracing_subscriber::util::SubscriberInitExt as _;
 
 #[derive(Parser)]
 #[command(name = "sekisho", version, about = "Control plane for coding agents")]
@@ -851,28 +850,21 @@ async fn agents(command: AgentsCommand) -> Result<(), sekisho_cli::output::CliEr
     }
 }
 
-/// Logs at `info`. The e2e build also shows the hook's `debug` line about
-/// each request's client, which its tests read.
-fn init_logs() {
-    let levels = Targets::new().with_default(tracing::Level::INFO);
-    #[cfg(feature = "e2e")]
-    let levels = levels.with_target(sekisho_hooks::context::LOG_TARGET, tracing::Level::DEBUG);
-    // The filter is the whole subscriber's, not the output layer's: a
-    // per-layer filter (`with_filter`) lost some of the hook's lines in the
-    // e2e stack.
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer())
-        .with(levels)
-        .init();
-}
-
 async fn run_service(command: Command) -> ExitCode {
-    init_logs();
+    let level = std::env::var_os("SEKISHO_LOG").map(|value| value.to_string_lossy().into_owned());
+    let log = match log::init(level.as_deref()) {
+        Ok(log) => log,
+        Err(error) => {
+            // There is no log yet.
+            eprintln!("error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     // rustls' crypto for what Sekisho fetches itself: ring, not aws-lc-rs
     // (D178).
     install_crypto();
     let result = match command {
-        Command::Serve => serve().await,
+        Command::Serve => serve(log).await,
         Command::Migrate => migrate().await,
         Command::AdminLink { email } => admin_link(&email).await,
         Command::GatewayAgent {
@@ -903,7 +895,7 @@ async fn run_service(command: Command) -> ExitCode {
     }
 }
 
-async fn serve() -> anyhow::Result<()> {
+async fn serve(log: LogHandle) -> anyhow::Result<()> {
     let mut config = ServerConfig::from_env()?;
     let store = Store::connect(
         &config.database_url,
@@ -913,6 +905,7 @@ async fn serve() -> anyhow::Result<()> {
     )
     .await
     .context("connecting to SEKISHO_DATABASE_URL")?;
+    start_log_level(store.clone(), log, LOG_LEVEL_EVERY);
     // An A2A agent at Sekisho's own address has no interface (D265).
     let store = store.with_own_addresses(sekisho_server::app::own_addresses(&config.settings));
 
@@ -929,6 +922,7 @@ async fn serve() -> anyhow::Result<()> {
         .await
         .context("recording earlier quarantines in the audit")?;
     start_partition_upkeep(store.clone(), PARTITION_UPKEEP_EVERY);
+    start_retention(store.clone(), RETENTION_EVERY);
     let (audit, audit_task) = AuditWriter::start(store.clone(), QUEUE_CAPACITY);
 
     // A key signs from the start, before any replica answers a sign-in.

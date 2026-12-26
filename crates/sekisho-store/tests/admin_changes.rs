@@ -28,9 +28,10 @@ use sekisho_core::secret_box::SecretBox;
 use sekisho_core::window::{BudgetWindow, WindowKind};
 use sekisho_store::{
     AdminVia, Agent, BudgetScope, Confirmation, ConnectionKey, EntryKey, EnvironmentSpec,
-    FoundEntry, GitModeSettings, IssuedBy, LimitsSpec, McpSettings, NewBudget, NewConnection,
-    NewModel, NewProvider, NewSource, PackageRegistries, ProviderCredential, ProviderOptions,
-    ProviderUpdate, SourcePatch, Store, StoreError, SyncFound, SyncOutcome, SyncRecord, ToolDef,
+    FoundEntry, GitModeSettings, IssuedBy, LimitsSpec, LogLevel, McpSettings, NewBudget,
+    NewConnection, NewModel, NewProvider, NewSource, PackageRegistries, ProviderCredential,
+    ProviderOptions, ProviderUpdate, Retention, SourcePatch, Store, StoreError, SyncFound,
+    SyncOutcome, SyncRecord, ToolDef,
 };
 use sekisho_testkit::TestStore;
 use sekisho_testkit::audit::{AuditRow, of, rows, rows_but_sessions};
@@ -3392,6 +3393,144 @@ async fn a_new_session_limit_is_recorded() {
     }
     assert_eq!(w.store.session_lifetime_hours().await.unwrap(), 1);
     assert_eq!(of(w.store.pool(), "setting.changed").await.len(), 3);
+}
+
+/// The one row of `event` since the last look, about the setting `name`: its
+/// states.
+async fn setting_change(w: &World, event: &str, name: &str, seen: &mut usize) -> (Value, Value) {
+    let rows = of(w.store.pool(), event).await;
+    *seen += 1;
+    assert_eq!(rows.len(), *seen, "{event}: {rows:#?}");
+    let row = rows.last().unwrap();
+    acted(row, "person", Some(w.admin));
+    assert_eq!(row.target_kind.as_deref(), Some("setting"));
+    assert_eq!(row.target_id, None);
+    assert_eq!(row.target_name.as_deref(), Some(name));
+    assert_eq!(row.detail(), json!({}));
+    (row.before.clone().unwrap(), row.after.clone().unwrap())
+}
+
+#[tokio::test]
+async fn the_log_level_retention_and_hold_are_recorded() {
+    let w = world().await;
+
+    // The log level: null while none is stored.
+    let (event, name) = ("audit.log_level_changed", "log_level");
+    let mut seen = 0;
+    let mut before = Value::Null;
+    for level in [Some(LogLevel::Debug), Some(LogLevel::Error), None] {
+        for _ in 0..2 {
+            // The second time it is the same value.
+            w.store
+                .set_log_level(level, now(), &w.admins)
+                .await
+                .unwrap();
+        }
+        assert_eq!(w.store.log_level().await.unwrap(), level);
+        let after = json!(level.map(LogLevel::as_str));
+        let states = setting_change(&w, event, name, &mut seen).await;
+        let state = |level: &Value| json!({ "log_level": level });
+        assert_eq!(states, (state(&before), state(&after)));
+        before = after;
+    }
+
+    // The days: the defaults before the first change.
+    let (event, name) = ("audit.retention_changed", "audit_retention");
+    let mut seen = 0;
+    let days = |security_days, usage_days, spend_days| Retention {
+        security_days,
+        usage_days,
+        spend_days,
+    };
+    let shown = |d: &Retention| {
+        json!({
+            "security_days": d.security_days, "usage_days": d.usage_days,
+            "spend_days": d.spend_days,
+        })
+    };
+    let mut before = days(365, 90, 400);
+    assert_eq!(w.store.audit_retention().await.unwrap(), before);
+    // What is in use already is no change, stored or not.
+    let defaults = before;
+    w.store
+        .set_audit_retention(&defaults, now(), &w.admins)
+        .await
+        .unwrap();
+    for after in [days(90, 30, 3650), days(3650, 730, 90)] {
+        for _ in 0..2 {
+            w.store
+                .set_audit_retention(&after, now(), &w.admins)
+                .await
+                .unwrap();
+        }
+        assert_eq!(w.store.audit_retention().await.unwrap(), after);
+        let states = setting_change(&w, event, name, &mut seen).await;
+        assert_eq!(states, (shown(&before), shown(&after)));
+        before = after;
+    }
+    let answer = w
+        .store
+        .set_audit_retention(&days(89, 731, 0), now(), &w.admins)
+        .await;
+    let Err(StoreError::Validation(fields)) = answer else {
+        panic!("{answer:?}");
+    };
+    let fields: Vec<&str> = fields.iter().map(|f| f.field.as_str()).collect();
+    assert_eq!(fields, ["security_days", "usage_days", "spend_days"]);
+    assert_eq!(w.store.audit_retention().await.unwrap(), before);
+
+    // The hold: another reason keeps when it began.
+    let (event, name) = ("audit.legal_hold_changed", "legal_hold");
+    let mut seen = 0;
+    let off = json!({ "on": false, "reason": null, "since": null });
+    let since = now();
+    let on = |reason: &str| {
+        let since = since.format(&Rfc3339).unwrap();
+        json!({ "on": true, "reason": reason, "since": since })
+    };
+    assert_eq!(w.store.legal_hold().await.unwrap(), None);
+    // Turned off while it is off: nothing.
+    let hold = w.store.set_legal_hold(None, since, &w.admins).await;
+    assert_eq!(hold.unwrap(), None);
+    let mut before = off.clone();
+    for (reason, after) in [
+        (Some("case 12"), on("case 12")),
+        (Some("  case 13 "), on("case 13")),
+        (None, off.clone()),
+    ] {
+        for later in 0..2 {
+            let at = since + Duration::minutes(seen as i64 + later);
+            let hold = w.store.set_legal_hold(reason, at, &w.admins).await.unwrap();
+            assert_eq!(hold, w.store.legal_hold().await.unwrap());
+            let held = hold.map(|h| (h.reason, h.since));
+            let expected = reason.map(|r| (r.trim().to_owned(), since));
+            assert_eq!(held, expected);
+        }
+        let states = setting_change(&w, event, name, &mut seen).await;
+        assert_eq!(states, (before, after.clone()));
+        before = after;
+    }
+    let too_long = "x".repeat(501);
+    for refused in ["", " \t ", "two\nlines", too_long.as_str()] {
+        let answer = w
+            .store
+            .set_legal_hold(Some(refused), now(), &w.admins)
+            .await;
+        let Err(StoreError::Validation(fields)) = answer else {
+            panic!("{refused:?}: {answer:?}");
+        };
+        assert_eq!((fields.len(), fields[0].field.as_str()), (1, "reason"));
+    }
+    let longest = "é".repeat(500);
+    // After the changes above, whose times are minutes ahead.
+    let later = since + Duration::hours(1);
+    let hold = w
+        .store
+        .set_legal_hold(Some(&longest), later, &w.admins)
+        .await;
+    assert_eq!(hold.unwrap().unwrap().reason, longest);
+    let states = setting_change(&w, event, name, &mut seen).await;
+    assert_eq!(states.1["reason"], longest);
 }
 
 fn client(issuer: &str, id: &str) -> Option<Value> {

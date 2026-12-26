@@ -36,6 +36,7 @@ use crate::audit::record;
 use crate::budgets::{Budget, BudgetScope};
 use crate::catalog::{EntryKey, Source};
 use crate::environments::{EnvEntry, Environment};
+use crate::install::{LegalHold, LogLevel, Retention};
 use crate::key_limits::LimitsView;
 use crate::keys::EnvKey;
 use crate::models::Model;
@@ -747,6 +748,56 @@ impl From<&McpSettings> for McpSettingsRecord {
 #[derive(Clone, Debug, Serialize)]
 pub struct SignInSettingsRecord {
     pub session_lifetime_hours: i64,
+}
+
+/// The log level an admin set; null when none is stored.
+#[derive(Clone, Debug, Serialize)]
+pub struct LogLevelRecord {
+    log_level: Option<&'static str>,
+}
+
+impl LogLevelRecord {
+    pub(crate) fn new(level: Option<LogLevel>) -> Self {
+        Self {
+            log_level: level.map(LogLevel::as_str),
+        }
+    }
+}
+
+/// How many days each class of records is kept.
+#[derive(Clone, Debug, Serialize)]
+pub struct RetentionRecord {
+    security_days: i64,
+    usage_days: i64,
+    spend_days: i64,
+}
+
+impl From<&Retention> for RetentionRecord {
+    fn from(days: &Retention) -> Self {
+        Self {
+            security_days: days.security_days,
+            usage_days: days.usage_days,
+            spend_days: days.spend_days,
+        }
+    }
+}
+
+/// The legal hold, and why and since when it is on.
+#[derive(Clone, Debug, Serialize)]
+pub struct LegalHoldRecord {
+    on: bool,
+    reason: Option<String>,
+    since: Option<String>,
+}
+
+impl From<Option<&LegalHold>> for LegalHoldRecord {
+    fn from(hold: Option<&LegalHold>) -> Self {
+        Self {
+            on: hold.is_some(),
+            reason: hold.map(|hold| hold.reason.clone()),
+            since: hold.map(|hold| at(hold.since)),
+        }
+    }
 }
 
 /// The OAuth client an admin gave for an MCP server, without its secret.

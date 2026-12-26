@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use sekisho_core::money::MicroUsd;
+use sekisho_server::app::{RETENTION_EVERY, start_retention};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -1721,6 +1722,213 @@ async fn admins_read_and_replace_the_sign_in_settings() {
     assert_eq!(rows[0].credential_kind.as_deref(), Some("session"));
     let states = (&rows[0].before, &rows[0].after);
     assert_eq!(states, (&Some(hours(168)), &Some(hours(1))));
+}
+
+/// `path` is only for admins, to read as to change.
+async fn assert_only_for_admins(app: &TestApp, path: &str, body: Value) {
+    let (_, developer) = app.sign_in("dev@example.com", &["eng"]).await;
+    for (method, body) in [("GET", None), ("PUT", Some(body))] {
+        let r = app.by(&developer, method, path, body.clone()).await;
+        assert_eq!(r.status, 403, "{method}: {}", r.text);
+        let r = app.call(method, path, None, body).await;
+        assert_eq!(r.status, 401, "{method}: {}", r.text);
+    }
+}
+
+async fn assert_bad_requests(app: &TestApp, path: &str, bodies: &[Value]) {
+    for body in bodies {
+        let r = app.admin("PUT", path, Some(body.clone())).await;
+        assert_eq!(
+            (r.status, &r.body["error"]),
+            (400, &json!("bad_request")),
+            "{body}: {}",
+            r.text
+        );
+    }
+}
+
+/// `body` is refused with 422 on `field` alone.
+async fn assert_field_refused(app: &TestApp, path: &str, body: Value, field: &str) {
+    let r = app.admin("PUT", path, Some(body.clone())).await;
+    assert_eq!(r.status, 422, "{body}: {}", r.text);
+    assert_eq!(r.body["fields"].as_array().unwrap().len(), 1, "{}", r.text);
+    assert_eq!(r.body["fields"][0]["field"], field, "{body}");
+}
+
+#[tokio::test]
+async fn admins_read_and_replace_the_log_level() {
+    let app = common::app().await;
+    let path = "/api/v1/log-level";
+    let level = |level: Option<&str>| json!({ "log_level": level });
+    let r = app.admin("GET", path, None).await;
+    assert_eq!((r.status, &r.body), (200, &level(None)), "{}", r.text);
+    for word in ["error", "warn", "info", "debug"] {
+        let r = app.admin("PUT", path, Some(level(Some(word)))).await;
+        assert_eq!((r.status, &r.body), (200, &level(Some(word))), "{}", r.text);
+        assert_eq!(app.admin("GET", path, None).await.body, level(Some(word)));
+    }
+    for word in ["inof", "off", "trace", "", "sekisho=debug", "DEBUG"] {
+        assert_field_refused(&app, path, level(Some(word)), "log_level").await;
+    }
+    let bad = [
+        json!({}),
+        json!({ "log_level": 1 }),
+        json!({ "log_level": "info", "for_minutes": 5 }),
+    ];
+    assert_bad_requests(&app, path, &bad).await;
+    assert_eq!(
+        app.admin("GET", path, None).await.body,
+        level(Some("debug"))
+    );
+    let r = app.admin("PUT", path, Some(level(None))).await;
+    assert_eq!((r.status, &r.body), (200, &level(None)), "{}", r.text);
+    assert_eq!(app.admin("GET", path, None).await.body, level(None));
+    assert_only_for_admins(&app, path, level(Some("info"))).await;
+
+    let rows = app.events("audit.log_level_changed").await;
+    assert_eq!(rows.len(), 5, "{rows:#?}");
+    assert_eq!(rows[0].actor_id, Some(app.owner));
+    let states = (&rows[0].before, &rows[0].after);
+    assert_eq!(states, (&Some(level(None)), &Some(level(Some("error")))));
+}
+
+#[tokio::test]
+async fn admins_read_and_replace_the_audit_retention() {
+    let app = common::app().await;
+    let path = "/api/v1/audit-retention";
+    let days = |security: i64, usage: i64, spend: i64| json!({ "security_days": security, "usage_days": usage, "spend_days": spend });
+    let r = app.admin("GET", path, None).await;
+    assert_eq!(
+        (r.status, &r.body),
+        (200, &days(365, 90, 400)),
+        "{}",
+        r.text
+    );
+    for body in [days(90, 30, 90), days(3650, 730, 3650)] {
+        let r = app.admin("PUT", path, Some(body.clone())).await;
+        assert_eq!((r.status, &r.body), (200, &body), "{}", r.text);
+        assert_eq!(app.admin("GET", path, None).await.body, body);
+    }
+    for (body, field) in [
+        (days(89, 90, 400), "security_days"),
+        (days(3651, 90, 400), "security_days"),
+        (days(365, 29, 400), "usage_days"),
+        (days(365, 731, 400), "usage_days"),
+        (days(365, 90, 89), "spend_days"),
+        (days(365, 90, 3651), "spend_days"),
+    ] {
+        assert_field_refused(&app, path, body, field).await;
+    }
+    let mut unknown = days(365, 90, 400);
+    unknown["traces_days"] = json!(14);
+    let bad = [
+        json!({}),
+        json!({ "security_days": 365, "usage_days": 90 }),
+        json!({ "security_days": 365, "usage_days": 90, "spend_days": null }),
+        json!({ "security_days": 365, "usage_days": 90.5, "spend_days": 400 }),
+        json!({ "security_days": "365", "usage_days": 90, "spend_days": 400 }),
+        unknown,
+    ];
+    assert_bad_requests(&app, path, &bad).await;
+    let last = days(3650, 730, 3650);
+    assert_eq!(app.admin("GET", path, None).await.body, last);
+    assert_only_for_admins(&app, path, days(365, 90, 400)).await;
+
+    let rows = app.events("audit.retention_changed").await;
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert_eq!(rows[0].actor_id, Some(app.owner));
+    assert_eq!(rows[0].before, Some(days(365, 90, 400)));
+    assert_eq!(rows[1].after, Some(last));
+}
+
+#[tokio::test]
+async fn admins_read_and_replace_the_legal_hold() {
+    let app = common::app().await;
+    let path = "/api/v1/legal-hold";
+    let off = json!({ "on": false, "reason": null, "since": null });
+    let r = app.admin("GET", path, None).await;
+    assert_eq!((r.status, &r.body), (200, &off), "{}", r.text);
+
+    let on = |reason: &str| json!({ "on": true, "reason": reason });
+    let r = app.admin("PUT", path, Some(on(" case 12 "))).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.body["reason"], "case 12");
+    let since = r.body["since"].clone();
+    assert!(since.is_string(), "{}", r.text);
+    assert_eq!(app.admin("GET", path, None).await.body, r.body);
+    // Another reason, the same hold.
+    let r = app.admin("PUT", path, Some(on("case 13"))).await;
+    let held = json!({ "on": true, "reason": "case 13", "since": since });
+    assert_eq!((r.status, &r.body), (200, &held), "{}", r.text);
+
+    // Another setting saved meanwhile leaves the hold on.
+    let level = json!({ "log_level": "warn" });
+    let r = app.admin("PUT", "/api/v1/log-level", Some(level)).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(app.admin("GET", path, None).await.body, held);
+
+    let long = "x".repeat(501);
+    for body in [
+        json!({ "on": true }),
+        json!({ "on": true, "reason": null }),
+        on(""),
+        on("   "),
+        on(&long),
+        on("two\nlines"),
+        json!({ "on": false, "reason": "case 13" }),
+    ] {
+        assert_field_refused(&app, path, body, "reason").await;
+    }
+    let bad = [
+        json!({}),
+        json!({ "reason": "case 13" }),
+        json!({ "on": null, "reason": "case 13" }),
+        json!({ "on": "true", "reason": "case 13" }),
+        json!({ "on": true, "reason": 13 }),
+        held.clone(),
+    ];
+    assert_bad_requests(&app, path, &bad).await;
+    assert_eq!(app.admin("GET", path, None).await.body, held);
+    assert_only_for_admins(&app, path, json!({ "on": false })).await;
+
+    let r = app.admin("PUT", path, Some(json!({ "on": false }))).await;
+    assert_eq!((r.status, &r.body), (200, &off), "{}", r.text);
+    assert_eq!(app.admin("GET", path, None).await.body, off);
+
+    let rows = app.events("audit.legal_hold_changed").await;
+    assert_eq!(rows.len(), 3, "{rows:#?}");
+    assert_eq!(rows[0].actor_id, Some(app.owner));
+    assert_eq!(rows[0].before, Some(off.clone()));
+    assert_eq!((&rows[2].before, &rows[2].after), (&Some(held), &Some(off)));
+}
+
+#[tokio::test]
+async fn old_records_go_by_themselves() {
+    let app = common::app().await;
+    let store = (*app.store).clone();
+    let month = time::macros::datetime!(2024-02-10 12:00 UTC);
+    store.ensure_partition_for(month).await.unwrap();
+    let is_there = async || {
+        let sql = "select to_regclass('audit_events_y2024m02') is not null";
+        let there: bool = sqlx::query_scalar(sql)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+        there
+    };
+    // Not as the server starts: an admin may have a hold to turn on first.
+    let hourly = start_retention(store.clone(), RETENTION_EVERY);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(is_there().await);
+    hourly.abort();
+
+    let often = start_retention(store, Duration::from_millis(50));
+    let started = Instant::now();
+    while is_there().await {
+        assert!(started.elapsed() < Duration::from_secs(10), "still there");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    often.abort();
 }
 
 #[tokio::test]

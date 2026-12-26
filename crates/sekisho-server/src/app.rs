@@ -34,6 +34,7 @@ use tokio_stream::StreamExt;
 use url::Url;
 
 use crate::catalog::CatalogSettings;
+use crate::log::LogHandle;
 
 /// What the server needs besides the store and the encryption key.
 #[derive(Clone)]
@@ -385,6 +386,65 @@ pub fn start_partition_upkeep(store: sekisho_store::Store, every: Duration) -> J
                 .await
             {
                 tracing::error!(%error, "making the audit partitions failed");
+            }
+        }
+    })
+}
+
+/// How often what is too old is deleted (D351).
+pub const RETENTION_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// Deletes the records whose time is over, `every` so often, in a task of its
+/// own. The first run comes one `every` after the start, so that an admin who
+/// restored an old backup can turn a legal hold on first. A failure is logged
+/// and tried again at the next tick.
+pub fn start_retention(store: Store, every: Duration) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(every);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        timer.tick().await;
+        loop {
+            timer.tick().await;
+            if let Err(error) = apply_retention(&store).await {
+                tracing::error!(%error, "deleting old records failed");
+            }
+        }
+    })
+}
+
+async fn apply_retention(store: &Store) -> Result<(), StoreError> {
+    let now = store.database_time().await?;
+    let report = store.apply_retention(now).await?;
+    if report.ids > 0 {
+        tracing::info!(
+            ids = report.ids,
+            "deleted the request IDs of old model calls"
+        );
+    }
+    if !report.busy.is_empty() {
+        tracing::warn!(
+            tables = ?report.busy,
+            "old records stay for now: their tables were in use"
+        );
+    }
+    Ok(())
+}
+
+/// How often the log level an admin set is read, and so how soon every
+/// replica follows (D354).
+pub const LOG_LEVEL_EVERY: Duration = Duration::from_secs(10);
+
+/// Logs at the level an admin set, at once and then as it changes, in a task
+/// of its own. A level that can't be read leaves the one in use.
+pub fn start_log_level(store: Store, handle: LogHandle, every: Duration) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(every);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            timer.tick().await;
+            match store.log_level().await {
+                Ok(level) => handle.apply(level),
+                Err(error) => tracing::error!(%error, "reading the log level failed"),
             }
         }
     })

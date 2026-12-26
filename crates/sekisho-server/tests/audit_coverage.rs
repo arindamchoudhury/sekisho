@@ -135,7 +135,7 @@ fn every_event_has_a_writer() {
         let count = writers.get_mut(event);
         let count = count.unwrap_or_else(|| panic!("{event} is no event"));
         if let Writer::Pending(task) = writer {
-            assert!((12..=17).contains(task), "{event}: task {task}");
+            assert!((13..=17).contains(task), "{event}: task {task}");
             assert_eq!(*count, 0, "{event} is pending, and a route writes it");
         }
         *count += 1;

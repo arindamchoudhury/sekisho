@@ -68,7 +68,10 @@ lifting; the [records of
 refusals](audit.md), read from a running stack's database only
 for a revoked key and another environment's key on the model route and a
 scope beyond its cap (the
-rest inside Sekisho's tests), with no way to read them yet; and
+rest inside Sekisho's tests), with no way to read them yet; a [log
+level](running.md#logs) set by an admin, the [deletion of old
+records](audit.md#how-long-records-are-kept) and the [legal
+hold](audit.md#legal-hold) (each proven inside Sekisho only); and
 exchanging a Kubernetes service account's token for an agent's, which doesn't
 exist yet.
 The end-to-end tests send every request through agentgateway to a mock
@@ -86,7 +89,7 @@ documentation.
 | Page | What it covers |
 |---|---|
 | [Running Sekisho](running.md) | The `sekisho` binary's commands, its settings, and what it needs from PostgreSQL, Dex and agentgateway |
-| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, and what is kept of model, MCP and agent calls |
+| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, what is kept of model, MCP and agent calls, how long all of it is kept, and the legal hold |
 | [The API](api.md) | Who may call what, JSON conventions, error answers, and every route |
 | [Providers and models](providers-and-models.md) | Model providers, their credentials, OpenAI-compatible hosts and presets, models and their prices |
 | [Environments and keys](environments-and-keys.md) | Environments, who may use them, their catalog entries and toolkits, default models, labels, YAML, what machines read to install one, and environment keys |

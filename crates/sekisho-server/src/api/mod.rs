@@ -10,6 +10,7 @@
 mod agent_grants;
 mod agent_keys;
 mod agents;
+mod audit_settings;
 pub mod audited;
 mod budgets;
 mod catalog_entries;
@@ -194,6 +195,18 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(
             "/api/v1/sign-in-settings",
             get(sign_in_settings::get).put(sign_in_settings::put),
+        )
+        .route(
+            "/api/v1/log-level",
+            get(audit_settings::get_log_level).put(audit_settings::put_log_level),
+        )
+        .route(
+            "/api/v1/audit-retention",
+            get(audit_settings::get_audit_retention).put(audit_settings::put_audit_retention),
+        )
+        .route(
+            "/api/v1/legal-hold",
+            get(audit_settings::get_legal_hold).put(audit_settings::put_legal_hold),
         )
         .route(
             "/api/v1/mcp-settings",

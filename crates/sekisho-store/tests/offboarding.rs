@@ -1,6 +1,6 @@
 //! Offboarding and agents (D336): the keys a person made for agents are
 //! revoked, and who else holds Run and Manage on each of their agents is
-//! said.
+//! said. The person's records stay as they are (D351).
 
 mod common;
 
@@ -291,4 +291,64 @@ async fn an_agent_with_no_one_else_is_left_with_admins() {
             },
         ]
     );
+}
+
+/// Nothing about the person goes or changes in the audit, the calls or the
+/// daily totals: the copied name stays.
+#[tokio::test]
+async fn offboarding_keeps_the_persons_records() {
+    let (store, _sb) = common::store().await;
+    let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+    let at = now();
+    for sql in [
+        "insert into audit_events (occurred_at, schema_version, event, outcome, actor_kind, \
+         actor_id, actor_name, first_seen, last_seen) \
+         values ($1, 1, 'key.created', 'success', 'person', $2, 'ada@example.com', $1, $1)",
+        "insert into tool_calls (occurred_at, schema_version, kind, actor_kind, actor_id, \
+         actor_name, environment_id, environment_name, outcome) \
+         values ($1, 1, 'mcp', 'person', $2, 'ada@example.com', gen_random_uuid(), 'team', \
+         'success')",
+        "insert into model_calls (occurred_at, schema_version, request_id, actor_kind, actor_id, \
+         actor_name, environment_id, environment_name, labels, provider, model, input_tokens, \
+         output_tokens, priced_by, estimated, tool_name) \
+         values ($1, 1, 'r1', 'person', $2, 'ada@example.com', gen_random_uuid(), 'team', '{}', \
+         'p', 'm', 1, 1, 'unpriced', false, 'claude-code')",
+        "insert into spend_daily (day, payer_id, payer_name, environment_id, key_id, model, \
+         tool_name, labels_sha256, labels, environment_name, calls, input_tokens, output_tokens) \
+         values (($1 at time zone 'UTC')::date, $2, 'ada@example.com', gen_random_uuid(), '', \
+         'm', 'claude-code', sha256(''), '{}', 'team', 1, 1, 1)",
+    ] {
+        sqlx::query(sql)
+            .bind(at)
+            .bind(ada)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    let hers = async || {
+        let mut found = Vec::new();
+        for (table, who) in [
+            ("audit_events", "actor_id"),
+            ("tool_calls", "actor_id"),
+            ("model_calls", "actor_id"),
+            ("spend_daily", "payer_id"),
+        ] {
+            let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "select to_jsonb(t)::text from {table} t where {who} = $1 order by 1"
+            )))
+            .bind(ada)
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+            assert!(rows.iter().any(|row| row.contains("ada@example.com")));
+            found.push((table, rows));
+        }
+        found
+    };
+    let before = hers().await;
+    store
+        .offboard(&ada, None, at, &AuditContext::system())
+        .await
+        .unwrap();
+    assert_eq!(hers().await, before);
 }

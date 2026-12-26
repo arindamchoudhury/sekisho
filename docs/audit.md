@@ -8,15 +8,17 @@ Not every refusal is recorded: [What isn't recorded](#what-isnt-recorded)
 lists those that aren't. Each model call it lets through is recorded too, in
 another form ([Model calls](#model-calls)), and so is each call to an MCP
 server's tool or to an agent ([MCP and agent calls](#mcp-and-agent-calls)).
-The records are stored in PostgreSQL. **There is no
-command, API or page to read them yet**, and Sekisho doesn't delete them.
+The records are stored in PostgreSQL. **There is no command, API or page to
+read them yet.** Sekisho [deletes them when they are old
+enough](#how-long-records-are-kept).
 
 No record, and no `audit` line in the server's log, holds a token, a key's
 secret, a cookie, a prompt, an answer, or a tool's arguments or result. agentgateway's
 log is its own: at its `TRACE` level it writes whole requests, query
 included, so a token can appear there. A record can't be changed or deleted
 in place: its tables are append-only, and the database refuses `UPDATE`,
-`DELETE` and `TRUNCATE` on them.
+`DELETE` and `TRUNCATE` on them. The only way a record leaves is with its
+whole month.
 
 ## What is recorded
 
@@ -31,6 +33,7 @@ in place: its tables are append-only, and the database refuses `UPDATE`,
 | `tool_probe.failed` | A [probe](agents.md#what-an-agent-may-call) of an MCP server's tools fails. It names the server, and one word says why: `sign_in`, `unreachable`, `too_many_pages`, `too_many_tools`, `unreadable`, `invalid_header`, `not_kept` or `entry_unreadable` | |
 | `audit.started` | A `serve` replica starts, with its version and an ID for this run | |
 | `audit.records_lost` | Records were lost ([below](#when-records-are-lost)), with how many | |
+| `audit.retention_applied` | Sekisho deletes [records that are old enough](#how-long-records-are-kept): one record for each month of a table, with the month and the days that were set, and one for the daily totals, with the day before which they went, the days and how many rows. It is saved with the deletion, or neither is. The target is the table | |
 
 The reasons are the ones the answers carry, where the answer names one
 ([When the gateway says no](gateway.md#when-the-gateway-says-no)). Some
@@ -84,7 +87,7 @@ These are recorded whether they succeed or fail.
 
 **Who did it, and whom it is about.** A record says who acted: the person, the
 admin, `system` where Sekisho acts by itself (a session whose time is up, a
-scheduled catalog sync), or `anonymous`. It also has a target. For
+scheduled catalog sync, the deletion of old records), or `anonymous`. It also has a target. For
 `session.ended`, `account.connected`, `account.connect_refused` and
 `account.disconnected` that is the person whose session or account it is. So
 when an admin offboards someone, the actor is the admin, the credential is the
@@ -249,6 +252,9 @@ account is recorded each time, and so is
 | `registry_credential.created`, `registry_credential.updated`, `registry_credential.deleted` | A [container registry's credential](catalogs.md#registry-credentials) is set or deleted | `secret_replaced` when it was set |
 | `package_registry.created`, `package_registry.updated`, `package_registry.deleted` | The [npm or the Python registry](catalogs.md#package-registries) that machines use is set, changed or taken away; one record for each of the two | |
 | `setting.changed` | [How long sessions last](people-and-sign-in.md#how-long-a-session-lasts) changes. The target's name is `session_lifetime_hours` | |
+| `audit.log_level_changed` | An admin sets [how much `serve` logs](running.md#logs), or goes back to `SEKISHO_LOG`. The level is `null` where none is set | |
+| `audit.retention_changed` | An admin changes [how long records are kept](#how-long-records-are-kept) | |
+| `audit.legal_hold_changed` | An admin turns the [legal hold](#legal-hold) on or off, or gives another reason. The states hold whether it is on, its reason and since when, so when it is turned off, `before` has the reason it had | |
 | `mcp_settings.updated` | The [settings for MCP clients](mcp.md#settings) change | |
 | `mcp_client.set`, `mcp_client.deleted` | An admin sets or deletes [the OAuth client Sekisho uses](mcp.md#the-oauth-client-sekisho-uses) at an MCP server | `secret_replaced` when it was set |
 | `agent_credential.set`, `agent_credential.deleted` | An admin sets or deletes the header Sekisho sends to an [A2A agent](a2a-agents.md#agent-credentials). The record has the header's name, never its value | `secret_replaced` when it was set |
@@ -281,7 +287,9 @@ was made or lifted and with the person who did it. Those records have
 person's email is the one they have now. If the copy fails, Sekisho doesn't
 start. During an upgrade with several replicas, a quarantine made or lifted by
 one that still runs the older version after the copy isn't in the audit. It is
-in the entry's `quarantine_history`.
+in the entry's `quarantine_history`. Those older than the
+[retention](#how-long-records-are-kept) of security records are deleted again
+with their month; the entry's `quarantine_history` keeps them.
 
 ## What a record holds
 
@@ -332,7 +340,8 @@ An event that isn't a refusal is never merged with another.
 Each refusal is also a line in the server's log at `info`, target `audit`,
 with the event, the reason and the request ID where there is one. The
 exception is a client that a person turns down: that is saved with the change
-it makes.
+it makes. At the [levels](running.md#logs) `warn` and `error` those lines
+stop; the records don't.
 
 ## Identical refusals are one record
 
@@ -508,6 +517,73 @@ sends with a tool call. If the client makes up an ID in Sekisho's form (32
 lowercase hexadecimal digits) and the tool asks an agent, the client's ID is
 recorded as the parent of those requests. The tool call's own ID is always
 Sekisho's.
+
+## How long records are kept
+
+| Records | Tables | Kept for, by default | You can set | A record stays at most |
+|---|---|---|---|---|
+| Security records: everything [above](#what-is-recorded) but the calls | `audit_events` | 365 days | `security_days`, 90 to 3,650 | 31 days longer than set |
+| [Model calls](#model-calls), and [MCP and agent calls](#mcp-and-agent-calls) | `model_calls`, `tool_calls` | 90 days | `usage_days`, 30 to 730 | 31 days longer than set |
+| [Daily totals of spend](budgets-and-spend.md#what-is-kept-of-each-call) | `spend_daily` | 400 days | `spend_days`, 90 to 3,650 | a day longer than set |
+
+An admin reads the three with `GET /api/v1/audit-retention` and sets them, all
+at once, with `PUT`:
+
+```bash
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  https://sekisho.example.com/api/v1/audit-retention \
+  -d '{"security_days": 730, "usage_days": 90, "spend_days": 400}'
+```
+
+Records leave a whole month (UTC) at a time, once the month ended as many days
+ago as you set; daily totals leave by the day. Sekisho looks every hour, first
+an hour after it starts, and goes by the database's clock. **A shorter setting
+acts at the next look, and what is deleted can't be brought back.** To keep
+more, raise the setting or turn on the [legal hold](#legal-hold) before the
+records are due. If Sekisho can't read the setting or the hold, it deletes
+nothing and logs an error.
+
+Good to know:
+
+- PCI DSS asks for 12 months of security records, and a SOC 2 audit often
+  covers 12 months. The default keeps that long; a shorter `security_days`
+  doesn't.
+- The end of an agent call (`agent.call_ended`) is kept as long as security
+  records: by default, longer than the call's own record.
+- Deleting a month needs its table for a moment. While it waits for the table,
+  for two seconds at most, new records of that table wait too. A long read of
+  the table, such as a `pg_dump`, puts the deletion off to a later hour, and
+  the log says so at `warn`.
+- A backup of the database keeps records past their time. If you restore an
+  old one to look at its records, turn the legal hold on in the first hour.
+- `serve` drops tables that `migrate` made, so both must use the same database
+  role.
+- Budgets don't go by these records: deleting them changes no budget.
+
+### Legal hold
+
+An admin stops every deletion of old records with
+`PUT /api/v1/legal-hold`:
+
+```bash
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  https://sekisho.example.com/api/v1/legal-hold \
+  -d '{"on": true, "reason": "Case 2026-114"}'
+```
+
+The answer, and that of `GET`, is `{"on", "reason", "since"}`. A `PUT` while
+the hold is on changes the reason and keeps `since`. `{"on": false}`, without
+a reason, turns it off, and what is due by then goes at the next look. The
+reason is one line of at most 500 characters.
+
+While it is on, Sekisho deletes no audit record, model, MCP or agent call or
+daily total, for the whole install. Once the request has answered, nothing
+more goes. It doesn't bring back what is gone. It doesn't cover ended sessions
+and used links, which are removed after a week and whose events are in the
+audit, what an admin deletes, or the logs of Sekisho, Dex and agentgateway.
+The reason is kept in the audit: put no personal data in it.
 
 ## What isn't recorded
 

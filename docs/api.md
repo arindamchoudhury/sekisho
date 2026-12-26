@@ -144,6 +144,9 @@ Every error is JSON with an `error` code and a `message` for people:
 | `PUT`, `DELETE /api/v1/catalog/mcp-servers/{source}/{name}/oauth-client` | The OAuth client Sekisho uses at a server | [Clients](mcp.md#the-oauth-client-sekisho-uses) |
 | `GET /api/v1/registry-credentials`, `PUT`, `DELETE /api/v1/registry-credentials/{host}` | Container registries' credentials | [Registry credentials](catalogs.md#registry-credentials) |
 | `GET`, `PUT /api/v1/sign-in-settings` | How long sessions last | [How long a session lasts](people-and-sign-in.md#how-long-a-session-lasts) |
+| `GET`, `PUT /api/v1/log-level` | How much `serve` logs | [Logs](running.md#logs) |
+| `GET`, `PUT /api/v1/audit-retention` | How long audit records, calls and daily totals are kept | [How long records are kept](audit.md#how-long-records-are-kept) |
+| `GET`, `PUT /api/v1/legal-hold` | The hold that stops the deletion of old records | [Legal hold](audit.md#legal-hold) |
 | `GET`, `PUT /api/v1/mcp-settings` | How MCP clients may register | [MCP settings](mcp.md#settings) |
 | `GET`, `PUT /api/v1/package-registries` | The npm and Python registries machines' local MCP servers use | [Package registries](catalogs.md#package-registries) |
 

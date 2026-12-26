@@ -386,6 +386,9 @@ theirs), and
 dropped their sign-in too. It is `false` when Dex couldn't be reached;
 Sekisho's part is done anyway. Nobody can offboard themselves.
 
+Their audit records, calls and daily totals stay, with their name, until they
+are [old enough](audit.md#how-long-records-are-kept).
+
 The agent keys the person made are revoked too, and stay revoked if they
 come back ([Keys an agent owns](environments-and-keys.md#keys-an-agent-owns)).
 `revoked_agent_keys` lists each as `{"key", "agent"}`. `agents` names every

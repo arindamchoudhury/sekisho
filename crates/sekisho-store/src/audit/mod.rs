@@ -12,13 +12,15 @@
 //!   recorded once the database is back. MCP tool calls and agent calls
 //!   ([`ToolCall`]) go through it too.
 //!
-//! Nothing here updates or deletes a row. The tables refuse it (migration
-//! 0026), and retention drops whole monthly partitions.
+//! Nothing here updates or deletes a row of these tables. They refuse it
+//! (migration 0026), and [`Store::apply_retention`](crate::Store::apply_retention)
+//! drops whole monthly partitions once their class's days are over.
 
 mod backfill;
 mod calls;
 pub mod change;
 mod partitions;
+mod retention;
 mod writer;
 
 use sekisho_core::audit::{AuditEvent, USER_AGENT_MAX, cut};
@@ -29,6 +31,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub use calls::{CallKind, ToolCall, mcp_outcome};
+pub use retention::RetentionReport;
 pub use writer::{AuditWriter, QUEUE_CAPACITY, WriterOptions};
 
 use crate::Result;

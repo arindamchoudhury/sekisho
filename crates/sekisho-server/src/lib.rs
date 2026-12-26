@@ -7,6 +7,7 @@ pub mod app;
 pub mod auth;
 pub mod catalog;
 pub mod config;
+pub mod log;
 
 pub use api::ApiError;
 #[doc(hidden)]

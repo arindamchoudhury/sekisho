@@ -43,6 +43,7 @@ use tokio::sync::Semaphore;
 use crate::address::OwnAddresses;
 
 pub use agents::Agent;
+pub use audit::RetentionReport;
 pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
 pub use catalog::{
     Applied, Entry, EntryKey, FileMeta, FoundEntry, GitMode, GitModeSettings, NewSource,
@@ -53,7 +54,7 @@ pub use consents::{CONSENT_LIFETIME, Consent, ConsentAbout, NewConsent, consent_
 pub use dex_tokens::{DexTokenLock, IDP_CHECK_EVERY, SignedInVia};
 pub use environments::{Delivered, EffectiveDefaults, EnvEntry, Environment, EnvironmentSpec};
 pub use error::{FieldError, StoreError};
-pub use install::{GatewaySecrets, PackageRegistries};
+pub use install::{GatewaySecrets, LegalHold, LogLevel, PackageRegistries, Retention};
 pub use key_limits::{LimitEntry, LimitTools, LimitsSpec, LimitsView};
 pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
 pub use mcp::{

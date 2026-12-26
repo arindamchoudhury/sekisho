@@ -291,6 +291,21 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
     ),
     (
         "PUT",
+        "/api/v1/log-level",
+        Events(&["audit.log_level_changed"]),
+    ),
+    (
+        "PUT",
+        "/api/v1/audit-retention",
+        Events(&["audit.retention_changed"]),
+    ),
+    (
+        "PUT",
+        "/api/v1/legal-hold",
+        Events(&["audit.legal_hold_changed"]),
+    ),
+    (
+        "PUT",
         "/api/v1/mcp-settings",
         Events(&["mcp_settings.updated"]),
     ),
@@ -410,10 +425,10 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
         "audit.records_lost",
         Writer::By("the audit writer, once it can write again"),
     ),
-    ("audit.log_level_changed", Writer::Pending(12)),
-    ("audit.retention_changed", Writer::Pending(12)),
-    ("audit.retention_applied", Writer::Pending(12)),
-    ("audit.legal_hold_changed", Writer::Pending(12)),
+    (
+        "audit.retention_applied",
+        Writer::By("retention, every hour"),
+    ),
     ("audit.viewed", Writer::Pending(13)),
     ("audit.exported", Writer::Pending(13)),
     (

@@ -11,7 +11,7 @@ route and a mock model), so copy its shape, not its secrets or its
 
 | Part | Version | Notes |
 |---|---|---|
-| PostgreSQL | 18 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. A data directory made by PostgreSQL 19 can't be opened by 18, and PostgreSQL has no downgrade: nothing was released on 19, so only someone who kept a 19 volume is affected. Remove it (Compose: `docker compose down -v`), or dump it with 19's `pg_dump` and restore the dump into 18. **Stop every old replica before `sekisho migrate`; this release can't be upgraded by a rolling update** (on Kubernetes, use `strategy: Recreate` or scale to zero first). From `migrate` on, an old replica can't sign anybody in or refresh a session. The upgrade also gives every open session [an end, 7 days after its sign-in](people-and-sign-in.md#how-long-a-session-lasts), whatever limit is set later: people and coding tools whose sign-in is older than that sign in again, and each such session gets one [`session.ended`](audit.md#sign-ins-sessions-and-accounts) record. Environment keys and connected accounts aren't affected. The first new `serve` makes an ES384 signing key, which an older replica can't read. An old replica that is still running can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, and worse, every reload of its auth cache fails from then on (the log says `auth cache reload failed; keeping the previous data`), so it keeps serving what it knew at its last good load and never loads anything again until it is stopped. On it, a key revoked or suspended, a person offboarded or disabled and a session ended after that moment stay in effect as they were; it ignores what this release adds (a key's creator, a key's narrower limits, the agents' read-only default and their grants), and it doesn't know a key made after that moment at all. An old replica restarted after the key exists can't start. Going back to an older release once an ES384 key exists is not supported: the older version can't read the key and there is no down migration |
+| PostgreSQL | 18 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. A data directory made by PostgreSQL 19 can't be opened by 18, and PostgreSQL has no downgrade: nothing was released on 19, so only someone who kept a 19 volume is affected. Remove it (Compose: `docker compose down -v`), or dump it with 19's `pg_dump` and restore the dump into 18. **Stop every old replica before `sekisho migrate`; this release can't be upgraded by a rolling update** (on Kubernetes, use `strategy: Recreate` or scale to zero first). From `migrate` on, an old replica can't sign anybody in or refresh a session. The upgrade also gives every open session [an end, 7 days after its sign-in](people-and-sign-in.md#how-long-a-session-lasts), whatever limit is set later: people and coding tools whose sign-in is older than that sign in again, and each such session gets one [`session.ended`](audit.md#sign-ins-sessions-and-accounts) record. Environment keys and connected accounts aren't affected. This version also starts to delete old records: audit records, calls and daily totals that are [old enough](audit.md#how-long-records-are-kept), the first an hour after `serve` starts. To keep them, raise the setting or turn on the [legal hold](audit.md#legal-hold) before that. The first new `serve` makes an ES384 signing key, which an older replica can't read. An old replica that is still running can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, and worse, every reload of its auth cache fails from then on (the log says `auth cache reload failed; keeping the previous data`), so it keeps serving what it knew at its last good load and never loads anything again until it is stopped. On it, a key revoked or suspended, a person offboarded or disabled and a session ended after that moment stay in effect as they were; it ignores what this release adds (a key's creator, a key's narrower limits, the agents' read-only default and their grants), and it doesn't know a key made after that moment at all. An old replica restarted after the key exists can't start. Going back to an older release once an ES384 key exists is not supported: the older version can't read the key and there is no down migration |
 | [Dex](https://github.com/dexidp/dex) | v2.46.1 | Run it with `DEX_API_CONNECTORS_CRUD=true`, or Sekisho can't manage identity providers. Its gRPC API must be on, and `enablePasswordDB: true` for local accounts. Use PostgreSQL storage: with Dex's in-memory storage, a local account's refresh hangs. Sekisho registers its own client with Dex (`sekisho`), so Dex's config needs none. Leave the limits on its refresh tokens unset: [Sekisho ends sessions itself](people-and-sign-in.md#how-long-a-session-lasts) |
 | [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 with three fixes | Use `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2`, built from [this branch](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1); it isn't an official agentgateway release. Its fixes: it doesn't miss a config written while it loads one, and an MCP server gets its own address in `Host`, and every TLS connection to a provider, MCP server or agent offers the hybrid post-quantum key exchange (X25519MLKEM768) first. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts. MCP sessions need `SESSION_KEY`, the same on every gateway. It also listens on port 3001 of its own loopback address, so nothing else beside it may use that port or be let onto that loopback |
 | `git` | 2.37 or later | On the server, which runs it to read catalog sources; the image has it. 2.37 brought `http.curloptResolve`, which Sekisho uses to pin each Git host to the addresses it checked: an older `git` ignores it, so with one every sync fails, saying so |
@@ -45,7 +45,8 @@ The `sekisho` binary (the image's entry point) has these commands:
 | `sekisho mcp <env>` | For coding tools over SSH and in CI: a local MCP server that forwards to the environment's MCP endpoint. See [MCP](mcp.md#over-ssh-and-in-ci-sekisho-mcp) |
 
 `sekisho serve` stops on SIGTERM (what Docker and Kubernetes send; on Unix
-only) or Ctrl-C, and logs `shutting down`:
+only) or Ctrl-C, and logs `shutting down` at
+[`info`](#logs):
 
 1. The API and the `extAuthz` hook stop taking connections and finish the
    requests already running. Gateway agents' waiting polls answer at
@@ -102,6 +103,7 @@ but never quoting a secret.
 | `SEKISHO_HOOKS_GRPC_LISTEN` | no | The gRPC hooks (spend recording and the stream guard); default `0.0.0.0:9081` |
 | `SEKISHO_SERVICES_LISTEN` | no | The services listener: the gateway's token exchange and Sekisho's own MCP server; default `0.0.0.0:9082`. Only agentgateway may reach it |
 | `SEKISHO_TRUSTED_PROXIES` | no | IP addresses and ranges, comma-separated, such as `10.0.5.10,10.0.6.0/28`: proxies and load balancers in front of Sekisho. List only their own addresses, never a range that also holds clients: a client at a listed address can choose the address Sekisho reads. List a proxy only if it adds the address that connected to it to the end of `X-Forwarded-For`, or replaces the header with it. One that passes the header on unchanged, as a TCP load balancer does, lets every client choose. A request from one of them is taken to come from the client its `X-Forwarded-For` names (read from the right, past listed addresses); otherwise the header is ignored. [Registration](mcp.md#dynamic-registration) is limited by this address, so list your proxy, or everyone shares its allowance. It applies to [requests through the gateway](gateway.md#which-coding-tool-made-a-call) too: there the address Sekisho starts from is the one connected to agentgateway, so list the proxies in front of the gateway as well. Default: none |
+| `SEKISHO_LOG` | no | How much Sekisho [logs](#logs): `error`, `warn`, `info` or `debug`; default `info`. Also read by `migrate`, `admin-link` and `gateway-agent`. A level that an admin set wins over it on every `serve` |
 | `SEKISHO_SHUTDOWN_GRACE` | no | How long answers still streaming get to finish when Sekisho stops ([Commands](#commands)): a whole number and a unit, such as `45s` or `2m`; from `0s` to `1h`; default `20s` |
 | `SEKISHO_CATALOG_SYNC_INTERVAL` | no | How long after a catalog source's sync the next is due: a whole number and a unit, `s`, `m`, `h` or `d`, such as `30m`; from `1m` to `7d`; default `1h`. Sekisho looks for due sources every 30 seconds, and syncs one at a time |
 
@@ -151,12 +153,36 @@ authorization servers.
 
 ## Logs
 
-Sekisho logs to standard output at `info` level; there is no setting for
-the level yet. Logs name people by user ID and never contain secrets:
-provider credentials, tokens, passwords, setup links and connector
-settings are left out. A request Sekisho estimated is logged at `info`
-with who paid (person and key), the model, the token counts and the
-amount, and a request nothing could price at `warn`.
+Sekisho logs to standard output, at one of four levels. Each adds to the one
+before:
+
+| Level | What it adds |
+|---|---|
+| `error` | What failed, such as a charge or a record the database didn't take |
+| `warn` | What an operator should look at, such as a request nothing could price |
+| `info` (the default) | What Sekisho did: what admins changed, each [refusal](audit.md#what-is-recorded), and each request Sekisho estimated, with who paid (person and key), the model, the token counts and the amount |
+| `debug` | Details of single requests, such as the coding tool and the client's address |
+
+`SEKISHO_LOG` sets the level. An admin can change it while Sekisho runs, for
+instance to look into a problem:
+
+```bash
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  https://sekisho.example.com/api/v1/log-level \
+  -d '{"log_level": "debug"}'
+```
+
+Every replica of `serve` takes it within 10 seconds, and keeps it after a
+restart. `{"log_level": null}` goes back to `SEKISHO_LOG`. It doesn't reach
+the gateway agent, which goes by its own `SEKISHO_LOG`. No level changes what
+the [audit](audit.md) records.
+
+Logs name people by user ID and never contain secrets: provider credentials,
+tokens, passwords, setup links and connector settings are left out. `debug` is
+for Sekisho's own lines: the libraries it uses stay at `info`, since theirs can
+hold prompts and answers. No level logs a token, a prompt, a tool's arguments
+or an answer.
 
 ## The gateway agent
 

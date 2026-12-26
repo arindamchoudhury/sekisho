@@ -202,9 +202,10 @@ Every model request that got past Sekisho's checks becomes one record, saved
 together with what it adds to the budgets: both are there, or neither is.
 It is there a moment after the answer ends. A request that failed or was cut
 off can take about five seconds more, while Sekisho waits for its usage.
-**There is no command, API or page to read them yet**, and Sekisho doesn't
-delete them: they are in PostgreSQL, in the table `model_calls`. A record
-can't be changed or deleted in place. It never holds a prompt, an answer, a
+**There is no command, API or page to read them yet**: they are in
+PostgreSQL, in the table `model_calls`, and Sekisho deletes them after [90 days
+or more](audit.md#how-long-records-are-kept). A record can't be changed or
+deleted in place. It never holds a prompt, an answer, a
 token or the client's address. It holds:
 
 - when the request started, and its ID;
@@ -245,3 +246,7 @@ Sekisho also adds each call to a total for its day (UTC), in the table
 labels. A request that runs past midnight, or into a new month, belongs to
 the day it started. Budgets go by when it is charged, which is as it ends
 unless another replica had to [do it later](#with-several-replicas).
+Sekisho deletes daily totals after [400
+days](audit.md#how-long-records-are-kept), so they normally outlive the calls
+they add up. An admin can set another time for either.
+No budget changes when calls or totals are deleted.
