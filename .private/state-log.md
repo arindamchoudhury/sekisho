@@ -1338,7 +1338,12 @@ needed.
 - **GitHub Actions (2026-12-27):** the owner asked for the checks to run
   there and for WSL2 runs to stop, since they take too long (D386). A push
   runs lint, the workspace and `make unix`; the e2e suites run when the
-  workflow is started and names them. Not yet run.
+  workflow is started and names them. The same day the owner added the
+  builds: binaries and images, on each push. First runs, on `ca354c6`, all
+  passed: lint 4 min; workspace 2153 passed in 48 min; `make unix` 4 min;
+  e2e audit and people 23 passed in 9 min, after 26 min of image builds.
+  Both machines ended with under 1 GB of disk free, so unused toolkits are
+  now removed first. How to make it faster is being researched.
 - **Antigravity and Kiro researched (2026-12-27):** two Opus passes, their
   main claims checked again at the source
   (`.private/research/antigravity-and-kiro.md`). The owner put both in
