@@ -21,9 +21,10 @@ take about 70 minutes.
 checks as commands to run one at a time. On Windows, run them in WSL 2:
 [Testing on WSL 2](testing-on-wsl.md) sets it up.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `make lint`, `make test` and
-`make unix` on Ubuntu 24.04 for each push. The images and the end-to-end
-suites run there when you start the workflow and name the suites, or `all`:
+GitHub Actions (`.github/workflows/ci.yml`) runs `make lint`, `make build`,
+`make images`, `make test` and `make unix` on Ubuntu 24.04 for each push. The
+end-to-end suites run there when you start the workflow and name the suites,
+or `all`:
 
 ```bash
 gh workflow run ci.yml -f suites="audit people"
