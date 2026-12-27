@@ -612,17 +612,20 @@ async fn missed_changes_are_published_by_the_timer() {
     let app = app().await;
     app.provider_and_model().await;
     let settled = app.settled_version().await;
-    // Written straight to the database: no notification is sent.
+    // Written straight to the database: no notification is sent. In one
+    // transaction, or the timer could publish the environment without its model.
+    let mut tx = app.store.pool().begin().await.unwrap();
     let env: uuid::Uuid =
         sqlx::query_scalar("insert into environments (name) values ('quiet-team') returning id")
-            .fetch_one(app.store.pool())
+            .fetch_one(&mut *tx)
             .await
             .unwrap();
     sqlx::query("insert into environment_models (environment_id, model_id, position) select $1, id, 0 from models where name = 'mock-model'")
         .bind(env)
-        .execute(app.store.pool())
+        .execute(&mut *tx)
         .await
         .unwrap();
+    tx.commit().await.unwrap();
     let r = app
         .call(
             "GET",
