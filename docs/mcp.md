@@ -692,7 +692,8 @@ well-formed MCP, the record usually shows the gateway's status as the server's
 caller isn't granted is recorded as a refusal too. A call that ends without a
 complete answer, because the server is down, its stream broke off or the client
 left, is `unknown`. Lists, prompts, resources and starting a session aren't
-recorded.
+recorded. [Reading and exporting](audit.md#reading-and-exporting) says how to
+read the records.
 
 ## When a server says no
 

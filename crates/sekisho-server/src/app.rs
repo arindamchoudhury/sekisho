@@ -65,7 +65,13 @@ pub struct Settings {
     /// `SEKISHO_TRUSTED_PROXIES`: proxies whose `X-Forwarded-For` names the
     /// client (D277).
     pub trusted_proxies: Vec<IpNet>,
+    /// How long an export of the audit waits for a client that takes nothing
+    /// ([`EXPORT_STALL`]; shorter in tests).
+    pub export_stall: Duration,
 }
+
+/// How long an export of the audit waits for a client that takes nothing.
+pub const EXPORT_STALL: Duration = Duration::from_secs(30);
 
 impl fmt::Debug for Settings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -80,6 +86,7 @@ impl fmt::Debug for Settings {
             .field("catalog", &self.catalog)
             .field("access_token_lifetime", &self.access_token_lifetime)
             .field("trusted_proxies", &self.trusted_proxies)
+            .field("export_stall", &self.export_stall)
             .finish_non_exhaustive()
     }
 }
@@ -114,6 +121,18 @@ struct Inner {
     /// Where refusals are recorded (D354).
     audit: AuditWriter,
     trusted_proxies: Vec<IpNet>,
+    export_stall: Duration,
+    /// How many exports of the audit are running.
+    exports: watch::Sender<usize>,
+}
+
+/// One running export of the audit, until it is dropped.
+pub(crate) struct RunningExport(AppState);
+
+impl Drop for RunningExport {
+    fn drop(&mut self) {
+        self.0.inner.exports.send_modify(|n| *n -= 1);
+    }
 }
 
 impl AppState {
@@ -170,6 +189,8 @@ impl AppState {
                 gateway_url: settings.gateway_url,
                 audit,
                 trusted_proxies: settings.trusted_proxies,
+                export_stall: settings.export_stall,
+                exports: watch::channel(0).0,
             }),
         }
     }
@@ -214,6 +235,25 @@ impl AppState {
         let mut stopping = self.inner.stopping.subscribe();
         async move {
             let _ = stopping.wait_for(|s| *s).await;
+        }
+    }
+
+    pub(crate) fn export_stall(&self) -> Duration {
+        self.inner.export_stall
+    }
+
+    /// Counts an export of the audit, for [`exports_ended`](Self::exports_ended).
+    pub(crate) fn export_begins(&self) -> RunningExport {
+        self.inner.exports.send_modify(|n| *n += 1);
+        RunningExport(self.clone())
+    }
+
+    /// Resolves once no export of the audit runs, and so each has left its
+    /// record with the audit writer. A stop ends those that run.
+    pub fn exports_ended(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut exports = self.inner.exports.subscribe();
+        async move {
+            let _ = exports.wait_for(|n| *n == 0).await;
         }
     }
 

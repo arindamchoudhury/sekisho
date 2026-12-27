@@ -1,11 +1,16 @@
 //! Plan 6's audit records, against the stack in `e2e/docker-compose.yml`.
-//! Nothing reads them through the API yet, so these read the database.
+//! Most of these read the database, which shows everything a row holds;
+//! `the_audit_is_read_and_exported` reads as people do, through the API and
+//! the CLI.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use reqwest::StatusCode;
 use sekisho_e2e::*;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::time::{Instant, sleep};
 
 fn secret_of(token: &str) -> &str {
@@ -186,6 +191,289 @@ async fn a_quarantine_is_recorded() {
         "select count(*) from install_settings where name = 'audit_quarantine_backfilled'",
     ]);
     assert_eq!(copied.trim(), "1");
+}
+
+/// What an admin's own machine and session are in a record: left out for the
+/// person it is about.
+const OF_THE_ADMIN: [&str; 9] = [
+    "client.address",
+    "user_agent.original",
+    "sekisho.credential_kind",
+    "sekisho.credential_id",
+    "user_agent.name",
+    "user_agent.version",
+    "gen_ai.conversation.id",
+    "sekisho.request_id",
+    "trace_id",
+];
+
+/// The records of one page of the audit, read with `token`, which are added
+/// to `read`, and the cursor of the next.
+async fn page(token: &str, query: &str, read: &mut String) -> (Vec<Value>, Option<String>) {
+    let (status, body) = by(token, "GET", &format!("/api/v1/audit/{query}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{query}: {body}");
+    read.push_str(&body.to_string());
+    let records = body["records"].as_array().unwrap().clone();
+    (records, body["next_cursor"].as_str().map(str::to_owned))
+}
+
+/// Pulls from `cursor` to the end: what came, and where the next pull starts.
+async fn pull(token: &str, mut cursor: String, read: &mut String) -> (Vec<Value>, String) {
+    let mut all = Vec::new();
+    loop {
+        let query = format!("events?order=recorded&limit=1000&cursor={cursor}");
+        let (records, next) = page(token, &query, read).await;
+        cursor = next.expect("a pull always says where to go on");
+        if records.is_empty() {
+            return (all, cursor);
+        }
+        all.extend(records);
+    }
+}
+
+/// One MCP call of `tool`, on the protocol without sessions, once the gateway
+/// has the environment.
+async fn mcp_call(env: &str, token: &str, tool: &str) {
+    let version = "2026-07-28";
+    let message = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {
+            "name": tool, "arguments": { "text": "hello" },
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientInfo": { "name": "e2e", "version": "1" },
+                "io.modelcontextprotocol/clientCapabilities": {}
+            }
+        }
+    });
+    let started = Instant::now();
+    loop {
+        let response = http()
+            .post(format!("{GATEWAY}/env/{env}/mcp"))
+            .bearer_auth(token)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", version)
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", tool)
+            .json(&message)
+            .send()
+            .await
+            .unwrap();
+        let answer = mcp_answer(response, 1).await;
+        if answer["result"]["content"][0]["text"] == "hello" {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "no answer of {tool}: {answer}"
+        );
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// What people did is read by an admin, by the person it is about as far as
+/// it is theirs, and by a program that goes on from where it was; and it is
+/// saved as a file that can be checked.
+#[tokio::test]
+#[ignore]
+async fn the_audit_is_read_and_exported() {
+    let start = OffsetDateTime::now_utc();
+    let rfc = |at: OffsetDateTime| at.format(&Rfc3339).unwrap();
+    // Everything that was read, to look for secrets in.
+    let mut read = String::new();
+    seed().await;
+    let source = unique("audit-read");
+    let path = unique("audited");
+    let server = format!(
+        "- apiVersion: sekisho/v1alpha1\n  kind: MCPServer\n  name: audited\n  \
+         remote:\n    url: http://mock-model:8000/mcp/{path}\n  sign_in: none\n"
+    );
+    git_commit(&source, &[("servers.yaml", &server)]).await;
+    let report = add_source(&source, "catalog", &source).await;
+    assert_eq!(report["refused"], json!([]), "{report}");
+    let env = unique("audit-read");
+    let spec = json!({
+        "access_groups": [GROUP], "models": [MODEL], "mcp_servers": [format!("audited@{source}")]
+    });
+    let (status, body) = admin("PUT", &format!("/api/v1/environments/{env}"), Some(spec)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Ada makes a key, and one call of each kind with it.
+    let address = format!("{}@example.com", unique("ada"));
+    let (ada, password) = invite(&admin_token().await, &address, &[GROUP]).await;
+    let session = sign_in(&address, &password).await;
+    let new_key = async |name: &str| {
+        let body = json!({ "environment": env, "name": name });
+        let (status, made) = by(&session.access, "POST", "/api/v1/me/keys", Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        let text = |name: &str| made[name].as_str().unwrap().to_owned();
+        (text("id"), text("token"))
+    };
+    let (key, token) = new_key("laptop").await;
+    wait_route(&env, &token).await;
+    let (status, answer) = chat(&env, &token, 1).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    mcp_call(&env, &token, "audited_echo").await;
+    wait_model_calls(&env, 1).await;
+    wait_tool_calls(&env, 1).await;
+
+    // An admin revokes it, and the next call is refused.
+    let (status, body) = admin("POST", &format!("/api/v1/keys/{key}/revoke"), None).await;
+    assert!(status.is_success(), "{status} {body}");
+    let started = Instant::now();
+    while chat(&env, &token, 1).await.0 != StatusCode::FORBIDDEN {
+        assert!(started.elapsed() < Duration::from_secs(5), "not revoked");
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    // The admin reads all of it.
+    let root = admin_token().await;
+    let (_, me) = admin("GET", "/api/v1/me", None).await;
+    let of_key = format!("events?key={key}");
+    let (history, _) = page(&root, &of_key, &mut read).await;
+    let names: Vec<_> = history.iter().map(|r| &r["sekisho.event"]).collect();
+    assert_eq!(names, ["key.revoked", "key.created"], "{history:#?}");
+    assert_eq!(history[0]["sekisho.actor_id"], me["id"]);
+    assert_eq!(history[0]["sekisho.credential_kind"], "session");
+    let of_ada = format!("calls?actor={ada}");
+    let (calls, _) = page(&root, &of_ada, &mut read).await;
+    let of_kind = |kind: &str| calls.iter().find(|r| r["sekisho.kind"] == kind);
+    let model = of_kind("model").expect("her model call");
+    assert_eq!(model["gen_ai.request.model"], MODEL, "{model}");
+    let tool = of_kind("mcp").expect("her MCP call");
+    assert_eq!(tool["gen_ai.tool.name"], "echo", "{tool}");
+    for call in [model, tool] {
+        let id = call["sekisho.request_id"].as_str().expect("a request ID");
+        let path = format!("/api/v1/audit/calls/{id}");
+        for reader in [&root, &session.access] {
+            let (status, body) = by(reader, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["calls"], json!([call]), "{body}");
+            read.push_str(&body.to_string());
+        }
+    }
+
+    // Ada reads the same, but not where the admin did it from.
+    let (hers, _) = page(&session.access, &of_ada, &mut read).await;
+    assert_eq!(hers, calls);
+    let (hers, _) = page(&session.access, &of_key, &mut read).await;
+    let mut expected = history.clone();
+    let revoked = expected[0].as_object_mut().unwrap();
+    revoked.retain(|name, _| !OF_THE_ADMIN.contains(&name.as_str()));
+    assert_eq!(hers, expected);
+    let others = format!("/api/v1/audit/events?actor={}", me["id"].as_str().unwrap());
+    let (status, body) = by(&session.access, "GET", &others, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // A program pulls to the end, and later only what is new.
+    let from = format!("events?order=recorded&limit=1000&from={}", rfc(start));
+    let (mut pulled, cursor) = page(&root, &from, &mut read).await;
+    let (more, mut cursor) = pull(&root, cursor.expect("a cursor"), &mut read).await;
+    pulled.extend(more);
+    let id = |record: &Value| record["sekisho.id"].as_str().unwrap().to_owned();
+    let mut seen = HashSet::new();
+    assert!(pulled.iter().all(|r| seen.insert(id(r))), "one came twice");
+    let (second, second_token) = new_key("desk").await;
+    let started = Instant::now();
+    let mut found = 0;
+    while found == 0 {
+        assert!(started.elapsed() < Duration::from_secs(15), "never pulled");
+        sleep(Duration::from_secs(1)).await;
+        let (records, next) = pull(&root, cursor, &mut read).await;
+        cursor = next;
+        for record in &records {
+            assert!(seen.insert(id(record)), "came twice: {record}");
+        }
+        let made = records.iter().filter(|r| {
+            r["sekisho.event"] == "key.created" && r["sekisho.details"]["key_id"] == json!(second)
+        });
+        found += made.count();
+    }
+    assert_eq!(found, 1);
+
+    // The refusal is there once its minute is over.
+    let refused = format!("events?event=auth.refused&reason=revoked&credential={key}");
+    let started = Instant::now();
+    while page(&root, &refused, &mut read).await.0.is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(90), "no refusal");
+        sleep(Duration::from_secs(5)).await;
+    }
+
+    // The CLI saves both formats, and each file is the one on the record.
+    let to = OffsetDateTime::now_utc();
+    sleep(Duration::from_secs(6)).await;
+    let cli = [("SEKISHO_URL", ADMIN)];
+    let login = "sekisho login --no-browser";
+    let patience = Duration::from_secs(60);
+    let signed = walk(
+        DESK,
+        &cli,
+        login,
+        &[],
+        ADMIN_EMAIL,
+        ADMIN_PASSWORD,
+        patience,
+    )
+    .await;
+    assert_eq!(signed.ran.code, 0, "{}", signed.output());
+    let mut files = Vec::new();
+    for format in ["ndjson", "csv"] {
+        let file = format!("/tmp/{}.{format}", unique("audit"));
+        let (from, to) = (rfc(start), rfc(to));
+        let export = format!(
+            "sekisho audit export events --from {from} --to {to} --format {format} -o {file} \
+             && sha256sum {file}"
+        );
+        let ran = tools_in(DESK, &cli, &export).ok();
+        let hash = |line: &str| -> String {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let hash = words.iter().find(|word| word.len() == 64);
+            (*hash.unwrap_or_else(|| panic!("no hash in {}", ran.output()))).to_owned()
+        };
+        let lines: Vec<&str> = ran.stdout.lines().collect();
+        let printed = lines.iter().find(|l| l.starts_with("sha256")).unwrap();
+        let sha256 = hash(printed);
+        assert_eq!(hash(lines.last().unwrap()), sha256, "{}", ran.output());
+
+        let started = Instant::now();
+        let record = loop {
+            let (records, _) = page(&root, "events?event=audit.exported", &mut read).await;
+            let ours = |r: &&Value| r["sekisho.details"]["sha256"] == json!(sha256);
+            if let Some(record) = records.iter().find(ours) {
+                break record.clone();
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no record");
+            sleep(Duration::from_millis(500)).await;
+        };
+        assert_eq!(record["sekisho.details"]["complete"], true, "{record}");
+        assert_eq!(record["sekisho.details"]["format"], format, "{record}");
+        assert_eq!(record["sekisho.actor_id"], me["id"], "{record}");
+        let text = tools_read_in(DESK, &file).expect("the file");
+        for made in [&key, &second] {
+            assert!(text.contains(made.as_str()), "{format}: no {made}");
+        }
+        read.push_str(&text);
+        files.push(file);
+    }
+    tools_in(
+        DESK,
+        &cli,
+        &format!("rm {} && sekisho logout", files.join(" ")),
+    )
+    .ok();
+
+    for secret in [
+        secret_of(&token),
+        secret_of(&second_token),
+        password.as_str(),
+        ADMIN_PASSWORD,
+        &session.access,
+        &session.refresh,
+        &root,
+        MOCK_PROVIDER_KEY,
+    ] {
+        assert!(!read.contains(secret), "a secret was read");
+    }
 }
 
 /// agentgateway's access log writes each request's path; a `?key=` must not

@@ -429,8 +429,8 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
         "audit.retention_applied",
         Writer::By("retention, every hour"),
     ),
-    ("audit.viewed", Writer::Pending(13)),
-    ("audit.exported", Writer::Pending(13)),
+    ("audit.viewed", Writer::By("an admin's read of the audit")),
+    ("audit.exported", Writer::By("an export of the audit")),
     (
         "auth.refused",
         Writer::By("the checks in front of the API, the hooks and `/oauth/*`"),

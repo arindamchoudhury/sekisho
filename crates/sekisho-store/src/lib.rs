@@ -34,6 +34,7 @@ mod tool_grants;
 mod users;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use sekisho_core::audit::AuditContext;
 use sqlx::PgPool;
@@ -41,6 +42,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::sync::Semaphore;
 
 use crate::address::OwnAddresses;
+use crate::audit::query::{AUDIT_DELAY, HeldBack};
 
 pub use agents::Agent;
 pub use audit::RetentionReport;
@@ -112,9 +114,10 @@ const CONNECTION_LIMITS: [(&str, &str); 2] = [
     ("lock_timeout", "30s"),
 ];
 
-/// How many charges may run at once in a pool of `connections`: a quarter of
-/// it, so waiting on one busy budget leaves the rest to everything else.
-fn charges_at_once(connections: u32) -> usize {
+/// How many charges may run at once in a pool of `connections`, and how many
+/// reads of the audit: a quarter of it for each, so waiting on one busy
+/// budget, or many exports, leaves the rest to everything else.
+fn a_quarter(connections: u32) -> usize {
     (connections as usize / 4).max(1)
 }
 
@@ -126,6 +129,11 @@ pub struct Store {
     /// budget's row, each holding a connection, while `extAuthz` needs one
     /// from the same pool for every request.
     charges: Arc<Semaphore>,
+    /// Room for the reads of the audit running at once, as for `charges`.
+    audit_reads: Arc<Semaphore>,
+    /// How far behind the clock a pull of the audit stays.
+    audit_delay: Duration,
+    audit_held_back: Arc<HeldBack>,
     own: Arc<OwnAddresses>,
 }
 
@@ -138,7 +146,10 @@ impl Store {
             .await?;
         Ok(Self {
             pool,
-            charges: Arc::new(Semaphore::new(charges_at_once(options.max_connections))),
+            charges: Arc::new(Semaphore::new(a_quarter(options.max_connections))),
+            audit_reads: Arc::new(Semaphore::new(a_quarter(options.max_connections))),
+            audit_delay: AUDIT_DELAY,
+            audit_held_back: Arc::default(),
             own: Arc::default(),
         })
     }
@@ -148,6 +159,13 @@ impl Store {
     /// Sekisho's own.
     pub fn with_own_addresses(mut self, own: OwnAddresses) -> Self {
         self.own = Arc::new(own);
+        self
+    }
+
+    /// This handle, with pulls of the audit `delay` behind the clock instead
+    /// of 5 s ([`audit::query::AUDIT_DELAY`]). For tests; it is no setting.
+    pub fn with_audit_delay(mut self, delay: Duration) -> Self {
+        self.audit_delay = delay;
         self
     }
 

@@ -77,6 +77,7 @@ pub async fn server() -> Harness {
         catalog: CatalogSettings::default(),
         access_token_lifetime: sekisho_core::session_token::ACCESS_TOKEN_LIFETIME,
         trusted_proxies: Vec::new(),
+        export_stall: sekisho_server::app::EXPORT_STALL,
     };
     store
         .rotate_signing_key(
@@ -93,7 +94,8 @@ pub async fn server() -> Harness {
     cache.spawn_refresh((*store).clone());
     let dex = FakeDex::new();
     let state = AppState::new(
-        (*store).clone(),
+        // An export takes records at once, not 5 s later.
+        (*store).clone().with_audit_delay(Duration::ZERO),
         sb.clone(),
         settings,
         Arc::clone(&cache),

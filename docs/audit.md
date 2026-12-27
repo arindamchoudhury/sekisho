@@ -8,9 +8,10 @@ Not every refusal is recorded: [What isn't recorded](#what-isnt-recorded)
 lists those that aren't. Each model call it lets through is recorded too, in
 another form ([Model calls](#model-calls)), and so is each call to an MCP
 server's tool or to an agent ([MCP and agent calls](#mcp-and-agent-calls)).
-The records are stored in PostgreSQL. **There is no command, API or page to
-read them yet.** Sekisho [deletes them when they are old
-enough](#how-long-records-are-kept).
+The records are stored in PostgreSQL. You read them [through the
+API](#reading-and-exporting) and save them [as files](#exports), also with
+`sekisho audit export`; there is no page for them yet. Sekisho [deletes them
+when they are old enough](#how-long-records-are-kept).
 
 No record, and no `audit` line in the server's log, holds a token, a key's
 secret, a cookie, a prompt, an answer, or a tool's arguments or result. agentgateway's
@@ -31,6 +32,8 @@ whole month.
 | `mcp.scope_beyond_cap` | A call to an MCP server needs more than its [scope cap](mcp.md#scope-caps) allows | `scope_beyond_cap` |
 | `agent.call_ended` | A call to an agent that was let through ends ([MCP and agent calls](#mcp-and-agent-calls)) | |
 | `tool_probe.failed` | A [probe](agents.md#what-an-agent-may-call) of an MCP server's tools fails. It names the server, and one word says why: `sign_in`, `unreachable`, `too_many_pages`, `too_many_tools`, `unreadable`, `invalid_header`, `not_kept` or `entry_unreadable` | |
+| `audit.viewed` | An admin [reads records](#who-reads-what) that aren't their own, with what they asked for | |
+| `audit.exported` | An [export](#exports) ends, with what was asked for, how much was sent and its SHA-256 | |
 | `audit.started` | A `serve` replica starts, with its version and an ID for this run | |
 | `audit.records_lost` | Records were lost ([below](#when-records-are-lost)), with how many | |
 | `audit.retention_applied` | Sekisho deletes [records that are old enough](#how-long-records-are-kept): one record for each month of a table, with the month and the days that were set, and one for the daily totals, with the day before which they went, the days and how many rows. It is saved with the deletion, or neither is. The target is the table | |
@@ -335,7 +338,9 @@ What a client chooses is cut to a fixed length before it is stored. The name
 of a model, an agent or a tool that was asked for is not recorded, nor is the
 name of an environment that doesn't exist.
 
-An event that isn't a refusal is never merged with another.
+An event that isn't a refusal is never merged with another, except
+`audit.viewed`: the [same read](#who-reads-what) within 60 seconds is one
+record.
 
 Each refusal is also a line in the server's log at `info`, target `audit`,
 with the event, the reason and the request ID where there is one. The
@@ -364,6 +369,10 @@ Records with no client address ([What a record holds](#what-a-record-holds))
 merge across machines: one person's calls from several machines with one
 credential are one record. An `mcp.scope_beyond_cap` record without a
 credential counts all the calls that name the same person or agent.
+
+An admin's reads of the audit (`audit.viewed`) are counted the same way, though
+they aren't refusals: those of one admin that ask for the same, with the same
+filter.
 
 This is per `serve` replica, and in memory: a record is written when its
 minute ends, or when Sekisho stops.
@@ -518,6 +527,263 @@ lowercase hexadecimal digits) and the tool asks an agent, the client's ID is
 recorded as the parent of those requests. The tool call's own ID is always
 Sekisho's.
 
+## Reading and exporting
+
+Three routes read the records. They are for anyone signed in, with a session
+token; an environment key, an agent's key and a token for the gateway get 401.
+
+| Route | What it answers |
+|---|---|
+| `GET /api/v1/audit/events` | Everything above but the calls: `{"records": […], "next_cursor": …}` |
+| `GET /api/v1/audit/calls` | The same for model, MCP and agent calls, together |
+| `GET /api/v1/audit/calls/{request_id}` | What one request left: `{"calls": […], "events": […]}`, oldest first, at most 1,000 of each. A tool call that asked an agent has the requests it made with it. 404 if there is nothing you may read |
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" \
+  'https://sekisho.example.com/api/v1/audit/events?event=key.&key=k3x7m2qa5tzd'
+```
+
+Without a time you get the last 24 hours, newest first.
+
+| Parameter | Meaning |
+|---|---|
+| `from`, `to` | Times with an offset, such as `2026-12-01T00:00:00Z`; in a URL, write a `+` as `%2B`. `from` is included and `to` isn't. With only `to` you get the 24 hours before it, with only `from` everything since |
+| `limit` | 1 to 1,000 records a page; 100 without it |
+| `cursor` | The `next_cursor` of the page before, with the same filters. It is `null` on the last page. The cursor keeps the times and the order, so you needn't send them again |
+| `order` | `occurred`, by when it happened, newest first; or `recorded`, by when it was written, oldest first: for [a program that wants each record once](#into-a-siem). `recorded` needs a `from` or a `cursor`, and takes no `to` |
+| `format` | `ndjson` or `csv`: [an export](#exports) |
+
+### Filters
+
+Every filter you give must match, exactly and case included.
+
+| Filter | Events | MCP calls | Agent calls | Model calls |
+|---|---|---|---|---|
+| `actor`: the ID of the person or agent who acted | yes | yes | yes | yes |
+| `on_behalf_of`: the ID of the person behind an agent | yes | yes | yes | yes |
+| `environment`: its ID, or its name as it was | yes | yes | yes | yes |
+| `credential`: the ID of the key, session or token used | yes | yes | yes | a key's only |
+| `request_id` | yes | yes | yes | yes |
+| `coding_tool`, such as `claude-code` | yes | yes | yes | yes |
+| `event`: a name, or the start of names up to a dot, such as `key.` | yes | | | |
+| `reason` | yes | | | |
+| `key`: the ID of the key that was made or changed, whoever did it. Calls made with a key have it as `credential` | yes | | | |
+| `outcome`: `success`, `failure` or `unknown` | yes | yes | yes | |
+| `target`: `<kind>:<id>`, such as `person:<ID>` or `mcp_server:<ID>` | yes | yes | yes | |
+| `tool`: the MCP tool's name | | yes | | |
+| `model` | | | | yes |
+| `kind`: `mcp`, `agent` or `model` | | yes | yes | yes |
+
+On calls, a filter that not every kind has needs the `kind` with it, and the
+answer says which. A parameter that isn't there, is empty or is given twice is
+an error (400), never ignored. A rotated agent key's `agent_key.rotated` is
+about the new key; `replaces` in its details is the old one's ID.
+
+### Who reads what
+
+- **An admin** reads everything.
+- **Anyone else** reads what they did, what was done on their behalf by an
+  agent, and the events that are about them, such as an admin revoking their
+  key. `actor`, `on_behalf_of` and `target=person:` then take their own ID
+  only: any other, whether it is somebody's or nobody's, is the same 403, which
+  is recorded as every refusal is.
+- Where they are only the one an event is about, some of it is left out,
+  because it is about whoever did it: the client's address, the `User-Agent`,
+  the coding tool with its version and session, the credential, the request ID
+  and the trace ID. Filtering by those doesn't find the record either. The name
+  of who did it stays.
+- Managing or running an agent doesn't show its records, only those of what it
+  did on your behalf.
+
+**Reading is recorded too.** Each page an admin reads leaves `audit.viewed`,
+unless the filter names the admin's own ID as `actor`, `on_behalf_of` or
+`target`. Its `details` have the `route`, the `order`, the `kind` and the
+`filter` as it was given with its times, or the `request_id`. A page asked for
+by its cursor, without `from`, has the cursor's times there. The same read
+within 60 seconds is one record with a `count`, and so are its further pages if
+they are asked for with the same filter and times. The people whose records an
+admin reads aren't told: the record names nobody as its target.
+
+### Exports
+
+With `format=ndjson` (a JSON object on each line) or `format=csv`, `events`
+and `calls` answer everything between `from` and `to` as a file. An `Accept`
+header whose first type is `application/x-ndjson` or `text/csv` does the same.
+[`sekisho audit export`](cli.md#exporting-the-audit) saves one for you:
+
+```bash
+sekisho audit export events --from 2026-12-01T00:00:00Z \
+  --to 2027-01-01T00:00:00Z -o events-2026-12.ndjson
+```
+
+- `from` and `to` are both needed, at most 31 days apart, and go by when a
+  record was **written**, oldest first. So exports whose times follow on each
+  other have every record once. `to` must be 5 seconds past. If something from
+  before `to` is still being written, the answer is 503: try again.
+- It takes the filters, and people get what they may read, as above. `limit`,
+  `cursor` and `order` don't go with it.
+- **A file that was cut never looks whole:** the connection breaks, and `curl`
+  exits with an error. An export is cut when Sekisho stops, when the client
+  takes nothing for 30 seconds, and when the session of who asked ends or they
+  stop being an admin.
+- An export needs HTTP/1.1 or later: over HTTP/1.0 a cut one can't be told from
+  a whole one, so it is refused (400). If a proxy such as nginx stands in front,
+  set it to HTTP/1.1 (`proxy_http_version 1.1`).
+- Each export leaves one `audit.exported`, whoever asked. Its `details` have the
+  `route`, `kind`, `format` and `filter`, the `rows` and `bytes` sent, the
+  `sha256` of those bytes, and whether it was `complete`; if not, `ended` says
+  why: `client_gone`, `stalled`, `stopped`, `not_allowed` or `error`. For one
+  that was cut, `rows`, `bytes` and `sha256` may include a last piece that
+  didn't arrive.
+
+An export holds what the records hold, people's names and addresses included,
+so keep the file accordingly.
+
+### Fields
+
+The answers and both formats have the same fields. Where OpenTelemetry has a
+name for one, it is that; the others start with `sekisho.`. JSON leaves out
+what a record doesn't have. A CSV has a column for every field of its route,
+always in the same order, and an empty cell.
+
+| Field | What it is |
+|---|---|
+| `sekisho.id`, `sekisho.occurred_at`, `sekisho.recorded_at` | The record's ID, when it happened and when it was written |
+| `sekisho.event`, `sekisho.reason`, `sekisho.outcome` | As in the tables above |
+| `sekisho.kind` | On a call: `model`, `mcp` or `agent` |
+| `sekisho.actor_kind`, `sekisho.actor_id`, `sekisho.actor_name` | Who acted |
+| `sekisho.on_behalf_of_id`, `sekisho.on_behalf_of_name` | Who was behind an agent |
+| `sekisho.credential_kind`, `sekisho.credential_id` | The credential used; on a model call, `sekisho.key_id` |
+| `sekisho.environment_id`, `sekisho.environment_name`, `sekisho.labels` | The environment, and on a model call its labels |
+| `client.address`, `user_agent.original` | The client's address and its `User-Agent` |
+| `user_agent.name`, `user_agent.version`, `gen_ai.conversation.id` | The coding tool, its version and its session |
+| `sekisho.request_id`, `sekisho.parent_request_id`, `trace_id` | The request, the one it was made for, and the trace |
+| `sekisho.route` | Where a request was refused |
+| `sekisho.target_kind`, `sekisho.target_id`, `sekisho.target_name` | Whom or what it is about; on a call, the server or agent |
+| `sekisho.before`, `sekisho.after`, `sekisho.details` | JSON objects |
+| `sekisho.count`, `sekisho.first_seen`, `sekisho.last_seen` | How many one record stands for, and when they came |
+| `mcp.method.name`, `gen_ai.tool.name`, `sekisho.a2a_method`, `sekisho.a2a_task_id` | What was called |
+| `sekisho.client_status`, `sekisho.upstream_status`, `sekisho.jsonrpc_code`, `sekisho.tool_error`, `error.type`, `sekisho.duration_ms` | How an MCP or agent call went |
+| `sekisho.grant_id`, `sekisho.definition_sha256` | What allowed an agent's call |
+| `gen_ai.provider.name`, `gen_ai.request.model`, `sekisho.status` | A model call's provider, model and HTTP status |
+| `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | Its tokens. The input **includes** what was read from and written to the cache |
+| `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens` | The cached part of the input |
+| `sekisho.cost.input_usd`, `sekisho.cost.output_usd`, `sekisho.cost.cache_read_usd`, `sekisho.cost.cache_write_usd`, `sekisho.cost.total_usd` | What it cost in US dollars, as a string such as `"1.234567"` |
+| `sekisho.priced_by`, `sekisho.estimated` | [How it was priced](budgets-and-spend.md#what-is-kept-of-each-call) |
+| `sekisho.schema_version` | The version of these names, now 1 |
+
+Times are UTC with six decimals.
+
+**Opening a CSV in a spreadsheet.** Much of a record is text that a client
+chose, and a spreadsheet runs a cell that starts like a formula. So such a cell
+gets a `'` in front, which isn't in the record. Import the columns as text, so
+that IDs and long numbers stay as they are. NDJSON has the exact values.
+
+### Into a SIEM
+
+Sekisho doesn't push its records anywhere; a small program can fetch them.
+`order=recorded` goes on from where it was: every page has a `next_cursor`, and
+an empty one gives back a cursor to ask with again later. This keeps a file up
+to date:
+
+```bash
+server=https://sekisho.example.com
+next=$(cat cursor 2>/dev/null || echo "from=2026-12-27T00:00:00Z")
+get() { curl -sSf -H "Authorization: Bearer $token" "$server/api/v1/$1"; }
+while true; do
+  token=$(sekisho token)
+  case $? in
+    0) ;;
+    4) echo "signed out: run sekisho login, then this again" >&2; exit 1 ;;
+    *) sleep 60; continue ;;
+  esac
+  if page=$(get "audit/events?order=recorded&limit=1000&$next") && me=$(get me); then
+    # Anyone but an admin gets only their own records, with no error.
+    jq -e .admin <<<"$me" >/dev/null || { echo "not an admin" >&2; exit 1; }
+    # Send them on here. Keep the cursor only once they are stored.
+    jq -c '.records[]' <<<"$page" >> events.ndjson || exit 1
+    next="cursor=$(jq -r .next_cursor <<<"$page")"
+    echo "$next" > cursor
+    [ "$(jq '.records | length' <<<"$page")" -gt 0 ] && continue
+  fi
+  sleep 60
+done
+```
+
+- Do the same with `/api/v1/audit/calls`, with a cursor of its own.
+- If the program stops between storing a page and keeping its cursor, it gets
+  that page again: drop repeats by `sekisho.id`.
+- **It runs as a signed-in admin**, and stops when that session ends: [7 days
+  after signing in](people-and-sign-in.md#how-long-a-session-lasts) by default.
+  Someone must then sign in again.
+- **If that person stops being an admin, the answers don't fail:** they hold
+  only the person's own records, and the cursor would pass everyone else's by.
+  So the loop asks `/api/v1/me` after each page, and stops before it stores one
+  if the person is no admin.
+- Errors are printed and tried again after a minute. A 400 `invalid_cursor`
+  won't go away by itself: the filters or the file with the cursor were changed.
+- A record comes about 5 seconds after it was written. Refusals and
+  `audit.viewed` are written up to a minute after they happened, and a model
+  call whose answer was cut up to a day after. They aren't missed, but
+  `sekisho.occurred_at` can be older than that of records you have.
+- A long transaction that writes to the audit tables holds the pull back until
+  it ends. Nothing is lost.
+- The polling is itself recorded: one `audit.viewed` a minute, which the next
+  page brings.
+
+**For OCSF 1.10**, these are the classes that fit. It is a guide for your own
+mapping; Sekisho doesn't write OCSF.
+
+| Events | Class |
+|---|---|
+| `auth.succeeded`, `auth.failed` | Authentication (3002) |
+| `session.…`, `token.delegated_issued` | Authorize Session (3003) |
+| `account.…`, `local_account.…`, `user.…`, `tool_grant.…`, `agent_access.…`, `group.members_changed`, `environment.access_changed` | User Management (3007) |
+| `key.…`, `agent_key.…`, `agent.…` but `agent.call_ended` | Entity Management (3004) |
+| `provider.…`, `model.…`, `environment.…`, `catalog.…`, `catalog_source.…`, `budget.…`, `connector.…`, settings and the other changes | Entity Management (3004) |
+| `auth.refused`, `access.refused`, `token.refresh_refused`, `token.exchange_refused`, `mcp.scope_beyond_cap` | API Activity (6003) |
+| `audit.viewed`, `audit.exported` | API Activity (6003) |
+| Model, MCP and agent calls, `agent.call_ended` | API Activity (6003) |
+
+3007 replaces Account Change (3001) and User Access Management (3005),
+deprecated since OCSF 1.9.
+
+| OCSF field | From |
+|---|---|
+| `time` | `sekisho.occurred_at`, in milliseconds since 1970 |
+| `actor.user.uid`, `actor.user.name` | `sekisho.actor_id`, `sekisho.actor_name` |
+| `src_endpoint.ip` | `client.address` |
+| `status_id` | `sekisho.outcome`: 1 for `success`, 2 for `failure`, 0 for `unknown` |
+| `message` | `sekisho.event`, with `sekisho.reason` |
+
+Calls have no event and no client address. An MCP or agent call has a
+`sekisho.outcome`; a model call has only its HTTP status, `sekisho.status`.
+
+### Keeping records longer
+
+To keep records past [their time](#how-long-records-are-kept), export `events`
+and `calls` once for each month (UTC), a day or more after it ended and before the
+records are deleted. The months are those in which records were written, so
+exports from the first of one month to the first of the next leave nothing out
+between them. A longer setting or the [legal hold](#legal-hold) keeps them in
+the database instead.
+
+### Checking a file
+
+The SHA-256 of a file is on the record of its export:
+
+```bash
+sha256sum events-2026-12.ndjson
+curl -s -H "Authorization: Bearer $TOKEN" \
+  'https://sekisho.example.com/api/v1/audit/events?event=audit.exported&from=2027-01-02T00:00:00Z' |
+  jq -r '.records[]."sekisho.details" | [.complete, .rows, .sha256] | @tsv'
+```
+
+Give a `from` a little before the export was made: without one you see the last
+24 hours. If they are the same, the file is what Sekisho sent. Saving a CSV from
+a spreadsheet changes it. An export that was running when `serve` was killed
+leaves no record.
+
 ## How long records are kept
 
 | Records | Tables | Kept for, by default | You can set | A record stays at most |
@@ -554,7 +820,8 @@ Good to know:
 - Deleting a month needs its table for a moment. While it waits for the table,
   for two seconds at most, new records of that table wait too. A long read of
   the table, such as a `pg_dump`, puts the deletion off to a later hour, and
-  the log says so at `warn`.
+  the log says so at `warn`. An [export](#exports) reads in short pages and
+  doesn't; records deleted while it runs are missing from it.
 - A backup of the database keeps records past their time. If you restore an
   old one to look at its records, turn the legal hold on in the first hour.
 - `serve` drops tables that `migrate` made, so both must use the same database

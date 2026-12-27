@@ -25,6 +25,10 @@
 //! what a crash loses is at most a minute of already-counted repeats of
 //! refusals a replica had already begun to hold, and a stop flushes them.
 //!
+//! An admin's read of the audit (`audit.viewed`) collapses too, the one success
+//! that does: the pages of one read, by what was asked for (its `details`),
+//! are one row (D361).
+//!
 //! No request ever fails for audit in release 1 (D358).
 
 use std::collections::HashMap;
@@ -296,7 +300,7 @@ impl Ready {
     }
 }
 
-/// What makes two refusals one (D359).
+/// What makes two refusals one, or two reads of the audit (D359).
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
     name: &'static str,
@@ -310,6 +314,8 @@ struct Key {
     /// Whose account, or which client, an `account.*` refusal is about
     /// (D376): often all that parts two of them.
     target: Option<String>,
+    /// What an `audit.viewed` read, as text: two filters are two rows.
+    details: Option<String>,
 }
 
 impl Key {
@@ -329,6 +335,7 @@ impl Key {
                 .as_ref()
                 .filter(|_| event.name.starts_with("account."))
                 .and_then(|target| target.id.clone()),
+            details: (event.name == "audit.viewed").then(|| event.details.to_string()),
         }
     }
 }

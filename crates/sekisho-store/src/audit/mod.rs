@@ -12,6 +12,8 @@
 //!   recorded once the database is back. MCP tool calls and agent calls
 //!   ([`ToolCall`]) go through it too.
 //!
+//! [`query`] reads them back, a page at a time.
+//!
 //! Nothing here updates or deletes a row of these tables. They refuse it
 //! (migration 0026), and [`Store::apply_retention`](crate::Store::apply_retention)
 //! drops whole monthly partitions once their class's days are over.
@@ -20,6 +22,7 @@ mod backfill;
 mod calls;
 pub mod change;
 mod partitions;
+pub mod query;
 mod retention;
 mod writer;
 

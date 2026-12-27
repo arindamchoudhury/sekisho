@@ -1,7 +1,6 @@
 //! Plan 6's records of model calls (D364), against the stack in
 //! `e2e/docker-compose.yml`: one row for each request, with what it was
-//! charged. Nothing reads them through the API yet, so these read the
-//! database.
+//! charged. These read the database.
 
 use std::time::Duration;
 

@@ -1246,7 +1246,10 @@ async fn an_e2e_build_lets_cloud_credentials_reach_a_mock() {
             allow_private_network: true,
             ..bedrock(&format!("bedrock-{i}"), "us-east-1", credential)
         };
-        store.create_provider(&sb, new).await.unwrap();
+        store
+            .create_provider(&sb, new, &AuditContext::system())
+            .await
+            .unwrap();
     }
 }
 

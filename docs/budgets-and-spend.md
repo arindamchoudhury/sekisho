@@ -202,8 +202,9 @@ Every model request that got past Sekisho's checks becomes one record, saved
 together with what it adds to the budgets: both are there, or neither is.
 It is there a moment after the answer ends. A request that failed or was cut
 off can take about five seconds more, while Sekisho waits for its usage.
-**There is no command, API or page to read them yet**: they are in
-PostgreSQL, in the table `model_calls`, and Sekisho deletes them after [90 days
+You can [read and export](audit.md#reading-and-exporting) them, there with an
+input count that includes the cache. They are in PostgreSQL, in the table
+`model_calls`, and Sekisho deletes them after [90 days
 or more](audit.md#how-long-records-are-kept). A record can't be changed or
 deleted in place. It never holds a prompt, an answer, a
 token or the client's address. It holds:

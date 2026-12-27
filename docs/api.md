@@ -13,6 +13,8 @@ environment's delivery document and its files, spend, and reference
 checks), never elsewhere on the API.
 
 - `/api/v1/me…` is for anyone signed in.
+- `GET /api/v1/audit/…` is for anyone signed in, who gets [what they may
+  read](audit.md#who-reads-what): an admin everything, anyone else their own.
 - The four routes machines read are for anyone signed in and for active
   environment keys; a key reads only its own environment. A key that is
   revoked, expired or suspended, or whose owner may no longer use its
@@ -47,6 +49,11 @@ curl -s -H "Authorization: Bearer $TOKEN" https://sekisho.example.com/api/v1/me
   with a field the route doesn't know is refused (400; 422 for an
   environment, listed with its other problems), so a misspelt field never
   goes unnoticed. Environments may also be sent and read as YAML.
+- The records of the audit are the exception to `snake_case`: they have
+  [OpenTelemetry's names](audit.md#fields), such as `gen_ai.request.model`, or
+  start with `sekisho.`.
+- Lists are answered whole, except the audit's, which come in pages: ask with
+  the `next_cursor` of one as the `cursor` of the next.
 - Money is a decimal string of US dollars with at most six decimal places,
   such as `"3"` or `"0.075"`: no sign, exponent, separator or currency
   symbol.
@@ -68,14 +75,15 @@ Every error is JSON with an `error` code and a `message` for people:
 
 | Status | `error` | When |
 |---|---|---|
-| 400 | `bad_request` | The body isn't JSON, misses a required field, or has one the route doesn't know |
+| 400 | `bad_request` | The body isn't JSON, misses a required field, or has one the route doesn't know; on the audit's routes, a parameter that is unknown, given twice, empty or of the wrong type |
+| 400 | `invalid_cursor` | A `cursor` of the audit that isn't one, or is another query's: start again without it |
 | 401 | `unauthorized` | No session token (or, where a key may call, no active key), or one that isn't valid; the answer has `WWW-Authenticate: Bearer realm="sekisho"` |
-| 403 | `forbidden` | Not an admin, on an admin route |
+| 403 | `forbidden` | Not an admin, on an admin route or asking for someone else's audit records |
 | 404 | `not_found` | No such thing, or a name that can't be one |
 | 409 | `conflict` | It already exists, or it can't change that way (the message says why) |
 | 409 | `in_use` | It can't be deleted while something uses it; the message names what |
 | 422 | `validation` | Some fields are invalid; `fields` lists each with a message, all at once |
-| 503 | `unavailable` | Something Sekisho needs, such as Dex, can't be reached; try again |
+| 503 | `unavailable` | Something Sekisho needs, such as Dex, can't be reached, or records from before an export's `to` are still being written; try again |
 | 500 | `internal` | A fault in Sekisho; the details are in the server's log |
 
 ## Routes
@@ -145,6 +153,9 @@ Every error is JSON with an `error` code and a `message` for people:
 | `GET /api/v1/registry-credentials`, `PUT`, `DELETE /api/v1/registry-credentials/{host}` | Container registries' credentials | [Registry credentials](catalogs.md#registry-credentials) |
 | `GET`, `PUT /api/v1/sign-in-settings` | How long sessions last | [How long a session lasts](people-and-sign-in.md#how-long-a-session-lasts) |
 | `GET`, `PUT /api/v1/log-level` | How much `serve` logs | [Logs](running.md#logs) |
+| `GET /api/v1/audit/events` | What was refused, who signed in and what was changed, in pages or as a file | [Reading and exporting](audit.md#reading-and-exporting) |
+| `GET /api/v1/audit/calls` | The same for model, MCP and agent calls | [Reading and exporting](audit.md#reading-and-exporting) |
+| `GET /api/v1/audit/calls/{request_id}` | The calls and events of one request | [Reading and exporting](audit.md#reading-and-exporting) |
 | `GET`, `PUT /api/v1/audit-retention` | How long audit records, calls and daily totals are kept | [How long records are kept](audit.md#how-long-records-are-kept) |
 | `GET`, `PUT /api/v1/legal-hold` | The hold that stops the deletion of old records | [Legal hold](audit.md#legal-hold) |
 | `GET`, `PUT /api/v1/mcp-settings` | How MCP clients may register | [MCP settings](mcp.md#settings) |

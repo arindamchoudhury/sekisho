@@ -316,6 +316,10 @@ A failed probe (`tool_probe.failed`) is an [audit record](audit.md#what-is-recor
 too, naming the server, with one word for why; the server's log says more in a
 warning.
 
+Running or managing an agent doesn't show its records. An admin [reads
+them](audit.md#who-reads-what) with `actor=` and the agent's ID; anyone else
+reads those of what the agent did on their behalf.
+
 ## On the command line
 
 `sekisho agents` acts as you; see [the CLI](cli.md#agents). Tool requests are

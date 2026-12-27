@@ -1240,6 +1240,25 @@ by its server: control characters and hidden ones (bidirectional overrides,
 zero-width and tag characters) are replaced by spaces before it is printed, and it
 is never to be taken as an instruction.
 
+## Exporting the audit
+
+```bash
+sekisho audit export events --from 2026-12-01T00:00:00Z \
+  --to 2027-01-01T00:00:00Z -o events-2026-12.ndjson
+```
+
+saves the [audit records](audit.md#exports) written in that time as a file:
+`events`, or `calls` for model, MCP and agent calls. An admin gets
+everyone's, anyone else [their own](audit.md#who-reads-what). It acts as you,
+so it needs `sekisho login`. `--from` and `--to` are at most 31 days apart, and
+`--format csv` makes a CSV instead of NDJSON.
+
+It prints the file's path, its size in bytes and its SHA-256, which is also on
+[the export's own record](audit.md#checking-a-file). The file gets its name only
+once it is whole; until then a file of that name that was there stays as it
+was. If the download is cut, you press Ctrl-C, or nothing comes for 30 seconds,
+the command exits with 1 and leaves no file. On Linux and macOS only you can read the file.
+
 ## Settings
 
 | Variable | Meaning |

@@ -73,6 +73,7 @@ pub fn settings() -> Settings {
         },
         access_token_lifetime: sekisho_core::session_token::ACCESS_TOKEN_LIFETIME,
         trusted_proxies: Vec::new(),
+        export_stall: Duration::from_secs(30),
     }
 }
 
@@ -99,7 +100,32 @@ pub async fn app_with(dex: Arc<FakeDex>) -> TestApp {
 
 /// [`app_with`] with these settings.
 pub async fn app_with_settings(dex: Arc<FakeDex>, settings: Settings) -> TestApp {
+    serve_over(dex, settings, async |store| (**store).clone()).await
+}
+
+/// [`app_from`] for the tests that read the audit: pulls and exports have what
+/// was just written, and the server's pool holds `connections`.
+pub async fn app_for_audit(settings: Settings, connections: u32) -> TestApp {
+    serve_over(FakeDex::new(), settings, async |store| {
+        let options = sekisho_store::StoreOptions {
+            max_connections: connections,
+        };
+        sekisho_store::Store::connect(store.database_url(), options)
+            .await
+            .unwrap()
+            .with_audit_delay(Duration::ZERO)
+    })
+    .await
+}
+
+/// The server over the handle of the throwaway store that `served` makes.
+async fn serve_over(
+    dex: Arc<FakeDex>,
+    settings: Settings,
+    served: impl AsyncFnOnce(&TestStore) -> sekisho_store::Store,
+) -> TestApp {
     let (store, sb) = sekisho_testkit::store().await;
+    let handle = served(&store).await;
     let owner = person(&store, "admin@example.com", &["eng"]).await;
     store
         .set_admin(
@@ -117,7 +143,7 @@ pub async fn app_with_settings(dex: Arc<FakeDex>, settings: Settings) -> TestApp
     cache.spawn_refresh((*store).clone());
     let audit = sekisho_store::audit::AuditWriter::start((*store).clone(), 1_000).0;
     let state = AppState::new(
-        (*store).clone(),
+        handle,
         sb.clone(),
         settings,
         cache,

@@ -380,9 +380,13 @@ impl AuditEvent {
     }
 
     /// Whether the writer may fold this event into an identical one that came
-    /// moments before (D359): a refusal, never a success.
+    /// moments before (D359): a refusal, and of what succeeds only an admin's
+    /// read of the audit, whose pages are one read.
     pub fn collapses(&self) -> bool {
-        self.outcome != Outcome::Success && COLLAPSING.contains(&self.name)
+        match self.outcome {
+            Outcome::Success => self.name == "audit.viewed",
+            Outcome::Failure | Outcome::Unknown => COLLAPSING.contains(&self.name),
+        }
     }
 }
 

@@ -6,6 +6,7 @@
 
 mod act_as;
 mod agents;
+mod audit;
 mod check;
 mod connections;
 mod env;
@@ -39,6 +40,7 @@ pub use agents::{
     AgentKeyRow, AgentRow, agent_keys_act, agent_keys_create, agent_keys_create_with,
     agent_keys_list, agent_keys_rotate, agents_list,
 };
+pub use audit::{AuditExportArgs, audit_export, audit_export_within};
 pub use check::{CheckArgs, CheckOutput, check};
 pub use connections::{ConnectionRow, ConnectionsAction, connections, open_in_browser};
 pub use env::env_list;

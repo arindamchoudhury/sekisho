@@ -333,6 +333,11 @@ left. A `PATCH` with both is all or nothing.
 `GET /api/v1/me` answers who you are: your ID, email, name, whether your
 account is local, whether you're an admin, and every group you're in.
 
+You can also read [the audit records](audit.md#who-reads-what) of what you did,
+and of what was done to you, such as an admin revoking your key or ending your
+session: `GET /api/v1/audit/events` and `/calls`, or `sekisho audit export`.
+Who did it is there, but not from where.
+
 ## Groups
 
 Sekisho's own groups sit beside identity providers' groups. Either can be

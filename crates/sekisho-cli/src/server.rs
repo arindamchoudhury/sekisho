@@ -3,13 +3,14 @@
 //! (D178: reqwest stays plain HTTP, so this is hyper). A redirect is an error
 //! naming its status, never followed (D197). Errors never hold a token.
 
+use std::io::Write;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
-use http::{Method, Request};
+use http::{Method, Request, Response};
 use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
+use hyper::body::{Bytes, Incoming};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
@@ -20,7 +21,8 @@ use crate::config::ServerUrl;
 use crate::credentials::Credential;
 use crate::output::CliError;
 
-/// Each request's deadline, connecting included.
+/// Each request's deadline, connecting included. A download's is for its
+/// answer to begin.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The most an answer may hold.
@@ -82,6 +84,12 @@ pub enum CallError {
     Transport(String),
     #[error("Sekisho didn't answer within {} seconds", TIMEOUT.as_secs())]
     Timeout,
+    #[error("the download was cut: Sekisho sent nothing for {} seconds", .0.as_secs_f32())]
+    Silent(Duration),
+    #[error("the download was cut: {0}")]
+    Cut(String),
+    #[error("can't write the download: {0}")]
+    Write(String),
     #[error("Sekisho's answer isn't what the CLI expects: {0}")]
     Decode(String),
     #[error("Sekisho's answer is larger than {} MiB", LIMIT >> 20)]
@@ -224,6 +232,43 @@ impl Server {
         self.send(Method::GET, path, credential, None).await
     }
 
+    /// Writes an answer to `out` as it comes, however large it is and however
+    /// long it takes: only `idle` without a byte ends it. After an error,
+    /// what `out` got isn't the answer.
+    pub async fn download(
+        &self,
+        path: &str,
+        credential: Option<&Credential>,
+        idle: Duration,
+        out: &mut (dyn Write + Send),
+    ) -> Result<(), CallError> {
+        let request = self.request(Method::GET, path, credential, None)?;
+        let answer = async {
+            let response = self.answer(request).await?;
+            let status = response.status().as_u16();
+            if (200..=299).contains(&status) {
+                return Ok(response.into_body());
+            }
+            // An error's is short, and read whole.
+            let body = read(response.into_body()).await?;
+            Err(refused(status, &body))
+        };
+        let mut body = tokio::time::timeout(TIMEOUT, answer)
+            .await
+            .map_err(|_| CallError::Timeout)??;
+        while let Some(frame) = tokio::time::timeout(idle, body.frame())
+            .await
+            .map_err(|_| CallError::Silent(idle))?
+        {
+            let frame = frame.map_err(|e| CallError::Cut(describe(&e)))?;
+            if let Ok(chunk) = frame.into_data() {
+                out.write_all(&chunk)
+                    .map_err(|e| CallError::Write(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
     async fn send(
         &self,
         method: Method,
@@ -231,6 +276,28 @@ impl Server {
         credential: Option<&Credential>,
         body: Option<(&'static str, Vec<u8>)>,
     ) -> Result<Vec<u8>, CallError> {
+        let request = self.request(method, path, credential, body)?;
+        let exchange = async {
+            let response = self.answer(request).await?;
+            let status = response.status().as_u16();
+            Ok((status, read(response.into_body()).await?))
+        };
+        let (status, body) = tokio::time::timeout(TIMEOUT, exchange)
+            .await
+            .map_err(|_| CallError::Timeout)??;
+        match status {
+            200..=299 => Ok(body),
+            _ => Err(refused(status, &body)),
+        }
+    }
+
+    fn request(
+        &self,
+        method: Method,
+        path: &str,
+        credential: Option<&Credential>,
+        body: Option<(&'static str, Vec<u8>)>,
+    ) -> Result<Request<Full<Bytes>>, CallError> {
         let mut request = Request::builder()
             .method(method)
             .uri(self.url.join(path))
@@ -249,38 +316,39 @@ impl Server {
         if let Some(content_type) = content_type {
             request = request.header(CONTENT_TYPE, content_type);
         }
-        let request = request
+        request
             .body(Full::new(Bytes::from(bytes)))
-            .map_err(|_| CallError::Transport("the request can't be made".to_owned()))?;
+            .map_err(|_| CallError::Transport("the request can't be made".to_owned()))
+    }
 
-        let exchange = async {
-            let response = self
-                .client
-                .request(request)
-                .await
-                .map_err(|e| CallError::Transport(describe(&e)))?;
-            let status = response.status().as_u16();
-            let mut body = response.into_body();
-            let mut read = Vec::new();
-            while let Some(frame) = body.frame().await {
-                let frame = frame.map_err(|e| CallError::Transport(describe(&e)))?;
-                if let Ok(chunk) = frame.into_data() {
-                    if read.len() + chunk.len() > LIMIT {
-                        return Err(CallError::TooLarge);
-                    }
-                    read.extend_from_slice(&chunk);
-                }
-            }
-            Ok((status, read))
-        };
-        let (status, body) = tokio::time::timeout(TIMEOUT, exchange)
+    async fn answer(&self, request: Request<Full<Bytes>>) -> Result<Response<Incoming>, CallError> {
+        self.client
+            .request(request)
             .await
-            .map_err(|_| CallError::Timeout)??;
-        match status {
-            200..=299 => Ok(body),
-            300..=399 => Err(CallError::Redirect(status)),
-            _ => Err(api_error(status, &body)),
+            .map_err(|e| CallError::Transport(describe(&e)))
+    }
+}
+
+/// A whole body, of at most [`LIMIT`] bytes.
+async fn read(mut body: Incoming) -> Result<Vec<u8>, CallError> {
+    let mut read = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|e| CallError::Transport(describe(&e)))?;
+        if let Ok(chunk) = frame.into_data() {
+            if read.len() + chunk.len() > LIMIT {
+                return Err(CallError::TooLarge);
+            }
+            read.extend_from_slice(&chunk);
         }
+    }
+    Ok(read)
+}
+
+/// An answer whose status isn't a success.
+fn refused(status: u16, body: &[u8]) -> CallError {
+    match status {
+        300..=399 => CallError::Redirect(status),
+        _ => api_error(status, body),
     }
 }
 

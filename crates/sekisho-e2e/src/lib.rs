@@ -418,8 +418,8 @@ pub fn compose_output(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// The audit records whose `column` is `of`, as JSON rows. Nothing reads them
-/// through the API yet, so this reads the database.
+/// The audit records whose `column` is `of`, as JSON rows, straight from the
+/// database: all that a row holds, and as soon as it is there.
 pub fn audit_rows(column: &str, of: &str) -> Vec<Value> {
     rows("audit_events", column, of)
 }

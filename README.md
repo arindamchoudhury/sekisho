@@ -73,8 +73,9 @@ and what they carried.
 > connected accounts](docs/audit.md#sign-ins-sessions-and-accounts), [each
 > change an admin makes](docs/audit.md#changes) with what was there before
 > and after, and refused requests with why, though [not every
-> refusal](docs/audit.md#what-isnt-recorded). There is no way to read the
-> records yet. The web UI comes next.
+> refusal](docs/audit.md#what-isnt-recorded). An admin reads the records
+> through the API and [exports them](docs/audit.md#reading-and-exporting) as
+> CSV or NDJSON; anyone else reads their own. The web UI comes next.
 > Everything below describes what release 1 will do; the
 > [documentation](docs/README.md) describes what works today.
 
@@ -421,7 +422,7 @@ Plans for after release 1, which can change:
 | Release | Adds |
 |---|---|
 | 2 | Hosted MCP servers, with egress rules; importing Obot profiles, budgets and access policies; rate limits on requests and tokens; model routing and fallbacks; more coding tools; enforced settings for each coding tool, including sandbox and approval modes, the settings that switch hooks off, and what a tool sends around the gateway; an MCP Registry API endpoint, and the official MCP Registry as a catalog source; MCP's Enterprise-Managed Authorization (ID-JAG); Kubernetes pods and CI jobs signing in with their own identity tokens; SCIM; email invites and password resets; catalog entry lifecycle, access requests, scanners and signature checks; a webhook for risk signals from other security tools |
-| 3 | Human approval of tool calls on a signed-in Sekisho page that shows the exact arguments, including on a phone; guardrails, starting with one-way redaction on the model route of personal data and secrets the provider would see, and checks of MCP tool results for hidden or agent-addressed text; audit streamed to a SIEM; detecting changed MCP tool definitions; rules that depend on earlier actions in a session; adoption analytics, with usage per catalog entry; tamper-evident audit; a compliance mapping, with a dated inventory export |
+| 3 | Human approval of tool calls on a signed-in Sekisho page that shows the exact arguments, including on a phone; guardrails, starting with one-way redaction on the model route of personal data and secrets the provider would see, and checks of MCP tool results for hidden or agent-addressed text; audit pushed to a SIEM; detecting changed MCP tool definitions; rules that depend on earlier actions in a session; adoption analytics, with usage per catalog entry; tamper-evident audit; a compliance mapping, with a dated inventory export |
 | 4 | A device agent: an inventory of each machine's AI tools, and per-action rules |
 
 ## Licence

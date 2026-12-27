@@ -51,7 +51,7 @@ only) or Ctrl-C, and logs `shutting down` at
 1. The API and the `extAuthz` hook stop taking connections and finish the
    requests already running. Gateway agents' waiting polls answer at
    once; each agent asks again, reaching another replica or the restarted
-   server.
+   server. An [export of the audit](audit.md#exports) that is running is cut.
 2. Answers still streaming through agentgateway get
    `SEKISHO_SHUTDOWN_GRACE` (default `20s`) to finish. They pass through
    Sekisho's stream guard, so the gRPC hooks keep serving meanwhile, and

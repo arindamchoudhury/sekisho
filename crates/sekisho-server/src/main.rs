@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -121,6 +121,11 @@ enum Command {
     Agents {
         #[command(subcommand)]
         command: AgentsCommand,
+    },
+    /// The audit records: an admin's are all of them, anyone else's their own.
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommand,
     },
     /// Requests for tools of servers and A2A agents that agents may not call
     /// until the entry's owner (or an admin) approves them.
@@ -356,6 +361,29 @@ impl From<LimitArgs> for commands::LimitFlags {
 }
 
 #[derive(Subcommand)]
+enum AuditCommand {
+    /// Save the records of a time as a file, whole or not at all, and print
+    /// its path, size and SHA-256.
+    Export {
+        /// What happened, or the calls of models, MCP servers and agents.
+        #[arg(value_name = "RECORDS", value_parser = ["events", "calls"])]
+        records: String,
+        /// The first time, as RFC 3339: 2026-12-01T00:00:00Z. Records are
+        /// taken by when they were written.
+        #[arg(long)]
+        from: String,
+        /// The time after the last, at most 31 days later.
+        #[arg(long)]
+        to: String,
+        #[arg(long, default_value = "ndjson", value_parser = ["ndjson", "csv"])]
+        format: String,
+        /// The file; one that is there is replaced once the export is whole.
+        #[arg(short, long = "output", value_name = "FILE")]
+        out: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum KeysCommand {
     /// List your keys (never their tokens).
     List {
@@ -587,6 +615,25 @@ async fn main() -> ExitCode {
             command: EnvCommand::List { json },
         } => run_here(async |ctx| commands::env_list(ctx, json).await).await,
         Command::Keys { command } => keys(command).await,
+        Command::Audit {
+            command:
+                AuditCommand::Export {
+                    records,
+                    from,
+                    to,
+                    format,
+                    out,
+                },
+        } => {
+            let args = commands::AuditExportArgs {
+                records,
+                from,
+                to,
+                format,
+                out,
+            };
+            run_here(async |ctx| commands::audit_export(ctx, &args).await).await
+        }
         Command::Agents { command } => agents(command).await,
         Command::Grants { command } => grants(command).await,
         Command::Connections { command } => {
@@ -877,6 +924,7 @@ async fn run_service(command: Command) -> ExitCode {
         | Command::Mcp { .. }
         | Command::Env { .. }
         | Command::Keys { .. }
+        | Command::Audit { .. }
         | Command::Agents { .. }
         | Command::Grants { .. }
         | Command::Connections { .. }
@@ -1140,7 +1188,12 @@ async fn serve(log: LogHandle) -> anyhow::Result<()> {
     // their answers, and those that finish report their usage here. Only
     // then do they stop.
     let grace = config.shutdown_grace;
+    // Streams, their charges and the audit records they leave all fit in this
+    // one budget, so a stop is no longer than before the audit log.
+    let budget = grace + DRAIN_ENDING + CHARGE_WAIT;
     let audit_at_stop = audit.clone();
+    let exports_ended = stopped.exports_ended();
+    let admin = serve_until_stopped(admin.into_future(), stopped.stopped(), budget);
     // Other Sekishos leave the requests this one relays to it while it says
     // it runs (D364).
     let running = tokio::spawn({
@@ -1150,17 +1203,21 @@ async fn serve(log: LogHandle) -> anyhow::Result<()> {
             async move { replicas.renew_replica(&replica).await }
         })
     });
+    let stop_ends = Arc::new(OnceLock::new());
+    let ends = Arc::clone(&stop_ends);
     let drained = async move {
         stopped.stopped().await;
-        // Streams, their charges and the audit records they leave all fit in
-        // this one budget, so a stop is no longer than before the audit log.
-        let budget_ends = tokio::time::Instant::now() + grace + DRAIN_ENDING + CHARGE_WAIT;
+        let budget_ends = tokio::time::Instant::now() + budget;
+        let _ = ends.set(budget_ends);
         tracing::info!(?grace, "waiting for running streams");
         let left = drain.run(grace, CHARGE_WAIT).await;
         // This one charges nothing more. Without the word, others find out a
         // minute later.
         running.abort();
         let _ = tokio::time::timeout(REPLICA_LEAVES, replicas.remove_replica(&replica)).await;
+        // The stop ended the running exports of the audit; what each says of
+        // itself is flushed with the rest.
+        let _ = tokio::time::timeout(EXPORTS_END, exports_ended).await;
         // Whatever the drain left of the budget, at most AUDIT_FLUSH_MAX, goes
         // to the audit records still queued: a database that is away must not
         // hold the stop.
@@ -1200,6 +1257,13 @@ async fn serve(log: LogHandle) -> anyhow::Result<()> {
         async { services.await.context("services listener") },
         async { grpc.await.context("rate-limit and ext_proc hooks") },
     )?;
+    // The admin listener may have answered reads of the audit after the
+    // drain's flush; what is left of the budget is theirs.
+    if audit.pending() > 0
+        && let Some(ends) = stop_ends.get()
+    {
+        let _ = tokio::time::timeout_at(*ends, audit.flush()).await;
+    }
     // The drain flushed the audit records; this is only what came after it.
     // Count what the end of the task discards, so the log says so.
     let discarded = audit.pending();
@@ -1234,6 +1298,30 @@ const SAY_RUNNING_WAIT: Duration = Duration::from_secs(5);
 
 /// The most a stop gives telling the others that this Sekisho is gone.
 const REPLICA_LEAVES: Duration = Duration::from_secs(1);
+
+/// The most a stop waits for the running exports of the audit to end.
+const EXPORTS_END: Duration = Duration::from_secs(1);
+
+/// The admin listener, until it ended by itself after `stopped`, or `budget`
+/// is over: its graceful end waits for every open answer, and a client that
+/// reads nothing would hold the stop for good.
+async fn serve_until_stopped(
+    serving: impl Future<Output = std::io::Result<()>>,
+    stopped: impl Future<Output = ()>,
+    budget: Duration,
+) -> std::io::Result<()> {
+    let given_up = async {
+        stopped.await;
+        tokio::time::sleep(budget).await;
+    };
+    tokio::select! {
+        ended = serving => ended,
+        () = given_up => {
+            tracing::warn!("answers were still being read when the stop ran out of time");
+            Ok(())
+        }
+    }
+}
 
 /// Tells the other Sekishos on this database with `renew`, for as long as it
 /// runs, that this one does.
@@ -1360,6 +1448,8 @@ async fn shutdown() {
 
 #[cfg(test)]
 mod tests {
+    use clap::error::ErrorKind;
+
     use super::*;
 
     fn run(args: &[&str]) -> Result<(Option<String>, Vec<String>), clap::Error> {
@@ -1401,6 +1491,87 @@ mod tests {
                 apart < sekisho_hooks::ratelimit::REPLICA_GONE,
                 "{renewed:?}"
             );
+        }
+    }
+
+    /// Nobody can hold a stop by asking for much and reading none of it.
+    #[tokio::test]
+    async fn a_client_that_reads_nothing_does_not_hold_the_stop() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let large = axum::routing::get(async || vec![b'x'; 64 * 1024 * 1024]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        let stopped = || {
+            let mut stopping = stopping.clone();
+            async move {
+                let _ = stopping.wait_for(|stop| *stop).await;
+            }
+        };
+        let serving = axum::serve(listener, axum::Router::new().route("/", large))
+            .with_graceful_shutdown(stopped());
+        let budget = Duration::from_millis(300);
+        let served = tokio::spawn(serve_until_stopped(
+            serving.into_future(),
+            stopped(),
+            budget,
+        ));
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let request = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+        client.write_all(request).await.unwrap();
+        client.read_u8().await.unwrap();
+        assert!(!served.is_finished());
+        stop.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), served)
+            .await
+            .expect("the budget ends the wait")
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn an_export_needs_its_times_and_its_file() {
+        let parse = |args: &str| {
+            let all = ["sekisho", "audit", "export"].into_iter();
+            match Cli::try_parse_from(all.chain(args.split_whitespace())) {
+                Ok(cli) => match cli.command {
+                    Command::Audit {
+                        command: AuditCommand::Export { format, out, .. },
+                    } => Ok((format, out)),
+                    _ => panic!("another command"),
+                },
+                Err(error) => Err(error.kind()),
+            }
+        };
+        let times = "--from 2026-12-01T00:00:00Z --to 2027-01-01T00:00:00Z";
+        let (format, out) = parse(&format!("events {times} -o a.ndjson")).unwrap();
+        assert_eq!(
+            (format.as_str(), out),
+            ("ndjson", PathBuf::from("a.ndjson"))
+        );
+        let (format, _) = parse(&format!("calls {times} --format csv -o a.csv")).unwrap();
+        assert_eq!(format, "csv");
+        for (args, kind) in [
+            (
+                format!("events {times}"),
+                ErrorKind::MissingRequiredArgument,
+            ),
+            (format!("{times} -o a"), ErrorKind::MissingRequiredArgument),
+            (
+                "events --to 2027-01-01T00:00:00Z -o a".to_owned(),
+                ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                "events --from 2026-12-01T00:00:00Z -o a".to_owned(),
+                ErrorKind::MissingRequiredArgument,
+            ),
+            (format!("people {times} -o a"), ErrorKind::InvalidValue),
+            (
+                format!("events {times} --format json -o a"),
+                ErrorKind::InvalidValue,
+            ),
+        ] {
+            assert_eq!(parse(&args).unwrap_err(), kind, "{args}");
         }
     }
 

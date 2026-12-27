@@ -271,6 +271,21 @@ async fn caller(
     })
 }
 
+/// Whether what let `caller` in still holds, for an answer that takes long:
+/// their session goes on, they aren't disabled, and who was an admin is one.
+pub(crate) async fn still_stands(state: &AppState, caller: &Caller) -> Result<bool, StoreError> {
+    if state.cache().session_ended(&caller.session) {
+        return Ok(false);
+    }
+    let user = match state.store().user(&caller.user.id).await {
+        Ok(user) => user,
+        Err(StoreError::NotFound) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let admin = is_admin(user.admin, &user.access(), state.admin_groups());
+    Ok(user.disabled_at.is_none() && (admin || !caller.admin))
+}
+
 /// Runs the handler for a signed-in person, and records what it refuses.
 async fn handle(recorder: Recorder, caller: Caller, mut req: Request, next: Next) -> Response {
     let (actor, credential) = (person(&caller.user), session_credential(caller.session));

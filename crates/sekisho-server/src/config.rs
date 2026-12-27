@@ -421,6 +421,7 @@ impl ServerConfig {
                 catalog,
                 access_token_lifetime,
                 trusted_proxies,
+                export_stall: crate::app::EXPORT_STALL,
             },
         })
     }

@@ -2,14 +2,18 @@
 //!
 //! `/api/v1/me` routes are for any signed-in person, and those machines
 //! read (an environment's delivery and files, spend, reference checks) for
-//! environment keys too; every other `/api/v1`
-//! route is for admins. JSON fields are snake_case and named like the
+//! environment keys too. The audit's are for any signed-in person, who gets
+//! their own records, and the agents' for those who may run or manage one;
+//! every other `/api/v1` route is for admins. JSON fields are snake_case and named like the
 //! store's validation fields. Money is an exact USD decimal string; times
-//! are RFC 3339.
+//! are RFC 3339. The records of the audit are the exception: they have the
+//! field names of `sekisho_core::semconv`, as their exports do.
 
 mod agent_grants;
 mod agent_keys;
 mod agents;
+mod audit;
+mod audit_export;
 mod audit_settings;
 pub mod audited;
 mod budgets;
@@ -72,6 +76,10 @@ pub(crate) fn router(state: AppState) -> Router {
             "/api/v1/me/environments/{name}/connections",
             get(connections::in_environment),
         )
+        // An admin reads all of the audit, and anyone else what is theirs.
+        .route("/api/v1/audit/events", get(audit::events))
+        .route("/api/v1/audit/calls", get(audit::calls))
+        .route("/api/v1/audit/calls/{request_id}", get(audit::request))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
     // Agents (D334-D336): any signed-in person may ask, and each route works
     // out from the person's levels on that agent what they may do; a person
@@ -306,6 +314,8 @@ pub enum ApiError {
     Denied(String),
     NotFound,
     BadRequest(String),
+    /// A page's cursor that is broken, or another query's.
+    InvalidCursor,
     Validation(Vec<FieldError>),
     Conflict(String),
     InUse(String),
@@ -342,6 +352,11 @@ impl IntoResponse for ApiError {
             ApiError::Denied(m) => (StatusCode::FORBIDDEN, "forbidden", m.clone()),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".to_owned()),
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m.clone()),
+            ApiError::InvalidCursor => (
+                StatusCode::BAD_REQUEST,
+                "invalid_cursor",
+                "this cursor isn't one of this query's pages; start again without it".to_owned(),
+            ),
             ApiError::Validation(_) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "validation",
