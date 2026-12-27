@@ -24,8 +24,9 @@
 
 **Goal:** Sekisho records what happened (model, MCP and agent calls,
 every refusal, sign-in and account events, admin changes) in its own
-append-only PostgreSQL tables, lets admins and people read and export
-them, sends signed alerts for budgets and quarantine, gives sessions an
+append-only PostgreSQL tables, lets people read and export their own and
+admins, auditors and audit keys all of them, sends signed alerts for
+budgets and quarantine, gives sessions an
 absolute lifetime, and stores agentgateway's traces in TimescaleDB as
 optional detail. First, the whole project moves to PostgreSQL 18.
 
@@ -125,7 +126,7 @@ and `decisions.tsv` when this plan was written.
 | D357 | Audit rows have typed columns and never hold a token, secret, prompt, answer or tool argument; names are copied into the row and no audit table has a cascading foreign key; the client's address is kept on security and account records, not on model calls; exports use OpenTelemetry names (semconv v1.46.0, GenAI v0.1.0, one mapping module), Sekisho's own under `sekisho.*`, and carry `schema_version`; an OCSF 1.10 mapping is documented; no CEF or ECS |
 | D358 | Audit is append-only: no API edits or deletes it, a trigger refuses `UPDATE` and `DELETE` on audit tables, and retention only drops whole monthly partitions; admin and account events commit in the change's transaction; gateway-path records go through a bounded writer whose losses are counted, recorded and alerted; no request fails for audit in release 1 |
 | D359 | Every authentication and authorization refusal is recorded with a closed reason code (the codes the API and hooks return); identical refusals (actor, reason, credential, address, route; the actor added 2026-12-22, and an IPv6 address counted as its /64; for `account.*`, the target too, D376) within 60 s on one replica collapse into one row with a count, first and last time. `audit.viewed` is the one success that does too, keyed by its filter (2026-12-26) |
-| D360 | The log of the log: admin reads of others' records (`audit.viewed`), exports (`audit.exported`, with the file's SHA-256), replica starts (`audit.started`), and changes to the log level, retention and legal hold are recorded. No hash chain and no auditor role in release 1 (later) |
+| D360 | The log of the log: admin reads of others' records (`audit.viewed`), exports (`audit.exported`, with the file's SHA-256), replica starts (`audit.started`), and changes to the log level, retention and legal hold are recorded. No hash chain in release 1 (later). It also said "no auditor role": D382 replaces that |
 | D361 | `GET /api/v1/audit/events` and `/api/v1/audit/calls` page by an opaque cursor bound to its filter, default 100 and at most 1,000 a page, in two orders: browsing, newest first by `(occurred_at, id)`; and pulling (`order=recorded`, for a SIEM), oldest first by `(recorded_at, id)`, serving only rows recorded more than 5 s ago and before any transaction still writing to the audit began, so a late commit isn't skipped (amended 2026-12-26, which also drops a search limit of 2 hours: a row can be written a day late). `from` and `to` bound `recorded_at` in a pull and an export; the same routes stream NDJSON or CSV exports of at most 31 days, cells starting `=`, `+`, `-`, `@`, tab, CR or LF prefixed with `'` unless they are a whole number. People read only their own records, those that target them included (D375) |
 | D362 | Alert webhooks follow Standard Webhooks: `webhook-id`, `webhook-timestamp`, `webhook-signature` `v1` HMAC-SHA256 with a 32-byte `whsec_` secret per endpoint and a 24-hour overlap on rotation (replaces the per-install secret); a PostgreSQL outbox written in the event's transaction; backoff with jitter for about 24 hours (replaces "up to an hour"); 3xx is a failure, 410 disables, `Retry-After` honoured; a delivery log without bodies; test and redeliver; sent only through `sekisho-outbound` over `https://`, private hosts only when an admin allows |
 | D363 | Each endpoint has a `format`: `standard` or `chat` (a body with a top-level `text`). Corrects 9.6's claim that a chat tool's incoming webhook can take the alerts as they were. One alert per budget, window and threshold, with a severity; a per-person budget alert names the person in a chat body only when the endpoint opts in |
@@ -143,7 +144,9 @@ and `decisions.tsv` when this plan was written.
 | D376 | Before Task 8 (our call, 2026-12-25): a change's record commits with it, and what changes nothing (a refused sign-in or connection, a delegated token) goes through the writer; refused sign-ins, approvals and connections collapse like refusals, `account.*` ones per target too; `session.opened` is recorded; a session's reason is its `end_reason`; idle sessions are ended and recorded before the purge deletes them; a person who is only a record's target doesn't see the actor's address, User-Agent, credential, coding tool or request ID |
 | D377 | The owner's (2026-12-25, before Task 9): people see what an admin changes in their environment keys and their group memberships. The record of such a change targets the person, with the key or the group in `details`, so D375 lets them read it, without the admin's address (D376) |
 | D378 | Before Task 9 (our call, 2026-12-25): the store records changes in types made for it, field by field, without secrets, `before` and `after` at most 16,384 bytes each; a call that changes nothing writes no record; a group's changes are one record per person or agent, never the member list; one probe's new read-only tools are one record; connector changes go through the writer, since they live at Dex, and say only that the config was replaced, with outcome `unknown` when Dex may have made the change but never answered; identity provider groups have about 14 KiB in a state, not `listed`'s 2,048 bytes; deleting a local account again is recorded again, for retries (these three after Task 9's review); a change of someone's identity provider groups or email is recorded; events nothing writes leave the list; `agent_key.used`, `delegated_token.used` and `a2a.call` become `debug` lines. Before Task 10 (our call, 2026-12-26): a secret that is given is always recorded as replaced, never compared; `before` is read under the change's lock; a sync is recorded only when it found something new, a failed one never, and each apply on its own; an environment's access groups have a record of their own, with room for about 14 KiB; Git mode is turned on in one transaction and has its own events instead of its source's; deleting an environment records each key not yet revoked; the old quarantine history is copied once, before the server listens, without the revision. After its judged review (our call, 2026-12-26): `environment.updated` names the fields that changed and the models, entries and tools added and removed; a save that loses a race is tried again, three tries in all, before a Conflict; an MCP client's issuer with user info, a query or a fragment is refused |
-| D381 | Reading audit (our call, 2026-12-26): each filter exists only for the records that have its field, 400 otherwise; for anyone but an admin, naming any other ID as actor, `on_behalf_of` or target person is one and the same 403, and a filter on a field left out for them (D376) doesn't match those rows; an admin's read leaves one `audit.viewed` per filter and minute, which targets nobody, so people aren't told that an admin read their records: an investigation shouldn't warn its subject; an export holds names and addresses as the record does, leaves one `audit.exported` at its end, and never ends cleanly when cut; the CLI only exports, browsing is the web UI's |
+| D381 | Reading audit (our call, 2026-12-26): each filter exists only for the records that have its field, 400 otherwise; for anyone who may not read everything (admins may, and since D382 and D383 auditors and audit keys), naming any other ID as actor, `on_behalf_of` or target person is one and the same 403, and a filter on a field left out for them (D376) doesn't match those rows; a read by one who may leaves one `audit.viewed` per filter and minute, which targets nobody, so people aren't told that someone read their records: an investigation shouldn't warn its subject; an export holds names and addresses as the record does, leaves one `audit.exported` at its end, and never ends cleanly when cut; the CLI only exports, browsing is the web UI's |
+| D382 | The owner's (2026-12-27, before Task 14; Task 13b builds it): an auditor role. A person who reads the whole audit, exports included, and no admin route, not even to read. Our calls: a mark an admin sets or a group in `SEKISHO_AUDITOR_GROUPS`, read live; never an agent; it ends at the next request and cuts an export; `user.auditor_granted` and `user.auditor_revoked` are about the person; an auditor reads a request's trace too (Task 16) |
+| D383 | The owner's (2026-12-27, before Task 14; Task 13b builds it): audit keys, for a program such as a SIEM, which expire and can only read the audit. Our calls: `sekaudit_<id>_<secret>` in a table of its own that the hooks never load; made, listed and revoked by admins; `expires_at` at most 365 days away, 90 days when left out; checked in the database at each request and each page of an export; two may have one name; not tied to their maker, whose offboarding lists them (`audit_keys_made`); the actor kind and the credential kind `audit_key`; a request's trace isn't theirs to read; tried on another API route, a key is refused and its ID recorded |
 
 ## Global Constraints
 
@@ -168,10 +171,11 @@ Values from the design, and rules for this plan. Every task includes them.
 - **Migrations 0001–0025 never change.** This plan adds 0026 (audit
   tables), 0027 (model calls and daily spend), 0028 (a tool
   call's parent, Task 7, D373), 0029 (session absolute end), 0030
-  (records by target and by key, Task 13), 0031 (webhooks and alerts), 0032 (trace
-  spans).
+  (records by target and by key, Task 13), 0031 (auditors and audit keys,
+  Task 13b), 0032 (webhooks and alerts), 0033 (trace spans).
 - **Names:** crates `sekisho-*`, variables `SEKISHO_*`, headers
-  `x-sekisho-*`, key tokens `sek_<id>_<secret>`. LF line endings.
+  `x-sekisho-*`, key tokens `sek_<id>_<secret>`, audit keys'
+  `sekaudit_<id>_<secret>` (D383). LF line endings.
   Record field names follow `sekisho_core::semconv` (Task 3).
 - **Dependencies:** a new crate version must be at least 14 days old,
   indirect ones too. After any change to `Cargo.lock`, run `bash
@@ -184,7 +188,7 @@ Values from the design, and rules for this plan. Every task includes them.
   a directory holding `{}`). Before each commit, `cargo test -p <crate>`
   for the crates touched, `cargo fmt --check` and `cargo clippy
   --workspace --all-targets -- -D warnings`. `cargo test --workspace` at
-  the end of Tasks 1, 4, 10, 13 and 16.
+  the end of Tasks 1, 4, 10, 13, 13b and 16.
 - **Runs of e2e suites.** A task runs the suites it changes once, on a
   fresh stack. A failure is investigated, not rerun until green; after a
   fix, the suite that failed runs again. Only Task 17 runs every suite,
@@ -249,6 +253,9 @@ task named owns each test.
    never a 5xx (Task 11).
 6. **A person reading audit** asks for someone else's records by filter,
    cursor or request ID, or reuses a cursor with another filter (Task 13).
+7. **An audit key where it doesn't belong,** or one that ends while it reads:
+   any other API route and the gateway refuse it; revoked or expired, it
+   gets no other page, and an export it began never looks whole (Task 13b).
 
 ## File structure
 
@@ -257,7 +264,7 @@ task named owns each test.
 | `crates/sekisho-core/src/audit.rs` (new) | `AuditEvent`, `Actor`, `Credential`, `Target`, `Outcome`, `REASONS` |
 | `crates/sekisho-core/src/semconv.rs` (new) | The one mapping from record fields to OpenTelemetry and `sekisho.*` names, `SCHEMA_VERSION` |
 | `crates/sekisho-core/src/coding_tool.rs` (new) | `ToolInfo`, `parse_tool` (D228, D229) |
-| `crates/sekisho-store/migrations/0026…0032` | Audit tables, model calls and daily spend, a tool call's parent, session end, records by target, webhooks, trace spans |
+| `crates/sekisho-store/migrations/0026…0033` | Audit tables, model calls and daily spend, a tool call's parent, session end, records by target, auditors and audit keys, webhooks, trace spans |
 | `crates/sekisho-store/src/audit/{mod,change,partitions,writer,query,retention}.rs` (new) | Records, partitions, the bounded writer, admin changes, keyset queries, retention |
 | `crates/sekisho-store/src/{model_calls,webhooks,traces}.rs` (new), `budgets.rs`, `sessions.rs`, `mcp/connections.rs`, `consents.rs`, `keys.rs` | Store side |
 | `crates/sekisho-hooks/src/{authz,ratelimit,mcp_guard,a2a,extproc}.rs` | The gateway-path writers |
@@ -265,6 +272,7 @@ task named owns each test.
 | `crates/sekisho-auth/src/{tokens,consent,exchange,revalidate}.rs` | Sign-in, refresh, consent and exchange records; the absolute end |
 | `crates/sekisho-server/src/{main,app}.rs`, `src/log.rs` (new) | Log level, partition and retention loops, receiver wiring |
 | `crates/sekisho-server/src/api/{audit,audit_settings,webhooks}.rs` (new), every admin write route | Routes, admin-change records |
+| `crates/sekisho-{core,store}/src/audit_keys.rs`, `crates/sekisho-server/src/api/audit_keys.rs` (new) | Audit keys: the token, the table, the admin routes (Task 13b) |
 | `crates/sekisho-server/src/alerts/{mod,deliver}.rs` (new) | Alert events and webhook delivery |
 | `crates/sekisho-server/src/otlp/{mod,grpc,http}.rs` (new), `crates/sekisho-proto/` | The receiver and the vendored OTLP protos |
 | `crates/sekisho-testkit/src/{lib,leftovers,main}.rs` | PostgreSQL 18, the TimescaleDB store, a webhook receiver in the mock |
@@ -2825,6 +2833,348 @@ one audit read, and a longer idle limit in the CLI (the judge's file).
 
 ---
 
+### Task 13b: The auditor role and audit keys (D382, D383)
+
+**Added 2026-12-27** from the approved design,
+`.private/superpowers/specs/2026-12-27-auditor-role-and-audit-keys-design.md`;
+read it first. It lands before Task 14, so that Task 17 proves it. Tasks 14
+and 16 now take migrations 0032 and 0033.
+
+**Text reviewed before building (2026-12-27):** three Opus reviewers and a
+judge (`task-13b-text-review-judge.md` in the ledger folder): 0 Critical, 1
+Important and 12 Minor points upheld and applied below.
+
+**Found in the code (2026-12-27, `268885d`):**
+- The audit's three routes are in the `me` router, behind `require_user`, and
+  their handlers take `Extension<Caller>`. `AuditContext`'s extractor
+  (`api/mod.rs:407`) needs a `Caller` too: without one it answers 500.
+- `caller.admin` decides four things in `api/audit.rs`: the reader, the 403
+  for another person's ID, whether `audit.viewed` is written, and what
+  `still_stands` asks again between the pages of an export.
+- `Actor` has no way to name a credential that is nobody's. Only
+  `audit_events` needs the new kinds: an audit key makes no call.
+- A `sekaudit_…` token is neither a `sek_` key nor shaped like a JWT, so the
+  hooks refuse it already (`Refusal::Malformed`, 401). Nothing changes there;
+  a test holds it.
+- `tests/audit_coverage.rs` reads the router's source: a new merged router,
+  each changing route and each event must be named.
+- An agent can't sign in to the API, and its keys and delegated tokens are
+  refused on the audit's routes. So an agent already in a group that is later
+  named in `SEKISHO_AUDITOR_GROUPS` gains nothing; the 422 is there so that
+  nobody expects otherwise.
+
+**Files:**
+- Create: `crates/sekisho-core/src/audit_keys.rs`,
+  `crates/sekisho-store/migrations/0031_auditors_and_audit_keys.sql`,
+  `crates/sekisho-store/src/audit_keys.rs`,
+  `crates/sekisho-server/src/api/audit_keys.rs`
+- Modify: `crates/sekisho-core/src/{lib,access,keys,audit}.rs`;
+  `crates/sekisho-store/src/{lib,users,offboarding}.rs` and
+  `src/audit/{change,query,writer}.rs` (the last two: comments);
+  `crates/sekisho-server/src/{auth,config,app,main}.rs`
+  and `src/api/{mod,audited,audit,audit_export,users,local_accounts,me,groups}.rs`;
+  `crates/sekisho-testkit/src/audit.rs` (`audit_key.` joins `CHANGES`)
+- Test: `crates/sekisho-store/tests/{audit_keys,people,offboarding,admin_changes}.rs`
+  (the last calls `update_user` and lists a person's fields),
+  `crates/sekisho-server/tests/{audit_keys,audit_api,audit_coverage,people}.rs`
+  and `tests/common/mod.rs` (the reader of the router's source moves here from
+  `audit_coverage.rs`), `crates/sekisho-cli/tests/common/mod.rs` (its
+  `Settings`), unit tests beside the code, e2e `audit`
+- Docs: Step 7's table
+
+**No new crate.**
+
+**Interfaces: core.**
+
+```rust
+// access.rs: never while disabled, like `is_admin`
+pub fn is_auditor(marked: bool, access: &Access, auditor_groups: &[String]) -> bool;
+
+// audit_keys.rs
+pub const AUDIT_KEY_LIFE: Duration = Duration::days(90);
+pub const AUDIT_KEY_MAX_LIFE: Duration = Duration::days(365);
+pub struct AuditKeyId(/* 12 characters, as an EnvKeyId */);
+pub struct GeneratedAuditKey { pub id: AuditKeyId, pub token: String, pub secret_sha256: [u8; 32] }
+pub fn generate_audit_key() -> GeneratedAuditKey;
+pub fn parse_audit_token(token: &str) -> Option<(AuditKeyId, String)>;
+```
+
+- The token is `sekaudit_` + a 12-character ID + `_` + 32 random bytes in
+  base64url (43 characters). `keys.rs` and this file share the code that makes
+  and parses the two; `hash_secret` and `verify_secret` serve both.
+  `GeneratedAuditKey`'s `Debug` hides the token.
+- `ActorKind::AuditKey` and `CredentialKind::AuditKey`, both `"audit_key"`.
+  `Actor::audit_key(name)` has no ID.
+- `EVENTS` gains `user.auditor_granted`, `user.auditor_revoked`,
+  `audit_key.created`, `audit_key.revoked`. `REASONS` stays as it is.
+
+**Interfaces: migration `0031`.**
+- `users.auditor boolean NOT NULL DEFAULT false`; `users_agent_is_no_person`
+  is made again with `NOT auditor` among what an agent must be.
+- `audit_keys (id text primary key, name text not null, secret_sha256 bytea
+  not null check (octet_length(secret_sha256) = 32), created_by uuid not null
+  references users, created_at timestamptz not null default now(), expires_at
+  timestamptz not null, revoked_at timestamptz)`. The name isn't unique, and
+  nothing deletes a row: records name its ID.
+- `audit_events_actor_kind_check` and `audit_events_credential_kind_check`
+  are made again with `'audit_key'` added, dropped and added in one `ALTER
+  TABLE`: PostgreSQL carries both to every partition and then reads each only
+  once to check them. Every replica is stopped meanwhile, as `docs/running.md`
+  asks; it adds only that this upgrade takes longer the more audit records
+  there are.
+
+**Interfaces: store.**
+
+```rust
+pub struct AuditKey { pub id: AuditKeyId, pub name: String, pub created_by: Uuid,
+    pub created_at: OffsetDateTime, pub expires_at: OffsetDateTime,
+    pub revoked_at: Option<OffsetDateTime> }
+impl AuditKey { pub fn state(&self, now: OffsetDateTime) -> KeyState; }
+    // Revoked before Expired before Active; never another
+
+// impl Store
+pub async fn create_audit_key(&self, name: &str, created_by: &Uuid,
+    expires_at: Option<OffsetDateTime>, ctx: &AuditContext) -> Result<(AuditKey, String)>;
+pub async fn list_audit_keys(&self) -> Result<Vec<AuditKey>>;   // newest first
+pub async fn find_audit_key(&self, id: &AuditKeyId) -> Result<Option<(AuditKey, [u8; 32])>>;
+pub async fn revoke_audit_key(&self, id: &AuditKeyId, ctx: &AuditContext) -> Result<()>;
+
+pub struct UserChange { pub admin: Option<bool>, pub auditor: Option<bool>, pub disabled: Option<bool> }
+pub async fn update_user(&self, id: &Uuid, change: UserChange, now: OffsetDateTime,
+    ctx: &AuditContext) -> Result<()>;   // replaces its two Option<bool>
+```
+
+- `create_audit_key` checks the name with `check_label`, as `env_keys` does.
+  `expires_at`: 422 "must be in the future", or "an audit key lasts at most
+  365 days"; none is now + `AUDIT_KEY_LIFE`. It locks its maker's row `FOR
+  SHARE` and refuses a disabled one: `StoreError::Conflict`, "a disabled person
+  can't make an audit key" (409; it is reached only when they are disabled
+  while they ask). So offboarding, which locks that row `FOR UPDATE`, either
+  lists the key or stops it.
+- Revoking again changes nothing and records nothing. `NotFound` for an ID
+  that isn't there. None of this calls `notify`: nothing caches these keys.
+- The records' target is `audit_key:<id>` with the key's name; `details` holds
+  `key_id`, so that the filter `key` finds them, and `expires_at`. They commit
+  with the change (D358).
+- `User` and `PersonRecord` gain `auditor`. A state still fits its 16,384
+  bytes: `GROUPS_MAX_BYTES` stays, and the test with the largest groups holds
+  it. `user.auditor_granted` and `user.auditor_revoked` target the person,
+  with the states before and after, only when the mark changes, and without
+  the admin mark's `via`: only the users API sets this one. The mark for an
+  agent is a 422 on `auditor`, by `agent_cannot`.
+- `Offboarded.audit_keys_made: Vec<AuditKey>`: the leaver's keys that are
+  neither revoked nor expired, read in the same transaction, by name then ID.
+  They are left alone. `user.offboarded`'s `details` gains the count,
+  `audit_keys_made`.
+
+**Interfaces: server.**
+
+```rust
+// auth.rs
+pub struct Caller { /* as now */ pub auditor: bool }   // the mark or a group
+#[derive(Clone)]
+pub enum AuditCaller { Person(Box<Caller>), Key(AuditKey) }
+impl AuditCaller {
+    pub fn reads_everything(&self) -> bool;   // an admin, an auditor, any key
+    pub fn id(&self) -> Option<Uuid>;         // the person's; none for a key
+}
+pub async fn require_audit_reader(State(state): State<AppState>, req: Request, next: Next) -> Response;
+pub(crate) async fn still_stands(state: &AppState, caller: &AuditCaller) -> Result<bool, StoreError>;
+```
+
+- `require_audit_reader` guards a router `audits` with the audit's three
+  routes, taken out of `me`. A bearer that `parse_audit_token` reads is judged
+  as an audit key alone; any other goes to `caller()`, as `require_user` does.
+  It puts an `AuditCaller` in the request, and for a person the `Caller` too.
+- An audit key is found in the database at every request. Unknown, or known
+  with a wrong secret: 401 "unknown key", reason `unknown_key`, actor
+  anonymous, the ID recorded only when the key exists. Revoked: `revoked`;
+  past its end: `expired`; both with the key as the actor.
+- Anywhere else on the API an audit key is a token that doesn't verify, so
+  `caller()` answers 401 and records `auth.refused` with `invalid_token`,
+  anonymous. `bad_token` adds the key's ID if there is such a key, as it does
+  for an environment key, so that a leaked one that is tried out can be found
+  and revoked. That is one read of the database, only for a token
+  `parse_audit_token` reads; if it fails, the ID is left out and the answer is
+  the same 401. The message says where each kind of key works. `/internal` and
+  the gateway (`malformed_credential`) name no key.
+- `still_stands`: a person as now, except that who read everything must still
+  read everything, as an admin or an auditor, whichever it was; a key must
+  still be active. An export asks before each page of 1,000.
+- `AuditContext`'s extractor takes the actor and the credential from an
+  `AuditCaller::Key` when there is no `Caller`.
+- `audit.viewed`: a key's every read; an auditor's as an admin's, not when the
+  filter names only themselves. The collapsing key holds the credential, so
+  two audit keys with one name never share a record.
+- The 403 says "only admins and auditors read other people's records: …".
+- `SEKISHO_AUDITOR_GROUPS`: parsed and refused at the start exactly as
+  `SEKISHO_ADMIN_GROUPS`; `Settings.auditor_groups`, `AppState::auditor_groups()`.
+- Adding an agent to an auditor group is 422 on `user`: "an agent can't be in
+  an auditor group".
+
+| Route (an admin's) | Body and answer |
+|---|---|
+| `POST /api/v1/audit-keys` | `{"name", "expires_at"?}`, unknown fields refused. 201: the key below and `token`, this once |
+| `GET /api/v1/audit-keys` | Every key: `id`, `name`, `state` (`active`, `expired`, `revoked`), `created_by`, `created_by_email`, `created_at`, `expires_at`, `revoked_at` |
+| `POST /api/v1/audit-keys/{id}/revoke` | 204, again too; 404 for one that isn't there |
+| `PATCH /api/v1/users/{id}` | also takes `auditor`. An admin may change their own: it takes nothing from them |
+| `POST /api/v1/users/{id}/offboard` | `audit_keys_made`: `[{"id", "name", "expires_at"}]` |
+
+`GET /api/v1/me` gains `auditor` (the mark or a group). The users API gains
+`auditor` (the mark) and `auditor_by_group`. An admin who is neither has
+`false` in both and reads everything all the same.
+
+- [ ] **Step 1: Core, test first.** Unit tests: `an_auditor_by_mark_or_group`
+  (the cases of `is_admin`'s test, disabled ones included);
+  `an_audit_token_round_trips`; `neither_kind_of_key_parses_as_the_other`;
+  `a_malformed_audit_token_is_none` (the cases of `parse_token`'s test);
+  `an_audit_key_never_prints_its_secret` (`{:?}` of `GeneratedAuditKey`).
+  They fail, then `cargo test -p sekisho-core` passes.
+- [ ] **Step 2: The migration and the store, test first.**
+  - `an_audit_key_is_kept_hashed_and_expires`: no column holds the secret; no
+    `expires_at` gives 90 days; now + 365 days is taken, 366 days and a past
+    time are 422 on `expires_at`.
+  - `two_audit_keys_may_share_a_name`; `revoking_an_audit_key_is_recorded_once`.
+  - `a_disabled_admin_makes_no_audit_key`, and
+    `offboarding_and_a_new_audit_key_never_miss_each_other`: with the leaver's
+    row locked by an open offboarding, a creation waits, then is refused; the
+    other way round, the key is in `audit_keys_made`.
+  - `offboarding_lists_the_audit_keys_made`: the active ones only, not another
+    admin's, still active afterwards, and the count in `user.offboarded`.
+  - `an_agent_is_never_an_auditor`: 422 from `update_user`, and the CHECK
+    refuses a direct `UPDATE`.
+  - `the_auditor_mark_is_recorded`: granted and revoked, before and after, one
+    record each, none when nothing changes; `admin`, `auditor` and `disabled`
+    in one call leave three.
+  - `an_audit_key_can_be_an_actor_in_every_partition`: a database migrated
+    only to 0030 (as `tests/people.rs` does for 0004), with a partition and a
+    record in it, then to 0031: a record with the new kinds goes into that
+    partition and into one made afterwards, and an unknown kind into neither.
+  Run `cargo test -p sekisho-store`: PASS.
+- [ ] **Step 3: The role in the server, test first** (`tests/people.rs`,
+  `tests/audit_api.rs`).
+  - `an_auditor_reads_everything`, by the mark and by a group: `/events`,
+    `/calls`, `/calls/{request_id}` and an export hold others' records, the
+    actor's address included; a filter on another person's ID is 200;
+    `audit.viewed` and `audit.exported` name the auditor. A filter on their
+    own ID leaves no `audit.viewed`.
+  - `an_auditor_changes_and_reads_nothing_else`: every route of the `admin`
+    router, taken from the source of `api/mod.rs` with its path parameters
+    filled in, answers an auditor 403. The reader learns to say which router a
+    route is in and to read `get`; `audit_coverage` keeps what changes
+    something. The test fails if it finds 70 methods or fewer there (79 at
+    `268885d`). Elsewhere an auditor is an ordinary person: another person's
+    agent and its keys are 404, and `GET /api/v1/grants/pending` leaves out a
+    request that waits for someone else.
+  - `only_an_admin_makes_an_auditor`: an auditor's `PATCH` on themselves and on
+    another is 403; an admin sets and removes even their own.
+  - `losing_the_role_ends_it`: after the mark goes, the next read holds only
+    their own records, and an export under way is cut and recorded as
+    `not_allowed`. The same for a group; and an admin who is also an auditor
+    keeps the export when only the admin mark goes.
+  - `me` and the users API show the fields above; an agent into an auditor
+    group is 422; `SEKISHO_AUDITOR_GROUPS` refuses what
+    `SEKISHO_ADMIN_GROUPS` does, naming itself (beside its unit tests in
+    `src/config.rs`).
+- [ ] **Step 4: Audit keys in the server, test first** (`tests/audit_keys.rs`).
+  - `an_audit_key_reads_everything`: the three routes and both export formats,
+    everyone's records, with the actor kind, name and credential above and no
+    actor ID. The same read with two keys of one name leaves two
+    `audit.viewed`.
+  - `an_audit_key_opens_nothing_else`: **every** route of `api/mod.rs`, by the
+    same reader, each method, `get` included: 401, and the routes that let the
+    key in are exactly the audit's three. A route added later is in the test
+    by itself. One of the refusals is read back: `invalid_token`, anonymous,
+    the key's ID; with an ID that doesn't exist, no credential.
+  - `an_admin_lists_and_revokes_audit_keys`: newest first, each `state`, the
+    maker's email, no secret; revoking again is 204, an ID that isn't there
+    404; a field the route doesn't know is 400, a bad name 422.
+  - `only_admins_manage_audit_keys`: a person, an auditor, an environment key
+    and an audit key get 403, 403, 401, 401.
+  - `a_refused_audit_key_is_recorded`: an unknown ID, a wrong secret, revoked
+    and expired: the status, the reason, the actor and the credential above.
+  - `a_revoked_audit_key_ends_its_export`, and the same for one that expires
+    during it: the body ends in an error, `audit.exported` says `not_allowed`.
+  - `replacing_a_key_misses_nothing`: a pull with key A, its cursor taken on by
+    key B while records are written, A revoked: every record once.
+  - `an_audit_key_outlives_its_maker`: offboarded, `audit_keys_made` names the
+    key and it still reads.
+  - `the_token_is_shown_once`: only the creation's answer has it; no record, no
+    list and no captured log line has the token or its secret.
+- [ ] **Step 5: The bookkeeping tests.** `api/audited.rs`: the two new changing
+  routes with their events, and `user.auditor_granted` and
+  `user.auditor_revoked` on `PATCH /api/v1/users/{id}`; `merged` in
+  `audit_coverage.rs` gains `"audits"`. `cargo test -p sekisho-server`: PASS.
+- [ ] **Step 6: The e2e tests** (`crates/sekisho-e2e/tests/audit.rs`), which
+  run in Step 8.
+  - `an_audit_key_reads_the_audit_and_the_gateway_refuses_it`: made by the
+    admin, it pulls a record of a model call another person made; as a bearer
+    on a model route, the MCP endpoint and an A2A route it gets 401, each with
+    an `auth.refused`; revoked, its next pull is 401.
+  - `an_auditor_exports_the_audit`: an admin marks a person, whose `sekisho
+    audit export` holds another person's records.
+- [ ] **Step 7: Docs**, from the code as built:
+
+  | Page | What |
+  |---|---|
+  | `docs/audit.md`, "Who reads what" | Admins, auditors and audit keys read everything; `audit.viewed` for each |
+  | the same, the start of "Reading and exporting"; "Exports"; "What a record holds"; "Changes" | An audit key works there too, not only a session token. An export is also cut when an auditor stops being one, or the key ends. An audit key can be the actor, with a name and no ID, and the credential. Whom an `audit_key.…` record is about |
+  | the same, new "Audit keys" after it | Making, listing, revoking and replacing one; how long it lasts; that it works nowhere else, and that a refusal on another API route names it (one at the gateway doesn't); that it outlives its maker and what to do when they leave; a pattern for secret scanners, `sekaudit_[a-z2-7]{12}_[A-Za-z0-9_-]{43}` |
+  | the same, "Into a SIEM" | The loop below, with an audit key. Its notes that change: one for `calls` runs in a directory of its own; a 401 and a 400 stop it, everything else is printed and tried again; a new key is put in the file before the old one is revoked. The key's `expires_at` belongs in a calendar: nothing warns before it. The warning about a person who loses the role stays, for programs that run as one |
+  | the same, the tables | The four events; for OCSF, `audit_key.…` is Entity Management (3004), and a key as the actor has no `actor.user.uid`; "an admin" becomes "an admin, an auditor or an audit key" for `audit.viewed`, its collapsing and `audit.exported` |
+  | `docs/people-and-sign-in.md` | "People": the mark, which an admin may remove from themselves, unlike the admin mark; "You": `auditor`; "Groups": `SEKISHO_AUDITOR_GROUPS` and agents; "Offboarding": `audit_keys_made` |
+  | `docs/api.md` | Who may call what: auditors, and audit keys on three routes, so not every call needs a session token; the IDs that aren't UUIDs; the 401 and 403 rows; the new routes and fields |
+  | `docs/running.md` | `SEKISHO_AUDITOR_GROUPS`; that the upgrade reads all of `audit_events` once, so it takes longer the more there is |
+  | `docs/agents.md` | An agent and the auditor groups; who reads an agent's records |
+  | `docs/cli.md` | Who `sekisho audit export` exports everything for |
+  | `README.md`, `docs/README.md` | The role and the keys where audit is described; what e2e now proves |
+  | Comments | Those that say only an admin's reads are recorded, or that only admins read everything |
+
+  The loop for "Into a SIEM". The key reads everyone's records for months, so
+  it is in no command's arguments, which others on the machine can see. A
+  person's token is refused at the start, since it could answer with fewer
+  records and no error. curl's own exit counts besides the status: a page cut
+  short also says 200. Run it once by hand against the e2e stack, with a good
+  key and then a revoked one.
+
+  ```bash
+  umask 077
+  server=https://sekisho.example.com
+  key_file=/etc/sekisho/audit-key
+  next=$(cat cursor 2>/dev/null || echo "from=2026-12-27T00:00:00Z")
+  while true; do
+    key=$(cat "$key_file") || exit 1
+    case $key in
+      sekaudit_*) ;;
+      *) echo "$key_file holds no audit key" >&2; exit 1 ;;
+    esac
+    # On curl's input: others on this machine can see its arguments.
+    status=$(printf 'Authorization: Bearer %s\n' "$key" |
+      curl -sS -m 300 -H @- -o page.json -w '%{http_code}' \
+        "$server/api/v1/audit/events?order=recorded&limit=1000&$next") || status=000
+    case $status in
+      200) ;;
+      401) echo "the audit key is revoked, expired or wrong" >&2; exit 1 ;;
+      400) cat page.json >&2; exit 1 ;;
+      *) echo "HTTP $status; trying again in a minute" >&2; sleep 60; continue ;;
+    esac
+    # Send them on here. Keep the cursor only once they are stored.
+    jq -c '.records[]' page.json >> events.ndjson || exit 1
+    cursor=$(jq -er .next_cursor page.json) || exit 1
+    next="cursor=$cursor"
+    echo "$next" > cursor.new && mv cursor.new cursor || exit 1
+    [ "$(jq '.records | length' page.json)" -gt 0 ] || sleep 60
+  done
+  ```
+
+- [ ] **Step 8: Review, then commit.** Three reviewers and a judge (the rule at
+  the top). After their fixes, in WSL2 on the final code: the workspace, fmt
+  and clippy, and the e2e suites `audit` and `people` (offboarding and the
+  users API change) once each on a fresh stack. Ask, then commit this task's
+  files as `feat(audit): an auditor role and audit keys (D382, D383)`.
+
+---
+
 ### Task 14: Webhooks (D362, D363)
 
 **Found while writing this plan (2026-12-21):**
@@ -2838,7 +3188,7 @@ first destination an admin types that Sekisho calls on its own, so this
 task closes those.
 
 **Files:**
-- Create: `crates/sekisho-store/migrations/0031_webhooks_and_alerts.sql`,
+- Create: `crates/sekisho-store/migrations/0032_webhooks_and_alerts.sql`,
   `crates/sekisho-store/src/webhooks.rs`,
   `crates/sekisho-server/src/alerts/{mod,deliver,sign}.rs`,
   `crates/sekisho-server/src/api/webhooks.rs`
@@ -2857,7 +3207,7 @@ task closes those.
   from `docs/README.md`), `docs/api.md`
 
 **Interfaces:**
-- Migration `0031`: `webhook_endpoints (id uuid, name, url_sealed bytea,
+- Migration `0032`: `webhook_endpoints (id uuid, name, url_sealed bytea,
   url_host text, secret_sealed bytea, previous_secret_sealed bytea,
   previous_secret_until timestamptz, format text CHECK (format in
   ('standard','chat')), events text[], environment_id uuid NULL,
@@ -2983,7 +3333,7 @@ no route also produce an `unknown` span: ignore them. `backendAuth.key`
 arrives as `authorization: Bearer <key>` on gRPC and HTTP.
 
 **Files:**
-- Create: `crates/sekisho-store/migrations/0032_trace_spans.sql`,
+- Create: `crates/sekisho-store/migrations/0033_trace_spans.sql`,
   `crates/sekisho-store/src/traces.rs`,
   `crates/sekisho-server/src/otlp/{mod,grpc,http}.rs`,
   `crates/sekisho-gateway/src/render/tracing.rs`,
@@ -3013,7 +3363,7 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
   records are the system of record; joining by request ID), `docs/api.md`
 
 **Interfaces:**
-- Migration `0032`: `trace_spans (start_time timestamptz, trace_id
+- Migration `0033`: `trace_spans (start_time timestamptz, trace_id
   bytea, span_id bytea, parent_span_id bytea NULL, request_id text NULL,
   name text, kind smallint, end_time, status_code smallint, attributes
   jsonb CHECK (pg_column_size(attributes) <= 16384), received_at, primary
@@ -3049,10 +3399,13 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
 - `GET /api/v1/audit/calls/{request_id}/trace` returns the request's
   spans to whoever may read one of its calls or events on Task 13's
   `calls/{request_id}`, found as the actor or `on_behalf_of` unless they are
-  an admin. 404 otherwise, the same for an ID that doesn't exist and when
-  traces are off. An admin's read writes `audit.viewed` like that route's.
-  Test: a stranger's request and nobody's are the same 404, and the admin's
-  read is recorded.
+  an admin or an auditor (D382). 404 otherwise, the same for an ID that
+  doesn't exist and when traces are off. The route is in the `me` router,
+  behind `require_user`, not in `audits`: an audit key reads Task 13's three
+  routes only and gets 401 (D383). An admin's or an auditor's read writes
+  `audit.viewed` like that route's. Test: a stranger's request and nobody's
+  are the same 404; an admin's and an auditor's reads are recorded; an audit
+  key gets 401.
 
 - [ ] **Step 1: Write the failing tests:** store: the hypertable is made
   once, also on two replicas at once; `drop_chunks` honours retention and
@@ -3085,6 +3438,8 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
     them (D377); an admin's `sekisho audit export` of 31 days
     is NDJSON and CSV with the right SHA-256 in `audit.exported`; a pull
     kept at its cursor gets each later record once (Task 13's e2e test);
+  - an auditor and an audit key read everyone's records and reach nothing
+    else, and the gateway refuses the key (Task 13b's e2e tests);
   - a budget crossing 80 % and 100 % sends one signed alert each to a
     `standard` endpoint and a `chat` endpoint; a quarantine alerts;
   - a session ends at its limit (Task 11's `a_session_ends_at_its_limit`);
@@ -3143,6 +3498,7 @@ Every item of the plans index's old row 6, and where it is built.
 | PostgreSQL 18 (D350) | Task 1 |
 | Retention classes and legal hold (D351) | Task 12 |
 | The log of the log (D360) | Tasks 3 (`audit.started`), 12, 13 |
+| An auditor role, and keys that only read the audit (D382, D383) | Task 13b; the pages for them: plan 7 |
 | Design 9.12's audit and alert pages | Their API: Tasks 13, 14. The web pages: plan 7 (UI) |
 
 ## Self-review
@@ -3171,11 +3527,12 @@ Every item of the plans index's old row 6, and where it is built.
 When Task 17's Step 5 passes, three reviewers and a judge with fresh
 contexts on Opus (the owner's rule at the top) review the whole commit range of this plan: the code against this plan
 and the design (9.1, 9.6, 9.11, 9.12, section 14's D349–D369,
-D371–D378 and D381), and
+D371–D378 and D381–D383), and
 `docs/` and the README against the code as built. It looks hardest at:
 a secret, token, prompt or URL path in any record, trace, log line or
 webhook body; a refusal not recorded; a charge counted twice; an audit row
-that can be changed; a person reading another's records; the webhook
+that can be changed; a person reading another's records; an audit key or
+an auditor reaching anything but the audit; the webhook
 client reaching a private or metadata address; a session or token that
 outlives its absolute end; and docs that would lead to an insecure setup
 (TimescaleDB's licence and telemetry, webhook verification). Critical and

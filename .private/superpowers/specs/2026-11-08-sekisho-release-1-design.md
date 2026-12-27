@@ -394,6 +394,18 @@ migrations **(our call** on the libraries).
   one of their groups is among its access groups. Admins have no implicit
   access to environments, and an environment with no access groups is
   usable by nobody.
+- **Auditors (decided, 2026-12-27, D382; replaces D360's "no auditor
+  role in release 1").** A person who reads the whole audit, exports
+  included, with the least access that auditing needs: no admin route, not
+  even to read. In everything else they are an ordinary person. Like an
+  admin, they hold the role by a mark or by a group named in
+  `SEKISHO_AUDITOR_GROUPS`, both read live. **Details (our calls):** only
+  an admin sets the mark; an agent never is an auditor; the role ends at
+  the next request, and cuts an export that is running. Records hold names
+  and the states before and after a change, so an auditor needs no list of
+  users or environments. It gives the separation of duties that NIST
+  SP 800-53 AU-9(6) and PCI DSS 10.3.1 describe. Obot's Auditor also reads
+  users, groups, servers and settings; ACH has the role on its roadmap.
 - Sekisho is an **OAuth 2.1 authorisation server** for its own clients (UI, CLI,
   MCP clients) and signs its own tokens; Dex sits only behind it.
 - Grants: authorisation code with PKCE for the UI and CLI, the RFC 8628 device
@@ -1122,6 +1134,9 @@ migrations **(our call** on the libraries).
   stored hashed. Tokens look like `sek_<id>_<secret>` **(decided)**; `sk_` was
   avoided because OpenAI and Stripe keys already use `sk-` and `sk_`. The effective state is one of active, suspended, expired,
   revoked, or invalid (the owner lost access to the environment).
+  **Audit keys**, for a program such as a SIEM, are another kind that
+  reads the audit and nothing else, `sekaudit_<id>_<secret>` (D383,
+  section 9.11).
   **Details (our calls, 2026-11-12, plan 2):**
   - A key is invalid while its owner is disabled, was refused at Dex's daily
     check (section 9.1; with Dex v2.46.1 only for a dead Dex token), or has
@@ -2742,8 +2757,8 @@ migrations **(our call** on the libraries).
     read would be a row.
   - **D360:** the log of the log: admin reads of others' records,
     exports (with the file's SHA-256), replica starts and changes to the
-    log level, retention and legal hold are recorded. No hash chain and
-    no auditor role in release 1.
+    log level, retention and legal hold are recorded. No hash chain in
+    release 1. (There is an auditor role since D382.)
   - **D364:** each model call is one `model_calls` row written by the
     charger, unique on its request ID; the row and the budget charges
     commit together and a repeated charge changes nothing. It keeps the
@@ -2985,8 +3000,27 @@ migrations **(our call** on the libraries).
   cleanly (so none is given over HTTP/1.0, which can't show it), and its one
   `audit.exported` says so. A replica that is killed
   during an export leaves no record of it. The CLI only exports; browsing is
-  the web UI's (9.12). A SIEM's pull runs as a signed-in admin, so it stops
-  when that session ends (D353).
+  the web UI's (9.12).
+  **Who reads everything (decided, 2026-12-27, D382, D383):** admins,
+  auditors (9.1) and audit keys. A pull that runs as a person stops when
+  their session ends (D353), and once they lose the role it goes on with only
+  their own records, with no error. So a SIEM uses an **audit key**: it reads
+  the three audit routes and nothing else, and gets everything or a 401.
+  **Details (our calls):** `sekaudit_<id>_<secret>`, shown once and stored
+  hashed, in a table of its own that the gateway's hooks never load; made,
+  listed and revoked by admins only; it always expires, after 90 days
+  unless `expires_at` says otherwise and after 365 at most; two keys may have
+  one name, so one can replace another without a gap. It is checked in the
+  database at each request and at each page of an export. It isn't tied to
+  the admin who made it: offboarding them lists the keys they made
+  (`audit_keys_made`) instead of revoking them, since a SIEM that goes silent
+  hides what it is there to show, and the key only reads (an agent's key,
+  which acts, is revoked: D336). What an auditor or a key reads is recorded
+  as an admin's reads are; a key is an actor of its own kind, `audit_key`.
+  Tried on any other API route, a key is refused and the refusal names it, so
+  that a leaked one can be found and revoked. An auditor may read a request's
+  trace (D349), as an admin may; an audit key may not.
+  An audit key can't be limited to some of the records in release 1.
 - **Retention (decided, 2026-12-21, D351; replaces "90 days by default",
   our call):** three classes: security records (refusals, sign-in,
   account and admin events) 365 days, usage records (model, MCP and agent
@@ -3024,7 +3058,8 @@ migrations **(our call** on the libraries).
   - budgets, spend, cache rebuilds, alerts and FOCUS export, each by
     coding tool too, and the coding tool versions in use (9.6, D230);
   - audit, with export and, when traces are on, a request's trace
-    (D361, D349);
+    (D361, D349), and the audit keys (D383); who is an auditor is set with
+    the users (D382);
   - settings (sign-in methods and the session lifetime, Git mode,
     gateway, alert webhooks with their delivery log, test and
     redeliver, the log level, retention and legal hold; D351, D353,
@@ -3039,7 +3074,8 @@ migrations **(our call** on the libraries).
   - my MCP connections;
   - my activity: my own audit records, including refusals (D361) and
     those that target me, an admin's changes to my keys and groups among
-    them (D375, D377).
+    them (D375, D377). An auditor sees everyone's here, with export and a
+    request's trace, and no admin page (D382).
 - **No chat interface (decided, 2026-12-26, D380):** Sekisho builds none.
   An admin can set the address of the chat app their people use, and the
   UI then shows a Chat link to it; with no address set there is no link.
@@ -4434,6 +4470,12 @@ Each joins the later item it extends, so it shares that item's design work:
   the web UI and a tested guide for one chat app with a shared environment
   key; release 3 adds per-person sign-in for chat apps, with the trusted
   chat bridge (the owner, 2026-12-26; D380, sections 5, 9.12 and 13).
+- Release 1 has an auditor role: a person who reads the whole audit, with
+  the least access that auditing needs (the owner, 2026-12-27; D382,
+  sections 9.1 and 9.12; replaces a part of D360).
+- A program such as a SIEM reads the audit with an audit key, which expires
+  and can do nothing else (the owner, 2026-12-27; D383, sections 9.5 and
+  9.11).
 
 **Our calls, open to change:**
 
@@ -4483,14 +4525,18 @@ Each joins the later item it extends, so it shares that item's design work:
   60 s per replica, only where the actor is the same too, so a row
   never names one person for another's refusals, an IPv6 address
   counting as its /64 (D359, amended 2026-12-22), and an admin's reads of
-  one filter too (amended 2026-12-26); the log of the log, with no hash chain or
-  auditor role in release 1 (D360); a cursor API with a browse order and
+  one filter too (amended 2026-12-26); the log of the log, with no hash chain
+  in release 1 (D360, which D382 amends); a cursor API with a browse order and
   a `recorded_at` pull order that waits for open writers of the audit, and
   NDJSON and CSV exports (D361, amended 2026-12-26); filters only where a
   record has the field, one 403 for any other person's ID, no filter on a
   hidden field, people not told that an admin read their records, one record
   per export, which never ends cleanly when cut, and a CLI that only exports
-  (D381); alert
+  (D381); how the owner's auditor role and audit keys work: a mark or a
+  group in `SEKISHO_AUDITOR_GROUPS`, a request's trace readable too (D382),
+  and keys of 90 days, 365 at most, in a table of their own, which outlive
+  the admin who made them and are named when refused on another API route
+  (D383); alert
   webhooks follow Standard Webhooks with a secret per endpoint, an
   outbox and about 24 hours of retries (D362); a `chat` format, one alert
   per budget, window and threshold, and persons named only by opt-in

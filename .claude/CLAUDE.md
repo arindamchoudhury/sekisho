@@ -91,6 +91,7 @@ still never part of the public documentation. Where they are:
 | Environment variables | `SEKISHO_*` |
 | HTTP headers | `x-sekisho-*` |
 | Environment key tokens | `sek_<id>_<secret>`. Never `sk_`, which OpenAI and Stripe use |
+| Audit key tokens | `sekaudit_<id>_<secret>` (D383), a kind of their own |
 | Money | Integer micro-USD; prices per 1,000,000 tokens. Budgets are entered and shown in a per-install display currency with an admin-set rate (plan 6b); spend stays USD |
 | Line endings | LF, even where Git has `core.autocrlf=true`; `.gitattributes` sets `* text=auto eol=lf` |
 

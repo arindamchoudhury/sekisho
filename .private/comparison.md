@@ -55,7 +55,7 @@ Sekisho entries describe release 1 unless a later release is named.
 | Audit and observability | Model calls, MCP tool and agent calls, most refusals, sign-ins and admin changes, written by Sekisho itself, without prompts or answers. Reading, filters and export†. Correlated audit in release 3 | Audit events as JSON lines on stdout, and model, tool and agent calls through a LiteLLM callback you install; refusals at the gateway aren't audited. Traces and analytics in the paid edition | Request logs in gateway mode (no tokens or cost), policy revisions with their author, optional transcript upload that lets sessions be shared and resumed | Correlated logs across MCP, models and devices, with scheduled export; admin change history covers only agents, their grants and shared OAuth |
 | Admin UI | Admin and user UIs (React + TypeScript)† | React console; analytics, traces, organisation and budget pages are in the paid edition | Dashboard | Admin and user UIs |
 | A2A agents | Behind the same gateway; every coding tool reaches them as MCP tools | Behind the same gateway, and offered as MCP servers | Not covered | Not supported; the request was closed as not planned until there is more demand (#5075) |
-| Admin roles | Admins, plus Run, Call and Manage grants on each agent. No read-only admin or auditor role | Platform admins only; owner and auditor roles are on its roadmap | Admin and member | Owner, Admin, Power User+, Power User and Standard, plus read-only admin and auditor add-ons |
+| Admin roles | Admins, plus Run, Call and Manage grants on each agent. An auditor role that reads the audit and nothing else†. No read-only admin | Platform admins only; owner and auditor roles are on its roadmap | Admin and member | Owner, Admin, Power User+, Power User and Standard, plus read-only admin and auditor add-ons |
 | Personal model subscriptions (Claude, ChatGPT) | Not supported | Both, through the gateway | Without the gateway, each tool keeps its own sign-in | Both, through the gateway, when an admin allows it; budgets don't count them |
 | Limits other than money | Request and token limits in release 2 | Call quotas on MCP servers and A2A agents, per person, team or in total | Left to LiteLLM | Budgets in tokens or requests |
 
@@ -139,7 +139,7 @@ install-wide budgets, call quotas, and personal model subscriptions.
 | Device agent | Release 4 |
 | MCP servers made from an OpenAPI schema | Later; no release named |
 | Claude and ChatGPT subscriptions through the gateway | Not planned; an open question (D330) |
-| Read-only admin and auditor roles | Not planned yet |
+| Read-only admin role (the auditor role is release 1's, D382) | Not planned yet |
 | Tunnels to private networks | Not planned yet |
 | Managed cloud | Not planned yet |
 | Tool search for large tool sets (opt-in) | Not planned (decided 2026-11-10) |

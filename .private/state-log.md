@@ -1321,3 +1321,12 @@ needed.
   round and approved. WSL2 on the final code: fmt and clippy (every feature)
   clean, workspace 2123 passed; e2e audit 6/6, people 15/15, spend 4/4, on
   the pinned gateway.
+- **Plan 6, Task 13b written (2026-12-27):** the owner settled how a SIEM
+  signs in: an auditor role (D382) and audit keys, which expire and only read
+  the audit (D383), replacing D360's "no auditor role in release 1". The
+  design was approved as written
+  (`.private/superpowers/specs/2026-12-27-auditor-role-and-audit-keys-design.md`);
+  the plan names a key's end `expires_at`, as every other key route does.
+  Migration 0031 is Task 13b's, so webhooks move to 0032 and trace spans to
+  0033. Its text was then reviewed by three reviewers and a judge (1 Important,
+  12 Minor, applied). Nothing is built.
