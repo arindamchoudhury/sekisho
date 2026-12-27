@@ -80,7 +80,8 @@ Each check prints a line starting `ok`, and the run ends with
 `All checks passed.` A failure prints a line starting `FAIL` that says what
 failed and which log to read, and `make` exits non-zero.
 
-Test output goes to logs in `target/check/`: `workspace.log`,
+Each test's name and result appear as it finishes, here and on GitHub's page
+of the run. The full output goes to logs in `target/check/`: `workspace.log`,
 `unix-*.log`, `e2e.log` and `e2e-scale.log`. `make help`
 lists the targets.
 

@@ -37,13 +37,17 @@ lists_commands() {
     grep -qw -- "$$command" <<< "$$1" || fail "sekisho --help doesn't list $$command"
   done
 }
-# Runs cargo test into a log, and fails unless every test passed (exactly
+# Runs cargo test into a log, shows each test program and each test's result as
+# it finishes, and fails unless every test passed (exactly
 # $$2 of them, when given, so a filter that matches nothing can't pass).
 tests() {
   local name=$$1 want=$$2 status=0 p f
   shift 2
   mkdir -p $(LOGS)
-  "$$@" > $(LOGS)/$$name.log 2>&1 || status=$$?
+  # The status is cargo's: grep's only says whether a line matched.
+  "$$@" 2>&1 | tee $(LOGS)/$$name.log \
+    | grep --line-buffered -E '^ +(Running|Finished) |^test .* \.\.\. ' \
+    || status=$${PIPESTATUS[0]}
   read -r p f < <(count $(LOGS)/$$name.log)
   [ "$$status" = 0 ] && [ "$$f" = 0 ] && [ "$$p" -gt 0 ] \
     || fail "$$name: $$p passed, $$f failed; see $(LOGS)/$$name.log"
