@@ -358,6 +358,9 @@ async fn pending_requests_show_only_to_the_entrys_owner_and_to_admins() {
     assert!(w.pending(&w.ada.1).await.is_empty());
     assert!(w.pending(&w.rob.1).await.is_empty());
     assert!(w.pending(&w.eve.1).await.is_empty());
+    // An auditor is an ordinary person here.
+    let (_, auditors) = w.app.sign_in("lee@example.com", &[AUDITOR_GROUP]).await;
+    assert!(w.pending(&auditors).await.is_empty());
     let r = w
         .app
         .by(&w.owen.1, "GET", "/api/v1/grants/pending", None)

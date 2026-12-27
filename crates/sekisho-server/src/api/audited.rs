@@ -150,6 +150,8 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
         Events(&[
             "user.admin_granted",
             "user.admin_revoked",
+            "user.auditor_granted",
+            "user.auditor_revoked",
             "user.disabled",
             "user.enabled",
             "session.ended",
@@ -218,6 +220,12 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
         "POST",
         "/api/v1/signing-keys/rotate",
         Events(&["signing_key.rotated"]),
+    ),
+    ("POST", "/api/v1/audit-keys", Events(&["audit_key.created"])),
+    (
+        "POST",
+        "/api/v1/audit-keys/{id}/revoke",
+        Events(&["audit_key.revoked"]),
     ),
     // Providers, models, environments, catalogs and settings.
     ("POST", "/api/v1/providers", Events(&["provider.created"])),
@@ -429,7 +437,10 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
         "audit.retention_applied",
         Writer::By("retention, every hour"),
     ),
-    ("audit.viewed", Writer::By("an admin's read of the audit")),
+    (
+        "audit.viewed",
+        Writer::By("a read of everyone's records, by an admin, an auditor or an audit key"),
+    ),
     ("audit.exported", Writer::By("an export of the audit")),
     (
         "auth.refused",

@@ -1,7 +1,7 @@
 //! Plan 6's audit records, against the stack in `e2e/docker-compose.yml`.
 //! Most of these read the database, which shows everything a row holds;
-//! `the_audit_is_read_and_exported` reads as people do, through the API and
-//! the CLI.
+//! `the_audit_is_read_and_exported`, the audit key's and the auditor's read as
+//! people and programs do, through the API and the CLI.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -474,6 +474,167 @@ async fn the_audit_is_read_and_exported() {
     ] {
         assert!(!read.contains(secret), "a secret was read");
     }
+}
+
+/// Someone new makes a key for `env` and one model call with it: their ID and
+/// the key's token, once the call is on the record.
+async fn someone_calls(env: &str) -> (String, String) {
+    let address = format!("{}@example.com", unique("bob"));
+    let (person, password) = invite(&admin_token().await, &address, &[GROUP]).await;
+    let session = sign_in(&address, &password).await;
+    let body = json!({ "environment": env, "name": "laptop" });
+    let (status, made) = by(&session.access, "POST", "/api/v1/me/keys", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let token = made["token"].as_str().unwrap().to_owned();
+    wait_route(env, &token).await;
+    let (status, answer) = chat(env, &token, 1).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    wait_model_calls(env, 1).await;
+    (person.to_string(), token)
+}
+
+/// A program reads the audit with a key of its own, which opens nothing at
+/// the gateway and stops at once when an admin revokes it.
+#[tokio::test]
+#[ignore]
+async fn an_audit_key_reads_the_audit_and_the_gateway_refuses_it() {
+    let start = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    let mut read = String::new();
+    seed().await;
+    // An environment with a model, an MCP server and an agent, each with a
+    // route at the gateway.
+    let source = unique("audit-pull");
+    let mock = unique("audited");
+    let agent = format!("{MOCK_INTERNAL}/a2a/{mock}");
+    set_card(&mock, agent_card(&agent)).await;
+    let catalog = format!(
+        "- apiVersion: sekisho/v1alpha1\n  kind: MCPServer\n  name: audited\n  \
+         remote:\n    url: {MOCK_INTERNAL}/mcp/{mock}\n  sign_in: none\n\
+         - apiVersion: sekisho/v1alpha1\n  kind: A2AAgent\n  name: helper\n  \
+         description: Helps.\n  url: {agent}\n  caller_identity: false\n"
+    );
+    git_commit(&source, &[("catalog.yaml", &catalog)]).await;
+    let report = add_source(&source, "catalog", &source).await;
+    assert_eq!(report["refused"], json!([]), "{report}");
+    let env = unique("audit-pull");
+    let spec = json!({
+        "access_groups": [GROUP], "models": [MODEL],
+        "mcp_servers": [format!("audited@{source}")],
+        "a2a_agents": [format!("helper@{source}")]
+    });
+    let (status, body) = admin("PUT", &format!("/api/v1/environments/{env}"), Some(spec)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (person, theirs) = someone_calls(&env).await;
+
+    let body = json!({ "name": unique("siem") });
+    let (status, made) = admin("POST", "/api/v1/audit-keys", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", made["error"]);
+    let id = made["id"].as_str().unwrap();
+    let key = made["token"].as_str().unwrap();
+
+    // It pulls what someone else did, once the pull has got that far.
+    let from = format!("calls?order=recorded&limit=1000&from={start}");
+    let started = Instant::now();
+    let call = loop {
+        let (records, _) = page(key, &from, &mut read).await;
+        let theirs = |r: &&Value| r["sekisho.actor_id"] == json!(person);
+        if let Some(call) = records.iter().find(theirs) {
+            break call.clone();
+        }
+        assert!(started.elapsed() < Duration::from_secs(15), "never pulled");
+        sleep(Duration::from_secs(1)).await;
+    };
+    assert_eq!(call["sekisho.kind"], "model", "{call}");
+    assert_eq!(call["gen_ai.request.model"], MODEL, "{call}");
+
+    // The gateway's three routes answer the person's key, and not this one.
+    mcp_call(&env, &theirs, "audited_echo").await;
+    let a2a = format!("{GATEWAY}/env/{env}/a2a/helper");
+    let started = Instant::now();
+    loop {
+        let card = http()
+            .get(format!("{a2a}/.well-known/agent-card.json"))
+            .bearer_auth(&theirs)
+            .send()
+            .await
+            .unwrap();
+        if card.status() == StatusCode::OK {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "no card");
+        sleep(Duration::from_millis(300)).await;
+    }
+    let (status, answer) = chat(&env, key, 1).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+    let send = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+        "params": { "message": {
+            "messageId": "m1", "role": "ROLE_USER", "parts": [{ "text": "hi" }]
+        } }
+    });
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    for (url, message) in [(format!("{GATEWAY}/env/{env}/mcp"), ping), (a2a, send)] {
+        let refused = http()
+            .post(&url)
+            .bearer_auth(key)
+            .header("accept", "application/json, text/event-stream")
+            .json(&message)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{url}");
+    }
+    for route in ["model", "mcp", "a2a"] {
+        let row = wait_audit_row(&env, "malformed_credential", route).await;
+        assert_eq!(row["event"], "auth.refused", "{row}");
+        assert_eq!(row["actor_kind"], "anonymous", "{row}");
+        read.push_str(&row.to_string());
+    }
+
+    // Revoked, it reads nothing more.
+    let revoke = format!("/api/v1/audit-keys/{id}/revoke");
+    let (status, body) = admin("POST", &revoke, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = by(key, "GET", &format!("/api/v1/audit/{from}"), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    for row in audit_rows("credential_id", id) {
+        read.push_str(&row.to_string());
+    }
+    assert!(!read.contains(secret_of(key)), "a secret was read");
+}
+
+/// An auditor isn't an admin, and saves everyone's records all the same.
+#[tokio::test]
+#[ignore]
+async fn an_auditor_exports_the_audit() {
+    let start = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    let (env, ..) = fresh_env("auditor").await;
+    let (person, _) = someone_calls(&env).await;
+    let address = format!("{}@example.com", unique("auditor"));
+    let (auditor, password) = invite(&admin_token().await, &address, &[]).await;
+    let user = format!("/api/v1/users/{auditor}");
+    let (status, body) = admin("PATCH", &user, Some(json!({ "auditor": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["admin"], false, "{body}");
+
+    let cli = [("SEKISHO_URL", ADMIN)];
+    let login = "sekisho login --no-browser";
+    let patience = Duration::from_secs(60);
+    let signed = walk(DESK, &cli, login, &[], &address, &password, patience).await;
+    assert_eq!(signed.ran.code, 0, "{}", signed.output());
+    let file = format!("/tmp/{}.ndjson", unique("auditor"));
+    let to = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    sleep(Duration::from_secs(6)).await;
+    let export = format!("sekisho audit export calls --from {start} --to {to} -o {file}");
+    tools_in(DESK, &cli, &export).ok();
+    let text = tools_read_in(DESK, &file).expect("the file");
+    let theirs = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .any(|record| record["sekisho.actor_id"] == json!(person));
+    assert!(theirs, "nothing of {person} in the export");
+    tools_in(DESK, &cli, &format!("rm {file} && sekisho logout")).ok();
 }
 
 /// agentgateway's access log writes each request's path; a `?key=` must not

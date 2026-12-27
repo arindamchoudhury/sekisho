@@ -225,19 +225,21 @@ impl ServerConfig {
         };
         // Sekisho's groups, and identity providers' groups named
         // <connector>/<group>, such as github/acme:admins.
-        let admin_groups: Vec<String> = var("SEKISHO_ADMIN_GROUPS")
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|g| !g.is_empty())
-            .map(str::to_owned)
-            .collect();
-        if let Some(bad) = admin_groups.iter().find(|g| !is_group_reference(g)) {
-            return Err(invalid(
-                "SEKISHO_ADMIN_GROUPS",
-                format!("{bad}: {GROUP_RULE}"),
-            ));
-        }
+        let groups = |name: &'static str| {
+            let groups: Vec<String> = var(name)
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|g| !g.is_empty())
+                .map(str::to_owned)
+                .collect();
+            match groups.iter().find(|g| !is_group_reference(g)) {
+                Some(bad) => Err(invalid(name, format!("{bad}: {GROUP_RULE}"))),
+                None => Ok(groups),
+            }
+        };
+        let admin_groups = groups("SEKISHO_ADMIN_GROUPS")?;
+        let auditor_groups = groups("SEKISHO_AUDITOR_GROUPS")?;
         let hooks = HookTargets {
             authz_http: required("SEKISHO_HOOKS_HTTP_TARGET")?,
             grpc: required("SEKISHO_HOOKS_GRPC_TARGET")?,
@@ -418,6 +420,7 @@ impl ServerConfig {
                 public_url,
                 gateway_url,
                 admin_groups,
+                auditor_groups,
                 catalog,
                 access_token_lifetime,
                 trusted_proxies,
@@ -768,7 +771,7 @@ mod tests {
     fn new_settings_are_required_and_checked() {
         let c = load(&required()).unwrap();
         // The trailing slash goes; Dex is reached at the issuer's origin by
-        // default; no admin groups.
+        // default; no admin or auditor groups.
         assert_eq!(
             c.settings.public_url.as_str(),
             "https://sekisho.example.com/"
@@ -777,12 +780,14 @@ mod tests {
         assert_eq!(c.dex.http_url.as_str(), "https://sekisho.example.com/");
         assert_eq!(c.dex.grpc, "dex:5557");
         assert!(c.settings.admin_groups.is_empty());
+        assert!(c.settings.auditor_groups.is_empty());
         assert_eq!(c.settings.gateway_url, c.settings.public_url);
 
         let mut vars = required();
         vars.insert("SEKISHO_PUBLIC_URL", "https://sekisho.example.com/sekisho/");
         vars.insert("SEKISHO_DEX_URL", "http://dex:5556");
         vars.insert("SEKISHO_ADMIN_GROUPS", " platform , github/acme:admins ,");
+        vars.insert("SEKISHO_AUDITOR_GROUPS", ",audit, github/acme:security ");
         vars.insert("SEKISHO_GATEWAY_URL", "https://gw.example.com/ai/");
         let c = load(&vars).unwrap();
         assert_eq!(c.settings.gateway_url.as_str(), "https://gw.example.com/ai");
@@ -794,6 +799,10 @@ mod tests {
         assert_eq!(
             c.settings.admin_groups,
             vec!["platform", "github/acme:admins"]
+        );
+        assert_eq!(
+            c.settings.auditor_groups,
+            vec!["audit", "github/acme:security"]
         );
 
         for (name, value) in [
@@ -815,6 +824,9 @@ mod tests {
             ("SEKISHO_ADMIN_GROUPS", "platform,acme:admins"),
             ("SEKISHO_ADMIN_GROUPS", "Platform"),
             ("SEKISHO_ADMIN_GROUPS", "github/"),
+            ("SEKISHO_AUDITOR_GROUPS", "platform,acme:admins"),
+            ("SEKISHO_AUDITOR_GROUPS", "Platform"),
+            ("SEKISHO_AUDITOR_GROUPS", "github/"),
         ] {
             let mut vars = required();
             vars.insert(name, value);

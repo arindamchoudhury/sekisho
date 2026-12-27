@@ -121,6 +121,7 @@ pub struct PersonRecord {
     pub(crate) name: String,
     pub(crate) local: bool,
     pub(crate) admin: bool,
+    pub(crate) auditor: bool,
     pub(crate) disabled: bool,
     pub(crate) idp_groups: Value,
 }
@@ -132,6 +133,7 @@ impl From<&User> for PersonRecord {
             name: cut(&user.name, PERSON_NAME_MAX).to_owned(),
             local: user.local,
             admin: user.admin,
+            auditor: user.auditor,
             disabled: user.disabled_at.is_some(),
             idp_groups: listed_within(&user.idp_groups, GROUPS_MAX_BYTES),
         }

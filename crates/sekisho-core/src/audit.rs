@@ -41,6 +41,8 @@ impl Outcome {
 pub enum ActorKind {
     Person,
     Agent,
+    /// An audit key (D383): a program's, and nobody's.
+    AuditKey,
     /// Nobody who authenticated: a request without a credential, or one
     /// whose credential didn't verify.
     Anonymous,
@@ -53,6 +55,7 @@ impl ActorKind {
         match self {
             ActorKind::Person => "person",
             ActorKind::Agent => "agent",
+            ActorKind::AuditKey => "audit_key",
             ActorKind::Anonymous => "anonymous",
             ActorKind::System => "system",
         }
@@ -90,6 +93,17 @@ impl Actor {
         }
     }
 
+    /// An audit key, by its name. It has no ID, since no person acts; which
+    /// key it was is the credential's to say.
+    pub fn audit_key(name: impl Into<String>) -> Self {
+        Self {
+            kind: ActorKind::AuditKey,
+            id: None,
+            name: Some(cut_owned(name.into(), NAME_MAX)),
+            on_behalf_of: None,
+        }
+    }
+
     pub fn anonymous() -> Self {
         Self {
             kind: ActorKind::Anonymous,
@@ -122,6 +136,8 @@ pub enum CredentialKind {
     Caller,
     /// A token for one MCP endpoint (D252).
     McpToken,
+    /// An audit key (`sekaudit_<id>_<secret>`, D383).
+    AuditKey,
 }
 
 impl CredentialKind {
@@ -132,6 +148,7 @@ impl CredentialKind {
             CredentialKind::Delegated => "delegated",
             CredentialKind::Caller => "caller",
             CredentialKind::McpToken => "mcp_token",
+            CredentialKind::AuditKey => "audit_key",
         }
     }
 }
@@ -380,7 +397,7 @@ impl AuditEvent {
     }
 
     /// Whether the writer may fold this event into an identical one that came
-    /// moments before (D359): a refusal, and of what succeeds only an admin's
+    /// moments before (D359): a refusal, and of what succeeds only a recorded
     /// read of the audit, whose pages are one read.
     pub fn collapses(&self) -> bool {
         match self.outcome {
@@ -391,9 +408,9 @@ impl AuditEvent {
 }
 
 /// Who is acting, for what the store records in the change's own transaction
-/// (D358). The actor is a verified person or agent, `anonymous`, or `system`;
-/// the address and the User-Agent are the connection's (D277), never a field
-/// the client wrote.
+/// (D358). The actor is a verified person, agent or audit key, `anonymous`, or
+/// `system`; the address and the User-Agent are the connection's (D277), never a
+/// field the client wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditContext {
     pub actor: Actor,
@@ -486,6 +503,8 @@ pub const EVENTS: &[&str] = &[
     "user.enabled",
     "user.admin_granted",
     "user.admin_revoked",
+    "user.auditor_granted",
+    "user.auditor_revoked",
     "user.offboarded",
     "group.created",
     "group.deleted",
@@ -495,6 +514,9 @@ pub const EVENTS: &[&str] = &[
     "local_account.password_set",
     "local_account.admin_link_created",
     "local_account.deleted",
+    // Audit keys (D383).
+    "audit_key.created",
+    "audit_key.revoked",
     // Keys, agents, grants and budgets.
     "key.created",
     "key.suspended",

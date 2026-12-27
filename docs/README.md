@@ -45,8 +45,10 @@ starting read-only and growing by an owner's approval, a key limited to some
 models, servers and tools, acting as an agent with `--as`, and tokens signed
 with ES384 (a forged one refused). So is reading and exporting the audit: an
 admin and a person reading that person's key, calls and refusal, a pull that
-goes on where it was, and `sekisho audit export` in both formats. Not proven
-end to end: a provider *negotiating* the hybrid post-quantum key exchange (a
+goes on where it was, and `sekisho audit export` in both formats; an auditor
+exporting another person's calls; and an audit key reading them, refused by the
+gateway on the model, MCP and A2A routes, and refused on the audit's once it is
+revoked. Not proven end to end: a provider *negotiating* the hybrid post-quantum key exchange (a
 test sees the gateway offer it first, but the mock doesn't speak it and no real provider was
 tried); MCP tasks on a server limited to some tools (proven by a render
 test only); an EdDSA token from before the upgrade verifying through the
@@ -71,8 +73,9 @@ refusals](audit.md), read from a running stack's database only
 for a revoked key and another environment's key on the model route and a
 scope beyond its cap (the
 rest inside Sekisho's tests); most filters of [reading and
-exporting](audit.md#reading-and-exporting) the records, and an export that is
-cut (each proven inside Sekisho only); a [log
+exporting](audit.md#reading-and-exporting) the records, an export that is
+cut, an auditor by a group, and an audit key that expires or is replaced (each
+proven inside Sekisho only); a [log
 level](running.md#logs) set by an admin, the [deletion of old
 records](audit.md#how-long-records-are-kept) and the [legal
 hold](audit.md#legal-hold) (each proven inside Sekisho only); and
@@ -93,7 +96,7 @@ documentation.
 | Page | What it covers |
 |---|---|
 | [Running Sekisho](running.md) | The `sekisho` binary's commands, its settings, and what it needs from PostgreSQL, Dex and agentgateway |
-| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, what is kept of model, MCP and agent calls, who can read it, exporting it and fetching it into a SIEM, how long all of it is kept, and the legal hold |
+| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, what is kept of model, MCP and agent calls, who can read it, audit keys for programs, exporting it and fetching it into a SIEM, how long all of it is kept, and the legal hold |
 | [The API](api.md) | Who may call what, JSON conventions, error answers, and every route |
 | [Providers and models](providers-and-models.md) | Model providers, their credentials, OpenAI-compatible hosts and presets, models and their prices |
 | [Environments and keys](environments-and-keys.md) | Environments, who may use them, their catalog entries and toolkits, default models, labels, YAML, what machines read to install one, and environment keys |
@@ -104,7 +107,7 @@ documentation.
 | [A2A agents](a2a-agents.md) | Calling A2A agents through an environment: routes and served cards, what may be asked, whose tasks are whose, agent credentials and the caller token |
 | [Catalogs](catalogs.md) | Catalog sources (MCP servers, A2A agents, skills, plugins, prompts, instructions and toolkits), syncs, entries, owners, quarantine, registry credentials and importing Obot catalogs |
 | [The `sekisho` CLI](cli.md) | Installing it, the tool versions tested end to end, signing in with `sekisho login`, where tokens are kept on each system, `sekisho token` and `logout`, `env list`, `keys` and `agents`, installing an environment with `sekisho use` and `uninstall` (what each of the eight coding tools gets), starting a tool with `sekisho run`, `sekisho mcp`, `sekisho status`, `sekisho check`, exporting the audit, `SEKISHO_URL` and `SEKISHO_KEY`, exit codes |
-| [People and sign-in](people-and-sign-in.md) | Signing in, tokens, a token for one MCP endpoint, the first admin, local accounts, identity providers, groups, admins and offboarding |
+| [People and sign-in](people-and-sign-in.md) | Signing in, tokens, a token for one MCP endpoint, the first admin, local accounts, identity providers, groups, admins, auditors and offboarding |
 | [Testing on Linux](testing-on-linux.md) | `make check`: building Sekisho and running every test, the images and the end-to-end suite on a Linux machine |
 | [Testing on Linux by hand](testing-on-linux-by-hand.md) | The same checks as commands to run one at a time, with a results checklist |
 | [Testing on WSL 2](testing-on-wsl.md) | Running the Linux checks on Windows, in a WSL 2 distribution with Docker Desktop |

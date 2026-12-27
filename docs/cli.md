@@ -1248,9 +1248,10 @@ sekisho audit export events --from 2026-12-01T00:00:00Z \
 ```
 
 saves the [audit records](audit.md#exports) written in that time as a file:
-`events`, or `calls` for model, MCP and agent calls. An admin gets
+`events`, or `calls` for model, MCP and agent calls. An admin or an auditor gets
 everyone's, anyone else [their own](audit.md#who-reads-what). It acts as you,
-so it needs `sekisho login`. `--from` and `--to` are at most 31 days apart, and
+so it needs `sekisho login`; a program with an [audit key](audit.md#audit-keys)
+asks the API itself. `--from` and `--to` are at most 31 days apart, and
 `--format csv` makes a CSV instead of NDJSON.
 
 It prints the file's path, its size in bytes and its SHA-256, which is also on

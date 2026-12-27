@@ -4,10 +4,11 @@
 mod common;
 
 use std::collections::{BTreeMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use common::audit::*;
 use common::*;
 use sekisho_core::delegated_token::{DelegatedClaims, issue};
 use serde_json::{Value, json};
@@ -16,135 +17,8 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration as Span, OffsetDateTime};
 use uuid::Uuid;
 
-const EVENTS: &str = "/api/v1/audit/events";
-const CALLS: &str = "/api/v1/audit/calls";
-
 async fn audit_app() -> TestApp {
     app_for_audit(settings(), 20).await
-}
-
-fn rfc(at: OffsetDateTime) -> String {
-    at.to_offset(time::UtcOffset::UTC).format(&Rfc3339).unwrap()
-}
-
-/// Now, in whole microseconds, less `ago`.
-fn before_now(ago: Span) -> OffsetDateTime {
-    let at = OffsetDateTime::now_utc() - ago;
-    at.replace_nanosecond(at.nanosecond() / 1000 * 1000)
-        .unwrap()
-}
-
-fn with(path: &str, params: &[(&str, &str)]) -> String {
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query.extend_pairs(params);
-    format!("{path}?{}", query.finish())
-}
-
-/// The whole hour before `to`, as an export's window.
-fn hour(to: OffsetDateTime) -> [(&'static str, String); 2] {
-    [
-        ("from", rfc(to - Span::hours(1))),
-        ("to", rfc(to - Span::seconds(30))),
-    ]
-}
-
-fn export(path: &str, format: &str, more: &[(&str, &str)]) -> String {
-    let window = hour(OffsetDateTime::now_utc());
-    let mut params = vec![("format", format)];
-    params.extend(window.iter().map(|(name, at)| (*name, at.as_str())));
-    params.extend(more);
-    with(path, &params)
-}
-
-/// One row as a test wants it, with what every row needs beside it. It
-/// happened a minute ago and was recorded then, unless it says.
-async fn put(app: &TestApp, table: &str, row: Value) -> Uuid {
-    let id = Uuid::now_v7();
-    let at = before_now(Span::minutes(1));
-    let mut whole = json!({
-        "id": id,
-        "occurred_at": rfc(at),
-        "schema_version": 1,
-        "actor_kind": "person",
-    });
-    let rest = match table {
-        "audit_events" => json!({
-            "event": "audit.started", "outcome": "success", "details": {}, "count": 1,
-            "first_seen": rfc(at), "last_seen": rfc(at),
-        }),
-        "tool_calls" => json!({
-            "kind": "mcp", "environment_id": Uuid::from_u128(77), "environment_name": "elsewhere",
-            "tool_error": false, "outcome": "success",
-        }),
-        "model_calls" => json!({
-            "request_id": id, "environment_id": Uuid::from_u128(77),
-            "environment_name": "elsewhere", "labels": {}, "provider": "anthropic",
-            "model": "other-model", "input_tokens": 1, "output_tokens": 1,
-            "priced_by": "unpriced", "estimated": false, "tool_name": "other",
-        }),
-        other => panic!("no table {other}"),
-    };
-    let whole = whole.as_object_mut().unwrap();
-    whole.extend(rest.as_object().unwrap().clone());
-    whole.extend(row.as_object().unwrap().clone());
-    if !whole.contains_key("recorded_at") {
-        whole.insert("recorded_at".into(), whole["occurred_at"].clone());
-    }
-    let at = OffsetDateTime::parse(whole["occurred_at"].as_str().unwrap(), &Rfc3339).unwrap();
-    app.store.ensure_partition_for(at).await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "insert into {table} select * from jsonb_populate_record(null::{table}, $1)"
-    )))
-    .bind(Value::Object(whole.clone()))
-    .execute(app.store.pool())
-    .await
-    .unwrap();
-    whole["id"].as_str().unwrap().parse().unwrap()
-}
-
-/// `n` calls with so much in them that no buffer on the way holds a page.
-async fn put_large(app: &TestApp, n: i32) {
-    sqlx::query(
-        "insert into model_calls (id, occurred_at, recorded_at, schema_version, request_id, \
-         actor_kind, environment_id, environment_name, labels, provider, model, input_tokens, \
-         output_tokens, priced_by, estimated, tool_name) \
-         select uuidv7(), at, at, 1, gen_random_uuid()::text, 'person', $3, 'team', \
-         jsonb_build_object('x', repeat('y', 14000)), 'anthropic', 'claude', 1, 1, 'unpriced', \
-         false, 'other' \
-         from (select $1 + n * interval '1 microsecond' as at from generate_series(1, $2) n) r",
-    )
-    .bind(before_now(Span::minutes(2)))
-    .bind(n)
-    .bind(Uuid::from_u128(77))
-    .execute(app.store.pool())
-    .await
-    .unwrap();
-}
-
-fn ids_in(list: &Value) -> Vec<Uuid> {
-    let list = list.as_array().unwrap_or_else(|| panic!("no list: {list}"));
-    list.iter()
-        .map(|r| r["sekisho.id"].as_str().unwrap().parse().unwrap())
-        .collect()
-}
-
-fn ids(reply: &Reply) -> Vec<Uuid> {
-    assert_eq!(reply.status, 200, "{}", reply.text);
-    ids_in(&reply.body["records"])
-}
-
-fn cursor(reply: &Reply) -> String {
-    let cursor = reply.body["next_cursor"].as_str();
-    cursor
-        .unwrap_or_else(|| panic!("no cursor: {}", reply.text))
-        .to_owned()
-}
-
-fn lines(text: &str) -> Vec<Value> {
-    assert!(text.is_empty() || text.ends_with('\n'));
-    text.lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
 }
 
 /// RFC 4180, for reading back what was written.
@@ -193,10 +67,6 @@ fn by_name(text: &str) -> Vec<BTreeMap<String, String>> {
 
 fn column(rows: &[BTreeMap<String, String>], name: &str) -> Vec<String> {
     rows.iter().map(|row| row[name].clone()).collect()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The filters' table: each selects its rows, and is refused where the kind
@@ -1297,6 +1167,125 @@ async fn an_admin_read_is_recorded() {
     assert_eq!(who, HashSet::from([app.owner, eve]));
 }
 
+/// By the mark and by a group, on every route and in both exports.
+#[tokio::test]
+async fn an_auditor_reads_everything() {
+    let app = audit_app().await;
+    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
+    let (marked, marks) = app.sign_in("marked@example.com", &["eng"]).await;
+    let path = format!("/api/v1/users/{marked}");
+    let mark = json!({ "auditor": true });
+    let r = app.admin("PATCH", &path, Some(mark)).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    let (grouped, groups) = app
+        .sign_in("grouped@example.com", &["eng", AUDITOR_GROUP])
+        .await;
+    let row = json!({ "actor_id": ada, "request_id": "req-1", "client_address": "192.0.2.1" });
+    let event = put(&app, "audit_events", row.clone()).await;
+    let mut calls = HashSet::new();
+    let row = json!({ "actor_id": ada, "request_id": "req-1" });
+    for table in ["tool_calls", "model_calls"] {
+        calls.insert(put(&app, table, row.clone()).await);
+    }
+    let adas = ada.to_string();
+    let about_ada = [("actor", adas.as_str())];
+    for (n, (who, token)) in [(marked, &marks), (grouped, &groups)].iter().enumerate() {
+        let get = async |path: &str| {
+            let r = app.by(token, "GET", path, None).await;
+            assert_eq!(r.status, 200, "{path}: {}", r.text);
+            r
+        };
+        let everything = with(EVENTS, &[("limit", "1000")]);
+        assert!(ids(&get(&everything).await).contains(&event));
+        let found: HashSet<_> = ids(&get(CALLS).await).into_iter().collect();
+        assert!(found.is_superset(&calls));
+        // Another person's ID, and all that is known of who acted.
+        let r = get(&with(EVENTS, &about_ada)).await;
+        let first = &r.body["records"][0];
+        assert_eq!(first["client.address"], "192.0.2.1", "{first}");
+        let r = get(&format!("{CALLS}/req-1")).await;
+        assert_eq!(ids_in(&r.body["events"]), [event]);
+        assert_eq!(ids_in(&r.body["calls"]).len(), 2);
+        for format in ["ndjson", "csv"] {
+            let r = get(&export(EVENTS, format, &about_ada)).await;
+            assert!(r.text.contains(&event.to_string()), "{}", r.text);
+            assert!(r.text.contains("192.0.2.1"), "{}", r.text);
+        }
+        exported(&app, 2 * (n + 1)).await;
+        for (name, count) in [("audit.viewed", 4), ("audit.exported", 2)] {
+            let mut rows = app.events(name).await;
+            rows.retain(|row| row.actor_id == Some(*who));
+            assert_eq!(rows.len(), count, "{name}: {rows:#?}");
+            for row in rows {
+                assert_eq!(row.credential_kind.as_deref(), Some("session"));
+            }
+        }
+        // Not when they ask for their own.
+        let own = who.to_string();
+        get(&with(EVENTS, &[("actor", &own)])).await;
+        let mut rows = app.events("audit.viewed").await;
+        rows.retain(|row| row.actor_id == Some(*who));
+        assert_eq!(rows.len(), 4);
+    }
+    // Anyone else learns who does.
+    let (_, bobs) = app.sign_in("bob@example.com", &["eng"]).await;
+    let r = app.by(&bobs, "GET", &with(EVENTS, &about_ada), None).await;
+    assert_eq!(r.status, 403);
+    let said = r.body["message"].as_str().unwrap();
+    assert!(
+        said.starts_with("only admins and auditors read other people's records: "),
+        "{said}"
+    );
+}
+
+/// The next read has only their own records, and what is under way is cut.
+#[tokio::test]
+async fn losing_the_role_ends_it() {
+    let app = audit_app().await;
+    put_large(&app, 2_500).await;
+    let patch = async |who: Uuid, body: Value| {
+        let r = app
+            .admin("PATCH", &format!("/api/v1/users/{who}"), Some(body))
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text);
+    };
+    // By the mark.
+    let (eve, eves) = app.sign_in("eve@example.com", &["eng"]).await;
+    patch(eve, json!({ "auditor": true })).await;
+    let (r, _) = begun(&app, &eves).await;
+    patch(eve, json!({ "auditor": false })).await;
+    assert!(!rest(r).await.1, "not an auditor any more");
+    cut(&app, 1, "not_allowed").await;
+    let own = put(&app, "model_calls", json!({ "actor_id": eve })).await;
+    let r = app.by(&eves, "GET", CALLS, None).await;
+    assert_eq!(ids(&r), [own], "their own, and no others");
+
+    // By a group.
+    let (lee, lees) = app.sign_in("lee@example.com", &["eng"]).await;
+    let group = json!({ "name": AUDITOR_GROUP });
+    let r = app.admin("POST", "/api/v1/groups", Some(group)).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+    let member = format!("/api/v1/groups/{AUDITOR_GROUP}/members/{lee}");
+    assert_eq!(app.admin("PUT", &member, None).await.status, 204);
+    let (r, _) = begun(&app, &lees).await;
+    assert_eq!(app.admin("DELETE", &member, None).await.status, 204);
+    assert!(!rest(r).await.1, "in no auditor group any more");
+    cut(&app, 2, "not_allowed").await;
+    assert!(ids(&app.by(&lees, "GET", CALLS, None).await).is_empty());
+
+    // Whoever reads everything still does when one of two reasons goes.
+    for (first, second) in [("admin", "auditor"), ("auditor", "admin")] {
+        patch(eve, json!({ "admin": true, "auditor": true })).await;
+        let n = app.events("audit.exported").await.len();
+        let (r, _) = begun(&app, &eves).await;
+        patch(eve, json!({ first: false })).await;
+        assert!(rest(r).await.1, "still {second}");
+        let row = exported(&app, n + 1).await;
+        assert_eq!(row.outcome, "success");
+        patch(eve, json!({ second: false })).await;
+    }
+}
+
 #[tokio::test]
 async fn a_request_has_its_calls_and_events() {
     let app = audit_app().await;
@@ -1604,20 +1593,6 @@ async fn csv_cells_are_guarded() {
     assert_eq!(column(&rows, "gen_ai.tool.name"), tools);
 }
 
-/// The last `audit.exported`, once there are `n`.
-async fn exported(app: &TestApp, n: usize) -> sekisho_testkit::audit::AuditRow {
-    let started = Instant::now();
-    loop {
-        let mut rows = app.events("audit.exported").await;
-        if rows.len() >= n {
-            assert_eq!(rows.len(), n, "{rows:#?}");
-            return rows.pop().unwrap();
-        }
-        assert!(started.elapsed() < Duration::from_secs(20), "not recorded");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 #[tokio::test]
 async fn the_export_hash_matches_the_bytes() {
     let app = audit_app().await;
@@ -1735,41 +1710,6 @@ async fn the_export_hash_matches_the_bytes() {
     assert_eq!((&row["rows"], &row["bytes"]), (&json!(0), &json!(0)));
     assert_eq!(row["sha256"], hex(&Sha256::digest(b"")));
     assert_eq!(app.events("audit.viewed").await.len(), 0);
-}
-
-/// Reads `response` to its end: the bytes, and whether it ended well.
-async fn rest(mut response: reqwest::Response) -> (Vec<u8>, bool) {
-    let mut bytes = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
-            Ok(None) => return (bytes, true),
-            Err(_) => return (bytes, false),
-        }
-    }
-}
-
-/// An export whose first page is on its way, and no more than that: its
-/// reader has only begun. With the bytes it has taken.
-async fn begun(app: &TestApp, token: &str) -> (reqwest::Response, Vec<u8>) {
-    let path = export(CALLS, "ndjson", &[("kind", "model")]);
-    let r = app.http.get(format!("{}{path}", app.base));
-    let mut r = r.bearer_auth(token).send().await.unwrap();
-    assert_eq!(r.status(), 200);
-    let first = r.chunk().await.unwrap().expect("a first chunk");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    (r, first.to_vec())
-}
-
-/// The record of the `n`th export, of 2,500 rows, which `ended` cut.
-async fn cut(app: &TestApp, n: usize, ended: &str) -> Value {
-    let row = exported(app, n).await;
-    assert_eq!(row.outcome, "failure", "{ended}");
-    let details = row.detail();
-    assert_eq!(details["ended"], ended, "{details}");
-    assert_eq!(details["complete"], false, "{details}");
-    assert!(details["rows"].as_u64().unwrap() < 2_500, "{details}");
-    details
 }
 
 /// It takes nothing any more, and comes back too late.

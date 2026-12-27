@@ -12,7 +12,9 @@
 //! later is of the same one. It isn't signed: who may read what is worked out
 //! again for each request, whatever the cursor or the filter says.
 //!
-//! **Each admin's read leaves `audit.viewed`**, but one of their own records.
+//! **Each read of everyone's records leaves `audit.viewed`**: an admin's, an
+//! auditor's and an audit key's, but not one of an admin's or an auditor's own
+//! records.
 
 use std::collections::BTreeMap;
 
@@ -41,7 +43,7 @@ use uuid::Uuid;
 use super::audit_export::{Export, Format};
 use super::{ApiError, Fields};
 use crate::app::AppState;
-use crate::auth::Caller;
+use crate::auth::AuditCaller;
 
 /// The most of a parameter's value.
 const VALUE_MAX: usize = 256;
@@ -125,7 +127,7 @@ impl Order {
 /// `GET /api/v1/audit/events`.
 pub(super) async fn events(
     State(state): State<AppState>,
-    Extension(caller): Extension<Caller>,
+    Extension(caller): Extension<AuditCaller>,
     ctx: AuditContext,
     version: Version,
     headers: HeaderMap,
@@ -138,7 +140,7 @@ pub(super) async fn events(
 /// `GET /api/v1/audit/calls`.
 pub(super) async fn calls(
     State(state): State<AppState>,
-    Extension(caller): Extension<Caller>,
+    Extension(caller): Extension<AuditCaller>,
     ctx: AuditContext,
     version: Version,
     headers: HeaderMap,
@@ -151,7 +153,7 @@ pub(super) async fn calls(
 /// `GET /api/v1/audit/calls/{request_id}`: what one request left.
 pub(super) async fn request(
     State(state): State<AppState>,
-    Extension(caller): Extension<Caller>,
+    Extension(caller): Extension<AuditCaller>,
     ctx: AuditContext,
     Path(request_id): Path<String>,
     RawQuery(query): RawQuery,
@@ -167,7 +169,7 @@ pub(super) async fn request(
     if found.calls.is_empty() && found.events.is_empty() {
         return Err(ApiError::NotFound);
     }
-    if caller.admin {
+    if caller.reads_everything() {
         let route = format!("{}/{{request_id}}", Route::Calls.path());
         viewed(
             &state,
@@ -182,18 +184,19 @@ pub(super) async fn request(
 
 async fn read(
     state: AppState,
-    caller: Caller,
+    caller: AuditCaller,
     ctx: AuditContext,
     route: Route,
     asked: Asked,
     version: Version,
 ) -> Result<Response, ApiError> {
-    let me = caller.user.id;
-    if !caller.admin && asked.names_other_than(me) {
+    let me = caller.id();
+    let everything = caller.reads_everything();
+    if !everything && me.is_none_or(|me| asked.names_other_than(me)) {
         // One answer for a person, an agent and nobody.
         return Err(ApiError::Denied(
-            "only admins read other people's records: actor, on_behalf_of and \
-             target=person: take your own ID"
+            "only admins and auditors read other people's records: actor, \
+             on_behalf_of and target=person: take your own ID"
                 .to_owned(),
         ));
     }
@@ -269,7 +272,7 @@ async fn read(
         }
     };
     records.truncate(asked.limit);
-    if caller.admin && !asked.is_about(me) {
+    if everything && !me.is_some_and(|me| asked.is_about(me)) {
         viewed(&state, &ctx, details);
     }
     let next = next.map(|position| {
@@ -289,16 +292,17 @@ async fn read(
     Ok(Json(json!({ "records": records, "next_cursor": next })).into_response())
 }
 
-fn reader(caller: &Caller) -> AuditReader {
-    if caller.admin {
-        AuditReader::Everything
-    } else {
-        AuditReader::Person(caller.user.id)
+fn reader(caller: &AuditCaller) -> AuditReader {
+    match caller {
+        AuditCaller::Person(person) if !person.reads_everything() => {
+            AuditReader::Person(person.user.id)
+        }
+        _ => AuditReader::Everything,
     }
 }
 
-/// An admin's read on the record. The people it is about aren't told, so it
-/// has no target (D381).
+/// A read of everyone's records on the record. The people it is about aren't
+/// told, so it has no target (D381).
 fn viewed(state: &AppState, ctx: &AuditContext, details: Value) {
     let now = OffsetDateTime::now_utc();
     let event = ctx.event("audit.viewed", Outcome::Success, now);

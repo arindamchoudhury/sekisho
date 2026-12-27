@@ -57,6 +57,8 @@ pub struct Settings {
     pub gateway_url: Url,
     /// `SEKISHO_ADMIN_GROUPS`: members of these groups are admins.
     pub admin_groups: Vec<String>,
+    /// `SEKISHO_AUDITOR_GROUPS`: members of these groups read all of the audit.
+    pub auditor_groups: Vec<String>,
     /// How catalog sources are synced.
     pub catalog: CatalogSettings,
     /// How long an access token lasts: an hour, shorter only in an
@@ -83,6 +85,7 @@ impl fmt::Debug for Settings {
             .field("public_url", &self.public_url.as_str())
             .field("gateway_url", &self.gateway_url.as_str())
             .field("admin_groups", &self.admin_groups)
+            .field("auditor_groups", &self.auditor_groups)
             .field("catalog", &self.catalog)
             .field("access_token_lifetime", &self.access_token_lifetime)
             .field("trusted_proxies", &self.trusted_proxies)
@@ -106,6 +109,7 @@ struct Inner {
     /// The sign-in routes' state: Dex, the hooks' cache, the public URL.
     auth: AuthState,
     admin_groups: Vec<String>,
+    auditor_groups: Vec<String>,
     /// Whether Sekisho's client is registered at Dex; sign-ins wait for it.
     dex_ready: AtomicBool,
     hooks: HookTargets,
@@ -178,6 +182,7 @@ impl AppState {
                 gateway_sha256: hash_secret(&settings.gateway_token),
                 auth,
                 admin_groups: settings.admin_groups,
+                auditor_groups: settings.auditor_groups,
                 dex_ready: AtomicBool::new(false),
                 hooks: settings.hooks,
                 render: settings.render,
@@ -280,6 +285,10 @@ impl AppState {
 
     pub(crate) fn admin_groups(&self) -> &[String] {
         &self.inner.admin_groups
+    }
+
+    pub(crate) fn auditor_groups(&self) -> &[String] {
+        &self.inner.auditor_groups
     }
 
     /// How catalog sources are synced.

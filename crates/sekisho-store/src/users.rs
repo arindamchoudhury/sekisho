@@ -44,6 +44,8 @@ pub struct User {
     pub local_dex_user_id: Option<String>,
     /// Marked as an admin. Admin groups are applied by the server.
     pub admin: bool,
+    /// Marked as an auditor (D382). Auditor groups are applied by the server.
+    pub auditor: bool,
     /// The identity provider's groups at the latest sign-in, each named
     /// `<connector>/<group>` ([`idp_group`]).
     pub idp_groups: Vec<String>,
@@ -106,6 +108,14 @@ impl AdminVia {
     }
 }
 
+/// What [`Store::update_user`] sets; `None` leaves one as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UserChange {
+    pub admin: Option<bool>,
+    pub auditor: Option<bool>,
+    pub disabled: Option<bool>,
+}
+
 /// Who Dex says signed in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignIn {
@@ -164,7 +174,7 @@ pub struct UserAccess {
 macro_rules! select_users {
     () => {
         "select u.id, u.email, u.name, u.local, u.kind = 'agent' as agent, \
-         u.local_dex_user_id, u.admin, u.idp_groups, u.dex_subject, u.dex_connector, \
+         u.local_dex_user_id, u.admin, u.auditor, u.idp_groups, u.dex_subject, u.dex_connector, \
          u.disabled_at, u.idp_refused_at, u.last_sign_in_at, u.created_at, \
          coalesce(array_agg(g.name order by g.name) \
          filter (where g.id is not null), '{}') as groups \
@@ -188,6 +198,7 @@ fn from_row(row: &PgRow) -> Result<User> {
         agent: row.try_get("agent")?,
         local_dex_user_id: row.try_get("local_dex_user_id")?,
         admin: row.try_get("admin")?,
+        auditor: row.try_get("auditor")?,
         idp_groups: row.try_get("idp_groups")?,
         groups,
         dex_subject: row.try_get("dex_subject")?,
@@ -341,16 +352,17 @@ async fn record_identity(
     Ok(())
 }
 
-/// Marks or unmarks the user as an admin, disables or enables them, or both,
-/// on `conn`, and records what of it is a change.
+/// Makes `change` to the user on `conn` and records what of it is one, each
+/// mark and the disabling apart. `via` is how the admin mark came; the
+/// auditor's comes only through the API.
 ///
 /// Locks the user's row first, then what disabling ends: their sessions,
 /// their unused setup links and their connected accounts.
 async fn change_user(
     conn: &mut PgConnection,
     id: &Uuid,
-    admin: Option<(bool, AdminVia)>,
-    disabled: Option<bool>,
+    change: UserChange,
+    via: AdminVia,
     now: OffsetDateTime,
     ctx: &AuditContext,
 ) -> Result<()> {
@@ -362,7 +374,7 @@ async fn change_user(
     let user = read_user(conn, id).await?;
     let target = Who::from(&user).target();
     let mut state = PersonRecord::from(&user);
-    if let Some((admin, via)) = admin {
+    if let Some(admin) = change.admin {
         if admin && user.agent {
             return Err(StoreError::Validation(vec![agent_cannot(
                 "admin",
@@ -387,7 +399,31 @@ async fn change_user(
             record(conn, &event).await?;
         }
     }
-    if let Some(disabled) = disabled {
+    if let Some(auditor) = change.auditor {
+        if auditor && user.agent {
+            return Err(StoreError::Validation(vec![agent_cannot(
+                "auditor",
+                "be an auditor",
+            )]));
+        }
+        if auditor != user.auditor {
+            sqlx::query("update users set auditor = $2 where id = $1")
+                .bind(id)
+                .bind(auditor)
+                .execute(&mut *conn)
+                .await?;
+            let before = state.clone();
+            state.auditor = auditor;
+            let name = if auditor {
+                "user.auditor_granted"
+            } else {
+                "user.auditor_revoked"
+            };
+            let event = change_event(ctx, name, target.clone(), Some(&before), Some(&state), now);
+            record(conn, &event).await?;
+        }
+    }
+    if let Some(disabled) = change.disabled {
         if disabled != user.disabled_at.is_some() {
             sqlx::query("update users set disabled_at = $2 where id = $1")
                 .bind(id)
@@ -418,6 +454,14 @@ async fn change_user(
         }
     }
     notify(conn, ChangeKind::Users).await
+}
+
+/// Disabling, or enabling, alone.
+fn set_disabled(disabled: bool) -> UserChange {
+    UserChange {
+        disabled: Some(disabled),
+        ..UserChange::default()
+    }
 }
 
 /// `yes` for disabling, `no` for enabling.
@@ -642,20 +686,18 @@ impl Store {
         .collect()
     }
 
-    /// Changes the admin mark, disabling, or both, in one transaction; `None`
-    /// leaves one as it is. Validation on `admin` for an agent, and then
+    /// Changes the admin mark, the auditor mark and disabling in one
+    /// transaction. Validation on `admin` or `auditor` for an agent, and then
     /// nothing is changed.
     pub async fn update_user(
         &self,
         id: &Uuid,
-        admin: Option<bool>,
-        disabled: Option<bool>,
+        change: UserChange,
         now: OffsetDateTime,
         ctx: &AuditContext,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let admin = admin.map(|admin| (admin, AdminVia::Api));
-        change_user(&mut tx, id, admin, disabled, now, ctx).await?;
+        change_user(&mut tx, id, change, AdminVia::Api, now, ctx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -671,7 +713,11 @@ impl Store {
     ) -> Result<()> {
         let now = OffsetDateTime::now_utc();
         let mut tx = self.pool.begin().await?;
-        change_user(&mut tx, id, Some((admin, via)), None, now, ctx).await?;
+        let change = UserChange {
+            admin: Some(admin),
+            ..UserChange::default()
+        };
+        change_user(&mut tx, id, change, via, now, ctx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -685,10 +731,7 @@ impl Store {
         now: OffsetDateTime,
         ctx: &AuditContext,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        change_user(&mut tx, id, None, Some(disabled), now, ctx).await?;
-        tx.commit().await?;
-        Ok(())
+        self.update_user(id, set_disabled(disabled), now, ctx).await
     }
 
     /// Makes a local account: its email trimmed and lowercased, and a new Dex
@@ -780,7 +823,7 @@ impl Store {
             now,
         );
         record(&mut tx, &event).await?;
-        change_user(&mut tx, user, None, Some(true), now, ctx).await?;
+        change_user(&mut tx, user, set_disabled(true), AdminVia::Api, now, ctx).await?;
         tx.commit().await?;
         Ok(())
     }

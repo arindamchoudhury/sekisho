@@ -74,6 +74,7 @@ pub async fn server() -> Harness {
         public_url: Url::parse(&base).unwrap(),
         gateway_url: Url::parse(&base).unwrap(),
         admin_groups: vec!["github/sekisho-admins".to_owned()],
+        auditor_groups: Vec::new(),
         catalog: CatalogSettings::default(),
         access_token_lifetime: sekisho_core::session_token::ACCESS_TOKEN_LIFETIME,
         trusted_proxies: Vec::new(),

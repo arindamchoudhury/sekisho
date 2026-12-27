@@ -83,7 +83,7 @@ pub async fn create(
     Ok((
         StatusCode::CREATED,
         Json(InvitedBody {
-            user: UserBody::new(user, state.admin_groups()),
+            user: UserBody::new(user, &state),
             link: link.into(),
         }),
     ))

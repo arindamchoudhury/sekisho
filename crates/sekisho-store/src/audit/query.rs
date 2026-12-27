@@ -148,13 +148,15 @@ pub struct AuditFilter {
     pub actor: Option<Uuid>,
     pub on_behalf_of: Option<Uuid>,
     pub environment: Option<EnvironmentFilter>,
-    /// The ID of the credential used: a key's, a session's or a token's.
+    /// The ID of the credential used: a key's, an audit key's, a session's or a
+    /// token's.
     pub credential: Option<String>,
     pub request_id: Option<String>,
     pub coding_tool: Option<ToolName>,
     pub event: Option<EventFilter>,
     pub reason: Option<String>,
-    /// The environment key a change is about, not the one a call used.
+    /// The environment key or audit key a change is about, not the one a call
+    /// used.
     pub key: Option<String>,
     pub outcome: Option<Outcome>,
     /// The target's kind and ID.
@@ -167,7 +169,7 @@ pub struct AuditFilter {
 /// Whose records are read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditReader {
-    /// An admin's.
+    /// An admin's, an auditor's or an audit key's.
     Everything,
     /// Those a person made, those made for them, and the events about them.
     Person(Uuid),

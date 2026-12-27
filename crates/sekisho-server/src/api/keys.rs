@@ -215,7 +215,7 @@ impl CreatedKeyBody {
     }
 }
 
-fn state_name(state: KeyState) -> &'static str {
+pub(super) fn state_name(state: KeyState) -> &'static str {
     match state {
         KeyState::Active => "active",
         KeyState::Invalid => "invalid",

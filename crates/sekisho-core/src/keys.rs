@@ -2,7 +2,8 @@
 //! and random secrets for other tokens.
 //!
 //! The id is public and indexes the key. Only the SHA-256 of the secret is
-//! stored; the token is shown to its owner once.
+//! stored; the token is shown to its owner once. Audit keys
+//! ([`crate::audit_keys`]) are made and read by the same code here.
 
 use std::fmt;
 
@@ -26,7 +27,7 @@ pub struct EnvKeyId(String);
 
 impl EnvKeyId {
     pub fn parse(s: &str) -> Option<Self> {
-        (s.len() == ID_LEN && s.bytes().all(|c| BASE32.contains(&c))).then(|| Self(s.to_owned()))
+        is_key_id(s).then(|| Self(s.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -65,18 +66,42 @@ pub(crate) fn os_random<const N: usize>() -> [u8; N] {
     buf
 }
 
-/// Makes a key with a random id and a 32-byte random secret, both from the OS.
-pub fn generate_key() -> GeneratedKey {
+/// Whether `s` has the shape of a key's public id, of either kind.
+pub(crate) fn is_key_id(s: &str) -> bool {
+    s.len() == ID_LEN && s.bytes().all(|c| BASE32.contains(&c))
+}
+
+/// A new token `<prefix><id>_<secret>` with a random id and a 32-byte random
+/// secret, both from the OS: the id, the token, and the secret's SHA-256.
+pub(crate) fn new_token(prefix: &str) -> (String, String, [u8; 32]) {
     // 256 is a multiple of 32, so masking each byte keeps every letter equally likely.
     let id: String = os_random::<ID_LEN>()
         .iter()
         .map(|b| char::from(BASE32[usize::from(b & 31)]))
         .collect();
-    let secret = URL_SAFE_NO_PAD.encode(os_random::<SECRET_BYTES>());
+    let secret = random_secret();
+    let token = format!("{prefix}{id}_{secret}");
+    (id, token, hash_secret(&secret))
+}
+
+/// Splits `<prefix><id>_<secret>` into its id and secret, if both have their
+/// shape. The secret may itself contain `_`, so the split is by position, not
+/// by separator.
+pub(crate) fn split_token<'a>(prefix: &str, token: &'a str) -> Option<(&'a str, &'a str)> {
+    let (id, rest) = token.strip_prefix(prefix)?.split_at_checked(ID_LEN)?;
+    let secret = rest.strip_prefix('_')?;
+    let base64url = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+    let whole = is_key_id(id) && secret.len() == SECRET_LEN && secret.bytes().all(base64url);
+    whole.then_some((id, secret))
+}
+
+/// Makes a key with a random id and a random secret.
+pub fn generate_key() -> GeneratedKey {
+    let (id, token, secret_sha256) = new_token(PREFIX);
     GeneratedKey {
-        token: format!("{PREFIX}{id}_{secret}"),
         id: EnvKeyId(id),
-        secret_sha256: hash_secret(&secret),
+        token,
+        secret_sha256,
     }
 }
 
@@ -92,15 +117,10 @@ pub fn random_secret() -> String {
 }
 
 /// Splits `sek_<id>_<secret>` into its id and secret. Anything else, including
-/// a `Bearer ` prefix or surrounding whitespace, is `None`. The secret may
-/// itself contain `_`, so the split is by position, not by separator.
+/// a `Bearer ` prefix or surrounding whitespace, is `None`.
 pub fn parse_token(token: &str) -> Option<(EnvKeyId, String)> {
-    let rest = token.strip_prefix(PREFIX)?;
-    let (id, rest) = rest.split_at_checked(ID_LEN)?;
-    let secret = rest.strip_prefix('_')?;
-    let id = EnvKeyId::parse(id)?;
-    let base64url = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
-    (secret.len() == SECRET_LEN && secret.bytes().all(base64url)).then(|| (id, secret.to_owned()))
+    let (id, secret) = split_token(PREFIX, token)?;
+    Some((EnvKeyId(id.to_owned()), secret.to_owned()))
 }
 
 pub fn hash_secret(secret: &str) -> [u8; 32] {

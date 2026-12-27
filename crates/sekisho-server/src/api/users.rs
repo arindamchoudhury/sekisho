@@ -1,11 +1,12 @@
-//! People, for admins: listing, admin marks, disabling, and offboarding.
+//! People, for admins: listing, admin and auditor marks, disabling, and
+//! offboarding.
 
 use axum::extract::{Path, State};
 use axum::{Extension, Json};
-use sekisho_core::access::is_admin;
+use sekisho_core::access::{is_admin, is_auditor};
 use sekisho_core::agents::Subject;
 use sekisho_core::audit::AuditContext;
-use sekisho_store::User;
+use sekisho_store::{User, UserChange};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tokio::time::timeout;
@@ -25,6 +26,10 @@ pub struct UserBody {
     admin: bool,
     /// An admin through `SEKISHO_ADMIN_GROUPS`, mark or not.
     admin_by_group: bool,
+    /// The auditor mark, which `PATCH` sets.
+    auditor: bool,
+    /// An auditor through `SEKISHO_AUDITOR_GROUPS`, mark or not.
+    auditor_by_group: bool,
     /// The Sekisho groups they're in.
     groups: Vec<String>,
     /// Their identity provider's groups at the latest sign-in.
@@ -43,12 +48,14 @@ pub struct UserBody {
 }
 
 impl UserBody {
-    pub fn new(user: User, admin_groups: &[String]) -> Self {
+    pub fn new(user: User, state: &AppState) -> Self {
         let mut access = user.access();
-        // Whether the groups alone make them an admin.
+        // Whether the groups alone make them an admin or an auditor.
         access.disabled = false;
         Self {
-            admin_by_group: is_admin(false, &access, admin_groups),
+            admin_by_group: is_admin(false, &access, state.admin_groups()),
+            auditor: user.auditor,
+            auditor_by_group: is_auditor(false, &access, state.auditor_groups()),
             id: user.id,
             email: user.email,
             name: user.name,
@@ -75,7 +82,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<UserBody>>, 
     Ok(Json(
         users
             .into_iter()
-            .map(|u| UserBody::new(u, state.admin_groups()))
+            .map(|u| UserBody::new(u, &state))
             .collect(),
     ))
 }
@@ -89,7 +96,7 @@ pub async fn get(
     if user.agent {
         return Err(ApiError::NotFound);
     }
-    Ok(Json(UserBody::new(user, state.admin_groups())))
+    Ok(Json(UserBody::new(user, &state)))
 }
 
 #[derive(Deserialize)]
@@ -98,12 +105,15 @@ pub struct UserPatch {
     #[serde(default)]
     admin: Option<bool>,
     #[serde(default)]
+    auditor: Option<bool>,
+    #[serde(default)]
     disabled: Option<bool>,
 }
 
-/// Marks or un-marks an admin, disables (ending their sessions) or enables.
-/// An admin can't un-mark or disable themselves, so whoever acts stays an
-/// admin and there is always one left.
+/// Marks or un-marks an admin or an auditor, disables (ending their sessions)
+/// or enables. An admin can't un-mark or disable themselves, so whoever acts
+/// stays an admin and there is always one left. Their own auditor mark is
+/// theirs to change: it gives an admin nothing.
 pub async fn patch(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
@@ -124,17 +134,17 @@ pub async fn patch(
     store
         .update_user(
             &id,
-            body.admin,
-            body.disabled,
+            UserChange {
+                admin: body.admin,
+                auditor: body.auditor,
+                disabled: body.disabled,
+            },
             OffsetDateTime::now_utc(),
             &ctx,
         )
         .await?;
-    tracing::info!(user = %id, by = %caller.user.id, admin = ?body.admin, disabled = ?body.disabled, "changed a user");
-    Ok(Json(UserBody::new(
-        store.user(&id).await?,
-        state.admin_groups(),
-    )))
+    tracing::info!(user = %id, by = %caller.user.id, admin = ?body.admin, auditor = ?body.auditor, disabled = ?body.disabled, "changed a user");
+    Ok(Json(UserBody::new(store.user(&id).await?, &state)))
 }
 
 #[derive(Deserialize)]
@@ -166,6 +176,17 @@ pub struct OffboardedBody {
     /// Each agent they held a level on, with who still Runs and Manages it:
     /// someone must, or the agent has only the admins (D335).
     agents: Vec<AgentCoverBody>,
+    /// The audit keys they made that still work (D383). They are left alone:
+    /// whoever has one goes on reading until it is revoked or expires.
+    audit_keys_made: Vec<MadeAuditKeyBody>,
+}
+
+#[derive(Serialize)]
+pub struct MadeAuditKeyBody {
+    id: String,
+    name: String,
+    #[serde(with = "time::serde::rfc3339")]
+    expires_at: OffsetDateTime,
 }
 
 #[derive(Serialize)]
@@ -285,6 +306,15 @@ pub async fn offboard(
                 run: cover.run.iter().map(SubjectBody::from).collect(),
                 manage: cover.manage.iter().map(SubjectBody::from).collect(),
                 admins_only: cover.admins_only,
+            })
+            .collect(),
+        audit_keys_made: done
+            .audit_keys_made
+            .into_iter()
+            .map(|key| MadeAuditKeyBody {
+                id: key.id.to_string(),
+                name: key.name,
+                expires_at: key.expires_at,
             })
             .collect(),
     }))

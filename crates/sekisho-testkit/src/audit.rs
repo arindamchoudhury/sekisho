@@ -108,6 +108,7 @@ const CHANGES: &[&str] = &[
     "group.",
     "local_account.",
     "key.",
+    "audit_key.",
     "agent.",
     "agent_access.",
     "agent_key.",

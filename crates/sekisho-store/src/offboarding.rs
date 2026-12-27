@@ -20,6 +20,7 @@ use sekisho_core::agents::AgentLevel;
 use crate::agents::grants_by_agent;
 use crate::audit::change::{HandedOverRecord, change_event, entry_path, who};
 use crate::audit::record_many;
+use crate::audit_keys::{AuditKey, active_made_by};
 use crate::catalog::{EntryKey, entry_kind, entry_name, source_name};
 use crate::error::{FieldError, bad_column};
 use crate::keys::about_keys;
@@ -53,6 +54,9 @@ pub struct Offboarded {
     /// They turned Git mode on: environments it creates from now on are
     /// the new owner's.
     pub handed_over_git_mode: bool,
+    /// The audit keys they made that still work (D383), by name, then ID.
+    /// They are left alone, for an admin to replace.
+    pub audit_keys_made: Vec<AuditKey>,
 }
 
 /// Who is left to Run and Manage an agent once the person who left is gone.
@@ -227,6 +231,7 @@ impl Store {
         .bind(now)
         .fetch_all(&mut *tx)
         .await?;
+        let audit_keys_made = active_made_by(&mut tx, user, now).await?;
         let mut handed: Vec<String> = match new_owner {
             Some(n) => {
                 sqlx::query_scalar(
@@ -314,6 +319,7 @@ impl Store {
                 "sources": sources.len(),
                 "revoked_keys": revoked.len(),
                 "revoked_agent_keys": agent_keys.len(),
+                "audit_keys_made": audit_keys_made.len(),
                 "ended_sessions": ended_sessions,
             }));
             events.push(event);
@@ -354,6 +360,7 @@ impl Store {
                 Vec::new()
             },
             handed_over_git_mode: new_owner.is_some() && git_mode,
+            audit_keys_made,
         })
     }
 }

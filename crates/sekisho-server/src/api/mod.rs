@@ -3,17 +3,20 @@
 //! `/api/v1/me` routes are for any signed-in person, and those machines
 //! read (an environment's delivery and files, spend, reference checks) for
 //! environment keys too. The audit's are for any signed-in person, who gets
-//! their own records, and the agents' for those who may run or manage one;
-//! every other `/api/v1` route is for admins. JSON fields are snake_case and named like the
-//! store's validation fields. Money is an exact USD decimal string; times
-//! are RFC 3339. The records of the audit are the exception: they have the
-//! field names of `sekisho_core::semconv`, as their exports do.
+//! their own records, and everyone's as an admin or an auditor; and for audit
+//! keys, which work nowhere else (D383). The agents' are for those who may run
+//! or manage one; every other `/api/v1` route is for admins. JSON fields are
+//! snake_case and named like the store's validation fields. Money is an exact
+//! USD decimal string; times are RFC 3339. The records of the audit are the
+//! exception: they have the field names of `sekisho_core::semconv`, as their
+//! exports do.
 
 mod agent_grants;
 mod agent_keys;
 mod agents;
 mod audit;
 mod audit_export;
+mod audit_keys;
 mod audit_settings;
 pub mod audited;
 mod budgets;
@@ -57,8 +60,8 @@ use serde_json::json;
 
 use crate::app::AppState;
 use crate::auth::{
-    Caller, RefusedFor, person, require_admin, require_gateway, require_person_or_key,
-    require_user, session_credential,
+    AuditCaller, Caller, RefusedFor, audit_key_actor, person, require_admin, require_audit_reader,
+    require_gateway, require_person_or_key, require_user, session_credential,
 };
 
 pub(crate) fn router(state: AppState) -> Router {
@@ -76,11 +79,17 @@ pub(crate) fn router(state: AppState) -> Router {
             "/api/v1/me/environments/{name}/connections",
             get(connections::in_environment),
         )
-        // An admin reads all of the audit, and anyone else what is theirs.
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
+    // An admin, an auditor and an audit key read all of the audit, and anyone
+    // else what is theirs (D382, D383). Nothing else lets an audit key in.
+    let audits = Router::new()
         .route("/api/v1/audit/events", get(audit::events))
         .route("/api/v1/audit/calls", get(audit::calls))
         .route("/api/v1/audit/calls/{request_id}", get(audit::request))
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_audit_reader,
+        ));
     // Agents (D334-D336): any signed-in person may ask, and each route works
     // out from the person's levels on that agent what they may do; a person
     // with no level on an agent gets the answer for one that isn't there.
@@ -199,6 +208,11 @@ pub(crate) fn router(state: AppState) -> Router {
             "/api/v1/connectors/{id}",
             put(connectors::put).delete(connectors::delete),
         )
+        .route(
+            "/api/v1/audit-keys",
+            get(audit_keys::list).post(audit_keys::create),
+        )
+        .route("/api/v1/audit-keys/{id}/revoke", post(audit_keys::revoke))
         .route("/api/v1/signing-keys/rotate", post(signing_keys::rotate))
         .route(
             "/api/v1/sign-in-settings",
@@ -295,7 +309,8 @@ pub(crate) fn router(state: AppState) -> Router {
             state.clone(),
             require_gateway,
         ));
-    me.merge(agents)
+    me.merge(audits)
+        .merge(agents)
         .merge(machines)
         .merge(admin)
         .merge(internal)
@@ -401,14 +416,18 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Who acts, for what a handler's change records (D358): the signed-in person
-/// the check in front let through, with their session. It works only on the
-/// routes that check a person.
+/// Who acts, for what a handler records (D358): the signed-in person the check
+/// in front let through, with their session, or the audit key. It works only on
+/// the routes that check one of these.
 impl FromRequestParts<AppState> for AuditContext {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let Some(caller) = parts.extensions.get::<Caller>() else {
+        let (actor, credential) = if let Some(caller) = parts.extensions.get::<Caller>() {
+            (person(&caller.user), session_credential(caller.session))
+        } else if let Some(AuditCaller::Key(key)) = parts.extensions.get::<AuditCaller>() {
+            audit_key_actor(key)
+        } else {
             tracing::error!("a handler that records who acts isn't behind a sign-in check");
             return Err(ApiError::Internal);
         };
@@ -418,8 +437,8 @@ impl FromRequestParts<AppState> for AuditContext {
             state.trusted_proxies(),
             "api",
         );
-        let mut acting = audit_context(person(&caller.user), &context);
-        acting.credential = Some(session_credential(caller.session));
+        let mut acting = audit_context(actor, &context);
+        acting.credential = Some(credential);
         Ok(acting)
     }
 }

@@ -26,8 +26,9 @@ wants to make a key needs Run as well. They are given as follows.
 - A manager gives and takes Run and Manage, to a person or a group. Someone
   who holds only Run can't give Run to anyone else.
 - An agent holds no level: giving one to an agent is refused (422 on `user`).
-- An agent can't be put in a group named in `SEKISHO_ADMIN_GROUPS`; the
-  groups route answers 422 on `user`. No agent is an admin.
+- An agent can't be put in a group named in `SEKISHO_ADMIN_GROUPS` or
+  `SEKISHO_AUDITOR_GROUPS`; the groups route answers 422 on `user`. No agent is
+  an admin or an auditor.
 
 A person who holds no level on an agent, and isn't an admin, gets the
 answer for an agent that doesn't exist (404, the same body), whatever they
@@ -316,8 +317,8 @@ A failed probe (`tool_probe.failed`) is an [audit record](audit.md#what-is-recor
 too, naming the server, with one word for why; the server's log says more in a
 warning.
 
-Running or managing an agent doesn't show its records. An admin [reads
-them](audit.md#who-reads-what) with `actor=` and the agent's ID; anyone else
+Running or managing an agent doesn't show its records. An admin or an auditor
+[reads them](audit.md#who-reads-what) with `actor=` and the agent's ID; anyone else
 reads those of what the agent did on their behalf.
 
 ## On the command line

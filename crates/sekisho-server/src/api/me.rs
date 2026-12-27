@@ -27,6 +27,9 @@ pub struct MeBody {
     local: bool,
     /// By mark or by group.
     admin: bool,
+    /// By mark or by group. An admin who is neither reads all of the audit
+    /// too.
+    auditor: bool,
     /// Every group they're in: their identity provider's and Sekisho's.
     groups: Vec<String>,
 }
@@ -39,6 +42,7 @@ pub async fn me(Extension(caller): Extension<Caller>) -> Json<MeBody> {
         name: caller.user.name,
         local: caller.user.local,
         admin: caller.admin,
+        auditor: caller.auditor,
         groups,
     })
 }

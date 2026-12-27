@@ -6,15 +6,23 @@ yet, so these pages show it with `curl`.
 
 ## Who may call it
 
-Every call needs a session token, `Authorization: Bearer <token>`, which
-you get by [signing in](people-and-sign-in.md#signing-in). Environment keys
-(`sek_…`) work on the gateway and on the four routes machines read (an
-environment's delivery document and its files, spend, and reference
-checks), never elsewhere on the API.
+A call needs a session token, `Authorization: Bearer <token>`, which
+you get by [signing in](people-and-sign-in.md#signing-in). Two kinds of key work
+on a few routes, sent the same way, and never elsewhere on the API:
+
+- Environment keys (`sek_…`) work on the gateway and on the four routes machines
+  read (an environment's delivery document and its files, spend, and reference
+  checks).
+- [Audit keys](audit.md#audit-keys) (`sekaudit_…`) work on the three routes
+  `GET /api/v1/audit/…`, and not on the gateway.
+
+Who may call what:
 
 - `/api/v1/me…` is for anyone signed in.
 - `GET /api/v1/audit/…` is for anyone signed in, who gets [what they may
-  read](audit.md#who-reads-what): an admin everything, anyone else their own.
+  read](audit.md#who-reads-what): an admin or an
+  [auditor](people-and-sign-in.md#admins-and-auditors) everything, anyone else
+  their own. It is also for active audit keys, which read everything.
 - The four routes machines read are for anyone signed in and for active
   environment keys; a key reads only its own environment. A key that is
   revoked, expired or suspended, or whose owner may no longer use its
@@ -24,7 +32,7 @@ checks), never elsewhere on the API.
   on the agent, or is an admin; anyone else gets the answer for an agent
   that doesn't exist.
 - Everything else is for admins: people marked as an admin, and members of
-  the groups in `SEKISHO_ADMIN_GROUPS`. Anyone else gets 403.
+  the groups in `SEKISHO_ADMIN_GROUPS`. Anyone else gets 403, an auditor too.
 
 A token made for one MCP endpoint, by a coding tool's
 [sign-in](mcp.md#signing-in) or by
@@ -35,8 +43,8 @@ works only on that endpoint: the API answers it with 401. So does a
 and MCP routes alone.
 
 The person, or the key, is read from the database on every call, so
-disabling someone, removing their admin mark or revoking a key applies to
-their next call.
+disabling someone, removing their admin or auditor mark or revoking a key
+applies to the next call.
 
 ```bash
 TOKEN=...   # an access token from /oauth/token
@@ -59,7 +67,8 @@ curl -s -H "Authorization: Bearer $TOKEN" https://sekisho.example.com/api/v1/me
   symbol.
 - Model prices are dollars per 1,000,000 tokens.
 - Times are RFC 3339 in UTC, such as `"2026-12-01T00:00:00Z"`.
-- IDs are UUIDs, except environment keys' (12 characters).
+- IDs are UUIDs, except those of environment keys and audit keys (12
+  characters).
 - Secrets you send (provider credentials, connector settings, catalog
   sources' tokens, registry passwords) are never answered back, and never
   written to the log.
@@ -77,8 +86,8 @@ Every error is JSON with an `error` code and a `message` for people:
 |---|---|---|
 | 400 | `bad_request` | The body isn't JSON, misses a required field, or has one the route doesn't know; on the audit's routes, a parameter that is unknown, given twice, empty or of the wrong type |
 | 400 | `invalid_cursor` | A `cursor` of the audit that isn't one, or is another query's: start again without it |
-| 401 | `unauthorized` | No session token (or, where a key may call, no active key), or one that isn't valid; the answer has `WWW-Authenticate: Bearer realm="sekisho"` |
-| 403 | `forbidden` | Not an admin, on an admin route or asking for someone else's audit records |
+| 401 | `unauthorized` | No session token (or, where a key may call, no active key), or one that isn't valid; also an environment key or an audit key on a route it isn't for; the answer has `WWW-Authenticate: Bearer realm="sekisho"` |
+| 403 | `forbidden` | Not an admin, on an admin route; or neither an admin nor an auditor, asking for someone else's audit records |
 | 404 | `not_found` | No such thing, or a name that can't be one |
 | 409 | `conflict` | It already exists, or it can't change that way (the message says why) |
 | 409 | `in_use` | It can't be deleted while something uses it; the message names what |
@@ -90,7 +99,7 @@ Every error is JSON with an `error` code and a `message` for people:
 
 | Method and path | What it does | Page |
 |---|---|---|
-| `GET /api/v1/me` | Who you are: your ID, email, name, groups and whether you're an admin | [People](people-and-sign-in.md#you) |
+| `GET /api/v1/me` | Who you are: your ID, email, name, groups and whether you're an admin or an auditor | [People](people-and-sign-in.md#you) |
 | `GET`, `POST /api/v1/me/connections` | Your connections to MCP servers; get a one-time link to make one | [Connecting](mcp.md#connecting-your-accounts) |
 | `DELETE /api/v1/me/connections/{id}` | Remove one: `{"revoked"}` | [Connecting](mcp.md#connecting-your-accounts) |
 | `GET /api/v1/me/agents` | The agents you hold a level on, with your levels | [Agents](agents.md#the-routes) |
@@ -128,7 +137,7 @@ Every error is JSON with an `error` code and a `message` for people:
 | `GET`, `POST /api/v1/budgets` | List or add budgets | [Budgets](budgets-and-spend.md) |
 | `DELETE /api/v1/budgets/{id}` | Delete a budget | [Budgets](budgets-and-spend.md) |
 | `GET /api/v1/budgets/{id}/status` | Spend in the current window | [Budgets](budgets-and-spend.md#how-much-is-left) |
-| `GET /api/v1/users`, `GET`, `PATCH /api/v1/users/{id}` | People; mark admins, disable or enable | [People](people-and-sign-in.md#people) |
+| `GET /api/v1/users`, `GET`, `PATCH /api/v1/users/{id}` | People; mark admins and auditors, disable or enable | [People](people-and-sign-in.md#people) |
 | `POST /api/v1/users/{id}/offboard` | Offboard someone in one step | [Offboarding](people-and-sign-in.md#offboarding) |
 | `GET`, `POST /api/v1/groups`, `DELETE /api/v1/groups/{name}` | Sekisho's groups | [Groups](people-and-sign-in.md#groups) |
 | `PUT`, `DELETE /api/v1/groups/{name}/members/{user}` | Add or remove a member | [Groups](people-and-sign-in.md#groups) |
@@ -156,6 +165,8 @@ Every error is JSON with an `error` code and a `message` for people:
 | `GET /api/v1/audit/events` | What was refused, who signed in and what was changed, in pages or as a file | [Reading and exporting](audit.md#reading-and-exporting) |
 | `GET /api/v1/audit/calls` | The same for model, MCP and agent calls | [Reading and exporting](audit.md#reading-and-exporting) |
 | `GET /api/v1/audit/calls/{request_id}` | The calls and events of one request | [Reading and exporting](audit.md#reading-and-exporting) |
+| `GET`, `POST /api/v1/audit-keys` | The keys programs read the audit with; make one | [Audit keys](audit.md#audit-keys) |
+| `POST /api/v1/audit-keys/{id}/revoke` | Revoke one | [Audit keys](audit.md#audit-keys) |
 | `GET`, `PUT /api/v1/audit-retention` | How long audit records, calls and daily totals are kept | [How long records are kept](audit.md#how-long-records-are-kept) |
 | `GET`, `PUT /api/v1/legal-hold` | The hold that stops the deletion of old records | [Legal hold](audit.md#legal-hold) |
 | `GET`, `PUT /api/v1/mcp-settings` | How MCP clients may register | [MCP settings](mcp.md#settings) |

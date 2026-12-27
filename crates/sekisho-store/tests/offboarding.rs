@@ -6,6 +6,7 @@ mod common;
 
 use sekisho_core::agents::{AgentLevel, Subject};
 use sekisho_core::audit::AuditContext;
+use sekisho_core::keys::KeyState;
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::{AgentCover, EnvKey, EnvironmentSpec, Store};
 use sekisho_testkit::audit::of;
@@ -351,4 +352,49 @@ async fn offboarding_keeps_the_persons_records() {
         .await
         .unwrap();
     assert_eq!(hers().await, before);
+}
+
+/// An audit key outlives its maker (D383): offboarding says which ones they
+/// made, for an admin to replace, and leaves them alone.
+#[tokio::test]
+async fn offboarding_lists_the_audit_keys_made() {
+    let (store, _sb) = common::store().await;
+    let ada = common::person(&store, "ada@example.com", &[]).await;
+    let bob = common::person(&store, "bob@example.com", &[]).await;
+    let ctx = AuditContext::system();
+    let mut made = Vec::new();
+    for (name, by) in [
+        ("siem", ada),
+        ("export", ada),
+        ("siem", ada),
+        ("old", ada),
+        ("over", ada),
+        ("bobs", bob),
+    ] {
+        let (key, _) = store.create_audit_key(name, &by, None, &ctx).await.unwrap();
+        made.push(key);
+    }
+    store.revoke_audit_key(&made[3].id, &ctx).await.unwrap();
+    sqlx::query(
+        "update audit_keys set expires_at = now() - interval '1 minute' where name = 'over'",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+
+    let out = store.offboard(&ada, None, now(), &ctx).await.unwrap();
+    // By name, then ID.
+    let mut siem = [made[0].clone(), made[2].clone()];
+    siem.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    let [first, second] = siem;
+    assert_eq!(out.audit_keys_made, [made[1].clone(), first, second]);
+    for key in &out.audit_keys_made {
+        let (kept, _) = store.find_audit_key(&key.id).await.unwrap().unwrap();
+        assert_eq!(&kept, key);
+        assert_eq!(kept.state(now()), KeyState::Active);
+    }
+    let left = of(store.pool(), "user.offboarded").await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].detail()["audit_keys_made"], 3);
+    assert_eq!(of(store.pool(), "audit_key.revoked").await.len(), 1);
 }

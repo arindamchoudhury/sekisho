@@ -3,6 +3,9 @@
 
 #![allow(dead_code)]
 
+pub mod audit;
+
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,6 +29,100 @@ pub const ISSUER: &str = "https://sekisho.test";
 /// names GitHub's group of that name, `github/sekisho-admins` (people sign in
 /// through GitHub here).
 pub const ADMIN_GROUP: &str = "sekisho-admins";
+/// The same for `SEKISHO_AUDITOR_GROUPS`.
+pub const AUDITOR_GROUP: &str = "sekisho-auditors";
+
+/// The source of the API's router, which tests read so that a new route is in
+/// them by itself.
+pub const ROUTER: &str = include_str!("../../src/api/mod.rs");
+const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
+
+/// One method of one path.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Route {
+    /// The variable that holds its router, such as `admin`.
+    pub router: String,
+    pub method: String,
+    pub path: String,
+}
+
+impl Route {
+    /// The path with something in the place of each parameter.
+    pub fn filled(&self) -> String {
+        let parts = self.path.split('/').map(|part| match part {
+            _ if part.starts_with('{') => "x",
+            _ => part,
+        });
+        parts.collect::<Vec<_>>().join("/")
+    }
+}
+
+/// The text from an opening parenthesis' inside to its closing one, with
+/// parentheses in string literals skipped.
+pub fn inside(text: &str) -> &str {
+    let (mut depth, mut quoted, mut escaped) = (1, false, false);
+    for (at, c) in text.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[..at];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("a route without an end: {}", &text[..80.min(text.len())]);
+}
+
+/// Every route of a router's source, each in the router begun last before it.
+pub fn routes(source: &str) -> BTreeSet<Route> {
+    let mut routes = BTreeSet::new();
+    for (at, call) in source.match_indices(".route(") {
+        let begun = source[..at].rsplit_once("= Router::new()");
+        let router = begun.and_then(|(before, _)| before.rsplit("let ").next());
+        let router = router.expect("a route is in a router").trim();
+        let route = inside(&source[at + call.len()..]);
+        let path = route.split('"').nth(1).expect("a route has a path");
+        let handlers = &route[route.find(path).unwrap() + path.len()..];
+        // `post(…)` alone or `.post(…)` chained. `x::post(` and `my_post(`
+        // could be either a route's method or something else, so they fail.
+        let mut read = 0;
+        for method in METHODS {
+            let call = format!("{method}(");
+            for (at, _) in handlers.match_indices(&call) {
+                let before = handlers[..at].chars().next_back();
+                let part = before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':');
+                assert!(!part, "{path}: write `{call}` by its own name");
+                read += 1;
+                routes.insert(Route {
+                    router: router.to_owned(),
+                    method: method.to_uppercase(),
+                    path: path.to_owned(),
+                });
+            }
+        }
+        for other in [
+            "any(",
+            "on(",
+            "head(",
+            "options(",
+            "trace(",
+            "connect(",
+            "_service(",
+            "MethodRouter",
+            "method_routing",
+        ] {
+            assert!(!handlers.contains(other), "{path}: unread method {other}");
+        }
+        assert!(read > 0, "{path}: no method is read");
+    }
+    routes
+}
 
 pub struct TestApp {
     pub base: String,
@@ -66,6 +163,7 @@ pub fn settings() -> Settings {
         public_url: Url::parse(ISSUER).unwrap(),
         gateway_url: Url::parse(ISSUER).unwrap(),
         admin_groups: vec![ADMIN_GROUP.to_owned(), format!("github/{ADMIN_GROUP}")],
+        auditor_groups: vec![AUDITOR_GROUP.to_owned(), format!("github/{AUDITOR_GROUP}")],
         // The tests' Git hosts, registries and agents speak plain HTTP.
         catalog: CatalogSettings {
             allow_plain_http: true,

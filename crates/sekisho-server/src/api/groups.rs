@@ -117,12 +117,21 @@ pub async fn add_member(
     let name = group(&name)?;
     let user: Uuid = user.parse().map_err(|_| ApiError::NotFound)?;
     let member = target(&state, &user).await?;
-    // An agent in an admin group would be an admin, and no agent is (D336).
-    if member.is_some_and(|u| u.agent) && state.admin_groups().iter().any(|g| g == name.as_str()) {
-        return Err(ApiError::Validation(vec![FieldError::new(
-            "user",
-            "an agent can't be in an admin group",
-        )]));
+    if member.is_some_and(|u| u.agent) {
+        let is_one = |groups: &[String]| groups.iter().any(|g| g == name.as_str());
+        // An agent in an admin group would be an admin, and no agent is
+        // (D336). In an auditor group it would gain nothing, since it can't
+        // sign in: it is refused so that nobody expects otherwise.
+        let refused = if is_one(state.admin_groups()) {
+            Some("an agent can't be in an admin group")
+        } else if is_one(state.auditor_groups()) {
+            Some("an agent can't be in an auditor group")
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            return Err(ApiError::Validation(vec![FieldError::new("user", why)]));
+        }
     }
     state.store().add_member(&name, &user, &ctx).await?;
     Ok(StatusCode::NO_CONTENT)

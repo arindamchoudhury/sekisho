@@ -143,7 +143,7 @@ fn from(at: OffsetDateTime) -> AuditPosition {
     AuditPosition { at, id: NIL }
 }
 
-/// An admin's read is the one success whose repeats are one row, by its
+/// A read of everyone's records is the one success whose repeats are one row, by its
 /// filter (D359, D361).
 #[tokio::test]
 async fn only_a_view_collapses_on_success() {

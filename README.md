@@ -73,9 +73,11 @@ and what they carried.
 > connected accounts](docs/audit.md#sign-ins-sessions-and-accounts), [each
 > change an admin makes](docs/audit.md#changes) with what was there before
 > and after, and refused requests with why, though [not every
-> refusal](docs/audit.md#what-isnt-recorded). An admin reads the records
-> through the API and [exports them](docs/audit.md#reading-and-exporting) as
-> CSV or NDJSON; anyone else reads their own. The web UI comes next.
+> refusal](docs/audit.md#what-isnt-recorded). An admin or an
+> auditor reads the records through the API and [exports
+> them](docs/audit.md#reading-and-exporting) as CSV or NDJSON; anyone else reads
+> their own. A program such as a SIEM's collector pulls them with an [audit
+> key](docs/audit.md#audit-keys). The web UI comes next.
 > Everything below describes what release 1 will do; the
 > [documentation](docs/README.md) describes what works today.
 
@@ -254,11 +256,14 @@ and what they carried.
   connect through OIDC, which they all offer. An identity provider's groups
   are named after its connector, such as `github/acme:platform`, so they
   never mix with Sekisho's own groups or another provider's; environments'
-  access groups and `SEKISHO_ADMIN_GROUPS` name them that way. Offboarding a
+  access groups, `SEKISHO_ADMIN_GROUPS` and `SEKISHO_AUDITOR_GROUPS` name them
+  that way. Offboarding a
   person ends their sessions, revokes their keys and hands what they own to a
   new owner, in one step.
 - **Audit** of model calls, MCP tool calls, calls to agents, access decisions
-  and admin changes, with filters and CSV or JSON export. It also records
+  and admin changes, with filters and CSV or JSON export. Auditors read all of
+  it and change nothing, and a SIEM pulls it with a key of its own that opens
+  nothing else. It also records
   account events: approving an MCP client, connecting or disconnecting an
   account, and making a key that can use connected accounts. Tokens, prompts
   and responses are not recorded.

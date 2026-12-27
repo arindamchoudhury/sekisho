@@ -3,6 +3,7 @@
 pub mod access;
 pub mod agents;
 pub mod audit;
+pub mod audit_keys;
 pub mod caller_token;
 pub mod catalog;
 pub mod client_address;

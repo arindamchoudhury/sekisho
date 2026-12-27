@@ -25,7 +25,7 @@
 //! what a crash loses is at most a minute of already-counted repeats of
 //! refusals a replica had already begun to hold, and a stop flushes them.
 //!
-//! An admin's read of the audit (`audit.viewed`) collapses too, the one success
+//! A recorded read of the audit (`audit.viewed`) collapses too, the one success
 //! that does: the pages of one read, by what was asked for (its `details`),
 //! are one row (D361).
 //!

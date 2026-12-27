@@ -910,6 +910,25 @@ async fn an_agent_cannot_be_added_to_an_admin_group() {
     assert_eq!(ok.status, 204, "{}", ok.text);
 }
 
+/// It would gain nothing, since an agent never signs in to the API; the
+/// refusal is there so that nobody expects otherwise.
+#[tokio::test]
+async fn an_agent_cannot_be_added_to_an_auditor_group() {
+    let w = world().await;
+    let group = json!({ "name": AUDITOR_GROUP });
+    let made = w.app.admin("POST", "/api/v1/groups", Some(group)).await;
+    assert_eq!(made.status, 201, "{}", made.text);
+    let path = |who: Uuid| format!("/api/v1/groups/{AUDITOR_GROUP}/members/{who}");
+    let refused = w.app.admin("PUT", &path(w.bot), None).await;
+    assert_eq!(refused.status, 422, "{}", refused.text);
+    assert_eq!(fields(&refused), ["user"]);
+    assert_eq!(
+        refused.body["fields"][0]["message"],
+        "an agent can't be in an auditor group"
+    );
+    assert_eq!(w.app.admin("PUT", &path(w.ada.0), None).await.status, 204);
+}
+
 #[tokio::test]
 async fn only_someone_holding_run_makes_an_agents_key() {
     let w = world().await;

@@ -1,11 +1,11 @@
-//! Who may use an environment, and who is an admin.
+//! Who may use an environment, and who is an admin or an auditor.
 
 use std::collections::BTreeSet;
 
 use crate::names::{ConnectorId, GroupName};
 
-/// What may name a group in an environment's access groups or in
-/// `SEKISHO_ADMIN_GROUPS`.
+/// What may name a group in an environment's access groups, in
+/// `SEKISHO_ADMIN_GROUPS` or in `SEKISHO_AUDITOR_GROUPS`.
 pub const GROUP_RULE: &str = "name a Sekisho group (1-63 lowercase letters, digits or hyphens) \
      or an identity provider's group as <connector>/<group>, such as github/acme:platform";
 
@@ -54,7 +54,18 @@ pub fn can_use(access: &Access, access_groups: &[String]) -> bool {
 /// Whether the person is an admin: marked as one, or in one of the admin
 /// groups. Never while disabled.
 pub fn is_admin(marked: bool, access: &Access, admin_groups: &[String]) -> bool {
-    !access.disabled && (marked || admin_groups.iter().any(|g| access.groups.contains(g)))
+    marked_or_in(marked, access, admin_groups)
+}
+
+/// Whether the person is an auditor (D382), who reads the whole audit: marked
+/// as one, or in one of the auditor groups. Never while disabled. An admin
+/// reads it too without being one.
+pub fn is_auditor(marked: bool, access: &Access, auditor_groups: &[String]) -> bool {
+    marked_or_in(marked, access, auditor_groups)
+}
+
+fn marked_or_in(marked: bool, access: &Access, groups: &[String]) -> bool {
+    !access.disabled && (marked || groups.iter().any(|g| access.groups.contains(g)))
 }
 
 #[cfg(test)]
@@ -135,5 +146,21 @@ mod tests {
         };
         assert!(!is_admin(true, &disabled, &strings(&["ops"])));
         assert!(!is_admin(false, &disabled, &strings(&["ops"])));
+    }
+
+    #[test]
+    fn an_auditor_by_mark_or_group() {
+        let watch = access(&["watch"]);
+        assert!(is_auditor(true, &access(&[]), &[]));
+        assert!(is_auditor(false, &watch, &strings(&["watch"])));
+        assert!(is_auditor(false, &watch, &strings(&["auditors", "watch"])));
+        assert!(!is_auditor(false, &watch, &strings(&["auditors"])));
+        assert!(!is_auditor(false, &watch, &[]));
+        let disabled = Access {
+            disabled: true,
+            ..watch.clone()
+        };
+        assert!(!is_auditor(true, &disabled, &strings(&["watch"])));
+        assert!(!is_auditor(false, &disabled, &strings(&["watch"])));
     }
 }

@@ -32,7 +32,7 @@ whole month.
 | `mcp.scope_beyond_cap` | A call to an MCP server needs more than its [scope cap](mcp.md#scope-caps) allows | `scope_beyond_cap` |
 | `agent.call_ended` | A call to an agent that was let through ends ([MCP and agent calls](#mcp-and-agent-calls)) | |
 | `tool_probe.failed` | A [probe](agents.md#what-an-agent-may-call) of an MCP server's tools fails. It names the server, and one word says why: `sign_in`, `unreachable`, `too_many_pages`, `too_many_tools`, `unreadable`, `invalid_header`, `not_kept` or `entry_unreadable` | |
-| `audit.viewed` | An admin [reads records](#who-reads-what) that aren't their own, with what they asked for | |
+| `audit.viewed` | An admin, an auditor or an [audit key](#audit-keys) [reads records](#who-reads-what), with what they asked for; not when a person reads only their own | |
 | `audit.exported` | An [export](#exports) ends, with what was asked for, how much was sent and its SHA-256 | |
 | `audit.started` | A `serve` replica starts, with its version and an ID for this run | |
 | `audit.records_lost` | Records were lost ([below](#when-records-are-lost)), with how many | |
@@ -149,8 +149,8 @@ and its tokens. Disabling or offboarding the person does remove them.
 
 ## Changes
 
-A change to a person, a group, a key, an agent, a budget or how people sign in
-is a record, whoever made it: an admin, someone who holds Manage on an agent,
+A change to a person, a group, a key, an audit key, an agent, a budget or how
+people sign in is a record, whoever made it: an admin, someone who holds Manage on an agent,
 or a person with their own keys. So is a change to
 [a provider, a model, an environment, a catalog or a
 setting](#providers-environments-catalogs-and-settings), whether an admin made
@@ -159,9 +159,10 @@ it or a catalog sync.
 | Event | Recorded when | What `details` holds |
 |---|---|---|
 | `user.admin_granted`, `user.admin_revoked` | A person gets or loses the admin mark | `via`: `api`, `setup` (the [first admin](people-and-sign-in.md#the-first-admin)) or `setup_link` (a link from `sekisho admin-link`) |
+| `user.auditor_granted`, `user.auditor_revoked` | A person gets or loses the [auditor mark](people-and-sign-in.md#admins-and-auditors) | |
 | `user.disabled`, `user.enabled` | A person is disabled or enabled | |
 | `user.updated` | The identity provider sends other groups or another email than Sekisho has, at a sign-in or when Sekisho checks a session. The first sign-in is recorded if it brings groups | The groups added and removed |
-| `user.offboarded` | A person is [offboarded](people-and-sign-in.md#offboarding) | The new owner, and how many environments, entries, sources, keys and sessions it touched. `after` lists what was handed over |
+| `user.offboarded` | A person is [offboarded](people-and-sign-in.md#offboarding) | The new owner, how many environments, entries, sources, keys and sessions it touched, and how many active [audit keys](#audit-keys) they had made (`audit_keys_made`), which go on. `after` lists what was handed over |
 | `group.created`, `group.deleted` | A Sekisho group is made or deleted | |
 | `group.members_changed` | Someone joins or leaves a group; one record per person. Deleting a group records each member it had | The group, and `joined` or `left` |
 | `local_account.created` | A local account is made: by an admin, by `sekisho admin-link` or as the first admin | |
@@ -170,6 +171,7 @@ it or a catalog sync.
 | `local_account.admin_link_created` | `sekisho admin-link` makes a link | When the link expires |
 | `local_account.deleted` | An admin deletes a local account's password. `user.disabled` is there too, unless the person was disabled already | |
 | `key.created`, `key.suspended`, `key.resumed`, `key.revoked` | A person's [key](environments-and-keys.md) changes. Offboarding records each key it revokes, with the reason `offboarded` | The key's ID and name; whether it may use personal connections; for a suspension, whether an admin made it |
+| `audit_key.created`, `audit_key.revoked` | An admin makes or revokes an [audit key](#audit-keys) | The key's ID, and when it expires |
 | `agent.created`, `agent.updated`, `agent.disabled`, `agent.enabled`, `agent.linked`, `agent.unlinked` | An [agent](agents.md) changes: its description, or the A2A entry that is its address | |
 | `agent_access.granted`, `agent_access.taken` | A person or a group gets or loses a level on an agent | The level, and the person or group |
 | `agent_key.created`, `agent_key.suspended`, `agent_key.resumed`, `agent_key.revoked`, `agent_key.rotated` | An agent's key changes. A rotation is one record | As for a person's key, with the person who made it. For a rotation, also the key replaced, who made that one and when it ends |
@@ -189,6 +191,8 @@ whom or what the change is about:
   when an admin revokes someone's key, the actor is the admin and the target is
   the key's owner. The key is in `details`, and the record's environment is the
   key's.
+- For an audit key: the key itself (`audit_key`), with its name. It is nobody's,
+  so whoever made it is only the actor.
 - For an agent, its levels, its keys and its grants, or an agent joining or
   leaving a group: the agent.
 - For a group made or deleted, a budget, a connector or a signing key: itself.
@@ -199,7 +203,7 @@ whom or what the change is about:
 
 **Before and after.** `before` and `after` hold what the change is about as it
 was and as it is: what was made has only `after`, what is gone only `before`.
-They hold what decides access, such as a person's admin mark and their identity
+They hold what decides access, such as a person's admin and auditor marks and their identity
 provider's groups, a key's expiry and [limits](environments-and-keys.md#narrower-keys),
 or a budget's limit and window. They never hold a password, a key's secret or
 its hash, a link, a client secret or any of a connector's `config`, and they
@@ -304,11 +308,13 @@ own, described below.
   for](#when-records-are-lost)).
 - Who: a person or an agent, with their ID and their name or email as they
   were, and who was behind an agent (the person acting as it, or its key's
-  creator). Otherwise `anonymous`: a token that doesn't verify names nobody,
+  creator). An [audit key](#audit-keys) acts for nobody: the record has its
+  name and no ID, and which key it was is the credential. Otherwise
+  `anonymous`: a token that doesn't verify names nobody,
   and only its `kid` is kept. An agent key's secret presented wrongly names
   nobody either.
-- The credential's kind and public ID: a key's ID, a session's ID or a
-  token's ID. A key ID Sekisho never issued is not kept.
+- The credential's kind and public ID: a key's or an audit key's ID, a
+  session's ID or a token's ID. A key ID Sekisho never issued is not kept.
 - The environment asked for, if one has that name.
 - The client's address, behind the
   [proxies you trust](running.md#settings), the `User-Agent`, the coding tool
@@ -370,9 +376,10 @@ merge across machines: one person's calls from several machines with one
 credential are one record. An `mcp.scope_beyond_cap` record without a
 credential counts all the calls that name the same person or agent.
 
-An admin's reads of the audit (`audit.viewed`) are counted the same way, though
-they aren't refusals: those of one admin that ask for the same, with the same
-filter.
+Reads of the audit by an admin, an auditor or an audit key (`audit.viewed`) are
+counted the same way, though they aren't refusals: those of one person or one
+key that ask for the same, with the same filter. Two audit keys with the same
+name are counted apart.
 
 This is per `serve` replica, and in memory: a record is written when its
 minute ends, or when Sekisho stops.
@@ -530,7 +537,8 @@ Sekisho's.
 ## Reading and exporting
 
 Three routes read the records. They are for anyone signed in, with a session
-token; an environment key, an agent's key and a token for the gateway get 401.
+token, and for a program with an [audit key](#audit-keys). An environment key, an
+agent's key and a token for the gateway get 401.
 
 | Route | What it answers |
 |---|---|
@@ -562,7 +570,7 @@ Every filter you give must match, exactly and case included.
 | `actor`: the ID of the person or agent who acted | yes | yes | yes | yes |
 | `on_behalf_of`: the ID of the person behind an agent | yes | yes | yes | yes |
 | `environment`: its ID, or its name as it was | yes | yes | yes | yes |
-| `credential`: the ID of the key, session or token used | yes | yes | yes | a key's only |
+| `credential`: the ID of the key, audit key, session or token used | yes | yes | yes | a key's only |
 | `request_id` | yes | yes | yes | yes |
 | `coding_tool`, such as `claude-code` | yes | yes | yes | yes |
 | `event`: a name, or the start of names up to a dot, such as `key.` | yes | | | |
@@ -581,7 +589,9 @@ about the new key; `replaces` in its details is the old one's ID.
 
 ### Who reads what
 
-- **An admin** reads everything.
+- **An admin** and [**an auditor**](people-and-sign-in.md#admins-and-auditors)
+  read everything. An auditor can do nothing else that others can't.
+- **An [audit key](#audit-keys)** reads everything too, for a program.
 - **Anyone else** reads what they did, what was done on their behalf by an
   agent, and the events that are about them, such as an admin revoking their
   key. `actor`, `on_behalf_of` and `target=person:` then take their own ID
@@ -595,14 +605,54 @@ about the new key; `replaces` in its details is the old one's ID.
 - Managing or running an agent doesn't show its records, only those of what it
   did on your behalf.
 
-**Reading is recorded too.** Each page an admin reads leaves `audit.viewed`,
-unless the filter names the admin's own ID as `actor`, `on_behalf_of` or
-`target`. Its `details` have the `route`, the `order`, the `kind` and the
+**Reading is recorded too.** Each page that an admin, an auditor or an audit key
+reads leaves `audit.viewed`, unless the filter names the reader's own ID as
+`actor`, `on_behalf_of` or `target`; a key has none, so each of its reads is
+recorded. Its `details` have the `route`, the `order`, the `kind` and the
 `filter` as it was given with its times, or the `request_id`. A page asked for
 by its cursor, without `from`, has the cursor's times there. The same read
 within 60 seconds is one record with a `count`, and so are its further pages if
-they are asked for with the same filter and times. The people whose records an
-admin reads aren't told: the record names nobody as its target.
+they are asked for with the same filter and times. The people whose records are
+read aren't told: the record names nobody as its target.
+
+### Audit keys
+
+An audit key lets a program read the audit without a person: a SIEM's
+collector, for one. It reads everyone's records, on the three routes above and
+nowhere else. Only admins make, list and revoke them.
+
+```bash
+umask 077
+curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  https://sekisho.example.com/api/v1/audit-keys -d '{"name": "siem"}' |
+  jq -r .token > audit-key
+```
+
+| Call | What it does |
+|---|---|
+| `POST /api/v1/audit-keys` with `{"name": "siem"}` | Make one. The answer has its `token`, which is never shown again. It lasts 90 days, or until the `expires_at` you give, at most 365 days away |
+| `GET /api/v1/audit-keys` | Every key, newest first: `id`, `name`, `state` (`active`, `expired` or `revoked`), `created_by`, `created_by_email`, `created_at`, `expires_at` and `revoked_at` |
+| `POST /api/v1/audit-keys/{id}/revoke` | End it for good, at once. Again, it changes nothing |
+
+- **Send it** as `Authorization: Bearer`. A key that is revoked, expired or
+  wrong gets 401 at its next request. An export it is running is cut before the
+  next 1,000 records.
+- **It opens nothing else.** Any other route of the API answers it with 401, and
+  so does the gateway. The refusal on the API has the key's ID as its
+  credential, so if someone tries out a leaked key there, you see which one to
+  revoke; the gateway's refusal doesn't name it.
+- **What it read** is on the record: filter `audit.viewed` and `audit.exported`
+  with `credential=` and the key's ID. `key=` and the ID show when it was made
+  and revoked, and by whom.
+- **To replace one,** make another, which may have the same name, give it to the
+  program, and then revoke the old one. The program's cursor works with the new
+  key, so it misses nothing. Nothing warns you before a key expires: put its
+  `expires_at` in a calendar.
+- **It outlives whoever made it,** so that a SIEM doesn't stop unnoticed when an
+  admin leaves. [Offboarding](people-and-sign-in.md#offboarding) names the
+  active ones they made in `audit_keys_made`. They may have kept the token, so
+  replace each of those keys.
+- **Secret scanners** can look for `sekaudit_[a-z2-7]{12}_[A-Za-z0-9_-]{43}`.
 
 ### Exports
 
@@ -624,8 +674,9 @@ sekisho audit export events --from 2026-12-01T00:00:00Z \
   `cursor` and `order` don't go with it.
 - **A file that was cut never looks whole:** the connection breaks, and `curl`
   exits with an error. An export is cut when Sekisho stops, when the client
-  takes nothing for 30 seconds, and when the session of who asked ends or they
-  stop being an admin.
+  takes nothing for 30 seconds, and when the right to it ends: the session of
+  who asked ends, an admin or auditor who asked is neither any more, or the
+  audit key is revoked or expires.
 - An export needs HTTP/1.1 or later: over HTTP/1.0 a cut one can't be told from
   a whole one, so it is refused (400). If a proxy such as nginx stands in front,
   set it to HTTP/1.1 (`proxy_http_version 1.1`).
@@ -651,7 +702,7 @@ always in the same order, and an empty cell.
 | `sekisho.id`, `sekisho.occurred_at`, `sekisho.recorded_at` | The record's ID, when it happened and when it was written |
 | `sekisho.event`, `sekisho.reason`, `sekisho.outcome` | As in the tables above |
 | `sekisho.kind` | On a call: `model`, `mcp` or `agent` |
-| `sekisho.actor_kind`, `sekisho.actor_id`, `sekisho.actor_name` | Who acted |
+| `sekisho.actor_kind`, `sekisho.actor_id`, `sekisho.actor_name` | Who acted; an audit key has no ID |
 | `sekisho.on_behalf_of_id`, `sekisho.on_behalf_of_name` | Who was behind an agent |
 | `sekisho.credential_kind`, `sekisho.credential_id` | The credential used; on a model call, `sekisho.key_id` |
 | `sekisho.environment_id`, `sekisho.environment_name`, `sekisho.labels` | The environment, and on a model call its labels |
@@ -684,44 +735,57 @@ that IDs and long numbers stay as they are. NDJSON has the exact values.
 Sekisho doesn't push its records anywhere; a small program can fetch them.
 `order=recorded` goes on from where it was: every page has a `next_cursor`, and
 an empty one gives back a cursor to ask with again later. This keeps a file up
-to date:
+to date, with an [audit key](#audit-keys) that it reads from a file:
 
 ```bash
+umask 077
 server=https://sekisho.example.com
+key_file=/etc/sekisho/audit-key
 next=$(cat cursor 2>/dev/null || echo "from=2026-12-27T00:00:00Z")
-get() { curl -sSf -H "Authorization: Bearer $token" "$server/api/v1/$1"; }
 while true; do
-  token=$(sekisho token)
-  case $? in
-    0) ;;
-    4) echo "signed out: run sekisho login, then this again" >&2; exit 1 ;;
-    *) sleep 60; continue ;;
+  key=$(cat "$key_file") || exit 1
+  case $key in
+    sekaudit_*) ;;
+    *) echo "$key_file holds no audit key" >&2; exit 1 ;;
   esac
-  if page=$(get "audit/events?order=recorded&limit=1000&$next") && me=$(get me); then
-    # Anyone but an admin gets only their own records, with no error.
-    jq -e .admin <<<"$me" >/dev/null || { echo "not an admin" >&2; exit 1; }
-    # Send them on here. Keep the cursor only once they are stored.
-    jq -c '.records[]' <<<"$page" >> events.ndjson || exit 1
-    next="cursor=$(jq -r .next_cursor <<<"$page")"
-    echo "$next" > cursor
-    [ "$(jq '.records | length' <<<"$page")" -gt 0 ] && continue
-  fi
-  sleep 60
+  # On curl's input: others on this machine can see its arguments.
+  status=$(printf 'Authorization: Bearer %s\n' "$key" |
+    curl -sS -m 300 -H @- -o page.json -w '%{http_code}' \
+      "$server/api/v1/audit/events?order=recorded&limit=1000&$next") || status=000
+  case $status in
+    200) ;;
+    401) echo "the audit key is revoked, expired or wrong" >&2; exit 1 ;;
+    400) cat page.json >&2; exit 1 ;;
+    *) echo "HTTP $status; trying again in a minute" >&2; sleep 60; continue ;;
+  esac
+  # Send them on here. Keep the cursor only once they are stored.
+  jq -c '.records[]' page.json >> events.ndjson || exit 1
+  cursor=$(jq -er .next_cursor page.json) || exit 1
+  next="cursor=$cursor"
+  echo "$next" > cursor.new && mv cursor.new cursor || exit 1
+  [ "$(jq '.records | length' page.json)" -gt 0 ] || sleep 60
 done
 ```
 
-- Do the same with `/api/v1/audit/calls`, with a cursor of its own.
+- Run another for `/api/v1/audit/calls`, in a directory of its own: it needs its
+  own cursor and files. Both can use one key.
 - If the program stops between storing a page and keeping its cursor, it gets
   that page again: drop repeats by `sekisho.id`.
-- **It runs as a signed-in admin**, and stops when that session ends: [7 days
-  after signing in](people-and-sign-in.md#how-long-a-session-lasts) by default.
-  Someone must then sign in again.
-- **If that person stops being an admin, the answers don't fail:** they hold
-  only the person's own records, and the cursor would pass everyone else's by.
-  So the loop asks `/api/v1/me` after each page, and stops before it stores one
-  if the person is no admin.
-- Errors are printed and tried again after a minute. A 400 `invalid_cursor`
-  won't go away by itself: the filters or the file with the cursor were changed.
+- **A 401 or a 400 stops it.** After a 401, put a new key in the file. A 400
+  `invalid_cursor` won't go away by itself: the filters or the file with the
+  cursor were changed. Everything else is printed and tried again after a
+  minute, a page that was cut short too (`HTTP 000`).
+- **To replace the key,** put the new one in the file before you revoke the old
+  one: the loop reads the file for each page. Put the key's `expires_at` in a
+  calendar, since nothing warns before it.
+- **A program that runs as a person** instead, with `sekisho token`, stops when
+  that session ends: [7 days after signing
+  in](people-and-sign-in.md#how-long-a-session-lasts) by default. And if the
+  person is no longer an admin or an auditor, **the answers don't fail**: they
+  hold only the person's own records, and the cursor passes everyone else's by.
+  Such a program must ask `/api/v1/me` after each page, and stop before it
+  stores one if both `admin` and `auditor` are `false`. The loop above takes
+  nothing but an audit key for this reason.
 - A record comes about 5 seconds after it was written. Refusals and
   `audit.viewed` are written up to a minute after they happened, and a model
   call whose answer was cut up to a day after. They aren't missed, but
@@ -739,7 +803,7 @@ mapping; Sekisho doesn't write OCSF.
 | `auth.succeeded`, `auth.failed` | Authentication (3002) |
 | `session.…`, `token.delegated_issued` | Authorize Session (3003) |
 | `account.…`, `local_account.…`, `user.…`, `tool_grant.…`, `agent_access.…`, `group.members_changed`, `environment.access_changed` | User Management (3007) |
-| `key.…`, `agent_key.…`, `agent.…` but `agent.call_ended` | Entity Management (3004) |
+| `key.…`, `agent_key.…`, `audit_key.…`, `agent.…` but `agent.call_ended` | Entity Management (3004) |
 | `provider.…`, `model.…`, `environment.…`, `catalog.…`, `catalog_source.…`, `budget.…`, `connector.…`, settings and the other changes | Entity Management (3004) |
 | `auth.refused`, `access.refused`, `token.refresh_refused`, `token.exchange_refused`, `mcp.scope_beyond_cap` | API Activity (6003) |
 | `audit.viewed`, `audit.exported` | API Activity (6003) |
@@ -751,7 +815,7 @@ deprecated since OCSF 1.9.
 | OCSF field | From |
 |---|---|
 | `time` | `sekisho.occurred_at`, in milliseconds since 1970 |
-| `actor.user.uid`, `actor.user.name` | `sekisho.actor_id`, `sekisho.actor_name` |
+| `actor.user.uid`, `actor.user.name` | `sekisho.actor_id`, `sekisho.actor_name`. An audit key as the actor has a name and no `uid` |
 | `src_endpoint.ip` | `client.address` |
 | `status_id` | `sekisho.outcome`: 1 for `success`, 2 for `failure`, 0 for `unknown` |
 | `message` | `sekisho.event`, with `sekisho.reason` |

@@ -1,11 +1,12 @@
 //! Who is calling: people by their session tokens for the API, environment
-//! keys on the routes machines read, gateway agents by the gateway token.
+//! keys on the routes machines read, audit keys on the audit's, gateway agents
+//! by the gateway token.
 //!
 //! A session token is checked against the published signing keys, its
 //! session must not have ended, and the person is read from the database on
-//! every request, so disabling them or changing their admin mark applies at
+//! every request, so disabling them or changing a mark of theirs applies at
 //! once. Admins are the people marked as one and the members of
-//! `SEKISHO_ADMIN_GROUPS`.
+//! `SEKISHO_ADMIN_GROUPS`; auditors likewise, with `SEKISHO_AUDITOR_GROUPS`.
 //!
 //! What is refused here is recorded (D354, D359): a credential that was
 //! presented and doesn't authenticate as `auth.refused`, and a signed-in
@@ -18,15 +19,16 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use sekisho_auth::refusals::api_context;
-use sekisho_core::access::is_admin;
+use sekisho_core::access::{is_admin, is_auditor};
 use sekisho_core::agents::creator_keeps_key;
 use sekisho_core::audit::{Actor, Credential, CredentialKind, EnvRef};
+use sekisho_core::audit_keys::{AuditKeyId, parse_audit_token};
 use sekisho_core::keys::{EnvKeyId, KeyState, parse_token, verify_secret};
 use sekisho_core::names::{AgentName, EnvName};
 use sekisho_core::session_token::{TokenError, unverified_kid, verify};
 use sekisho_hooks::authz::refusal;
 use sekisho_hooks::context::RequestContext;
-use sekisho_store::{EnvKey, StoreError, User};
+use sekisho_store::{AuditKey, EnvKey, StoreError, User};
 use serde_json::json;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -42,6 +44,25 @@ pub struct Caller {
     pub session: Uuid,
     /// Marked as an admin, or in one of `SEKISHO_ADMIN_GROUPS`.
     pub admin: bool,
+    /// Marked as an auditor, or in one of `SEKISHO_AUDITOR_GROUPS`.
+    pub auditor: bool,
+}
+
+impl Caller {
+    fn new(state: &AppState, user: User, session: Uuid) -> Self {
+        let access = user.access();
+        Self {
+            admin: is_admin(user.admin, &access, state.admin_groups()),
+            auditor: is_auditor(user.auditor, &access, state.auditor_groups()),
+            user,
+            session,
+        }
+    }
+
+    /// Whether all of the audit is theirs to read.
+    pub fn reads_everything(&self) -> bool {
+        self.admin || self.auditor
+    }
 }
 
 /// The reason a handler refused a request for, on its response, when the
@@ -58,7 +79,7 @@ fn refused_for(response: &Response) -> Option<&'static str> {
 }
 
 /// Records the refusals of one request. Writing a record never waits for the
-/// database (a caller may read a name or a key first), and nothing changes the
+/// database (a name or a key may be read first), and nothing changes the
 /// answer.
 struct Recorder {
     state: AppState,
@@ -116,11 +137,19 @@ impl Recorder {
     }
 
     /// A token that didn't verify. It names nobody: only its `kid` is kept,
-    /// and for a key's token the ID, if Sekisho issued it.
-    fn bad_token(&self, reason: &'static str, token: &str) {
-        let credential = parse_token(token)
-            .filter(|(id, _)| self.state.cache().key(id).is_some())
-            .map(|(id, _)| key_credential(&id));
+    /// and for a key's token the ID, if Sekisho issued it, so that a leaked
+    /// key that is tried out can be found and revoked. An audit key is looked
+    /// for in the database, which nothing caches; when that fails, its ID is
+    /// left out.
+    async fn bad_token(&self, reason: &'static str, token: &str) {
+        let credential = if let Some((id, _)) = parse_audit_token(token) {
+            let found = self.state.store().find_audit_key(&id).await;
+            matches!(found, Ok(Some(_))).then(|| audit_key_credential(&id))
+        } else {
+            parse_token(token)
+                .filter(|(id, _)| self.state.cache().key(id).is_some())
+                .map(|(id, _)| key_credential(&id))
+        };
         self.record(
             "auth.refused",
             reason,
@@ -160,6 +189,19 @@ fn key_credential(id: &EnvKeyId) -> Credential {
         kind: CredentialKind::Key,
         id: id.to_string(),
     }
+}
+
+fn audit_key_credential(id: &AuditKeyId) -> Credential {
+    Credential {
+        kind: CredentialKind::AuditKey,
+        id: id.to_string(),
+    }
+}
+
+/// An audit key for the record: it acts for nobody.
+pub(crate) fn audit_key_actor(key: &AuditKey) -> (Actor, Credential) {
+    let actor = Actor::audit_key(key.name.clone());
+    (actor, audit_key_credential(&key.id))
 }
 
 /// Who a key acts for, for the record: its owner, and for an agent's key the
@@ -222,14 +264,14 @@ async fn caller(
     ) {
         Ok(claims) => claims,
         Err(TokenError::Expired) => {
-            recorder.bad_token("token_expired", token);
+            recorder.bad_token("token_expired", token).await;
             return Err(unauthorized("session token expired; refresh it"));
         }
         Err(_) => {
-            recorder.bad_token("invalid_token", token);
+            recorder.bad_token("invalid_token", token).await;
             return Err(unauthorized(
                 "not a session token; environment keys work only on the gateway \
-                 and the routes sekisho use reads",
+                 and the routes sekisho use reads, and audit keys only on /api/v1/audit",
             ));
         }
     };
@@ -263,17 +305,25 @@ async fn caller(
         );
         return Err(unauthorized("session ended; sign in again"));
     }
-    let admin = is_admin(user.admin, &user.access(), state.admin_groups());
-    Ok(Caller {
-        user,
-        session,
-        admin,
-    })
+    Ok(Caller::new(state, user, session))
 }
 
-/// Whether what let `caller` in still holds, for an answer that takes long:
-/// their session goes on, they aren't disabled, and who was an admin is one.
-pub(crate) async fn still_stands(state: &AppState, caller: &Caller) -> Result<bool, StoreError> {
+/// Whether what let `caller` in still holds, for an answer that takes long.
+/// For a person: their session goes on, they aren't disabled, and who read
+/// everything still does, as an admin or an auditor, whichever they were. For
+/// an audit key: it is still active.
+pub(crate) async fn still_stands(
+    state: &AppState,
+    caller: &AuditCaller,
+) -> Result<bool, StoreError> {
+    let caller = match caller {
+        AuditCaller::Person(caller) => caller,
+        AuditCaller::Key(key) => {
+            let found = state.store().find_audit_key(&key.id).await?;
+            let now = OffsetDateTime::now_utc();
+            return Ok(found.is_some_and(|(key, _)| key.state(now) == KeyState::Active));
+        }
+    };
     if state.cache().session_ended(&caller.session) {
         return Ok(false);
     }
@@ -282,8 +332,8 @@ pub(crate) async fn still_stands(state: &AppState, caller: &Caller) -> Result<bo
         Err(StoreError::NotFound) => return Ok(false),
         Err(e) => return Err(e),
     };
-    let admin = is_admin(user.admin, &user.access(), state.admin_groups());
-    Ok(user.disabled_at.is_none() && (admin || !caller.admin))
+    let now = Caller::new(state, user, caller.session);
+    Ok(now.user.disabled_at.is_none() && (now.reads_everything() || !caller.reads_everything()))
 }
 
 /// Runs the handler for a signed-in person, and records what it refuses.
@@ -461,6 +511,99 @@ pub async fn require_person_or_key(
     if let Some(reason) = refused_for(&response) {
         let actor = key_actor(&state, &key).await;
         recorder.denied(reason, actor, key_credential(&key.id));
+    }
+    response
+}
+
+/// Who reads the audit (D360, D382, D383).
+#[derive(Clone, Debug)]
+pub enum AuditCaller {
+    Person(Box<Caller>),
+    /// An audit key, which is nobody's.
+    Key(AuditKey),
+}
+
+impl AuditCaller {
+    /// An admin, an auditor and any audit key; anyone else only what is
+    /// theirs.
+    pub fn reads_everything(&self) -> bool {
+        match self {
+            Self::Person(caller) => caller.reads_everything(),
+            Self::Key(_) => true,
+        }
+    }
+
+    /// The person's; a key has none.
+    pub fn id(&self) -> Option<Uuid> {
+        match self {
+            Self::Person(caller) => Some(caller.user.id),
+            Self::Key(_) => None,
+        }
+    }
+}
+
+/// The active audit key a request's `sekaudit_` token names, or why not; none
+/// for any other token. It is read from the database on every request, so it
+/// stops as soon as it is revoked. A wrong secret and an unknown key get the
+/// same answer.
+async fn audit_key_caller(
+    state: &AppState,
+    token: &str,
+    recorder: &Recorder,
+) -> Result<Option<AuditKey>, ApiError> {
+    let Some((id, secret)) = parse_audit_token(token) else {
+        return Ok(None);
+    };
+    let found = state.store().find_audit_key(&id).await?;
+    // The ID is recorded only for a key that exists, as for any other.
+    let known = found.is_some().then(|| audit_key_credential(&id));
+    let Some((key, _)) = found.filter(|(_, sha)| verify_secret(&secret, sha)) else {
+        recorder.unauthenticated("unknown_key", Actor::anonymous(), known);
+        return Err(unauthorized("unknown key"));
+    };
+    let (reason, message) = match key.state(OffsetDateTime::now_utc()) {
+        KeyState::Active => return Ok(Some(key)),
+        KeyState::Expired => ("expired", "this key has expired"),
+        // An audit key is in no other state.
+        _ => ("revoked", "this key was revoked"),
+    };
+    let (actor, credential) = audit_key_actor(&key);
+    recorder.unauthenticated(reason, actor, Some(credential));
+    Err(unauthorized(message))
+}
+
+/// Who may read the audit: a signed-in person or an active audit key. What
+/// they get of it is the handlers' to say.
+pub async fn require_audit_reader(
+    State(state): State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let recorder = Recorder::new(&state, &req, "api");
+    let found = match bearer(req.headers()).map(|token| audit_key_caller(&state, token, &recorder))
+    {
+        Some(found) => found.await,
+        None => Ok(None),
+    };
+    let key = match found {
+        Ok(Some(key)) => key,
+        Ok(None) => {
+            return match caller(&state, req.headers(), &recorder).await {
+                Ok(caller) => {
+                    req.extensions_mut()
+                        .insert(AuditCaller::Person(Box::new(caller.clone())));
+                    handle(recorder, caller, req, next).await
+                }
+                Err(e) => e.into_response(),
+            };
+        }
+        Err(e) => return e.into_response(),
+    };
+    let (actor, credential) = audit_key_actor(&key);
+    req.extensions_mut().insert(AuditCaller::Key(key));
+    let response = next.run(req).await;
+    if let Some(reason) = refused_for(&response) {
+        recorder.denied(reason, actor, credential);
     }
     response
 }

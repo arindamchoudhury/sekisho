@@ -133,6 +133,130 @@ async fn admin_routes_need_an_admin_session() {
     assert_eq!(app.by(&ada_token, "GET", path, None).await.status, 403);
 }
 
+/// An auditor reads the audit and is an ordinary person everywhere else. The
+/// routes are read from the router's source, so a new one is here by itself.
+#[tokio::test]
+async fn an_auditor_changes_and_reads_nothing_else() {
+    let app = app().await;
+    let (eve, token) = app.sign_in("eve@example.com", &[AUDITOR_GROUP]).await;
+    let me = app.by(&token, "GET", "/api/v1/me", None).await;
+    assert_eq!(
+        (&me.body["auditor"], &me.body["admin"]),
+        (&json!(true), &json!(false)),
+        "{}",
+        me.text
+    );
+    let mut tried = 0;
+    for route in routes(ROUTER) {
+        if route.router != "admin" {
+            continue;
+        }
+        let r = app.by(&token, &route.method, &route.filled(), None).await;
+        assert_eq!(r.status, 403, "{route:?}: {}", r.text);
+        assert_eq!(r.body["message"], "only admins may do this", "{route:?}");
+        tried += 1;
+    }
+    assert!(tried > 70, "found only {tried} methods");
+
+    // Another person's agent and its keys aren't there for them.
+    let made = app
+        .admin("POST", "/api/v1/agents", Some(json!({ "name": "bot" })))
+        .await;
+    assert_eq!(made.status, 201, "{}", made.text);
+    for path in ["/api/v1/agents/bot", "/api/v1/agents/bot/keys"] {
+        assert_eq!(app.admin("GET", path, None).await.status, 200, "{path}");
+        let r = app.by(&token, "GET", path, None).await;
+        assert_eq!(r.status, 404, "{path}: {}", r.text);
+    }
+    let r = app.by(&token, "GET", "/api/v1/me/agents", None).await;
+    assert_eq!(r.body, json!([]));
+    let mark = json!({ "auditor": true });
+    let path = format!("/api/v1/users/{eve}");
+    assert_eq!(app.admin("PATCH", &path, Some(mark)).await.status, 200);
+}
+
+#[tokio::test]
+async fn only_an_admin_makes_an_auditor() {
+    let app = app().await;
+    let (eve, eves) = app.sign_in("eve@example.com", &["eng"]).await;
+    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
+    let set = async |token: &str, who: Uuid, auditor: bool| {
+        let path = format!("/api/v1/users/{who}");
+        app.by(token, "PATCH", &path, Some(json!({ "auditor": auditor })))
+            .await
+    };
+    let shown = async |who: Uuid| {
+        let r = app
+            .admin("GET", &format!("/api/v1/users/{who}"), None)
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text);
+        let field = |name: &str| {
+            r.body[name]
+                .as_bool()
+                .unwrap_or_else(|| panic!("no {name}"))
+        };
+        (field("auditor"), field("auditor_by_group"))
+    };
+    let made = set(&app.token, eve, true).await;
+    assert_eq!(made.status, 200, "{}", made.text);
+    assert_eq!(
+        (&made.body["auditor"], &made.body["auditor_by_group"]),
+        (&json!(true), &json!(false))
+    );
+    // Not by an auditor, on themselves or on another.
+    for (who, auditor) in [(eve, false), (eve, true), (ada, true)] {
+        let r = set(&eves, who, auditor).await;
+        assert_eq!(r.status, 403, "{}", r.text);
+    }
+    assert_eq!(shown(eve).await, (true, false));
+    assert_eq!(shown(ada).await, (false, false));
+
+    // An admin sets and removes even their own, which takes nothing from them.
+    for auditor in [true, false] {
+        let r = set(&app.token, app.owner, auditor).await;
+        assert_eq!(r.status, 200, "{}", r.text);
+        assert_eq!(shown(app.owner).await, (auditor, false));
+    }
+    // An admin who is neither says so, and reads everything all the same.
+    let me = app.admin("GET", "/api/v1/me", None).await;
+    assert_eq!(
+        (&me.body["admin"], &me.body["auditor"]),
+        (&json!(true), &json!(false))
+    );
+
+    // By a group: the identity provider's, or Sekisho's.
+    let (lee, lees) = app.sign_in("lee@example.com", &[AUDITOR_GROUP]).await;
+    assert_eq!(shown(lee).await, (false, true));
+    let me = app.by(&lees, "GET", "/api/v1/me", None).await;
+    assert_eq!(me.body["auditor"], true);
+    let group = json!({ "name": AUDITOR_GROUP });
+    let r = app.admin("POST", "/api/v1/groups", Some(group)).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+    let member = format!("/api/v1/groups/{AUDITOR_GROUP}/members/{ada}");
+    assert_eq!(app.admin("PUT", &member, None).await.status, 204);
+    assert_eq!(shown(ada).await, (false, true));
+    // Their mark goes and the group stays, for the list as for the person.
+    let r = app.admin("GET", "/api/v1/users", None).await;
+    let users = r.body.as_array().unwrap();
+    let of = |who: Uuid| users.iter().find(|u| u["id"] == json!(who)).unwrap();
+    assert_eq!(of(eve)["auditor"], true);
+    assert_eq!(of(ada)["auditor_by_group"], true);
+    // A new local account shows both too.
+    let body = json!({ "email": "local@example.com" });
+    let r = app
+        .admin("POST", "/api/v1/local-accounts", Some(body))
+        .await;
+    assert_eq!(r.body["user"]["auditor"], false, "{}", r.text);
+    assert_eq!(r.body["user"]["auditor_by_group"], false);
+
+    // Each change is on the record, with the admin's session.
+    for (event, n) in [("user.auditor_granted", 2), ("user.auditor_revoked", 1)] {
+        let rows = app.events(event).await;
+        assert_eq!(rows.len(), n, "{event}: {rows:#?}");
+        assert!(rows.iter().all(|row| row.actor_id == Some(app.owner)));
+    }
+}
+
 #[tokio::test]
 async fn me_lists_only_usable_environments() {
     let app = app().await;

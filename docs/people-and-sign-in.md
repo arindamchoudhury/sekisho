@@ -316,22 +316,45 @@ set in their `config` (Dex's documentation for each type says how).
 
 `GET /api/v1/users` lists everyone who has signed in or has a local
 account, and `GET /api/v1/users/{id}` reads one: email, name, whether
-they're local, an admin (`admin` for the mark, `admin_by_group`) or
-disabled, their Sekisho groups, their identity provider's groups at their
-latest sign-in, and when they last signed in.
+they're local, an admin (`admin` for the mark, `admin_by_group`), an auditor
+(`auditor` for the mark, `auditor_by_group`) or disabled, their Sekisho groups,
+their identity provider's groups at their latest sign-in, and when they last signed in.
 
 `PATCH /api/v1/users/{id}` with `admin` (`true` or `false`) sets or removes
-the admin mark, and with `disabled` disables or enables them. Disabling
+the admin mark, with `auditor` the auditor mark, and with `disabled` disables
+or enables them. Disabling
 ends their sessions, stops their keys and removes their
 [connected accounts](mcp.md#connecting-your-accounts). Enabling them again
-brings the keys back, but they have to connect their accounts again. Nobody
-can remove their own mark or disable themselves, so there is always an admin
-left. A `PATCH` with both is all or nothing.
+brings the keys back, but they have to connect their accounts again. The
+[audit keys](audit.md#audit-keys) they made as an admin go on working, whether
+you disable them or take their admin mark: `GET /api/v1/audit-keys` shows who
+made each (`created_by`), so revoke those they may still have. Nobody
+can remove their own admin mark or disable themselves, so there is always an
+admin left. A `PATCH` with several is all or nothing.
+
+### Admins and auditors
+
+**An admin** has the admin mark, or is in one of the groups in
+`SEKISHO_ADMIN_GROUPS`.
+
+**An auditor** has the auditor mark, or is in one of the groups in
+`SEKISHO_AUDITOR_GROUPS`. They
+[read and export everyone's audit records](audit.md#who-reads-what), and each
+read is on the record. That is all: they change nothing, and everywhere else
+they are a person like any other. Only an admin gives or takes the mark, and may
+do so for themselves too, since it takes nothing from them: an admin reads all
+of the audit without it. Someone who is no longer an auditor reads only their
+own records from their next request on.
+
+An agent is never either. A program reads the audit with an
+[audit key](audit.md#audit-keys).
 
 ### You
 
 `GET /api/v1/me` answers who you are: your ID, email, name, whether your
-account is local, whether you're an admin, and every group you're in.
+account is local, whether you're an admin or an auditor (`admin`, `auditor`: by
+the mark or a group), and every group you're in. An admin reads all of the audit
+even where `auditor` is `false`.
 
 You can also read [the audit records](audit.md#who-reads-what) of what you did,
 and of what was done to you, such as an admin revoking your key or ending your
@@ -341,7 +364,8 @@ Who did it is there, but not from where.
 ## Groups
 
 Sekisho's own groups sit beside identity providers' groups. Either can be
-in an environment's `access_groups` or in `SEKISHO_ADMIN_GROUPS`.
+in an environment's `access_groups`, in `SEKISHO_ADMIN_GROUPS` or in
+`SEKISHO_AUDITOR_GROUPS`.
 
 | Call | What it does |
 |---|---|
@@ -354,11 +378,11 @@ in an environment's `access_groups` or in `SEKISHO_ADMIN_GROUPS`.
 An [agent](agents.md) is added to a group the same way, by its ID: that is
 how it gets an environment (the environment's `access_groups` names the
 group). Only admins do this, so nobody else widens what an agent reaches. An
-agent can't be added to a group named in `SEKISHO_ADMIN_GROUPS`: 422 on
-`user`.
+agent can't be added to a group named in `SEKISHO_ADMIN_GROUPS` or
+`SEKISHO_AUDITOR_GROUPS`: 422 on `user`.
 
-Admins are the people with the admin mark, and the members of the groups
-in `SEKISHO_ADMIN_GROUPS`. An admin can't remove themselves from, or
+Being in a group can make someone [an admin or an
+auditor](#admins-and-auditors). An admin can't remove themselves from, or
 delete, the group that alone makes them an admin (409): another admin can.
 
 Each person who joins or leaves a group is an [audit
@@ -403,3 +427,8 @@ left to run it: each entry has `agent`, `run` and `manage` (the people, as
 and `admins_only`, which is `true` when nobody but the admins can Run or
 Manage the agent now. It is the list to read before the person's agents are
 left without an owner.
+
+The [audit keys](audit.md#audit-keys) they made go on working, so that a SIEM
+doesn't stop unnoticed. `audit_keys_made` lists the active ones, each as
+`{"id", "name", "expires_at"}`. The person may have kept a token, so replace
+each key and revoke the old one.

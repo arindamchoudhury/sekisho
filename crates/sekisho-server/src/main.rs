@@ -122,7 +122,8 @@ enum Command {
         #[command(subcommand)]
         command: AgentsCommand,
     },
-    /// The audit records: an admin's are all of them, anyone else's their own.
+    /// The audit records: all of them for an admin or an auditor, and for
+    /// anyone else their own.
     Audit {
         #[command(subcommand)]
         command: AuditCommand,

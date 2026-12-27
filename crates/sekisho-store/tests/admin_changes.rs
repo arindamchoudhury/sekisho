@@ -31,7 +31,7 @@ use sekisho_store::{
     FoundEntry, GitModeSettings, IssuedBy, LimitsSpec, LogLevel, McpSettings, NewBudget,
     NewConnection, NewModel, NewProvider, NewSource, PackageRegistries, ProviderCredential,
     ProviderOptions, ProviderUpdate, Retention, SourcePatch, Store, StoreError, SyncFound,
-    SyncOutcome, SyncRecord, ToolDef,
+    SyncOutcome, SyncRecord, ToolDef, UserChange,
 };
 use sekisho_testkit::TestStore;
 use sekisho_testkit::audit::{AuditRow, of, rows, rows_but_sessions};
@@ -447,7 +447,15 @@ async fn an_admin_mark_is_recorded_with_how_it_came() {
         .collect();
     assert_eq!(
         fields,
-        BTreeSet::from(["email", "name", "local", "admin", "disabled", "idp_groups"])
+        BTreeSet::from([
+            "email",
+            "name",
+            "local",
+            "admin",
+            "auditor",
+            "disabled",
+            "idp_groups"
+        ])
     );
 }
 
@@ -482,8 +490,13 @@ async fn disabling_and_enabling_are_recorded_for_a_person_and_an_agent() {
 #[tokio::test]
 async fn both_changes_of_a_person_are_one_transaction_and_two_rows() {
     let w = world().await;
+    let admin_and_disabled = UserChange {
+        admin: Some(true),
+        disabled: Some(true),
+        ..UserChange::default()
+    };
     w.store
-        .update_user(&w.ada, Some(true), Some(true), now(), &w.admins)
+        .update_user(&w.ada, admin_and_disabled, now(), &w.admins)
         .await
         .unwrap();
     let rows = w.since(w.made).await;
@@ -497,11 +510,104 @@ async fn both_changes_of_a_person_are_one_transaction_and_two_rows() {
     let before = w.count().await;
     let refused = w
         .store
-        .update_user(&w.bot.id, Some(true), Some(true), now(), &w.admins)
+        .update_user(&w.bot.id, admin_and_disabled, now(), &w.admins)
         .await;
     assert!(matches!(refused, Err(StoreError::Validation(_))));
     assert!(w.store.user(&w.bot.id).await.unwrap().disabled_at.is_none());
     assert_eq!(w.count().await, before);
+}
+
+fn auditor(auditor: bool) -> UserChange {
+    UserChange {
+        auditor: Some(auditor),
+        ..UserChange::default()
+    }
+}
+
+#[tokio::test]
+async fn the_auditor_mark_is_recorded() {
+    let w = world().await;
+    let (store, admins) = (&w.store, &w.admins);
+    let set = async |change| {
+        store
+            .update_user(&w.ada, change, now(), admins)
+            .await
+            .unwrap();
+    };
+    // Twice each: the second changes nothing and records nothing.
+    for mark in [true, true, false, false] {
+        set(auditor(mark)).await;
+        assert_eq!(store.user(&w.ada).await.unwrap().auditor, mark);
+    }
+    let rows = w.since(w.made).await;
+    assert_eq!(
+        names(&rows),
+        ["user.auditor_granted", "user.auditor_revoked"]
+    );
+    for (row, now) in rows.iter().zip([true, false]) {
+        acted(row, "person", Some(w.admin));
+        about(row, "person", w.ada, "ada@example.com");
+        assert_eq!(change(row, "auditor"), (json!(!now), json!(now)));
+        assert_eq!(row.detail(), json!({}));
+    }
+
+    // All three marks in one call are three records, each with its own change.
+    let made = w.count().await;
+    set(UserChange {
+        admin: Some(true),
+        auditor: Some(true),
+        disabled: Some(true),
+    })
+    .await;
+    let rows = w.since(made).await;
+    assert_eq!(
+        names(&rows),
+        [
+            "user.admin_granted",
+            "user.auditor_granted",
+            "user.disabled"
+        ]
+    );
+    assert_eq!(change(&rows[0], "auditor"), (json!(false), json!(false)));
+    assert_eq!(change(&rows[1], "auditor"), (json!(false), json!(true)));
+    assert_eq!(change(&rows[1], "admin"), (json!(true), json!(true)));
+    assert_eq!(change(&rows[2], "auditor"), (json!(true), json!(true)));
+}
+
+#[tokio::test]
+async fn an_agent_is_never_an_auditor() {
+    let w = world().await;
+    let before = w.count().await;
+    let refused = w
+        .store
+        .update_user(&w.bot.id, auditor(true), now(), &w.admins)
+        .await;
+    match refused {
+        Err(StoreError::Validation(fields)) => {
+            assert_eq!(fields.len(), 1);
+            assert_eq!(fields[0].field, "auditor");
+            assert_eq!(fields[0].message, "an agent can't be an auditor");
+        }
+        other => panic!("expected a field error, got {other:?}"),
+    }
+    assert_eq!(w.count().await, before);
+    // Taking away what it can't have is no error, as for the admin mark.
+    w.store
+        .update_user(&w.bot.id, auditor(false), now(), &w.admins)
+        .await
+        .unwrap();
+    assert_eq!(w.count().await, before);
+
+    // The database refuses it too.
+    let error = sqlx::query("update users set auditor = true where id = $1")
+        .bind(w.bot.id)
+        .execute(w.store.pool())
+        .await
+        .expect_err("an agent");
+    assert!(
+        error.to_string().contains("users_agent_is_no_person"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -4074,7 +4180,16 @@ async fn a_change_that_changes_nothing_writes_nothing() {
     store.set_disabled(&w.owen, true, t, admins).await.unwrap();
     store.set_disabled(&w.ada, false, t, admins).await.unwrap();
     store
-        .update_user(&w.owen, Some(false), Some(true), t, admins)
+        .update_user(
+            &w.owen,
+            UserChange {
+                admin: Some(false),
+                auditor: Some(false),
+                disabled: Some(true),
+            },
+            t,
+            admins,
+        )
         .await
         .unwrap();
     store.add_member(&bots, &w.bot.id, admins).await.unwrap();

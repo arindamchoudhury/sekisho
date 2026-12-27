@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use super::audit::{fields_of, hex, object, value};
 use crate::app::{AppState, RunningExport};
-use crate::auth::{Caller, still_stands};
+use crate::auth::{AuditCaller, still_stands};
 
 /// How many records are read at a time.
 const PAGE: usize = 1000;
@@ -70,7 +70,7 @@ impl Format {
 /// An export that may begin.
 pub(super) struct Export {
     pub state: AppState,
-    pub caller: Caller,
+    pub caller: AuditCaller,
     pub ctx: AuditContext,
     pub query: AuditQuery,
     pub format: Format,
@@ -124,7 +124,8 @@ enum Ended {
     Stalled,
     /// Sekisho stops.
     Stopped,
-    /// The session ended, the person was disabled, or isn't an admin any more.
+    /// The session ended, the person was disabled, or is neither an admin nor
+    /// an auditor any more; or the audit key was revoked or expired.
     NotAllowed,
     Error,
 }
