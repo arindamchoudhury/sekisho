@@ -45,7 +45,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Outside crates come from the cache; ours are always compiled from the
+      # checkout, since Cargo goes by file times and could take an older
+      # commit's output for this one's. The key has no fallback: after a change
+      # of the crates everything is compiled once more.
+      - &restore
+        name: Restore the outside crates
+        id: crates
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &crates |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: crates-v1-ubuntu-24.04-${{ github.job }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+      - &ours
+        name: Remove our own crates
+        if: steps.crates.outputs.cache-hit == 'true'
+        run: cargo clean --workspace
       - run: make lint
+      - &trim
+        name: Remove our own crates and logs before saving
+        if: github.ref == 'refs/heads/main' && steps.crates.outputs.cache-hit != 'true'
+        run: cargo clean --workspace && rm -rf target/check
+      - &save
+        name: Save the outside crates
+        if: github.ref == 'refs/heads/main' && steps.crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *crates
+          key: ${{ steps.crates.outputs.cache-primary-key }}
 
   build:
     if: github.event_name == 'push'
@@ -57,10 +86,14 @@ jobs:
           persist-credentials: false
       - name: Free disk space
         run: $FREE_DISK
+      - *restore
+      - *ours
       - run: make build
       - name: Disk and memory
         if: always()
         run: df -h / && free -m
+      - *trim
+      - *save
 
   images:
     if: github.event_name == 'push'
@@ -87,6 +120,8 @@ jobs:
           persist-credentials: false
       - name: Free disk space
         run: $FREE_DISK
+      - *restore
+      - *ours
       - run: make prereqs
       - run: make test
       - run: make unix
@@ -102,6 +137,8 @@ jobs:
       - name: Disk and memory
         if: always()
         run: df -h / && free -m
+      - *trim
+      - *save
 
   # Which suites share a machine and its stack. "all" is split in four, so that
   # the two long ones and the scale test, which must run last, have their own.
