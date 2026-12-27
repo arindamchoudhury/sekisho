@@ -1335,3 +1335,16 @@ needed.
   (`.private/research/antigravity-and-kiro.md`). The owner put both in
   release 2 (D384); how is our call (D385). Antigravity's CLI can send its
   models through Sekisho, Kiro can't. Nothing was tried on a real install.
+- **Gateway pin moved to `1.8.1-3` (2026-12-27):** the user pushed the tag
+  (fork `3d250d1b`: an MCP target read whole from one config); image index
+  `sha256:2ab3e49a86e115058f598e7131a865bdc0cf82e5c01ed6a309fd08dd56dc8774`,
+  config schema unchanged. Every e2e suite ran once in WSL2 on the code of
+  `f4abd01`: 174 passed in the suites before `tool_mcp` (mcp 38/38), scale
+  1/1, `tool_mcp` 97 of 99. The two failures,
+  `kilo_cli::connects_a_server_mid_session` and
+  `qwen_code::records_the_issuer_check`, came while another session's tests
+  loaded the machine. Repeated under load (10-32): 4 of 5 and 2 of 5 passed.
+  On a quiet machine: 3 of 3 and 5 of 5 on `1.8.1-3`, Qwen Code 5 of 5 on
+  `1.8.1-2`. Kilo's first failure was a hook that passed the gateway's 2 s
+  limit while database queries took 1-2.4 s; the Qwen Code test types into
+  the tool on fixed delays, so a slow start misses them.

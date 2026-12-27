@@ -37,11 +37,6 @@ history entries there, never here, and update "Current state" below in place.
   it up unless they do. Its stack `sekisho-spike` is stopped, on
   PostgreSQL 18.
 - **Known open items:**
-  - The pinned gateway image (`sekisho-v1.8.1-2`) mixes two configs when a
-    request crosses a config change (design 9.7), so e2e `mcp` can fail now
-    and then. Fixed in the fork (`3d250d1b`). The user pushes the branch and
-    the tag `sekisho-v1.8.1-3`; then move the pin by digest everywhere it is
-    named, and "three fixes" becomes four.
   - Deleting a connector isn't retried by Sekisho: after a 5xx an admin
     deletes it again (our call, 2026-12-26: ending access by itself whenever
     Dex lacks a connector would lock everyone out if Dex lost its storage).
@@ -50,6 +45,10 @@ history entries there, never here, and update "Current state" below in place.
     plan 6b).
   - The gateway agent speaks plain HTTP only and refuses `https://` server
     URLs (raise for plan 8).
+  - Fail now and then when WSL2 is loaded (10–32), pass on a quiet machine
+    (2026-12-27): `tool_mcp`'s `kilo_cli::connects_a_server_mid_session`
+    (one hook passed the gateway's 2 s limit) and
+    `qwen_code::records_the_issuer_check` (it types on fixed delays).
   - Flaky under a loaded full run: `sign_in_checks_the_verifier_and_the_nonce`
     (`sekisho-auth`) timed out at Dex once (2026-11); four others were fixed
     2026-12-26. The
@@ -63,7 +62,7 @@ history entries there, never here, and update "Current state" below in place.
   `https://github.com/arindamchoudhury/agentgateway.git`; `upstream` is
   `agentgateway/agentgateway` (the user, 2026-12-26; both folders share
   these remotes). Head `3d250d1b` (a target read whole from one config,
-  committed 2026-12-26, not pushed or tagged yet); before it `ac3c24da` (#4670 cherry-picked, tag `sekisho-v1.8.1-2`, image index `sha256:60c48ac6…1de5`, pushed 2026-12-15; before it `7c706b39`, Node 24 actions, pushed
+  tag `sekisho-v1.8.1-3`, image index `sha256:2ab3e49a…8774`, pushed and pinned 2026-12-27); before it `ac3c24da` (#4670 cherry-picked, tag `sekisho-v1.8.1-2`, image index `sha256:60c48ac6…1de5`, pushed 2026-12-15; before it `7c706b39`, Node 24 actions, pushed
   2026-12-08); tag `sekisho-v1.8.1-1` is on `a4e6d82b`. The image
   workflow runs only on a `sekisho-v*` tag.
 - In WSL, `docker-credential-desktop.exe` fails ("exec format error", seen

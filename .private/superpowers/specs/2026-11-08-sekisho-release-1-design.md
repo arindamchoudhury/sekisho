@@ -265,9 +265,9 @@ flowchart TB
   `1.8.1-2` (D331):** v1.8.1 with the config watch fix
   (agentgateway/agentgateway#4429), an MCP server's own address in `Host`,
   and upstream #4670 (the hybrid X25519MLKEM768 key exchange offered first).
-  **The next one also reads an MCP target whole from one config** (fork
-  commit `3d250d1b`, 2026-12-26, not in the pinned image yet): see the
-  exchange's binding in section 9.7.
+  **From 2026-12-27 it is `1.8.1-3`**, which also reads an MCP target whole
+  from one config (fork commit `3d250d1b`): see the exchange's binding in
+  section 9.7.
 - **Dex.** The sign-in layer behind Sekisho's OAuth server: local accounts and
   every external identity provider (section 9.1). It runs as its own
   container, managed by Sekisho through Dex's gRPC API.
@@ -1087,8 +1087,9 @@ migrations **(our call** on the libraries).
     the two configs: a moved server's new token goes to its new host at the
     old path, and a server added at that moment, when its name sorts before
     another's, can make a call reach the wrong server with that server's
-    own token. Fixed in the fork: each target is read again, by name, from
-    one config, and a call whose target or group is gone is refused.
+    own token. Fixed in `1.8.1-3`, pinned since 2026-12-27: each target is
+    read again, by name, from one config, and a call whose target or group
+    is gone is refused.
   - **MCP and A2A routes always fail closed (our call, 2026-12-06,
     D293).** They render `extAuthz` with `failureMode: deny` and
     `ext_proc` with `failClosed`, whatever `SEKISHO_HOOKS_FAIL_OPEN` says,
