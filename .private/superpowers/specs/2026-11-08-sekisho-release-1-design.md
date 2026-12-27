@@ -3418,7 +3418,10 @@ principals.
   an older commit's output could pass for the pushed one's; a job fails if
   any is left after the cleaning. The image build's crates go in and out of
   its cache mount through `.github/crates.Dockerfile`, so the `Dockerfile`
-  people build from stays as it is. Release builds
+  people build from stays as it is. An end-to-end machine runs the image the
+  push built (the owner, 2026-12-27), kept in the same cache under a hash of
+  every file it is built from, and builds it when there is none; the coding
+  tools image (5.4 GB, a minute to build) isn't kept. Release builds
   (plan 8) get no cache.
 - **No existence oracle (our call).** A request under `/env/<name>/` gets the
   same answer before sign-in whether or not the environment exists.

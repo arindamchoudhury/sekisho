@@ -1392,3 +1392,13 @@ needed.
   longer delete unused toolkits first (102-131 s a job). Public machines have
   145 GB and ended with 97-99 GB free after the clean-up; not yet run without
   it, nor any end-to-end suite on those machines.
+- **End-to-end jobs reuse the push's image (2026-12-27, D387, the owner):**
+  run `52148291268` filled the outside crates' caches: 12.5 min, 2,155 tests,
+  75-76 GB free without the clean-up. `sekisho-e2e:dev` (280 MB saved) took
+  2 m 56 s to compile there, the tools image about 70 s, so only the first is
+  kept. Not yet run on GitHub.
+- **What the caches save (2026-12-27):** the same run again (attempt 2), all
+  three loaded: lint 56 s for 1 m 43 s, images 7 m 13 s for 11 m 49 s (22
+  crates compiled, all ours), test 12 m 31 s for 12 m 29 s. Compiling isn't
+  what makes `test` slow: on Windows its 162 test programs ran one after
+  another for 537 s, after 2 m 01 s of building.
