@@ -1388,3 +1388,7 @@ needed.
   alone, and the second machine then ran the first one's old code. The
   dropped `build` job's cache had that flaw (never restored); now the
   cleaning names the profile and a job fails if anything of ours is left.
+- **No disk clean-up on GitHub (2026-12-27, the owner):** the workflow's jobs no
+  longer delete unused toolkits first (102-131 s a job). Public machines have
+  145 GB and ended with 97-99 GB free after the clean-up; not yet run without
+  it, nor any end-to-end suite on those machines.
