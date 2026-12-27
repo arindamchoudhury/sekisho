@@ -157,6 +157,7 @@ Measurable targets:
 | Usage per catalog entry, and access nobody uses; a dated inventory export on a schedule, as audit evidence; streaming audit events to a SIEM (OTLP, syslog) | Release 3, with adoption analytics, the compliance mapping and full audit **(decided, 2026-11-10)**. Release 1 exports audit as CSV or JSON on demand |
 | Data keys wrapped by AWS KMS, Azure Key Vault or Google Cloud KMS | Release 2 **(decided, 2026-11-15)**. Release 1 already seals with data keys that name themselves and can be rotated (section 10) |
 | A trusted chat bridge (a Slack or Google Chat bot) acting for the person writing to it, as the Agentic Identity Broker allows | Release 3, with consent flows **(decided, 2026-11-15)**: the bridge, identified by release 2's workload identity, exchanges its token and the person's identity for a session for that person (RFC 8693 `actor_token`), only after the person consented to that bridge and where an admin's rule allows it; charges and audit name both |
+| A chat interface | Not built, in any release **(decided, 2026-12-26, D380)**: people use a chat app of their choice. Release 1 has an optional Chat link in the web UI (section 9.12) and a tested guide for connecting one chat app with an environment key, which everyone using that app shares. Release 3 lets a web chat app act for each signed-in person, built with the trusted chat bridge above |
 | Local mode: installing a skill, plugin or MCP server entry from Git or a local folder through Sekisho's adapters and safety checks, with no server and no governance, as ACH's `ach-cli local` does | Release 2, with more coding-tool adapters **(decided, 2026-11-15)**. Useful for testing an entry before it goes into a catalog |
 | SBOM export (CycloneDX, SPDX) of what each environment delivers: catalog commits, package versions, image digests | Release 3, as one format of the dated inventory export **(decided, 2026-11-15)**. An inventory, not a signed provenance attestation, as APM says of its own |
 | A tighten-only policy on package sources and MCP transports, as APM's `apm-policy.yml` | Not planned **(decided, 2026-11-15)**: only admins add catalog sources and environments draw only from catalogs, so the catalog is the allow-list; release 2's entry lifecycle, scanners and signature checks cover the rest. Revisit if catalog administration is ever handed to non-admins |
@@ -3039,6 +3040,15 @@ migrations **(our call** on the libraries).
   - my activity: my own audit records, including refusals (D361) and
     those that target me, an admin's changes to my keys and groups among
     them (D375, D377).
+- **No chat interface (decided, 2026-12-26, D380):** Sekisho builds none.
+  An admin can set the address of the chat app their people use, and the
+  UI then shows a Chat link to it; with no address set there is no link.
+  The public docs get a guide, tested before release, for connecting one
+  chat app to an environment's model endpoint with an environment key.
+  Everyone using the app shares that key, so spend, limits and audit are
+  the key's, not each person's, until release 3 (section 13). ACH does the
+  same with a link and also accepts each user's identity from a chat front
+  end; Obot has no chat interface and documents Open WebUI with one key.
 
 ### 9.13 Deployment
 
@@ -3736,7 +3746,7 @@ Added with the A2A research (2026-11-12):
 | Release | Adds |
 |---|---|
 | 2 | Hosted MCP servers in isolated workloads, with egress rules; Sekisho starting an agent for each session in such a workload, as its service account; importing Obot profiles, budgets and access; rate limits on requests and tokens; workload identity exchange for pods and CI jobs; SCIM; artifacts; more coding-tool adapters; Gemini CLI's own remote-agent files for A2A agents; enforced settings for each coding tool, with sandbox and approval modes; an MCP Registry API endpoint per environment, and the official MCP Registry as a catalog source; accepting ID-JAGs, and a spike on per-user MCP tokens through them; catalog entry lifecycle with a review diff, access requests, scanners and signature checks on sync; a webhook for risk signals from other security tools; local mode, installing entries from Git or a folder with no server (as ACH's `ach-cli local`); data keys wrapped by a cloud KMS (AWS KMS, Azure Key Vault, Google Cloud KMS); required instructions added to each model request at the gateway, after a spike (D225) |
-| 3 | Human approval of tool calls (via agentgateway's MCP hook), including approval on a phone (CIBA); signed identity token per backend and consent flows; guardrails; full audit, streamed to a SIEM; detecting changed MCP tool definitions; rules that depend on earlier actions in a session; adoption analytics, with usage per catalog entry; tamper-evident audit; a compliance mapping, with a dated inventory export, also as an SBOM (CycloneDX, SPDX); trusted chat bridges acting for a person who consented |
+| 3 | Human approval of tool calls (via agentgateway's MCP hook), including approval on a phone (CIBA); signed identity token per backend and consent flows; guardrails; full audit, streamed to a SIEM; detecting changed MCP tool definitions; rules that depend on earlier actions in a session; adoption analytics, with usage per catalog entry; tamper-evident audit; a compliance mapping, with a dated inventory export, also as an SBOM (CycloneDX, SPDX); trusted chat bridges acting for a person who consented, and web chat apps acting for each signed-in person the same way (D380) |
 | 4 | Device agent: inventory of each machine's AI tools, per-action rules (Rego, as in Cupcake), machine-wide policies |
 
 Notes for releases 2 and 3, from the
@@ -4420,6 +4430,10 @@ Each joins the later item it extends, so it shares that item's design work:
 - No issues or PRs go to agentgateway, which doesn't take AI-written ones:
   what Sekisho needs is fixed in its fork or worked around (the owner,
   2026-12-26; D379, section 3; narrows D310).
+- Sekisho builds no chat interface: release 1 has an optional Chat link in
+  the web UI and a tested guide for one chat app with a shared environment
+  key; release 3 adds per-person sign-in for chat apps, with the trusted
+  chat bridge (the owner, 2026-12-26; D380, sections 5, 9.12 and 13).
 
 **Our calls, open to change:**
 
