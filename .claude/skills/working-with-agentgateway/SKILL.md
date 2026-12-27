@@ -17,11 +17,12 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
 
 ## Pinned version and bumping
 
-- The pin is `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2`
-  (image index `sha256:60c48ac6…1de5`): v1.8.1 (git `b22a72a0`, taken before
+- The pin is `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-3`
+  (image index `sha256:2ab3e49a…8774`): v1.8.1 (git `b22a72a0`, taken before
   it was 14 days old for v1.8.0's MCP session fixes, D246, D288) plus the
   fixes on [`sekisho/v1.8.1`](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1) (D310): the config watch (upstream
-  PR 4429), an MCP server's own address in `Host`, and upstream #4670 (`bb98295b`): the hybrid X25519MLKEM768 key exchange is offered first on every TLS backend (D331).
+  PR 4429), an MCP server's own address in `Host`, an MCP target read whole from one config
+  (`3d250d1b`), and upstream #4670 (`bb98295b`): the hybrid X25519MLKEM768 key exchange is offered first on every TLS backend (D331).
 - **To publish a build:** commit on the branch, push it, then push a tag
   `sekisho-v<release>-<n>`; its workflow builds and pushes the image. Never
   push a `v*.*.*` tag to the fork: it starts upstream's release workflow. On

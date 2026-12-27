@@ -101,7 +101,7 @@ still never part of the public documentation. Where they are:
 |---|---|
 | Rust | 1.100.0, edition 2024; crate versions from plan 1's Tech Stack |
 | New dependency versions | Must be at least 14 days old, indirect ones in `Cargo.lock` too. Cargo enforces it at resolution: `.cargo/config.toml` sets `registry.global-min-publish-age = "14 days"`. After any lockfile change, still run `bash .claude/skills/writing-sekisho-plans/pin-versions.sh --lock --since HEAD` and apply the pins it prints |
-| agentgateway | `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2` by digest (`e2e/docker-compose.yml`): v1.8.1 plus our fixes (D310), from the fork's branch `sekisho/v1.8.1`. v1.8.1 was used before it was 14 days old for v1.8.0's MCP session fixes (D246, D288). Run with `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` |
+| agentgateway | `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-3` by digest (`e2e/docker-compose.yml`): v1.8.1 plus our fixes (D310), from the fork's branch `sekisho/v1.8.1`. v1.8.1 was used before it was 14 days old for v1.8.0's MCP session fixes (D246, D288). Run with `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` |
 | PostgreSQL | 18 |
 | TimescaleDB | 2.32, Apache-2.0 features, optional, traces only (D349, D356) |
 | Dex | v2.46.1, the sign-in layer behind Sekisho's own OAuth 2.1 server |

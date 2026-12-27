@@ -144,8 +144,8 @@ services:
       - sekisho
 
   agentgateway: &agentgateway
-    # v1.8.1 with three fixes, from the branch sekisho/v1.8.1 of the fork.
-    image: ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2@sha256:60c48ac62abab5e2ca00d496d3c1aa60558f97f81fdf9718bf207b8736381de5
+    # v1.8.1 with four fixes, from the branch sekisho/v1.8.1 of the fork.
+    image: ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-3@sha256:2ab3e49a86e115058f598e7131a865bdc0cf82e5c01ed6a309fd08dd56dc8774
     command: ["-f", "/config/config.yaml"]
     environment:
       # 32 bytes as 64 hex characters, quoted so YAML keeps it a string.

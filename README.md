@@ -11,7 +11,7 @@ and what they carried.
 
 > **Status:** release 1 is being built, and isn't ready to use yet. Its first
 > three parts work and are tested end to end against agentgateway v1.8.1
-> ([with three fixes](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1)) and
+> ([with four fixes](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1)) and
 > Dex v2.46.1. **Sign-in:** people sign in through Dex, with local accounts
 > (the first admin is made on `/setup`) or an identity provider's connector,
 > and get one-hour session tokens that work on the gateway like environment
@@ -360,7 +360,7 @@ flowchart LR
   traffic. Sekisho configures it, and answers its external authorisation,
   rate-limit and response-processing calls for every request. Sekisho runs a
   [patched fork](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1):
-  agentgateway v1.8.1 with three fixes.
+  agentgateway v1.8.1 with four fixes.
 - **The Sekisho server** (Rust) holds environments, keys, budgets and catalogs
   in PostgreSQL. It is the OAuth 2.1 server for its CLI, UI and MCP clients.
   It writes the audit records itself, as it answers agentgateway's calls and
