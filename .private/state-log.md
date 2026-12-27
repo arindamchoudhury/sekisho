@@ -1375,3 +1375,6 @@ needed.
   still signing in: a test that waited for its drop held up its own half-open
   connection until PostgreSQL's 60 s limit, so a test waits one second at most
   and the server finishes alone.
+- **Cache of the outside crates on GitHub (2026-12-27, D387):** for lint, build
+  and test, at the owner's word. Tried here with `cargo check`: after
+  `cargo clean --workspace` only our 14 crates were built, 29 s for 98 s.

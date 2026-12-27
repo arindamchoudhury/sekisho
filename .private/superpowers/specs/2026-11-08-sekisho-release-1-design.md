@@ -3400,8 +3400,8 @@ principals.
   and tested. **Details (our calls):** the
   end-to-end suites run when the workflow is started and names them, since a
   full pass takes hours and a task needs only the suites it changes; `all` is
-  split over four machines; only GitHub's own checkout action, pinned by
-  commit; read access to the code and no secret; not for a push of working
+  split over four machines; only GitHub's own actions, for the checkout
+  and the cache, pinned by commit; read access to the code and no secret; not for a push of working
   notes alone. Provenance for release builds comes with those builds (plan 8).
 - **Faster test runs (decided, 2026-12-27; D387).** The tests share one
   PostgreSQL server for a run, and nothing is compiled twice. **Details (our
@@ -3410,7 +3410,12 @@ principals.
   from a template that the migrations made, and dropped after; without the
   variable a test starts its own server, as do the tests that make roles or
   databases; an end-to-end machine doesn't build the release image, and
-  `make unix` uses what `make test` compiled.
+  `make unix` uses what `make test` compiled. Lint, build and test keep the
+  compiled outside crates in GitHub's cache (the owner, 2026-12-27), written
+  only on `main` and named after the lockfile, manifests and toolchain.
+  Sekisho's own crates are never taken from it: Cargo goes by file times, so
+  an older commit's output could pass for the pushed one's. Release builds
+  (plan 8) get no cache.
 - **No existence oracle (our call).** A request under `/env/<name>/` gets the
   same answer before sign-in whether or not the environment exists.
   Otherwise agentgateway would answer an unmatched path with 404 and a
@@ -4556,7 +4561,7 @@ real install yet:
 
 - What GitHub Actions runs (2026-12-27; D386, section 10): the Makefile's
   `lint`, `build`, `images`, `test` and `unix` for a push, the end-to-end suites it is told
-  when started by hand, with one action pinned by commit and no secret.
+  when started by hand, with GitHub's own actions pinned by commit and no secret.
 - How the tests share a server (2026-12-27; D387, section 10): a database
   per test, copied from a migrated template.
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section
