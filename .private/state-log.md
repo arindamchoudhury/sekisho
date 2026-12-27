@@ -1330,6 +1330,15 @@ needed.
   Migration 0031 is Task 13b's, so webhooks move to 0032 and trace spans to
   0033. Its text was then reviewed by three reviewers and a judge (1 Important,
   12 Minor, applied). Nothing is built.
+- **Plan 6, Task 13b built (2026-12-27, `ba89829`):** by an Opus 5.6 agent, reviewed by
+  three reviewers and a judge (3 Minor, fixed; approved). WSL2 on the final code: fmt and clippy (every feature) clean, workspace 2153 passed; e2e audit 8/8, people 15/15, on gateway 1.8.1-3.
+  A first workspace run had two failures from a stale test binary: the
+  checkout was copied to WSL2 mid-fix and Cargo went by file times. On
+  Windows, `PoolTimedOut` appears under load, on the old code too.
+- **GitHub Actions (2026-12-27):** the owner asked for the checks to run
+  there and for WSL2 runs to stop, since they take too long (D386). A push
+  runs lint, the workspace and `make unix`; the e2e suites run when the
+  workflow is started and names them. Not yet run.
 - **Antigravity and Kiro researched (2026-12-27):** two Opus passes, their
   main claims checked again at the source
   (`.private/research/antigravity-and-kiro.md`). The owner put both in

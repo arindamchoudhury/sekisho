@@ -3393,6 +3393,15 @@ principals.
   on two machines **(our call, 2026-11-19, D213)**. Like Secret Service,
   Credential Manager lets any program running as the person read it;
   only macOS Keychain checks the app.
+- **Checks on GitHub Actions (decided, 2026-12-27; D386).** The full test run
+  happens there and no longer in WSL2, which took too long. Each push runs the
+  Makefile's `lint`, `test` and `unix` targets on a clean Linux machine, so
+  that what was pushed is what was tested. **Details (our calls):** the
+  end-to-end suites run when the workflow is started and names them, since a
+  full pass takes hours and a task needs only the suites it changes; `all` is
+  split over four machines; only GitHub's own checkout action, pinned by
+  commit; read access to the code and no secret; not for a push of working
+  notes alone. Provenance for release builds comes with those builds (plan 8).
 - **No existence oracle (our call).** A request under `/env/<name>/` gets the
   same answer before sign-in whether or not the environment exists.
   Otherwise agentgateway would answer an unmatched path with 404 and a
@@ -4529,9 +4538,14 @@ real install yet:
   coding tools: Antigravity's CLI with its models through Sekisho, Kiro
   with MCP servers and content only (the owner, 2026-12-27; D384, sections
   5 and 13).
+- The checks run on GitHub Actions for each push, and the full test run
+  happens there, not in WSL2 (the owner, 2026-12-27; D386, section 10).
 
 **Our calls, open to change:**
 
+- What GitHub Actions runs (2026-12-27; D386, section 10): the Makefile's
+  `lint`, `test` and `unix` for a push, the end-to-end suites it is told
+  when started by hand, with one action pinned by commit and no secret.
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section
   13): Antigravity's gateway mode through `sekisho run`, its MCP servers
   through the local bridge, its app's models left to enforced settings; Kiro

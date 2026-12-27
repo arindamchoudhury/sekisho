@@ -1,0 +1,2752 @@
+diff --git a/README.md b/README.md
+index bad702c..0dc6eb4 100644
+--- a/README.md
++++ b/README.md
+@@ -11,7 +11,7 @@ and what they carried.
+ 
+ > **Status:** release 1 is being built, and isn't ready to use yet. Its first
+ > three parts work and are tested end to end against agentgateway v1.8.1
+-> ([with three fixes](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1)) and
++> ([with four fixes](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1)) and
+ > Dex v2.46.1. **Sign-in:** people sign in through Dex, with local accounts
+ > (the first admin is made on `/setup`) or an identity provider's connector,
+ > and get one-hour session tokens that work on the gateway like environment
+@@ -73,9 +73,11 @@ and what they carried.
+ > connected accounts](docs/audit.md#sign-ins-sessions-and-accounts), [each
+ > change an admin makes](docs/audit.md#changes) with what was there before
+ > and after, and refused requests with why, though [not every
+-> refusal](docs/audit.md#what-isnt-recorded). An admin reads the records
+-> through the API and [exports them](docs/audit.md#reading-and-exporting) as
+-> CSV or NDJSON; anyone else reads their own. The web UI comes next.
++> refusal](docs/audit.md#what-isnt-recorded). An admin or an
++> auditor reads the records through the API and [exports
++> them](docs/audit.md#reading-and-exporting) as CSV or NDJSON; anyone else reads
++> their own. A program such as a SIEM's collector pulls them with an [audit
++> key](docs/audit.md#audit-keys). The web UI comes next.
+ > Everything below describes what release 1 will do; the
+ > [documentation](docs/README.md) describes what works today.
+ 
+@@ -254,11 +256,14 @@ and what they carried.
+   connect through OIDC, which they all offer. An identity provider's groups
+   are named after its connector, such as `github/acme:platform`, so they
+   never mix with Sekisho's own groups or another provider's; environments'
+-  access groups and `SEKISHO_ADMIN_GROUPS` name them that way. Offboarding a
++  access groups, `SEKISHO_ADMIN_GROUPS` and `SEKISHO_AUDITOR_GROUPS` name them
++  that way. Offboarding a
+   person ends their sessions, revokes their keys and hands what they own to a
+   new owner, in one step.
+ - **Audit** of model calls, MCP tool calls, calls to agents, access decisions
+-  and admin changes, with filters and CSV or JSON export. It also records
++  and admin changes, with filters and CSV or JSON export. Auditors read all of
++  it and change nothing, and a SIEM pulls it with a key of its own that opens
++  nothing else. It also records
+   account events: approving an MCP client, connecting or disconnecting an
+   account, and making a key that can use connected accounts. Tokens, prompts
+   and responses are not recorded.
+@@ -360,7 +365,7 @@ flowchart LR
+   traffic. Sekisho configures it, and answers its external authorisation,
+   rate-limit and response-processing calls for every request. Sekisho runs a
+   [patched fork](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1):
+-  agentgateway v1.8.1 with three fixes.
++  agentgateway v1.8.1 with four fixes.
+ - **The Sekisho server** (Rust) holds environments, keys, budgets and catalogs
+   in PostgreSQL. It is the OAuth 2.1 server for its CLI, UI and MCP clients.
+   It writes the audit records itself, as it answers agentgateway's calls and
+diff --git a/crates/sekisho-core/src/access.rs b/crates/sekisho-core/src/access.rs
+index 1d4c6a0..6fad83d 100644
+--- a/crates/sekisho-core/src/access.rs
++++ b/crates/sekisho-core/src/access.rs
+@@ -1,11 +1,11 @@
+-//! Who may use an environment, and who is an admin.
++//! Who may use an environment, and who is an admin or an auditor.
+ 
+ use std::collections::BTreeSet;
+ 
+ use crate::names::{ConnectorId, GroupName};
+ 
+-/// What may name a group in an environment's access groups or in
+-/// `SEKISHO_ADMIN_GROUPS`.
++/// What may name a group in an environment's access groups, in
++/// `SEKISHO_ADMIN_GROUPS` or in `SEKISHO_AUDITOR_GROUPS`.
+ pub const GROUP_RULE: &str = "name a Sekisho group (1-63 lowercase letters, digits or hyphens) \
+      or an identity provider's group as <connector>/<group>, such as github/acme:platform";
+ 
+@@ -54,7 +54,18 @@ pub fn can_use(access: &Access, access_groups: &[String]) -> bool {
+ /// Whether the person is an admin: marked as one, or in one of the admin
+ /// groups. Never while disabled.
+ pub fn is_admin(marked: bool, access: &Access, admin_groups: &[String]) -> bool {
+-    !access.disabled && (marked || admin_groups.iter().any(|g| access.groups.contains(g)))
++    marked_or_in(marked, access, admin_groups)
++}
++
++/// Whether the person is an auditor (D382), who reads the whole audit: marked
++/// as one, or in one of the auditor groups. Never while disabled. An admin
++/// reads it too without being one.
++pub fn is_auditor(marked: bool, access: &Access, auditor_groups: &[String]) -> bool {
++    marked_or_in(marked, access, auditor_groups)
++}
++
++fn marked_or_in(marked: bool, access: &Access, groups: &[String]) -> bool {
++    !access.disabled && (marked || groups.iter().any(|g| access.groups.contains(g)))
+ }
+ 
+ #[cfg(test)]
+@@ -136,4 +147,20 @@ mod tests {
+         assert!(!is_admin(true, &disabled, &strings(&["ops"])));
+         assert!(!is_admin(false, &disabled, &strings(&["ops"])));
+     }
++
++    #[test]
++    fn an_auditor_by_mark_or_group() {
++        let watch = access(&["watch"]);
++        assert!(is_auditor(true, &access(&[]), &[]));
++        assert!(is_auditor(false, &watch, &strings(&["watch"])));
++        assert!(is_auditor(false, &watch, &strings(&["auditors", "watch"])));
++        assert!(!is_auditor(false, &watch, &strings(&["auditors"])));
++        assert!(!is_auditor(false, &watch, &[]));
++        let disabled = Access {
++            disabled: true,
++            ..watch.clone()
++        };
++        assert!(!is_auditor(true, &disabled, &strings(&["watch"])));
++        assert!(!is_auditor(false, &disabled, &strings(&["watch"])));
++    }
+ }
+diff --git a/crates/sekisho-core/src/audit.rs b/crates/sekisho-core/src/audit.rs
+index e0d8faf..3fd1bf7 100644
+--- a/crates/sekisho-core/src/audit.rs
++++ b/crates/sekisho-core/src/audit.rs
+@@ -41,6 +41,8 @@ impl Outcome {
+ pub enum ActorKind {
+     Person,
+     Agent,
++    /// An audit key (D383): a program's, and nobody's.
++    AuditKey,
+     /// Nobody who authenticated: a request without a credential, or one
+     /// whose credential didn't verify.
+     Anonymous,
+@@ -53,6 +55,7 @@ impl ActorKind {
+         match self {
+             ActorKind::Person => "person",
+             ActorKind::Agent => "agent",
++            ActorKind::AuditKey => "audit_key",
+             ActorKind::Anonymous => "anonymous",
+             ActorKind::System => "system",
+         }
+@@ -90,6 +93,17 @@ impl Actor {
+         }
+     }
+ 
++    /// An audit key, by its name. It has no ID, since no person acts; which
++    /// key it was is the credential's to say.
++    pub fn audit_key(name: impl Into<String>) -> Self {
++        Self {
++            kind: ActorKind::AuditKey,
++            id: None,
++            name: Some(cut_owned(name.into(), NAME_MAX)),
++            on_behalf_of: None,
++        }
++    }
++
+     pub fn anonymous() -> Self {
+         Self {
+             kind: ActorKind::Anonymous,
+@@ -122,6 +136,8 @@ pub enum CredentialKind {
+     Caller,
+     /// A token for one MCP endpoint (D252).
+     McpToken,
++    /// An audit key (`sekaudit_<id>_<secret>`, D383).
++    AuditKey,
+ }
+ 
+ impl CredentialKind {
+@@ -132,6 +148,7 @@ impl CredentialKind {
+             CredentialKind::Delegated => "delegated",
+             CredentialKind::Caller => "caller",
+             CredentialKind::McpToken => "mcp_token",
++            CredentialKind::AuditKey => "audit_key",
+         }
+     }
+ }
+@@ -380,7 +397,7 @@ impl AuditEvent {
+     }
+ 
+     /// Whether the writer may fold this event into an identical one that came
+-    /// moments before (D359): a refusal, and of what succeeds only an admin's
++    /// moments before (D359): a refusal, and of what succeeds only a recorded
+     /// read of the audit, whose pages are one read.
+     pub fn collapses(&self) -> bool {
+         match self.outcome {
+@@ -391,7 +408,8 @@ impl AuditEvent {
+ }
+ 
+ /// Who is acting, for what the store records in the change's own transaction
+-/// (D358). The actor is a verified person or agent, `anonymous`, or `system`;
++/// (D358). The actor is a verified person, agent or audit key, `anonymous`, or
++/// `system`;
+ /// the address and the User-Agent are the connection's (D277), never a field
+ /// the client wrote.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+@@ -486,6 +504,8 @@ pub const EVENTS: &[&str] = &[
+     "user.enabled",
+     "user.admin_granted",
+     "user.admin_revoked",
++    "user.auditor_granted",
++    "user.auditor_revoked",
+     "user.offboarded",
+     "group.created",
+     "group.deleted",
+@@ -495,6 +515,9 @@ pub const EVENTS: &[&str] = &[
+     "local_account.password_set",
+     "local_account.admin_link_created",
+     "local_account.deleted",
++    // Audit keys (D383).
++    "audit_key.created",
++    "audit_key.revoked",
+     // Keys, agents, grants and budgets.
+     "key.created",
+     "key.suspended",
+diff --git a/crates/sekisho-core/src/audit_keys.rs b/crates/sekisho-core/src/audit_keys.rs
+new file mode 100644
+index 0000000..36820c9
+--- /dev/null
++++ b/crates/sekisho-core/src/audit_keys.rs
+@@ -0,0 +1,143 @@
++//! Audit keys (D383): `sekaudit_<id>_<secret>` tokens for a program that only
++//! reads the audit, such as a SIEM.
++//!
++//! They are made and checked as environment keys are ([`crate::keys`]) and
++//! are a kind of their own: neither parses as the other, so no route that
++//! takes one can take the other by mistake.
++
++use std::fmt;
++
++use time::Duration;
++
++use crate::keys::{is_key_id, new_token, split_token};
++
++const PREFIX: &str = "sekaudit_";
++
++/// How long a key lasts when its maker doesn't say.
++pub const AUDIT_KEY_LIFE: Duration = Duration::days(90);
++
++/// The longest a key may last. Longer than an agent's: it only reads, and a
++/// SIEM that stops unnoticed is a gap in monitoring.
++pub const AUDIT_KEY_MAX_LIFE: Duration = Duration::days(365);
++
++/// An audit key's public id: 12 characters, as an environment key's.
++#[derive(Clone, Debug, PartialEq, Eq, Hash)]
++pub struct AuditKeyId(String);
++
++impl AuditKeyId {
++    pub fn parse(s: &str) -> Option<Self> {
++        is_key_id(s).then(|| Self(s.to_owned()))
++    }
++
++    pub fn as_str(&self) -> &str {
++        &self.0
++    }
++}
++
++impl fmt::Display for AuditKeyId {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.write_str(&self.0)
++    }
++}
++
++/// A newly made audit key. Give `token` to its maker once and store only
++/// `secret_sha256`.
++pub struct GeneratedAuditKey {
++    pub id: AuditKeyId,
++    pub token: String,
++    pub secret_sha256: [u8; 32],
++}
++
++/// Shows the id only, so a stray log line never carries the token.
++impl fmt::Debug for GeneratedAuditKey {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("GeneratedAuditKey")
++            .field("id", &self.id)
++            .finish_non_exhaustive()
++    }
++}
++
++pub fn generate_audit_key() -> GeneratedAuditKey {
++    let (id, token, secret_sha256) = new_token(PREFIX);
++    GeneratedAuditKey {
++        id: AuditKeyId(id),
++        token,
++        secret_sha256,
++    }
++}
++
++/// Splits `sekaudit_<id>_<secret>` into its id and secret; anything else is
++/// `None`, as for [`crate::keys::parse_token`].
++pub fn parse_audit_token(token: &str) -> Option<(AuditKeyId, String)> {
++    let (id, secret) = split_token(PREFIX, token)?;
++    Some((AuditKeyId(id.to_owned()), secret.to_owned()))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::keys::{generate_key, hash_secret, parse_token, verify_secret};
++
++    const ID: &str = "abcdefghijk2";
++    const SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
++
++    #[test]
++    fn an_audit_token_round_trips() {
++        let k = generate_audit_key();
++        let (id, secret) = parse_audit_token(&k.token).unwrap();
++        assert_eq!(id, k.id);
++        assert_eq!(k.token, format!("sekaudit_{id}_{secret}"));
++        assert_eq!((id.as_str().len(), secret.len()), (12, 43));
++        assert_eq!(k.secret_sha256, hash_secret(&secret));
++        assert!(verify_secret(&secret, &k.secret_sha256));
++        assert!(!verify_secret("wrong", &k.secret_sha256));
++        assert_eq!(AuditKeyId::parse(&id.to_string()), Some(id));
++        let other = generate_audit_key();
++        assert_ne!(other.id, k.id);
++        assert_ne!(other.token, k.token);
++    }
++
++    #[test]
++    fn neither_kind_of_key_parses_as_the_other() {
++        assert!(parse_token(&generate_audit_key().token).is_none());
++        assert!(parse_audit_token(&generate_key().token).is_none());
++    }
++
++    #[test]
++    fn a_malformed_audit_token_is_none() {
++        let ok = format!("sekaudit_{ID}_{SECRET}");
++        assert!(parse_audit_token(&ok).is_some());
++        for bad in [
++            String::new(),
++            "sekaudit_".to_owned(),
++            "sekaudit_short_secret!".to_owned(),
++            format!("Bearer {ok}"),
++            format!("{ok} "),
++            format!("{ok}\n"),
++            format!("SEKAUDIT_{ID}_{SECRET}"),
++            format!("ekaudit_{ID}_{SECRET}"),
++            format!("sekaudit_{}_{SECRET}", ID.to_uppercase()),
++            format!("sekaudit_abcdefghijk1_{SECRET}"), // 1 is not base32
++            format!("sekaudit_abcdefghijk_{SECRET}"),  // 11-char id
++            format!("sekaudit_{ID}{SECRET}"),          // missing separator
++            format!("sekaudit_{ID}_{}", &SECRET[1..]), // 42-char secret
++            format!("sekaudit_{ID}_{SECRET}A"),        // 44-char secret
++            format!("sekaudit_{ID}_{}+", &SECRET[1..]), // '+' is not base64url
++        ] {
++            assert!(parse_audit_token(&bad).is_none(), "{bad:?}");
++        }
++        let secret = "ab_cd-ef_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
++        let (id, got) = parse_audit_token(&format!("sekaudit_{ID}_{secret}")).unwrap();
++        assert_eq!((id.as_str(), got.as_str()), (ID, secret));
++    }
++
++    #[test]
++    fn an_audit_key_never_prints_its_secret() {
++        let k = generate_audit_key();
++        let (_, secret) = parse_audit_token(&k.token).unwrap();
++        let shown = format!("{k:?}");
++        assert!(shown.contains(k.id.as_str()), "{shown}");
++        assert!(!shown.contains(&secret), "{shown}");
++        assert!(!shown.contains("secret_sha256"), "{shown}");
++    }
++}
+diff --git a/crates/sekisho-core/src/keys.rs b/crates/sekisho-core/src/keys.rs
+index c393663..7d22aaf 100644
+--- a/crates/sekisho-core/src/keys.rs
++++ b/crates/sekisho-core/src/keys.rs
+@@ -2,7 +2,8 @@
+ //! and random secrets for other tokens.
+ //!
+ //! The id is public and indexes the key. Only the SHA-256 of the secret is
+-//! stored; the token is shown to its owner once.
++//! stored; the token is shown to its owner once. Audit keys
++//! ([`crate::audit_keys`]) are made and read by the same code here.
+ 
+ use std::fmt;
+ 
+@@ -26,7 +27,7 @@ pub struct EnvKeyId(String);
+ 
+ impl EnvKeyId {
+     pub fn parse(s: &str) -> Option<Self> {
+-        (s.len() == ID_LEN && s.bytes().all(|c| BASE32.contains(&c))).then(|| Self(s.to_owned()))
++        is_key_id(s).then(|| Self(s.to_owned()))
+     }
+ 
+     pub fn as_str(&self) -> &str {
+@@ -65,18 +66,42 @@ pub(crate) fn os_random<const N: usize>() -> [u8; N] {
+     buf
+ }
+ 
+-/// Makes a key with a random id and a 32-byte random secret, both from the OS.
+-pub fn generate_key() -> GeneratedKey {
++/// Whether `s` has the shape of a key's public id, of either kind.
++pub(crate) fn is_key_id(s: &str) -> bool {
++    s.len() == ID_LEN && s.bytes().all(|c| BASE32.contains(&c))
++}
++
++/// A new token `<prefix><id>_<secret>` with a random id and a 32-byte random
++/// secret, both from the OS: the id, the token, and the secret's SHA-256.
++pub(crate) fn new_token(prefix: &str) -> (String, String, [u8; 32]) {
+     // 256 is a multiple of 32, so masking each byte keeps every letter equally likely.
+     let id: String = os_random::<ID_LEN>()
+         .iter()
+         .map(|b| char::from(BASE32[usize::from(b & 31)]))
+         .collect();
+-    let secret = URL_SAFE_NO_PAD.encode(os_random::<SECRET_BYTES>());
++    let secret = random_secret();
++    let token = format!("{prefix}{id}_{secret}");
++    (id, token, hash_secret(&secret))
++}
++
++/// Splits `<prefix><id>_<secret>` into its id and secret, if both have their
++/// shape. The secret may itself contain `_`, so the split is by position, not
++/// by separator.
++pub(crate) fn split_token<'a>(prefix: &str, token: &'a str) -> Option<(&'a str, &'a str)> {
++    let (id, rest) = token.strip_prefix(prefix)?.split_at_checked(ID_LEN)?;
++    let secret = rest.strip_prefix('_')?;
++    let base64url = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
++    let whole = is_key_id(id) && secret.len() == SECRET_LEN && secret.bytes().all(base64url);
++    whole.then_some((id, secret))
++}
++
++/// Makes a key with a random id and a random secret.
++pub fn generate_key() -> GeneratedKey {
++    let (id, token, secret_sha256) = new_token(PREFIX);
+     GeneratedKey {
+-        token: format!("{PREFIX}{id}_{secret}"),
+         id: EnvKeyId(id),
+-        secret_sha256: hash_secret(&secret),
++        token,
++        secret_sha256,
+     }
+ }
+ 
+@@ -92,15 +117,10 @@ pub fn random_secret() -> String {
+ }
+ 
+ /// Splits `sek_<id>_<secret>` into its id and secret. Anything else, including
+-/// a `Bearer ` prefix or surrounding whitespace, is `None`. The secret may
+-/// itself contain `_`, so the split is by position, not by separator.
++/// a `Bearer ` prefix or surrounding whitespace, is `None`.
+ pub fn parse_token(token: &str) -> Option<(EnvKeyId, String)> {
+-    let rest = token.strip_prefix(PREFIX)?;
+-    let (id, rest) = rest.split_at_checked(ID_LEN)?;
+-    let secret = rest.strip_prefix('_')?;
+-    let id = EnvKeyId::parse(id)?;
+-    let base64url = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+-    (secret.len() == SECRET_LEN && secret.bytes().all(base64url)).then(|| (id, secret.to_owned()))
++    let (id, secret) = split_token(PREFIX, token)?;
++    Some((EnvKeyId(id.to_owned()), secret.to_owned()))
+ }
+ 
+ pub fn hash_secret(secret: &str) -> [u8; 32] {
+diff --git a/crates/sekisho-core/src/lib.rs b/crates/sekisho-core/src/lib.rs
+index 7808350..547bc61 100644
+--- a/crates/sekisho-core/src/lib.rs
++++ b/crates/sekisho-core/src/lib.rs
+@@ -3,6 +3,7 @@
+ pub mod access;
+ pub mod agents;
+ pub mod audit;
++pub mod audit_keys;
+ pub mod caller_token;
+ pub mod catalog;
+ pub mod client_address;
+diff --git a/crates/sekisho-server/src/api/audit.rs b/crates/sekisho-server/src/api/audit.rs
+index e6fecfd..a355c70 100644
+--- a/crates/sekisho-server/src/api/audit.rs
++++ b/crates/sekisho-server/src/api/audit.rs
+@@ -12,7 +12,9 @@
+ //! later is of the same one. It isn't signed: who may read what is worked out
+ //! again for each request, whatever the cursor or the filter says.
+ //!
+-//! **Each admin's read leaves `audit.viewed`**, but one of their own records.
++//! **Each read of everyone's records leaves `audit.viewed`**: an admin's, an
++//! auditor's and an audit key's, but not one of an admin's or an auditor's own
++//! records.
+ 
+ use std::collections::BTreeMap;
+ 
+@@ -41,7 +43,7 @@ use uuid::Uuid;
+ use super::audit_export::{Export, Format};
+ use super::{ApiError, Fields};
+ use crate::app::AppState;
+-use crate::auth::Caller;
++use crate::auth::AuditCaller;
+ 
+ /// The most of a parameter's value.
+ const VALUE_MAX: usize = 256;
+@@ -125,7 +127,7 @@ impl Order {
+ /// `GET /api/v1/audit/events`.
+ pub(super) async fn events(
+     State(state): State<AppState>,
+-    Extension(caller): Extension<Caller>,
++    Extension(caller): Extension<AuditCaller>,
+     ctx: AuditContext,
+     version: Version,
+     headers: HeaderMap,
+@@ -138,7 +140,7 @@ pub(super) async fn events(
+ /// `GET /api/v1/audit/calls`.
+ pub(super) async fn calls(
+     State(state): State<AppState>,
+-    Extension(caller): Extension<Caller>,
++    Extension(caller): Extension<AuditCaller>,
+     ctx: AuditContext,
+     version: Version,
+     headers: HeaderMap,
+@@ -151,7 +153,7 @@ pub(super) async fn calls(
+ /// `GET /api/v1/audit/calls/{request_id}`: what one request left.
+ pub(super) async fn request(
+     State(state): State<AppState>,
+-    Extension(caller): Extension<Caller>,
++    Extension(caller): Extension<AuditCaller>,
+     ctx: AuditContext,
+     Path(request_id): Path<String>,
+     RawQuery(query): RawQuery,
+@@ -167,7 +169,7 @@ pub(super) async fn request(
+     if found.calls.is_empty() && found.events.is_empty() {
+         return Err(ApiError::NotFound);
+     }
+-    if caller.admin {
++    if caller.reads_everything() {
+         let route = format!("{}/{{request_id}}", Route::Calls.path());
+         viewed(
+             &state,
+@@ -182,18 +184,19 @@ pub(super) async fn request(
+ 
+ async fn read(
+     state: AppState,
+-    caller: Caller,
++    caller: AuditCaller,
+     ctx: AuditContext,
+     route: Route,
+     asked: Asked,
+     version: Version,
+ ) -> Result<Response, ApiError> {
+-    let me = caller.user.id;
+-    if !caller.admin && asked.names_other_than(me) {
++    let me = caller.id();
++    let everything = caller.reads_everything();
++    if !everything && me.is_none_or(|me| asked.names_other_than(me)) {
+         // One answer for a person, an agent and nobody.
+         return Err(ApiError::Denied(
+-            "only admins read other people's records: actor, on_behalf_of and \
+-             target=person: take your own ID"
++            "only admins and auditors read other people's records: actor, \
++             on_behalf_of and target=person: take your own ID"
+                 .to_owned(),
+         ));
+     }
+@@ -269,7 +272,7 @@ async fn read(
+         }
+     };
+     records.truncate(asked.limit);
+-    if caller.admin && !asked.is_about(me) {
++    if everything && !me.is_some_and(|me| asked.is_about(me)) {
+         viewed(&state, &ctx, details);
+     }
+     let next = next.map(|position| {
+@@ -289,15 +292,16 @@ async fn read(
+     Ok(Json(json!({ "records": records, "next_cursor": next })).into_response())
+ }
+ 
+-fn reader(caller: &Caller) -> AuditReader {
+-    if caller.admin {
+-        AuditReader::Everything
+-    } else {
+-        AuditReader::Person(caller.user.id)
++fn reader(caller: &AuditCaller) -> AuditReader {
++    match caller {
++        AuditCaller::Person(person) if !person.reads_everything() => {
++            AuditReader::Person(person.user.id)
++        }
++        _ => AuditReader::Everything,
+     }
+ }
+ 
+-/// An admin's read on the record. The people it is about aren't told, so it
++/// A read of everyone's records on the record. The people it is about aren't told, so it
+ /// has no target (D381).
+ fn viewed(state: &AppState, ctx: &AuditContext, details: Value) {
+     let now = OffsetDateTime::now_utc();
+diff --git a/crates/sekisho-server/src/api/audit_export.rs b/crates/sekisho-server/src/api/audit_export.rs
+index fc211e4..c2d903e 100644
+--- a/crates/sekisho-server/src/api/audit_export.rs
++++ b/crates/sekisho-server/src/api/audit_export.rs
+@@ -31,7 +31,7 @@ use uuid::Uuid;
+ 
+ use super::audit::{fields_of, hex, object, value};
+ use crate::app::{AppState, RunningExport};
+-use crate::auth::{Caller, still_stands};
++use crate::auth::{AuditCaller, still_stands};
+ 
+ /// How many records are read at a time.
+ const PAGE: usize = 1000;
+@@ -70,7 +70,7 @@ impl Format {
+ /// An export that may begin.
+ pub(super) struct Export {
+     pub state: AppState,
+-    pub caller: Caller,
++    pub caller: AuditCaller,
+     pub ctx: AuditContext,
+     pub query: AuditQuery,
+     pub format: Format,
+@@ -124,7 +124,8 @@ enum Ended {
+     Stalled,
+     /// Sekisho stops.
+     Stopped,
+-    /// The session ended, the person was disabled, or isn't an admin any more.
++    /// The session ended, the person was disabled, or is neither an admin nor
++    /// an auditor any more; or the audit key was revoked or expired.
+     NotAllowed,
+     Error,
+ }
+diff --git a/crates/sekisho-server/src/api/audit_keys.rs b/crates/sekisho-server/src/api/audit_keys.rs
+new file mode 100644
+index 0000000..d42bef4
+--- /dev/null
++++ b/crates/sekisho-server/src/api/audit_keys.rs
+@@ -0,0 +1,110 @@
++//! Audit keys (D383), for admins: making, listing and revoking them. What one
++//! reads is in [`audit`](super::audit).
++
++use std::collections::HashMap;
++
++use axum::extract::{Path, State};
++use axum::http::StatusCode;
++use axum::{Extension, Json};
++use sekisho_core::audit::AuditContext;
++use sekisho_core::audit_keys::AuditKeyId;
++use sekisho_store::AuditKey;
++use serde::{Deserialize, Serialize};
++use time::OffsetDateTime;
++use uuid::Uuid;
++
++use super::keys::{emails, state_name};
++use super::{ApiError, ApiJson};
++use crate::app::AppState;
++use crate::auth::Caller;
++
++#[derive(Serialize)]
++pub struct AuditKeyBody {
++    id: String,
++    name: String,
++    /// active, expired or revoked, now.
++    state: &'static str,
++    /// The admin who made it. It goes on working when they leave.
++    created_by: Uuid,
++    created_by_email: Option<String>,
++    #[serde(with = "time::serde::rfc3339")]
++    created_at: OffsetDateTime,
++    #[serde(with = "time::serde::rfc3339")]
++    expires_at: OffsetDateTime,
++    #[serde(with = "time::serde::rfc3339::option")]
++    revoked_at: Option<OffsetDateTime>,
++}
++
++impl AuditKeyBody {
++    fn new(key: AuditKey, emails: &HashMap<Uuid, String>) -> Self {
++        Self {
++            state: state_name(key.state(OffsetDateTime::now_utc())),
++            id: key.id.to_string(),
++            name: key.name,
++            created_by: key.created_by,
++            created_by_email: emails.get(&key.created_by).cloned(),
++            created_at: key.created_at,
++            expires_at: key.expires_at,
++            revoked_at: key.revoked_at,
++        }
++    }
++}
++
++/// A new key with its token, which is never shown again.
++#[derive(Serialize)]
++pub struct CreatedAuditKeyBody {
++    #[serde(flatten)]
++    key: AuditKeyBody,
++    token: String,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct NewAuditKeyBody {
++    name: String,
++    /// Within 365 days; 90 days from now when left out.
++    #[serde(default, with = "time::serde::rfc3339::option")]
++    expires_at: Option<OffsetDateTime>,
++}
++
++pub async fn create(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    ctx: AuditContext,
++    ApiJson(body): ApiJson<NewAuditKeyBody>,
++) -> Result<(StatusCode, Json<CreatedAuditKeyBody>), ApiError> {
++    let me = caller.user.id;
++    let (key, token) = state
++        .store()
++        .create_audit_key(&body.name, &me, body.expires_at, &ctx)
++        .await?;
++    tracing::info!(by = %me, key = %key.id, "made an audit key");
++    let emails = HashMap::from([(me, caller.user.email)]);
++    let key = AuditKeyBody::new(key, &emails);
++    Ok((
++        StatusCode::CREATED,
++        Json(CreatedAuditKeyBody { key, token }),
++    ))
++}
++
++/// Every key, the ended ones too, newest first.
++pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<AuditKeyBody>>, ApiError> {
++    let keys = state.store().list_audit_keys().await?;
++    let emails = emails(&state).await?;
++    let body = keys.into_iter().map(|key| AuditKeyBody::new(key, &emails));
++    Ok(Json(body.collect()))
++}
++
++/// Ends the key at once: its next request is refused, and an export it runs is
++/// cut before the next page. Again, it changes nothing.
++pub async fn revoke(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    ctx: AuditContext,
++    Path(id): Path<String>,
++) -> Result<StatusCode, ApiError> {
++    let id = AuditKeyId::parse(&id).ok_or(ApiError::NotFound)?;
++    state.store().revoke_audit_key(&id, &ctx).await?;
++    tracing::info!(by = %caller.user.id, key = %id, "revoked an audit key");
++    Ok(StatusCode::NO_CONTENT)
++}
+diff --git a/crates/sekisho-server/src/api/audited.rs b/crates/sekisho-server/src/api/audited.rs
+index 7c1d04f..9cc9621 100644
+--- a/crates/sekisho-server/src/api/audited.rs
++++ b/crates/sekisho-server/src/api/audited.rs
+@@ -150,6 +150,8 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
+         Events(&[
+             "user.admin_granted",
+             "user.admin_revoked",
++            "user.auditor_granted",
++            "user.auditor_revoked",
+             "user.disabled",
+             "user.enabled",
+             "session.ended",
+@@ -219,6 +221,12 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
+         "/api/v1/signing-keys/rotate",
+         Events(&["signing_key.rotated"]),
+     ),
++    ("POST", "/api/v1/audit-keys", Events(&["audit_key.created"])),
++    (
++        "POST",
++        "/api/v1/audit-keys/{id}/revoke",
++        Events(&["audit_key.revoked"]),
++    ),
+     // Providers, models, environments, catalogs and settings.
+     ("POST", "/api/v1/providers", Events(&["provider.created"])),
+     (
+@@ -429,7 +437,10 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
+         "audit.retention_applied",
+         Writer::By("retention, every hour"),
+     ),
+-    ("audit.viewed", Writer::By("an admin's read of the audit")),
++    (
++        "audit.viewed",
++        Writer::By("a read of everyone's records, by an admin, an auditor or an audit key"),
++    ),
+     ("audit.exported", Writer::By("an export of the audit")),
+     (
+         "auth.refused",
+diff --git a/crates/sekisho-server/src/api/groups.rs b/crates/sekisho-server/src/api/groups.rs
+index c8a5805..0bf970c 100644
+--- a/crates/sekisho-server/src/api/groups.rs
++++ b/crates/sekisho-server/src/api/groups.rs
+@@ -117,12 +117,21 @@ pub async fn add_member(
+     let name = group(&name)?;
+     let user: Uuid = user.parse().map_err(|_| ApiError::NotFound)?;
+     let member = target(&state, &user).await?;
+-    // An agent in an admin group would be an admin, and no agent is (D336).
+-    if member.is_some_and(|u| u.agent) && state.admin_groups().iter().any(|g| g == name.as_str()) {
+-        return Err(ApiError::Validation(vec![FieldError::new(
+-            "user",
+-            "an agent can't be in an admin group",
+-        )]));
++    if member.is_some_and(|u| u.agent) {
++        let is_one = |groups: &[String]| groups.iter().any(|g| g == name.as_str());
++        // An agent in an admin group would be an admin, and no agent is
++        // (D336). In an auditor group it would gain nothing, since it can't
++        // sign in: it is refused so that nobody expects otherwise.
++        let refused = if is_one(state.admin_groups()) {
++            Some("an agent can't be in an admin group")
++        } else if is_one(state.auditor_groups()) {
++            Some("an agent can't be in an auditor group")
++        } else {
++            None
++        };
++        if let Some(why) = refused {
++            return Err(ApiError::Validation(vec![FieldError::new("user", why)]));
++        }
+     }
+     state.store().add_member(&name, &user, &ctx).await?;
+     Ok(StatusCode::NO_CONTENT)
+diff --git a/crates/sekisho-server/src/api/keys.rs b/crates/sekisho-server/src/api/keys.rs
+index a228950..d548887 100644
+--- a/crates/sekisho-server/src/api/keys.rs
++++ b/crates/sekisho-server/src/api/keys.rs
+@@ -215,7 +215,7 @@ impl CreatedKeyBody {
+     }
+ }
+ 
+-fn state_name(state: KeyState) -> &'static str {
++pub(super) fn state_name(state: KeyState) -> &'static str {
+     match state {
+         KeyState::Active => "active",
+         KeyState::Invalid => "invalid",
+diff --git a/crates/sekisho-server/src/api/local_accounts.rs b/crates/sekisho-server/src/api/local_accounts.rs
+index f05263f..385949f 100644
+--- a/crates/sekisho-server/src/api/local_accounts.rs
++++ b/crates/sekisho-server/src/api/local_accounts.rs
+@@ -83,7 +83,7 @@ pub async fn create(
+     Ok((
+         StatusCode::CREATED,
+         Json(InvitedBody {
+-            user: UserBody::new(user, state.admin_groups()),
++            user: UserBody::new(user, &state),
+             link: link.into(),
+         }),
+     ))
+diff --git a/crates/sekisho-server/src/api/me.rs b/crates/sekisho-server/src/api/me.rs
+index 0ef6b92..8193d9c 100644
+--- a/crates/sekisho-server/src/api/me.rs
++++ b/crates/sekisho-server/src/api/me.rs
+@@ -27,6 +27,9 @@ pub struct MeBody {
+     local: bool,
+     /// By mark or by group.
+     admin: bool,
++    /// By mark or by group. An admin who is neither reads all of the audit
++    /// too.
++    auditor: bool,
+     /// Every group they're in: their identity provider's and Sekisho's.
+     groups: Vec<String>,
+ }
+@@ -39,6 +42,7 @@ pub async fn me(Extension(caller): Extension<Caller>) -> Json<MeBody> {
+         name: caller.user.name,
+         local: caller.user.local,
+         admin: caller.admin,
++        auditor: caller.auditor,
+         groups,
+     })
+ }
+diff --git a/crates/sekisho-server/src/api/mod.rs b/crates/sekisho-server/src/api/mod.rs
+index d4b1beb..ec53c68 100644
+--- a/crates/sekisho-server/src/api/mod.rs
++++ b/crates/sekisho-server/src/api/mod.rs
+@@ -3,17 +3,20 @@
+ //! `/api/v1/me` routes are for any signed-in person, and those machines
+ //! read (an environment's delivery and files, spend, reference checks) for
+ //! environment keys too. The audit's are for any signed-in person, who gets
+-//! their own records, and the agents' for those who may run or manage one;
+-//! every other `/api/v1` route is for admins. JSON fields are snake_case and named like the
+-//! store's validation fields. Money is an exact USD decimal string; times
+-//! are RFC 3339. The records of the audit are the exception: they have the
+-//! field names of `sekisho_core::semconv`, as their exports do.
++//! their own records, and everyone's as an admin or an auditor; and for audit
++//! keys, which work nowhere else (D383). The agents' are for those who may run
++//! or manage one; every other `/api/v1` route is for admins. JSON fields are
++//! snake_case and named like the store's validation fields. Money is an exact
++//! USD decimal string; times are RFC 3339. The records of the audit are the
++//! exception: they have the field names of `sekisho_core::semconv`, as their
++//! exports do.
+ 
+ mod agent_grants;
+ mod agent_keys;
+ mod agents;
+ mod audit;
+ mod audit_export;
++mod audit_keys;
+ mod audit_settings;
+ pub mod audited;
+ mod budgets;
+@@ -57,8 +60,8 @@ use serde_json::json;
+ 
+ use crate::app::AppState;
+ use crate::auth::{
+-    Caller, RefusedFor, person, require_admin, require_gateway, require_person_or_key,
+-    require_user, session_credential,
++    AuditCaller, Caller, RefusedFor, audit_key_actor, person, require_admin, require_audit_reader,
++    require_gateway, require_person_or_key, require_user, session_credential,
+ };
+ 
+ pub(crate) fn router(state: AppState) -> Router {
+@@ -76,11 +79,17 @@ pub(crate) fn router(state: AppState) -> Router {
+             "/api/v1/me/environments/{name}/connections",
+             get(connections::in_environment),
+         )
+-        // An admin reads all of the audit, and anyone else what is theirs.
++        .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
++    // An admin, an auditor and an audit key read all of the audit, and anyone
++    // else what is theirs (D382, D383). Nothing else lets an audit key in.
++    let audits = Router::new()
+         .route("/api/v1/audit/events", get(audit::events))
+         .route("/api/v1/audit/calls", get(audit::calls))
+         .route("/api/v1/audit/calls/{request_id}", get(audit::request))
+-        .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
++        .route_layer(middleware::from_fn_with_state(
++            state.clone(),
++            require_audit_reader,
++        ));
+     // Agents (D334-D336): any signed-in person may ask, and each route works
+     // out from the person's levels on that agent what they may do; a person
+     // with no level on an agent gets the answer for one that isn't there.
+@@ -199,6 +208,11 @@ pub(crate) fn router(state: AppState) -> Router {
+             "/api/v1/connectors/{id}",
+             put(connectors::put).delete(connectors::delete),
+         )
++        .route(
++            "/api/v1/audit-keys",
++            get(audit_keys::list).post(audit_keys::create),
++        )
++        .route("/api/v1/audit-keys/{id}/revoke", post(audit_keys::revoke))
+         .route("/api/v1/signing-keys/rotate", post(signing_keys::rotate))
+         .route(
+             "/api/v1/sign-in-settings",
+@@ -295,7 +309,8 @@ pub(crate) fn router(state: AppState) -> Router {
+             state.clone(),
+             require_gateway,
+         ));
+-    me.merge(agents)
++    me.merge(audits)
++        .merge(agents)
+         .merge(machines)
+         .merge(admin)
+         .merge(internal)
+@@ -401,14 +416,18 @@ impl IntoResponse for ApiError {
+     }
+ }
+ 
+-/// Who acts, for what a handler's change records (D358): the signed-in person
+-/// the check in front let through, with their session. It works only on the
+-/// routes that check a person.
++/// Who acts, for what a handler records (D358): the signed-in person the check
++/// in front let through, with their session, or the audit key. It works only on
++/// the routes that check one of these.
+ impl FromRequestParts<AppState> for AuditContext {
+     type Rejection = ApiError;
+ 
+     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+-        let Some(caller) = parts.extensions.get::<Caller>() else {
++        let (actor, credential) = if let Some(caller) = parts.extensions.get::<Caller>() {
++            (person(&caller.user), session_credential(caller.session))
++        } else if let Some(AuditCaller::Key(key)) = parts.extensions.get::<AuditCaller>() {
++            audit_key_actor(key)
++        } else {
+             tracing::error!("a handler that records who acts isn't behind a sign-in check");
+             return Err(ApiError::Internal);
+         };
+@@ -418,8 +437,8 @@ impl FromRequestParts<AppState> for AuditContext {
+             state.trusted_proxies(),
+             "api",
+         );
+-        let mut acting = audit_context(person(&caller.user), &context);
+-        acting.credential = Some(session_credential(caller.session));
++        let mut acting = audit_context(actor, &context);
++        acting.credential = Some(credential);
+         Ok(acting)
+     }
+ }
+diff --git a/crates/sekisho-server/src/api/users.rs b/crates/sekisho-server/src/api/users.rs
+index 52dbe58..807ffe9 100644
+--- a/crates/sekisho-server/src/api/users.rs
++++ b/crates/sekisho-server/src/api/users.rs
+@@ -1,11 +1,12 @@
+-//! People, for admins: listing, admin marks, disabling, and offboarding.
++//! People, for admins: listing, admin and auditor marks, disabling, and
++//! offboarding.
+ 
+ use axum::extract::{Path, State};
+ use axum::{Extension, Json};
+-use sekisho_core::access::is_admin;
++use sekisho_core::access::{is_admin, is_auditor};
+ use sekisho_core::agents::Subject;
+ use sekisho_core::audit::AuditContext;
+-use sekisho_store::User;
++use sekisho_store::{User, UserChange};
+ use serde::{Deserialize, Serialize};
+ use time::OffsetDateTime;
+ use tokio::time::timeout;
+@@ -25,6 +26,10 @@ pub struct UserBody {
+     admin: bool,
+     /// An admin through `SEKISHO_ADMIN_GROUPS`, mark or not.
+     admin_by_group: bool,
++    /// The auditor mark, which `PATCH` sets.
++    auditor: bool,
++    /// An auditor through `SEKISHO_AUDITOR_GROUPS`, mark or not.
++    auditor_by_group: bool,
+     /// The Sekisho groups they're in.
+     groups: Vec<String>,
+     /// Their identity provider's groups at the latest sign-in.
+@@ -43,12 +48,14 @@ pub struct UserBody {
+ }
+ 
+ impl UserBody {
+-    pub fn new(user: User, admin_groups: &[String]) -> Self {
++    pub fn new(user: User, state: &AppState) -> Self {
+         let mut access = user.access();
+-        // Whether the groups alone make them an admin.
++        // Whether the groups alone make them an admin or an auditor.
+         access.disabled = false;
+         Self {
+-            admin_by_group: is_admin(false, &access, admin_groups),
++            admin_by_group: is_admin(false, &access, state.admin_groups()),
++            auditor: user.auditor,
++            auditor_by_group: is_auditor(false, &access, state.auditor_groups()),
+             id: user.id,
+             email: user.email,
+             name: user.name,
+@@ -75,7 +82,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<UserBody>>,
+     Ok(Json(
+         users
+             .into_iter()
+-            .map(|u| UserBody::new(u, state.admin_groups()))
++            .map(|u| UserBody::new(u, &state))
+             .collect(),
+     ))
+ }
+@@ -89,7 +96,7 @@ pub async fn get(
+     if user.agent {
+         return Err(ApiError::NotFound);
+     }
+-    Ok(Json(UserBody::new(user, state.admin_groups())))
++    Ok(Json(UserBody::new(user, &state)))
+ }
+ 
+ #[derive(Deserialize)]
+@@ -98,12 +105,15 @@ pub struct UserPatch {
+     #[serde(default)]
+     admin: Option<bool>,
+     #[serde(default)]
++    auditor: Option<bool>,
++    #[serde(default)]
+     disabled: Option<bool>,
+ }
+ 
+-/// Marks or un-marks an admin, disables (ending their sessions) or enables.
+-/// An admin can't un-mark or disable themselves, so whoever acts stays an
+-/// admin and there is always one left.
++/// Marks or un-marks an admin or an auditor, disables (ending their sessions)
++/// or enables. An admin can't un-mark or disable themselves, so whoever acts
++/// stays an admin and there is always one left. Their own auditor mark is
++/// theirs to change: it gives an admin nothing.
+ pub async fn patch(
+     State(state): State<AppState>,
+     Extension(caller): Extension<Caller>,
+@@ -124,17 +134,17 @@ pub async fn patch(
+     store
+         .update_user(
+             &id,
+-            body.admin,
+-            body.disabled,
++            UserChange {
++                admin: body.admin,
++                auditor: body.auditor,
++                disabled: body.disabled,
++            },
+             OffsetDateTime::now_utc(),
+             &ctx,
+         )
+         .await?;
+-    tracing::info!(user = %id, by = %caller.user.id, admin = ?body.admin, disabled = ?body.disabled, "changed a user");
+-    Ok(Json(UserBody::new(
+-        store.user(&id).await?,
+-        state.admin_groups(),
+-    )))
++    tracing::info!(user = %id, by = %caller.user.id, admin = ?body.admin, auditor = ?body.auditor, disabled = ?body.disabled, "changed a user");
++    Ok(Json(UserBody::new(store.user(&id).await?, &state)))
+ }
+ 
+ #[derive(Deserialize)]
+@@ -166,6 +176,17 @@ pub struct OffboardedBody {
+     /// Each agent they held a level on, with who still Runs and Manages it:
+     /// someone must, or the agent has only the admins (D335).
+     agents: Vec<AgentCoverBody>,
++    /// The audit keys they made that still work (D383). They are left alone:
++    /// whoever has one goes on reading until it is revoked or expires.
++    audit_keys_made: Vec<MadeAuditKeyBody>,
++}
++
++#[derive(Serialize)]
++pub struct MadeAuditKeyBody {
++    id: String,
++    name: String,
++    #[serde(with = "time::serde::rfc3339")]
++    expires_at: OffsetDateTime,
+ }
+ 
+ #[derive(Serialize)]
+@@ -287,5 +308,14 @@ pub async fn offboard(
+                 admins_only: cover.admins_only,
+             })
+             .collect(),
++        audit_keys_made: done
++            .audit_keys_made
++            .into_iter()
++            .map(|key| MadeAuditKeyBody {
++                id: key.id.to_string(),
++                name: key.name,
++                expires_at: key.expires_at,
++            })
++            .collect(),
+     }))
+ }
+diff --git a/crates/sekisho-server/src/app.rs b/crates/sekisho-server/src/app.rs
+index ab7cd1c..3bf4461 100644
+--- a/crates/sekisho-server/src/app.rs
++++ b/crates/sekisho-server/src/app.rs
+@@ -57,6 +57,8 @@ pub struct Settings {
+     pub gateway_url: Url,
+     /// `SEKISHO_ADMIN_GROUPS`: members of these groups are admins.
+     pub admin_groups: Vec<String>,
++    /// `SEKISHO_AUDITOR_GROUPS`: members of these groups read all of the audit.
++    pub auditor_groups: Vec<String>,
+     /// How catalog sources are synced.
+     pub catalog: CatalogSettings,
+     /// How long an access token lasts: an hour, shorter only in an
+@@ -83,6 +85,7 @@ impl fmt::Debug for Settings {
+             .field("public_url", &self.public_url.as_str())
+             .field("gateway_url", &self.gateway_url.as_str())
+             .field("admin_groups", &self.admin_groups)
++            .field("auditor_groups", &self.auditor_groups)
+             .field("catalog", &self.catalog)
+             .field("access_token_lifetime", &self.access_token_lifetime)
+             .field("trusted_proxies", &self.trusted_proxies)
+@@ -106,6 +109,7 @@ struct Inner {
+     /// The sign-in routes' state: Dex, the hooks' cache, the public URL.
+     auth: AuthState,
+     admin_groups: Vec<String>,
++    auditor_groups: Vec<String>,
+     /// Whether Sekisho's client is registered at Dex; sign-ins wait for it.
+     dex_ready: AtomicBool,
+     hooks: HookTargets,
+@@ -178,6 +182,7 @@ impl AppState {
+                 gateway_sha256: hash_secret(&settings.gateway_token),
+                 auth,
+                 admin_groups: settings.admin_groups,
++                auditor_groups: settings.auditor_groups,
+                 dex_ready: AtomicBool::new(false),
+                 hooks: settings.hooks,
+                 render: settings.render,
+@@ -282,6 +287,10 @@ impl AppState {
+         &self.inner.admin_groups
+     }
+ 
++    pub(crate) fn auditor_groups(&self) -> &[String] {
++        &self.inner.auditor_groups
++    }
++
+     /// How catalog sources are synced.
+     pub fn catalog(&self) -> &CatalogSettings {
+         &self.inner.catalog
+diff --git a/crates/sekisho-server/src/auth.rs b/crates/sekisho-server/src/auth.rs
+index af2077d..4ffde7e 100644
+--- a/crates/sekisho-server/src/auth.rs
++++ b/crates/sekisho-server/src/auth.rs
+@@ -1,11 +1,12 @@
+ //! Who is calling: people by their session tokens for the API, environment
+-//! keys on the routes machines read, gateway agents by the gateway token.
++//! keys on the routes machines read, audit keys on the audit's, gateway agents
++//! by the gateway token.
+ //!
+ //! A session token is checked against the published signing keys, its
+ //! session must not have ended, and the person is read from the database on
+-//! every request, so disabling them or changing their admin mark applies at
++//! every request, so disabling them or changing a mark of theirs applies at
+ //! once. Admins are the people marked as one and the members of
+-//! `SEKISHO_ADMIN_GROUPS`.
++//! `SEKISHO_ADMIN_GROUPS`; auditors likewise, with `SEKISHO_AUDITOR_GROUPS`.
+ //!
+ //! What is refused here is recorded (D354, D359): a credential that was
+ //! presented and doesn't authenticate as `auth.refused`, and a signed-in
+@@ -18,15 +19,16 @@ use axum::http::{HeaderMap, StatusCode};
+ use axum::middleware::Next;
+ use axum::response::{IntoResponse, Response};
+ use sekisho_auth::refusals::api_context;
+-use sekisho_core::access::is_admin;
++use sekisho_core::access::{is_admin, is_auditor};
+ use sekisho_core::agents::creator_keeps_key;
+ use sekisho_core::audit::{Actor, Credential, CredentialKind, EnvRef};
++use sekisho_core::audit_keys::{AuditKeyId, parse_audit_token};
+ use sekisho_core::keys::{EnvKeyId, KeyState, parse_token, verify_secret};
+ use sekisho_core::names::{AgentName, EnvName};
+ use sekisho_core::session_token::{TokenError, unverified_kid, verify};
+ use sekisho_hooks::authz::refusal;
+ use sekisho_hooks::context::RequestContext;
+-use sekisho_store::{EnvKey, StoreError, User};
++use sekisho_store::{AuditKey, EnvKey, StoreError, User};
+ use serde_json::json;
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+@@ -42,6 +44,25 @@ pub struct Caller {
+     pub session: Uuid,
+     /// Marked as an admin, or in one of `SEKISHO_ADMIN_GROUPS`.
+     pub admin: bool,
++    /// Marked as an auditor, or in one of `SEKISHO_AUDITOR_GROUPS`.
++    pub auditor: bool,
++}
++
++impl Caller {
++    fn new(state: &AppState, user: User, session: Uuid) -> Self {
++        let access = user.access();
++        Self {
++            admin: is_admin(user.admin, &access, state.admin_groups()),
++            auditor: is_auditor(user.auditor, &access, state.auditor_groups()),
++            user,
++            session,
++        }
++    }
++
++    /// Whether all of the audit is theirs to read.
++    pub fn reads_everything(&self) -> bool {
++        self.admin || self.auditor
++    }
+ }
+ 
+ /// The reason a handler refused a request for, on its response, when the
+@@ -58,7 +79,7 @@ fn refused_for(response: &Response) -> Option<&'static str> {
+ }
+ 
+ /// Records the refusals of one request. Writing a record never waits for the
+-/// database (a caller may read a name or a key first), and nothing changes the
++/// database (a name or a key may be read first), and nothing changes the
+ /// answer.
+ struct Recorder {
+     state: AppState,
+@@ -116,11 +137,19 @@ impl Recorder {
+     }
+ 
+     /// A token that didn't verify. It names nobody: only its `kid` is kept,
+-    /// and for a key's token the ID, if Sekisho issued it.
+-    fn bad_token(&self, reason: &'static str, token: &str) {
+-        let credential = parse_token(token)
+-            .filter(|(id, _)| self.state.cache().key(id).is_some())
+-            .map(|(id, _)| key_credential(&id));
++    /// and for a key's token the ID, if Sekisho issued it, so that a leaked
++    /// key that is tried out can be found and revoked. An audit key is looked
++    /// for in the database, which nothing caches; when that fails, its ID is
++    /// left out.
++    async fn bad_token(&self, reason: &'static str, token: &str) {
++        let credential = if let Some((id, _)) = parse_audit_token(token) {
++            let found = self.state.store().find_audit_key(&id).await;
++            matches!(found, Ok(Some(_))).then(|| audit_key_credential(&id))
++        } else {
++            parse_token(token)
++                .filter(|(id, _)| self.state.cache().key(id).is_some())
++                .map(|(id, _)| key_credential(&id))
++        };
+         self.record(
+             "auth.refused",
+             reason,
+@@ -162,6 +191,19 @@ fn key_credential(id: &EnvKeyId) -> Credential {
+     }
+ }
+ 
++fn audit_key_credential(id: &AuditKeyId) -> Credential {
++    Credential {
++        kind: CredentialKind::AuditKey,
++        id: id.to_string(),
++    }
++}
++
++/// An audit key for the record: it acts for nobody.
++pub(crate) fn audit_key_actor(key: &AuditKey) -> (Actor, Credential) {
++    let actor = Actor::audit_key(key.name.clone());
++    (actor, audit_key_credential(&key.id))
++}
++
+ /// Who a key acts for, for the record: its owner, and for an agent's key the
+ /// person who made it.
+ async fn key_actor(state: &AppState, key: &EnvKey) -> Actor {
+@@ -222,14 +264,14 @@ async fn caller(
+     ) {
+         Ok(claims) => claims,
+         Err(TokenError::Expired) => {
+-            recorder.bad_token("token_expired", token);
++            recorder.bad_token("token_expired", token).await;
+             return Err(unauthorized("session token expired; refresh it"));
+         }
+         Err(_) => {
+-            recorder.bad_token("invalid_token", token);
++            recorder.bad_token("invalid_token", token).await;
+             return Err(unauthorized(
+                 "not a session token; environment keys work only on the gateway \
+-                 and the routes sekisho use reads",
++                 and the routes sekisho use reads, and audit keys only on /api/v1/audit",
+             ));
+         }
+     };
+@@ -263,17 +305,25 @@ async fn caller(
+         );
+         return Err(unauthorized("session ended; sign in again"));
+     }
+-    let admin = is_admin(user.admin, &user.access(), state.admin_groups());
+-    Ok(Caller {
+-        user,
+-        session,
+-        admin,
+-    })
++    Ok(Caller::new(state, user, session))
+ }
+ 
+-/// Whether what let `caller` in still holds, for an answer that takes long:
+-/// their session goes on, they aren't disabled, and who was an admin is one.
+-pub(crate) async fn still_stands(state: &AppState, caller: &Caller) -> Result<bool, StoreError> {
++/// Whether what let `caller` in still holds, for an answer that takes long.
++/// For a person: their session goes on, they aren't disabled, and who read
++/// everything still does, as an admin or an auditor, whichever they were. For
++/// an audit key: it is still active.
++pub(crate) async fn still_stands(
++    state: &AppState,
++    caller: &AuditCaller,
++) -> Result<bool, StoreError> {
++    let caller = match caller {
++        AuditCaller::Person(caller) => caller,
++        AuditCaller::Key(key) => {
++            let found = state.store().find_audit_key(&key.id).await?;
++            let now = OffsetDateTime::now_utc();
++            return Ok(found.is_some_and(|(key, _)| key.state(now) == KeyState::Active));
++        }
++    };
+     if state.cache().session_ended(&caller.session) {
+         return Ok(false);
+     }
+@@ -282,8 +332,8 @@ pub(crate) async fn still_stands(state: &AppState, caller: &Caller) -> Result<bo
+         Err(StoreError::NotFound) => return Ok(false),
+         Err(e) => return Err(e),
+     };
+-    let admin = is_admin(user.admin, &user.access(), state.admin_groups());
+-    Ok(user.disabled_at.is_none() && (admin || !caller.admin))
++    let now = Caller::new(state, user, caller.session);
++    Ok(now.user.disabled_at.is_none() && (now.reads_everything() || !caller.reads_everything()))
+ }
+ 
+ /// Runs the handler for a signed-in person, and records what it refuses.
+@@ -465,6 +515,99 @@ pub async fn require_person_or_key(
+     response
+ }
+ 
++/// Who reads the audit (D360, D382, D383).
++#[derive(Clone, Debug)]
++pub enum AuditCaller {
++    Person(Box<Caller>),
++    /// An audit key, which is nobody's.
++    Key(AuditKey),
++}
++
++impl AuditCaller {
++    /// An admin, an auditor and any audit key; anyone else only what is
++    /// theirs.
++    pub fn reads_everything(&self) -> bool {
++        match self {
++            Self::Person(caller) => caller.reads_everything(),
++            Self::Key(_) => true,
++        }
++    }
++
++    /// The person's; a key has none.
++    pub fn id(&self) -> Option<Uuid> {
++        match self {
++            Self::Person(caller) => Some(caller.user.id),
++            Self::Key(_) => None,
++        }
++    }
++}
++
++/// The active audit key a request's `sekaudit_` token names, or why not; none
++/// for any other token. It is read from the database on every request, so it
++/// stops as soon as it is revoked. A wrong secret and an unknown key get the
++/// same answer.
++async fn audit_key_caller(
++    state: &AppState,
++    token: &str,
++    recorder: &Recorder,
++) -> Result<Option<AuditKey>, ApiError> {
++    let Some((id, secret)) = parse_audit_token(token) else {
++        return Ok(None);
++    };
++    let found = state.store().find_audit_key(&id).await?;
++    // The ID is recorded only for a key that exists, as for any other.
++    let known = found.is_some().then(|| audit_key_credential(&id));
++    let Some((key, _)) = found.filter(|(_, sha)| verify_secret(&secret, sha)) else {
++        recorder.unauthenticated("unknown_key", Actor::anonymous(), known);
++        return Err(unauthorized("unknown key"));
++    };
++    let (reason, message) = match key.state(OffsetDateTime::now_utc()) {
++        KeyState::Active => return Ok(Some(key)),
++        KeyState::Expired => ("expired", "this key has expired"),
++        // An audit key is in no other state.
++        _ => ("revoked", "this key was revoked"),
++    };
++    let (actor, credential) = audit_key_actor(&key);
++    recorder.unauthenticated(reason, actor, Some(credential));
++    Err(unauthorized(message))
++}
++
++/// Who may read the audit: a signed-in person or an active audit key. What
++/// they get of it is the handlers' to say.
++pub async fn require_audit_reader(
++    State(state): State<AppState>,
++    mut req: Request,
++    next: Next,
++) -> Response {
++    let recorder = Recorder::new(&state, &req, "api");
++    let found = match bearer(req.headers()).map(|token| audit_key_caller(&state, token, &recorder))
++    {
++        Some(found) => found.await,
++        None => Ok(None),
++    };
++    let key = match found {
++        Ok(Some(key)) => key,
++        Ok(None) => {
++            return match caller(&state, req.headers(), &recorder).await {
++                Ok(caller) => {
++                    req.extensions_mut()
++                        .insert(AuditCaller::Person(Box::new(caller.clone())));
++                    handle(recorder, caller, req, next).await
++                }
++                Err(e) => e.into_response(),
++            };
++        }
++        Err(e) => return e.into_response(),
++    };
++    let (actor, credential) = audit_key_actor(&key);
++    req.extensions_mut().insert(AuditCaller::Key(key));
++    let response = next.run(req).await;
++    if let Some(reason) = refused_for(&response) {
++        recorder.denied(reason, actor, credential);
++    }
++    response
++}
++
+ /// An admin.
+ pub async fn require_admin(State(state): State<AppState>, req: Request, next: Next) -> Response {
+     let recorder = Recorder::new(&state, &req, "api");
+diff --git a/crates/sekisho-server/src/config.rs b/crates/sekisho-server/src/config.rs
+index 3d4f99f..1ed3351 100644
+--- a/crates/sekisho-server/src/config.rs
++++ b/crates/sekisho-server/src/config.rs
+@@ -225,19 +225,21 @@ impl ServerConfig {
+         };
+         // Sekisho's groups, and identity providers' groups named
+         // <connector>/<group>, such as github/acme:admins.
+-        let admin_groups: Vec<String> = var("SEKISHO_ADMIN_GROUPS")
+-            .unwrap_or_default()
+-            .split(',')
+-            .map(str::trim)
+-            .filter(|g| !g.is_empty())
+-            .map(str::to_owned)
+-            .collect();
+-        if let Some(bad) = admin_groups.iter().find(|g| !is_group_reference(g)) {
+-            return Err(invalid(
+-                "SEKISHO_ADMIN_GROUPS",
+-                format!("{bad}: {GROUP_RULE}"),
+-            ));
+-        }
++        let groups = |name: &'static str| {
++            let groups: Vec<String> = var(name)
++                .unwrap_or_default()
++                .split(',')
++                .map(str::trim)
++                .filter(|g| !g.is_empty())
++                .map(str::to_owned)
++                .collect();
++            match groups.iter().find(|g| !is_group_reference(g)) {
++                Some(bad) => Err(invalid(name, format!("{bad}: {GROUP_RULE}"))),
++                None => Ok(groups),
++            }
++        };
++        let admin_groups = groups("SEKISHO_ADMIN_GROUPS")?;
++        let auditor_groups = groups("SEKISHO_AUDITOR_GROUPS")?;
+         let hooks = HookTargets {
+             authz_http: required("SEKISHO_HOOKS_HTTP_TARGET")?,
+             grpc: required("SEKISHO_HOOKS_GRPC_TARGET")?,
+@@ -418,6 +420,7 @@ impl ServerConfig {
+                 public_url,
+                 gateway_url,
+                 admin_groups,
++                auditor_groups,
+                 catalog,
+                 access_token_lifetime,
+                 trusted_proxies,
+@@ -768,7 +771,7 @@ mod tests {
+     fn new_settings_are_required_and_checked() {
+         let c = load(&required()).unwrap();
+         // The trailing slash goes; Dex is reached at the issuer's origin by
+-        // default; no admin groups.
++        // default; no admin or auditor groups.
+         assert_eq!(
+             c.settings.public_url.as_str(),
+             "https://sekisho.example.com/"
+@@ -777,12 +780,14 @@ mod tests {
+         assert_eq!(c.dex.http_url.as_str(), "https://sekisho.example.com/");
+         assert_eq!(c.dex.grpc, "dex:5557");
+         assert!(c.settings.admin_groups.is_empty());
++        assert!(c.settings.auditor_groups.is_empty());
+         assert_eq!(c.settings.gateway_url, c.settings.public_url);
+ 
+         let mut vars = required();
+         vars.insert("SEKISHO_PUBLIC_URL", "https://sekisho.example.com/sekisho/");
+         vars.insert("SEKISHO_DEX_URL", "http://dex:5556");
+         vars.insert("SEKISHO_ADMIN_GROUPS", " platform , github/acme:admins ,");
++        vars.insert("SEKISHO_AUDITOR_GROUPS", ",audit, github/acme:security ");
+         vars.insert("SEKISHO_GATEWAY_URL", "https://gw.example.com/ai/");
+         let c = load(&vars).unwrap();
+         assert_eq!(c.settings.gateway_url.as_str(), "https://gw.example.com/ai");
+@@ -795,6 +800,10 @@ mod tests {
+             c.settings.admin_groups,
+             vec!["platform", "github/acme:admins"]
+         );
++        assert_eq!(
++            c.settings.auditor_groups,
++            vec!["audit", "github/acme:security"]
++        );
+ 
+         for (name, value) in [
+             ("SEKISHO_PUBLIC_URL", "https://sekisho.example.com/?x=1"),
+@@ -815,6 +824,9 @@ mod tests {
+             ("SEKISHO_ADMIN_GROUPS", "platform,acme:admins"),
+             ("SEKISHO_ADMIN_GROUPS", "Platform"),
+             ("SEKISHO_ADMIN_GROUPS", "github/"),
++            ("SEKISHO_AUDITOR_GROUPS", "platform,acme:admins"),
++            ("SEKISHO_AUDITOR_GROUPS", "Platform"),
++            ("SEKISHO_AUDITOR_GROUPS", "github/"),
+         ] {
+             let mut vars = required();
+             vars.insert(name, value);
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index e9e136c..cbaa7c8 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -122,7 +122,8 @@ enum Command {
+         #[command(subcommand)]
+         command: AgentsCommand,
+     },
+-    /// The audit records: an admin's are all of them, anyone else's their own.
++    /// The audit records: all of them for an admin or an auditor, and for
++    /// anyone else their own.
+     Audit {
+         #[command(subcommand)]
+         command: AuditCommand,
+diff --git a/crates/sekisho-store/migrations/0031_auditors_and_audit_keys.sql b/crates/sekisho-store/migrations/0031_auditors_and_audit_keys.sql
+new file mode 100644
+index 0000000..dfb8707
+--- /dev/null
++++ b/crates/sekisho-store/migrations/0031_auditors_and_audit_keys.sql
+@@ -0,0 +1,46 @@
++-- Sekisho plan 6, Task 13b: the auditor role and audit keys (D382, D383).
++
++-- An auditor reads the whole audit and changes nothing. Like the admin mark,
++-- it is for people: an agent is never one.
++ALTER TABLE users ADD COLUMN auditor boolean NOT NULL DEFAULT false;
++
++ALTER TABLE users
++    DROP CONSTRAINT users_agent_is_no_person,
++    ADD CONSTRAINT users_agent_is_no_person CHECK (
++        kind = 'person'
++        OR (dex_subject IS NULL
++            AND dex_connector IS NULL
++            AND NOT local
++            AND local_dex_user_id IS NULL
++            AND NOT admin
++            AND NOT auditor
++            AND email = ''
++            AND cardinality(idp_groups) = 0)
++    );
++
++-- Keys that read the audit, for programs such as a SIEM, and nothing else.
++-- The token is shown once and only its secret's hash is here. Nothing deletes
++-- a row, since records name its ID. The name isn't unique: a key is replaced
++-- by another of the same name while the old one still works.
++CREATE TABLE audit_keys (
++    id            text PRIMARY KEY,
++    name          text NOT NULL,
++    secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32),
++    -- Users are disabled, never deleted.
++    created_by    uuid NOT NULL REFERENCES users (id),
++    created_at    timestamptz NOT NULL DEFAULT now(),
++    expires_at    timestamptz NOT NULL,
++    revoked_at    timestamptz
++);
++
++-- An audit key acts in a record, and is what it was made with. In one ALTER
++-- TABLE, so that every partition's rows are read once for both. `tool_calls`
++-- stays as it is: an audit key makes no call.
++ALTER TABLE audit_events
++    DROP CONSTRAINT audit_events_actor_kind_check,
++    DROP CONSTRAINT audit_events_credential_kind_check,
++    ADD CONSTRAINT audit_events_actor_kind_check
++        CHECK (actor_kind IN ('person', 'agent', 'anonymous', 'system', 'audit_key')),
++    ADD CONSTRAINT audit_events_credential_kind_check
++        CHECK (credential_kind IN
++            ('key', 'session', 'delegated', 'caller', 'mcp_token', 'audit_key'));
+diff --git a/crates/sekisho-store/src/audit/change.rs b/crates/sekisho-store/src/audit/change.rs
+index 5fdb889..12fae98 100644
+--- a/crates/sekisho-store/src/audit/change.rs
++++ b/crates/sekisho-store/src/audit/change.rs
+@@ -121,6 +121,7 @@ pub struct PersonRecord {
+     pub(crate) name: String,
+     pub(crate) local: bool,
+     pub(crate) admin: bool,
++    pub(crate) auditor: bool,
+     pub(crate) disabled: bool,
+     pub(crate) idp_groups: Value,
+ }
+@@ -132,6 +133,7 @@ impl From<&User> for PersonRecord {
+             name: cut(&user.name, PERSON_NAME_MAX).to_owned(),
+             local: user.local,
+             admin: user.admin,
++            auditor: user.auditor,
+             disabled: user.disabled_at.is_some(),
+             idp_groups: listed_within(&user.idp_groups, GROUPS_MAX_BYTES),
+         }
+diff --git a/crates/sekisho-store/src/audit/query.rs b/crates/sekisho-store/src/audit/query.rs
+index f83121c..142b5d4 100644
+--- a/crates/sekisho-store/src/audit/query.rs
++++ b/crates/sekisho-store/src/audit/query.rs
+@@ -167,7 +167,7 @@ pub struct AuditFilter {
+ /// Whose records are read.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum AuditReader {
+-    /// An admin's.
++    /// An admin's, an auditor's or an audit key's.
+     Everything,
+     /// Those a person made, those made for them, and the events about them.
+     Person(Uuid),
+diff --git a/crates/sekisho-store/src/audit/writer.rs b/crates/sekisho-store/src/audit/writer.rs
+index 3e9e64b..dafa9bf 100644
+--- a/crates/sekisho-store/src/audit/writer.rs
++++ b/crates/sekisho-store/src/audit/writer.rs
+@@ -25,7 +25,7 @@
+ //! what a crash loses is at most a minute of already-counted repeats of
+ //! refusals a replica had already begun to hold, and a stop flushes them.
+ //!
+-//! An admin's read of the audit (`audit.viewed`) collapses too, the one success
++//! A recorded read of the audit (`audit.viewed`) collapses too, the one success
+ //! that does: the pages of one read, by what was asked for (its `details`),
+ //! are one row (D361).
+ //!
+diff --git a/crates/sekisho-store/src/audit_keys.rs b/crates/sekisho-store/src/audit_keys.rs
+new file mode 100644
+index 0000000..a8aae08
+--- /dev/null
++++ b/crates/sekisho-store/src/audit_keys.rs
+@@ -0,0 +1,217 @@
++//! Audit keys (D383): credentials that read the audit for a program and
++//! belong to nobody.
++//!
++//! An admin makes one, for 90 days unless they say otherwise and at most 365.
++//! It outlives its maker: offboarding names the ones a person made
++//! ([`Store::offboard`]) and leaves them alone, so that a SIEM doesn't stop
++//! unnoticed. It is replaced by making another, of the same name if they
++//! like, and revoking the old one.
++//!
++//! None of this tells the other replicas: a key is read from the database at
++//! every request, and nothing keeps it.
++
++use sekisho_core::audit::{AuditContext, AuditEvent, Outcome, Target};
++use sekisho_core::audit_keys::{
++    AUDIT_KEY_LIFE, AUDIT_KEY_MAX_LIFE, AuditKeyId, generate_audit_key,
++};
++use sekisho_core::keys::{KeyState, effective_state};
++use serde_json::json;
++use sqlx::postgres::PgRow;
++use sqlx::{PgConnection, Row};
++use time::OffsetDateTime;
++use uuid::Uuid;
++
++use crate::audit::change::at;
++use crate::audit::record;
++use crate::error::{FieldError, bad_column, check, check_label};
++use crate::{Result, Store, StoreError};
++
++/// An audit key as it is kept, without its secret or the secret's hash.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct AuditKey {
++    pub id: AuditKeyId,
++    pub name: String,
++    /// The admin who made it.
++    pub created_by: Uuid,
++    pub created_at: OffsetDateTime,
++    pub expires_at: OffsetDateTime,
++    pub revoked_at: Option<OffsetDateTime>,
++}
++
++impl AuditKey {
++    /// Revoked before Expired before Active, and never another: who made it
++    /// doesn't matter to it.
++    pub fn state(&self, now: OffsetDateTime) -> KeyState {
++        effective_state(self.revoked_at, false, Some(self.expires_at), now)
++    }
++
++    /// The record of a change to this key. `key_id` is where the filter `key`
++    /// finds it.
++    fn event(&self, ctx: &AuditContext, name: &'static str, now: OffsetDateTime) -> AuditEvent {
++        ctx.event(name, Outcome::Success, now)
++            .with_target(Target {
++                kind: "audit_key",
++                id: Some(self.id.to_string()),
++                name: Some(self.name.clone()),
++            })
++            .with_details(json!({
++                "key_id": self.id.as_str(),
++                "expires_at": at(self.expires_at),
++            }))
++    }
++}
++
++/// Expands to the query of audit keys up to its filter.
++macro_rules! select_audit_keys {
++    () => {
++        "select id, name, secret_sha256, created_by, created_at, expires_at, revoked_at \
++         from audit_keys"
++    };
++}
++
++fn from_row(row: &PgRow) -> Result<AuditKey> {
++    let id: String = row.try_get("id")?;
++    Ok(AuditKey {
++        id: AuditKeyId::parse(&id).ok_or_else(|| bad_column("audit key id", &id))?,
++        name: row.try_get("name")?,
++        created_by: row.try_get("created_by")?,
++        created_at: row.try_get("created_at")?,
++        expires_at: row.try_get("expires_at")?,
++        revoked_at: row.try_get("revoked_at")?,
++    })
++}
++
++/// The keys `maker` made that are neither revoked nor expired at `now`, by
++/// name, then ID.
++pub(crate) async fn active_made_by(
++    conn: &mut PgConnection,
++    maker: &Uuid,
++    now: OffsetDateTime,
++) -> Result<Vec<AuditKey>> {
++    sqlx::query(concat!(
++        select_audit_keys!(),
++        " where created_by = $1 and revoked_at is null and expires_at > $2 order by name, id"
++    ))
++    .bind(maker)
++    .bind(now)
++    .fetch_all(conn)
++    .await?
++    .iter()
++    .map(from_row)
++    .collect()
++}
++
++impl Store {
++    /// Makes an audit key that ends at `expires_at`, or in 90 days. The token
++    /// is returned once, here.
++    ///
++    /// Validation on `name`, and on `expires_at` when it isn't in the future
++    /// or is past 365 days from now; Conflict for a maker disabled meanwhile.
++    pub async fn create_audit_key(
++        &self,
++        name: &str,
++        created_by: &Uuid,
++        expires_at: Option<OffsetDateTime>,
++        ctx: &AuditContext,
++    ) -> Result<(AuditKey, String)> {
++        let now = OffsetDateTime::now_utc();
++        let expires_at = expires_at.unwrap_or(now + AUDIT_KEY_LIFE);
++        let mut errors = Vec::new();
++        check_label(&mut errors, "name", name);
++        if expires_at <= now {
++            errors.push(FieldError::new("expires_at", "must be in the future"));
++        } else if expires_at > now + AUDIT_KEY_MAX_LIFE {
++            errors.push(FieldError::new(
++                "expires_at",
++                "an audit key lasts at most 365 days",
++            ));
++        }
++        check(errors)?;
++        let mut tx = self.pool.begin().await?;
++        // Offboarding locks this row too, for update: it lists this key, or
++        // this finds its maker disabled.
++        let disabled: bool =
++            sqlx::query_scalar("select disabled_at is not null from users where id = $1 for share")
++                .bind(created_by)
++                .fetch_optional(&mut *tx)
++                .await?
++                .ok_or(StoreError::NotFound)?;
++        if disabled {
++            return Err(StoreError::Conflict(
++                "a disabled person can't make an audit key".into(),
++            ));
++        }
++        let generated = generate_audit_key();
++        // Read back so timestamps carry the database's precision.
++        let row = sqlx::query(
++            "insert into audit_keys (id, name, secret_sha256, created_by, created_at, expires_at) \
++             values ($1, $2, $3, $4, $5, $6) \
++             returning id, name, created_by, created_at, expires_at, revoked_at",
++        )
++        .bind(generated.id.as_str())
++        .bind(name)
++        .bind(&generated.secret_sha256[..])
++        .bind(created_by)
++        .bind(now)
++        .bind(expires_at)
++        .fetch_one(&mut *tx)
++        .await?;
++        let key = from_row(&row)?;
++        record(&mut tx, &key.event(ctx, "audit_key.created", now)).await?;
++        tx.commit().await?;
++        Ok((key, generated.token))
++    }
++
++    /// Every audit key, revoked and expired ones too, newest first.
++    pub async fn list_audit_keys(&self) -> Result<Vec<AuditKey>> {
++        sqlx::query(concat!(
++            select_audit_keys!(),
++            " order by created_at desc, id"
++        ))
++        .fetch_all(&self.pool)
++        .await?
++        .iter()
++        .map(from_row)
++        .collect()
++    }
++
++    /// The key and its secret's SHA-256, whatever state it is in.
++    pub async fn find_audit_key(&self, id: &AuditKeyId) -> Result<Option<(AuditKey, [u8; 32])>> {
++        let row = sqlx::query(concat!(select_audit_keys!(), " where id = $1"))
++            .bind(id.as_str())
++            .fetch_optional(&self.pool)
++            .await?;
++        let Some(row) = row else {
++            return Ok(None);
++        };
++        let hash: Vec<u8> = row.try_get("secret_sha256")?;
++        let hash = hash
++            .try_into()
++            .map_err(|_| bad_column("audit key hash", id.as_str()))?;
++        Ok(Some((from_row(&row)?, hash)))
++    }
++
++    /// Revokes the key. Again, it changes and records nothing. NotFound for a
++    /// key that isn't there.
++    pub async fn revoke_audit_key(&self, id: &AuditKeyId, ctx: &AuditContext) -> Result<()> {
++        let now = OffsetDateTime::now_utc();
++        let mut tx = self.pool.begin().await?;
++        let row = sqlx::query(concat!(select_audit_keys!(), " where id = $1 for update"))
++            .bind(id.as_str())
++            .fetch_optional(&mut *tx)
++            .await?
++            .ok_or(StoreError::NotFound)?;
++        let key = from_row(&row)?;
++        if key.revoked_at.is_some() {
++            return Ok(());
++        }
++        sqlx::query("update audit_keys set revoked_at = $2 where id = $1")
++            .bind(id.as_str())
++            .bind(now)
++            .execute(&mut *tx)
++            .await?;
++        record(&mut tx, &key.event(ctx, "audit_key.revoked", now)).await?;
++        tx.commit().await?;
++        Ok(())
++    }
++}
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index 0eaf942..bede6b7 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -7,6 +7,7 @@ pub mod address;
+ mod agent_keys;
+ mod agents;
+ pub mod audit;
++mod audit_keys;
+ mod budgets;
+ mod catalog;
+ mod consents;
+@@ -46,6 +47,7 @@ use crate::audit::query::{AUDIT_DELAY, HeldBack};
+ 
+ pub use agents::Agent;
+ pub use audit::RetentionReport;
++pub use audit_keys::AuditKey;
+ pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
+ pub use catalog::{
+     Applied, Entry, EntryKey, FileMeta, FoundEntry, GitMode, GitModeSettings, NewSource,
+@@ -85,7 +87,9 @@ pub use signing_keys::{KEY_LEAD, KEY_ROTATION, KEY_TAIL};
+ pub use tool_grants::{
+     Decided, Grant, GrantRef, GrantState, ProbeTarget, ProbedTool, ProbedTools, ToolAccess, ToolDef,
+ };
+-pub use users::{AdminVia, Confirmation, LOCAL_CONNECTOR, SignIn, SignInOutcome, User, UserAccess};
++pub use users::{
++    AdminVia, Confirmation, LOCAL_CONNECTOR, SignIn, SignInOutcome, User, UserAccess, UserChange,
++};
+ 
+ pub type Result<T, E = StoreError> = std::result::Result<T, E>;
+ 
+diff --git a/crates/sekisho-store/src/offboarding.rs b/crates/sekisho-store/src/offboarding.rs
+index e08bbf4..ace1bdb 100644
+--- a/crates/sekisho-store/src/offboarding.rs
++++ b/crates/sekisho-store/src/offboarding.rs
+@@ -20,6 +20,7 @@ use sekisho_core::agents::AgentLevel;
+ use crate::agents::grants_by_agent;
+ use crate::audit::change::{HandedOverRecord, change_event, entry_path, who};
+ use crate::audit::record_many;
++use crate::audit_keys::{AuditKey, active_made_by};
+ use crate::catalog::{EntryKey, entry_kind, entry_name, source_name};
+ use crate::error::{FieldError, bad_column};
+ use crate::keys::about_keys;
+@@ -53,6 +54,9 @@ pub struct Offboarded {
+     /// They turned Git mode on: environments it creates from now on are
+     /// the new owner's.
+     pub handed_over_git_mode: bool,
++    /// The audit keys they made that still work (D383), by name, then ID.
++    /// They are left alone, for an admin to replace.
++    pub audit_keys_made: Vec<AuditKey>,
+ }
+ 
+ /// Who is left to Run and Manage an agent once the person who left is gone.
+@@ -227,6 +231,7 @@ impl Store {
+         .bind(now)
+         .fetch_all(&mut *tx)
+         .await?;
++        let audit_keys_made = active_made_by(&mut tx, user, now).await?;
+         let mut handed: Vec<String> = match new_owner {
+             Some(n) => {
+                 sqlx::query_scalar(
+@@ -314,6 +319,7 @@ impl Store {
+                 "sources": sources.len(),
+                 "revoked_keys": revoked.len(),
+                 "revoked_agent_keys": agent_keys.len(),
++                "audit_keys_made": audit_keys_made.len(),
+                 "ended_sessions": ended_sessions,
+             }));
+             events.push(event);
+@@ -354,6 +360,7 @@ impl Store {
+                 Vec::new()
+             },
+             handed_over_git_mode: new_owner.is_some() && git_mode,
++            audit_keys_made,
+         })
+     }
+ }
+diff --git a/crates/sekisho-store/src/users.rs b/crates/sekisho-store/src/users.rs
+index 6d6891e..cdec23d 100644
+--- a/crates/sekisho-store/src/users.rs
++++ b/crates/sekisho-store/src/users.rs
+@@ -44,6 +44,8 @@ pub struct User {
+     pub local_dex_user_id: Option<String>,
+     /// Marked as an admin. Admin groups are applied by the server.
+     pub admin: bool,
++    /// Marked as an auditor (D382). Auditor groups are applied by the server.
++    pub auditor: bool,
+     /// The identity provider's groups at the latest sign-in, each named
+     /// `<connector>/<group>` ([`idp_group`]).
+     pub idp_groups: Vec<String>,
+@@ -106,6 +108,14 @@ impl AdminVia {
+     }
+ }
+ 
++/// What [`Store::update_user`] sets; `None` leaves one as it is.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct UserChange {
++    pub admin: Option<bool>,
++    pub auditor: Option<bool>,
++    pub disabled: Option<bool>,
++}
++
+ /// Who Dex says signed in.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct SignIn {
+@@ -164,7 +174,7 @@ pub struct UserAccess {
+ macro_rules! select_users {
+     () => {
+         "select u.id, u.email, u.name, u.local, u.kind = 'agent' as agent, \
+-         u.local_dex_user_id, u.admin, u.idp_groups, u.dex_subject, u.dex_connector, \
++         u.local_dex_user_id, u.admin, u.auditor, u.idp_groups, u.dex_subject, u.dex_connector, \
+          u.disabled_at, u.idp_refused_at, u.last_sign_in_at, u.created_at, \
+          coalesce(array_agg(g.name order by g.name) \
+          filter (where g.id is not null), '{}') as groups \
+@@ -188,6 +198,7 @@ fn from_row(row: &PgRow) -> Result<User> {
+         agent: row.try_get("agent")?,
+         local_dex_user_id: row.try_get("local_dex_user_id")?,
+         admin: row.try_get("admin")?,
++        auditor: row.try_get("auditor")?,
+         idp_groups: row.try_get("idp_groups")?,
+         groups,
+         dex_subject: row.try_get("dex_subject")?,
+@@ -341,16 +352,17 @@ async fn record_identity(
+     Ok(())
+ }
+ 
+-/// Marks or unmarks the user as an admin, disables or enables them, or both,
+-/// on `conn`, and records what of it is a change.
++/// Makes `change` to the user on `conn` and records what of it is one, each
++/// mark and the disabling apart. `via` is how the admin mark came; the
++/// auditor's comes only through the API.
+ ///
+ /// Locks the user's row first, then what disabling ends: their sessions,
+ /// their unused setup links and their connected accounts.
+ async fn change_user(
+     conn: &mut PgConnection,
+     id: &Uuid,
+-    admin: Option<(bool, AdminVia)>,
+-    disabled: Option<bool>,
++    change: UserChange,
++    via: AdminVia,
+     now: OffsetDateTime,
+     ctx: &AuditContext,
+ ) -> Result<()> {
+@@ -362,7 +374,7 @@ async fn change_user(
+     let user = read_user(conn, id).await?;
+     let target = Who::from(&user).target();
+     let mut state = PersonRecord::from(&user);
+-    if let Some((admin, via)) = admin {
++    if let Some(admin) = change.admin {
+         if admin && user.agent {
+             return Err(StoreError::Validation(vec![agent_cannot(
+                 "admin",
+@@ -387,7 +399,31 @@ async fn change_user(
+             record(conn, &event).await?;
+         }
+     }
+-    if let Some(disabled) = disabled {
++    if let Some(auditor) = change.auditor {
++        if auditor && user.agent {
++            return Err(StoreError::Validation(vec![agent_cannot(
++                "auditor",
++                "be an auditor",
++            )]));
++        }
++        if auditor != user.auditor {
++            sqlx::query("update users set auditor = $2 where id = $1")
++                .bind(id)
++                .bind(auditor)
++                .execute(&mut *conn)
++                .await?;
++            let before = state.clone();
++            state.auditor = auditor;
++            let name = if auditor {
++                "user.auditor_granted"
++            } else {
++                "user.auditor_revoked"
++            };
++            let event = change_event(ctx, name, target.clone(), Some(&before), Some(&state), now);
++            record(conn, &event).await?;
++        }
++    }
++    if let Some(disabled) = change.disabled {
+         if disabled != user.disabled_at.is_some() {
+             sqlx::query("update users set disabled_at = $2 where id = $1")
+                 .bind(id)
+@@ -420,6 +456,14 @@ async fn change_user(
+     notify(conn, ChangeKind::Users).await
+ }
+ 
++/// Disabling, or enabling, alone.
++fn set_disabled(disabled: bool) -> UserChange {
++    UserChange {
++        disabled: Some(disabled),
++        ..UserChange::default()
++    }
++}
++
+ /// `yes` for disabling, `no` for enabling.
+ pub(crate) fn disabling(disabled: bool, yes: &'static str, no: &'static str) -> &'static str {
+     if disabled { yes } else { no }
+@@ -642,20 +686,18 @@ impl Store {
+         .collect()
+     }
+ 
+-    /// Changes the admin mark, disabling, or both, in one transaction; `None`
+-    /// leaves one as it is. Validation on `admin` for an agent, and then
++    /// Changes the admin mark, the auditor mark and disabling in one
++    /// transaction. Validation on `admin` or `auditor` for an agent, and then
+     /// nothing is changed.
+     pub async fn update_user(
+         &self,
+         id: &Uuid,
+-        admin: Option<bool>,
+-        disabled: Option<bool>,
++        change: UserChange,
+         now: OffsetDateTime,
+         ctx: &AuditContext,
+     ) -> Result<()> {
+         let mut tx = self.pool.begin().await?;
+-        let admin = admin.map(|admin| (admin, AdminVia::Api));
+-        change_user(&mut tx, id, admin, disabled, now, ctx).await?;
++        change_user(&mut tx, id, change, AdminVia::Api, now, ctx).await?;
+         tx.commit().await?;
+         Ok(())
+     }
+@@ -671,7 +713,11 @@ impl Store {
+     ) -> Result<()> {
+         let now = OffsetDateTime::now_utc();
+         let mut tx = self.pool.begin().await?;
+-        change_user(&mut tx, id, Some((admin, via)), None, now, ctx).await?;
++        let change = UserChange {
++            admin: Some(admin),
++            ..UserChange::default()
++        };
++        change_user(&mut tx, id, change, via, now, ctx).await?;
+         tx.commit().await?;
+         Ok(())
+     }
+@@ -685,10 +731,7 @@ impl Store {
+         now: OffsetDateTime,
+         ctx: &AuditContext,
+     ) -> Result<()> {
+-        let mut tx = self.pool.begin().await?;
+-        change_user(&mut tx, id, None, Some(disabled), now, ctx).await?;
+-        tx.commit().await?;
+-        Ok(())
++        self.update_user(id, set_disabled(disabled), now, ctx).await
+     }
+ 
+     /// Makes a local account: its email trimmed and lowercased, and a new Dex
+@@ -780,7 +823,7 @@ impl Store {
+             now,
+         );
+         record(&mut tx, &event).await?;
+-        change_user(&mut tx, user, None, Some(true), now, ctx).await?;
++        change_user(&mut tx, user, set_disabled(true), AdminVia::Api, now, ctx).await?;
+         tx.commit().await?;
+         Ok(())
+     }
+diff --git a/crates/sekisho-testkit/src/audit.rs b/crates/sekisho-testkit/src/audit.rs
+index 5365695..0156821 100644
+--- a/crates/sekisho-testkit/src/audit.rs
++++ b/crates/sekisho-testkit/src/audit.rs
+@@ -108,6 +108,7 @@ const CHANGES: &[&str] = &[
+     "group.",
+     "local_account.",
+     "key.",
++    "audit_key.",
+     "agent.",
+     "agent_access.",
+     "agent_key.",
+diff --git a/docs/README.md b/docs/README.md
+index 1e6ccd4..2c1587d 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -45,8 +45,10 @@ starting read-only and growing by an owner's approval, a key limited to some
+ models, servers and tools, acting as an agent with `--as`, and tokens signed
+ with ES384 (a forged one refused). So is reading and exporting the audit: an
+ admin and a person reading that person's key, calls and refusal, a pull that
+-goes on where it was, and `sekisho audit export` in both formats. Not proven
+-end to end: a provider *negotiating* the hybrid post-quantum key exchange (a
++goes on where it was, and `sekisho audit export` in both formats; an auditor
++exporting another person's calls; and an audit key reading them, refused by the
++gateway on the model, MCP and A2A routes, and refused on the audit's once it is
++revoked. Not proven end to end: a provider *negotiating* the hybrid post-quantum key exchange (a
+ test sees the gateway offer it first, but the mock doesn't speak it and no real provider was
+ tried); MCP tasks on a server limited to some tools (proven by a render
+ test only); an EdDSA token from before the upgrade verifying through the
+@@ -71,8 +73,9 @@ refusals](audit.md), read from a running stack's database only
+ for a revoked key and another environment's key on the model route and a
+ scope beyond its cap (the
+ rest inside Sekisho's tests); most filters of [reading and
+-exporting](audit.md#reading-and-exporting) the records, and an export that is
+-cut (each proven inside Sekisho only); a [log
++exporting](audit.md#reading-and-exporting) the records, an export that is
++cut, an auditor by a group, and an audit key that expires or is replaced (each
++proven inside Sekisho only); a [log
+ level](running.md#logs) set by an admin, the [deletion of old
+ records](audit.md#how-long-records-are-kept) and the [legal
+ hold](audit.md#legal-hold) (each proven inside Sekisho only); and
+@@ -93,7 +96,7 @@ documentation.
+ | Page | What it covers |
+ |---|---|
+ | [Running Sekisho](running.md) | The `sekisho` binary's commands, its settings, and what it needs from PostgreSQL, Dex and agentgateway |
+-| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, what is kept of model, MCP and agent calls, who can read it, exporting it and fetching it into a SIEM, how long all of it is kept, and the legal hold |
++| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, what is kept of model, MCP and agent calls, who can read it, audit keys for programs, exporting it and fetching it into a SIEM, how long all of it is kept, and the legal hold |
+ | [The API](api.md) | Who may call what, JSON conventions, error answers, and every route |
+ | [Providers and models](providers-and-models.md) | Model providers, their credentials, OpenAI-compatible hosts and presets, models and their prices |
+ | [Environments and keys](environments-and-keys.md) | Environments, who may use them, their catalog entries and toolkits, default models, labels, YAML, what machines read to install one, and environment keys |
+@@ -104,12 +107,12 @@ documentation.
+ | [A2A agents](a2a-agents.md) | Calling A2A agents through an environment: routes and served cards, what may be asked, whose tasks are whose, agent credentials and the caller token |
+ | [Catalogs](catalogs.md) | Catalog sources (MCP servers, A2A agents, skills, plugins, prompts, instructions and toolkits), syncs, entries, owners, quarantine, registry credentials and importing Obot catalogs |
+ | [The `sekisho` CLI](cli.md) | Installing it, the tool versions tested end to end, signing in with `sekisho login`, where tokens are kept on each system, `sekisho token` and `logout`, `env list`, `keys` and `agents`, installing an environment with `sekisho use` and `uninstall` (what each of the eight coding tools gets), starting a tool with `sekisho run`, `sekisho mcp`, `sekisho status`, `sekisho check`, exporting the audit, `SEKISHO_URL` and `SEKISHO_KEY`, exit codes |
+-| [People and sign-in](people-and-sign-in.md) | Signing in, tokens, a token for one MCP endpoint, the first admin, local accounts, identity providers, groups, admins and offboarding |
++| [People and sign-in](people-and-sign-in.md) | Signing in, tokens, a token for one MCP endpoint, the first admin, local accounts, identity providers, groups, admins, auditors and offboarding |
+ | [Testing on Linux](testing-on-linux.md) | `make check`: building Sekisho and running every test, the images and the end-to-end suite on a Linux machine |
+ | [Testing on Linux by hand](testing-on-linux-by-hand.md) | The same checks as commands to run one at a time, with a results checklist |
+ | [Testing on WSL 2](testing-on-wsl.md) | Running the Linux checks on Windows, in a WSL 2 distribution with Docker Desktop |
+ 
+ Sekisho runs [agentgateway](https://github.com/agentgateway/agentgateway),
+-[with three fixes of its own](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1), in front of the model providers, and
++[with four fixes of its own](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1), in front of the model providers, and
+ answers its checks. People
+ sign in through [Dex](https://github.com/dexidp/dex), which Sekisho manages.
+diff --git a/docs/agents.md b/docs/agents.md
+index e855231..b13628c 100644
+--- a/docs/agents.md
++++ b/docs/agents.md
+@@ -26,8 +26,9 @@ wants to make a key needs Run as well. They are given as follows.
+ - A manager gives and takes Run and Manage, to a person or a group. Someone
+   who holds only Run can't give Run to anyone else.
+ - An agent holds no level: giving one to an agent is refused (422 on `user`).
+-- An agent can't be put in a group named in `SEKISHO_ADMIN_GROUPS`; the
+-  groups route answers 422 on `user`. No agent is an admin.
++- An agent can't be put in a group named in `SEKISHO_ADMIN_GROUPS` or
++  `SEKISHO_AUDITOR_GROUPS`; the groups route answers 422 on `user`. No agent is
++  an admin or an auditor.
+ 
+ A person who holds no level on an agent, and isn't an admin, gets the
+ answer for an agent that doesn't exist (404, the same body), whatever they
+@@ -316,8 +317,8 @@ A failed probe (`tool_probe.failed`) is an [audit record](audit.md#what-is-recor
+ too, naming the server, with one word for why; the server's log says more in a
+ warning.
+ 
+-Running or managing an agent doesn't show its records. An admin [reads
+-them](audit.md#who-reads-what) with `actor=` and the agent's ID; anyone else
++Running or managing an agent doesn't show its records. An admin or an auditor
++[reads them](audit.md#who-reads-what) with `actor=` and the agent's ID; anyone else
+ reads those of what the agent did on their behalf.
+ 
+ ## On the command line
+diff --git a/docs/api.md b/docs/api.md
+index b9c5f28..9748c54 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -6,15 +6,23 @@ yet, so these pages show it with `curl`.
+ 
+ ## Who may call it
+ 
+-Every call needs a session token, `Authorization: Bearer <token>`, which
+-you get by [signing in](people-and-sign-in.md#signing-in). Environment keys
+-(`sek_…`) work on the gateway and on the four routes machines read (an
+-environment's delivery document and its files, spend, and reference
+-checks), never elsewhere on the API.
++A call needs a session token, `Authorization: Bearer <token>`, which
++you get by [signing in](people-and-sign-in.md#signing-in). Two kinds of key work
++on a few routes, sent the same way, and never elsewhere on the API:
++
++- Environment keys (`sek_…`) work on the gateway and on the four routes machines
++  read (an environment's delivery document and its files, spend, and reference
++  checks).
++- [Audit keys](audit.md#audit-keys) (`sekaudit_…`) work on the three routes
++  `GET /api/v1/audit/…`, and not on the gateway.
++
++Who may call what:
+ 
+ - `/api/v1/me…` is for anyone signed in.
+ - `GET /api/v1/audit/…` is for anyone signed in, who gets [what they may
+-  read](audit.md#who-reads-what): an admin everything, anyone else their own.
++  read](audit.md#who-reads-what): an admin or an
++  [auditor](people-and-sign-in.md#admins-and-auditors) everything, anyone else
++  their own. It is also for active audit keys, which read everything.
+ - The four routes machines read are for anyone signed in and for active
+   environment keys; a key reads only its own environment. A key that is
+   revoked, expired or suspended, or whose owner may no longer use its
+@@ -24,7 +32,7 @@ checks), never elsewhere on the API.
+   on the agent, or is an admin; anyone else gets the answer for an agent
+   that doesn't exist.
+ - Everything else is for admins: people marked as an admin, and members of
+-  the groups in `SEKISHO_ADMIN_GROUPS`. Anyone else gets 403.
++  the groups in `SEKISHO_ADMIN_GROUPS`. Anyone else gets 403, an auditor too.
+ 
+ A token made for one MCP endpoint, by a coding tool's
+ [sign-in](mcp.md#signing-in) or by
+@@ -35,8 +43,8 @@ works only on that endpoint: the API answers it with 401. So does a
+ and MCP routes alone.
+ 
+ The person, or the key, is read from the database on every call, so
+-disabling someone, removing their admin mark or revoking a key applies to
+-their next call.
++disabling someone, removing their admin or auditor mark or revoking a key
++applies to the next call.
+ 
+ ```bash
+ TOKEN=...   # an access token from /oauth/token
+@@ -59,7 +67,8 @@ curl -s -H "Authorization: Bearer $TOKEN" https://sekisho.example.com/api/v1/me
+   symbol.
+ - Model prices are dollars per 1,000,000 tokens.
+ - Times are RFC 3339 in UTC, such as `"2026-12-01T00:00:00Z"`.
+-- IDs are UUIDs, except environment keys' (12 characters).
++- IDs are UUIDs, except those of environment keys and audit keys (12
++  characters).
+ - Secrets you send (provider credentials, connector settings, catalog
+   sources' tokens, registry passwords) are never answered back, and never
+   written to the log.
+@@ -77,8 +86,8 @@ Every error is JSON with an `error` code and a `message` for people:
+ |---|---|---|
+ | 400 | `bad_request` | The body isn't JSON, misses a required field, or has one the route doesn't know; on the audit's routes, a parameter that is unknown, given twice, empty or of the wrong type |
+ | 400 | `invalid_cursor` | A `cursor` of the audit that isn't one, or is another query's: start again without it |
+-| 401 | `unauthorized` | No session token (or, where a key may call, no active key), or one that isn't valid; the answer has `WWW-Authenticate: Bearer realm="sekisho"` |
+-| 403 | `forbidden` | Not an admin, on an admin route or asking for someone else's audit records |
++| 401 | `unauthorized` | No session token (or, where a key may call, no active key), or one that isn't valid; also an environment key or an audit key on a route it isn't for; the answer has `WWW-Authenticate: Bearer realm="sekisho"` |
++| 403 | `forbidden` | Not an admin, on an admin route; or neither an admin nor an auditor, asking for someone else's audit records |
+ | 404 | `not_found` | No such thing, or a name that can't be one |
+ | 409 | `conflict` | It already exists, or it can't change that way (the message says why) |
+ | 409 | `in_use` | It can't be deleted while something uses it; the message names what |
+@@ -90,7 +99,7 @@ Every error is JSON with an `error` code and a `message` for people:
+ 
+ | Method and path | What it does | Page |
+ |---|---|---|
+-| `GET /api/v1/me` | Who you are: your ID, email, name, groups and whether you're an admin | [People](people-and-sign-in.md#you) |
++| `GET /api/v1/me` | Who you are: your ID, email, name, groups and whether you're an admin or an auditor | [People](people-and-sign-in.md#you) |
+ | `GET`, `POST /api/v1/me/connections` | Your connections to MCP servers; get a one-time link to make one | [Connecting](mcp.md#connecting-your-accounts) |
+ | `DELETE /api/v1/me/connections/{id}` | Remove one: `{"revoked"}` | [Connecting](mcp.md#connecting-your-accounts) |
+ | `GET /api/v1/me/agents` | The agents you hold a level on, with your levels | [Agents](agents.md#the-routes) |
+@@ -128,7 +137,7 @@ Every error is JSON with an `error` code and a `message` for people:
+ | `GET`, `POST /api/v1/budgets` | List or add budgets | [Budgets](budgets-and-spend.md) |
+ | `DELETE /api/v1/budgets/{id}` | Delete a budget | [Budgets](budgets-and-spend.md) |
+ | `GET /api/v1/budgets/{id}/status` | Spend in the current window | [Budgets](budgets-and-spend.md#how-much-is-left) |
+-| `GET /api/v1/users`, `GET`, `PATCH /api/v1/users/{id}` | People; mark admins, disable or enable | [People](people-and-sign-in.md#people) |
++| `GET /api/v1/users`, `GET`, `PATCH /api/v1/users/{id}` | People; mark admins and auditors, disable or enable | [People](people-and-sign-in.md#people) |
+ | `POST /api/v1/users/{id}/offboard` | Offboard someone in one step | [Offboarding](people-and-sign-in.md#offboarding) |
+ | `GET`, `POST /api/v1/groups`, `DELETE /api/v1/groups/{name}` | Sekisho's groups | [Groups](people-and-sign-in.md#groups) |
+ | `PUT`, `DELETE /api/v1/groups/{name}/members/{user}` | Add or remove a member | [Groups](people-and-sign-in.md#groups) |
+@@ -156,6 +165,8 @@ Every error is JSON with an `error` code and a `message` for people:
+ | `GET /api/v1/audit/events` | What was refused, who signed in and what was changed, in pages or as a file | [Reading and exporting](audit.md#reading-and-exporting) |
+ | `GET /api/v1/audit/calls` | The same for model, MCP and agent calls | [Reading and exporting](audit.md#reading-and-exporting) |
+ | `GET /api/v1/audit/calls/{request_id}` | The calls and events of one request | [Reading and exporting](audit.md#reading-and-exporting) |
++| `GET`, `POST /api/v1/audit-keys` | The keys programs read the audit with; make one | [Audit keys](audit.md#audit-keys) |
++| `POST /api/v1/audit-keys/{id}/revoke` | Revoke one | [Audit keys](audit.md#audit-keys) |
+ | `GET`, `PUT /api/v1/audit-retention` | How long audit records, calls and daily totals are kept | [How long records are kept](audit.md#how-long-records-are-kept) |
+ | `GET`, `PUT /api/v1/legal-hold` | The hold that stops the deletion of old records | [Legal hold](audit.md#legal-hold) |
+ | `GET`, `PUT /api/v1/mcp-settings` | How MCP clients may register | [MCP settings](mcp.md#settings) |
+diff --git a/docs/audit.md b/docs/audit.md
+index 86a816e..d7116c2 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -32,7 +32,7 @@ whole month.
+ | `mcp.scope_beyond_cap` | A call to an MCP server needs more than its [scope cap](mcp.md#scope-caps) allows | `scope_beyond_cap` |
+ | `agent.call_ended` | A call to an agent that was let through ends ([MCP and agent calls](#mcp-and-agent-calls)) | |
+ | `tool_probe.failed` | A [probe](agents.md#what-an-agent-may-call) of an MCP server's tools fails. It names the server, and one word says why: `sign_in`, `unreachable`, `too_many_pages`, `too_many_tools`, `unreadable`, `invalid_header`, `not_kept` or `entry_unreadable` | |
+-| `audit.viewed` | An admin [reads records](#who-reads-what) that aren't their own, with what they asked for | |
++| `audit.viewed` | An admin, an auditor or an [audit key](#audit-keys) [reads records](#who-reads-what), with what they asked for; not when a person reads only their own | |
+ | `audit.exported` | An [export](#exports) ends, with what was asked for, how much was sent and its SHA-256 | |
+ | `audit.started` | A `serve` replica starts, with its version and an ID for this run | |
+ | `audit.records_lost` | Records were lost ([below](#when-records-are-lost)), with how many | |
+@@ -149,8 +149,8 @@ and its tokens. Disabling or offboarding the person does remove them.
+ 
+ ## Changes
+ 
+-A change to a person, a group, a key, an agent, a budget or how people sign in
+-is a record, whoever made it: an admin, someone who holds Manage on an agent,
++A change to a person, a group, a key, an audit key, an agent, a budget or how
++people sign in is a record, whoever made it: an admin, someone who holds Manage on an agent,
+ or a person with their own keys. So is a change to
+ [a provider, a model, an environment, a catalog or a
+ setting](#providers-environments-catalogs-and-settings), whether an admin made
+@@ -159,9 +159,10 @@ it or a catalog sync.
+ | Event | Recorded when | What `details` holds |
+ |---|---|---|
+ | `user.admin_granted`, `user.admin_revoked` | A person gets or loses the admin mark | `via`: `api`, `setup` (the [first admin](people-and-sign-in.md#the-first-admin)) or `setup_link` (a link from `sekisho admin-link`) |
++| `user.auditor_granted`, `user.auditor_revoked` | A person gets or loses the [auditor mark](people-and-sign-in.md#admins-and-auditors) | |
+ | `user.disabled`, `user.enabled` | A person is disabled or enabled | |
+ | `user.updated` | The identity provider sends other groups or another email than Sekisho has, at a sign-in or when Sekisho checks a session. The first sign-in is recorded if it brings groups | The groups added and removed |
+-| `user.offboarded` | A person is [offboarded](people-and-sign-in.md#offboarding) | The new owner, and how many environments, entries, sources, keys and sessions it touched. `after` lists what was handed over |
++| `user.offboarded` | A person is [offboarded](people-and-sign-in.md#offboarding) | The new owner, how many environments, entries, sources, keys and sessions it touched, and how many active [audit keys](#audit-keys) they had made (`audit_keys_made`), which go on. `after` lists what was handed over |
+ | `group.created`, `group.deleted` | A Sekisho group is made or deleted | |
+ | `group.members_changed` | Someone joins or leaves a group; one record per person. Deleting a group records each member it had | The group, and `joined` or `left` |
+ | `local_account.created` | A local account is made: by an admin, by `sekisho admin-link` or as the first admin | |
+@@ -170,6 +171,7 @@ it or a catalog sync.
+ | `local_account.admin_link_created` | `sekisho admin-link` makes a link | When the link expires |
+ | `local_account.deleted` | An admin deletes a local account's password. `user.disabled` is there too, unless the person was disabled already | |
+ | `key.created`, `key.suspended`, `key.resumed`, `key.revoked` | A person's [key](environments-and-keys.md) changes. Offboarding records each key it revokes, with the reason `offboarded` | The key's ID and name; whether it may use personal connections; for a suspension, whether an admin made it |
++| `audit_key.created`, `audit_key.revoked` | An admin makes or revokes an [audit key](#audit-keys) | The key's ID, and when it expires |
+ | `agent.created`, `agent.updated`, `agent.disabled`, `agent.enabled`, `agent.linked`, `agent.unlinked` | An [agent](agents.md) changes: its description, or the A2A entry that is its address | |
+ | `agent_access.granted`, `agent_access.taken` | A person or a group gets or loses a level on an agent | The level, and the person or group |
+ | `agent_key.created`, `agent_key.suspended`, `agent_key.resumed`, `agent_key.revoked`, `agent_key.rotated` | An agent's key changes. A rotation is one record | As for a person's key, with the person who made it. For a rotation, also the key replaced, who made that one and when it ends |
+@@ -189,6 +191,8 @@ whom or what the change is about:
+   when an admin revokes someone's key, the actor is the admin and the target is
+   the key's owner. The key is in `details`, and the record's environment is the
+   key's.
++- For an audit key: the key itself (`audit_key`), with its name. It is nobody's,
++  so whoever made it is only the actor.
+ - For an agent, its levels, its keys and its grants, or an agent joining or
+   leaving a group: the agent.
+ - For a group made or deleted, a budget, a connector or a signing key: itself.
+@@ -199,7 +203,7 @@ whom or what the change is about:
+ 
+ **Before and after.** `before` and `after` hold what the change is about as it
+ was and as it is: what was made has only `after`, what is gone only `before`.
+-They hold what decides access, such as a person's admin mark and their identity
++They hold what decides access, such as a person's admin and auditor marks and their identity
+ provider's groups, a key's expiry and [limits](environments-and-keys.md#narrower-keys),
+ or a budget's limit and window. They never hold a password, a key's secret or
+ its hash, a link, a client secret or any of a connector's `config`, and they
+@@ -304,11 +308,13 @@ own, described below.
+   for](#when-records-are-lost)).
+ - Who: a person or an agent, with their ID and their name or email as they
+   were, and who was behind an agent (the person acting as it, or its key's
+-  creator). Otherwise `anonymous`: a token that doesn't verify names nobody,
++  creator). An [audit key](#audit-keys) acts for nobody: the record has its
++  name and no ID, and which key it was is the credential. Otherwise
++  `anonymous`: a token that doesn't verify names nobody,
+   and only its `kid` is kept. An agent key's secret presented wrongly names
+   nobody either.
+-- The credential's kind and public ID: a key's ID, a session's ID or a
+-  token's ID. A key ID Sekisho never issued is not kept.
++- The credential's kind and public ID: a key's or an audit key's ID, a
++  session's ID or a token's ID. A key ID Sekisho never issued is not kept.
+ - The environment asked for, if one has that name.
+ - The client's address, behind the
+   [proxies you trust](running.md#settings), the `User-Agent`, the coding tool
+@@ -370,9 +376,10 @@ merge across machines: one person's calls from several machines with one
+ credential are one record. An `mcp.scope_beyond_cap` record without a
+ credential counts all the calls that name the same person or agent.
+ 
+-An admin's reads of the audit (`audit.viewed`) are counted the same way, though
+-they aren't refusals: those of one admin that ask for the same, with the same
+-filter.
++Reads of the audit by an admin, an auditor or an audit key (`audit.viewed`) are
++counted the same way, though they aren't refusals: those of one person or one
++key that ask for the same, with the same filter. Two audit keys with the same
++name are counted apart.
+ 
+ This is per `serve` replica, and in memory: a record is written when its
+ minute ends, or when Sekisho stops.
+@@ -530,7 +537,8 @@ Sekisho's.
+ ## Reading and exporting
+ 
+ Three routes read the records. They are for anyone signed in, with a session
+-token; an environment key, an agent's key and a token for the gateway get 401.
++token, and for a program with an [audit key](#audit-keys). An environment key, an
++agent's key and a token for the gateway get 401.
+ 
+ | Route | What it answers |
+ |---|---|
+@@ -562,7 +570,7 @@ Every filter you give must match, exactly and case included.
+ | `actor`: the ID of the person or agent who acted | yes | yes | yes | yes |
+ | `on_behalf_of`: the ID of the person behind an agent | yes | yes | yes | yes |
+ | `environment`: its ID, or its name as it was | yes | yes | yes | yes |
+-| `credential`: the ID of the key, session or token used | yes | yes | yes | a key's only |
++| `credential`: the ID of the key, audit key, session or token used | yes | yes | yes | a key's only |
+ | `request_id` | yes | yes | yes | yes |
+ | `coding_tool`, such as `claude-code` | yes | yes | yes | yes |
+ | `event`: a name, or the start of names up to a dot, such as `key.` | yes | | | |
+@@ -581,7 +589,9 @@ about the new key; `replaces` in its details is the old one's ID.
+ 
+ ### Who reads what
+ 
+-- **An admin** reads everything.
++- **An admin** and [**an auditor**](people-and-sign-in.md#admins-and-auditors)
++  read everything. An auditor can do nothing else that others can't.
++- **An [audit key](#audit-keys)** reads everything too, for a program.
+ - **Anyone else** reads what they did, what was done on their behalf by an
+   agent, and the events that are about them, such as an admin revoking their
+   key. `actor`, `on_behalf_of` and `target=person:` then take their own ID
+@@ -595,14 +605,54 @@ about the new key; `replaces` in its details is the old one's ID.
+ - Managing or running an agent doesn't show its records, only those of what it
+   did on your behalf.
+ 
+-**Reading is recorded too.** Each page an admin reads leaves `audit.viewed`,
+-unless the filter names the admin's own ID as `actor`, `on_behalf_of` or
+-`target`. Its `details` have the `route`, the `order`, the `kind` and the
++**Reading is recorded too.** Each page that an admin, an auditor or an audit key
++reads leaves `audit.viewed`, unless the filter names the reader's own ID as
++`actor`, `on_behalf_of` or `target`; a key has none, so each of its reads is
++recorded. Its `details` have the `route`, the `order`, the `kind` and the
+ `filter` as it was given with its times, or the `request_id`. A page asked for
+ by its cursor, without `from`, has the cursor's times there. The same read
+ within 60 seconds is one record with a `count`, and so are its further pages if
+-they are asked for with the same filter and times. The people whose records an
+-admin reads aren't told: the record names nobody as its target.
++they are asked for with the same filter and times. The people whose records are
++read aren't told: the record names nobody as its target.
++
++### Audit keys
++
++An audit key lets a program read the audit without a person: a SIEM's
++collector, for one. It reads everyone's records, on the three routes above and
++nowhere else. Only admins make, list and revoke them.
++
++```bash
++umask 077
++curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
++  https://sekisho.example.com/api/v1/audit-keys -d '{"name": "siem"}' |
++  jq -r .token > audit-key
++```
++
++| Call | What it does |
++|---|---|
++| `POST /api/v1/audit-keys` with `{"name": "siem"}` | Make one. The answer has its `token`, which is never shown again. It lasts 90 days, or until the `expires_at` you give, at most 365 days away |
++| `GET /api/v1/audit-keys` | Every key, newest first: `id`, `name`, `state` (`active`, `expired` or `revoked`), `created_by`, `created_by_email`, `created_at`, `expires_at` and `revoked_at` |
++| `POST /api/v1/audit-keys/{id}/revoke` | End it for good, at once. Again, it changes nothing |
++
++- **Send it** as `Authorization: Bearer`. A key that is revoked, expired or
++  wrong gets 401 at its next request. An export it is running is cut before the
++  next 1,000 records.
++- **It opens nothing else.** Any other route of the API answers it with 401, and
++  so does the gateway. The refusal on the API has the key's ID as its
++  credential, so if someone tries out a leaked key there, you see which one to
++  revoke; the gateway's refusal doesn't name it.
++- **What it read** is on the record: filter `audit.viewed` and `audit.exported`
++  with `credential=` and the key's ID. `key=` and the ID show when it was made
++  and revoked, and by whom.
++- **To replace one,** make another, which may have the same name, give it to the
++  program, and then revoke the old one. The program's cursor works with the new
++  key, so it misses nothing. Nothing warns you before a key expires: put its
++  `expires_at` in a calendar.
++- **It outlives whoever made it,** so that a SIEM doesn't stop unnoticed when an
++  admin leaves. [Offboarding](people-and-sign-in.md#offboarding) names the
++  active ones they made in `audit_keys_made`. They may have kept the token, so
++  replace each of those keys.
++- **Secret scanners** can look for `sekaudit_[a-z2-7]{12}_[A-Za-z0-9_-]{43}`.
+ 
+ ### Exports
+ 
+@@ -624,8 +674,9 @@ sekisho audit export events --from 2026-12-01T00:00:00Z \
+   `cursor` and `order` don't go with it.
+ - **A file that was cut never looks whole:** the connection breaks, and `curl`
+   exits with an error. An export is cut when Sekisho stops, when the client
+-  takes nothing for 30 seconds, and when the session of who asked ends or they
+-  stop being an admin.
++  takes nothing for 30 seconds, and when the right to it ends: the session of
++  who asked ends, an admin or auditor who asked is neither any more, or the
++  audit key is revoked or expires.
+ - An export needs HTTP/1.1 or later: over HTTP/1.0 a cut one can't be told from
+   a whole one, so it is refused (400). If a proxy such as nginx stands in front,
+   set it to HTTP/1.1 (`proxy_http_version 1.1`).
+@@ -651,7 +702,7 @@ always in the same order, and an empty cell.
+ | `sekisho.id`, `sekisho.occurred_at`, `sekisho.recorded_at` | The record's ID, when it happened and when it was written |
+ | `sekisho.event`, `sekisho.reason`, `sekisho.outcome` | As in the tables above |
+ | `sekisho.kind` | On a call: `model`, `mcp` or `agent` |
+-| `sekisho.actor_kind`, `sekisho.actor_id`, `sekisho.actor_name` | Who acted |
++| `sekisho.actor_kind`, `sekisho.actor_id`, `sekisho.actor_name` | Who acted; an audit key has no ID |
+ | `sekisho.on_behalf_of_id`, `sekisho.on_behalf_of_name` | Who was behind an agent |
+ | `sekisho.credential_kind`, `sekisho.credential_id` | The credential used; on a model call, `sekisho.key_id` |
+ | `sekisho.environment_id`, `sekisho.environment_name`, `sekisho.labels` | The environment, and on a model call its labels |
+@@ -684,44 +735,57 @@ that IDs and long numbers stay as they are. NDJSON has the exact values.
+ Sekisho doesn't push its records anywhere; a small program can fetch them.
+ `order=recorded` goes on from where it was: every page has a `next_cursor`, and
+ an empty one gives back a cursor to ask with again later. This keeps a file up
+-to date:
++to date, with an [audit key](#audit-keys) that it reads from a file:
+ 
+ ```bash
++umask 077
+ server=https://sekisho.example.com
++key_file=/etc/sekisho/audit-key
+ next=$(cat cursor 2>/dev/null || echo "from=2026-12-27T00:00:00Z")
+-get() { curl -sSf -H "Authorization: Bearer $token" "$server/api/v1/$1"; }
+ while true; do
+-  token=$(sekisho token)
+-  case $? in
+-    0) ;;
+-    4) echo "signed out: run sekisho login, then this again" >&2; exit 1 ;;
+-    *) sleep 60; continue ;;
++  key=$(cat "$key_file") || exit 1
++  case $key in
++    sekaudit_*) ;;
++    *) echo "$key_file holds no audit key" >&2; exit 1 ;;
++  esac
++  # On curl's input: others on this machine can see its arguments.
++  status=$(printf 'Authorization: Bearer %s\n' "$key" |
++    curl -sS -m 300 -H @- -o page.json -w '%{http_code}' \
++      "$server/api/v1/audit/events?order=recorded&limit=1000&$next") || status=000
++  case $status in
++    200) ;;
++    401) echo "the audit key is revoked, expired or wrong" >&2; exit 1 ;;
++    400) cat page.json >&2; exit 1 ;;
++    *) echo "HTTP $status; trying again in a minute" >&2; sleep 60; continue ;;
+   esac
+-  if page=$(get "audit/events?order=recorded&limit=1000&$next") && me=$(get me); then
+-    # Anyone but an admin gets only their own records, with no error.
+-    jq -e .admin <<<"$me" >/dev/null || { echo "not an admin" >&2; exit 1; }
+-    # Send them on here. Keep the cursor only once they are stored.
+-    jq -c '.records[]' <<<"$page" >> events.ndjson || exit 1
+-    next="cursor=$(jq -r .next_cursor <<<"$page")"
+-    echo "$next" > cursor
+-    [ "$(jq '.records | length' <<<"$page")" -gt 0 ] && continue
+-  fi
+-  sleep 60
++  # Send them on here. Keep the cursor only once they are stored.
++  jq -c '.records[]' page.json >> events.ndjson || exit 1
++  cursor=$(jq -er .next_cursor page.json) || exit 1
++  next="cursor=$cursor"
++  echo "$next" > cursor.new && mv cursor.new cursor || exit 1
++  [ "$(jq '.records | length' page.json)" -gt 0 ] || sleep 60
+ done
+ ```
+ 
+-- Do the same with `/api/v1/audit/calls`, with a cursor of its own.
++- Run another for `/api/v1/audit/calls`, in a directory of its own: it needs its
++  own cursor and files. Both can use one key.
+ - If the program stops between storing a page and keeping its cursor, it gets
+   that page again: drop repeats by `sekisho.id`.
+-- **It runs as a signed-in admin**, and stops when that session ends: [7 days
+-  after signing in](people-and-sign-in.md#how-long-a-session-lasts) by default.
+-  Someone must then sign in again.
+-- **If that person stops being an admin, the answers don't fail:** they hold
+-  only the person's own records, and the cursor would pass everyone else's by.
+-  So the loop asks `/api/v1/me` after each page, and stops before it stores one
+-  if the person is no admin.
+-- Errors are printed and tried again after a minute. A 400 `invalid_cursor`
+-  won't go away by itself: the filters or the file with the cursor were changed.
++- **A 401 or a 400 stops it.** After a 401, put a new key in the file. A 400
++  `invalid_cursor` won't go away by itself: the filters or the file with the
++  cursor were changed. Everything else is printed and tried again after a
++  minute, a page that was cut short too (`HTTP 000`).
++- **To replace the key,** put the new one in the file before you revoke the old
++  one: the loop reads the file for each page. Put the key's `expires_at` in a
++  calendar, since nothing warns before it.
++- **A program that runs as a person** instead, with `sekisho token`, stops when
++  that session ends: [7 days after signing
++  in](people-and-sign-in.md#how-long-a-session-lasts) by default. And if the
++  person is no longer an admin or an auditor, **the answers don't fail**: they
++  hold only the person's own records, and the cursor passes everyone else's by.
++  Such a program must ask `/api/v1/me` after each page, and stop before it
++  stores one if both `admin` and `auditor` are `false`. The loop above takes
++  nothing but an audit key for this reason.
+ - A record comes about 5 seconds after it was written. Refusals and
+   `audit.viewed` are written up to a minute after they happened, and a model
+   call whose answer was cut up to a day after. They aren't missed, but
+@@ -739,7 +803,7 @@ mapping; Sekisho doesn't write OCSF.
+ | `auth.succeeded`, `auth.failed` | Authentication (3002) |
+ | `session.…`, `token.delegated_issued` | Authorize Session (3003) |
+ | `account.…`, `local_account.…`, `user.…`, `tool_grant.…`, `agent_access.…`, `group.members_changed`, `environment.access_changed` | User Management (3007) |
+-| `key.…`, `agent_key.…`, `agent.…` but `agent.call_ended` | Entity Management (3004) |
++| `key.…`, `agent_key.…`, `audit_key.…`, `agent.…` but `agent.call_ended` | Entity Management (3004) |
+ | `provider.…`, `model.…`, `environment.…`, `catalog.…`, `catalog_source.…`, `budget.…`, `connector.…`, settings and the other changes | Entity Management (3004) |
+ | `auth.refused`, `access.refused`, `token.refresh_refused`, `token.exchange_refused`, `mcp.scope_beyond_cap` | API Activity (6003) |
+ | `audit.viewed`, `audit.exported` | API Activity (6003) |
+@@ -751,7 +815,7 @@ deprecated since OCSF 1.9.
+ | OCSF field | From |
+ |---|---|
+ | `time` | `sekisho.occurred_at`, in milliseconds since 1970 |
+-| `actor.user.uid`, `actor.user.name` | `sekisho.actor_id`, `sekisho.actor_name` |
++| `actor.user.uid`, `actor.user.name` | `sekisho.actor_id`, `sekisho.actor_name`. An audit key as the actor has a name and no `uid` |
+ | `src_endpoint.ip` | `client.address` |
+ | `status_id` | `sekisho.outcome`: 1 for `success`, 2 for `failure`, 0 for `unknown` |
+ | `message` | `sekisho.event`, with `sekisho.reason` |
+diff --git a/docs/cli.md b/docs/cli.md
+index 2d76413..9c84278 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -1248,9 +1248,10 @@ sekisho audit export events --from 2026-12-01T00:00:00Z \
+ ```
+ 
+ saves the [audit records](audit.md#exports) written in that time as a file:
+-`events`, or `calls` for model, MCP and agent calls. An admin gets
++`events`, or `calls` for model, MCP and agent calls. An admin or an auditor gets
+ everyone's, anyone else [their own](audit.md#who-reads-what). It acts as you,
+-so it needs `sekisho login`. `--from` and `--to` are at most 31 days apart, and
++so it needs `sekisho login`; a program with an [audit key](audit.md#audit-keys)
++asks the API itself. `--from` and `--to` are at most 31 days apart, and
+ `--format csv` makes a CSV instead of NDJSON.
+ 
+ It prints the file's path, its size in bytes and its SHA-256, which is also on
+diff --git a/docs/people-and-sign-in.md b/docs/people-and-sign-in.md
+index 0e4c2fd..a46a0d6 100644
+--- a/docs/people-and-sign-in.md
++++ b/docs/people-and-sign-in.md
+@@ -316,22 +316,42 @@ set in their `config` (Dex's documentation for each type says how).
+ 
+ `GET /api/v1/users` lists everyone who has signed in or has a local
+ account, and `GET /api/v1/users/{id}` reads one: email, name, whether
+-they're local, an admin (`admin` for the mark, `admin_by_group`) or
+-disabled, their Sekisho groups, their identity provider's groups at their
+-latest sign-in, and when they last signed in.
++they're local, an admin (`admin` for the mark, `admin_by_group`), an auditor
++(`auditor` for the mark, `auditor_by_group`) or disabled, their Sekisho groups,
++their identity provider's groups at their latest sign-in, and when they last signed in.
+ 
+ `PATCH /api/v1/users/{id}` with `admin` (`true` or `false`) sets or removes
+-the admin mark, and with `disabled` disables or enables them. Disabling
++the admin mark, with `auditor` the auditor mark, and with `disabled` disables
++or enables them. Disabling
+ ends their sessions, stops their keys and removes their
+ [connected accounts](mcp.md#connecting-your-accounts). Enabling them again
+ brings the keys back, but they have to connect their accounts again. Nobody
+-can remove their own mark or disable themselves, so there is always an admin
+-left. A `PATCH` with both is all or nothing.
++can remove their own admin mark or disable themselves, so there is always an
++admin left. A `PATCH` with several is all or nothing.
++
++### Admins and auditors
++
++**An admin** has the admin mark, or is in one of the groups in
++`SEKISHO_ADMIN_GROUPS`.
++
++**An auditor** has the auditor mark, or is in one of the groups in
++`SEKISHO_AUDITOR_GROUPS`. They
++[read and export everyone's audit records](audit.md#who-reads-what), and each
++read is on the record. That is all: they change nothing, and everywhere else
++they are a person like any other. Only an admin gives or takes the mark, and may
++do so for themselves too, since it takes nothing from them: an admin reads all
++of the audit without it. Someone who is no longer an auditor reads only their
++own records from their next request on.
++
++An agent is never either. A program reads the audit with an
++[audit key](audit.md#audit-keys).
+ 
+ ### You
+ 
+ `GET /api/v1/me` answers who you are: your ID, email, name, whether your
+-account is local, whether you're an admin, and every group you're in.
++account is local, whether you're an admin or an auditor (`admin`, `auditor`: by
++the mark or a group), and every group you're in. An admin reads all of the audit
++even where `auditor` is `false`.
+ 
+ You can also read [the audit records](audit.md#who-reads-what) of what you did,
+ and of what was done to you, such as an admin revoking your key or ending your
+@@ -341,7 +361,8 @@ Who did it is there, but not from where.
+ ## Groups
+ 
+ Sekisho's own groups sit beside identity providers' groups. Either can be
+-in an environment's `access_groups` or in `SEKISHO_ADMIN_GROUPS`.
++in an environment's `access_groups`, in `SEKISHO_ADMIN_GROUPS` or in
++`SEKISHO_AUDITOR_GROUPS`.
+ 
+ | Call | What it does |
+ |---|---|
+@@ -354,11 +375,11 @@ in an environment's `access_groups` or in `SEKISHO_ADMIN_GROUPS`.
+ An [agent](agents.md) is added to a group the same way, by its ID: that is
+ how it gets an environment (the environment's `access_groups` names the
+ group). Only admins do this, so nobody else widens what an agent reaches. An
+-agent can't be added to a group named in `SEKISHO_ADMIN_GROUPS`: 422 on
+-`user`.
++agent can't be added to a group named in `SEKISHO_ADMIN_GROUPS` or
++`SEKISHO_AUDITOR_GROUPS`: 422 on `user`.
+ 
+-Admins are the people with the admin mark, and the members of the groups
+-in `SEKISHO_ADMIN_GROUPS`. An admin can't remove themselves from, or
++Being in a group can make someone [an admin or an
++auditor](#admins-and-auditors). An admin can't remove themselves from, or
+ delete, the group that alone makes them an admin (409): another admin can.
+ 
+ Each person who joins or leaves a group is an [audit
+@@ -403,3 +424,8 @@ left to run it: each entry has `agent`, `run` and `manage` (the people, as
+ and `admins_only`, which is `true` when nobody but the admins can Run or
+ Manage the agent now. It is the list to read before the person's agents are
+ left without an owner.
++
++The [audit keys](audit.md#audit-keys) they made go on working, so that a SIEM
++doesn't stop unnoticed. `audit_keys_made` lists the active ones, each as
++`{"id", "name", "expires_at"}`. The person may have kept a token, so replace
++each key and revoke the old one.
+diff --git a/docs/running.md b/docs/running.md
+index ba0210e..eea9e75 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -11,9 +11,9 @@ route and a mock model), so copy its shape, not its secrets or its
+ 
+ | Part | Version | Notes |
+ |---|---|---|
+-| PostgreSQL | 18 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. A data directory made by PostgreSQL 19 can't be opened by 18, and PostgreSQL has no downgrade: nothing was released on 19, so only someone who kept a 19 volume is affected. Remove it (Compose: `docker compose down -v`), or dump it with 19's `pg_dump` and restore the dump into 18. **Stop every old replica before `sekisho migrate`; this release can't be upgraded by a rolling update** (on Kubernetes, use `strategy: Recreate` or scale to zero first). From `migrate` on, an old replica can't sign anybody in or refresh a session. The upgrade also gives every open session [an end, 7 days after its sign-in](people-and-sign-in.md#how-long-a-session-lasts), whatever limit is set later: people and coding tools whose sign-in is older than that sign in again, and each such session gets one [`session.ended`](audit.md#sign-ins-sessions-and-accounts) record. Environment keys and connected accounts aren't affected. This version also starts to delete old records: audit records, calls and daily totals that are [old enough](audit.md#how-long-records-are-kept), the first an hour after `serve` starts. To keep them, raise the setting or turn on the [legal hold](audit.md#legal-hold) before that. The first new `serve` makes an ES384 signing key, which an older replica can't read. An old replica that is still running can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, and worse, every reload of its auth cache fails from then on (the log says `auth cache reload failed; keeping the previous data`), so it keeps serving what it knew at its last good load and never loads anything again until it is stopped. On it, a key revoked or suspended, a person offboarded or disabled and a session ended after that moment stay in effect as they were; it ignores what this release adds (a key's creator, a key's narrower limits, the agents' read-only default and their grants), and it doesn't know a key made after that moment at all. An old replica restarted after the key exists can't start. Going back to an older release once an ES384 key exists is not supported: the older version can't read the key and there is no down migration |
++| PostgreSQL | 18 | Sekisho's only state. Run `sekisho migrate` before `serve`, and after each upgrade. A data directory made by PostgreSQL 19 can't be opened by 18, and PostgreSQL has no downgrade: nothing was released on 19, so only someone who kept a 19 volume is affected. Remove it (Compose: `docker compose down -v`), or dump it with 19's `pg_dump` and restore the dump into 18. **Stop every old replica before `sekisho migrate`; this release can't be upgraded by a rolling update** (on Kubernetes, use `strategy: Recreate` or scale to zero first). From `migrate` on, an old replica can't sign anybody in or refresh a session. The upgrade also gives every open session [an end, 7 days after its sign-in](people-and-sign-in.md#how-long-a-session-lasts), whatever limit is set later: people and coding tools whose sign-in is older than that sign in again, and each such session gets one [`session.ended`](audit.md#sign-ins-sessions-and-accounts) record. Environment keys and connected accounts aren't affected. `migrate` also reads every audit record once, so it takes longer the more there are. This version also starts to delete old records: audit records, calls and daily totals that are [old enough](audit.md#how-long-records-are-kept), the first an hour after `serve` starts. To keep them, raise the setting or turn on the [legal hold](audit.md#legal-hold) before that. The first new `serve` makes an ES384 signing key, which an older replica can't read. An old replica that is still running can't sign tokens with it, its JWKS fails and it can't check tokens signed with it, and worse, every reload of its auth cache fails from then on (the log says `auth cache reload failed; keeping the previous data`), so it keeps serving what it knew at its last good load and never loads anything again until it is stopped. On it, a key revoked or suspended, a person offboarded or disabled and a session ended after that moment stay in effect as they were; it ignores what this release adds (a key's creator, a key's narrower limits, the agents' read-only default and their grants), and it doesn't know a key made after that moment at all. An old replica restarted after the key exists can't start. Going back to an older release once an ES384 key exists is not supported: the older version can't read the key and there is no down migration |
+ | [Dex](https://github.com/dexidp/dex) | v2.46.1 | Run it with `DEX_API_CONNECTORS_CRUD=true`, or Sekisho can't manage identity providers. Its gRPC API must be on, and `enablePasswordDB: true` for local accounts. Use PostgreSQL storage: with Dex's in-memory storage, a local account's refresh hangs. Sekisho registers its own client with Dex (`sekisho`), so Dex's config needs none. Leave the limits on its refresh tokens unset: [Sekisho ends sessions itself](people-and-sign-in.md#how-long-a-session-lasts) |
+-| [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 with three fixes | Use `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-2`, built from [this branch](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1); it isn't an official agentgateway release. Its fixes: it doesn't miss a config written while it loads one, and an MCP server gets its own address in `Host`, and every TLS connection to a provider, MCP server or agent offers the hybrid post-quantum key exchange (X25519MLKEM768) first. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts. MCP sessions need `SESSION_KEY`, the same on every gateway. It also listens on port 3001 of its own loopback address, so nothing else beside it may use that port or be let onto that loopback |
++| [agentgateway](https://github.com/agentgateway/agentgateway) | v1.8.1 with four fixes | Use `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-3`, built from [this branch](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1); it isn't an official agentgateway release. Its fixes: it doesn't miss a config written while it loads one, an MCP server gets its own address in `Host`, a call to an MCP server that crosses a config change never mixes the old config with the new one, and every TLS connection to a provider, MCP server or agent offers the hybrid post-quantum key exchange (X25519MLKEM768) first. Run it with `-f <config file>`, `SESSION_KEY` and `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` set, beside a gateway agent that writes the file. Start it after the agent's first write: agentgateway reads the file's `config` section (how long it keeps DNS answers, among others) only when it starts. MCP sessions need `SESSION_KEY`, the same on every gateway. It also listens on port 3001 of its own loopback address, so nothing else beside it may use that port or be let onto that loopback |
+ | `git` | 2.37 or later | On the server, which runs it to read catalog sources; the image has it. 2.37 brought `http.curloptResolve`, which Sekisho uses to pin each Git host to the addresses it checked: an older `git` ignores it, so with one every sync fails, saying so |
+ 
+ `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` keeps agentgateway on Bedrock's
+@@ -94,6 +94,7 @@ but never quoting a secret.
+ | `SEKISHO_DEX_URL` | no | Where Sekisho reaches Dex over HTTP, if not at the issuer's origin |
+ | `SEKISHO_DEX_GRPC` | yes | Dex's gRPC API, `host:port` |
+ | `SEKISHO_ADMIN_GROUPS` | no | Comma-separated groups whose members are admins: Sekisho groups, or identity providers' groups as `<connector>/<group>` |
++| `SEKISHO_AUDITOR_GROUPS` | no | The same for [auditors](people-and-sign-in.md#admins-and-auditors), who read and export all audit records and change nothing |
+ | `SEKISHO_HOOKS_HTTP_TARGET` | yes | Where agentgateway reaches Sekisho's HTTP hook, `host:port`, such as `sekisho:9080` |
+ | `SEKISHO_HOOKS_GRPC_TARGET` | yes | Where agentgateway reaches Sekisho's gRPC hooks, such as `sekisho:9081` |
+ | `SEKISHO_SERVICES_TARGET` | yes | Where agentgateway reaches the services listener, as `host:port`, such as `sekisho:9082` |

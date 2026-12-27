@@ -183,6 +183,10 @@ Values from the design, and rules for this plan. Every task includes them.
   HEAD` and apply the pins it prints. Docker images follow the same 14-day
   caution: TimescaleDB 2.32.3 (2026-12-10) is usable from 2026-12-24;
   before that, the newest 2.32.x at least 14 days old.
+- **From 2026-12-27 the full run is GitHub Actions', not WSL2's** (the
+  owner, D386): quick tests on Windows, then commit and push at the owner's
+  yes, then `gh workflow run ci.yml -f suites="..."` for the e2e suites the
+  task changes. Where Tasks 14 to 17 say WSL2, read this. Until then:
 - **Test first. Test in WSL2** (the owner's rule): `rsync` the checkout to
   `~/sekisho`, run there (`docs/testing-on-wsl.md`; `DOCKER_CONFIG` set to
   a directory holding `{}`). Before each commit, `cargo test -p <crate>`
@@ -3024,13 +3028,13 @@ pub(crate) async fn still_stands(state: &AppState, caller: &AuditCaller) -> Resu
 `auditor` (the mark) and `auditor_by_group`. An admin who is neither has
 `false` in both and reads everything all the same.
 
-- [ ] **Step 1: Core, test first.** Unit tests: `an_auditor_by_mark_or_group`
+- [x] **Step 1: Core, test first.** Unit tests: `an_auditor_by_mark_or_group`
   (the cases of `is_admin`'s test, disabled ones included);
   `an_audit_token_round_trips`; `neither_kind_of_key_parses_as_the_other`;
   `a_malformed_audit_token_is_none` (the cases of `parse_token`'s test);
   `an_audit_key_never_prints_its_secret` (`{:?}` of `GeneratedAuditKey`).
   They fail, then `cargo test -p sekisho-core` passes.
-- [ ] **Step 2: The migration and the store, test first.**
+- [x] **Step 2: The migration and the store, test first.**
   - `an_audit_key_is_kept_hashed_and_expires`: no column holds the secret; no
     `expires_at` gives 90 days; now + 365 days is taken, 366 days and a past
     time are 422 on `expires_at`.
@@ -3051,7 +3055,7 @@ pub(crate) async fn still_stands(state: &AppState, caller: &AuditCaller) -> Resu
     record in it, then to 0031: a record with the new kinds goes into that
     partition and into one made afterwards, and an unknown kind into neither.
   Run `cargo test -p sekisho-store`: PASS.
-- [ ] **Step 3: The role in the server, test first** (`tests/people.rs`,
+- [x] **Step 3: The role in the server, test first** (`tests/people.rs`,
   `tests/audit_api.rs`).
   - `an_auditor_reads_everything`, by the mark and by a group: `/events`,
     `/calls`, `/calls/{request_id}` and an export hold others' records, the
@@ -3076,7 +3080,7 @@ pub(crate) async fn still_stands(state: &AppState, caller: &AuditCaller) -> Resu
     group is 422; `SEKISHO_AUDITOR_GROUPS` refuses what
     `SEKISHO_ADMIN_GROUPS` does, naming itself (beside its unit tests in
     `src/config.rs`).
-- [ ] **Step 4: Audit keys in the server, test first** (`tests/audit_keys.rs`).
+- [x] **Step 4: Audit keys in the server, test first** (`tests/audit_keys.rs`).
   - `an_audit_key_reads_everything`: the three routes and both export formats,
     everyone's records, with the actor kind, name and credential above and no
     actor ID. The same read with two keys of one name leaves two
@@ -3101,11 +3105,11 @@ pub(crate) async fn still_stands(state: &AppState, caller: &AuditCaller) -> Resu
     key and it still reads.
   - `the_token_is_shown_once`: only the creation's answer has it; no record, no
     list and no captured log line has the token or its secret.
-- [ ] **Step 5: The bookkeeping tests.** `api/audited.rs`: the two new changing
+- [x] **Step 5: The bookkeeping tests.** `api/audited.rs`: the two new changing
   routes with their events, and `user.auditor_granted` and
   `user.auditor_revoked` on `PATCH /api/v1/users/{id}`; `merged` in
   `audit_coverage.rs` gains `"audits"`. `cargo test -p sekisho-server`: PASS.
-- [ ] **Step 6: The e2e tests** (`crates/sekisho-e2e/tests/audit.rs`), which
+- [x] **Step 6: The e2e tests** (`crates/sekisho-e2e/tests/audit.rs`), which
   run in Step 8.
   - `an_audit_key_reads_the_audit_and_the_gateway_refuses_it`: made by the
     admin, it pulls a record of a model call another person made; as a bearer
@@ -3113,7 +3117,7 @@ pub(crate) async fn still_stands(state: &AppState, caller: &AuditCaller) -> Resu
     an `auth.refused`; revoked, its next pull is 401.
   - `an_auditor_exports_the_audit`: an admin marks a person, whose `sekisho
     audit export` holds another person's records.
-- [ ] **Step 7: Docs**, from the code as built:
+- [x] **Step 7: Docs**, from the code as built:
 
   | Page | What |
   |---|---|
@@ -3167,13 +3171,20 @@ pub(crate) async fn still_stands(state: &AppState, caller: &AuditCaller) -> Resu
   done
   ```
 
-- [ ] **Step 8: Review, then commit.** Three reviewers and a judge (the rule at
+- [x] **Step 8: Review, then commit.** Three reviewers and a judge (the rule at
   the top). After their fixes, in WSL2 on the final code: the workspace, fmt
   and clippy, and the e2e suites `audit` and `people` (offboarding and the
   users API change) once each on a fresh stack. Ask, then commit this task's
   files as `feat(audit): an auditor role and audit keys (D382, D383)`.
 
 ---
+
+**As built (2026-12-27, `ba89829`):** by an Opus 5.6 agent, reviewed by
+three reviewers and a judge (0 Critical, 0 Important, 3 Minor, fixed; the judge
+approved the fixes). WSL2 on the final code: fmt and clippy (every feature)
+clean, workspace 2153 passed; e2e audit 8/8, people 15/15, on gateway 1.8.1-3.
+The SIEM loop in `docs/audit.md` was run by hand against the real stack: a good
+key pulled every record once, a revoked key and a person's token were refused.
 
 ### Task 14: Webhooks (D362, D363)
 

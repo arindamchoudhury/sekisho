@@ -1,0 +1,171 @@
+diff --git a/README.md b/README.md
+index 0dc6eb4..f432859 100644
+--- a/README.md
++++ b/README.md
+@@ -426,7 +426,7 @@ Plans for after release 1, which can change:
+ 
+ | Release | Adds |
+ |---|---|
+-| 2 | Hosted MCP servers, with egress rules; importing Obot profiles, budgets and access policies; rate limits on requests and tokens; model routing and fallbacks; more coding tools; enforced settings for each coding tool, including sandbox and approval modes, the settings that switch hooks off, and what a tool sends around the gateway; an MCP Registry API endpoint, and the official MCP Registry as a catalog source; MCP's Enterprise-Managed Authorization (ID-JAG); Kubernetes pods and CI jobs signing in with their own identity tokens; SCIM; email invites and password resets; catalog entry lifecycle, access requests, scanners and signature checks; a webhook for risk signals from other security tools |
++| 2 | Hosted MCP servers, with egress rules; importing Obot profiles, budgets and access policies; rate limits on requests and tokens; model routing and fallbacks; more coding tools, Antigravity and Kiro first; enforced settings for each coding tool, including sandbox and approval modes, the settings that switch hooks off, and what a tool sends around the gateway; an MCP Registry API endpoint, and the official MCP Registry as a catalog source; MCP's Enterprise-Managed Authorization (ID-JAG); Kubernetes pods and CI jobs signing in with their own identity tokens; SCIM; email invites and password resets; catalog entry lifecycle, access requests, scanners and signature checks; a webhook for risk signals from other security tools |
+ | 3 | Human approval of tool calls on a signed-in Sekisho page that shows the exact arguments, including on a phone; guardrails, starting with one-way redaction on the model route of personal data and secrets the provider would see, and checks of MCP tool results for hidden or agent-addressed text; audit pushed to a SIEM; detecting changed MCP tool definitions; rules that depend on earlier actions in a session; adoption analytics, with usage per catalog entry; tamper-evident audit; a compliance mapping, with a dated inventory export |
+ | 4 | A device agent: an inventory of each machine's AI tools, and per-action rules |
+ 
+diff --git a/crates/sekisho-core/src/audit.rs b/crates/sekisho-core/src/audit.rs
+index 3fd1bf7..fcf0634 100644
+--- a/crates/sekisho-core/src/audit.rs
++++ b/crates/sekisho-core/src/audit.rs
+@@ -409,9 +409,8 @@ impl AuditEvent {
+ 
+ /// Who is acting, for what the store records in the change's own transaction
+ /// (D358). The actor is a verified person, agent or audit key, `anonymous`, or
+-/// `system`;
+-/// the address and the User-Agent are the connection's (D277), never a field
+-/// the client wrote.
++/// `system`; the address and the User-Agent are the connection's (D277), never a
++/// field the client wrote.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct AuditContext {
+     pub actor: Actor,
+diff --git a/crates/sekisho-server/src/api/audit.rs b/crates/sekisho-server/src/api/audit.rs
+index a355c70..ef14a3b 100644
+--- a/crates/sekisho-server/src/api/audit.rs
++++ b/crates/sekisho-server/src/api/audit.rs
+@@ -301,8 +301,8 @@ fn reader(caller: &AuditCaller) -> AuditReader {
+     }
+ }
+ 
+-/// A read of everyone's records on the record. The people it is about aren't told, so it
+-/// has no target (D381).
++/// A read of everyone's records on the record. The people it is about aren't
++/// told, so it has no target (D381).
+ fn viewed(state: &AppState, ctx: &AuditContext, details: Value) {
+     let now = OffsetDateTime::now_utc();
+     let event = ctx.event("audit.viewed", Outcome::Success, now);
+diff --git a/crates/sekisho-server/tests/audit_coverage.rs b/crates/sekisho-server/tests/audit_coverage.rs
+index 2f6ff19..fcd07bb 100644
+--- a/crates/sekisho-server/tests/audit_coverage.rs
++++ b/crates/sekisho-server/tests/audit_coverage.rs
+@@ -63,10 +63,28 @@ fn the_reader_refuses_a_method_by_its_path() {
+     changing_routes(r#"let a = Router::new().route("/one", axum::routing::post(a::create))"#);
+ }
+ 
++#[test]
++#[should_panic(expected = "/one: unread method options(")]
++fn the_reader_refuses_a_method_it_does_not_read() {
++    changing_routes(r#"let a = Router::new().route("/one", get(a::list).options(a::ask))"#);
++}
++
++#[test]
++#[should_panic(expected = "/one: no method is read")]
++fn the_reader_refuses_handlers_it_does_not_see() {
++    changing_routes(r#"let a = Router::new().route("/one", handlers)"#);
++}
++
+ #[test]
+ fn every_route_that_changes_something_says_what_it_records() {
+-    // The three other ways a route could be added go unseen: none is used.
+-    for unread in [".nest(", ".route_service(", ".fallback("] {
++    // The other ways a route could be added go unseen: none is used.
++    for unread in [
++        ".nest(",
++        ".nest_service(",
++        ".route_service(",
++        ".fallback(",
++        ".fallback_service(",
++    ] {
+         assert!(!ROUTER.contains(unread), "api/mod.rs uses {unread}");
+     }
+     // The routers it merges are those it builds itself, read here too.
+diff --git a/crates/sekisho-server/tests/audit_keys.rs b/crates/sekisho-server/tests/audit_keys.rs
+index 4f43df8..d9b3be4 100644
+--- a/crates/sekisho-server/tests/audit_keys.rs
++++ b/crates/sekisho-server/tests/audit_keys.rs
+@@ -135,7 +135,7 @@ async fn an_audit_key_reads_everything() {
+     assert_eq!(ids(&app.admin("GET", &of_key, None).await).len(), 1);
+ }
+ 
+-/// Every route there is, from the router's source: one added later is here by
++/// Every route of the API, from its router's source: one added later is here by
+ /// itself.
+ #[tokio::test]
+ async fn an_audit_key_opens_nothing_else() {
+diff --git a/crates/sekisho-server/tests/common/mod.rs b/crates/sekisho-server/tests/common/mod.rs
+index 4f655ee..6758c30 100644
+--- a/crates/sekisho-server/tests/common/mod.rs
++++ b/crates/sekisho-server/tests/common/mod.rs
+@@ -91,12 +91,14 @@ pub fn routes(source: &str) -> BTreeSet<Route> {
+         let handlers = &route[route.find(path).unwrap() + path.len()..];
+         // `post(…)` alone or `.post(…)` chained. `x::post(` and `my_post(`
+         // could be either a route's method or something else, so they fail.
++        let mut read = 0;
+         for method in METHODS {
+             let call = format!("{method}(");
+             for (at, _) in handlers.match_indices(&call) {
+                 let before = handlers[..at].chars().next_back();
+                 let part = before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':');
+                 assert!(!part, "{path}: write `{call}` by its own name");
++                read += 1;
+                 routes.insert(Route {
+                     router: router.to_owned(),
+                     method: method.to_uppercase(),
+@@ -104,9 +106,20 @@ pub fn routes(source: &str) -> BTreeSet<Route> {
+                 });
+             }
+         }
+-        for other in ["any(", "on(", "MethodRouter", "method_routing"] {
++        for other in [
++            "any(",
++            "on(",
++            "head(",
++            "options(",
++            "trace(",
++            "connect(",
++            "_service(",
++            "MethodRouter",
++            "method_routing",
++        ] {
+             assert!(!handlers.contains(other), "{path}: unread method {other}");
+         }
++        assert!(read > 0, "{path}: no method is read");
+     }
+     routes
+ }
+diff --git a/crates/sekisho-store/src/audit/query.rs b/crates/sekisho-store/src/audit/query.rs
+index 142b5d4..02db015 100644
+--- a/crates/sekisho-store/src/audit/query.rs
++++ b/crates/sekisho-store/src/audit/query.rs
+@@ -148,13 +148,15 @@ pub struct AuditFilter {
+     pub actor: Option<Uuid>,
+     pub on_behalf_of: Option<Uuid>,
+     pub environment: Option<EnvironmentFilter>,
+-    /// The ID of the credential used: a key's, a session's or a token's.
++    /// The ID of the credential used: a key's, an audit key's, a session's or a
++    /// token's.
+     pub credential: Option<String>,
+     pub request_id: Option<String>,
+     pub coding_tool: Option<ToolName>,
+     pub event: Option<EventFilter>,
+     pub reason: Option<String>,
+-    /// The environment key a change is about, not the one a call used.
++    /// The environment key or audit key a change is about, not the one a call
++    /// used.
+     pub key: Option<String>,
+     pub outcome: Option<Outcome>,
+     /// The target's kind and ID.
+diff --git a/docs/people-and-sign-in.md b/docs/people-and-sign-in.md
+index a46a0d6..5ad0803 100644
+--- a/docs/people-and-sign-in.md
++++ b/docs/people-and-sign-in.md
+@@ -325,7 +325,10 @@ the admin mark, with `auditor` the auditor mark, and with `disabled` disables
+ or enables them. Disabling
+ ends their sessions, stops their keys and removes their
+ [connected accounts](mcp.md#connecting-your-accounts). Enabling them again
+-brings the keys back, but they have to connect their accounts again. Nobody
++brings the keys back, but they have to connect their accounts again. The
++[audit keys](audit.md#audit-keys) they made as an admin go on working, whether
++you disable them or take their admin mark: `GET /api/v1/audit-keys` shows who
++made each (`created_by`), so revoke those they may still have. Nobody
+ can remove their own admin mark or disable themselves, so there is always an
+ admin left. A `PATCH` with several is all or nothing.
+ 

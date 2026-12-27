@@ -1,0 +1,2343 @@
+diff --git a/crates/sekisho-cli/tests/common/mod.rs b/crates/sekisho-cli/tests/common/mod.rs
+index 9c95541..54305d2 100644
+--- a/crates/sekisho-cli/tests/common/mod.rs
++++ b/crates/sekisho-cli/tests/common/mod.rs
+@@ -74,6 +74,7 @@ pub async fn server() -> Harness {
+         public_url: Url::parse(&base).unwrap(),
+         gateway_url: Url::parse(&base).unwrap(),
+         admin_groups: vec!["github/sekisho-admins".to_owned()],
++        auditor_groups: Vec::new(),
+         catalog: CatalogSettings::default(),
+         access_token_lifetime: sekisho_core::session_token::ACCESS_TOKEN_LIFETIME,
+         trusted_proxies: Vec::new(),
+diff --git a/crates/sekisho-e2e/tests/audit.rs b/crates/sekisho-e2e/tests/audit.rs
+index 085ef9f..607aa29 100644
+--- a/crates/sekisho-e2e/tests/audit.rs
++++ b/crates/sekisho-e2e/tests/audit.rs
+@@ -1,7 +1,7 @@
+ //! Plan 6's audit records, against the stack in `e2e/docker-compose.yml`.
+ //! Most of these read the database, which shows everything a row holds;
+-//! `the_audit_is_read_and_exported` reads as people do, through the API and
+-//! the CLI.
++//! `the_audit_is_read_and_exported`, the audit key's and the auditor's read as
++//! people and programs do, through the API and the CLI.
+ 
+ use std::collections::HashSet;
+ use std::time::Duration;
+@@ -476,6 +476,167 @@ async fn the_audit_is_read_and_exported() {
+     }
+ }
+ 
++/// Someone new makes a key for `env` and one model call with it: their ID and
++/// the key's token, once the call is on the record.
++async fn someone_calls(env: &str) -> (String, String) {
++    let address = format!("{}@example.com", unique("bob"));
++    let (person, password) = invite(&admin_token().await, &address, &[GROUP]).await;
++    let session = sign_in(&address, &password).await;
++    let body = json!({ "environment": env, "name": "laptop" });
++    let (status, made) = by(&session.access, "POST", "/api/v1/me/keys", Some(body)).await;
++    assert_eq!(status, StatusCode::CREATED, "{made}");
++    let token = made["token"].as_str().unwrap().to_owned();
++    wait_route(env, &token).await;
++    let (status, answer) = chat(env, &token, 1).await;
++    assert_eq!(status, StatusCode::OK, "{answer}");
++    wait_model_calls(env, 1).await;
++    (person.to_string(), token)
++}
++
++/// A program reads the audit with a key of its own, which opens nothing at
++/// the gateway and stops at once when an admin revokes it.
++#[tokio::test]
++#[ignore]
++async fn an_audit_key_reads_the_audit_and_the_gateway_refuses_it() {
++    let start = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
++    let mut read = String::new();
++    seed().await;
++    // An environment with a model, an MCP server and an agent, each with a
++    // route at the gateway.
++    let source = unique("audit-pull");
++    let mock = unique("audited");
++    let agent = format!("{MOCK_INTERNAL}/a2a/{mock}");
++    set_card(&mock, agent_card(&agent)).await;
++    let catalog = format!(
++        "- apiVersion: sekisho/v1alpha1\n  kind: MCPServer\n  name: audited\n  \
++         remote:\n    url: {MOCK_INTERNAL}/mcp/{mock}\n  sign_in: none\n\
++         - apiVersion: sekisho/v1alpha1\n  kind: A2AAgent\n  name: helper\n  \
++         description: Helps.\n  url: {agent}\n  caller_identity: false\n"
++    );
++    git_commit(&source, &[("catalog.yaml", &catalog)]).await;
++    let report = add_source(&source, "catalog", &source).await;
++    assert_eq!(report["refused"], json!([]), "{report}");
++    let env = unique("audit-pull");
++    let spec = json!({
++        "access_groups": [GROUP], "models": [MODEL],
++        "mcp_servers": [format!("audited@{source}")],
++        "a2a_agents": [format!("helper@{source}")]
++    });
++    let (status, body) = admin("PUT", &format!("/api/v1/environments/{env}"), Some(spec)).await;
++    assert_eq!(status, StatusCode::OK, "{body}");
++    let (person, theirs) = someone_calls(&env).await;
++
++    let body = json!({ "name": unique("siem") });
++    let (status, made) = admin("POST", "/api/v1/audit-keys", Some(body)).await;
++    assert_eq!(status, StatusCode::CREATED, "{}", made["error"]);
++    let id = made["id"].as_str().unwrap();
++    let key = made["token"].as_str().unwrap();
++
++    // It pulls what someone else did, once the pull has got that far.
++    let from = format!("calls?order=recorded&limit=1000&from={start}");
++    let started = Instant::now();
++    let call = loop {
++        let (records, _) = page(key, &from, &mut read).await;
++        let theirs = |r: &&Value| r["sekisho.actor_id"] == json!(person);
++        if let Some(call) = records.iter().find(theirs) {
++            break call.clone();
++        }
++        assert!(started.elapsed() < Duration::from_secs(15), "never pulled");
++        sleep(Duration::from_secs(1)).await;
++    };
++    assert_eq!(call["sekisho.kind"], "model", "{call}");
++    assert_eq!(call["gen_ai.request.model"], MODEL, "{call}");
++
++    // The gateway's three routes answer the person's key, and not this one.
++    mcp_call(&env, &theirs, "audited_echo").await;
++    let a2a = format!("{GATEWAY}/env/{env}/a2a/helper");
++    let started = Instant::now();
++    loop {
++        let card = http()
++            .get(format!("{a2a}/.well-known/agent-card.json"))
++            .bearer_auth(&theirs)
++            .send()
++            .await
++            .unwrap();
++        if card.status() == StatusCode::OK {
++            break;
++        }
++        assert!(started.elapsed() < Duration::from_secs(30), "no card");
++        sleep(Duration::from_millis(300)).await;
++    }
++    let (status, answer) = chat(&env, key, 1).await;
++    assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
++    let send = json!({
++        "jsonrpc": "2.0", "id": 1, "method": "SendMessage",
++        "params": { "message": {
++            "messageId": "m1", "role": "ROLE_USER", "parts": [{ "text": "hi" }]
++        } }
++    });
++    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
++    for (url, message) in [(format!("{GATEWAY}/env/{env}/mcp"), ping), (a2a, send)] {
++        let refused = http()
++            .post(&url)
++            .bearer_auth(key)
++            .header("accept", "application/json, text/event-stream")
++            .json(&message)
++            .send()
++            .await
++            .unwrap();
++        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{url}");
++    }
++    for route in ["model", "mcp", "a2a"] {
++        let row = wait_audit_row(&env, "malformed_credential", route).await;
++        assert_eq!(row["event"], "auth.refused", "{row}");
++        assert_eq!(row["actor_kind"], "anonymous", "{row}");
++        read.push_str(&row.to_string());
++    }
++
++    // Revoked, it reads nothing more.
++    let revoke = format!("/api/v1/audit-keys/{id}/revoke");
++    let (status, body) = admin("POST", &revoke, None).await;
++    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
++    let (status, body) = by(key, "GET", &format!("/api/v1/audit/{from}"), None).await;
++    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
++
++    for row in audit_rows("credential_id", id) {
++        read.push_str(&row.to_string());
++    }
++    assert!(!read.contains(secret_of(key)), "a secret was read");
++}
++
++/// An auditor isn't an admin, and saves everyone's records all the same.
++#[tokio::test]
++#[ignore]
++async fn an_auditor_exports_the_audit() {
++    let start = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
++    let (env, ..) = fresh_env("auditor").await;
++    let (person, _) = someone_calls(&env).await;
++    let address = format!("{}@example.com", unique("auditor"));
++    let (auditor, password) = invite(&admin_token().await, &address, &[]).await;
++    let user = format!("/api/v1/users/{auditor}");
++    let (status, body) = admin("PATCH", &user, Some(json!({ "auditor": true }))).await;
++    assert_eq!(status, StatusCode::OK, "{body}");
++    assert_eq!(body["admin"], false, "{body}");
++
++    let cli = [("SEKISHO_URL", ADMIN)];
++    let login = "sekisho login --no-browser";
++    let patience = Duration::from_secs(60);
++    let signed = walk(DESK, &cli, login, &[], &address, &password, patience).await;
++    assert_eq!(signed.ran.code, 0, "{}", signed.output());
++    let file = format!("/tmp/{}.ndjson", unique("auditor"));
++    let to = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
++    sleep(Duration::from_secs(6)).await;
++    let export = format!("sekisho audit export calls --from {start} --to {to} -o {file}");
++    tools_in(DESK, &cli, &export).ok();
++    let text = tools_read_in(DESK, &file).expect("the file");
++    let theirs = text
++        .lines()
++        .map(|line| serde_json::from_str::<Value>(line).unwrap())
++        .any(|record| record["sekisho.actor_id"] == json!(person));
++    assert!(theirs, "nothing of {person} in the export");
++    tools_in(DESK, &cli, &format!("rm {file} && sekisho logout")).ok();
++}
++
+ /// agentgateway's access log writes each request's path; a `?key=` must not
+ /// be in any line of its log, on an answered request or a refused one.
+ #[tokio::test]
+diff --git a/crates/sekisho-server/tests/agent_grants.rs b/crates/sekisho-server/tests/agent_grants.rs
+index ed8ebb3..5bf3460 100644
+--- a/crates/sekisho-server/tests/agent_grants.rs
++++ b/crates/sekisho-server/tests/agent_grants.rs
+@@ -358,6 +358,9 @@ async fn pending_requests_show_only_to_the_entrys_owner_and_to_admins() {
+     assert!(w.pending(&w.ada.1).await.is_empty());
+     assert!(w.pending(&w.rob.1).await.is_empty());
+     assert!(w.pending(&w.eve.1).await.is_empty());
++    // An auditor is an ordinary person here.
++    let (_, auditors) = w.app.sign_in("lee@example.com", &[AUDITOR_GROUP]).await;
++    assert!(w.pending(&auditors).await.is_empty());
+     let r = w
+         .app
+         .by(&w.owen.1, "GET", "/api/v1/grants/pending", None)
+diff --git a/crates/sekisho-server/tests/agents.rs b/crates/sekisho-server/tests/agents.rs
+index 8f567a3..f05145f 100644
+--- a/crates/sekisho-server/tests/agents.rs
++++ b/crates/sekisho-server/tests/agents.rs
+@@ -910,6 +910,25 @@ async fn an_agent_cannot_be_added_to_an_admin_group() {
+     assert_eq!(ok.status, 204, "{}", ok.text);
+ }
+ 
++/// It would gain nothing, since an agent never signs in to the API; the
++/// refusal is there so that nobody expects otherwise.
++#[tokio::test]
++async fn an_agent_cannot_be_added_to_an_auditor_group() {
++    let w = world().await;
++    let group = json!({ "name": AUDITOR_GROUP });
++    let made = w.app.admin("POST", "/api/v1/groups", Some(group)).await;
++    assert_eq!(made.status, 201, "{}", made.text);
++    let path = |who: Uuid| format!("/api/v1/groups/{AUDITOR_GROUP}/members/{who}");
++    let refused = w.app.admin("PUT", &path(w.bot), None).await;
++    assert_eq!(refused.status, 422, "{}", refused.text);
++    assert_eq!(fields(&refused), ["user"]);
++    assert_eq!(
++        refused.body["fields"][0]["message"],
++        "an agent can't be in an auditor group"
++    );
++    assert_eq!(w.app.admin("PUT", &path(w.ada.0), None).await.status, 204);
++}
++
+ #[tokio::test]
+ async fn only_someone_holding_run_makes_an_agents_key() {
+     let w = world().await;
+diff --git a/crates/sekisho-server/tests/audit_api.rs b/crates/sekisho-server/tests/audit_api.rs
+index ca4af83..c24c91a 100644
+--- a/crates/sekisho-server/tests/audit_api.rs
++++ b/crates/sekisho-server/tests/audit_api.rs
+@@ -4,10 +4,11 @@
+ mod common;
+ 
+ use std::collections::{BTreeMap, HashSet};
+-use std::time::{Duration, Instant};
++use std::time::Duration;
+ 
+ use base64::Engine;
+ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
++use common::audit::*;
+ use common::*;
+ use sekisho_core::delegated_token::{DelegatedClaims, issue};
+ use serde_json::{Value, json};
+@@ -16,137 +17,10 @@ use time::format_description::well_known::Rfc3339;
+ use time::{Duration as Span, OffsetDateTime};
+ use uuid::Uuid;
+ 
+-const EVENTS: &str = "/api/v1/audit/events";
+-const CALLS: &str = "/api/v1/audit/calls";
+-
+ async fn audit_app() -> TestApp {
+     app_for_audit(settings(), 20).await
+ }
+ 
+-fn rfc(at: OffsetDateTime) -> String {
+-    at.to_offset(time::UtcOffset::UTC).format(&Rfc3339).unwrap()
+-}
+-
+-/// Now, in whole microseconds, less `ago`.
+-fn before_now(ago: Span) -> OffsetDateTime {
+-    let at = OffsetDateTime::now_utc() - ago;
+-    at.replace_nanosecond(at.nanosecond() / 1000 * 1000)
+-        .unwrap()
+-}
+-
+-fn with(path: &str, params: &[(&str, &str)]) -> String {
+-    let mut query = url::form_urlencoded::Serializer::new(String::new());
+-    query.extend_pairs(params);
+-    format!("{path}?{}", query.finish())
+-}
+-
+-/// The whole hour before `to`, as an export's window.
+-fn hour(to: OffsetDateTime) -> [(&'static str, String); 2] {
+-    [
+-        ("from", rfc(to - Span::hours(1))),
+-        ("to", rfc(to - Span::seconds(30))),
+-    ]
+-}
+-
+-fn export(path: &str, format: &str, more: &[(&str, &str)]) -> String {
+-    let window = hour(OffsetDateTime::now_utc());
+-    let mut params = vec![("format", format)];
+-    params.extend(window.iter().map(|(name, at)| (*name, at.as_str())));
+-    params.extend(more);
+-    with(path, &params)
+-}
+-
+-/// One row as a test wants it, with what every row needs beside it. It
+-/// happened a minute ago and was recorded then, unless it says.
+-async fn put(app: &TestApp, table: &str, row: Value) -> Uuid {
+-    let id = Uuid::now_v7();
+-    let at = before_now(Span::minutes(1));
+-    let mut whole = json!({
+-        "id": id,
+-        "occurred_at": rfc(at),
+-        "schema_version": 1,
+-        "actor_kind": "person",
+-    });
+-    let rest = match table {
+-        "audit_events" => json!({
+-            "event": "audit.started", "outcome": "success", "details": {}, "count": 1,
+-            "first_seen": rfc(at), "last_seen": rfc(at),
+-        }),
+-        "tool_calls" => json!({
+-            "kind": "mcp", "environment_id": Uuid::from_u128(77), "environment_name": "elsewhere",
+-            "tool_error": false, "outcome": "success",
+-        }),
+-        "model_calls" => json!({
+-            "request_id": id, "environment_id": Uuid::from_u128(77),
+-            "environment_name": "elsewhere", "labels": {}, "provider": "anthropic",
+-            "model": "other-model", "input_tokens": 1, "output_tokens": 1,
+-            "priced_by": "unpriced", "estimated": false, "tool_name": "other",
+-        }),
+-        other => panic!("no table {other}"),
+-    };
+-    let whole = whole.as_object_mut().unwrap();
+-    whole.extend(rest.as_object().unwrap().clone());
+-    whole.extend(row.as_object().unwrap().clone());
+-    if !whole.contains_key("recorded_at") {
+-        whole.insert("recorded_at".into(), whole["occurred_at"].clone());
+-    }
+-    let at = OffsetDateTime::parse(whole["occurred_at"].as_str().unwrap(), &Rfc3339).unwrap();
+-    app.store.ensure_partition_for(at).await.unwrap();
+-    sqlx::query(sqlx::AssertSqlSafe(format!(
+-        "insert into {table} select * from jsonb_populate_record(null::{table}, $1)"
+-    )))
+-    .bind(Value::Object(whole.clone()))
+-    .execute(app.store.pool())
+-    .await
+-    .unwrap();
+-    whole["id"].as_str().unwrap().parse().unwrap()
+-}
+-
+-/// `n` calls with so much in them that no buffer on the way holds a page.
+-async fn put_large(app: &TestApp, n: i32) {
+-    sqlx::query(
+-        "insert into model_calls (id, occurred_at, recorded_at, schema_version, request_id, \
+-         actor_kind, environment_id, environment_name, labels, provider, model, input_tokens, \
+-         output_tokens, priced_by, estimated, tool_name) \
+-         select uuidv7(), at, at, 1, gen_random_uuid()::text, 'person', $3, 'team', \
+-         jsonb_build_object('x', repeat('y', 14000)), 'anthropic', 'claude', 1, 1, 'unpriced', \
+-         false, 'other' \
+-         from (select $1 + n * interval '1 microsecond' as at from generate_series(1, $2) n) r",
+-    )
+-    .bind(before_now(Span::minutes(2)))
+-    .bind(n)
+-    .bind(Uuid::from_u128(77))
+-    .execute(app.store.pool())
+-    .await
+-    .unwrap();
+-}
+-
+-fn ids_in(list: &Value) -> Vec<Uuid> {
+-    let list = list.as_array().unwrap_or_else(|| panic!("no list: {list}"));
+-    list.iter()
+-        .map(|r| r["sekisho.id"].as_str().unwrap().parse().unwrap())
+-        .collect()
+-}
+-
+-fn ids(reply: &Reply) -> Vec<Uuid> {
+-    assert_eq!(reply.status, 200, "{}", reply.text);
+-    ids_in(&reply.body["records"])
+-}
+-
+-fn cursor(reply: &Reply) -> String {
+-    let cursor = reply.body["next_cursor"].as_str();
+-    cursor
+-        .unwrap_or_else(|| panic!("no cursor: {}", reply.text))
+-        .to_owned()
+-}
+-
+-fn lines(text: &str) -> Vec<Value> {
+-    assert!(text.is_empty() || text.ends_with('\n'));
+-    text.lines()
+-        .map(|line| serde_json::from_str(line).unwrap())
+-        .collect()
+-}
+-
+ /// RFC 4180, for reading back what was written.
+ fn csv(text: &str) -> Vec<Vec<String>> {
+     let (mut rows, mut row, mut cell) = (Vec::new(), Vec::new(), String::new());
+@@ -195,10 +69,6 @@ fn column(rows: &[BTreeMap<String, String>], name: &str) -> Vec<String> {
+     rows.iter().map(|row| row[name].clone()).collect()
+ }
+ 
+-fn hex(bytes: &[u8]) -> String {
+-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+-}
+-
+ /// The filters' table: each selects its rows, and is refused where the kind
+ /// doesn't record it.
+ #[tokio::test]
+@@ -1297,6 +1167,125 @@ async fn an_admin_read_is_recorded() {
+     assert_eq!(who, HashSet::from([app.owner, eve]));
+ }
+ 
++/// By the mark and by a group, on every route and in both exports.
++#[tokio::test]
++async fn an_auditor_reads_everything() {
++    let app = audit_app().await;
++    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
++    let (marked, marks) = app.sign_in("marked@example.com", &["eng"]).await;
++    let path = format!("/api/v1/users/{marked}");
++    let mark = json!({ "auditor": true });
++    let r = app.admin("PATCH", &path, Some(mark)).await;
++    assert_eq!(r.status, 200, "{}", r.text);
++    let (grouped, groups) = app
++        .sign_in("grouped@example.com", &["eng", AUDITOR_GROUP])
++        .await;
++    let row = json!({ "actor_id": ada, "request_id": "req-1", "client_address": "192.0.2.1" });
++    let event = put(&app, "audit_events", row.clone()).await;
++    let mut calls = HashSet::new();
++    let row = json!({ "actor_id": ada, "request_id": "req-1" });
++    for table in ["tool_calls", "model_calls"] {
++        calls.insert(put(&app, table, row.clone()).await);
++    }
++    let adas = ada.to_string();
++    let about_ada = [("actor", adas.as_str())];
++    for (n, (who, token)) in [(marked, &marks), (grouped, &groups)].iter().enumerate() {
++        let get = async |path: &str| {
++            let r = app.by(token, "GET", path, None).await;
++            assert_eq!(r.status, 200, "{path}: {}", r.text);
++            r
++        };
++        let everything = with(EVENTS, &[("limit", "1000")]);
++        assert!(ids(&get(&everything).await).contains(&event));
++        let found: HashSet<_> = ids(&get(CALLS).await).into_iter().collect();
++        assert!(found.is_superset(&calls));
++        // Another person's ID, and all that is known of who acted.
++        let r = get(&with(EVENTS, &about_ada)).await;
++        let first = &r.body["records"][0];
++        assert_eq!(first["client.address"], "192.0.2.1", "{first}");
++        let r = get(&format!("{CALLS}/req-1")).await;
++        assert_eq!(ids_in(&r.body["events"]), [event]);
++        assert_eq!(ids_in(&r.body["calls"]).len(), 2);
++        for format in ["ndjson", "csv"] {
++            let r = get(&export(EVENTS, format, &about_ada)).await;
++            assert!(r.text.contains(&event.to_string()), "{}", r.text);
++            assert!(r.text.contains("192.0.2.1"), "{}", r.text);
++        }
++        exported(&app, 2 * (n + 1)).await;
++        for (name, count) in [("audit.viewed", 4), ("audit.exported", 2)] {
++            let mut rows = app.events(name).await;
++            rows.retain(|row| row.actor_id == Some(*who));
++            assert_eq!(rows.len(), count, "{name}: {rows:#?}");
++            for row in rows {
++                assert_eq!(row.credential_kind.as_deref(), Some("session"));
++            }
++        }
++        // Not when they ask for their own.
++        let own = who.to_string();
++        get(&with(EVENTS, &[("actor", &own)])).await;
++        let mut rows = app.events("audit.viewed").await;
++        rows.retain(|row| row.actor_id == Some(*who));
++        assert_eq!(rows.len(), 4);
++    }
++    // Anyone else learns who does.
++    let (_, bobs) = app.sign_in("bob@example.com", &["eng"]).await;
++    let r = app.by(&bobs, "GET", &with(EVENTS, &about_ada), None).await;
++    assert_eq!(r.status, 403);
++    let said = r.body["message"].as_str().unwrap();
++    assert!(
++        said.starts_with("only admins and auditors read other people's records: "),
++        "{said}"
++    );
++}
++
++/// The next read has only their own records, and what is under way is cut.
++#[tokio::test]
++async fn losing_the_role_ends_it() {
++    let app = audit_app().await;
++    put_large(&app, 2_500).await;
++    let patch = async |who: Uuid, body: Value| {
++        let r = app
++            .admin("PATCH", &format!("/api/v1/users/{who}"), Some(body))
++            .await;
++        assert_eq!(r.status, 200, "{}", r.text);
++    };
++    // By the mark.
++    let (eve, eves) = app.sign_in("eve@example.com", &["eng"]).await;
++    patch(eve, json!({ "auditor": true })).await;
++    let (r, _) = begun(&app, &eves).await;
++    patch(eve, json!({ "auditor": false })).await;
++    assert!(!rest(r).await.1, "not an auditor any more");
++    cut(&app, 1, "not_allowed").await;
++    let own = put(&app, "model_calls", json!({ "actor_id": eve })).await;
++    let r = app.by(&eves, "GET", CALLS, None).await;
++    assert_eq!(ids(&r), [own], "their own, and no others");
++
++    // By a group.
++    let (lee, lees) = app.sign_in("lee@example.com", &["eng"]).await;
++    let group = json!({ "name": AUDITOR_GROUP });
++    let r = app.admin("POST", "/api/v1/groups", Some(group)).await;
++    assert_eq!(r.status, 201, "{}", r.text);
++    let member = format!("/api/v1/groups/{AUDITOR_GROUP}/members/{lee}");
++    assert_eq!(app.admin("PUT", &member, None).await.status, 204);
++    let (r, _) = begun(&app, &lees).await;
++    assert_eq!(app.admin("DELETE", &member, None).await.status, 204);
++    assert!(!rest(r).await.1, "in no auditor group any more");
++    cut(&app, 2, "not_allowed").await;
++    assert!(ids(&app.by(&lees, "GET", CALLS, None).await).is_empty());
++
++    // Whoever reads everything still does when one of two reasons goes.
++    for (first, second) in [("admin", "auditor"), ("auditor", "admin")] {
++        patch(eve, json!({ "admin": true, "auditor": true })).await;
++        let n = app.events("audit.exported").await.len();
++        let (r, _) = begun(&app, &eves).await;
++        patch(eve, json!({ first: false })).await;
++        assert!(rest(r).await.1, "still {second}");
++        let row = exported(&app, n + 1).await;
++        assert_eq!(row.outcome, "success");
++        patch(eve, json!({ second: false })).await;
++    }
++}
++
+ #[tokio::test]
+ async fn a_request_has_its_calls_and_events() {
+     let app = audit_app().await;
+@@ -1604,20 +1593,6 @@ async fn csv_cells_are_guarded() {
+     assert_eq!(column(&rows, "gen_ai.tool.name"), tools);
+ }
+ 
+-/// The last `audit.exported`, once there are `n`.
+-async fn exported(app: &TestApp, n: usize) -> sekisho_testkit::audit::AuditRow {
+-    let started = Instant::now();
+-    loop {
+-        let mut rows = app.events("audit.exported").await;
+-        if rows.len() >= n {
+-            assert_eq!(rows.len(), n, "{rows:#?}");
+-            return rows.pop().unwrap();
+-        }
+-        assert!(started.elapsed() < Duration::from_secs(20), "not recorded");
+-        tokio::time::sleep(Duration::from_millis(50)).await;
+-    }
+-}
+-
+ #[tokio::test]
+ async fn the_export_hash_matches_the_bytes() {
+     let app = audit_app().await;
+@@ -1737,41 +1712,6 @@ async fn the_export_hash_matches_the_bytes() {
+     assert_eq!(app.events("audit.viewed").await.len(), 0);
+ }
+ 
+-/// Reads `response` to its end: the bytes, and whether it ended well.
+-async fn rest(mut response: reqwest::Response) -> (Vec<u8>, bool) {
+-    let mut bytes = Vec::new();
+-    loop {
+-        match response.chunk().await {
+-            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+-            Ok(None) => return (bytes, true),
+-            Err(_) => return (bytes, false),
+-        }
+-    }
+-}
+-
+-/// An export whose first page is on its way, and no more than that: its
+-/// reader has only begun. With the bytes it has taken.
+-async fn begun(app: &TestApp, token: &str) -> (reqwest::Response, Vec<u8>) {
+-    let path = export(CALLS, "ndjson", &[("kind", "model")]);
+-    let r = app.http.get(format!("{}{path}", app.base));
+-    let mut r = r.bearer_auth(token).send().await.unwrap();
+-    assert_eq!(r.status(), 200);
+-    let first = r.chunk().await.unwrap().expect("a first chunk");
+-    tokio::time::sleep(Duration::from_millis(300)).await;
+-    (r, first.to_vec())
+-}
+-
+-/// The record of the `n`th export, of 2,500 rows, which `ended` cut.
+-async fn cut(app: &TestApp, n: usize, ended: &str) -> Value {
+-    let row = exported(app, n).await;
+-    assert_eq!(row.outcome, "failure", "{ended}");
+-    let details = row.detail();
+-    assert_eq!(details["ended"], ended, "{details}");
+-    assert_eq!(details["complete"], false, "{details}");
+-    assert!(details["rows"].as_u64().unwrap() < 2_500, "{details}");
+-    details
+-}
+-
+ /// It takes nothing any more, and comes back too late.
+ #[tokio::test]
+ async fn a_stalled_export_never_looks_whole() {
+diff --git a/crates/sekisho-server/tests/audit_coverage.rs b/crates/sekisho-server/tests/audit_coverage.rs
+index bea4173..2f6ff19 100644
+--- a/crates/sekisho-server/tests/audit_coverage.rs
++++ b/crates/sekisho-server/tests/audit_coverage.rs
+@@ -1,65 +1,28 @@
+ //! Every change the API can make is recorded or says why it isn't, every
+ //! event has a writer, and no audit record is left as a log line (D345).
+ 
++mod common;
++
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::path::{Path, PathBuf};
+ 
++use common::{ROUTER, inside, routes};
+ use sekisho_core::audit::EVENTS;
+ use sekisho_server::audited::{AUDITED, Audit, ELSEWHERE, Writer};
+ 
+-const ROUTER: &str = include_str!("../src/api/mod.rs");
+-const CHANGES: [&str; 4] = ["post", "put", "patch", "delete"];
+-
+-/// The text from an opening parenthesis' inside to its closing one, with
+-/// parentheses in string literals skipped.
+-fn inside(text: &str) -> &str {
+-    let (mut depth, mut quoted, mut escaped) = (1, false, false);
+-    for (at, c) in text.char_indices() {
+-        match c {
+-            _ if escaped => escaped = false,
+-            '\\' if quoted => escaped = true,
+-            '"' => quoted = !quoted,
+-            '(' if !quoted => depth += 1,
+-            ')' if !quoted => {
+-                depth -= 1;
+-                if depth == 0 {
+-                    return &text[..at];
+-                }
+-            }
+-            _ => {}
+-        }
+-    }
+-    panic!("a route without an end: {}", &text[..80.min(text.len())]);
+-}
+-
+ /// Every method and path that changes something, from the router's source.
+ fn changing_routes(source: &str) -> BTreeSet<(String, String)> {
+-    let mut routes = BTreeSet::new();
+-    for (at, call) in source.match_indices(".route(") {
+-        let route = inside(&source[at + call.len()..]);
+-        let path = route.split('"').nth(1).expect("a route has a path");
+-        let handlers = &route[route.find(path).unwrap() + path.len()..];
+-        // `post(…)` alone or `.post(…)` chained. `x::post(` and `my_post(`
+-        // could be either a route's method or something else, so they fail.
+-        for method in CHANGES {
+-            let call = format!("{method}(");
+-            for (at, _) in handlers.match_indices(&call) {
+-                let before = handlers[..at].chars().next_back();
+-                let part = before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':');
+-                assert!(!part, "{path}: write `{call}` by its own name");
+-                routes.insert((method.to_uppercase(), path.to_owned()));
+-            }
+-        }
+-        for other in ["any(", "on(", "MethodRouter", "method_routing"] {
+-            assert!(!handlers.contains(other), "{path}: unread method {other}");
+-        }
+-    }
+-    routes
++    routes(source)
++        .into_iter()
++        .filter(|route| route.method != "GET")
++        .map(|route| (route.method, route.path))
++        .collect()
+ }
+ 
+ #[test]
+ fn the_reader_finds_routes_over_many_lines() {
+     let source = r#"
++    let first = Router::new()
+         .route("/one", get(a::list).post(a::create))
+         .route(
+             "/two/{id}",
+@@ -67,20 +30,37 @@ fn the_reader_finds_routes_over_many_lines() {
+                 .put(b::put)
+                 .delete(b::delete),
+         )
+-        .route("/three", get(c::post))
+-        .route_layer(middleware::from_fn(check))
++        .route_layer(middleware::from_fn(check));
++    let second = Router::new().route("/three", get(c::post));
+     "#;
+     let routes: Vec<String> = changing_routes(source)
+         .into_iter()
+         .map(|(method, path)| format!("{method} {path}"))
+         .collect();
+     assert_eq!(routes, ["DELETE /two/{id}", "POST /one", "PUT /two/{id}"]);
++
++    // What only reads, and which router each is in.
++    let all: Vec<String> = common::routes(source)
++        .into_iter()
++        .map(|r| format!("{} {} {}", r.router, r.method, r.path))
++        .collect();
++    assert_eq!(
++        all,
++        [
++            "first DELETE /two/{id}",
++            "first GET /one",
++            "first GET /two/{id}",
++            "first POST /one",
++            "first PUT /two/{id}",
++            "second GET /three",
++        ]
++    );
+ }
+ 
+ #[test]
+ #[should_panic(expected = "/one: write `post(` by its own name")]
+ fn the_reader_refuses_a_method_by_its_path() {
+-    changing_routes(r#".route("/one", axum::routing::post(a::create))"#);
++    changing_routes(r#"let a = Router::new().route("/one", axum::routing::post(a::create))"#);
+ }
+ 
+ #[test]
+@@ -94,7 +74,10 @@ fn every_route_that_changes_something_says_what_it_records() {
+         .match_indices(".merge(")
+         .map(|(at, call)| inside(&ROUTER[at + call.len()..]))
+         .collect();
+-    assert_eq!(merged, ["agents", "machines", "admin", "internal"]);
++    assert_eq!(
++        merged,
++        ["audits", "agents", "machines", "admin", "internal"]
++    );
+     for router in merged {
+         assert!(
+             ROUTER.contains(&format!("let {router} = Router::new()")),
+diff --git a/crates/sekisho-server/tests/audit_keys.rs b/crates/sekisho-server/tests/audit_keys.rs
+new file mode 100644
+index 0000000..4f43df8
+--- /dev/null
++++ b/crates/sekisho-server/tests/audit_keys.rs
+@@ -0,0 +1,540 @@
++//! Audit keys (D383): who makes them, what one reads, that it opens nothing
++//! else, and what the audit says of it.
++
++mod common;
++
++use std::collections::{BTreeSet, HashSet};
++use std::io::Write;
++use std::sync::{Arc, LazyLock, Mutex};
++use std::time::Duration;
++
++use common::audit::*;
++use common::*;
++use serde_json::{Value, json};
++use time::format_description::well_known::Rfc3339;
++use time::{Duration as Span, OffsetDateTime};
++use tracing_subscriber::util::SubscriberInitExt as _;
++use uuid::Uuid;
++
++const KEYS: &str = "/api/v1/audit-keys";
++
++async fn audit_app() -> TestApp {
++    app_for_audit(settings(), 20).await
++}
++
++/// An audit key of this name, made by the owner: its ID and its token.
++async fn make(app: &TestApp, name: &str) -> (String, String) {
++    made(&app.admin("POST", KEYS, Some(json!({ "name": name }))).await)
++}
++
++fn made(reply: &Reply) -> (String, String) {
++    assert_eq!(reply.status, 201, "{}", reply.text);
++    let field = |name: &str| reply.body[name].as_str().unwrap().to_owned();
++    (field("id"), field("token"))
++}
++
++async fn revoke(app: &TestApp, id: &str) {
++    let r = app
++        .admin("POST", &format!("{KEYS}/{id}/revoke"), None)
++        .await;
++    assert_eq!(r.status, 204, "{}", r.text);
++}
++
++/// The key's time is up.
++async fn expire(app: &TestApp, id: &str) {
++    let done = sqlx::query("update audit_keys set expires_at = $2 where id = $1")
++        .bind(id)
++        .bind(OffsetDateTime::now_utc())
++        .execute(app.store.pool())
++        .await
++        .unwrap();
++    assert_eq!(done.rows_affected(), 1);
++}
++
++#[tokio::test]
++async fn an_audit_key_reads_everything() {
++    let app = audit_app().await;
++    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
++    let row = |more: Value| {
++        let mut row = json!({ "actor_id": ada, "request_id": "req-1" });
++        row.as_object_mut()
++            .unwrap()
++            .extend(more.as_object().unwrap().clone());
++        row
++    };
++    let address = json!({ "client_address": "192.0.2.1" });
++    let event = put(&app, "audit_events", row(address)).await;
++    let tool = put(&app, "tool_calls", row(json!({}))).await;
++    let model = put(&app, "model_calls", row(json!({}))).await;
++    let (id, token) = make(&app, "siem").await;
++    let (second, seconds) = make(&app, "siem").await;
++    let get = async |token: &str, path: &str| {
++        let r = app.by(token, "GET", path, None).await;
++        assert_eq!(r.status, 200, "{path}: {}", r.text);
++        r
++    };
++
++    let adas = ada.to_string();
++    let about_ada = [("actor", adas.as_str())];
++    let r = get(&token, &with(EVENTS, &about_ada)).await;
++    assert!(ids(&r).contains(&event));
++    let mut found = r.body["records"].as_array().unwrap().iter();
++    let hers = found.find(|r| r["sekisho.id"] == json!(event)).unwrap();
++    assert_eq!(hers["client.address"], "192.0.2.1", "{hers}");
++    let calls: HashSet<_> = ids(&get(&token, CALLS).await).into_iter().collect();
++    assert_eq!(calls, HashSet::from([tool, model]));
++    let r = get(&token, &format!("{CALLS}/req-1")).await;
++    assert_eq!(ids_in(&r.body["events"]), [event]);
++    assert_eq!(ids_in(&r.body["calls"]).len(), 2);
++    for (route, expected) in [(EVENTS, event), (CALLS, tool)] {
++        for format in ["ndjson", "csv"] {
++            let r = get(&token, &export(route, format, &[])).await;
++            assert!(r.text.contains(&expected.to_string()), "{route} {format}");
++        }
++    }
++
++    // Who read: the key, which is nobody.
++    exported(&app, 4).await;
++    for (name, n) in [("audit.viewed", 3), ("audit.exported", 4)] {
++        let rows = app.events(name).await;
++        assert_eq!(rows.len(), n, "{name}: {rows:#?}");
++        for row in rows {
++            assert_eq!(row.outcome, "success");
++            assert_eq!(row.actor_kind, "audit_key");
++            assert_eq!(row.actor_name.as_deref(), Some("siem"));
++            assert_eq!((row.actor_id, row.on_behalf_of_id), (None, None));
++            assert_eq!(row.credential_kind.as_deref(), Some("audit_key"));
++            assert_eq!(row.credential_id.as_deref(), Some(id.as_str()));
++        }
++    }
++
++    // One read with two keys of one name is two records, and the same key's
++    // again only counts.
++    let team = with(EVENTS, &[("environment", "team")]);
++    for token in [&token, &seconds, &token] {
++        get(token, &team).await;
++    }
++    let mut rows = app.events("audit.viewed").await;
++    rows.retain(|row| row.detail()["filter"]["environment"] == "team");
++    let mut keys: Vec<_> = rows
++        .iter()
++        .map(|row| (row.credential_id.clone().unwrap(), row.count))
++        .collect();
++    keys.sort();
++    let mut expected = [(id, 2), (second, 1)];
++    expected.sort();
++    assert_eq!(keys, expected);
++
++    // An administrator finds both by the filters.
++    let by_key = with(EVENTS, &[("credential", &expected[0].0)]);
++    assert!(!ids(&app.admin("GET", &by_key, None).await).is_empty());
++    let of_key = with(
++        EVENTS,
++        &[("key", &expected[0].0), ("event", "audit_key.created")],
++    );
++    assert_eq!(ids(&app.admin("GET", &of_key, None).await).len(), 1);
++}
++
++/// Every route there is, from the router's source: one added later is here by
++/// itself.
++#[tokio::test]
++async fn an_audit_key_opens_nothing_else() {
++    let app = audit_app().await;
++    let (id, token) = make(&app, "siem").await;
++    let mut opened = BTreeSet::new();
++    let mut refused = 0;
++    for route in routes(ROUTER) {
++        let r = app.by(&token, &route.method, &route.filled(), None).await;
++        if r.status == 401 {
++            refused += 1;
++        } else {
++            opened.insert(format!("{} {}", route.method, route.path));
++        }
++    }
++    let expected = [
++        format!("GET {CALLS}"),
++        format!("GET {CALLS}/{{request_id}}"),
++        format!("GET {EVENTS}"),
++    ];
++    assert_eq!(opened, BTreeSet::from(expected));
++    assert!(refused > 100, "found only {refused} methods");
++
++    // A leaked one that is tried out can be found by its ID.
++    let rows = app.events("auth.refused").await;
++    let on_the_api: Vec<_> = rows
++        .iter()
++        .filter(|row| row.route.as_deref() == Some("api"))
++        .collect();
++    assert_eq!(on_the_api.len(), 1, "one row a minute: {rows:#?}");
++    let row = on_the_api[0];
++    assert_eq!(row.reason.as_deref(), Some("invalid_token"));
++    assert_eq!((row.actor_kind.as_str(), row.actor_id), ("anonymous", None));
++    assert_eq!(row.actor_name, None);
++    assert_eq!(row.credential_kind.as_deref(), Some("audit_key"));
++    assert_eq!(row.credential_id.as_deref(), Some(id.as_str()));
++    // The gateway agents' endpoint names no key.
++    let internal: Vec<_> = rows
++        .iter()
++        .filter(|row| row.route.as_deref() == Some("internal"))
++        .collect();
++    assert_eq!(internal.len(), 1, "{rows:#?}");
++    assert_eq!(internal[0].credential_id, None);
++
++    // An ID that isn't there is the sender's own words.
++    let secret = token.rsplit_once(&id).unwrap().1;
++    let nobodys = format!("sekaudit_aaaaaaaaaaaa{secret}");
++    let r = app.by(&nobodys, "GET", "/api/v1/me", None).await;
++    assert_eq!(r.status, 401);
++    let said = r.body["message"].as_str().unwrap();
++    assert!(
++        said.contains("audit keys only on /api/v1/audit"),
++        "where each kind works: {said}"
++    );
++    let row = app.events("auth.refused").await.pop().unwrap();
++    assert_eq!(row.reason.as_deref(), Some("invalid_token"));
++    assert_eq!((row.credential_kind, row.credential_id), (None, None));
++    assert!(!row.text.contains("aaaaaaaaaaaa"), "{}", row.text);
++}
++
++#[tokio::test]
++async fn an_admin_lists_and_revokes_audit_keys() {
++    let app = audit_app().await;
++    let r = app.admin("GET", KEYS, None).await;
++    assert_eq!((r.status, &r.body), (200, &json!([])), "{}", r.text);
++    let now = OffsetDateTime::now_utc();
++    let (first, _) = make(&app, "first").await;
++    let (second, _) = make(&app, "second").await;
++    let until = before_now(-Span::days(365)) - Span::minutes(1);
++    let body = json!({ "name": "third", "expires_at": rfc(until) });
++    let r = app.admin("POST", KEYS, Some(body)).await;
++    let (third, _) = made(&r);
++    assert_eq!(r.body["state"], "active");
++    assert_eq!(r.body["expires_at"], rfc(until));
++    revoke(&app, &first).await;
++    expire(&app, &second).await;
++
++    let r = app.admin("GET", KEYS, None).await;
++    assert_eq!(r.status, 200, "{}", r.text);
++    let list = r.body.as_array().unwrap();
++    let shown: Vec<_> = list
++        .iter()
++        .map(|key| (key["id"].as_str().unwrap(), key["state"].as_str().unwrap()))
++        .collect();
++    let expected = [
++        (third.as_str(), "active"),
++        (&second, "expired"),
++        (&first, "revoked"),
++    ];
++    assert_eq!(shown, expected, "newest first");
++    for key in list {
++        let names: BTreeSet<_> = key.as_object().unwrap().keys().cloned().collect();
++        let expected = [
++            "id",
++            "name",
++            "state",
++            "created_by",
++            "created_by_email",
++            "created_at",
++            "expires_at",
++            "revoked_at",
++        ];
++        assert_eq!(names, expected.map(str::to_owned).into(), "and no secret");
++        assert_eq!(key["created_by"], json!(app.owner));
++        assert_eq!(key["created_by_email"], "admin@example.com");
++    }
++    assert!(list[2]["revoked_at"].is_string() && list[0]["revoked_at"].is_null());
++    // 90 days, when it isn't said.
++    let ends = OffsetDateTime::parse(list[2]["expires_at"].as_str().unwrap(), &Rfc3339).unwrap();
++    let life = ends - now;
++    assert!(life >= Span::days(90) && life < Span::days(90) + Span::minutes(5));
++
++    // Again is fine, and changes nothing; one that isn't there isn't found.
++    let before = list[2]["revoked_at"].clone();
++    revoke(&app, &first).await;
++    let r = app.admin("GET", KEYS, None).await;
++    assert_eq!(r.body[2]["revoked_at"], before);
++    assert_eq!(app.events("audit_key.revoked").await.len(), 1);
++    for id in ["aaaaaaaaaaaa", "not-an-id"] {
++        let path = format!("{KEYS}/{id}/revoke");
++        let r = app.admin("POST", &path, None).await;
++        assert_eq!(r.status, 404, "{id}: {}", r.text);
++    }
++
++    let past = rfc(now - Span::hours(1));
++    let far = rfc(now + Span::days(366));
++    for (body, status, field) in [
++        (json!({ "name": "x", "owner": app.owner }), 400, None),
++        (json!({ "name": "x", "expires_at": "tomorrow" }), 400, None),
++        (json!({}), 400, None),
++        (json!({ "name": "" }), 422, Some("name")),
++        (
++            json!({ "name": "x", "expires_at": past }),
++            422,
++            Some("expires_at"),
++        ),
++        (
++            json!({ "name": "x", "expires_at": far }),
++            422,
++            Some("expires_at"),
++        ),
++    ] {
++        let r = app.admin("POST", KEYS, Some(body.clone())).await;
++        assert_eq!(r.status, status, "{body}: {}", r.text);
++        let named = r.body["fields"][0]["field"].as_str();
++        assert_eq!(named, field, "{body}: {}", r.text);
++    }
++}
++
++#[tokio::test]
++async fn only_admins_manage_audit_keys() {
++    let app = audit_app().await;
++    app.provider_and_model().await;
++    assert_eq!(app.put_env("team", &["mock-model"]).await.status, 200);
++    let env_key = app.owners_key("team", "laptop").await;
++    let env_key = env_key.body["token"].as_str().unwrap().to_owned();
++    let (_, person) = app.sign_in("ada@example.com", &["eng"]).await;
++    let (_, auditor) = app.sign_in("eve@example.com", &[AUDITOR_GROUP]).await;
++    let (id, token) = make(&app, "siem").await;
++    let act = format!("{KEYS}/{id}/revoke");
++    for (what, who, status) in [
++        ("a person", &person, 403),
++        ("an auditor", &auditor, 403),
++        ("an environment key", &env_key, 401),
++        ("an audit key", &token, 401),
++    ] {
++        for (method, path, body) in [
++            ("GET", KEYS, None),
++            ("POST", KEYS, Some(json!({ "name": "mine" }))),
++            ("POST", &act, None),
++        ] {
++            let r = app.by(who, method, path, body).await;
++            assert_eq!(r.status, status, "{method} {path} by {what}: {}", r.text);
++        }
++    }
++    let r = app.admin("GET", KEYS, None).await;
++    assert_eq!(r.body.as_array().unwrap().len(), 1, "{}", r.text);
++    assert_eq!(r.body[0]["state"], "active");
++}
++
++#[tokio::test]
++async fn a_refused_audit_key_is_recorded() {
++    let app = audit_app().await;
++    let (good, token) = make(&app, "good").await;
++    let (revoked, revokeds) = make(&app, "revoked").await;
++    let (expired, expireds) = make(&app, "expired").await;
++    revoke(&app, &revoked).await;
++    expire(&app, &expired).await;
++    let secret = token.rsplit_once(&good).unwrap().1;
++    let unknown = format!("sekaudit_aaaaaaaaaaaa{secret}");
++    // Another key's secret.
++    let wrong = format!(
++        "sekaudit_{good}{}",
++        revokeds.rsplit_once(&revoked).unwrap().1
++    );
++    for (token, message, reason, actor, id) in [
++        (&unknown, "unknown key", "unknown_key", None, None),
++        (&wrong, "unknown key", "unknown_key", None, Some(&good)),
++        (
++            &revokeds,
++            "this key was revoked",
++            "revoked",
++            Some("revoked"),
++            Some(&revoked),
++        ),
++        (
++            &expireds,
++            "this key has expired",
++            "expired",
++            Some("expired"),
++            Some(&expired),
++        ),
++    ] {
++        let before = app.events("auth.refused").await.len();
++        for path in [EVENTS, CALLS, &format!("{CALLS}/req-1")] {
++            let r = app.by(token, "GET", path, None).await;
++            assert_eq!(r.status, 401, "{path}: {}", r.text);
++            assert_eq!(r.body["message"], message);
++            assert!(r.headers.contains_key("www-authenticate"));
++        }
++        let rows = app.events("auth.refused").await;
++        assert_eq!(rows.len(), before + 1, "{rows:#?}");
++        let row = &rows[before];
++        assert_eq!(row.reason.as_deref(), Some(reason));
++        let kind = actor.map_or("anonymous", |_| "audit_key");
++        assert_eq!((row.actor_kind.as_str(), row.actor_id), (kind, None));
++        assert_eq!(row.actor_name.as_deref(), actor);
++        assert_eq!(row.credential_id.as_ref(), id);
++        let kind = id.map(|_| "audit_key");
++        assert_eq!(row.credential_kind.as_deref(), kind);
++    }
++    // The good one still reads.
++    assert_eq!(app.by(&token, "GET", EVENTS, None).await.status, 200);
++}
++
++#[tokio::test]
++async fn a_revoked_audit_key_ends_its_export() {
++    let app = audit_app().await;
++    put_large(&app, 2_500).await;
++    let (id, token) = make(&app, "revoked").await;
++    let (r, _) = begun(&app, &token).await;
++    revoke(&app, &id).await;
++    assert!(!rest(r).await.1, "revoked");
++    cut(&app, 1, "not_allowed").await;
++
++    let (id, token) = make(&app, "expires").await;
++    let (r, _) = begun(&app, &token).await;
++    expire(&app, &id).await;
++    assert!(!rest(r).await.1, "expired");
++    cut(&app, 2, "not_allowed").await;
++    let row = exported(&app, 2).await;
++    assert_eq!(row.actor_name.as_deref(), Some("expires"));
++    assert_eq!(row.credential_id.as_deref(), Some(id.as_str()));
++
++    // One that goes on has it all.
++    let (_, token) = make(&app, "good").await;
++    let (r, _) = begun(&app, &token).await;
++    assert!(rest(r).await.1);
++    assert_eq!(exported(&app, 3).await.outcome, "success");
++}
++
++/// A pull goes on with another key: the cursor belongs to the query, not to
++/// who asks.
++#[tokio::test]
++async fn replacing_a_key_misses_nothing() {
++    let app = audit_app().await;
++    let (old, olds) = make(&app, "siem").await;
++    let from = rfc(before_now(Span::hours(1)));
++    let write = async |n: usize| {
++        let mut written = Vec::new();
++        for _ in 0..n {
++            written.push(put(&app, "tool_calls", json!({})).await);
++        }
++        written
++    };
++    let mut written = write(3).await;
++    let start = [("order", "recorded"), ("from", from.as_str())];
++    let mut path = with(CALLS, &[start[0], start[1], ("limit", "2")]);
++    let mut pulled: Vec<Uuid> = Vec::new();
++    let mut pull = async |token: &str| {
++        let r = app.by(token, "GET", &path, None).await;
++        let found = ids(&r);
++        let next = cursor(&r);
++        path = with(
++            CALLS,
++            &[("order", "recorded"), ("limit", "2"), ("cursor", &next)],
++        );
++        pulled.extend(&found);
++        found.len()
++    };
++    assert_eq!(pull(&olds).await, 2);
++    written.extend(write(2).await);
++    let (_, news) = make(&app, "siem").await;
++    assert_eq!(pull(&news).await, 2);
++    written.extend(write(2).await);
++    // Both work until the old one is revoked.
++    assert_eq!(pull(&olds).await, 2);
++    revoke(&app, &old).await;
++    assert_eq!(pull(&news).await, 1);
++    written.extend(write(1).await);
++    assert_eq!(pull(&news).await, 1);
++    assert_eq!(pull(&news).await, 0);
++    assert_eq!(
++        pulled, written,
++        "each once, in the order they were recorded"
++    );
++}
++
++#[tokio::test]
++async fn an_audit_key_outlives_its_maker() {
++    let app = audit_app().await;
++    let (eve, eves) = app.sign_in("eve@example.com", &[ADMIN_GROUP]).await;
++    let body = json!({ "name": "siem" });
++    let r = app.by(&eves, "POST", KEYS, Some(body)).await;
++    let (id, token) = made(&r);
++    let ends = r.body["expires_at"].clone();
++    // Not hers, so not in the answer.
++    make(&app, "another").await;
++    let path = format!("/api/v1/users/{eve}/offboard");
++    let r = app.admin("POST", &path, Some(json!({}))).await;
++    assert_eq!(r.status, 200, "{}", r.text);
++    let expected = json!([{ "id": id, "name": "siem", "expires_at": ends }]);
++    assert_eq!(r.body["audit_keys_made"], expected, "{}", r.text);
++    assert_eq!(app.by(&eves, "GET", EVENTS, None).await.status, 401);
++    assert_eq!(app.by(&token, "GET", EVENTS, None).await.status, 200);
++    // The list still says who made it.
++    let r = app.admin("GET", KEYS, None).await;
++    let list = r.body.as_array().unwrap();
++    let key = list.iter().find(|key| key["id"] == json!(id)).unwrap();
++    assert_eq!(key["created_by_email"], "eve@example.com");
++    assert_eq!(key["state"], "active");
++}
++
++/// All that this process logs, at every level: other tests' lines are here
++/// too, and hold other tokens.
++#[derive(Clone, Default)]
++struct Lines(Arc<Mutex<Vec<u8>>>);
++
++impl Write for Lines {
++    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
++        self.0.lock().unwrap().write(bytes)
++    }
++
++    fn flush(&mut self) -> std::io::Result<()> {
++        Ok(())
++    }
++}
++
++static LOGGED: LazyLock<Lines> = LazyLock::new(|| {
++    let lines = Lines::default();
++    let to = lines.clone();
++    tracing_subscriber::fmt()
++        .with_max_level(tracing::Level::TRACE)
++        .with_ansi(false)
++        .with_writer(move || to.clone())
++        .finish()
++        .init();
++    lines
++});
++
++#[tokio::test]
++async fn the_token_is_shown_once() {
++    LazyLock::force(&LOGGED);
++    let app = audit_app().await;
++    let r = app
++        .admin("POST", KEYS, Some(json!({ "name": "siem" })))
++        .await;
++    let (id, token) = made(&r);
++    let secret = &token.rsplit_once(&id).unwrap().1[1..];
++    assert_eq!(secret.len(), 43);
++    // Used where it works and where it doesn't, then listed and revoked.
++    assert_eq!(app.by(&token, "GET", EVENTS, None).await.status, 200);
++    let r = app
++        .by(&token, "GET", &export(EVENTS, "csv", &[]), None)
++        .await;
++    assert_eq!(r.status, 200);
++    exported(&app, 1).await;
++    assert_eq!(app.by(&token, "GET", "/api/v1/me", None).await.status, 401);
++    revoke(&app, &id).await;
++    assert_eq!(app.by(&token, "GET", EVENTS, None).await.status, 401);
++    let list = app.admin("GET", KEYS, None).await.text;
++    let every = with(EVENTS, &[("limit", "1000")]);
++    let read = app.admin("GET", &every, None).await.text;
++    let rows: Vec<String> = app
++        .audit_rows()
++        .await
++        .into_iter()
++        .map(|row| row.text)
++        .collect();
++    tokio::time::sleep(Duration::from_millis(100)).await;
++    let logged = String::from_utf8_lossy(&LOGGED.0.lock().unwrap()).into_owned();
++    assert!(logged.contains("made an audit key"), "the log is captured");
++    for (what, text) in [
++        ("the list", list),
++        ("the audit's answer", read),
++        ("the records", rows.join("\n")),
++        ("the log", logged),
++    ] {
++        assert!(text.contains(&id), "{what} names the key");
++        assert!(!text.contains(secret), "{what} holds the secret");
++    }
++}
+diff --git a/crates/sekisho-server/tests/common/audit.rs b/crates/sekisho-server/tests/common/audit.rs
+new file mode 100644
+index 0000000..3931316
+--- /dev/null
++++ b/crates/sekisho-server/tests/common/audit.rs
+@@ -0,0 +1,191 @@
++//! What the tests that read the audit share: rows to read, the routes'
++//! queries, and exports that are cut.
++
++use std::time::{Duration, Instant};
++
++use serde_json::{Value, json};
++use time::format_description::well_known::Rfc3339;
++use time::{Duration as Span, OffsetDateTime};
++use uuid::Uuid;
++
++use super::{Reply, TestApp};
++
++pub const EVENTS: &str = "/api/v1/audit/events";
++pub const CALLS: &str = "/api/v1/audit/calls";
++
++pub fn rfc(at: OffsetDateTime) -> String {
++    at.to_offset(time::UtcOffset::UTC).format(&Rfc3339).unwrap()
++}
++
++/// Now, in whole microseconds, less `ago`.
++pub fn before_now(ago: Span) -> OffsetDateTime {
++    let at = OffsetDateTime::now_utc() - ago;
++    at.replace_nanosecond(at.nanosecond() / 1000 * 1000)
++        .unwrap()
++}
++
++pub fn with(path: &str, params: &[(&str, &str)]) -> String {
++    let mut query = url::form_urlencoded::Serializer::new(String::new());
++    query.extend_pairs(params);
++    format!("{path}?{}", query.finish())
++}
++
++/// The whole hour before `to`, as an export's window.
++pub fn hour(to: OffsetDateTime) -> [(&'static str, String); 2] {
++    [
++        ("from", rfc(to - Span::hours(1))),
++        ("to", rfc(to - Span::seconds(30))),
++    ]
++}
++
++pub fn export(path: &str, format: &str, more: &[(&str, &str)]) -> String {
++    let window = hour(OffsetDateTime::now_utc());
++    let mut params = vec![("format", format)];
++    params.extend(window.iter().map(|(name, at)| (*name, at.as_str())));
++    params.extend(more);
++    with(path, &params)
++}
++
++/// One row as a test wants it, with what every row needs beside it. It
++/// happened a minute ago and was recorded then, unless it says.
++pub async fn put(app: &TestApp, table: &str, row: Value) -> Uuid {
++    let id = Uuid::now_v7();
++    let at = before_now(Span::minutes(1));
++    let mut whole = json!({
++        "id": id,
++        "occurred_at": rfc(at),
++        "schema_version": 1,
++        "actor_kind": "person",
++    });
++    let rest = match table {
++        "audit_events" => json!({
++            "event": "audit.started", "outcome": "success", "details": {}, "count": 1,
++            "first_seen": rfc(at), "last_seen": rfc(at),
++        }),
++        "tool_calls" => json!({
++            "kind": "mcp", "environment_id": Uuid::from_u128(77), "environment_name": "elsewhere",
++            "tool_error": false, "outcome": "success",
++        }),
++        "model_calls" => json!({
++            "request_id": id, "environment_id": Uuid::from_u128(77),
++            "environment_name": "elsewhere", "labels": {}, "provider": "anthropic",
++            "model": "other-model", "input_tokens": 1, "output_tokens": 1,
++            "priced_by": "unpriced", "estimated": false, "tool_name": "other",
++        }),
++        other => panic!("no table {other}"),
++    };
++    let whole = whole.as_object_mut().unwrap();
++    whole.extend(rest.as_object().unwrap().clone());
++    whole.extend(row.as_object().unwrap().clone());
++    if !whole.contains_key("recorded_at") {
++        whole.insert("recorded_at".into(), whole["occurred_at"].clone());
++    }
++    let at = OffsetDateTime::parse(whole["occurred_at"].as_str().unwrap(), &Rfc3339).unwrap();
++    app.store.ensure_partition_for(at).await.unwrap();
++    sqlx::query(sqlx::AssertSqlSafe(format!(
++        "insert into {table} select * from jsonb_populate_record(null::{table}, $1)"
++    )))
++    .bind(Value::Object(whole.clone()))
++    .execute(app.store.pool())
++    .await
++    .unwrap();
++    whole["id"].as_str().unwrap().parse().unwrap()
++}
++
++/// `n` calls with so much in them that no buffer on the way holds a page.
++pub async fn put_large(app: &TestApp, n: i32) {
++    sqlx::query(
++        "insert into model_calls (id, occurred_at, recorded_at, schema_version, request_id, \
++         actor_kind, environment_id, environment_name, labels, provider, model, input_tokens, \
++         output_tokens, priced_by, estimated, tool_name) \
++         select uuidv7(), at, at, 1, gen_random_uuid()::text, 'person', $3, 'team', \
++         jsonb_build_object('x', repeat('y', 14000)), 'anthropic', 'claude', 1, 1, 'unpriced', \
++         false, 'other' \
++         from (select $1 + n * interval '1 microsecond' as at from generate_series(1, $2) n) r",
++    )
++    .bind(before_now(Span::minutes(2)))
++    .bind(n)
++    .bind(Uuid::from_u128(77))
++    .execute(app.store.pool())
++    .await
++    .unwrap();
++}
++
++pub fn ids_in(list: &Value) -> Vec<Uuid> {
++    let list = list.as_array().unwrap_or_else(|| panic!("no list: {list}"));
++    list.iter()
++        .map(|r| r["sekisho.id"].as_str().unwrap().parse().unwrap())
++        .collect()
++}
++
++pub fn ids(reply: &Reply) -> Vec<Uuid> {
++    assert_eq!(reply.status, 200, "{}", reply.text);
++    ids_in(&reply.body["records"])
++}
++
++pub fn cursor(reply: &Reply) -> String {
++    let cursor = reply.body["next_cursor"].as_str();
++    cursor
++        .unwrap_or_else(|| panic!("no cursor: {}", reply.text))
++        .to_owned()
++}
++
++pub fn lines(text: &str) -> Vec<Value> {
++    assert!(text.is_empty() || text.ends_with('\n'));
++    text.lines()
++        .map(|line| serde_json::from_str(line).unwrap())
++        .collect()
++}
++
++pub fn hex(bytes: &[u8]) -> String {
++    bytes.iter().map(|b| format!("{b:02x}")).collect()
++}
++
++/// The last `audit.exported`, once there are `n`.
++pub async fn exported(app: &TestApp, n: usize) -> sekisho_testkit::audit::AuditRow {
++    let started = Instant::now();
++    loop {
++        let mut rows = app.events("audit.exported").await;
++        if rows.len() >= n {
++            assert_eq!(rows.len(), n, "{rows:#?}");
++            return rows.pop().unwrap();
++        }
++        assert!(started.elapsed() < Duration::from_secs(20), "not recorded");
++        tokio::time::sleep(Duration::from_millis(50)).await;
++    }
++}
++
++/// Reads `response` to its end: the bytes, and whether it ended well.
++pub async fn rest(mut response: reqwest::Response) -> (Vec<u8>, bool) {
++    let mut bytes = Vec::new();
++    loop {
++        match response.chunk().await {
++            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
++            Ok(None) => return (bytes, true),
++            Err(_) => return (bytes, false),
++        }
++    }
++}
++
++/// An export whose first page is on its way, and no more than that: its
++/// reader has only begun. With the bytes it has taken.
++pub async fn begun(app: &TestApp, token: &str) -> (reqwest::Response, Vec<u8>) {
++    let path = export(CALLS, "ndjson", &[("kind", "model")]);
++    let r = app.http.get(format!("{}{path}", app.base));
++    let mut r = r.bearer_auth(token).send().await.unwrap();
++    assert_eq!(r.status(), 200);
++    let first = r.chunk().await.unwrap().expect("a first chunk");
++    tokio::time::sleep(Duration::from_millis(300)).await;
++    (r, first.to_vec())
++}
++
++/// The record of the `n`th export, of 2,500 rows, which `ended` cut.
++pub async fn cut(app: &TestApp, n: usize, ended: &str) -> Value {
++    let row = exported(app, n).await;
++    assert_eq!(row.outcome, "failure", "{ended}");
++    let details = row.detail();
++    assert_eq!(details["ended"], ended, "{details}");
++    assert_eq!(details["complete"], false, "{details}");
++    assert!(details["rows"].as_u64().unwrap() < 2_500, "{details}");
++    details
++}
+diff --git a/crates/sekisho-server/tests/common/mod.rs b/crates/sekisho-server/tests/common/mod.rs
+index 48f95e7..4f655ee 100644
+--- a/crates/sekisho-server/tests/common/mod.rs
++++ b/crates/sekisho-server/tests/common/mod.rs
+@@ -3,6 +3,9 @@
+ 
+ #![allow(dead_code)]
+ 
++pub mod audit;
++
++use std::collections::BTreeSet;
+ use std::sync::Arc;
+ use std::time::{Duration, Instant};
+ 
+@@ -26,6 +29,87 @@ pub const ISSUER: &str = "https://sekisho.test";
+ /// names GitHub's group of that name, `github/sekisho-admins` (people sign in
+ /// through GitHub here).
+ pub const ADMIN_GROUP: &str = "sekisho-admins";
++/// The same for `SEKISHO_AUDITOR_GROUPS`.
++pub const AUDITOR_GROUP: &str = "sekisho-auditors";
++
++/// The source of the API's router, which tests read so that a new route is in
++/// them by itself.
++pub const ROUTER: &str = include_str!("../../src/api/mod.rs");
++const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
++
++/// One method of one path.
++#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub struct Route {
++    /// The variable that holds its router, such as `admin`.
++    pub router: String,
++    pub method: String,
++    pub path: String,
++}
++
++impl Route {
++    /// The path with something in the place of each parameter.
++    pub fn filled(&self) -> String {
++        let parts = self.path.split('/').map(|part| match part {
++            _ if part.starts_with('{') => "x",
++            _ => part,
++        });
++        parts.collect::<Vec<_>>().join("/")
++    }
++}
++
++/// The text from an opening parenthesis' inside to its closing one, with
++/// parentheses in string literals skipped.
++pub fn inside(text: &str) -> &str {
++    let (mut depth, mut quoted, mut escaped) = (1, false, false);
++    for (at, c) in text.char_indices() {
++        match c {
++            _ if escaped => escaped = false,
++            '\\' if quoted => escaped = true,
++            '"' => quoted = !quoted,
++            '(' if !quoted => depth += 1,
++            ')' if !quoted => {
++                depth -= 1;
++                if depth == 0 {
++                    return &text[..at];
++                }
++            }
++            _ => {}
++        }
++    }
++    panic!("a route without an end: {}", &text[..80.min(text.len())]);
++}
++
++/// Every route of a router's source, each in the router begun last before it.
++pub fn routes(source: &str) -> BTreeSet<Route> {
++    let mut routes = BTreeSet::new();
++    for (at, call) in source.match_indices(".route(") {
++        let begun = source[..at].rsplit_once("= Router::new()");
++        let router = begun.and_then(|(before, _)| before.rsplit("let ").next());
++        let router = router.expect("a route is in a router").trim();
++        let route = inside(&source[at + call.len()..]);
++        let path = route.split('"').nth(1).expect("a route has a path");
++        let handlers = &route[route.find(path).unwrap() + path.len()..];
++        // `post(…)` alone or `.post(…)` chained. `x::post(` and `my_post(`
++        // could be either a route's method or something else, so they fail.
++        for method in METHODS {
++            let call = format!("{method}(");
++            for (at, _) in handlers.match_indices(&call) {
++                let before = handlers[..at].chars().next_back();
++                let part = before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':');
++                assert!(!part, "{path}: write `{call}` by its own name");
++                routes.insert(Route {
++                    router: router.to_owned(),
++                    method: method.to_uppercase(),
++                    path: path.to_owned(),
++                });
++            }
++        }
++        for other in ["any(", "on(", "MethodRouter", "method_routing"] {
++            assert!(!handlers.contains(other), "{path}: unread method {other}");
++        }
++    }
++    routes
++}
+ 
+ pub struct TestApp {
+     pub base: String,
+@@ -66,6 +150,7 @@ pub fn settings() -> Settings {
+         public_url: Url::parse(ISSUER).unwrap(),
+         gateway_url: Url::parse(ISSUER).unwrap(),
+         admin_groups: vec![ADMIN_GROUP.to_owned(), format!("github/{ADMIN_GROUP}")],
++        auditor_groups: vec![AUDITOR_GROUP.to_owned(), format!("github/{AUDITOR_GROUP}")],
+         // The tests' Git hosts, registries and agents speak plain HTTP.
+         catalog: CatalogSettings {
+             allow_plain_http: true,
+diff --git a/crates/sekisho-server/tests/people.rs b/crates/sekisho-server/tests/people.rs
+index 8511627..628954a 100644
+--- a/crates/sekisho-server/tests/people.rs
++++ b/crates/sekisho-server/tests/people.rs
+@@ -133,6 +133,130 @@ async fn admin_routes_need_an_admin_session() {
+     assert_eq!(app.by(&ada_token, "GET", path, None).await.status, 403);
+ }
+ 
++/// An auditor reads the audit and is an ordinary person everywhere else. The
++/// routes are read from the router's source, so a new one is here by itself.
++#[tokio::test]
++async fn an_auditor_changes_and_reads_nothing_else() {
++    let app = app().await;
++    let (eve, token) = app.sign_in("eve@example.com", &[AUDITOR_GROUP]).await;
++    let me = app.by(&token, "GET", "/api/v1/me", None).await;
++    assert_eq!(
++        (&me.body["auditor"], &me.body["admin"]),
++        (&json!(true), &json!(false)),
++        "{}",
++        me.text
++    );
++    let mut tried = 0;
++    for route in routes(ROUTER) {
++        if route.router != "admin" {
++            continue;
++        }
++        let r = app.by(&token, &route.method, &route.filled(), None).await;
++        assert_eq!(r.status, 403, "{route:?}: {}", r.text);
++        assert_eq!(r.body["message"], "only admins may do this", "{route:?}");
++        tried += 1;
++    }
++    assert!(tried > 70, "found only {tried} methods");
++
++    // Another person's agent and its keys aren't there for them.
++    let made = app
++        .admin("POST", "/api/v1/agents", Some(json!({ "name": "bot" })))
++        .await;
++    assert_eq!(made.status, 201, "{}", made.text);
++    for path in ["/api/v1/agents/bot", "/api/v1/agents/bot/keys"] {
++        assert_eq!(app.admin("GET", path, None).await.status, 200, "{path}");
++        let r = app.by(&token, "GET", path, None).await;
++        assert_eq!(r.status, 404, "{path}: {}", r.text);
++    }
++    let r = app.by(&token, "GET", "/api/v1/me/agents", None).await;
++    assert_eq!(r.body, json!([]));
++    let mark = json!({ "auditor": true });
++    let path = format!("/api/v1/users/{eve}");
++    assert_eq!(app.admin("PATCH", &path, Some(mark)).await.status, 200);
++}
++
++#[tokio::test]
++async fn only_an_admin_makes_an_auditor() {
++    let app = app().await;
++    let (eve, eves) = app.sign_in("eve@example.com", &["eng"]).await;
++    let (ada, _) = app.sign_in("ada@example.com", &["eng"]).await;
++    let set = async |token: &str, who: Uuid, auditor: bool| {
++        let path = format!("/api/v1/users/{who}");
++        app.by(token, "PATCH", &path, Some(json!({ "auditor": auditor })))
++            .await
++    };
++    let shown = async |who: Uuid| {
++        let r = app
++            .admin("GET", &format!("/api/v1/users/{who}"), None)
++            .await;
++        assert_eq!(r.status, 200, "{}", r.text);
++        let field = |name: &str| {
++            r.body[name]
++                .as_bool()
++                .unwrap_or_else(|| panic!("no {name}"))
++        };
++        (field("auditor"), field("auditor_by_group"))
++    };
++    let made = set(&app.token, eve, true).await;
++    assert_eq!(made.status, 200, "{}", made.text);
++    assert_eq!(
++        (&made.body["auditor"], &made.body["auditor_by_group"]),
++        (&json!(true), &json!(false))
++    );
++    // Not by an auditor, on themselves or on another.
++    for (who, auditor) in [(eve, false), (eve, true), (ada, true)] {
++        let r = set(&eves, who, auditor).await;
++        assert_eq!(r.status, 403, "{}", r.text);
++    }
++    assert_eq!(shown(eve).await, (true, false));
++    assert_eq!(shown(ada).await, (false, false));
++
++    // An admin sets and removes even their own, which takes nothing from them.
++    for auditor in [true, false] {
++        let r = set(&app.token, app.owner, auditor).await;
++        assert_eq!(r.status, 200, "{}", r.text);
++        assert_eq!(shown(app.owner).await, (auditor, false));
++    }
++    // An admin who is neither says so, and reads everything all the same.
++    let me = app.admin("GET", "/api/v1/me", None).await;
++    assert_eq!(
++        (&me.body["admin"], &me.body["auditor"]),
++        (&json!(true), &json!(false))
++    );
++
++    // By a group: the identity provider's, or Sekisho's.
++    let (lee, lees) = app.sign_in("lee@example.com", &[AUDITOR_GROUP]).await;
++    assert_eq!(shown(lee).await, (false, true));
++    let me = app.by(&lees, "GET", "/api/v1/me", None).await;
++    assert_eq!(me.body["auditor"], true);
++    let group = json!({ "name": AUDITOR_GROUP });
++    let r = app.admin("POST", "/api/v1/groups", Some(group)).await;
++    assert_eq!(r.status, 201, "{}", r.text);
++    let member = format!("/api/v1/groups/{AUDITOR_GROUP}/members/{ada}");
++    assert_eq!(app.admin("PUT", &member, None).await.status, 204);
++    assert_eq!(shown(ada).await, (false, true));
++    // Their mark goes and the group stays, for the list as for the person.
++    let r = app.admin("GET", "/api/v1/users", None).await;
++    let users = r.body.as_array().unwrap();
++    let of = |who: Uuid| users.iter().find(|u| u["id"] == json!(who)).unwrap();
++    assert_eq!(of(eve)["auditor"], true);
++    assert_eq!(of(ada)["auditor_by_group"], true);
++    // A new local account shows both too.
++    let body = json!({ "email": "local@example.com" });
++    let r = app
++        .admin("POST", "/api/v1/local-accounts", Some(body))
++        .await;
++    assert_eq!(r.body["user"]["auditor"], false, "{}", r.text);
++    assert_eq!(r.body["user"]["auditor_by_group"], false);
++
++    // Each change is on the record, with the admin's session.
++    for (event, n) in [("user.auditor_granted", 2), ("user.auditor_revoked", 1)] {
++        let rows = app.events(event).await;
++        assert_eq!(rows.len(), n, "{event}: {rows:#?}");
++        assert!(rows.iter().all(|row| row.actor_id == Some(app.owner)));
++    }
++}
++
+ #[tokio::test]
+ async fn me_lists_only_usable_environments() {
+     let app = app().await;
+diff --git a/crates/sekisho-store/tests/admin_changes.rs b/crates/sekisho-store/tests/admin_changes.rs
+index 43ebdb4..ec37f94 100644
+--- a/crates/sekisho-store/tests/admin_changes.rs
++++ b/crates/sekisho-store/tests/admin_changes.rs
+@@ -31,7 +31,7 @@ use sekisho_store::{
+     FoundEntry, GitModeSettings, IssuedBy, LimitsSpec, LogLevel, McpSettings, NewBudget,
+     NewConnection, NewModel, NewProvider, NewSource, PackageRegistries, ProviderCredential,
+     ProviderOptions, ProviderUpdate, Retention, SourcePatch, Store, StoreError, SyncFound,
+-    SyncOutcome, SyncRecord, ToolDef,
++    SyncOutcome, SyncRecord, ToolDef, UserChange,
+ };
+ use sekisho_testkit::TestStore;
+ use sekisho_testkit::audit::{AuditRow, of, rows, rows_but_sessions};
+@@ -447,7 +447,15 @@ async fn an_admin_mark_is_recorded_with_how_it_came() {
+         .collect();
+     assert_eq!(
+         fields,
+-        BTreeSet::from(["email", "name", "local", "admin", "disabled", "idp_groups"])
++        BTreeSet::from([
++            "email",
++            "name",
++            "local",
++            "admin",
++            "auditor",
++            "disabled",
++            "idp_groups"
++        ])
+     );
+ }
+ 
+@@ -482,8 +490,13 @@ async fn disabling_and_enabling_are_recorded_for_a_person_and_an_agent() {
+ #[tokio::test]
+ async fn both_changes_of_a_person_are_one_transaction_and_two_rows() {
+     let w = world().await;
++    let admin_and_disabled = UserChange {
++        admin: Some(true),
++        disabled: Some(true),
++        ..UserChange::default()
++    };
+     w.store
+-        .update_user(&w.ada, Some(true), Some(true), now(), &w.admins)
++        .update_user(&w.ada, admin_and_disabled, now(), &w.admins)
+         .await
+         .unwrap();
+     let rows = w.since(w.made).await;
+@@ -497,13 +510,106 @@ async fn both_changes_of_a_person_are_one_transaction_and_two_rows() {
+     let before = w.count().await;
+     let refused = w
+         .store
+-        .update_user(&w.bot.id, Some(true), Some(true), now(), &w.admins)
++        .update_user(&w.bot.id, admin_and_disabled, now(), &w.admins)
+         .await;
+     assert!(matches!(refused, Err(StoreError::Validation(_))));
+     assert!(w.store.user(&w.bot.id).await.unwrap().disabled_at.is_none());
+     assert_eq!(w.count().await, before);
+ }
+ 
++fn auditor(auditor: bool) -> UserChange {
++    UserChange {
++        auditor: Some(auditor),
++        ..UserChange::default()
++    }
++}
++
++#[tokio::test]
++async fn the_auditor_mark_is_recorded() {
++    let w = world().await;
++    let (store, admins) = (&w.store, &w.admins);
++    let set = async |change| {
++        store
++            .update_user(&w.ada, change, now(), admins)
++            .await
++            .unwrap();
++    };
++    // Twice each: the second changes nothing and records nothing.
++    for mark in [true, true, false, false] {
++        set(auditor(mark)).await;
++        assert_eq!(store.user(&w.ada).await.unwrap().auditor, mark);
++    }
++    let rows = w.since(w.made).await;
++    assert_eq!(
++        names(&rows),
++        ["user.auditor_granted", "user.auditor_revoked"]
++    );
++    for (row, now) in rows.iter().zip([true, false]) {
++        acted(row, "person", Some(w.admin));
++        about(row, "person", w.ada, "ada@example.com");
++        assert_eq!(change(row, "auditor"), (json!(!now), json!(now)));
++        assert_eq!(row.detail(), json!({}));
++    }
++
++    // All three marks in one call are three records, each with its own change.
++    let made = w.count().await;
++    set(UserChange {
++        admin: Some(true),
++        auditor: Some(true),
++        disabled: Some(true),
++    })
++    .await;
++    let rows = w.since(made).await;
++    assert_eq!(
++        names(&rows),
++        [
++            "user.admin_granted",
++            "user.auditor_granted",
++            "user.disabled"
++        ]
++    );
++    assert_eq!(change(&rows[0], "auditor"), (json!(false), json!(false)));
++    assert_eq!(change(&rows[1], "auditor"), (json!(false), json!(true)));
++    assert_eq!(change(&rows[1], "admin"), (json!(true), json!(true)));
++    assert_eq!(change(&rows[2], "auditor"), (json!(true), json!(true)));
++}
++
++#[tokio::test]
++async fn an_agent_is_never_an_auditor() {
++    let w = world().await;
++    let before = w.count().await;
++    let refused = w
++        .store
++        .update_user(&w.bot.id, auditor(true), now(), &w.admins)
++        .await;
++    match refused {
++        Err(StoreError::Validation(fields)) => {
++            assert_eq!(fields.len(), 1);
++            assert_eq!(fields[0].field, "auditor");
++            assert_eq!(fields[0].message, "an agent can't be an auditor");
++        }
++        other => panic!("expected a field error, got {other:?}"),
++    }
++    assert_eq!(w.count().await, before);
++    // Taking away what it can't have is no error, as for the admin mark.
++    w.store
++        .update_user(&w.bot.id, auditor(false), now(), &w.admins)
++        .await
++        .unwrap();
++    assert_eq!(w.count().await, before);
++
++    // The database refuses it too.
++    let error = sqlx::query("update users set auditor = true where id = $1")
++        .bind(w.bot.id)
++        .execute(w.store.pool())
++        .await
++        .expect_err("an agent");
++    assert!(
++        error.to_string().contains("users_agent_is_no_person"),
++        "{error}"
++    );
++}
++
+ #[tokio::test]
+ async fn idp_groups_that_change_are_recorded() {
+     let (store, _) = common::store().await;
+@@ -4074,7 +4180,16 @@ async fn a_change_that_changes_nothing_writes_nothing() {
+     store.set_disabled(&w.owen, true, t, admins).await.unwrap();
+     store.set_disabled(&w.ada, false, t, admins).await.unwrap();
+     store
+-        .update_user(&w.owen, Some(false), Some(true), t, admins)
++        .update_user(
++            &w.owen,
++            UserChange {
++                admin: Some(false),
++                auditor: Some(false),
++                disabled: Some(true),
++            },
++            t,
++            admins,
++        )
+         .await
+         .unwrap();
+     store.add_member(&bots, &w.bot.id, admins).await.unwrap();
+diff --git a/crates/sekisho-store/tests/audit_keys.rs b/crates/sekisho-store/tests/audit_keys.rs
+new file mode 100644
+index 0000000..0991294
+--- /dev/null
++++ b/crates/sekisho-store/tests/audit_keys.rs
+@@ -0,0 +1,379 @@
++//! Audit keys (D383) in the store: how one is made, kept, listed and revoked,
++//! what each leaves in the audit store, and what offboarding says of the keys
++//! a person made.
++
++mod common;
++
++use std::borrow::Cow;
++
++use sekisho_core::audit::{Actor, AuditContext, AuditEvent, Credential, CredentialKind, Outcome};
++use sekisho_core::audit_keys::{AUDIT_KEY_LIFE, AuditKeyId, parse_audit_token};
++use sekisho_core::keys::{KeyState, hash_secret, verify_secret};
++use sekisho_core::names::EnvName;
++use sekisho_store::{AuditKey, EnvironmentSpec, Store, StoreError, StoreOptions, audit};
++use sekisho_testkit::audit::{of, rows};
++use sekisho_testkit::people;
++use serde_json::json;
++use time::format_description::well_known::Rfc3339;
++use time::{Duration, OffsetDateTime};
++use uuid::Uuid;
++
++fn now() -> OffsetDateTime {
++    OffsetDateTime::now_utc()
++}
++
++/// `who` signed in with the session `s1`.
++fn by(id: Uuid, email: &str) -> AuditContext {
++    let session = Credential {
++        kind: CredentialKind::Session,
++        id: "s1".into(),
++    };
++    AuditContext::system().acting(Actor::person(id, email), Some(session))
++}
++
++/// A key named `name` with the usual life, made by `who`.
++async fn made(store: &Store, name: &str, who: Uuid) -> AuditKey {
++    store
++        .create_audit_key(name, &who, None, &by(who, "maker"))
++        .await
++        .unwrap()
++        .0
++}
++
++fn the_refusal(error: StoreError) -> (String, String) {
++    match error {
++        StoreError::Validation(mut fields) if fields.len() == 1 => {
++            let field = fields.remove(0);
++            (field.field, field.message)
++        }
++        other => panic!("expected one field error, got {other:?}"),
++    }
++}
++
++/// Until `n` connections of this database wait for a lock.
++async fn waiting(store: &Store, n: i64) {
++    for _ in 0..200 {
++        let now: i64 = sqlx::query_scalar(
++            "select count(*) from pg_stat_activity \
++             where datname = current_database() and wait_event_type = 'Lock'",
++        )
++        .fetch_one(store.pool())
++        .await
++        .unwrap();
++        if now >= n {
++            return;
++        }
++        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
++    }
++    panic!("nobody waits for a lock");
++}
++
++/// What an audit key leaves when it reads the audit.
++fn read_by_a_key(at: OffsetDateTime) -> AuditEvent {
++    let key = Credential {
++        kind: CredentialKind::AuditKey,
++        id: "abcdefghijk2".into(),
++    };
++    AuditEvent::new(
++        "audit.viewed",
++        Outcome::Success,
++        Actor::audit_key("siem"),
++        at,
++    )
++    .with_credential(key)
++}
++
++/// The names of `audit_events`' partitions that hold a record, by an audit key
++/// or anyone.
++async fn partitions_with(store: &Store, actor_kind: &str) -> Vec<String> {
++    sqlx::query_scalar(
++        "select distinct tableoid::regclass::text from audit_events where actor_kind = $1 \
++         order by 1",
++    )
++    .bind(actor_kind)
++    .fetch_all(store.pool())
++    .await
++    .unwrap()
++}
++
++/// The checks of a partitioned table are each partition's own: the ones made
++/// before the upgrade must take the new kinds too.
++#[tokio::test]
++async fn an_audit_key_can_be_an_actor_in_every_partition() {
++    let (whole, _) = common::store().await;
++    sqlx::query("create database plan6")
++        .execute(whole.pool())
++        .await
++        .unwrap();
++    let mut url = url::Url::parse(whole.database_url()).unwrap();
++    url.set_path("/plan6");
++    let store = Store::connect(url.as_str(), StoreOptions::default())
++        .await
++        .unwrap();
++    let mut before = sqlx::migrate!("./migrations");
++    before.migrations = Cow::Owned(
++        before
++            .migrations
++            .iter()
++            .filter(|m| m.version <= 30)
++            .cloned()
++            .collect(),
++    );
++    before.run(store.pool()).await.unwrap();
++    let at = now();
++    store.ensure_partitions(at).await.unwrap();
++    let mut conn = store.pool().acquire().await.unwrap();
++    let old = AuditEvent::new("auth.succeeded", Outcome::Success, Actor::system(), at);
++    audit::record(&mut conn, &old).await.unwrap();
++
++    sqlx::migrate!("./migrations")
++        .run(store.pool())
++        .await
++        .unwrap();
++    let later = at + Duration::days(400);
++    store.ensure_partitions(later).await.unwrap();
++    for when in [at, later] {
++        audit::record(&mut conn, &read_by_a_key(when))
++            .await
++            .unwrap();
++    }
++    let kept = partitions_with(&store, "system").await;
++    let new = partitions_with(&store, "audit_key").await;
++    assert_eq!(new.len(), 2, "{new:?}");
++    assert!(new.contains(&kept[0]), "{kept:?} {new:?}");
++
++    // The checks still refuse what is no kind at all.
++    for when in [at, later] {
++        for (actor, credential) in [("robot", "audit_key"), ("audit_key", "robot")] {
++            let refused = sqlx::query(
++                "insert into audit_events (occurred_at, schema_version, event, outcome, \
++                 actor_kind, credential_kind, first_seen, last_seen) \
++                 values ($1, 1, 'audit.viewed', 'success', $2, $3, $1, $1)",
++            )
++            .bind(when)
++            .bind(actor)
++            .bind(credential)
++            .execute(store.pool())
++            .await
++            .expect_err("no such kind");
++            assert!(refused.to_string().contains("_kind_check"), "{refused}");
++        }
++    }
++}
++
++#[tokio::test]
++async fn an_audit_key_is_kept_hashed_and_expires() {
++    let (store, _) = common::store().await;
++    let admin = people::admin(&store, "root@example.com").await;
++    let ctx = by(admin, "root@example.com");
++    let before = now();
++    let (key, token) = store
++        .create_audit_key("siem", &admin, None, &ctx)
++        .await
++        .unwrap();
++    assert_eq!((key.name.as_str(), key.created_by), ("siem", admin));
++    assert_eq!(key.revoked_at, None);
++    let life = key.expires_at - before;
++    assert!(life >= AUDIT_KEY_LIFE - Duration::seconds(1), "{life}");
++    assert!(life < AUDIT_KEY_LIFE + Duration::minutes(1), "{life}");
++
++    // Only the secret's hash is kept, and it verifies.
++    let (id, secret) = parse_audit_token(&token).expect("an audit token");
++    assert_eq!(id, key.id);
++    let (found, hash) = store.find_audit_key(&id).await.unwrap().unwrap();
++    assert_eq!(found, key);
++    assert_eq!(hash, hash_secret(&secret));
++    assert!(verify_secret(&secret, &hash));
++    let row: String = sqlx::query_scalar("select row_to_json(k)::text from audit_keys k")
++        .fetch_one(store.pool())
++        .await
++        .unwrap();
++    assert!(row.contains(id.as_str()), "{row}");
++    assert!(!row.contains(&secret), "{row}");
++
++    // It works until its end, that instant not included, and once revoked it
++    // is revoked and not expired.
++    assert_eq!(key.state(before), KeyState::Active);
++    assert_eq!(
++        key.state(key.expires_at - Duration::seconds(1)),
++        KeyState::Active
++    );
++    assert_eq!(key.state(key.expires_at), KeyState::Expired);
++    store.revoke_audit_key(&id, &ctx).await.unwrap();
++    let (revoked, _) = store.find_audit_key(&id).await.unwrap().unwrap();
++    assert!(revoked.revoked_at.is_some());
++    assert_eq!(revoked.state(key.expires_at), KeyState::Revoked);
++
++    // A year at most, and never in the past.
++    let year = now() + Duration::days(365);
++    let (long, _) = store
++        .create_audit_key("long", &admin, Some(year), &ctx)
++        .await
++        .unwrap();
++    assert!((long.expires_at - year).abs() < Duration::milliseconds(1));
++    for (at, message) in [
++        (
++            now() + Duration::days(366),
++            "an audit key lasts at most 365 days",
++        ),
++        (now() - Duration::seconds(1), "must be in the future"),
++    ] {
++        let refused = store
++            .create_audit_key("siem", &admin, Some(at), &ctx)
++            .await
++            .unwrap_err();
++        assert_eq!(the_refusal(refused), ("expires_at".into(), message.into()));
++    }
++    let nameless = store.create_audit_key(" ", &admin, None, &ctx).await;
++    assert_eq!(the_refusal(nameless.unwrap_err()).0, "name");
++    assert_eq!(store.list_audit_keys().await.unwrap().len(), 2);
++
++    let nobody = AuditKeyId::parse("abcdefghijk2").unwrap();
++    assert!(store.find_audit_key(&nobody).await.unwrap().is_none());
++}
++
++#[tokio::test]
++async fn two_audit_keys_may_share_a_name() {
++    let (store, _) = common::store().await;
++    let admin = people::admin(&store, "root@example.com").await;
++    let old = made(&store, "siem", admin).await;
++    let new = made(&store, "siem", admin).await;
++    assert_ne!(old.id, new.id);
++    // Newest first.
++    assert_eq!(store.list_audit_keys().await.unwrap(), [new.clone(), old]);
++
++    // One record each, about the key and naming it, never its hash.
++    let created = of(store.pool(), "audit_key.created").await;
++    assert_eq!(created.len(), 2);
++    let row = &created[1];
++    assert_eq!(row.actor_id, Some(admin));
++    assert_eq!(row.target_kind.as_deref(), Some("audit_key"));
++    assert_eq!(row.target_id.as_deref(), Some(new.id.as_str()));
++    assert_eq!(row.target_name.as_deref(), Some("siem"));
++    let ends = new.expires_at.format(&Rfc3339).unwrap();
++    assert_eq!(
++        row.detail(),
++        json!({"key_id": new.id.as_str(), "expires_at": ends})
++    );
++}
++
++#[tokio::test]
++async fn revoking_an_audit_key_is_recorded_once() {
++    let (store, _) = common::store().await;
++    let admin = people::admin(&store, "root@example.com").await;
++    let ctx = by(admin, "root@example.com");
++    let key = made(&store, "siem", admin).await;
++    store.revoke_audit_key(&key.id, &ctx).await.unwrap();
++    let (first, _) = store.find_audit_key(&key.id).await.unwrap().unwrap();
++    store.revoke_audit_key(&key.id, &ctx).await.unwrap();
++    let (second, _) = store.find_audit_key(&key.id).await.unwrap().unwrap();
++    assert_eq!(first, second);
++
++    let revoked = of(store.pool(), "audit_key.revoked").await;
++    assert_eq!(revoked.len(), 1, "{revoked:#?}");
++    assert_eq!(revoked[0].target_id.as_deref(), Some(key.id.as_str()));
++    assert_eq!(revoked[0].target_name.as_deref(), Some("siem"));
++    assert_eq!(revoked[0].detail()["key_id"], key.id.as_str());
++    assert_eq!(revoked[0].actor_id, Some(admin));
++
++    let before = rows(store.pool()).await.len();
++    let nobody = AuditKeyId::parse("abcdefghijk2").unwrap();
++    let missing = store.revoke_audit_key(&nobody, &ctx).await;
++    assert!(matches!(missing, Err(StoreError::NotFound)), "{missing:?}");
++    assert_eq!(rows(store.pool()).await.len(), before);
++}
++
++#[tokio::test]
++async fn a_disabled_admin_makes_no_audit_key() {
++    let (store, _) = common::store().await;
++    let admin = people::admin(&store, "root@example.com").await;
++    let ctx = by(admin, "root@example.com");
++    store.set_disabled(&admin, true, now(), &ctx).await.unwrap();
++    let refused = store.create_audit_key("siem", &admin, None, &ctx).await;
++    match refused {
++        Err(StoreError::Conflict(why)) => {
++            assert_eq!(why, "a disabled person can't make an audit key");
++        }
++        other => panic!("expected a conflict, got {other:?}"),
++    }
++    assert!(store.list_audit_keys().await.unwrap().is_empty());
++    assert!(of(store.pool(), "audit_key.created").await.is_empty());
++}
++
++/// A key made while its maker is offboarded is either in the list the admin
++/// reads, or not made.
++#[tokio::test]
++async fn offboarding_and_a_new_audit_key_never_miss_each_other() {
++    let (store, _) = common::store().await;
++    let root = people::admin(&store, "root@example.com").await;
++    let ctx = by(root, "root@example.com");
++
++    // Ada's offboarding holds her row and waits for a key of hers, which is
++    // locked here. A creation then waits for the offboarding.
++    let ada = people::admin(&store, "ada@example.com").await;
++    let env = EnvName::parse("team").unwrap();
++    store
++        .upsert_environment(
++            EnvironmentSpec {
++                access_groups: vec!["github/eng".into()],
++                ..EnvironmentSpec::new(env.clone())
++            },
++            root,
++            &ctx,
++        )
++        .await
++        .unwrap();
++    people::person(&store, "ada@example.com", &["eng"]).await;
++    let (hers, _) = store
++        .create_key(&env, ada, "laptop", None, &ctx)
++        .await
++        .unwrap();
++    let mut held = store.pool().begin().await.unwrap();
++    sqlx::query("select 1 from env_keys where id = $1 for update")
++        .bind(hers.id.as_str())
++        .execute(&mut *held)
++        .await
++        .unwrap();
++    let leaving = {
++        let (store, ctx) = (Store::clone(&store), ctx.clone());
++        tokio::spawn(async move { store.offboard(&ada, None, now(), &ctx).await })
++    };
++    waiting(&store, 1).await;
++    let making = {
++        let (store, ctx) = (Store::clone(&store), by(ada, "ada@example.com"));
++        tokio::spawn(async move { store.create_audit_key("late", &ada, None, &ctx).await })
++    };
++    waiting(&store, 2).await;
++    held.rollback().await.unwrap();
++    let out = leaving.await.unwrap().unwrap();
++    assert!(out.audit_keys_made.is_empty(), "{out:?}");
++    let refused = making.await.unwrap();
++    assert!(
++        matches!(refused, Err(StoreError::Conflict(_))),
++        "{refused:?}"
++    );
++    assert!(store.list_audit_keys().await.unwrap().is_empty());
++
++    // The other way round: Bob's creation has made the key and waits to
++    // record it, and his offboarding waits for the creation.
++    let bob = people::admin(&store, "bob@example.com").await;
++    let mut held = store.pool().begin().await.unwrap();
++    sqlx::query("lock table audit_events in share row exclusive mode")
++        .execute(&mut *held)
++        .await
++        .unwrap();
++    let making = {
++        let (store, ctx) = (Store::clone(&store), by(bob, "bob@example.com"));
++        tokio::spawn(async move { store.create_audit_key("early", &bob, None, &ctx).await })
++    };
++    waiting(&store, 1).await;
++    let leaving = {
++        let (store, ctx) = (Store::clone(&store), ctx.clone());
++        tokio::spawn(async move { store.offboard(&bob, None, now(), &ctx).await })
++    };
++    waiting(&store, 2).await;
++    held.rollback().await.unwrap();
++    let (key, _) = making.await.unwrap().unwrap();
++    let out = leaving.await.unwrap().unwrap();
++    assert_eq!(out.audit_keys_made, [key]);
++}
+diff --git a/crates/sekisho-store/tests/audit_query.rs b/crates/sekisho-store/tests/audit_query.rs
+index a4ac944..2fda99d 100644
+--- a/crates/sekisho-store/tests/audit_query.rs
++++ b/crates/sekisho-store/tests/audit_query.rs
+@@ -143,7 +143,7 @@ fn from(at: OffsetDateTime) -> AuditPosition {
+     AuditPosition { at, id: NIL }
+ }
+ 
+-/// An admin's read is the one success whose repeats are one row, by its
++/// A read of everyone's records is the one success whose repeats are one row, by its
+ /// filter (D359, D361).
+ #[tokio::test]
+ async fn only_a_view_collapses_on_success() {
+diff --git a/crates/sekisho-store/tests/offboarding.rs b/crates/sekisho-store/tests/offboarding.rs
+index 51c9d8c..ce7dd1f 100644
+--- a/crates/sekisho-store/tests/offboarding.rs
++++ b/crates/sekisho-store/tests/offboarding.rs
+@@ -6,6 +6,7 @@ mod common;
+ 
+ use sekisho_core::agents::{AgentLevel, Subject};
+ use sekisho_core::audit::AuditContext;
++use sekisho_core::keys::KeyState;
+ use sekisho_core::names::{AgentName, EnvName, GroupName};
+ use sekisho_store::{AgentCover, EnvKey, EnvironmentSpec, Store};
+ use sekisho_testkit::audit::of;
+@@ -352,3 +353,48 @@ async fn offboarding_keeps_the_persons_records() {
+         .unwrap();
+     assert_eq!(hers().await, before);
+ }
++
++/// An audit key outlives its maker (D383): offboarding says which ones they
++/// made, for an admin to replace, and leaves them alone.
++#[tokio::test]
++async fn offboarding_lists_the_audit_keys_made() {
++    let (store, _sb) = common::store().await;
++    let ada = common::person(&store, "ada@example.com", &[]).await;
++    let bob = common::person(&store, "bob@example.com", &[]).await;
++    let ctx = AuditContext::system();
++    let mut made = Vec::new();
++    for (name, by) in [
++        ("siem", ada),
++        ("export", ada),
++        ("siem", ada),
++        ("old", ada),
++        ("over", ada),
++        ("bobs", bob),
++    ] {
++        let (key, _) = store.create_audit_key(name, &by, None, &ctx).await.unwrap();
++        made.push(key);
++    }
++    store.revoke_audit_key(&made[3].id, &ctx).await.unwrap();
++    sqlx::query(
++        "update audit_keys set expires_at = now() - interval '1 minute' where name = 'over'",
++    )
++    .execute(store.pool())
++    .await
++    .unwrap();
++
++    let out = store.offboard(&ada, None, now(), &ctx).await.unwrap();
++    // By name, then ID.
++    let mut siem = [made[0].clone(), made[2].clone()];
++    siem.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
++    let [first, second] = siem;
++    assert_eq!(out.audit_keys_made, [made[1].clone(), first, second]);
++    for key in &out.audit_keys_made {
++        let (kept, _) = store.find_audit_key(&key.id).await.unwrap().unwrap();
++        assert_eq!(&kept, key);
++        assert_eq!(kept.state(now()), KeyState::Active);
++    }
++    let left = of(store.pool(), "user.offboarded").await;
++    assert_eq!(left.len(), 1);
++    assert_eq!(left[0].detail()["audit_keys_made"], 3);
++    assert_eq!(of(store.pool(), "audit_key.revoked").await.len(), 1);
++}
