@@ -3395,8 +3395,9 @@ principals.
   only macOS Keychain checks the app.
 - **Checks on GitHub Actions (decided, 2026-12-27; D386).** The builds and
   the full test run happen there and no longer in WSL2, which took too long.
-  Each push runs the Makefile's `lint`, `build`, `images`, `test` and `unix`
-  targets on clean Linux machines, so that what was pushed is what was built
+  Each push runs the Makefile's `lint`, `images`, `test` and `unix` targets
+  (`build` compiled the same code again, so the owner dropped it the same
+  day; the release image's check covers `sekisho --help`) on clean Linux machines, so that what was pushed is what was built
   and tested. **Details (our calls):** the
   end-to-end suites run when the workflow is started and names them, since a
   full pass takes hours and a task needs only the suites it changes; `all` is
@@ -3410,11 +3411,14 @@ principals.
   from a template that the migrations made, and dropped after; without the
   variable a test starts its own server, as do the tests that make roles or
   databases; an end-to-end machine doesn't build the release image, and
-  `make unix` uses what `make test` compiled. Lint, build and test keep the
+  `make unix` uses what `make test` compiled. Lint, test and the images keep the
   compiled outside crates in GitHub's cache (the owner, 2026-12-27), written
   only on `main` and named after the lockfile, manifests and toolchain.
   Sekisho's own crates are never taken from it: Cargo goes by file times, so
-  an older commit's output could pass for the pushed one's. Release builds
+  an older commit's output could pass for the pushed one's; a job fails if
+  any is left after the cleaning. The image build's crates go in and out of
+  its cache mount through `.github/crates.Dockerfile`, so the `Dockerfile`
+  people build from stays as it is. Release builds
   (plan 8) get no cache.
 - **No existence oracle (our call).** A request under `/env/<name>/` gets the
   same answer before sign-in whether or not the environment exists.
@@ -4560,7 +4564,7 @@ real install yet:
 **Our calls, open to change:**
 
 - What GitHub Actions runs (2026-12-27; D386, section 10): the Makefile's
-  `lint`, `build`, `images`, `test` and `unix` for a push, the end-to-end suites it is told
+  `lint`, `images`, `test` and `unix` for a push, the end-to-end suites it is told
   when started by hand, with GitHub's own actions pinned by commit and no secret.
 - How the tests share a server (2026-12-27; D387, section 10): a database
   per test, copied from a migrated template.

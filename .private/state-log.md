@@ -1378,3 +1378,13 @@ needed.
 - **Cache of the outside crates on GitHub (2026-12-27, D387):** for lint, build
   and test, at the owner's word. Tried here with `cargo check`: after
   `cargo clean --workspace` only our 14 crates were built, 29 s for 98 s.
+- **Fewer jobs, and a cache for the images (2026-12-27, D386, D387):** run
+  `52143868148` (`3808a06`, public, 4 CPUs) took 15 min: test 902 s, images
+  914 s, build 864 s, lint 147 s; the private one before it 45 min. The
+  `build` job is dropped at the owner's word, and the image builds get a
+  cache of the outside crates. Tried on a small project only: the second
+  machine built just our 2 crates, 0.7 s for 9.3 s. That trial also showed
+  that `cargo clean --workspace` without `--release` leaves release builds
+  alone, and the second machine then ran the first one's old code. The
+  dropped `build` job's cache had that flaw (never restored); now the
+  cleaning names the profile and a job fails if anything of ours is left.
