@@ -5,7 +5,7 @@
 pub mod log;
 
 pub use sekisho_testkit::people::person;
-pub use sekisho_testkit::{TEST_ENCRYPTION_KEY, TestStore, store};
+pub use sekisho_testkit::{TEST_ENCRYPTION_KEY, TestStore, store, store_on_own_server};
 
 /// Who saves environments in these tests. `github/eng`, the GitHub group
 /// they sign in with, is the access group the tests' environments have.

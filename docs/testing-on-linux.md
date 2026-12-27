@@ -9,9 +9,9 @@ stops at the first that fails:
 | `make prereqs` | cargo, git 2.37 or later, Docker and Compose v2 are there |
 | `make build` | The workspace and the release binaries build with the locked dependencies; `sekisho --help` lists `serve`, `migrate`, `admin-link`, `gateway-agent`, `login`, `logout`, `token`, `mcp`, `env`, `keys`, `connections`, `agents`, `grants`, `use`, `uninstall`, `status`, `check` and `run` |
 | `make lint` | `cargo fmt --check` and `cargo clippy -D warnings` are clean |
-| `make test` | Every workspace test passes (about 1,640); database tests start their own `postgres:18` through Docker |
+| `make test` | Every workspace test passes (about 2,150). It starts one `postgres:18` through Docker, where each database test gets a database of its own, and removes it after; a few tests start a server for themselves |
 | `make unix` | What only Linux and other Unix systems exercise, [below](#what-make-unix-checks) |
-| `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version` |
+| `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version`. `make release-image` and `make e2e-images` build only the first, or only the other two |
 | `make e2e` | The end-to-end suite passes once (with `tests/delivery.rs` and `tests/tool_mcp.rs`, which run each coding tool in the stack's `tools` and `tools-desk` containers), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
 
 Each target also runs on its own. Plan on about 20 minutes for every target but `make e2e`, which takes about
@@ -44,7 +44,7 @@ the easiest.
 | Rust through `rustup` | 1.100.0, from `rust-toolchain.toml` | `rustup` installs it with clippy and rustfmt on the first `cargo` call |
 | C compiler and linker | `build-essential` (gcc, make) | `ring` (TLS) compiles C |
 | git | **2.37 or later** | Catalog syncs refuse older git, which ignores the address pin ([Running Sekisho](running.md)). Ubuntu 22.04's 2.34 is too old; 24.04 has 2.43, Debian 13 2.47 |
-| Docker Engine with the Compose plugin | Compose v2 | Database tests start `postgres:18` themselves; the end-to-end stack runs on Compose |
+| Docker Engine with the Compose plugin | Compose v2 | The database tests run on `postgres:18`; the end-to-end stack runs on Compose |
 | Memory | 8 GB or more | The end-to-end stack runs seven containers |
 | Disk | about 15 GB free | `target/`, the images, PostgreSQL |
 | Free ports on 127.0.0.1 | 18080, 3000, 3001, 5556, 18000 | The stack publishes Sekisho, two agentgateways, Dex and the mock there |
@@ -86,7 +86,8 @@ To look around the end-to-end stack after the suite, keep it running with
 
 ## What `make unix` checks
 
-`make test` already runs these tests; `make unix` runs each on its own and
+`make test` already runs these tests, and `make unix` uses what it compiled.
+`make unix` runs each on its own and
 checks it ran the expected number of tests, so a test skipped or compiled
 out shows up as a failure. On Windows some are skipped, compiled out or
 take another path, and `make unix` refuses to run there.

@@ -375,7 +375,7 @@ async fn an_unreadable_limit_opens_no_session() {
 /// sign-in, whenever it was last refreshed and whomever it is for.
 #[tokio::test]
 async fn sessions_get_an_end_at_the_upgrade() {
-    let (server, _) = common::store().await;
+    let (server, _) = common::store_on_own_server().await;
     sqlx::query("create database pre29")
         .execute(server.pool())
         .await

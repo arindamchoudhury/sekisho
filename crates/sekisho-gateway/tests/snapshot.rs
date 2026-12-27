@@ -501,7 +501,8 @@ async fn a_credential_renders_with_the_settings_saved_with_it() {
     loop {
         let waiting: i64 = sqlx::query_scalar(
             "select count(*) from pg_stat_activity \
-             where wait_event_type = 'Lock' and query ilike '%from environments%'",
+             where datname = current_database() \
+             and wait_event_type = 'Lock' and query ilike '%from environments%'",
         )
         .fetch_one(store.pool())
         .await

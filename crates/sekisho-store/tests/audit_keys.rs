@@ -100,7 +100,7 @@ async fn partitions_with(store: &Store, actor_kind: &str) -> Vec<String> {
 /// before the upgrade must take the new kinds too.
 #[tokio::test]
 async fn an_audit_key_can_be_an_actor_in_every_partition() {
-    let (whole, _) = common::store().await;
+    let (whole, _) = common::store_on_own_server().await;
     sqlx::query("create database plan6")
         .execute(whole.pool())
         .await

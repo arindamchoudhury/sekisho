@@ -707,7 +707,8 @@ async fn a_denial_that_comes_too_late_is_recorded() {
             loop {
                 let waiting: i64 = sqlx::query_scalar(
                     "select count(*) from pg_stat_activity \
-                     where wait_event_type = 'Lock' and query ilike '%device_codes%'",
+                     where datname = current_database() \
+                     and wait_event_type = 'Lock' and query ilike '%device_codes%'",
                 )
                 .fetch_one(t.store.pool())
                 .await

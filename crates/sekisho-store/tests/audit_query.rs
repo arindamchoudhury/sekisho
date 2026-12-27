@@ -460,6 +460,8 @@ async fn a_row_that_commits_late_is_not_skipped() {
     let waits = async || -> bool {
         sqlx::query_scalar(
             "select exists (select 1 from pg_locks l where not l.granted \
+             and l.pid in (select pid from pg_stat_activity \
+                 where datname = current_database()) \
              and exists (select 1 from pg_locks w where w.pid = l.pid \
                  and w.relation = 'model_calls'::regclass and w.mode = 'RowExclusiveLock'))",
         )
@@ -490,7 +492,7 @@ async fn a_row_that_commits_late_is_not_skipped() {
 
 #[tokio::test]
 async fn only_writers_of_the_audit_hold_a_pull_back() {
-    let (store, _) = common::store().await;
+    let (store, _) = common::store_on_own_server().await;
     let zero = store.clone().with_audit_delay(Duration::ZERO);
     let started = store.database_time().await.unwrap();
     let mut conn = zero.pool().acquire().await.unwrap();

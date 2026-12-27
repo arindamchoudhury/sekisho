@@ -332,7 +332,7 @@ async fn signing_in_again_clears_an_idp_refusal() {
 
 #[tokio::test]
 async fn migrated_owners_become_users() {
-    let (store, _) = common::store().await;
+    let (store, _) = common::store_on_own_server().await;
     sqlx::query("create database plan1")
         .execute(store.pool())
         .await

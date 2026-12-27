@@ -193,10 +193,14 @@ fn months_of(table: &str, days: i64, months: &[&str]) -> Vec<(String, Value)> {
     months.iter().map(record).collect()
 }
 
-/// Waits until some session has or waits for a lock that `which` describes.
+/// Waits until some session has or waits for a lock that `which` describes, in
+/// this database: others on the server have tables with the same OIDs.
 async fn until(store: &Store, which: &str) {
     let started = Instant::now();
-    let sql = format!("select count(*) from pg_locks where {which}");
+    let sql = format!(
+        "select count(*) from pg_locks where {which} \
+         and database = (select oid from pg_database where datname = current_database())"
+    );
     while one(store, &sql).await == 0 {
         assert!(
             started.elapsed() < Duration::from_secs(10),
@@ -221,7 +225,9 @@ async fn run_with(store: &Store, change: impl Future<Output = ()>) -> RetentionR
          begin \
              for i in 1..6000 loop \
                  if exists (select from pg_locks \
-                            where locktype = 'advisory' and not granted) then \
+                            where locktype = 'advisory' and not granted \
+                            and database = (select oid from pg_database \
+                                where datname = current_database())) then \
                      return new; \
                  end if; \
                  perform pg_sleep(0.005); \

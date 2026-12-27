@@ -647,7 +647,8 @@ async fn listener_reports_everything_after_reconnect() {
     // reconnects every kind is reported once for consumers to reload.
     let killed: Vec<bool> = sqlx::query_scalar(
         "select pg_terminate_backend(pid) from pg_stat_activity \
-         where query like 'LISTEN %' and pid <> pg_backend_pid()",
+         where datname = current_database() \
+         and query like 'LISTEN %' and pid <> pg_backend_pid()",
     )
     .fetch_all(store.pool())
     .await
@@ -2059,7 +2060,7 @@ async fn claude_on_azure_needs_foundry_and_entra() {
 /// OpenAI-compatible provider gets Chat Completions and no catalog key.
 #[tokio::test]
 async fn migration_0008_keeps_existing_providers() {
-    let (store, sb) = common::store().await;
+    let (store, sb) = common::store_on_own_server().await;
     sqlx::query("create database pre1d")
         .execute(store.pool())
         .await

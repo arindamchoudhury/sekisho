@@ -86,6 +86,10 @@ and `run`.
 
 Every test must pass. Database tests start their own `postgres:18`
 container each through Docker (testcontainers), so Docker must be running.
+`make test` is faster: its tests share one server, which it names in
+`SEKISHO_TEST_POSTGRES_URL`, and each copies a database there. Set the
+variable to a superuser's URL on a throwaway PostgreSQL 18 server to do the
+same by hand.
 
 ```bash
 docker pull postgres:18   # once, so the first suite doesn't time out pulling it
@@ -94,7 +98,7 @@ grep 'test result' workspace-tests.log | awk '{p+=$4; f+=$6} END {print "passed"
 grep -E 'FAILED|panicked' workspace-tests.log
 ```
 
-Expected: about 1,640 passed and 0 failed, and the last `grep` prints
+Expected: about 2,150 passed and 0 failed, and the last `grep` prints
 nothing. `--no-fail-fast` keeps going after a failing suite, so one failure
 doesn't hide others. The run takes 5 to 10 minutes; most of it is starting
 PostgreSQL containers. The end-to-end tests are marked `#[ignore]` and run

@@ -22,11 +22,13 @@ pub mod otlp;
 pub mod packages;
 pub mod people;
 pub mod registry;
+pub mod shared;
 pub mod stand_in_hooks;
 pub mod tls_hello;
 pub mod upstream_oauth;
 
 pub use fake_dex::FakeDex;
+use shared::TestDatabase;
 
 use std::ops::Deref;
 use std::time::Duration;
@@ -40,12 +42,22 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 /// base64 of 32 bytes of 7.
 pub const TEST_ENCRYPTION_KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
 
-/// A `Store` that owns its database container, which is removed when the
-/// test ends. Derefs to `Store`, so `store.clone()` gives a plain `Store`.
+/// A `Store` that owns its database, or the container it runs in, which is
+/// removed when the test ends. Derefs to `Store`, so `store.clone()` gives a plain `Store`.
 pub struct TestStore {
     store: Store,
-    _postgres: ContainerAsync<GenericImage>,
+    _database: Database,
     url: String,
+}
+
+/// What goes away with a [`TestStore`].
+enum Database {
+    Server {
+        _postgres: Box<ContainerAsync<GenericImage>>,
+    },
+    OnSharedServer {
+        _database: TestDatabase,
+    },
 }
 
 impl TestStore {
@@ -106,11 +118,35 @@ where
 /// pushed 2026-12-01; 2.32.3 is from 2026-12-10).
 pub const TIMESCALEDB_IMAGE: &str = "timescale/timescaledb:2.32.2-pg18-oss@sha256:4e2d8b924908e1c8f7a35278c1d80a95b2368c7d98202bffcf4d50f15b4806b5";
 
-/// Starts `postgres:18`, migrates it, and returns the store with a test
-/// `SecretBox` keyed by [`TEST_ENCRYPTION_KEY`]. A container whose port
-/// doesn't answer is replaced ([`retry_unreachable`]). The server has no
-/// extensions.
+/// A migrated store in a database of its own, with a test `SecretBox` keyed
+/// by [`TEST_ENCRYPTION_KEY`]. The database is on the run's shared server
+/// ([`shared`]) when there is one, and else on a server started for it
+/// ([`store_on_own_server`]).
 pub async fn store() -> (TestStore, SecretBox) {
+    let Some(server) = shared::server() else {
+        return store_on_own_server().await;
+    };
+    let database = TestDatabase::create(&server).await;
+    let url = database.url();
+    let store = Store::connect(&url, StoreOptions::default())
+        .await
+        .expect("connect to the test's database");
+    (
+        TestStore {
+            store,
+            _database: Database::OnSharedServer {
+                _database: database,
+            },
+            url,
+        },
+        SecretBox::from_base64_key(TEST_ENCRYPTION_KEY).unwrap(),
+    )
+}
+
+/// Like [`store`], on a `postgres:18` started for this test alone, for one
+/// that makes roles or databases of its own. A container whose port doesn't
+/// answer is replaced ([`retry_unreachable`]). The server has no extensions.
+pub async fn store_on_own_server() -> (TestStore, SecretBox) {
     start_store(
         "postgres:18",
         "postgres",
@@ -121,7 +157,7 @@ pub async fn store() -> (TestStore, SecretBox) {
     .await
 }
 
-/// Like [`store`], on [`TIMESCALEDB_IMAGE`], with the extension preloaded,
+/// Like [`store_on_own_server`], on [`TIMESCALEDB_IMAGE`], with the extension preloaded,
 /// its telemetry off, and `CREATE EXTENSION timescaledb` run as the
 /// container's superuser before the migrations: the step an operator does
 /// once (D356). Only the trace tests need it.
@@ -202,7 +238,9 @@ async fn start_store(
     (
         TestStore {
             store,
-            _postgres: postgres,
+            _database: Database::Server {
+                _postgres: Box::new(postgres),
+            },
             url,
         },
         secret_box,

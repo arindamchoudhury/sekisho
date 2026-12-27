@@ -57,7 +57,7 @@ grep -q 'shutting down' <<< "$$logs" || fail "sekisho didn't log 'shutting down'
 ok "SIGTERM: sekisho exited 0 in $${took}s and logged 'shutting down'"
 endef
 
-.PHONY: help check prereqs build lint test unix images e2e e2e-suites e2e-down
+.PHONY: help check prereqs build lint test unix images release-image e2e-images e2e e2e-suites e2e-down
 
 help:
 	@echo 'make check      everything below, in order (about two and a half hours the first time)'
@@ -67,6 +67,7 @@ help:
 	echo 'make test       every workspace test (Docker must be running)'
 	echo 'make unix       what only Linux and other Unix systems exercise'
 	echo 'make images     the release image, the end-to-end image and the coding tools image'
+	echo 'make e2e-images only the end-to-end and coding tools images'
 	echo 'make e2e        the end-to-end suite once, the scale test, then SIGTERM (KEEP=1 keeps the stack)'
 	echo 'make e2e-suites SUITES="audit people"   only those end-to-end suites, on a fresh stack'
 	echo 'make e2e-down   remove the end-to-end stack and its volumes'
@@ -112,6 +113,23 @@ test:
 	@$(LIB)
 	step "Workspace tests (log: $(LOGS)/workspace.log)"
 	docker image inspect postgres:18 > /dev/null 2>&1 || docker pull postgres:18
+	# One server for the run, where each test copies a database
+	# (crates/sekisho-testkit/src/shared.rs). fsync is off: its data is thrown
+	# away, with the server, when it stops. The label is what a later run
+	# finds it by if this one is killed.
+	server=$$(docker run --rm -d --label sekisho.test.started=$$(date +%s) \
+	  -e POSTGRES_PASSWORD=sekisho -p 127.0.0.1::5432 \
+	  postgres:18 -c fsync=off -c max_connections=500)
+	trap 'docker stop "$$server" > /dev/null 2>&1 || true' EXIT
+	# Over TCP: while it sets itself up, the server answers on its socket only.
+	ready=
+	for _ in {1..60}; do
+	  if docker exec "$$server" pg_isready -q -h 127.0.0.1 -U postgres; then ready=1; break; fi
+	  sleep 1
+	done
+	[ -n "$$ready" ] || fail "PostgreSQL didn't start: $$(docker logs "$$server" 2>&1 | tail -n 5)"
+	address=$$(docker port "$$server" 5432/tcp)
+	export SEKISHO_TEST_POSTGRES_URL="postgres://postgres:sekisho@$$address/postgres"
 	tests workspace '' cargo test --workspace --locked --no-fail-fast
 
 unix:
@@ -121,32 +139,39 @@ unix:
 	  *) fail "make unix needs Linux or another Unix, not $$(uname -s)" ;;
 	esac
 	step 'What only Unix exercises'
-	tests unix-symlinks 1 cargo test --locked -p sekisho-catalog --test catalog_source \
+	# --workspace, not -p: with one package's features alone, Cargo would
+	# compile again what `make test` has compiled.
+	tests unix-symlinks 1 cargo test --locked --workspace --test catalog_source \
 	  symlinks_and_escaping_paths_are_refused -- --nocapture
 	if grep -q 'skipping the symlink case' $(LOGS)/unix-symlinks.log; then
 	  fail 'the symlink case was skipped'
 	fi
-	tests unix-git-links 1 cargo test --locked -p sekisho-server --test catalog_sync \
+	tests unix-git-links 1 cargo test --locked --workspace --test catalog_sync \
 	  symlinks_and_submodules_in_git_are_refused
-	tests unix-executable-bit 1 cargo test --locked -p sekisho-catalog --test content_sources \
+	tests unix-executable-bit 1 cargo test --locked --workspace --test content_sources \
 	  a_skills_executable_bit_is_kept
-	tests unix-config-0600 1 cargo test --locked -p sekisho-gateway --test agent \
+	tests unix-config-0600 1 cargo test --locked --workspace --test agent \
 	  write_atomic_makes_the_file_private
-	tests unix-install 3 cargo test --locked -p sekisho-cli --test install -- \
+	tests unix-install 3 cargo test --locked --workspace --test install -- \
 	  symlinks_are_never_written_through a_rollback_keeps_the_executable_bit \
 	  a_rewrite_keeps_a_private_files_mode
-	tests unix-git-hardened 2 cargo test --locked -p sekisho-server --test catalog_sync -- \
+	tests unix-git-hardened 2 cargo test --locked --workspace --test catalog_sync -- \
 	  git_pins_the_checked_address the_token_never_appears_in_errors_or_argv
-	tests unix-git-version 2 cargo test --locked -p sekisho-server --lib -- \
+	tests unix-git-version 2 cargo test --locked --workspace --lib -- \
 	  only_git_that_honours_the_pin_is_used every_git_call_is_hardened
 
-images:
+images: release-image e2e-images
+
+release-image:
 	@$(LIB)
 	step 'Release image'
 	docker build -t sekisho:check .
 	v=$$(docker run --rm sekisho:check --version)
 	[[ "$$v" == 'sekisho '[0-9]* ]] || fail "sekisho --version in the image printed: $$v"
 	ok "release image: $$v"
+
+e2e-images:
+	@$(LIB)
 	step 'End-to-end image'
 	$(COMPOSE) build
 	g=$$(docker run --rm --entrypoint git sekisho-e2e:dev --version | awk '{ print $$3 }')

@@ -34,7 +34,7 @@ when it first starts.
 
 WSL 2 gives its virtual machine half of Windows' memory by default. The
 checks need 8 GB or more for the distribution and Docker Desktop together:
-the workspace tests start a PostgreSQL container per test, and the
+the workspace tests run many tests at once beside PostgreSQL, and the
 end-to-end stack runs seven containers. Set it in `%UserProfile%\.wslconfig`:
 
 ```ini

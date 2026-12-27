@@ -141,6 +141,9 @@ pub struct Store {
     own: Arc<OwnAddresses>,
 }
 
+/// The migrations embedded at build time, which [`Store::migrate`] applies.
+pub static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
 impl Store {
     pub async fn connect(url: &str, options: StoreOptions) -> Result<Self> {
         let connect = url.parse::<PgConnectOptions>()?.options(CONNECTION_LIMITS);
@@ -186,10 +189,7 @@ impl Store {
         sqlx::query("set lock_timeout = 0")
             .execute(&mut *conn)
             .await?;
-        let ran = sqlx::migrate!("./migrations")
-            .run(&mut *conn)
-            .await
-            .map_err(sqlx::Error::from);
+        let ran = MIGRATIONS.run(&mut *conn).await.map_err(sqlx::Error::from);
         sqlx::query("reset lock_timeout")
             .execute(&mut *conn)
             .await?;

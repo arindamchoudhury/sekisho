@@ -640,8 +640,12 @@ async fn through_proxy(db: &common::TestStore) -> (Proxy, Store) {
         .parse()
         .unwrap();
     let proxy = Proxy::start(target).await;
-    let url = format!("postgres://postgres:sekisho@{}/postgres", proxy.address);
-    let store = Store::connect(&url, StoreOptions::default()).await.unwrap();
+    let mut url: url::Url = db.database_url().parse().unwrap();
+    url.set_ip_host(proxy.address.ip()).unwrap();
+    url.set_port(Some(proxy.address.port())).unwrap();
+    let store = Store::connect(url.as_str(), StoreOptions::default())
+        .await
+        .unwrap();
     (proxy, store)
 }
 
@@ -1154,7 +1158,8 @@ async fn a_loss_report_that_committed_late_is_not_counted_twice() {
     // no partition.
     let deadline = Instant::now() + Duration::from_secs(20);
     while !sqlx::query_scalar::<_, bool>(
-        "select exists (select 1 from pg_stat_activity where wait_event = 'PgSleep')",
+        "select exists (select 1 from pg_stat_activity \
+         where datname = current_database() and wait_event = 'PgSleep')",
     )
     .fetch_one(db.pool())
     .await

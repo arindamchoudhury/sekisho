@@ -146,7 +146,7 @@ jobs:
       - name: Free disk space
         run: $FREE_DISK
       - run: make prereqs
-      - run: make images
+      - run: make e2e-images
       - run: make e2e-suites SUITES="$SUITES"
       - name: What failed
         if: failure()
