@@ -143,7 +143,8 @@ Measurable targets:
 | Device agent: inventory and per-action rules on developer machines | Release 4 |
 | Model routing rules and fallbacks between providers (agentgateway supports them natively) | Release 2. Release 1 maps each model to one provider |
 | xDS control plane | When one Sekisho manages many gateways |
-| More coding tools (Cursor, Windsurf, Kiro, Antigravity and others). Cursor's and Kiro's CLIs can't send their model calls to Sekisho (checked 2026-11-10), so they would get MCP servers and skills but no spend caps | After release 1, one adapter at a time |
+| Antigravity and Kiro as coding tools: Antigravity's CLI with its model calls through Sekisho, Kiro with MCP servers and content only, since it has no custom model endpoint (checked 2026-12-27) | Release 2 **(decided, 2026-12-27, D384)**; design in section 13 |
+| More coding tools (Cursor, Windsurf and others). Cursor's CLI can't send its model calls to Sekisho (checked 2026-11-10), so it would get MCP servers and skills but no spend caps | After release 1, one adapter at a time |
 | Gemini CLI's own remote-agent files, so it calls A2A agents over A2A directly instead of through their MCP tools (section 9.8) | Release 2 |
 | Enforced settings for each coding tool (Claude Code's managed settings, Codex's `requirements.toml`, Copilot's managed settings, Cursor's MCP allow-list), generated from the environment | Release 2, after design work (section 13) |
 | Sandbox and approval modes for each coding tool, delivered both as defaults and as enforced settings | Release 2, with enforced settings, which need the same mapping onto each tool's settings **(decided, 2026-11-10)** |
@@ -3781,7 +3782,7 @@ Added with the A2A research (2026-11-12):
 
 | Release | Adds |
 |---|---|
-| 2 | Hosted MCP servers in isolated workloads, with egress rules; Sekisho starting an agent for each session in such a workload, as its service account; importing Obot profiles, budgets and access; rate limits on requests and tokens; workload identity exchange for pods and CI jobs; SCIM; artifacts; more coding-tool adapters; Gemini CLI's own remote-agent files for A2A agents; enforced settings for each coding tool, with sandbox and approval modes; an MCP Registry API endpoint per environment, and the official MCP Registry as a catalog source; accepting ID-JAGs, and a spike on per-user MCP tokens through them; catalog entry lifecycle with a review diff, access requests, scanners and signature checks on sync; a webhook for risk signals from other security tools; local mode, installing entries from Git or a folder with no server (as ACH's `ach-cli local`); data keys wrapped by a cloud KMS (AWS KMS, Azure Key Vault, Google Cloud KMS); required instructions added to each model request at the gateway, after a spike (D225) |
+| 2 | Hosted MCP servers in isolated workloads, with egress rules; Sekisho starting an agent for each session in such a workload, as its service account; importing Obot profiles, budgets and access; rate limits on requests and tokens; workload identity exchange for pods and CI jobs; SCIM; artifacts; more coding-tool adapters, Antigravity and Kiro first (D384); Gemini CLI's own remote-agent files for A2A agents; enforced settings for each coding tool, with sandbox and approval modes; an MCP Registry API endpoint per environment, and the official MCP Registry as a catalog source; accepting ID-JAGs, and a spike on per-user MCP tokens through them; catalog entry lifecycle with a review diff, access requests, scanners and signature checks on sync; a webhook for risk signals from other security tools; local mode, installing entries from Git or a folder with no server (as ACH's `ach-cli local`); data keys wrapped by a cloud KMS (AWS KMS, Azure Key Vault, Google Cloud KMS); required instructions added to each model request at the gateway, after a spike (D225) |
 | 3 | Human approval of tool calls (via agentgateway's MCP hook), including approval on a phone (CIBA); signed identity token per backend and consent flows; guardrails; full audit, streamed to a SIEM; detecting changed MCP tool definitions; rules that depend on earlier actions in a session; adoption analytics, with usage per catalog entry; tamper-evident audit; a compliance mapping, with a dated inventory export, also as an SBOM (CycloneDX, SPDX); trusted chat bridges acting for a person who consented, and web chat apps acting for each signed-in person the same way (D380) |
 | 4 | Device agent: inventory of each machine's AI tools, per-action rules (Rego, as in Cupcake), machine-wide policies |
 
@@ -3958,6 +3959,52 @@ Each joins the later item it extends, so it shares that item's design work:
   whether it is safe. Entries from it still go through the lifecycle and
   scanners **(our call)**.
 
+Antigravity and Kiro, read in both tools' docs, ACH `16928ae`, Obot
+`145ca3fe1` and APM `c4c9fcdd19`
+([research](../../research/antigravity-and-kiro.md)); nothing was tried on a
+real install yet:
+
+- **Antigravity and Kiro come in release 2 (decided, 2026-12-27, D384).**
+  Release 1 keeps its eight coding tools, Gemini CLI included, which still
+  works with paid API keys. Antigravity's CLI (`agy`) gets everything:
+  models through Sekisho, with spend caps and call records, and content.
+  Its app and editor extensions get the same content, but their model calls
+  aren't governed at first. Kiro gets MCP servers and content only. How
+  **(our calls, D385)**:
+  - **Antigravity's models** go through its documented Enterprise Gateway
+    mode (CLI 1.2.15 on), which `sekisho run antigravity` sets with
+    `AGY_LLM_GATEWAY_*` variables aimed at the run's proxy. The CLI reads
+    its key once at start, so a token in a file would expire. The protocol
+    is `genai` when the environment has only Gemini models, else `openai`.
+    The model list and its three tiers are always set, from the
+    environment's models, default and small model. `use` warns when the
+    machine's `admin_settings.json` sets a gateway, which outranks the
+    variables. Sekisho never proxies a Google subscription;
+  - **Antigravity's content** goes in `.agents/`, or `~/.gemini/config/`
+    globally: MCP servers, skills, prompts as skills, subagents with their
+    name and description only, and rules, each with a `trigger`, since one
+    without it is silently discarded. MCP uses the local bridge (D280) by
+    default: Antigravity's own sign-in returns to a page on
+    `antigravity.google`, a host Sekisho refuses until an admin allows it;
+  - **the app's and extensions' models** wait for enforced settings, which
+    can write `admin_settings.json`; until then `use` says they aren't
+    governed. A person's own config file would hold a long-lived key;
+  - **Kiro** gets `.kiro/`, or `~/.kiro/` (`KIRO_HOME`): MCP servers through
+    its own sign-in, skills, prompts as skills, subagents, and instructions
+    as steering files. `use` and `status` say that Kiro's model calls don't
+    go through Sekisho: no spend cap, model rules or call records. Its
+    model traffic is never intercepted or imitated. Hooks aren't a control
+    in either tool, since they can fail open;
+  - **a company that sets an MCP registry in Kiro** runs only the
+    registry's servers, and Kiro CLI V3 skips entries with their own `url`.
+    The MCP Registry endpoint per environment could serve these companies;
+    Kiro takes one registry per company, so that needs design;
+  - **a spike comes before the plan:** `agy` through the proxy in both
+    protocols, with tools, background calls, refusals and a first byte
+    after 60 s (its open bug #2496); both tools on the MCP endpoint; each
+    kind of file. Kiro's open requests for a custom endpoint (#34, #8939,
+    #10636) are read again then.
+
 ## 14. Decisions
 
 **Decided by the project owner:**
@@ -4040,7 +4087,8 @@ Each joins the later item it extends, so it shares that item's design work:
   the catalog can't price stays in plan 6.
 - Release 1 coding tools (2026-11-10; sections 4 and 9.10): Claude Code,
   Codex, Gemini CLI, OpenCode, GitHub Copilot CLI, Pi, Qwen Code and Kilo
-  CLI. Cursor, Kiro and the rest come after release 1 (section 5).
+  CLI. Cursor and the rest come after release 1 (section 5), Antigravity
+  and Kiro in release 2 (D384).
 - Spend accuracy (2026-11-11; 9.3 and 9.6; plan 1c, after plan 1's second
   review): recorded spend stays close to the provider's bill. A stream that
   ends early is charged an estimate (the provider's counts where reported,
@@ -4476,9 +4524,17 @@ Each joins the later item it extends, so it shares that item's design work:
 - A program such as a SIEM reads the audit with an audit key, which expires
   and can do nothing else (the owner, 2026-12-27; D383, sections 9.5 and
   9.11).
+- Antigravity and Kiro come in release 2, and release 1 keeps its eight
+  coding tools: Antigravity's CLI with its models through Sekisho, Kiro
+  with MCP servers and content only (the owner, 2026-12-27; D384, sections
+  5 and 13).
 
 **Our calls, open to change:**
 
+- How release 2 supports Antigravity and Kiro (2026-12-27; D385, section
+  13): Antigravity's gateway mode through `sekisho run`, its MCP servers
+  through the local bridge, its app's models left to enforced settings; Kiro
+  told apart as a tool whose models aren't governed; a spike first.
 - Plan 5b's calls (2026-12-14; sections 9.14, 9.5, 9.1, 10): an agent is a
   `users` row of kind `agent` plus an `agents` row (D334); Run, Call and
   Manage are `agent_access` rows, admins hold all three, only admins write

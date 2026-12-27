@@ -1330,3 +1330,8 @@ needed.
   Migration 0031 is Task 13b's, so webhooks move to 0032 and trace spans to
   0033. Its text was then reviewed by three reviewers and a judge (1 Important,
   12 Minor, applied). Nothing is built.
+- **Antigravity and Kiro researched (2026-12-27):** two Opus passes, their
+  main claims checked again at the source
+  (`.private/research/antigravity-and-kiro.md`). The owner put both in
+  release 2 (D384); how is our call (D385). Antigravity's CLI can send its
+  models through Sekisho, Kiro can't. Nothing was tried on a real install.
