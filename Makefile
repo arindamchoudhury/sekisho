@@ -17,6 +17,9 @@ LOGS := target/check
 KEEP ?=
 # The suites `make e2e-suites` runs: files of crates/sekisho-e2e/tests.
 SUITES ?=
+# A file `docker save` wrote from the end-to-end image of this same code:
+# `make e2e-images` loads it instead of compiling. The workflow sets it.
+E2E_IMAGE ?=
 
 # Shell helpers, at the top of each recipe.
 define LIB
@@ -180,7 +183,14 @@ release-image:
 e2e-images:
 	@$(LIB)
 	step 'End-to-end image'
-	$(COMPOSE) build
+	if [ -n '$(E2E_IMAGE)' ]; then
+	  docker load -i '$(E2E_IMAGE)'
+	  # Compose would compile the first image again to build the second.
+	  docker buildx build --load --build-context sekisho=docker-image://sekisho-e2e:dev \
+	    -f e2e/tools.Dockerfile -t sekisho-e2e-tools:dev e2e
+	else
+	  $(COMPOSE) build
+	fi
 	g=$$(docker run --rm --entrypoint git sekisho-e2e:dev --version | awk '{ print $$3 }')
 	ver_ge "$$g" 2.37 || fail "git $$g in the image is older than 2.37"
 	# id's -u goes after the image: before it, docker reads it as --user.

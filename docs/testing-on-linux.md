@@ -33,6 +33,10 @@ or `all`:
 gh workflow run ci.yml -f suites="audit people"
 ```
 
+They run the end-to-end image that the push's `make images` built, when GitHub
+still has the one for exactly that code, and build it otherwise. The coding
+tools image is built each time, which takes about a minute.
+
 A suite is a file in `crates/sekisho-e2e/tests`. `make e2e-suites
 SUITES="audit people"` runs the same ones on your own machine.
 

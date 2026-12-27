@@ -84,11 +84,10 @@ jobs:
           persist-credentials: false
       # The Dockerfile compiles in a cache mount, which starts empty here:
       # .github/crates.Dockerfile fills it with the outside crates.
-      - &image-restore
-        name: Restore the image build's outside crates
+      - name: Restore the image build's outside crates
         id: image-crates
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &image-crates
           path: target/image-crates
           key: crates-v1-ubuntu-24.04-image-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'Dockerfile', '.github/crates.Dockerfile') }}
       - &image-fill
@@ -101,6 +100,30 @@ jobs:
       - name: Disk and memory
         if: always()
         run: df -h / && free -m
+      # The end-to-end jobs run this image instead of compiling it again. The
+      # tools image is 20 times its size and builds in a minute, so it isn't kept.
+      - &e2e-key
+        name: Name the end-to-end image after what it is built from
+        id: e2e-key
+        run: |
+          files=$(git ls-files -s -- . ':!.private' ':!.superpowers' ':!.claude' ':!CLAUDE.local.md')
+          echo "key=e2e-image-v1-$(sha256sum <<< "$files" | cut -d ' ' -f 1)" | tee -a "$GITHUB_OUTPUT"
+      - name: Look for that image
+        id: e2e-image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/e2e-image
+          key: ${{ steps.e2e-key.outputs.key }}
+          lookup-only: true
+      - name: Take the end-to-end image
+        if: github.ref == 'refs/heads/main' && steps.e2e-image.outputs.cache-hit != 'true'
+        run: mkdir -p target/e2e-image && docker save sekisho-e2e:dev -o target/e2e-image/image.tar
+      - name: Save the end-to-end image
+        if: github.ref == 'refs/heads/main' && steps.e2e-image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/e2e-image
+          key: ${{ steps.e2e-key.outputs.key }}
       - name: Take the outside crates from the image build
         if: github.ref == 'refs/heads/main' && steps.image-crates.outputs.cache-hit != 'true'
         run: >-
@@ -182,9 +205,23 @@ jobs:
         with:
           persist-credentials: false
       - run: make prereqs
-      - *image-restore
+      - *e2e-key
+      - name: Restore the end-to-end image of this code
+        id: e2e-image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/e2e-image
+          key: ${{ steps.e2e-key.outputs.key }}
+      # Without one, the image is built here, from the outside crates if kept.
+      - name: Restore the image build's outside crates
+        id: image-crates
+        if: steps.e2e-image.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *image-crates
       - *image-fill
-      - run: make e2e-images
+      - run: make e2e-images E2E_IMAGE="$E2E_IMAGE"
+        env:
+          E2E_IMAGE: ${{ steps.e2e-image.outputs.cache-hit == 'true' && 'target/e2e-image/image.tar' || '' }}
       - run: make e2e-suites SUITES="$SUITES"
       - name: What failed
         if: failure()
