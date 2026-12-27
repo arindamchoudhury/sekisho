@@ -11,7 +11,7 @@ stops at the first that fails:
 | `make lint` | `cargo fmt --check` and `cargo clippy -D warnings` are clean |
 | `make test` | Every workspace test passes (about 2,150). It starts one `postgres:18` through Docker, where each database test gets a database of its own, and removes it after; a few tests start a server for themselves |
 | `make unix` | What only Linux and other Unix systems exercise, [below](#what-make-unix-checks) |
-| `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version`. `make release-image` and `make e2e-images` build only the first, or only the other two |
+| `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works and its `sekisho --help` lists every command, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version`. `make release-image` and `make e2e-images` build only the first, or only the other two |
 | `make e2e` | The end-to-end suite passes once (with `tests/delivery.rs` and `tests/tool_mcp.rs`, which run each coding tool in the stack's `tools` and `tools-desk` containers), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
 
 Each target also runs on its own. Plan on about 20 minutes for every target but `make e2e`, which takes about
@@ -21,10 +21,11 @@ take about 70 minutes.
 checks as commands to run one at a time. On Windows, run them in WSL 2:
 [Testing on WSL 2](testing-on-wsl.md) sets it up.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `make lint`, `make build`,
-`make images`, `make test` and `make unix` on Ubuntu 24.04 for each push. Crates
-from crates.io come compiled from a cache there; Sekisho's own are always
-compiled from the pushed code. The
+GitHub Actions (`.github/workflows/ci.yml`) runs `make lint`, `make images`,
+`make test` and `make unix` on Ubuntu 24.04 for each push. It leaves out
+`make build`, since the others compile the same code. Crates
+from crates.io come compiled from a cache there, for the images too; Sekisho's
+own are always compiled from the pushed code. The
 end-to-end suites run there when you start the workflow and name the suites,
 or `all`:
 

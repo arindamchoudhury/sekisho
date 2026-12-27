@@ -27,6 +27,13 @@ fail() { printf 'FAIL  %s\n' "$$*" >&2; exit 1; }
 ver_ge() { [ "$$(printf '%s\n' "$$2" "$$1" | sort -V | head -n 1)" = "$$2" ]; }
 # Passed and failed tests in a cargo test log.
 count() { awk '/^test result:/ { p += $$4; f += $$6 } END { print p + 0, f + 0 }' "$$1"; }
+# Fails unless $$1, what `sekisho --help` printed, lists every command.
+lists_commands() {
+  local command
+  for command in serve migrate admin-link gateway-agent login logout token mcp env keys connections agents grants use uninstall status check run; do
+    grep -qw -- "$$command" <<< "$$1" || fail "sekisho --help doesn't list $$command"
+  done
+}
 # Runs cargo test into a log, and fails unless every test passed (exactly
 # $$2 of them, when given, so a filter that matches nothing can't pass).
 tests() {
@@ -97,10 +104,8 @@ build:
 	cargo build --workspace --locked --all-targets
 	cargo build --release --locked -p sekisho-server -p sekisho-testkit --bins
 	help=$$(./target/release/sekisho --help)
-	for command in serve migrate admin-link gateway-agent login logout token mcp env keys connections agents grants use uninstall status check run; do
-	  grep -qw -- "$$command" <<< "$$help" || fail "sekisho --help doesn't list $$command"
-	done
-	ok 'build; sekisho --help lists serve, migrate, admin-link, gateway-agent, login, logout, token, mcp, env, keys, connections, agents, grants, use, uninstall, status, check and run'
+	lists_commands "$$help"
+	ok 'build; sekisho --help lists every command'
 
 lint:
 	@$(LIB)
@@ -168,7 +173,9 @@ release-image:
 	docker build -t sekisho:check .
 	v=$$(docker run --rm sekisho:check --version)
 	[[ "$$v" == 'sekisho '[0-9]* ]] || fail "sekisho --version in the image printed: $$v"
-	ok "release image: $$v"
+	help=$$(docker run --rm sekisho:check --help)
+	lists_commands "$$help"
+	ok "release image: $$v; sekisho --help lists every command"
 
 e2e-images:
 	@$(LIB)

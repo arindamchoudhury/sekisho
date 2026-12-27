@@ -1,5 +1,5 @@
-# The Makefile's targets on clean Linux machines: lint, build, images, test and
-# unix for each push; the end-to-end suites when the workflow is started by
+# The Makefile's targets on clean Linux machines: lint, images, test and unix
+# for each push; the end-to-end suites when the workflow is started by
 # hand and names them. docs/testing-on-linux.md says what each proves.
 name: CI
 
@@ -57,17 +57,20 @@ jobs:
           path: &crates |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            target
+            target/debug
           key: crates-v1-ubuntu-24.04-${{ github.job }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
       - &ours
         name: Remove our own crates
         if: steps.crates.outputs.cache-hit == 'true'
-        run: cargo clean --workspace
+        run: &clean |
+          cargo clean --workspace
+          left=$(find target/debug -name '*sekisho*' | head -n 5)
+          [ -z "$left" ] || { echo "still there: $left"; exit 1; }
       - run: make lint
       - &trim
-        name: Remove our own crates and logs before saving
+        name: Remove our own crates before saving
         if: github.ref == 'refs/heads/main' && steps.crates.outputs.cache-hit != 'true'
-        run: cargo clean --workspace && rm -rf target/check
+        run: *clean
       - &save
         name: Save the outside crates
         if: github.ref == 'refs/heads/main' && steps.crates.outputs.cache-hit != 'true'
@@ -75,25 +78,6 @@ jobs:
         with:
           path: *crates
           key: ${{ steps.crates.outputs.cache-primary-key }}
-
-  build:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Free disk space
-        run: $FREE_DISK
-      - *restore
-      - *ours
-      - run: make build
-      - name: Disk and memory
-        if: always()
-        run: df -h / && free -m
-      - *trim
-      - *save
 
   images:
     if: github.event_name == 'push'
@@ -105,10 +89,36 @@ jobs:
           persist-credentials: false
       - name: Free disk space
         run: $FREE_DISK
+      # The Dockerfile compiles in a cache mount, which starts empty here:
+      # .github/crates.Dockerfile fills it with the outside crates.
+      - &image-restore
+        name: Restore the image build's outside crates
+        id: image-crates
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/image-crates
+          key: crates-v1-ubuntu-24.04-image-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'Dockerfile', '.github/crates.Dockerfile') }}
+      - &image-fill
+        name: Give them to the image build
+        if: steps.image-crates.outputs.cache-hit == 'true'
+        run: >-
+          docker build -f .github/crates.Dockerfile --target restore
+          --build-context crates=target/image-crates .
       - run: make images
       - name: Disk and memory
         if: always()
         run: df -h / && free -m
+      - name: Take the outside crates from the image build
+        if: github.ref == 'refs/heads/main' && steps.image-crates.outputs.cache-hit != 'true'
+        run: >-
+          docker build -f .github/crates.Dockerfile --target save
+          --output type=local,dest=target/image-crates .
+      - name: Save the image build's outside crates
+        if: github.ref == 'refs/heads/main' && steps.image-crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/image-crates
+          key: ${{ steps.image-crates.outputs.cache-primary-key }}
 
   test:
     if: github.event_name == 'push'
@@ -183,6 +193,8 @@ jobs:
       - name: Free disk space
         run: $FREE_DISK
       - run: make prereqs
+      - *image-restore
+      - *image-fill
       - run: make e2e-images
       - run: make e2e-suites SUITES="$SUITES"
       - name: What failed
