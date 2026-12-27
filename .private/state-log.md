@@ -1402,3 +1402,9 @@ needed.
   crates compiled, all ours), test 12 m 31 s for 12 m 29 s. Compiling isn't
   what makes `test` slow: on Windows its 162 test programs ran one after
   another for 537 s, after 2 m 01 s of building.
+- **First end-to-end run on the public machines (2026-12-27):** run
+  `52153185121` (`f81bc08`), `audit people`, 23 of 23 passed in 9 m 59 s. The
+  push's image was loaded, not compiled (1 m 38 s with the tools image), the
+  suites took 7 m 47 s including compiling the test programs, 77 GB stayed
+  free. Claude started it with `gh workflow run`, so the token's Actions
+  permission works.

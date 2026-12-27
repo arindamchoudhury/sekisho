@@ -31,7 +31,7 @@ history entries there, never here, and update "Current state" below in place.
   the image builds, the workspace tests and `make unix` on a push,
   and e2e suites when started with `suites` = `audit people` (or `all`). Claude
   starts those with `gh workflow run ci.yml -f suites="..."` (the user gave
-  the `gh` token Actions: Read and write, 2026-12-27; not tried since).
+  the `gh` token Actions: Read and write, 2026-12-27; it works).
 - **Decisions:** D1–D387, audit 387/387 (2026-12-27, from the main checkout; a worktree can't reach the memory notes) (`audit.sh` takes about 5 s).
   The Hacker News sweep's questions 1–7 are all decided. No issues or
   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
