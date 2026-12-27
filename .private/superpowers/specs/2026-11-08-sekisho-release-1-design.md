@@ -2735,7 +2735,10 @@ migrations **(our call** on the libraries).
     person's refusals. An IPv6 address counts as its /64 here (also
     2026-12-22), so one machine with a block of addresses can't make a
     row for each; the row keeps the first refusal's full address. For
-    `account.*` refusals the target is in the key too (D376).
+    `account.*` refusals the target is in the key too (D376). Since
+    2026-12-26 an admin's reads (`audit.viewed`) collapse too, the one
+    success that does, with the filter in the key: otherwise each page
+    read would be a row.
   - **D360:** the log of the log: admin reads of others' records,
     exports (with the file's SHA-256), replica starts and changes to the
     log level, retention and legal hold are recorded. No hash chain and
@@ -2959,10 +2962,30 @@ migrations **(our call** on the libraries).
   bound to its filter (100 a page, at most 1,000), newest first by
   `(occurred_at, id)` for browsing, or oldest first by `(recorded_at,
   id)` for a SIEM's pull, serving only rows recorded more than 5 s ago
-  (rows can be written late: the writer retries for 30 s, a stream lasts
-  up to an hour). The same routes stream NDJSON or CSV exports of at most
-  31 days, formula cells guarded. A person's query is limited to their own
-  records server-side, those that target them included (D375, D377).
+  and before any transaction still writing to the audit began (amended
+  2026-12-26): a row's time is when it was inserted, and it can commit
+  after later ones, for example while it waits for a budget. An open
+  transaction that doesn't write to the audit holds nothing back. A row can
+  be written a day after it happened, so a pull and an export bound
+  `recorded_at`, not `occurred_at`, and exports that adjoin have no gap. The
+  same routes stream NDJSON or CSV exports of at most 31 days, formula cells
+  guarded, whole numbers left as they are. A person's query is limited to
+  their own records server-side, those that target them included (D375, D377).
+  **Reading (our call, 2026-12-26, D381):** each filter exists only for the
+  records that have its field; another is refused, never ignored. A person
+  who names any other ID as the actor, the person behind an agent or the
+  target gets the same 403 whether or not it exists. A filter on a field
+  that is left out for them (D376) doesn't match those records, since a match
+  would confirm it. An admin's reads leave one `audit.viewed` per filter and
+  minute; it targets nobody, so people aren't told that an admin read their
+  records: an investigation shouldn't warn its subject. An export holds names
+  and addresses as the record does. It reads in short pages, so a slow client
+  holds no database connection; one that is cut ends in an error, never
+  cleanly (so none is given over HTTP/1.0, which can't show it), and its one
+  `audit.exported` says so. A replica that is killed
+  during an export leaves no record of it. The CLI only exports; browsing is
+  the web UI's (9.12). A SIEM's pull runs as a signed-in admin, so it stops
+  when that session ends (D353).
 - **Retention (decided, 2026-12-21, D351; replaces "90 days by default",
   our call):** three classes: security records (refusals, sign-in,
   account and admin events) 365 days, usage records (model, MCP and agent
@@ -4445,9 +4468,15 @@ Each joins the later item it extends, so it shares that item's design work:
   refusal is recorded with a closed reason, identical ones collapsing per
   60 s per replica, only where the actor is the same too, so a row
   never names one person for another's refusals, an IPv6 address
-  counting as its /64 (D359, amended 2026-12-22); the log of the log, with no hash chain or
+  counting as its /64 (D359, amended 2026-12-22), and an admin's reads of
+  one filter too (amended 2026-12-26); the log of the log, with no hash chain or
   auditor role in release 1 (D360); a cursor API with a browse order and
-  a `recorded_at` pull order, and NDJSON and CSV exports (D361); alert
+  a `recorded_at` pull order that waits for open writers of the audit, and
+  NDJSON and CSV exports (D361, amended 2026-12-26); filters only where a
+  record has the field, one 403 for any other person's ID, no filter on a
+  hidden field, people not told that an admin read their records, one record
+  per export, which never ends cleanly when cut, and a CLI that only exports
+  (D381); alert
   webhooks follow Standard Webhooks with a secret per endpoint, an
   outbox and about 24 hours of retries (D362); a `chat` format, one alert
   per budget, window and threshold, and persons named only by opt-in

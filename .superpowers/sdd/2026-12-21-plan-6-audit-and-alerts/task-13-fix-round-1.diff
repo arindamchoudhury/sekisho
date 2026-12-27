@@ -1,0 +1,1836 @@
+diff --git a/crates/sekisho-cli/src/commands/audit.rs b/crates/sekisho-cli/src/commands/audit.rs
+index c4edad8..a2542cf 100644
+--- a/crates/sekisho-cli/src/commands/audit.rs
++++ b/crates/sekisho-cli/src/commands/audit.rs
+@@ -26,17 +26,23 @@ pub struct AuditExportArgs {
+     /// `ndjson` or `csv`.
+     pub format: String,
+     pub out: PathBuf,
+ }
+ 
+ /// `sekisho audit export events|calls --from <time> --to <time>
+ /// [--format ndjson|csv] -o <file>`: its path, bytes and SHA-256.
+ pub async fn audit_export(ctx: &Context<'_>, args: &AuditExportArgs) -> Result<String, CliError> {
+-    audit_export_within(ctx, args, TIMEOUT).await
++    tokio::select! {
++        done = audit_export_within(ctx, args, TIMEOUT) => done,
++        // Dropping the download deletes its unfinished file.
++        () = crate::mcp_bridge::stop_signal() => {
++            Err(CliError::error("interrupted: no file was saved"))
++        }
++    }
+ }
+ 
+ /// [`audit_export`], given up after `idle` without a byte.
+ pub async fn audit_export_within(
+     ctx: &Context<'_>,
+     args: &AuditExportArgs,
+     idle: Duration,
+ ) -> Result<String, CliError> {
+diff --git a/crates/sekisho-server/src/api/audit.rs b/crates/sekisho-server/src/api/audit.rs
+index 00472d8..e6fecfd 100644
+--- a/crates/sekisho-server/src/api/audit.rs
++++ b/crates/sekisho-server/src/api/audit.rs
+@@ -12,18 +12,18 @@
+ //! later is of the same one. It isn't signed: who may read what is worked out
+ //! again for each request, whatever the cursor or the filter says.
+ //!
+ //! **Each admin's read leaves `audit.viewed`**, but one of their own records.
+ 
+ use std::collections::BTreeMap;
+ 
+ use axum::extract::{Path, RawQuery, State};
+-use axum::http::HeaderMap;
+ use axum::http::header::ACCEPT;
++use axum::http::{HeaderMap, Version};
+ use axum::response::{IntoResponse, Response};
+ use axum::{Extension, Json};
+ use base64::Engine;
+ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+ use sekisho_core::audit::{AuditContext, EVENTS, Outcome, REASONS};
+ use sekisho_core::coding_tool::ToolName;
+ use sekisho_core::money::MicroUsd;
+ use sekisho_core::semconv::{SCHEMA_VERSION, field_name};
+@@ -103,44 +103,54 @@ impl Route {
+ enum Order {
+     /// By when it happened, newest first: a browse.
+     Occurred,
+     /// By when it was recorded, oldest first: a pull.
+     Recorded,
+ }
+ 
+ impl Order {
++    fn parse(name: &str) -> Option<Self> {
++        [Self::Occurred, Self::Recorded]
++            .into_iter()
++            .find(|order| order.as_str() == name)
++    }
++
+     fn as_str(self) -> &'static str {
+         match self {
+             Self::Occurred => "occurred",
+             Self::Recorded => "recorded",
+         }
+     }
+ }
+ 
+ /// `GET /api/v1/audit/events`.
+ pub(super) async fn events(
+     State(state): State<AppState>,
+     Extension(caller): Extension<Caller>,
+     ctx: AuditContext,
++    version: Version,
+     headers: HeaderMap,
+     RawQuery(query): RawQuery,
+ ) -> Result<Response, ApiError> {
+-    read(state, caller, ctx, Route::Events, query, &headers).await
++    let asked = Asked::parse(Route::Events, query.as_deref(), &headers)?;
++    read(state, caller, ctx, Route::Events, asked, version).await
+ }
+ 
+ /// `GET /api/v1/audit/calls`.
+ pub(super) async fn calls(
+     State(state): State<AppState>,
+     Extension(caller): Extension<Caller>,
+     ctx: AuditContext,
++    version: Version,
+     headers: HeaderMap,
+     RawQuery(query): RawQuery,
+ ) -> Result<Response, ApiError> {
+-    read(state, caller, ctx, Route::Calls, query, &headers).await
++    let asked = Asked::parse(Route::Calls, query.as_deref(), &headers)?;
++    read(state, caller, ctx, Route::Calls, asked, version).await
+ }
+ 
+ /// `GET /api/v1/audit/calls/{request_id}`: what one request left.
+ pub(super) async fn request(
+     State(state): State<AppState>,
+     Extension(caller): Extension<Caller>,
+     ctx: AuditContext,
+     Path(request_id): Path<String>,
+@@ -170,20 +180,19 @@ pub(super) async fn request(
+     Ok(Json(json!({ "calls": calls, "events": events })))
+ }
+ 
+ async fn read(
+     state: AppState,
+     caller: Caller,
+     ctx: AuditContext,
+     route: Route,
+-    query: Option<String>,
+-    headers: &HeaderMap,
++    asked: Asked,
++    version: Version,
+ ) -> Result<Response, ApiError> {
+-    let asked = Asked::parse(route, query.as_deref(), headers)?;
+     let me = caller.user.id;
+     if !caller.admin && asked.names_other_than(me) {
+         // One answer for a person, an agent and nobody.
+         return Err(ApiError::Denied(
+             "only admins read other people's records: actor, on_behalf_of and \
+              target=person: take your own ID"
+                 .to_owned(),
+         ));
+@@ -191,16 +200,25 @@ async fn read(
+     let query = AuditQuery {
+         source: asked.source,
+         filter: asked.filter.clone(),
+         reader: reader(&caller),
+     };
+     let details = asked.details(route);
+     let window = match asked.page {
+         Page::Export { format, from, to } => {
++            // Over HTTP/1.0 an answer ends with the connection, so a cut one
++            // would look whole.
++            if version < Version::HTTP_11 {
++                return Err(bad(
++                    "an export needs HTTP/1.1 or later: over HTTP/1.0 a cut one would \
++                     look whole (in nginx, `proxy_http_version 1.1`)"
++                        .to_owned(),
++                ));
++            }
+             let mark = state.store().audit_watermark().await?;
+             if to > mark.settled {
+                 return Err(invalid("to", "must be 5 seconds past, or more"));
+             }
+             if mark.served.is_none_or(|served| served < to) {
+                 return Err(ApiError::Unavailable(
+                     "records from before `to` are still being written; try again".to_owned(),
+                 ));
+@@ -311,54 +329,53 @@ enum Page {
+ struct Asked {
+     source: AuditSource,
+     filter: AuditFilter,
+     order: Order,
+     limit: usize,
+     page: Page,
+     /// The filters, as given.
+     given: BTreeMap<&'static str, String>,
+-    /// `from` and `to`, as given.
++    /// `from` and `to`, as given; a cursor's, where the request has none.
+     times: BTreeMap<&'static str, String>,
+ }
+ 
+ impl Asked {
+     fn parse(route: Route, query: Option<&str>, headers: &HeaderMap) -> Result<Self, ApiError> {
+         let mut given = parameters(route, query)?;
+         let mut others = BTreeMap::new();
+         for name in OTHERS {
+             if let Some(value) = given.remove(name) {
+                 others.insert(name, value);
+             }
+         }
+         let mut fields = Fields::default();
+         let source = source(route, &given)?;
+         let filter = filter(source, &given, &mut fields)?;
+-        let order = match others.get("order").map(String::as_str) {
+-            None | Some("occurred") => Order::Occurred,
+-            Some("recorded") => Order::Recorded,
+-            Some(_) => {
++        let order = others.get("order").and_then(|name| {
++            Order::parse(name).or_else(|| {
+                 fields.push("order", "must be occurred or recorded");
+-                Order::Occurred
+-            }
+-        };
++                None
++            })
++        });
+         let format = match others.get("format") {
+             Some(name) => Format::parse(name).or_else(|| {
+                 fields.push("format", "must be ndjson or csv");
+                 None
+             }),
+             None => accepted(headers),
+         };
+         let limit = match others.get("limit") {
+             Some(text) => limit(text, &mut fields)?,
+             None => LIMIT_DEFAULT,
+         };
+         let from = others.get("from").map(|t| moment("from", t)).transpose()?;
+         let to = others.get("to").map(|t| moment("to", t)).transpose()?;
+         fields.finish()?;
++        let mut paged = Order::Occurred;
+         let page = if let Some(format) = format {
+             for name in ["order", "cursor", "limit"] {
+                 if others.contains_key(name) {
+                     return Err(bad(format!("`{name}` doesn't go with an export")));
+                 }
+             }
+             let (Some(from), Some(to)) = (from, to) else {
+                 let missing = if from.is_none() { "from" } else { "to" };
+@@ -369,17 +386,32 @@ impl Asked {
+                 return Err(invalid("to", "must be at most 31 days after from"));
+             }
+             Page::Export { format, from, to }
+         } else {
+             let cursor = match others.get("cursor") {
+                 Some(text) => Some(Cursor::read(text, route, order, &given, from, to)?),
+                 None => None,
+             };
+-            match (order, cursor) {
++            // A cursor brings its order.
++            let (order, window) = match cursor {
++                Some((order, window)) => (order, Some(window)),
++                None => (order.unwrap_or(Order::Occurred), None),
++            };
++            paged = order;
++            // And its times, which the record of the read would lack.
++            if let Some(window) = window
++                && from.is_none()
++            {
++                others.insert("from", stamp(window.from));
++                if let Some(end) = window.to {
++                    others.entry("to").or_insert_with(|| stamp(end));
++                }
++            }
++            match (order, window) {
+                 (Order::Recorded, _) if to.is_some() => {
+                     return Err(bad("`to` doesn't go with order=recorded".to_owned()));
+                 }
+                 (Order::Recorded, Some(window)) => Page::Pull(window),
+                 (Order::Recorded, None) => Page::Pull(Window {
+                     from: from.ok_or_else(|| {
+                         bad("order=recorded needs `from` or a `cursor`".to_owned())
+                     })?,
+@@ -389,17 +421,17 @@ impl Asked {
+                 (Order::Occurred, Some(window)) => Page::Browse(window),
+                 (Order::Occurred, None) => Page::Browse(browsed(from, to)?),
+             }
+         };
+         others.retain(|name, _| matches!(*name, "from" | "to"));
+         Ok(Self {
+             source,
+             filter,
+-            order,
++            order: paged,
+             limit,
+             page,
+             given,
+             times: others,
+         })
+     }
+ 
+     /// Whether a filter names a person, an agent or nobody but `me`.
+@@ -739,50 +771,53 @@ struct Cursor {
+ impl Cursor {
+     const VERSION: u8 = 1;
+ 
+     fn to_text(&self) -> String {
+         let json = serde_json::to_vec(self).expect("a cursor serializes");
+         URL_SAFE_NO_PAD.encode(json)
+     }
+ 
+-    /// The window and place a cursor holds, if it is of this very query.
++    /// The order, window and place a cursor holds, if it is of this very
++    /// query; `order`, `from` and `to` are what the request says of them.
+     fn read(
+         text: &str,
+         route: Route,
+-        order: Order,
++        order: Option<Order>,
+         given: &BTreeMap<&'static str, String>,
+         from: Option<OffsetDateTime>,
+         to: Option<OffsetDateTime>,
+-    ) -> Result<Window, ApiError> {
++    ) -> Result<(Order, Window), ApiError> {
+         let read = || {
+             let json = URL_SAFE_NO_PAD.decode(text).ok()?;
+             let cursor: Self = serde_json::from_slice(&json).ok()?;
++            let its = Order::parse(&cursor.order)?;
+             let own = cursor.v == Self::VERSION
+                 && cursor.route == route.as_str()
+-                && cursor.order == order.as_str()
++                && order.is_none_or(|order| order == its)
+                 && cursor.filter == digest(given)
+-                && cursor.to.is_some() == (order == Order::Occurred)
++                && cursor.to.is_some() == (its == Order::Occurred)
+                 && from.is_none_or(|from| micros(from) == cursor.from)
+                 // A pull has no `to`, which is said by the caller.
+                 && (to.is_none() || cursor.to.is_none() || to.map(micros) == cursor.to);
+             if !own {
+                 return None;
+             }
+-            Some(Window {
++            let window = Window {
+                 from: from_micros(cursor.from)?,
+                 to: match cursor.to {
+                     Some(to) => Some(from_micros(to)?),
+                     None => None,
+                 },
+                 after: Some(AuditPosition {
+                     at: from_micros(cursor.at)?,
+                     id: cursor.id,
+                 }),
+-            })
++            };
++            Some((its, window))
+         };
+         read().ok_or(ApiError::InvalidCursor)
+     }
+ }
+ 
+ /// The SHA-256, in hex, of the filters as given: by name, a line each.
+ fn digest(given: &BTreeMap<&'static str, String>) -> String {
+     let mut hash = Sha256::new();
+@@ -900,28 +935,31 @@ mod tests {
+             id: Uuid::from_u128(9),
+             from: micros(datetime!(2026-12-26 00:00 UTC)),
+             to: Some(micros(datetime!(2026-12-27 00:00 UTC))),
+             filter: digest(&filters),
+         };
+         let text = cursor.to_text();
+         assert!(!text.contains('='), "{text}");
+         let read = |route, order, filters| Cursor::read(&text, route, order, filters, None, None);
+-        let window = read(Route::Events, Order::Occurred, &filters).unwrap();
++        let (order, window) = read(Route::Events, Some(Order::Occurred), &filters).unwrap();
++        assert_eq!(order, Order::Occurred);
++        let unsaid = read(Route::Events, None, &filters);
++        assert!(matches!(unsaid, Ok((Order::Occurred, _))));
+         assert_eq!(window.from, datetime!(2026-12-26 00:00 UTC));
+         assert_eq!(window.to, Some(datetime!(2026-12-27 00:00 UTC)));
+         let after = window.after.unwrap();
+         assert_eq!(after.at, datetime!(2026-12-26 09:00:00.000001 UTC));
+         assert_eq!(after.id, Uuid::from_u128(9));
+         for (route, order, filters) in [
+             (Route::Calls, Order::Occurred, &filters),
+             (Route::Events, Order::Recorded, &filters),
+             (Route::Events, Order::Occurred, &given(&[("event", "key.")])),
+         ] {
+-            let read = read(route, order, filters);
++            let read = read(route, Some(order), filters);
+             assert!(matches!(read, Err(ApiError::InvalidCursor)));
+         }
+     }
+ 
+     /// The hash is of `name=value` lines, by name, so another version of
+     /// Sekisho finds the same.
+     #[test]
+     fn a_filters_hash_is_of_its_lines() {
+diff --git a/crates/sekisho-server/src/api/audit_export.rs b/crates/sekisho-server/src/api/audit_export.rs
+index ee1b602..fc211e4 100644
+--- a/crates/sekisho-server/src/api/audit_export.rs
++++ b/crates/sekisho-server/src/api/audit_export.rs
+@@ -277,21 +277,19 @@ impl Sending {
+             self.rows += rows;
+         }
+         Ok(room)
+     }
+ }
+ 
+ impl Drop for Sending {
+     fn drop(&mut self) {
+-        // The last chunk of an export that is cut between two of them.
+-        if !self.chunks.is_closed()
+-            && self.chunks.capacity() == self.chunks.max_capacity()
+-            && let Some((chunk, rows)) = self.waiting.take()
+-        {
++        // The last chunk of a cut export: the connection may have it, so it
++        // counts.
++        if let Some((chunk, rows)) = self.waiting.take() {
+             self.hash.update(&chunk);
+             self.bytes += chunk.len() as u64;
+             self.rows += rows;
+         }
+         let mut details = self.export.details.take();
+         details["format"] = json!(self.export.format.as_str());
+         details["rows"] = json!(self.rows);
+         details["bytes"] = json!(self.bytes);
+diff --git a/crates/sekisho-server/src/api/mod.rs b/crates/sekisho-server/src/api/mod.rs
+index bf08d3c..d4b1beb 100644
+--- a/crates/sekisho-server/src/api/mod.rs
++++ b/crates/sekisho-server/src/api/mod.rs
+@@ -1,14 +1,15 @@
+ //! The API (`/api/v1`) and the gateway agents' endpoint (`/internal`).
+ //!
+ //! `/api/v1/me` routes are for any signed-in person, and those machines
+ //! read (an environment's delivery and files, spend, reference checks) for
+-//! environment keys too; every other `/api/v1`
+-//! route is for admins. JSON fields are snake_case and named like the
++//! environment keys too. The audit's are for any signed-in person, who gets
++//! their own records, and the agents' for those who may run or manage one;
++//! every other `/api/v1` route is for admins. JSON fields are snake_case and named like the
+ //! store's validation fields. Money is an exact USD decimal string; times
+ //! are RFC 3339. The records of the audit are the exception: they have the
+ //! field names of `sekisho_core::semconv`, as their exports do.
+ 
+ mod agent_grants;
+ mod agent_keys;
+ mod agents;
+ mod audit;
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index f5f41ad..e9e136c 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -1,13 +1,13 @@
+ //! The `sekisho` binary.
+ 
+ use std::path::PathBuf;
+ use std::process::ExitCode;
+-use std::sync::Arc;
++use std::sync::{Arc, OnceLock};
+ use std::time::Duration;
+ 
+ use anyhow::Context;
+ use axum::serve::ListenerExt;
+ use clap::{Parser, Subcommand};
+ use sekisho_auth::dex::{DexClient, DexConfig};
+ use sekisho_cli::commands::{self, KeyAction, run_here};
+ use sekisho_core::keys::hash_secret;
+@@ -1198,19 +1198,22 @@ async fn serve(log: LogHandle) -> anyhow::Result<()> {
+     // it runs (D364).
+     let running = tokio::spawn({
+         let (replicas, replica) = (replicas.clone(), replica.clone());
+         say_running(move || {
+             let (replicas, replica) = (replicas.clone(), replica.clone());
+             async move { replicas.renew_replica(&replica).await }
+         })
+     });
++    let stop_ends = Arc::new(OnceLock::new());
++    let ends = Arc::clone(&stop_ends);
+     let drained = async move {
+         stopped.stopped().await;
+         let budget_ends = tokio::time::Instant::now() + budget;
++        let _ = ends.set(budget_ends);
+         tracing::info!(?grace, "waiting for running streams");
+         let left = drain.run(grace, CHARGE_WAIT).await;
+         // This one charges nothing more. Without the word, others find out a
+         // minute later.
+         running.abort();
+         let _ = tokio::time::timeout(REPLICA_LEAVES, replicas.remove_replica(&replica)).await;
+         // The stop ended the running exports of the audit; what each says of
+         // itself is flushed with the rest.
+@@ -1249,16 +1252,23 @@ async fn serve(log: LogHandle) -> anyhow::Result<()> {
+         .add_service(ExternalProcessorServer::new(guard))
+         .serve_with_incoming_shutdown(grpc_incoming, drained);
+     tokio::try_join!(
+         async { admin.await.context("admin API") },
+         async { hooks.await.context("extAuthz hook") },
+         async { services.await.context("services listener") },
+         async { grpc.await.context("rate-limit and ext_proc hooks") },
+     )?;
++    // The admin listener may have answered reads of the audit after the
++    // drain's flush; what is left of the budget is theirs.
++    if audit.pending() > 0
++        && let Some(ends) = stop_ends.get()
++    {
++        let _ = tokio::time::timeout_at(*ends, audit.flush()).await;
++    }
+     // The drain flushed the audit records; this is only what came after it.
+     // Count what the end of the task discards, so the log says so.
+     let discarded = audit.pending();
+     audit_task.abort();
+     if discarded > 0 {
+         tracing::warn!(
+             discarded,
+             lost = audit.lost(),
+diff --git a/crates/sekisho-server/tests/audit_api.rs b/crates/sekisho-server/tests/audit_api.rs
+index 660f5ab..ca4af83 100644
+--- a/crates/sekisho-server/tests/audit_api.rs
++++ b/crates/sekisho-server/tests/audit_api.rs
+@@ -222,17 +222,20 @@ async fn each_filter_selects_and_only_where_it_exists() {
+         "target_kind": "mcp_server", "target_id": "srv:1",
+     });
+     let call = |kind: &str| {
+         json!({
+             "credential_id": "k1", "kind": kind, "outcome": "failure",
+             "target_kind": "mcp_server", "target_id": "srv:1", "mcp_tool": "search",
+         })
+     };
++    let mut of_agent = events.clone();
++    of_agent["target_kind"] = json!("agent");
+     let event = put(&app, "audit_events", row(events)).await;
++    let of_agent = put(&app, "audit_events", row(of_agent)).await;
+     let mcp = put(&app, "tool_calls", row(call("mcp"))).await;
+     let agent = put(&app, "tool_calls", row(call("agent"))).await;
+     let model = json!({ "key_id": "k1", "model": "claude-opus" });
+     let model = put(&app, "model_calls", row(model)).await;
+     // None of these is ever found, and each differs in what is filtered.
+     let mut others = HashSet::new();
+     let different = json!({ "event": "agent_key.revoked", "tool_name": "codex" });
+     others.insert(put(&app, "audit_events", different).await);
+@@ -258,17 +261,17 @@ async fn each_filter_selects_and_only_where_it_exists() {
+         ("event", "key.", [true, false, false, false]),
+         ("reason", "revoked", [true, false, false, false]),
+         ("key", "k9", [true, false, false, false]),
+         ("outcome", "failure", [true, true, true, false]),
+         ("target", "mcp_server:srv:1", [true, true, true, false]),
+         ("tool", "search", [false, true, false, false]),
+         ("model", "claude-opus", [false, false, false, true]),
+     ];
+-    let mine = HashSet::from([event, mcp, agent, model]);
++    let mine = HashSet::from([event, of_agent, mcp, agent, model]);
+     let refused = |r: &Reply, name: &str| {
+         assert_eq!(r.status, 400, "{name}: {}", r.text);
+         assert_eq!(r.body["error"], "bad_request", "{name}");
+         let message = r.body["message"].as_str().unwrap().to_owned();
+         assert!(message.contains(name), "{name}: {message}");
+         message
+     };
+     for (name, value, has) in table {
+@@ -308,16 +311,20 @@ async fn each_filter_selects_and_only_where_it_exists() {
+                 assert!(message.contains("kind=agent"), "{message}");
+             }
+             [true, false, false] => assert!(refused(&r, name).contains("kind=mcp")),
+             [false, false, true] => assert!(refused(&r, name).contains("kind=model")),
+             _ => assert!(!refused(&r, name).contains("kind="), "no kind has {name}"),
+         }
+     }
+ 
++    // The kind of a target counts as much as its ID.
++    let target = with(EVENTS, &[("target", "mcp_server:srv:1")]);
++    assert_eq!(ids(&app.admin("GET", &target, None).await), [event]);
++
+     // All that is given must match.
+     let both = [("actor", actor.as_str()), ("event", "agent_key.revoked")];
+     let r = app.admin("GET", &with(EVENTS, &both), None).await;
+     assert_eq!(ids(&r), Vec::<Uuid>::new());
+ 
+     // A model call records a key and never a session or a token.
+     let session = Uuid::from_u128(5).to_string();
+     let call = json!({ "credential_id": session, "credential_kind": "delegated" });
+@@ -489,16 +496,18 @@ async fn an_export_waits_for_what_is_being_written() {
+     let path = with(EVENTS, &[("format", "csv"), ("from", &from), ("to", &to)]);
+     let mut writing = app.store.pool().begin().await.unwrap();
+     sqlx::query("lock table tool_calls in row exclusive mode")
+         .execute(&mut *writing)
+         .await
+         .unwrap();
+     // It began after `to`, so it can write nothing from before.
+     assert_eq!(app.admin("GET", &path, None).await.status, 200);
++    // That export's own record is written too, so only the lock holds back.
++    exported(&app, 1).await;
+     let later = rfc(app.store.database_time().await.unwrap());
+     let path = with(
+         EVENTS,
+         &[("format", "csv"), ("from", &from), ("to", &later)],
+     );
+     let r = app.admin("GET", &path, None).await;
+     assert_eq!((r.status, &r.body["error"]), (503, &json!("unavailable")));
+     writing.rollback().await.unwrap();
+@@ -510,16 +519,47 @@ async fn an_export_waits_for_what_is_being_written() {
+     for (ago, status) in [(1, 422), (30, 200)] {
+         let to = rfc(now - Span::seconds(ago));
+         let path = with(EVENTS, &[("format", "csv"), ("from", &from), ("to", &to)]);
+         let r = app.admin("GET", &path, None).await;
+         assert_eq!(r.status, status, "{ago} s: {}", r.text);
+     }
+ }
+ 
++/// Over HTTP/1.0 an answer ends with its connection, however it ends, so a
++/// cut export would look whole.
++#[tokio::test]
++async fn an_export_needs_http_1_1() {
++    use tokio::io::{AsyncReadExt, AsyncWriteExt};
++    let app = audit_app().await;
++    let host = app.base.strip_prefix("http://").unwrap();
++    let get = async |path: &str| {
++        let mut server = tokio::net::TcpStream::connect(host).await.unwrap();
++        let request = format!(
++            "GET {path} HTTP/1.0\r\nhost: {host}\r\nauthorization: Bearer {}\r\n\r\n",
++            app.token
++        );
++        server.write_all(request.as_bytes()).await.unwrap();
++        let mut answer = String::new();
++        server.read_to_string(&mut answer).await.unwrap();
++        answer
++    };
++    for route in [EVENTS, CALLS] {
++        let page = get(route).await;
++        assert!(page.starts_with("HTTP/1.0 200"), "{page}");
++        for format in ["ndjson", "csv"] {
++            let refused = get(&export(route, format, &[])).await;
++            assert!(refused.starts_with("HTTP/1.0 400"), "{refused}");
++            assert!(refused.contains("\"bad_request\""), "{refused}");
++            assert!(refused.contains("HTTP/1.1"), "{refused}");
++        }
++    }
++    assert_eq!(app.events("audit.exported").await.len(), 0);
++}
++
+ #[tokio::test]
+ async fn a_cursor_belongs_to_its_query() {
+     let app = audit_app().await;
+     let actor = Uuid::from_u128(1).to_string();
+     for _ in 0..5 {
+         put(&app, "audit_events", json!({ "actor_id": actor })).await;
+         put(&app, "tool_calls", json!({ "actor_id": actor })).await;
+     }
+@@ -568,16 +608,18 @@ async fn a_cursor_belongs_to_its_query() {
+     let bad = [
+         forged("v", json!(2)),
+         forged("at", json!("now")),
+         forged("at", json!(i64::MAX)),
+         forged("from", json!(i64::MIN)),
+         forged("to", Value::Null),
+         forged("id", json!("x")),
+         forged("extra", json!(1)),
++        forged("order", json!("sideways")),
++        forged("order", json!("recorded")),
+         "AAAA".to_owned(),
+         "%%%".to_owned(),
+         next[..next.len() - 4].to_owned(),
+         format!("{next}="),
+     ];
+     let mut wrong: Vec<(&str, Vec<(&str, &str)>)> = vec![
+         (EVENTS, vec![c]),
+         (EVENTS, vec![filter, c, ("outcome", "success")]),
+@@ -591,32 +633,34 @@ async fn a_cursor_belongs_to_its_query() {
+             .map(|b| (EVENTS, vec![filter, ("cursor", b.as_str())])),
+     );
+     for (route, params) in wrong {
+         let r = app.admin("GET", &with(route, &params), None).await;
+         assert_eq!(r.status, 400, "{params:?}: {}", r.text);
+         assert_eq!(r.body["error"], "invalid_cursor", "{params:?}");
+     }
+ 
+-    // The window that wasn't asked for is the first page's, not a new one: what
+-    // happens meanwhile isn't in it, and nothing leaves it.
+-    let edge = OffsetDateTime::now_utc() - Span::days(1) + Span::seconds(3);
+-    let edge = json!({ "actor_id": actor, "occurred_at": rfc(edge) });
+-    let edge = put(&app, "audit_events", edge).await;
+-    let first = app
+-        .admin("GET", &with(EVENTS, &[filter, ("limit", "5")]), None)
+-        .await;
+-    assert_eq!(ids(&first).len(), 5);
++    // The window that wasn't asked for is the first page's, not a new one:
++    // what happens meanwhile isn't in it.
++    let window = |cursor: &str| {
++        let cursor = URL_SAFE_NO_PAD.decode(cursor).unwrap();
++        let cursor: Value = serde_json::from_slice(&cursor).unwrap();
++        assert!(cursor["from"].is_i64() && cursor["to"].is_i64(), "{cursor}");
++        (cursor["from"].clone(), cursor["to"].clone())
++    };
++    let two = ("limit", "2");
++    let first = app.admin("GET", &with(EVENTS, &[filter, two]), None).await;
+     let now = json!({ "actor_id": actor, "occurred_at": rfc(OffsetDateTime::now_utc()) });
+     let new = put(&app, "audit_events", now).await;
+-    tokio::time::sleep(Duration::from_millis(3_500)).await;
+-    let second = with(EVENTS, &[filter, ("cursor", &cursor(&first))]);
+-    assert_eq!(ids(&app.admin("GET", &second, None).await), [edge]);
+-    let again = app.admin("GET", &with(EVENTS, &[filter]), None).await;
+-    assert!(ids(&again).contains(&new) && !ids(&again).contains(&edge));
++    let next = cursor(&first);
++    let second = with(EVENTS, &[filter, two, ("cursor", &next)]);
++    let second = app.admin("GET", &second, None).await;
++    assert_eq!((ids(&first).len(), ids(&second).len()), (2, 2));
++    assert!(!ids(&second).contains(&new));
++    assert_eq!(window(&next), window(&cursor(&second)));
+ }
+ 
+ /// What a browse covers when only one end is given.
+ #[tokio::test]
+ async fn a_browse_covers_a_day() {
+     let app = audit_app().await;
+     let now = OffsetDateTime::now_utc();
+     let actor = Uuid::from_u128(1).to_string();
+@@ -654,16 +698,25 @@ async fn an_empty_pull_gives_its_cursor_back() {
+     // What comes later is after it, once.
+     let row = put(&app, "audit_events", json!({ "actor_id": actor })).await;
+     let r = app.admin("GET", &next(&start), None).await;
+     assert_eq!(ids(&r), [row]);
+     let after = cursor(&r);
+     assert_ne!(after, start);
+     let r = app.admin("GET", &next(&after), None).await;
+     assert_eq!((ids(&r).len(), cursor(&r)), (0, after));
++    // The cursor is a pull's, whether that is said again or not.
++    let whole = app.admin("GET", &next(&start), None).await;
++    let short = with(EVENTS, &[filter, ("cursor", &start)]);
++    let short = app.admin("GET", &short, None).await;
++    assert_eq!((short.status, &short.body), (200, &whole.body));
++    // Which has no end, said or not.
++    let to = with(EVENTS, &[filter, ("cursor", &start), ("to", &from)]);
++    let r = app.admin("GET", &to, None).await;
++    assert_eq!((r.status, &r.body["error"]), (400, &json!("bad_request")));
+ }
+ 
+ #[tokio::test]
+ async fn only_signed_in_people_read() {
+     let app = audit_app().await;
+     app.provider_and_model().await;
+     assert_eq!(app.put_env("team", &["mock-model"]).await.status, 200);
+     let key = app.owners_key("team", "laptop").await;
+@@ -863,33 +916,29 @@ async fn a_person_sees_only_their_records() {
+     let mut answers = HashSet::new();
+     let mut asked = 0;
+     for who in [bob, agents[0], agents[1], nobody] {
+         for (name, value) in [
+             ("actor", who.to_string()),
+             ("on_behalf_of", who.to_string()),
+             ("target", format!("person:{who}")),
+         ] {
+-            let r = app
+-                .by(&token, "GET", &with(EVENTS, &[(name, &value)]), None)
+-                .await;
+-            assert_eq!(r.status, 403, "{name}={value}: {}", r.text);
+-            answers.insert(r.text);
+-            asked += 1;
+-            let r = app
+-                .by(
+-                    &token,
+-                    "GET",
+-                    &export(EVENTS, "csv", &[(name, &value)]),
+-                    None,
+-                )
+-                .await;
+-            assert_eq!(r.status, 403, "{name}={value}: {}", r.text);
+-            answers.insert(r.text);
+-            asked += 1;
++            for route in [EVENTS, CALLS] {
++                let mut params = vec![(name, value.as_str())];
++                // Not every call has a target.
++                if (route, name) == (CALLS, "target") {
++                    params.push(("kind", "mcp"));
++                }
++                for path in [with(route, &params), export(route, "csv", &params)] {
++                    let r = app.by(&token, "GET", &path, None).await;
++                    assert_eq!(r.status, 403, "{path}: {}", r.text);
++                    answers.insert(r.text);
++                    asked += 1;
++                }
++            }
+         }
+     }
+     assert_eq!(answers.len(), 1, "{answers:?}");
+     let mut refused = app.events("access.refused").await;
+     refused.retain(|row| row.actor_id == Some(ada));
+     assert_eq!(refused.len(), 1, "identical refusals are one row");
+     assert_eq!(refused[0].count, asked, "each is counted once");
+     assert_eq!(refused[0].reason.as_deref(), Some("forbidden"));
+@@ -1186,43 +1235,70 @@ async fn an_admin_read_is_recorded() {
+     ];
+     for (count, details) in &expected {
+         let at = viewed.iter().position(|row| row.detail() == *details);
+         let row = viewed.remove(at.unwrap_or_else(|| panic!("no {details}: {viewed:#?}")));
+         assert_eq!(row.count, *count, "{details}");
+     }
+     assert!(viewed.is_empty(), "{viewed:#?}");
+ 
++    // A page asked for by its cursor alone is of the cursor's times.
++    let team = ("environment", "team");
++    let first = app
++        .admin("GET", &with(EVENTS, &[team, ("limit", "2")]), None)
++        .await;
++    let next = cursor(&first);
++    let window = URL_SAFE_NO_PAD.decode(&next).unwrap();
++    let window: Value = serde_json::from_slice(&window).unwrap();
++    let r = app
++        .admin("GET", &with(EVENTS, &[team, ("cursor", &next)]), None)
++        .await;
++    assert_eq!(ids(&r).len(), 1);
++    let viewed = app.events("audit.viewed").await;
++    assert_eq!(viewed.len(), expected.len() + 2, "a record for each page");
++    let details = viewed.last().unwrap().detail();
++    assert_eq!(details["filter"]["environment"], "team");
++    for name in ["from", "to"] {
++        let at = details["filter"][name].as_str();
++        let at = at.unwrap_or_else(|| panic!("no {name}: {details}"));
++        let at = OffsetDateTime::parse(at, &Rfc3339).unwrap();
++        assert_eq!(
++            at.unix_timestamp_nanos() / 1000,
++            i128::from(window[name].as_i64().unwrap())
++        );
++    }
++    let before = viewed.len();
++
+     // None for the admin's own records, for a person's reads, for a refused
+     // one and for one that isn't there.
+     let own = app.owner.to_string();
+     let about = format!("person:{own}");
+     let missing = format!("{CALLS}/req-none");
+     for (path, status) in [
+         (with(EVENTS, &[("actor", &own)]), 200),
+         (with(EVENTS, &[("on_behalf_of", &own)]), 200),
+         (with(EVENTS, &[("target", &about)]), 200),
+         (with(EVENTS, &[("limit", "0")]), 422),
+         (missing, 404),
+     ] {
+         assert_eq!(app.admin("GET", &path, None).await.status, status, "{path}");
+     }
+     assert_eq!(app.by(&token, "GET", EVENTS, None).await.status, 200);
+-    assert_eq!(app.events("audit.viewed").await.len(), expected.len());
++    assert_eq!(app.events("audit.viewed").await.len(), before);
+ 
+     // Each admin has their own.
+     let path = with(CALLS, &[("kind", "agent")]);
+     app.admin("GET", &path, None).await;
+     assert_eq!(app.by(&eves, "GET", &path, None).await.status, 200);
+     let viewed = app.events("audit.viewed").await;
+-    let who: HashSet<_> = viewed[expected.len()..]
++    let who: HashSet<_> = viewed[before..]
+         .iter()
+         .map(|row| row.actor_id.unwrap())
+         .collect();
+-    assert_eq!(viewed.len(), expected.len() + 2);
++    assert_eq!(viewed.len(), before + 2);
+     assert_eq!(who, HashSet::from([app.owner, eve]));
+ }
+ 
+ #[tokio::test]
+ async fn a_request_has_its_calls_and_events() {
+     let app = audit_app().await;
+     let ago = |minutes: i64| rfc(before_now(Span::minutes(minutes)));
+     let model = put(&app, "model_calls", json!({ "request_id": "m-1" })).await;
+@@ -1668,110 +1744,133 @@ async fn rest(mut response: reqwest::Response) -> (Vec<u8>, bool) {
+         match response.chunk().await {
+             Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+             Ok(None) => return (bytes, true),
+             Err(_) => return (bytes, false),
+         }
+     }
+ }
+ 
++/// An export whose first page is on its way, and no more than that: its
++/// reader has only begun. With the bytes it has taken.
++async fn begun(app: &TestApp, token: &str) -> (reqwest::Response, Vec<u8>) {
++    let path = export(CALLS, "ndjson", &[("kind", "model")]);
++    let r = app.http.get(format!("{}{path}", app.base));
++    let mut r = r.bearer_auth(token).send().await.unwrap();
++    assert_eq!(r.status(), 200);
++    let first = r.chunk().await.unwrap().expect("a first chunk");
++    tokio::time::sleep(Duration::from_millis(300)).await;
++    (r, first.to_vec())
++}
++
++/// The record of the `n`th export, of 2,500 rows, which `ended` cut.
++async fn cut(app: &TestApp, n: usize, ended: &str) -> Value {
++    let row = exported(app, n).await;
++    assert_eq!(row.outcome, "failure", "{ended}");
++    let details = row.detail();
++    assert_eq!(details["ended"], ended, "{details}");
++    assert_eq!(details["complete"], false, "{details}");
++    assert!(details["rows"].as_u64().unwrap() < 2_500, "{details}");
++    details
++}
++
++/// It takes nothing any more, and comes back too late.
+ #[tokio::test]
+-async fn a_cut_export_never_looks_whole() {
++async fn a_stalled_export_never_looks_whole() {
+     let mut settings = settings();
+     settings.export_stall = Duration::from_secs(2);
+     let app = app_for_audit(settings, 20).await;
+     put_large(&app, 2_500).await;
++    let (slow, first) = begun(&app, &app.token).await;
++    let details = cut(&app, 1, "stalled").await;
++    let (bytes, whole) = rest(slow).await;
++    assert!(!whole, "a stalled export ends in an error");
++    let taken = (first.len() + bytes.len()) as u64;
++    assert!(
++        taken <= details["bytes"].as_u64().unwrap(),
++        "{taken}: {details}"
++    );
++}
++
++#[tokio::test]
++async fn a_cut_export_never_looks_whole() {
++    let app = audit_app().await;
++    put_large(&app, 2_500).await;
+     let (eve, eves) = app.sign_in("eve@example.com", &["eng"]).await;
+     let marked = async |admin: bool| {
+         let path = format!("/api/v1/users/{eve}");
+         let r = app
+             .admin("PATCH", &path, Some(json!({ "admin": admin })))
+             .await;
+         assert_eq!(r.status, 200, "{}", r.text);
+     };
+     marked(true).await;
+-    // An export whose first page is on its way, and no more than that: its
+-    // reader has only begun.
+-    let begun = async |token: &str| {
+-        let path = export(CALLS, "ndjson", &[("kind", "model")]);
+-        let r = app.http.get(format!("{}{path}", app.base));
+-        let mut r = r.bearer_auth(token).send().await.unwrap();
+-        assert_eq!(r.status(), 200);
+-        assert!(r.chunk().await.unwrap().is_some());
+-        tokio::time::sleep(Duration::from_millis(300)).await;
+-        r
+-    };
+-    let mut n = 0;
+-    let mut cut = async |ended: &str| {
+-        n += 1;
+-        let row = exported(&app, n).await;
+-        assert_eq!(row.outcome, "failure", "{ended}");
+-        let details = row.detail();
+-        assert_eq!(details["ended"], ended, "{details}");
+-        assert_eq!(details["complete"], false, "{details}");
+-        assert!(details["rows"].as_u64().unwrap() < 2_500, "{details}");
+-        details
+-    };
+-
+-    // The client goes away.
+-    drop(begun(&app.token).await);
+-    cut("client_gone").await;
+-
+-    // It takes nothing any more, and comes back too late.
+-    let slow = begun(&app.token).await;
+-    let details = cut("stalled").await;
+-    let (bytes, whole) = rest(slow).await;
+-    assert!(!whole, "a stalled export ends in an error");
+-    assert!(bytes.len() as u64 <= details["bytes"].as_u64().unwrap() + 200_000);
++    // The client goes away with the whole first page, while the second is
++    // read: the record is of just what it has.
++    let (mut r, mut taken) = begun(&app, &app.token).await;
++    let mut lock = app.store.pool().begin().await.unwrap();
++    sqlx::query("lock table model_calls in access exclusive mode")
++        .execute(&mut *lock)
++        .await
++        .unwrap();
++    while taken.iter().filter(|b| **b == b'\n').count() < 1_000 {
++        taken.extend_from_slice(&r.chunk().await.unwrap().expect("more of the page"));
++    }
++    drop(r);
++    let details = cut(&app, 1, "client_gone").await;
++    lock.rollback().await.unwrap();
++    assert_eq!(details["rows"], 1_000, "{details}");
++    assert_eq!(details["bytes"], taken.len(), "{details}");
++    assert_eq!(details["sha256"], hex(&Sha256::digest(&taken)));
+ 
+     // The person isn't an admin any more, before the second page.
+-    let r = begun(&eves).await;
++    let (r, _) = begun(&app, &eves).await;
+     marked(false).await;
+     assert!(!rest(r).await.1, "not allowed any more");
+-    cut("not_allowed").await;
++    cut(&app, 2, "not_allowed").await;
+ 
+     // Their session ended.
+     marked(true).await;
+-    let r = begun(&eves).await;
++    let (r, _) = begun(&app, &eves).await;
+     let session: Uuid = app.session_of(eve).await.parse().unwrap();
+     let ctx = sekisho_core::audit::AuditContext::system();
+     let now = OffsetDateTime::now_utc();
+     let ended = app.store.end_session(&session, "revoked", now, &ctx).await;
+     assert!(ended.unwrap());
+     app.eventually(Duration::from_secs(3), "the session's end", || {
+         app.state.auth().cache.session_ended(&session)
+     })
+     .await;
+     assert!(!rest(r).await.1, "the session ended");
+-    cut("not_allowed").await;
++    cut(&app, 3, "not_allowed").await;
+ 
+     // The database fails after the first page.
+-    let r = begun(&app.token).await;
++    let (r, _) = begun(&app, &app.token).await;
+     let rename =
+         |from: &str, to: &str| sqlx::AssertSqlSafe(format!("alter table {from} rename to {to}"));
+     sqlx::query(rename("model_calls", "model_calls_away"))
+         .execute(app.store.pool())
+         .await
+         .unwrap();
+     assert!(!rest(r).await.1, "the database failed");
+-    cut("error").await;
++    cut(&app, 4, "error").await;
+     sqlx::query(rename("model_calls_away", "model_calls"))
+         .execute(app.store.pool())
+         .await
+         .unwrap();
+ 
+     // Sekisho stops, and the record is there before the stop goes on.
+-    let r = begun(&app.token).await;
++    let (r, _) = begun(&app, &app.token).await;
+     app.state.stop();
+     let ended = app.state.exports_ended();
+     tokio::time::timeout(Duration::from_secs(1), ended)
+         .await
+         .expect("a stop ends the exports");
+     assert!(!rest(r).await.1, "stopped");
+-    cut("stopped").await;
++    cut(&app, 5, "stopped").await;
+ }
+ 
+ /// An export that nobody reads holds no connection and no place among the
+ /// audit's reads.
+ #[tokio::test]
+ async fn stalled_exports_leave_the_pool_free() {
+     let connections = 4;
+     let app = app_for_audit(settings(), connections).await;
+diff --git a/crates/sekisho-store/src/audit/query.rs b/crates/sekisho-store/src/audit/query.rs
+index 01aba74..f83121c 100644
+--- a/crates/sekisho-store/src/audit/query.rs
++++ b/crates/sekisho-store/src/audit/query.rs
+@@ -1,15 +1,16 @@
+ //! Reading the audit records back (D360, D361): a browse, a pull, an export
+ //! and one request's records.
+ //!
+ //! **Pages, never a cursor of the database's.** Each read is one page by
+ //! `(time, id)`, so no connection or transaction waits for a client. Each
+-//! takes a permit of [`Store`]'s `audit_reads` while its queries run: a
+-//! quarter of the pool, so readers leave the rest to the hooks.
++//! takes a permit of [`Store`]'s `audit_reads` while its queries run, also
++//! when the caller has gone: a quarter of the pool, so readers leave the rest
++//! to the hooks.
+ //!
+ //! **A browse goes by when a thing happened, a pull by when its row was
+ //! written.** A row can be written a day after it happened, so a reader that
+ //! wants each row once pulls by `recorded_at`.
+ //!
+ //! **The watermark.** `recorded_at` is the time of the INSERT, and a row is
+ //! seen only at the commit: a model call's waits in between for its budgets.
+ //! So a pull serves nothing at or past the start of the oldest transaction
+@@ -18,22 +19,23 @@
+ //! recorded, and one that comes later records later. Where a writer's start
+ //! can't be read, nothing is served.
+ //!
+ //! **Who reads.** [`AuditReader`] is on every query, and a record that only
+ //! targets a person loses here, not in the caller, what it says of whoever
+ //! acted ([`HIDDEN_FROM_TARGET`], D376).
+ 
+ use std::cmp::Reverse;
+-use std::sync::Mutex;
++use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant};
+ 
+ use sekisho_core::audit::Outcome;
+ use sekisho_core::coding_tool::ToolName;
+ use serde_json::Value;
++use sqlx::pool::PoolConnection;
+ use sqlx::postgres::PgRow;
+ use sqlx::{PgConnection, Postgres, QueryBuilder, Row};
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+ 
+ use crate::{Result, Store};
+ 
+ /// How far behind the database's clock a pull stays, beside the writers it
+@@ -453,119 +455,164 @@ impl HeldBack {
+             action = "audit.pull_held_back",
+             "a transaction is writing to the audit tables and when it began can't be read: \
+              pulls and exports of the audit wait for its end"
+         );
+     }
+ }
+ 
+ impl Store {
++    /// Runs `read` with a place among the audit's reads and a connection, on a
++    /// task the caller can't cancel. PostgreSQL goes on with a query whose
++    /// caller has gone, and the connection stays taken until it ends: so the
++    /// place must too, or callers that hang up could take the whole pool.
++    async fn audit_read<T, F, Fut>(&self, read: F) -> Result<T>
++    where
++        T: Send + 'static,
++        F: FnOnce(PoolConnection<Postgres>) -> Fut + Send + 'static,
++        Fut: Future<Output = Result<T>> + Send + 'static,
++    {
++        // Waited for here, so that a caller who leaves the queue is out of it.
++        let room = Arc::clone(&self.audit_reads).acquire_owned().await.ok();
++        let pool = self.pool.clone();
++        let task = tokio::spawn(async move {
++            let _room = room;
++            read(pool.acquire().await?).await
++        });
++        match task.await {
++            Ok(result) => result,
++            Err(failed) => match failed.try_into_panic() {
++                Ok(panic) => std::panic::resume_unwind(panic),
++                // The runtime is shutting down.
++                Err(_) => Err(sqlx::Error::WorkerCrashed.into()),
++            },
++        }
++    }
++
+     /// One page of a browse: what happened from `from` until before `to`,
+     /// newest first, after the position `after`.
+     pub async fn browse_audit(
+         &self,
+         query: &AuditQuery,
+         from: OffsetDateTime,
+         to: OffsetDateTime,
+         after: Option<AuditPosition>,
+         limit: usize,
+     ) -> Result<Vec<AuditRecord>> {
+-        let _room = self.audit_reads.acquire().await.ok();
+-        let mut conn = self.pool.acquire().await?;
+         let bounds = Bounds {
+             order: Order::Occurred,
+             from: Some(from),
+             to: Some(to),
+             after,
+             limit,
+         };
+-        read(&mut conn, query, &bounds).await
++        let query = query.clone();
++        self.audit_read(async move |mut conn| read(&mut conn, &query, &bounds).await)
++            .await
+     }
+ 
+     /// One page of a pull: what was recorded after the position `after`,
+     /// oldest first. A page that isn't full says only that there is no more
+     /// for now. To start at a time, its position has the nil ID.
+     pub async fn pull_audit(
+         &self,
+         query: &AuditQuery,
+         after: AuditPosition,
+         limit: usize,
+     ) -> Result<Vec<AuditRecord>> {
+-        let _room = self.audit_reads.acquire().await.ok();
++        let (query, delay) = (query.clone(), self.audit_delay);
+         // One connection and no transaction: the page is read by a statement
+         // that starts after the watermark's and so sees what was committed.
+-        let mut conn = self.pool.acquire().await?;
+-        let mark = watermark(&mut conn, self.audit_delay).await?;
+-        let Some(served) = mark.served else {
++        let page = self
++            .audit_read(async move |mut conn| {
++                let Some(served) = watermark(&mut conn, delay).await?.served else {
++                    return Ok(None);
++                };
++                let bounds = Bounds {
++                    order: Order::Recorded,
++                    from: None,
++                    to: Some(served),
++                    after: Some(after),
++                    limit,
++                };
++                read(&mut conn, &query, &bounds).await.map(Some)
++            })
++            .await?;
++        Ok(page.unwrap_or_else(|| {
+             self.audit_held_back.warn();
+-            return Ok(Vec::new());
+-        };
+-        let bounds = Bounds {
+-            order: Order::Recorded,
+-            from: None,
+-            to: Some(served),
+-            after: Some(after),
+-            limit,
+-        };
+-        read(&mut conn, query, &bounds).await
++            Vec::new()
++        }))
+     }
+ 
+     /// One page of an export: a pull's, of what was recorded before `to`,
+     /// once [`audit_watermark`](Self::audit_watermark) has passed `to`.
+     pub async fn export_audit(
+         &self,
+         query: &AuditQuery,
+         after: AuditPosition,
+         to: OffsetDateTime,
+         limit: usize,
+     ) -> Result<Vec<AuditRecord>> {
+-        let _room = self.audit_reads.acquire().await.ok();
+-        let mut conn = self.pool.acquire().await?;
+         let bounds = Bounds {
+             order: Order::Recorded,
+             from: None,
+             to: Some(to),
+             after: Some(after),
+             limit,
+         };
+-        read(&mut conn, query, &bounds).await
++        let query = query.clone();
++        self.audit_read(async move |mut conn| read(&mut conn, &query, &bounds).await)
++            .await
+     }
+ 
+     /// How far the audit can be read by `recorded_at` without missing a row
+     /// that a running transaction hasn't committed yet.
+     pub async fn audit_watermark(&self) -> Result<Watermark> {
+-        let _room = self.audit_reads.acquire().await.ok();
+-        let mut conn = self.pool.acquire().await?;
+-        let mark = watermark(&mut conn, self.audit_delay).await?;
++        let delay = self.audit_delay;
++        let mark = self
++            .audit_read(async move |mut conn| watermark(&mut conn, delay).await)
++            .await?;
+         if mark.served.is_none() {
+             self.audit_held_back.warn();
+         }
+         Ok(mark)
+     }
+ 
+     /// What one request left, oldest first: its calls, those made for it
+     /// (D373), and its events.
+     pub async fn audit_of_request(
+         &self,
+         request_id: &str,
+         reader: AuditReader,
+     ) -> Result<RequestRecords> {
+-        let _room = self.audit_reads.acquire().await.ok();
+-        let mut conn = self.pool.acquire().await?;
+-        let mut of = async |table| of_request(&mut conn, table, request_id, reader).await;
+-        let events = of(Table::Events).await?;
+-        let mut calls = of(Table::ToolCalls).await?;
+-        calls.extend(of(Table::ModelCalls).await?);
+-        calls.sort_by_key(|record| (record.occurred_at, record.id));
+-        calls.truncate(REQUEST_RECORDS_MAX);
+-        Ok(RequestRecords { calls, events })
++        let id = request_id.to_owned();
++        self.audit_read(async move |mut conn| {
++            let events = of_request(&mut conn, Table::Events, &id, reader).await?;
++            let mut calls = of_request(&mut conn, Table::ToolCalls, &id, reader).await?;
++            calls.extend(of_request(&mut conn, Table::ModelCalls, &id, reader).await?);
++            calls.sort_by_key(|record| (record.occurred_at, record.id));
++            calls.truncate(REQUEST_RECORDS_MAX);
++            Ok(RequestRecords { calls, events })
++        })
++        .await
+     }
+ }
+ 
+ async fn watermark(conn: &mut PgConnection, delay: Duration) -> Result<Watermark> {
++    let mark = watermark_once(conn, delay).await?;
++    if mark.served.is_some() {
++        return Ok(mark);
++    }
++    // `pg_locks` and `pg_stat_activity` aren't read at one instant: a session
++    // that began to write in between has a lock and no start yet. One that
++    // really can't be read is so twice.
++    watermark_once(conn, delay).await
++}
++
++async fn watermark_once(conn: &mut PgConnection, delay: Duration) -> Result<Watermark> {
+     let row = sqlx::query(WATERMARK)
+         .bind(delay)
+         .fetch_one(&mut *conn)
+         .await?;
+     Ok(Watermark {
+         settled: row.try_get("settled")?,
+         served: row.try_get("served")?,
+     })
+diff --git a/crates/sekisho-store/tests/audit_query.rs b/crates/sekisho-store/tests/audit_query.rs
+index f1d6d7b..a4ac944 100644
+--- a/crates/sekisho-store/tests/audit_query.rs
++++ b/crates/sekisho-store/tests/audit_query.rs
+@@ -203,17 +203,17 @@ async fn only_a_view_collapses_on_success() {
+ /// a month's end, and IDs that don't follow the times.
+ async fn sixty(store: &Store) -> Vec<(OffsetDateTime, Uuid)> {
+     let month_end = datetime!(2026-11-01 00:00 UTC);
+     let mut rows = Vec::new();
+     for group in 0..10_i64 {
+         let at = month_end + micros(group - 5);
+         for n in 0..6_u128 {
+             // Later groups have the smaller IDs, and none inserts in order.
+-            let id = Uuid::from_u128(((20 - u128::try_from(group).unwrap()) << 64) + (n * 7) % 6);
++            let id = Uuid::from_u128(((20 - u128::try_from(group).unwrap()) << 64) + (n * 5) % 6);
+             rows.push((at, id));
+         }
+     }
+     for (at, id) in &rows {
+         event_at(store, *id, *at, *at).await;
+     }
+     rows.sort();
+     rows
+@@ -243,17 +243,18 @@ async fn paging_never_skips_or_repeats() {
+                 at: last.occurred_at,
+                 id: last.id,
+             });
+             seen.extend(ids(&page));
+             pages += 1;
+             if late && pages == 3 {
+                 // Before what was read, inside it, and after it.
+                 for (n, at) in [(1, start), (2, rows[30].0), (3, rows[59].0)] {
+-                    event_at(&store, Uuid::from_u128(n), at, now()).await;
++                    let recorded = store.database_time().await.unwrap();
++                    event_at(&store, Uuid::from_u128(n), at, recorded).await;
+                 }
+             }
+         }
+         seen
+     };
+     assert_eq!(browse(false).await, newest_first);
+     let some = store
+         .browse_audit(&events(), rows[6].0, rows[12].0, None, 100)
+@@ -333,27 +334,26 @@ async fn calls_merge_both_tables() {
+ }
+ 
+ /// A call can be reported a day after it began, and a copied record months
+ /// after: the pull goes by when a row was written.
+ #[tokio::test]
+ async fn a_late_row_is_pulled() {
+     let (store, _) = common::store().await;
+     let store = store.clone().with_audit_delay(Duration::ZERO);
+-    let started = now();
++    let started = store.database_time().await.unwrap();
+     let a_day = Uuid::from_u128(1);
+     let two_months = Uuid::from_u128(2);
+-    event_at(&store, a_day, started - time::Duration::hours(25), now()).await;
+-    event_at(
+-        &store,
+-        two_months,
+-        started - time::Duration::days(61),
+-        now(),
+-    )
+-    .await;
++    for (id, ago) in [
++        (a_day, time::Duration::hours(25)),
++        (two_months, time::Duration::days(61)),
++    ] {
++        let recorded = store.database_time().await.unwrap();
++        event_at(&store, id, started - ago, recorded).await;
++    }
+     let (pulled, _) = pull_all(&store, &events(), from(started), 10).await;
+     assert_eq!(ids(&pulled), [a_day, two_months]);
+ }
+ 
+ fn call(request: &str) -> ModelCall {
+     ModelCall {
+         request_id: request.into(),
+         occurred_at: now(),
+@@ -393,17 +393,17 @@ fn call(request: &str) -> ModelCall {
+ }
+ 
+ /// `recorded_at` is the time of the INSERT: a row whose transaction commits
+ /// late appears after rows with a later time, and must not be passed.
+ #[tokio::test]
+ async fn a_row_that_commits_late_is_not_skipped() {
+     let (store, _) = common::store().await;
+     let store = store.clone().with_audit_delay(Duration::ZERO);
+-    let started = now();
++    let started = store.database_time().await.unwrap();
+ 
+     let mut open = store.pool().begin().await.unwrap();
+     let event = |name| AuditEvent::new(name, Outcome::Success, Actor::system(), now());
+     let first = audit::record(&mut open, &event("audit.started"))
+         .await
+         .unwrap();
+     let mut conn = store.pool().acquire().await.unwrap();
+     let second = audit::record(&mut conn, &event("audit.started"))
+@@ -437,17 +437,17 @@ async fn a_row_that_commits_late_is_not_skipped() {
+             kind: WindowKind::Month,
+             calendar: true,
+         },
+     };
+     let budget = store
+         .create_budget(budget, &AuditContext::system())
+         .await
+         .unwrap();
+-    let started = now();
++    let started = store.database_time().await.unwrap();
+     let mut lock = store.pool().begin().await.unwrap();
+     sqlx::query("select 1 from budgets where id = $1 for update")
+         .bind(budget.id)
+         .execute(&mut *lock)
+         .await
+         .unwrap();
+     let waiting = tokio::spawn({
+         let store = store.clone();
+@@ -487,17 +487,17 @@ async fn a_row_that_commits_late_is_not_skipped() {
+     let requests: Vec<_> = pulled.iter().map(|r| text(r, "request_id")).collect();
+     assert_eq!(requests, [Some("late".into()), Some("on time".into())]);
+ }
+ 
+ #[tokio::test]
+ async fn only_writers_of_the_audit_hold_a_pull_back() {
+     let (store, _) = common::store().await;
+     let zero = store.clone().with_audit_delay(Duration::ZERO);
+-    let started = now();
++    let started = store.database_time().await.unwrap();
+     let mut conn = zero.pool().acquire().await.unwrap();
+     let event = AuditEvent::new("audit.started", Outcome::Success, Actor::system(), now());
+ 
+     // Reads the audit and writes something else: no writer of it.
+     let mut other = zero.pool().begin().await.unwrap();
+     sqlx::query("select count(*) from audit_events")
+         .execute(&mut *other)
+         .await
+@@ -546,37 +546,95 @@ async fn only_writers_of_the_audit_hold_a_pull_back() {
+     let page = reader.pull_audit(&events(), from(started), 10).await;
+     assert_eq!(ids(&page.unwrap()), [id, late]);
+ }
+ 
+ fn url_of(url: &str) -> url::Url {
+     url.parse().unwrap()
+ }
+ 
++/// PostgreSQL goes on with a query whose caller has gone, on a connection of
++/// the pool: that caller's place among the audit's reads isn't free either.
++#[tokio::test]
++async fn a_reader_who_leaves_keeps_its_place() {
++    let (store, _) = common::store().await;
++    // One read of the audit at a time.
++    let options = StoreOptions { max_connections: 4 };
++    let small = Store::connect(store.database_url(), options).await.unwrap();
++    let now = store.database_time().await.unwrap();
++    let day = now - time::Duration::days(1);
++    let mut lock = store.pool().begin().await.unwrap();
++    sqlx::query("lock table audit_events in access exclusive mode")
++        .execute(&mut *lock)
++        .await
++        .unwrap();
++    for _ in 0..6 {
++        let query = events();
++        let read = small.browse_audit(&query, day, now, None, 1);
++        let left = tokio::time::timeout(Duration::from_millis(100), read).await;
++        assert!(left.is_err(), "the table is locked");
++    }
++    tokio::time::timeout(Duration::from_secs(5), small.database_time())
++        .await
++        .expect("the readers who left hold the whole pool")
++        .unwrap();
++    lock.rollback().await.unwrap();
++    let query = events();
++    let read = small.browse_audit(&query, day, now, None, 1);
++    tokio::time::timeout(Duration::from_secs(5), read)
++        .await
++        .expect("the place is free again")
++        .unwrap();
++}
++
++/// A column added to a table is added to what is read of it.
++#[tokio::test]
++async fn every_column_is_read() {
++    let (store, _) = common::store().await;
++    for (tables, source) in [
++        (vec!["audit_events"], AuditSource::Events),
++        (vec!["tool_calls", "model_calls"], AuditSource::Calls(None)),
++    ] {
++        let recorded: Vec<String> = sqlx::query_scalar(
++            "select distinct column_name::text from information_schema.columns \
++             where table_schema = 'public' and table_name = any($1) \
++               and column_name <> 'schema_version'",
++        )
++        .bind(&tables)
++        .fetch_all(store.pool())
++        .await
++        .unwrap();
++        let recorded: HashSet<&str> = recorded.iter().map(String::as_str).collect();
++        let read: HashSet<&str> = source.columns().into_iter().collect();
++        assert_eq!(recorded, read, "{tables:?}");
++    }
++}
++
+ #[tokio::test]
+ async fn the_delay_holds_new_rows_back() {
+     let (store, _) = common::store().await;
+-    let started = now();
++    let started = store.database_time().await.unwrap();
+     let mut conn = store.pool().acquire().await.unwrap();
+     let event = AuditEvent::new("audit.started", Outcome::Success, Actor::system(), now());
+     let id = audit::record(&mut conn, &event).await.unwrap();
+     // Older than the delay, so a pull has something to pass.
+     let old = Uuid::from_u128(1);
+     let before = started - time::Duration::minutes(1);
+     event_at(&store, old, before, before).await;
+ 
+     let (pulled, end) = pull_all(&store, &events(), from(before), 10).await;
+     assert_eq!(ids(&pulled), [old], "5 s is the store's own delay");
+     assert!(end.at < started, "the end didn't pass the row held back");
+     let zero = store.clone().with_audit_delay(Duration::ZERO);
+     assert_eq!(ids(&pull_all(&zero, &events(), end, 10).await.0), [id]);
+ 
+     // What an export asks: how far the audit is settled, and served.
+     let mark = store.audit_watermark().await.unwrap();
+-    assert!(mark.settled <= now() - time::Duration::seconds(4));
++    let now = store.database_time().await.unwrap();
++    assert!(mark.settled <= now - time::Duration::seconds(4));
+     assert_eq!(mark.served, Some(mark.settled));
+ }
+ 
+ #[tokio::test]
+ async fn a_deleted_month_is_left_out() {
+     let (store, _) = common::store().await;
+     let store = store.clone().with_audit_delay(Duration::ZERO);
+     let months = [
+@@ -658,17 +716,17 @@ async fn a_new_month_has_both_indexes() {
+         assert!(used, "{index}: {plan:#?}");
+     }
+ }
+ 
+ #[tokio::test]
+ async fn the_key_filter_finds_a_keys_whole_history() {
+     let (store, _) = common::store().await;
+     let store = store.clone().with_audit_delay(Duration::ZERO);
+-    let started = now();
++    let started = store.database_time().await.unwrap();
+     let ctx = AuditContext::system();
+     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
+     let bot = store
+         .create_agent(&AgentName::parse("report-bot").unwrap(), "", ada, &ctx)
+         .await
+         .unwrap();
+     let bots = sekisho_core::names::GroupName::parse("bots").unwrap();
+     store.create_group(&bots, &ctx).await.unwrap();
+diff --git a/docs/README.md b/docs/README.md
+index 3bf7ee1..1e6ccd4 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -38,19 +38,21 @@ any of the eight tools (none of them speaks 2026-07-28; the tasks were
+ tried with a test client, and by hand with Claude Code's terminal app); and
+ 3,000 environments with servers and agents in each (300 were, and 3,000
+ with models only).
+ [Agents](agents.md) and [narrower keys](environments-and-keys.md#narrower-keys)
+ are proven end to end against the gateway: who may Run and Call an agent, an
+ agent's key following its creator through a group and offboarding, an agent
+ starting read-only and growing by an owner's approval, a key limited to some
+ models, servers and tools, acting as an agent with `--as`, and tokens signed
+-with ES384 (a forged one refused). Not proven end to end: a provider
+-*negotiating* the hybrid post-quantum key exchange (a test sees the gateway
+-offer it first, but the mock doesn't speak it and no real provider was
++with ES384 (a forged one refused). So is reading and exporting the audit: an
++admin and a person reading that person's key, calls and refusal, a pull that
++goes on where it was, and `sekisho audit export` in both formats. Not proven
++end to end: a provider *negotiating* the hybrid post-quantum key exchange (a
++test sees the gateway offer it first, but the mock doesn't speak it and no real provider was
+ tried); MCP tasks on a server limited to some tools (proven by a render
+ test only); an EdDSA token from before the upgrade verifying through the
+ gateway (proven inside Sekisho only, since a fresh stack has no EdDSA key),
+ and an upgrade with old and new replicas running together (not supported and
+ unsafe: an old replica that is left running can't read the new ES384 key, so
+ its auth cache stops reloading and it keeps honouring revoked keys, offboarded
+ people and ended sessions as of its last good load; stop every old replica
+ before `sekisho migrate`, [Running Sekisho](running.md)); a delegated
+@@ -63,21 +65,19 @@ and the end that an upgrade gives to open sessions (each proven inside Sekisho
+ only); the `audit` lines in the server's log, which are checked inside
+ Sekisho's tests, never read back through a running stack; the [records of
+ changes](audit.md#changes), read from a running stack's database only for a
+ person's key that they made and an admin revoked, and a quarantine and its
+ lifting; the [records of
+ refusals](audit.md), read from a running stack's database only
+ for a revoked key and another environment's key on the model route and a
+ scope beyond its cap (the
+-rest inside Sekisho's tests); [reading and
+-exporting](audit.md#reading-and-exporting) the records beyond this: an admin
+-and a person reading that person's key, calls and refusal, a pull that goes on
+-where it was, and `sekisho audit export` in both formats (most filters, and an
+-export that is cut, are proven inside Sekisho only); a [log
++rest inside Sekisho's tests); most filters of [reading and
++exporting](audit.md#reading-and-exporting) the records, and an export that is
++cut (each proven inside Sekisho only); a [log
+ level](running.md#logs) set by an admin, the [deletion of old
+ records](audit.md#how-long-records-are-kept) and the [legal
+ hold](audit.md#legal-hold) (each proven inside Sekisho only); and
+ exchanging a Kubernetes service account's token for an agent's, which doesn't
+ exist yet.
+ The end-to-end tests send every request through agentgateway to a mock
+ provider that speaks each API (Anthropic Messages, Chat Completions,
+ Responses, Gemini, Bedrock Converse and Azure's paths), and check what
+@@ -98,17 +98,17 @@ documentation.
+ | [Providers and models](providers-and-models.md) | Model providers, their credentials, OpenAI-compatible hosts and presets, models and their prices |
+ | [Environments and keys](environments-and-keys.md) | Environments, who may use them, their catalog entries and toolkits, default models, labels, YAML, what machines read to install one, and environment keys |
+ | [Agents](agents.md) | Agents as service accounts: who may Run, Call and Manage them, their keys and budgets, and what an admin alone does |
+ | [Budgets and spend](budgets-and-spend.md) | Dollar budgets, and how each request is charged |
+ | [The gateway](gateway.md) | Calling models through an environment's routes, which client API reaches which model, and every refusal |
+ | [MCP](mcp.md) | How MCP clients register and sign in, `sekisho mcp` over SSH and in CI, redirect addresses and the MCP settings |
+ | [A2A agents](a2a-agents.md) | Calling A2A agents through an environment: routes and served cards, what may be asked, whose tasks are whose, agent credentials and the caller token |
+ | [Catalogs](catalogs.md) | Catalog sources (MCP servers, A2A agents, skills, plugins, prompts, instructions and toolkits), syncs, entries, owners, quarantine, registry credentials and importing Obot catalogs |
+-| [The `sekisho` CLI](cli.md) | Installing it, the tool versions tested end to end, signing in with `sekisho login`, where tokens are kept on each system, `sekisho token` and `logout`, `env list`, `keys` and `agents`, installing an environment with `sekisho use` and `uninstall` (what each of the eight coding tools gets), starting a tool with `sekisho run`, `sekisho mcp`, `sekisho status`, `sekisho check`, `SEKISHO_URL` and `SEKISHO_KEY`, exit codes |
++| [The `sekisho` CLI](cli.md) | Installing it, the tool versions tested end to end, signing in with `sekisho login`, where tokens are kept on each system, `sekisho token` and `logout`, `env list`, `keys` and `agents`, installing an environment with `sekisho use` and `uninstall` (what each of the eight coding tools gets), starting a tool with `sekisho run`, `sekisho mcp`, `sekisho status`, `sekisho check`, exporting the audit, `SEKISHO_URL` and `SEKISHO_KEY`, exit codes |
+ | [People and sign-in](people-and-sign-in.md) | Signing in, tokens, a token for one MCP endpoint, the first admin, local accounts, identity providers, groups, admins and offboarding |
+ | [Testing on Linux](testing-on-linux.md) | `make check`: building Sekisho and running every test, the images and the end-to-end suite on a Linux machine |
+ | [Testing on Linux by hand](testing-on-linux-by-hand.md) | The same checks as commands to run one at a time, with a results checklist |
+ | [Testing on WSL 2](testing-on-wsl.md) | Running the Linux checks on Windows, in a WSL 2 distribution with Docker Desktop |
+ 
+ Sekisho runs [agentgateway](https://github.com/agentgateway/agentgateway),
+ [with three fixes of its own](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1), in front of the model providers, and
+ answers its checks. People
+diff --git a/docs/api.md b/docs/api.md
+index 7cd3ecc..b9c5f28 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -70,25 +70,25 @@ Every error is JSON with an `error` code and a `message` for people:
+ 
+ ```json
+ {"error": "validation", "message": "some fields are invalid",
+  "fields": [{"field": "base_url", "message": "an OpenAI-compatible provider needs a base URL"}]}
+ ```
+ 
+ | Status | `error` | When |
+ |---|---|---|
+-| 400 | `bad_request` | The body isn't JSON, misses a required field, or has one the route doesn't know |
++| 400 | `bad_request` | The body isn't JSON, misses a required field, or has one the route doesn't know; on the audit's routes, a parameter that is unknown, given twice, empty or of the wrong type |
+ | 400 | `invalid_cursor` | A `cursor` of the audit that isn't one, or is another query's: start again without it |
+ | 401 | `unauthorized` | No session token (or, where a key may call, no active key), or one that isn't valid; the answer has `WWW-Authenticate: Bearer realm="sekisho"` |
+ | 403 | `forbidden` | Not an admin, on an admin route or asking for someone else's audit records |
+ | 404 | `not_found` | No such thing, or a name that can't be one |
+ | 409 | `conflict` | It already exists, or it can't change that way (the message says why) |
+ | 409 | `in_use` | It can't be deleted while something uses it; the message names what |
+ | 422 | `validation` | Some fields are invalid; `fields` lists each with a message, all at once |
+-| 503 | `unavailable` | Something Sekisho needs, such as Dex, can't be reached; try again |
++| 503 | `unavailable` | Something Sekisho needs, such as Dex, can't be reached, or records from before an export's `to` are still being written; try again |
+ | 500 | `internal` | A fault in Sekisho; the details are in the server's log |
+ 
+ ## Routes
+ 
+ | Method and path | What it does | Page |
+ |---|---|---|
+ | `GET /api/v1/me` | Who you are: your ID, email, name, groups and whether you're an admin | [People](people-and-sign-in.md#you) |
+ | `GET`, `POST /api/v1/me/connections` | Your connections to MCP servers; get a one-time link to make one | [Connecting](mcp.md#connecting-your-accounts) |
+diff --git a/docs/audit.md b/docs/audit.md
+index a762d81..86a816e 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -544,17 +544,17 @@ curl -s -H "Authorization: Bearer $TOKEN" \
+ ```
+ 
+ Without a time you get the last 24 hours, newest first.
+ 
+ | Parameter | Meaning |
+ |---|---|
+ | `from`, `to` | Times with an offset, such as `2026-12-01T00:00:00Z`; in a URL, write a `+` as `%2B`. `from` is included and `to` isn't. With only `to` you get the 24 hours before it, with only `from` everything since |
+ | `limit` | 1 to 1,000 records a page; 100 without it |
+-| `cursor` | The `next_cursor` of the page before, with the same filters. It is `null` on the last page. The cursor keeps the times, so you needn't send them again |
++| `cursor` | The `next_cursor` of the page before, with the same filters. It is `null` on the last page. The cursor keeps the times and the order, so you needn't send them again |
+ | `order` | `occurred`, by when it happened, newest first; or `recorded`, by when it was written, oldest first: for [a program that wants each record once](#into-a-siem). `recorded` needs a `from` or a `cursor`, and takes no `to` |
+ | `format` | `ndjson` or `csv`: [an export](#exports) |
+ 
+ ### Filters
+ 
+ Every filter you give must match, exactly and case included.
+ 
+ | Filter | Events | MCP calls | Agent calls | Model calls |
+@@ -593,21 +593,21 @@ about the new key; `replaces` in its details is the old one's ID.
+   and the trace ID. Filtering by those doesn't find the record either. The name
+   of who did it stays.
+ - Managing or running an agent doesn't show its records, only those of what it
+   did on your behalf.
+ 
+ **Reading is recorded too.** Each page an admin reads leaves `audit.viewed`,
+ unless the filter names the admin's own ID as `actor`, `on_behalf_of` or
+ `target`. Its `details` have the `route`, the `order`, the `kind` and the
+-`filter` as it was given with its times, or the `request_id`. The same read
+-within 60 seconds is one record with a `count`, further pages included if they
+-are asked for with the same filter and times.
+-The people whose records an admin reads aren't told: the record names nobody as
+-its target.
++`filter` as it was given with its times, or the `request_id`. A page asked for
++by its cursor, without `from`, has the cursor's times there. The same read
++within 60 seconds is one record with a `count`, and so are its further pages if
++they are asked for with the same filter and times. The people whose records an
++admin reads aren't told: the record names nobody as its target.
+ 
+ ### Exports
+ 
+ With `format=ndjson` (a JSON object on each line) or `format=csv`, `events`
+ and `calls` answer everything between `from` and `to` as a file. An `Accept`
+ header whose first type is `application/x-ndjson` or `text/csv` does the same.
+ [`sekisho audit export`](cli.md#exporting-the-audit) saves one for you:
+ 
+@@ -621,20 +621,25 @@ sekisho audit export events --from 2026-12-01T00:00:00Z \
+   other have every record once. `to` must be 5 seconds past. If something from
+   before `to` is still being written, the answer is 503: try again.
+ - It takes the filters, and people get what they may read, as above. `limit`,
+   `cursor` and `order` don't go with it.
+ - **A file that was cut never looks whole:** the connection breaks, and `curl`
+   exits with an error. An export is cut when Sekisho stops, when the client
+   takes nothing for 30 seconds, and when the session of who asked ends or they
+   stop being an admin.
++- An export needs HTTP/1.1 or later: over HTTP/1.0 a cut one can't be told from
++  a whole one, so it is refused (400). If a proxy such as nginx stands in front,
++  set it to HTTP/1.1 (`proxy_http_version 1.1`).
+ - Each export leaves one `audit.exported`, whoever asked. Its `details` have the
+   `route`, `kind`, `format` and `filter`, the `rows` and `bytes` sent, the
+   `sha256` of those bytes, and whether it was `complete`; if not, `ended` says
+-  why: `client_gone`, `stalled`, `stopped`, `not_allowed` or `error`.
++  why: `client_gone`, `stalled`, `stopped`, `not_allowed` or `error`. For one
++  that was cut, `rows`, `bytes` and `sha256` may include a last piece that
++  didn't arrive.
+ 
+ An export holds what the records hold, people's names and addresses included,
+ so keep the file accordingly.
+ 
+ ### Fields
+ 
+ The answers and both formats have the same fields. Where OpenTelemetry has a
+ name for one, it is that; the others start with `sekisho.`. JSON leaves out
+@@ -677,91 +682,111 @@ that IDs and long numbers stay as they are. NDJSON has the exact values.
+ ### Into a SIEM
+ 
+ Sekisho doesn't push its records anywhere; a small program can fetch them.
+ `order=recorded` goes on from where it was: every page has a `next_cursor`, and
+ an empty one gives back a cursor to ask with again later. This keeps a file up
+ to date:
+ 
+ ```bash
+-url=https://sekisho.example.com/api/v1/audit/events
++server=https://sekisho.example.com
+ next=$(cat cursor 2>/dev/null || echo "from=2026-12-27T00:00:00Z")
+-while token=$(sekisho token); do
+-  if page=$(curl -sf -H "Authorization: Bearer $token" \
+-      "$url?order=recorded&limit=1000&$next"); then
++get() { curl -sSf -H "Authorization: Bearer $token" "$server/api/v1/$1"; }
++while true; do
++  token=$(sekisho token)
++  case $? in
++    0) ;;
++    4) echo "signed out: run sekisho login, then this again" >&2; exit 1 ;;
++    *) sleep 60; continue ;;
++  esac
++  if page=$(get "audit/events?order=recorded&limit=1000&$next") && me=$(get me); then
++    # Anyone but an admin gets only their own records, with no error.
++    jq -e .admin <<<"$me" >/dev/null || { echo "not an admin" >&2; exit 1; }
+     # Send them on here. Keep the cursor only once they are stored.
+     jq -c '.records[]' <<<"$page" >> events.ndjson || exit 1
+     next="cursor=$(jq -r .next_cursor <<<"$page")"
+     echo "$next" > cursor
+     [ "$(jq '.records | length' <<<"$page")" -gt 0 ] && continue
+   fi
+   sleep 60
+ done
+ ```
+ 
+ - Do the same with `/api/v1/audit/calls`, with a cursor of its own.
+ - If the program stops between storing a page and keeping its cursor, it gets
+   that page again: drop repeats by `sekisho.id`.
+ - **It runs as a signed-in admin**, and stops when that session ends: [7 days
+   after signing in](people-and-sign-in.md#how-long-a-session-lasts) by default.
+   Someone must then sign in again.
++- **If that person stops being an admin, the answers don't fail:** they hold
++  only the person's own records, and the cursor would pass everyone else's by.
++  So the loop asks `/api/v1/me` after each page, and stops before it stores one
++  if the person is no admin.
++- Errors are printed and tried again after a minute. A 400 `invalid_cursor`
++  won't go away by itself: the filters or the file with the cursor were changed.
+ - A record comes about 5 seconds after it was written. Refusals and
+   `audit.viewed` are written up to a minute after they happened, and a model
+   call whose answer was cut up to a day after. They aren't missed, but
+   `sekisho.occurred_at` can be older than that of records you have.
+ - A long transaction that writes to the audit tables holds the pull back until
+   it ends. Nothing is lost.
+ - The polling is itself recorded: one `audit.viewed` a minute, which the next
+   page brings.
+ 
+ **For OCSF 1.10**, these are the classes that fit. It is a guide for your own
+ mapping; Sekisho doesn't write OCSF.
+ 
+ | Events | Class |
+ |---|---|
+ | `auth.succeeded`, `auth.failed` | Authentication (3002) |
+ | `session.…`, `token.delegated_issued` | Authorize Session (3003) |
+-| `account.…`, `local_account.…`, `user.…` | Account Change (3001) |
+-| `tool_grant.…`, `agent_access.…`, `group.members_changed`, `environment.access_changed` | User Access Management (3005) |
++| `account.…`, `local_account.…`, `user.…`, `tool_grant.…`, `agent_access.…`, `group.members_changed`, `environment.access_changed` | User Management (3007) |
+ | `key.…`, `agent_key.…`, `agent.…` but `agent.call_ended` | Entity Management (3004) |
+ | `provider.…`, `model.…`, `environment.…`, `catalog.…`, `catalog_source.…`, `budget.…`, `connector.…`, settings and the other changes | Entity Management (3004) |
+ | `auth.refused`, `access.refused`, `token.refresh_refused`, `token.exchange_refused`, `mcp.scope_beyond_cap` | API Activity (6003) |
+ | `audit.viewed`, `audit.exported` | API Activity (6003) |
+ | Model, MCP and agent calls, `agent.call_ended` | API Activity (6003) |
+ 
++3007 replaces Account Change (3001) and User Access Management (3005),
++deprecated since OCSF 1.9.
++
+ | OCSF field | From |
+ |---|---|
+ | `time` | `sekisho.occurred_at`, in milliseconds since 1970 |
+ | `actor.user.uid`, `actor.user.name` | `sekisho.actor_id`, `sekisho.actor_name` |
+ | `src_endpoint.ip` | `client.address` |
+ | `status_id` | `sekisho.outcome`: 1 for `success`, 2 for `failure`, 0 for `unknown` |
+ | `message` | `sekisho.event`, with `sekisho.reason` |
+ 
++Calls have no event and no client address. An MCP or agent call has a
++`sekisho.outcome`; a model call has only its HTTP status, `sekisho.status`.
++
+ ### Keeping records longer
+ 
+ To keep records past [their time](#how-long-records-are-kept), export `events`
+-and `calls` once for each month, a day or more after it ended and before the
++and `calls` once for each month (UTC), a day or more after it ended and before the
+ records are deleted. The months are those in which records were written, so
+ exports from the first of one month to the first of the next leave nothing out
+ between them. A longer setting or the [legal hold](#legal-hold) keeps them in
+ the database instead.
+ 
+ ### Checking a file
+ 
+ The SHA-256 of a file is on the record of its export:
+ 
+ ```bash
+ sha256sum events-2026-12.ndjson
+ curl -s -H "Authorization: Bearer $TOKEN" \
+-  'https://sekisho.example.com/api/v1/audit/events?event=audit.exported' |
++  'https://sekisho.example.com/api/v1/audit/events?event=audit.exported&from=2027-01-02T00:00:00Z' |
+   jq -r '.records[]."sekisho.details" | [.complete, .rows, .sha256] | @tsv'
+ ```
+ 
+-If they are the same, the file is what Sekisho sent. Saving a CSV from a
+-spreadsheet changes it. An export that was running when `serve` was killed
++Give a `from` a little before the export was made: without one you see the last
++24 hours. If they are the same, the file is what Sekisho sent. Saving a CSV from
++a spreadsheet changes it. An export that was running when `serve` was killed
+ leaves no record.
+ 
+ ## How long records are kept
+ 
+ | Records | Tables | Kept for, by default | You can set | A record stays at most |
+ |---|---|---|---|---|
+ | Security records: everything [above](#what-is-recorded) but the calls | `audit_events` | 365 days | `security_days`, 90 to 3,650 | 31 days longer than set |
+ | [Model calls](#model-calls), and [MCP and agent calls](#mcp-and-agent-calls) | `model_calls`, `tool_calls` | 90 days | `usage_days`, 30 to 730 | 31 days longer than set |
+diff --git a/docs/cli.md b/docs/cli.md
+index 7e36078..2d76413 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -1251,18 +1251,18 @@ saves the [audit records](audit.md#exports) written in that time as a file:
+ `events`, or `calls` for model, MCP and agent calls. An admin gets
+ everyone's, anyone else [their own](audit.md#who-reads-what). It acts as you,
+ so it needs `sekisho login`. `--from` and `--to` are at most 31 days apart, and
+ `--format csv` makes a CSV instead of NDJSON.
+ 
+ It prints the file's path, its size in bytes and its SHA-256, which is also on
+ [the export's own record](audit.md#checking-a-file). The file gets its name only
+ once it is whole; until then a file of that name that was there stays as it
+-was. If the download is cut, or nothing comes for 30 seconds, the command exits
+-with 1 and leaves no file. On Linux and macOS only you can read the file.
++was. If the download is cut, you press Ctrl-C, or nothing comes for 30 seconds,
++the command exits with 1 and leaves no file. On Linux and macOS only you can read the file.
+ 
+ ## Settings
+ 
+ | Variable | Meaning |
+ |---|---|
+ | `SEKISHO_URL` | The server, used before the one in `config.json` |
+ | `SEKISHO_KEY` | An environment key. `sekisho token` prints it, and nothing is read from the credential store. With `SEKISHO_URL`, no config file is needed: for CI |
+ | `SEKISHO_CONFIG_DIR` | One folder for `config.json` and `refresh.lock`, instead of the defaults below |

@@ -124,9 +124,9 @@ and `decisions.tsv` when this plan was written.
 | D356 | Sekisho never runs `CREATE EXTENSION timescaledb`; the operator installs and preloads it, `SEKISHO_TRACES=timescaledb` turns traces on, and `serve` refuses to start, saying why, when the extension is missing. Only Apache-2.0 TimescaleDB features (hypertables, `drop_chunks`, `time_bucket`); Sekisho runs its own retention; the docs state the edition, the Timescale License's service restriction and `timescaledb.telemetry_level=off`. Traces are kept 30 days by default (1–90, within the Usage class) |
 | D357 | Audit rows have typed columns and never hold a token, secret, prompt, answer or tool argument; names are copied into the row and no audit table has a cascading foreign key; the client's address is kept on security and account records, not on model calls; exports use OpenTelemetry names (semconv v1.46.0, GenAI v0.1.0, one mapping module), Sekisho's own under `sekisho.*`, and carry `schema_version`; an OCSF 1.10 mapping is documented; no CEF or ECS |
 | D358 | Audit is append-only: no API edits or deletes it, a trigger refuses `UPDATE` and `DELETE` on audit tables, and retention only drops whole monthly partitions; admin and account events commit in the change's transaction; gateway-path records go through a bounded writer whose losses are counted, recorded and alerted; no request fails for audit in release 1 |
-| D359 | Every authentication and authorization refusal is recorded with a closed reason code (the codes the API and hooks return); identical refusals (actor, reason, credential, address, route; the actor added 2026-12-22, and an IPv6 address counted as its /64; for `account.*`, the target too, D376) within 60 s on one replica collapse into one row with a count, first and last time |
+| D359 | Every authentication and authorization refusal is recorded with a closed reason code (the codes the API and hooks return); identical refusals (actor, reason, credential, address, route; the actor added 2026-12-22, and an IPv6 address counted as its /64; for `account.*`, the target too, D376) within 60 s on one replica collapse into one row with a count, first and last time. `audit.viewed` is the one success that does too, keyed by its filter (2026-12-26) |
 | D360 | The log of the log: admin reads of others' records (`audit.viewed`), exports (`audit.exported`, with the file's SHA-256), replica starts (`audit.started`), and changes to the log level, retention and legal hold are recorded. No hash chain and no auditor role in release 1 (later) |
-| D361 | `GET /api/v1/audit/events` and `/api/v1/audit/calls` page by an opaque cursor bound to its filter, default 100 and at most 1,000 a page, in two orders: browsing, newest first by `(occurred_at, id)`; and pulling (`order=recorded`, for a SIEM), oldest first by `(recorded_at, id)`, serving only rows recorded more than 5 s ago and searching `occurred_at` from 2 hours before the cursor so partitions are pruned. Rows can be written late (the writer retries for 30 s, a stream lasts up to an hour), so a pull by `occurred_at` would skip them; the same routes stream NDJSON or CSV exports of at most 31 days, cells starting `=`, `+`, `-`, `@`, tab or CR prefixed with `'`. People read only their own records, those that target them included (D375) |
+| D361 | `GET /api/v1/audit/events` and `/api/v1/audit/calls` page by an opaque cursor bound to its filter, default 100 and at most 1,000 a page, in two orders: browsing, newest first by `(occurred_at, id)`; and pulling (`order=recorded`, for a SIEM), oldest first by `(recorded_at, id)`, serving only rows recorded more than 5 s ago and before any transaction still writing to the audit began, so a late commit isn't skipped (amended 2026-12-26, which also drops a search limit of 2 hours: a row can be written a day late). `from` and `to` bound `recorded_at` in a pull and an export; the same routes stream NDJSON or CSV exports of at most 31 days, cells starting `=`, `+`, `-`, `@`, tab, CR or LF prefixed with `'` unless they are a whole number. People read only their own records, those that target them included (D375) |
 | D362 | Alert webhooks follow Standard Webhooks: `webhook-id`, `webhook-timestamp`, `webhook-signature` `v1` HMAC-SHA256 with a 32-byte `whsec_` secret per endpoint and a 24-hour overlap on rotation (replaces the per-install secret); a PostgreSQL outbox written in the event's transaction; backoff with jitter for about 24 hours (replaces "up to an hour"); 3xx is a failure, 410 disables, `Retry-After` honoured; a delivery log without bodies; test and redeliver; sent only through `sekisho-outbound` over `https://`, private hosts only when an admin allows |
 | D363 | Each endpoint has a `format`: `standard` or `chat` (a body with a top-level `text`). Corrects 9.6's claim that a chat tool's incoming webhook can take the alerts as they were. One alert per budget, window and threshold, with a severity; a per-person budget alert names the person in a chat body only when the endpoint opts in |
 | D364 | Each model call is one `model_calls` row written by the charger, unique on its request ID: the row and the budget charges commit together and a repeated charge changes nothing (fixes the double count of `budgets.rs` `charge`). It keeps input, output, cache-read and cache-write counts and spend apart (null when the provider gives none), the coding tool, version, session, the raw User-Agent (256 characters), the credential's ID and the environment's labels as they were; `spend_daily` keeps the daily totals |
@@ -143,6 +143,7 @@ and `decisions.tsv` when this plan was written.
 | D376 | Before Task 8 (our call, 2026-12-25): a change's record commits with it, and what changes nothing (a refused sign-in or connection, a delegated token) goes through the writer; refused sign-ins, approvals and connections collapse like refusals, `account.*` ones per target too; `session.opened` is recorded; a session's reason is its `end_reason`; idle sessions are ended and recorded before the purge deletes them; a person who is only a record's target doesn't see the actor's address, User-Agent, credential, coding tool or request ID |
 | D377 | The owner's (2026-12-25, before Task 9): people see what an admin changes in their environment keys and their group memberships. The record of such a change targets the person, with the key or the group in `details`, so D375 lets them read it, without the admin's address (D376) |
 | D378 | Before Task 9 (our call, 2026-12-25): the store records changes in types made for it, field by field, without secrets, `before` and `after` at most 16,384 bytes each; a call that changes nothing writes no record; a group's changes are one record per person or agent, never the member list; one probe's new read-only tools are one record; connector changes go through the writer, since they live at Dex, and say only that the config was replaced, with outcome `unknown` when Dex may have made the change but never answered; identity provider groups have about 14 KiB in a state, not `listed`'s 2,048 bytes; deleting a local account again is recorded again, for retries (these three after Task 9's review); a change of someone's identity provider groups or email is recorded; events nothing writes leave the list; `agent_key.used`, `delegated_token.used` and `a2a.call` become `debug` lines. Before Task 10 (our call, 2026-12-26): a secret that is given is always recorded as replaced, never compared; `before` is read under the change's lock; a sync is recorded only when it found something new, a failed one never, and each apply on its own; an environment's access groups have a record of their own, with room for about 14 KiB; Git mode is turned on in one transaction and has its own events instead of its source's; deleting an environment records each key not yet revoked; the old quarantine history is copied once, before the server listens, without the revision. After its judged review (our call, 2026-12-26): `environment.updated` names the fields that changed and the models, entries and tools added and removed; a save that loses a race is tried again, three tries in all, before a Conflict; an MCP client's issuer with user info, a query or a fragment is refused |
+| D381 | Reading audit (our call, 2026-12-26): each filter exists only for the records that have its field, 400 otherwise; for anyone but an admin, naming any other ID as actor, `on_behalf_of` or target person is one and the same 403, and a filter on a field left out for them (D376) doesn't match those rows; an admin's read leaves one `audit.viewed` per filter and minute, which targets nobody, so people aren't told that an admin read their records: an investigation shouldn't warn its subject; an export holds names and addresses as the record does, leaves one `audit.exported` at its end, and never ends cleanly when cut; the CLI only exports, browsing is the web UI's |
 
 ## Global Constraints
 
@@ -167,7 +168,7 @@ Values from the design, and rules for this plan. Every task includes them.
 - **Migrations 0001–0025 never change.** This plan adds 0026 (audit
   tables), 0027 (model calls and daily spend), 0028 (a tool
   call's parent, Task 7, D373), 0029 (session absolute end), 0030
-  (records by target, Task 13), 0031 (webhooks and alerts), 0032 (trace
+  (records by target and by key, Task 13), 0031 (webhooks and alerts), 0032 (trace
   spans).
 - **Names:** crates `sekisho-*`, variables `SEKISHO_*`, headers
   `x-sekisho-*`, key tokens `sek_<id>_<secret>`. LF line endings.
@@ -2413,101 +2414,414 @@ judge rejected a guard, since it would add a margin that D351 doesn't have.
 
 ---
 
-### Task 13: Reading and exporting audit (D360, D361, D375, D377)
+### Task 13: Reading and exporting audit (D360, D361, D375, D377, D381)
 
-**Left by Task 6:** `model_calls.input_tokens` leaves out cached tokens,
-while OpenTelemetry's `gen_ai.usage.input_tokens` includes them: the export
-adds the cache counts under that name.
+**Text reviewed before building (2026-12-26):** three Opus reviewers and a
+judge (`task-13-text-review-judge.md` in the ledger folder): 14 Important and
+13 Minor points upheld and applied below. The choices they settled are our
+calls: D359 and D361 amended, D381 new.
 
-**Left by Task 3:** `audit.viewed` needs its own collapse key (the writer
-collapses by `(name, reason, credential id, client address, route)`; reads of
-different filters must not collapse into one row). `semconv::own` leaks one
-`&'static str` per distinct column name it is given: never pass it a name a
-client supplied; map from the fixed column list only. When roles are
-documented (plan 8), say that `serve` must own the audit tables, because it
-creates the partitions.
+**Found in the code (2026-12-26):**
+- `recorded_at` is the time of the INSERT, not of the commit. A model call's
+  row waits for its budgets' locks before it commits (`record_once`), so a row
+  can become visible after rows recorded later: "older than 5 s" isn't enough.
+- A row can be recorded a day after it happened (`FALLBACK_MAX`), and the
+  copied quarantines months after.
+- The pool (20) serves the API, the hooks and sign-in.
+- `AuditEvent::collapses()` refuses every success, and the writer's `Key` has
+  no filter.
+- `model_calls.input_tokens` leaves out cached tokens, OpenTelemetry's
+  `gen_ai.usage.input_tokens` includes them; costs are in micro-USD.
+- `semconv::own` leaks one string per distinct name: give it only the fixed
+  column names, never a client's.
+- `axum::serve`'s graceful end waits for open bodies without a limit.
+- The CLI's `Server` allows 30 s for a whole exchange and reads it into memory.
 
 **Files:**
 - Create: `crates/sekisho-store/migrations/0030_audit_by_target.sql`,
   `crates/sekisho-store/src/audit/query.rs`,
-  `crates/sekisho-server/src/api/audit.rs`,
-  `crates/sekisho-cli/src/commands/audit.rs` (`sekisho audit events`,
-  `sekisho audit calls`, `--export ndjson|csv --from --to -o <file>`)
-- Modify: `crates/sekisho-server/src/api/mod.rs` (routes; the coverage
-  table marks them read-only), `crates/sekisho-store/src/audit/writer.rs`
-  (`audit.viewed` collapses like refusals, keyed by admin and filter)
+  `crates/sekisho-server/src/api/audit.rs` (parameters, scope, cursor, answer),
+  `crates/sekisho-server/src/api/audit_export.rs` (NDJSON, CSV, the body),
+  `crates/sekisho-cli/src/commands/audit.rs`
+- Modify: `crates/sekisho-core/src/audit.rs` (`collapses`),
+  `crates/sekisho-store/src/audit/mod.rs` (the module),
+  `crates/sekisho-store/src/audit/writer.rs` (`Key`),
+  `crates/sekisho-store/src/lib.rs` (exports, the reads' semaphore,
+  `with_audit_delay`),
+  `crates/sekisho-server/src/api/mod.rs` (three routes under `require_user`,
+  `ApiError::InvalidCursor`, the module's comment: these answers use the field
+  names of `semconv`), `crates/sekisho-server/src/api/audited.rs` (in
+  `ELSEWHERE`, `audit.viewed` becomes `Writer::By("an admin's read of the
+  audit")` and `audit.exported` `Writer::By("an export of the audit")`; the
+  routes change nothing, so `AUDITED` doesn't list them),
+  `crates/sekisho-server/src/app.rs` and `src/main.rs` (exports at a stop; the
+  CLI's arguments), `crates/sekisho-cli/src/server.rs` (a download to a file),
+  `crates/sekisho-cli/src/commands.rs`
 - Test: `crates/sekisho-store/tests/audit_query.rs`,
-  `crates/sekisho-server/tests/audit_api.rs`, e2e `audit`
-- Docs: `docs/audit.md` (how to keep records longer than their setting by
-  exporting them, from Task 12's "How long records are kept"; reading,
-  paging, pulling into a SIEM with
-  `order=recorded`, export formats, field names and `schema_version`, the
-  OCSF 1.10 mapping table), `docs/api.md`, `docs/cli.md`
+  `crates/sekisho-server/tests/audit_api.rs`,
+  `crates/sekisho-server/tests/audit_coverage.rs` (the pending range becomes
+  `14..=17`), `crates/sekisho-cli/tests/audit.rs`, unit tests beside the cursor
+  and CSV code, e2e `audit`
+- Docs: Step 5's table
 
-**Interfaces:**
-- `GET /api/v1/audit/events` and `GET /api/v1/audit/calls` (`kind=model|
-  mcp|agent`; model calls from `model_calls`, the others from
-  `tool_calls`). Filters: `from`, `to` (RFC 3339; default the last 24 h
-  browsing, required for export), `actor`, `on_behalf_of`, `target` (a
-  kind and an ID, `person:<id>`; events only), `environment`,
-  `credential` (the one used), `key` (the environment key changed,
-  `details.key_id`; events only: a key's own changes target its owner or
-  agent, D377), `event` (prefix, `key.`), `outcome`, `reason`,
-  `request_id`, `tool`, `model`; `limit` (default 100, at most 1,000);
-  `cursor`; `order=occurred` (default, newest first) or `recorded`
-  (oldest first, D361). Answer `{ "records": [...], "next_cursor": … }`,
-  field names from `semconv`, plus `schema_version`.
-- Migration `0030`: an index on `audit_events (target_id, occurred_at,
-  id) where target_kind = 'person'`, and one on `((details->>'key_id'),
-  occurred_at, id) where details ? 'key_id'` for the `key` filter, both on
-  every partition.
-- Export: the same routes with `Accept: application/x-ndjson` or
-  `text/csv`, or `format=`; at most 31 days per request; streamed in
-  `recorded` order; CSV by RFC 4180 with the formula guard (a cell
-  starting `=`, `+`, `-`, `@`, tab or CR gets a leading `'`); when the
-  stream ends, one `audit.exported` record with the filter, row count and
-  the SHA-256 of the bytes sent (`complete: false` when the client went
-  away).
-- The cursor: base64url of `{order, occurred_at|recorded_at, id,
-  filter_sha256}`; another filter, order or a malformed cursor is 400
-  `invalid_cursor`. `order=recorded` serves rows with `recorded_at < now()
-  - 5 s` and searches `occurred_at >= cursor time - 2 h` (pruning; the
-  writer's 30 s and a one-hour stream fit in it).
-- Who reads what: an admin reads all and each read of another person's
-  records writes `audit.viewed`; anyone else reads only rows where they
-  are the actor, the `on_behalf_of` or, for events, the target (kind
-  `person`, D375), the filter forced server-side; naming another person
-  as the actor, `on_behalf_of` or target of a filter is 403 and recorded.
-  In a row where they are only the target, the answer and the export leave
-  out the actor's `client_address`, `user_agent`, credential, coding tool
-  and its session, `request_id` and `trace_id` (D376): they learn who
-  ended their session, not where that admin was. An `audit.viewed` row
-  never targets a person (the filter is in `details`). `GET /api/v1/audit/calls/{request_id}`
-  returns that request's call and events under the same rule.
+**No new crate:** CSV is a few lines of RFC 4180.
 
-- [ ] **Step 1: Write the failing tests:** `paging_never_skips_or_repeats`
-  (5,000 rows with equal timestamps, pages of 1,000 → every row once);
-  `a_late_row_is_pulled` (a row whose `occurred_at` is 20 minutes old,
-  recorded now, appears in the next `order=recorded` page);
-  `a_cursor_with_another_filter_is_refused`;
-  `a_person_sees_only_their_records` (by filter, cursor, request ID);
-  `a_person_sees_what_an_admin_ended_for_them` (their `session.ended` and
-  `account.disconnected`, with the admin's name and without the admin's
-  address, User-Agent, credential or request ID, in the answer and in both
-  exports; the same rows whole for an admin);
-  `a_person_sees_admin_changes_to_their_keys_and_groups` (D377: a key
-  suspended and revoked, a group joined and left, with the same fields left
-  out; another member of the group sees none of it);
-  `the_key_filter_finds_a_keys_whole_history`;
-  `an_admin_read_of_others_is_recorded_once_a_minute`;
-  `csv_cells_are_guarded` (a key named `=HYPERLINK(...)`);
-  `the_export_hash_matches_the_bytes`; `an_export_over_31_days_is_refused`;
-  `exports_use_otel_names_and_schema_version`.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement**, the CLI too.
-- [ ] **Step 4: Run** `cargo test --workspace` and e2e `audit` once. PASS.
-- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(audit): read,
-  page and export audit records (D360, D361)`.
+**Interfaces: the routes.** For signed-in people (`require_user`): an
+environment key, an agent's key, a delegated token and an MCP endpoint's token
+get its 401.
+
+| Route | Answers |
+|---|---|
+| `GET /api/v1/audit/events` | `{"records": [...], "next_cursor": …}` from `audit_events` |
+| `GET /api/v1/audit/calls` | the same from `model_calls` and `tool_calls` |
+| `GET /api/v1/audit/calls/{request_id}` | `{"calls": [...], "events": [...]}` |
+
+Parameters besides the filters:
+
+| Parameter | Meaning |
+|---|---|
+| `order` | `occurred` (default): browsing, newest first by `(occurred_at, id)`. `recorded`: a pull, oldest first by `(recorded_at, id)` |
+| `from`, `to` | RFC 3339 with an offset; `from` included, `to` not. They bound `occurred_at` in a browse, `recorded_at` in a pull and an export |
+| `limit` | 1–1,000, default 100 |
+| `cursor` | The `next_cursor` of the page before |
+| `format` | `ndjson` or `csv`: an export. It wins over `Accept`, where `application/x-ndjson` and `text/csv` ask for the same; any other `Accept` is JSON |
+
+- **A browse** covers the last 24 h: with only `to`, the 24 h before it; with
+  only `from`, until now. The window is fixed on the first page and kept in
+  the cursor. It isn't widened by a `key` or `request_id` filter. `next_cursor`
+  is null at the end (read `limit + 1` rows to know).
+- **A pull** needs `from` or a cursor. `to` with it is 400. It serves rows
+  below the watermark, and always answers a cursor: on an empty page the one
+  it was given, or on the first page one at `from`.
+- **`/calls` without `kind`** reads both tables with the same bounds and
+  `limit + 1`, and merges them by the order's time and `id`.
+
+**Interfaces: filters.** Exact and case-sensitive unless it says otherwise; all
+given must match. `—` is 400 for that kind.
+
+| Filter | Events | MCP and agent calls | Model calls |
+|---|---|---|---|
+| `actor`, `on_behalf_of` (a UUID) | yes | yes | yes |
+| `environment`: a UUID is its ID, anything else its name as recorded | yes | yes | yes |
+| `credential`: the ID of the credential used | `credential_id` | `credential_id` | `key_id`; a UUID (a session or a token) is 400, since model calls don't record it |
+| `request_id` | yes | yes | yes |
+| `coding_tool`: a `ToolName`, such as `claude-code` | yes | yes | yes |
+| `event`: a name of `EVENTS`, or a prefix of one that ends in `.` (`key.`) | yes | — | — |
+| `reason`: one of `REASONS` | yes | — | — |
+| `key`: the environment key a change is about, `details->>'key_id'` | yes | — | — |
+| `outcome`: `success`, `failure`, `unknown` | yes | yes | — |
+| `target`: `<kind>:<id>`, split at the first colon. `mcp_server:<id>` is 9.11's "server" | yes | yes | — |
+| `tool`: the MCP tool called | — | `kind=mcp` only | — |
+| `model` | — | — | yes |
+| `kind`: `model`, `mcp`, `agent` | — | chooses the table | chooses the table |
+
+Without `kind`, `/calls` takes only the filters every kind has; for another
+the 400 says which `kind` to add.
+
+**Interfaces: errors**, by Task 12's rule:
+- 400 `bad_request`, naming the parameter: one the route doesn't know, one
+  given twice, empty, over 256 bytes or with a control character, one that
+  doesn't go with the kind, order or format, a required one that is missing,
+  and one of the wrong type (a time, UUID, whole number or `<kind>:<id>` that
+  isn't one; `target=person:` needs a UUID).
+- 422 `validation`, naming the field: a `limit` out of bounds; an unknown
+  `order`, `format`, `kind`, `event`, `reason`, `outcome` or `coding_tool`;
+  `to` not after `from`; an export over 31 days or whose `to` isn't yet 5 s
+  past.
+- 400 `invalid_cursor`: malformed, or of another route, order or filter, or
+  with a `from` or `to` that isn't the cursor's own.
+
+**Interfaces: the cursor.** Base64url without padding of the JSON `{v: 1,
+route, order, at, id, from, to, filter}`. `at`, `from` and `to` are whole
+microseconds since 1970 (`to` is null in a pull). `filter` is the hex SHA-256
+of the filters as given, sorted by name, one `name=value` a line; `limit`,
+`cursor`, `from` and `to` aren't in it. So a client may send only its filters
+and the cursor. A pull starts at `(from, nil UUID)`. It isn't signed: it only
+says where to go on, and the caller's scope is applied to every request.
+
+**Interfaces: the watermark.** A statement of its own, run before the page's
+query and on the same connection, outside a transaction:
+
+```sql
+with clock as materialized (select clock_timestamp() as now),
+writers as (
+  select coalesce(a.xact_start, '-infinity') as since
+  from pg_locks l left join pg_stat_activity a on a.pid = l.pid
+  where l.locktype = 'relation' and l.granted and l.mode = 'RowExclusiveLock'
+    and l.database = (select oid from pg_database where datname = current_database())
+    and l.relation in ('audit_events'::regclass, 'tool_calls'::regclass, 'model_calls'::regclass))
+select least(clock.now - $1, (select min(since) from writers)) from clock
+```
+
+- A pull serves `recorded_at < watermark`. `$1` is 5 s: a margin for clock
+  steps. `Store::with_audit_delay` sets it for tests, like
+  `with_own_addresses`; it is no setting.
+- Why it holds: a writer has that lock until its rows are visible, its
+  transaction began before anything it recorded, and a writer that comes after
+  the statement records later than it.
+- When it gives `-infinity` it is asked once more, since the two views aren't
+  read at one instant.
+- It fails closed. A writer whose start can't be read (another role's, a
+  prepared transaction) gives `-infinity`: an empty page, nothing skipped, and
+  a `warn` once a minute at most. Readers, other tables' writers, `pg_dump`
+  and other databases never hold it back. No privilege is needed.
+
+**Interfaces: exports.** `/events` or `/calls` with a format.
+- `from` and `to` are required, at most 31 days (31 × 24 h) apart. `order`,
+  `cursor` or `limit` with an export is 400. The order is the pull's. So is an
+  export over HTTP/1.0, where a cut one can't be told from a whole one.
+- If the watermark hasn't passed `to`: 422 when `to` isn't 5 s past, else 503
+  `unavailable`, "records from before `to` are still being written; try
+  again". So exports that adjoin have no gap and no overlap.
+- **Reading:** keyset pages of 1,000, the pull's query. Every audit read (page,
+  request, export) takes a permit of `Store.audit_reads`, a quarter of the pool
+  and at least 1, like `charges`, for as long as its query runs, also when the
+  caller has gone: PostgreSQL goes on with the query. No connection,
+  transaction or permit is held while waiting for the client. A month that
+  retention deletes meanwhile is left out.
+- **Sending:** a task reads, hashes and gives chunks to the body through a
+  channel of one. After the last row it waits until the last chunk was taken,
+  then sends an explicit end. **The body yields an error if the channel closes
+  without that end,** so a cut export never looks whole.
+- **Between pages** the caller is looked up again: a session that ended, a
+  person disabled, or an export read as an admin by someone no longer one, ends
+  it.
+- **It ends early,** in an error, with `ended`: `client_gone`; `stalled` (the
+  client took nothing for 30 s); `stopped` (`state.stopped()`); `not_allowed`;
+  `error` (the database; also a log line).
+- **The record:** one `audit.exported`, also for a person's own export, through
+  the writer from a drop guard in the task. `success` when whole, else
+  `failure`. `details`: `route`, `kind`, `format`, `filter` (as given, `from`
+  and `to` too), `rows`, `bytes`, `sha256` (hex, of the bytes handed to the
+  connection; a cut one may count a last chunk that didn't arrive),
+  `complete`, and `ended` when not complete. No `audit.viewed`.
+- **At a stop** `main.rs` waits, at most 1 s, for the export tasks to end
+  before it flushes the audit, so their records are kept, and flushes again
+  once the listeners have ended, if the budget has time left; and the admin
+  listener's graceful end is given up when the drain's budget is over, so a
+  client that reads nothing can't hold the stop.
+- `Content-Disposition: attachment; filename="sekisho-audit-events.csv"` (or
+  `-calls`, `.ndjson`). No records: 200, no NDJSON lines or the CSV header
+  alone, `rows` 0.
+
+**Interfaces: fields.** The answer and both exports hold the same names and
+values.
+- Each column of the table under `semconv::field_name(column)`; on calls also
+  `sekisho.kind` (`model`, `mcp`, `agent`). `sekisho.schema_version` is
+  `SCHEMA_VERSION`, as the names are made now; raising it later must say what
+  becomes of older rows.
+- `gen_ai.usage.input_tokens` is input plus cache reads plus cache writes (a
+  missing count is 0 in the sum); the two cache counts keep their own fields.
+- `sekisho.cost.<part>_usd` is `MicroUsd::to_usd_string`, a string: 1,234,567
+  is `"1.234567"`. Never a float.
+- Times are RFC 3339 UTC with six decimals; `definition_sha256` lowercase hex;
+  an address without its mask.
+- JSON leaves out nulls. A CSV cell is empty for null, and compact JSON for
+  `before`, `after`, `details` and `labels`.
+- CSV: UTF-8 without a BOM, CRLF, quoted by RFC 4180, a header with every
+  column of the route in a fixed order, the same whatever the `kind` or
+  whoever asks.
+- **Formula guard:** a cell that starts with `=`, `+`, `-`, `@`, tab, CR or LF
+  gets a leading `'`, unless it is only an optional `-` and digits
+  (`jsonrpc_code`, and `error_type`, which is text). NDJSON is never changed.
+- An export holds what the record holds, names and addresses included.
+
+**Interfaces: who reads what.**
+- **An admin** reads everything.
+- **Anyone else** reads rows where they are the actor or the `on_behalf_of`,
+  and events that target them (`person`, D375, D377). The condition is added on
+  the server to every query, whatever the cursor or filter says. `actor`,
+  `on_behalf_of` and `target=person:` take only their own ID; any other,
+  a person's, an agent's or nobody's, is the same 403 (`ApiError::Denied`),
+  which the middleware records (`access.refused`, `forbidden`): don't record
+  it twice.
+- **Where they are only the target,** `client_address`, `user_agent`,
+  `credential_kind`, `credential_id`, `tool_name`, `tool_version`,
+  `tool_session`, `request_id` and `trace_id` are left out (D376), in the
+  answer and both exports. The filters `credential`, `request_id` and
+  `coding_tool`, and the request route, then match only rows where they are the
+  actor or the `on_behalf_of`: a match would confirm what is left out.
+- Managing an agent doesn't show its records.
+- **`audit.viewed`:** each admin's read answered 200, an empty one too, writes
+  one through the writer, unless its filter has the admin's own ID as `actor`,
+  `on_behalf_of` or `target`. `calls/{request_id}` always does. `details`:
+  `route`, `kind`, `order` and `filter` (as given, with `from` and `to`, without
+  `cursor` and `limit`; a page asked for by its cursor without `from` has the
+  cursor's times), or `route` and `request_id`. No target: people aren't
+  told (D381).
+- **It collapses** (D359 amended): the one success that does.
+  `collapses()` allows it, and `Key` gets `details`, the record's text, for
+  `audit.viewed` alone. So the pages of one filter within 60 s are one row with
+  a `count`, and another filter another row.
+
+**Interfaces: `calls/{request_id}`.** `calls`: rows of both tables whose
+`request_id` or `parent_request_id` (D373) it is; `events`: those with that
+`request_id`; each oldest first, at most 1,000, each under the caller's scope,
+found through the request indexes of all partitions. With nothing the caller
+may read: 404, the same for an ID that doesn't exist.
+
+**Interfaces: migration `0030`,** on the partitioned table, so on every
+partition:
+
+```sql
+create index audit_events_target on audit_events (target_id, occurred_at, id)
+  where target_id is not null;
+create index audit_events_changed_key on audit_events ((details->>'key_id'), occurred_at, id)
+  where details->>'key_id' is not null;
+```
+
+An `=` implies both predicates, so the queries don't repeat them (tried with
+generic plans); the key filter must be written `details->>'key_id' = $1`.
+
+**Interfaces: the CLI.** `sekisho audit export events|calls --from <time>
+--to <time> [--format ndjson|csv] -o <file>`, all but `--format` (`ndjson`)
+required. No browsing: that is the web UI's (plan 7).
+- `Server` gets a download that streams to a file: 30 s to connect and 30 s
+  without a byte, no limit on the whole time or size. An error answer is read
+  as today.
+- It writes a temporary file beside `-o` (0600 on Unix) and renames it only
+  after a clean end. A cut export exits 1, leaves no file, and doesn't touch
+  one that was there.
+- It prints the file's path, its bytes and its SHA-256, computed from what it
+  wrote, on stdout.
+
+- [x] **Step 1: Write the failing tests.** Every "is left out" or "isn't
+  there" first finds the row as an admin.
+
+  Core and store (`audit_query.rs`):
+  - `only_a_view_collapses_on_success`: `audit.viewed` does, no other success;
+    in the store, with a short `collapse_window`, two reads in it are one row
+    with `count` 2, a third after it another; another filter, another row;
+  - `paging_never_skips_or_repeats`: 60 rows in pages of 7, both orders:
+    groups of equal times, times 1 µs apart, IDs not in the order of the times,
+    both sides of a month's end; rows inserted between pages never repeat one,
+    and the pull has them later;
+  - `calls_merge_both_tables`: equal and interleaved times, a page's end
+    between the tables, each `kind` alone;
+  - `a_late_row_is_pulled`: `occurred_at` 25 h old, and one two months old;
+  - `a_row_that_commits_late_is_not_skipped`: an open transaction with an
+    inserted row; a later row commits; the pull gives neither; after the commit
+    it gives both, once. Also with the row held in `record_once` on a budget's
+    lock;
+  - `only_writers_of_the_audit_hold_a_pull_back`: an open transaction that read
+    the audit and wrote another table doesn't; another role's writer, read by a
+    role that isn't a superuser, gives an empty page and the same cursor;
+  - `the_delay_holds_new_rows_back`: with 5 s the row isn't served and the
+    cursor doesn't pass it; with zero it is;
+  - `a_deleted_month_is_left_out`: a range over it answers the rest;
+  - `a_new_month_has_both_indexes`;
+  - `the_key_filter_finds_a_keys_whole_history`: created, rotated,
+    suspended, resumed and revoked, for a person's and an agent's key; not a refused call made
+    with it.
+
+  Server (`audit_api.rs`), with the delay at zero:
+  - `each_filter_selects_and_only_where_it_exists`: each row of the table above
+    against a row that matches and one that doesn't, and each `—` as 400;
+  - `bad_parameters_are_refused`: each case of the errors list; exactly 31 days
+    is 200 and a second more 422;
+  - `a_cursor_belongs_to_its_query`: another filter, order, route, `from`, or a
+    broken one: 400 `invalid_cursor`; without `from` and with another `limit`:
+    200; the default window doesn't move between pages;
+  - `an_empty_pull_gives_its_cursor_back`, on the first page too;
+  - `only_signed_in_people_read`: 401 on the three routes for no token, a
+    person's key, an agent's key, an MCP endpoint's token, a delegated token;
+  - `a_person_sees_only_their_records`: `actor`, `on_behalf_of` and
+    `target=person:` of another person, an agent and nobody are the same 403,
+    recorded once as `access.refused`; their own ID, in upper case too, is 200;
+    another's `credential`, `key`, `environment` give none of their rows; an
+    admin's cursor for the same filter gives only the person's own rows;
+    `calls/{request_id}` of another and of nobody are the same 404; both
+    exports the same; an admin whose mark is removed is a person at the next
+    request; the calls their agent made for them are there, those of an agent
+    they only manage aren't;
+  - `a_person_sees_what_an_admin_did`: `session.ended`,
+    `account.disconnected`, a key suspended and revoked, a group joined and
+    left: with the admin's name, without the nine fields, in the answer and
+    both exports; another member of the group sees none; whole for an admin;
+  - `a_hidden_field_cannot_be_guessed`: `credential`, `request_id`,
+    `coding_tool` and the request route with the admin's values don't find that
+    row;
+  - `an_admin_read_is_recorded`: unfiltered, by person, by environment, empty,
+    and by request: one each, with `details` and no target; the next page none
+    more; the admin's own ID none; two admins two;
+  - `a_request_has_its_calls_and_events`: a model call; an MCP call and the
+    agent call it made; a refused request, with events only;
+  - `fields_are_opentelemetrys`: one golden record per table and format: input
+    100, reads 20, writes 5 are 125, and 100 without cache counts; the cost, the
+    hash, the address and the times as above; the CSV header; no name twice;
+  - `csv_cells_are_guarded`: `user_agent`, `mcp_tool` and a client's name
+    starting with each of the seven; `-32601` in `jsonrpc_code` and
+    `error_type` unchanged; `-1+1` guarded; a comma, a quote and a line break
+    read back whole; the NDJSON unchanged;
+  - `the_export_hash_matches_the_bytes`, in both formats and over more than one
+    page: one record, `complete`, with rows and bytes; no `audit.viewed`; no
+    records: the header alone;
+  - `a_cut_export_never_looks_whole`: the client goes away; the database fails
+    after the first page; a stop; the session ends; the client stalls (a short
+    limit): the reader gets an error where there still is one, and each leaves
+    one `audit.exported` with `complete: false` and its `ended`;
+  - `stalled_exports_leave_the_pool_free`: more of them than connections, and
+    `/api/v1/me` still answers;
+  - `the_longest_filter_fits_its_record`: no `details_dropped`.
+
+  CLI (`audit.rs`, against the real server): both formats, the file's SHA-256
+  is the record's; a download that takes longer than the idle limit in all, but
+  never stops for that long, is whole (a short limit in the test); a cut one exits 1, leaves no file, and leaves
+  an older file as it was; signed out exits 4.
+
+  E2e `audit`, one test, `the_audit_is_read_and_exported`, through the admin
+  listener and the CLI only: Ada makes a key, one model call and one MCP call
+  with it; an admin revokes it; a refused call. The admin reads `events?key=`
+  (created, revoked), `calls?actor=<Ada>` (both), and `calls/{request_id}`
+  with the ID the gateway answered. Ada reads the same, the revocation without
+  the nine fields, and gets 403 for `actor=<the admin>`. The admin pulls to the
+  end; Ada makes a second key; the next pulls (at most 15 s) give that record
+  once and nothing seen before. The CLI exports both formats: `complete`, the
+  same SHA-256. Nothing read holds the key's secret, a session token or the
+  provider's key. The suite's older tests keep reading the database.
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement**, store first, then the routes, the export, the
+  CLI.
+- [x] **Step 4: Run** `cargo test --workspace`, clippy and fmt, and e2e
+  `audit` once, in WSL2. PASS.
+- [x] **Step 5: Docs.**
+
+  | Where | What |
+  |---|---|
+  | `docs/audit.md`, the top | "There is no command, API or page to read them yet" goes; link the new section |
+  | `docs/audit.md`, new "Reading and exporting" | The routes, filters, orders and cursor; who reads what, the fields left out, that a request naming anyone else is 403, and that people aren't told when an admin reads their records; `audit.viewed`, `audit.exported` and their `details` |
+  | the same, "Into a SIEM" | A loop with `order=recorded`: keep the cursor only once the page is stored, drop repeats by `sekisho.id`. Records come 5 s late, refusals and `audit.viewed` up to a minute, a call whose answer was cut up to a day. A long transaction that writes to the audit delays a pull but loses nothing. Each poll leaves an `audit.viewed` a minute, which the next one returns. **It runs as a signed-in admin (`sekisho token`) and stops when that session ends, after 7 days by default**, or when the person is no admin any more: the answers would then hold only their own records, with no error |
+  | the same, "Keeping records longer" | One export per route and month, a day or more after its end and before retention deletes it, or the legal hold; months are by when a record was written |
+  | the same, "Checking a file" | `sha256sum` against `event=audit.exported`. It proves the file is what Sekisho sent; saving a CSV from a spreadsheet changes it. A `serve` that is killed during an export leaves no record of it |
+  | the same, fields | Each column's exported name, `schema_version`, input with the cache, costs in USD; import a CSV as text, the leading `'` isn't in the record, NDJSON is exact; an export holds names and addresses, so keep it accordingly |
+  | the same, OCSF 1.10 | A guide of about ten rows by event prefix (`auth.` Authentication 3002, `session.` Authorize Session 3003, `account.`, `local_account.`, `user.`, grants and access User Management 3007, other admin changes Entity Management 3004, calls and refusals API Activity 6003) and five fields (time, actor, source address, status, message). Not an OCSF export |
+  | `docs/audit.md`, "An event that isn't a refusal is never merged", "Identical refusals are one record" | `audit.viewed` is the exception, by filter |
+  | `docs/audit.md`, "A long read of the table" | An export reads in short pages and doesn't put a deletion off |
+  | `docs/budgets-and-spend.md`, the model-call records | They can be read; the exported input count includes the cache |
+  | `docs/api.md` | The routes under who may call what, `invalid_cursor`, their field names as the exception to snake_case, paging |
+  | `docs/cli.md` | `sekisho audit export` |
+  | `docs/people-and-sign-in.md` | What a person can read about themselves |
+  | `docs/agents.md` | Managing an agent doesn't show its records |
+  | `docs/mcp.md` | Its paragraph on the call records links to reading them |
+  | `docs/README.md`, `README.md` | "no way to read them yet" goes; what e2e now proves; release 3's row says audit is *pushed* to a SIEM |
+  | Comments | `crates/sekisho-e2e/tests/audit.rs` and `audit_rows` in its `lib.rs`: "Nothing reads them through the API yet" |
+
+  When roles are documented (plan 8), say that `serve` must own the audit
+  tables, because it creates the partitions.
+- [x] **Step 6: Commit.** Ask, unless the owner's word is in the ledger, then
+  commit `feat(audit): read, page and export audit records (D360, D361,
+  D381)`.
+
+**As built (2026-12-27, `f4abd01`):** by an Opus 5.6 agent, reviewed by three
+others and a judge: 0 Critical, 3 Important (a client that hung up freed its
+place among the audit reads while its query went on; a cut export over
+HTTP/1.0 looked whole; the docs' SIEM loop went on, with fewer records, when
+its person was no admin any more) and 23 Minor upheld, 2 rejected; fixed in one
+round, which the judge approved. As planned, with these details: the gateway
+answers no request ID, so the e2e test takes it from the calls; no "changed"
+event exists for a key; a cursor brings its own order. Deleting the unfinished
+file on Ctrl-C has no test and wasn't tried by hand. May wait: a time limit on
+one audit read, and a longer idle limit in the CLI (the judge's file).
 
 ---
 
@@ -2733,7 +3047,12 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
   `randomSampling: true`, `parentNotSampled: true`, the
   `sekisho.request_id` attribute and `backendAuth` with the secret.
 - `GET /api/v1/audit/calls/{request_id}/trace` returns the request's
-  spans under Task 13's reading rule; 404 when traces are off.
+  spans to whoever may read one of its calls or events on Task 13's
+  `calls/{request_id}`, found as the actor or `on_behalf_of` unless they are
+  an admin. 404 otherwise, the same for an ID that doesn't exist and when
+  traces are off. An admin's read writes `audit.viewed` like that route's.
+  Test: a stranger's request and nobody's are the same 404, and the admin's
+  read is recorded.
 
 - [ ] **Step 1: Write the failing tests:** store: the hypertable is made
   once, also on two replicas at once; `drop_chunks` honours retention and
@@ -2763,8 +3082,9 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
   - an admin change, an account event and a sign-in each leave a record
     with before and after where 9.11 says;
   - a person reads only their own records, those about them included (D375), an admin's change to their key among
-    them (D377); an admin's export of 31 days
-    is NDJSON and CSV with the right SHA-256 in `audit.exported`;
+    them (D377); an admin's `sekisho audit export` of 31 days
+    is NDJSON and CSV with the right SHA-256 in `audit.exported`; a pull
+    kept at its cursor gets each later record once (Task 13's e2e test);
   - a budget crossing 80 % and 100 % sends one signed alert each to a
     `standard` endpoint and a `chat` endpoint; a quarantine alerts;
   - a session ends at its limit (Task 11's `a_session_ends_at_its_limit`);
@@ -2850,8 +3170,8 @@ Every item of the plans index's old row 6, and where it is built.
 
 When Task 17's Step 5 passes, three reviewers and a judge with fresh
 contexts on Opus (the owner's rule at the top) review the whole commit range of this plan: the code against this plan
-and the design (9.1, 9.6, 9.11, 9.12, section 14's D349–D369 and
-D371–D378), and
+and the design (9.1, 9.6, 9.11, 9.12, section 14's D349–D369,
+D371–D378 and D381), and
 `docs/` and the README against the code as built. It looks hardest at:
 a secret, token, prompt or URL path in any record, trace, log line or
 webhook body; a refusal not recorded; a charge counted twice; an audit row

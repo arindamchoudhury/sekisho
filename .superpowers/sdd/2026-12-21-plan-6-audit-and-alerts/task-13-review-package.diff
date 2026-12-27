@@ -1,0 +1,4472 @@
+diff --git a/README.md b/README.md
+index c50371d..bad702c 100644
+--- a/README.md
++++ b/README.md
+@@ -66,22 +66,23 @@ and what they carried.
+ > entry. A key can also be limited to some of its environment's models,
+ > servers and tools. All of it is tested end to end against mock MCP
+ > servers and agents, **not yet against a real third-party server** such as
+ > GitHub ([the check to run by hand](docs/mcp.md#trying-it-with-a-real-server-github)).
+ > [Each model call](docs/budgets-and-spend.md#what-is-kept-of-each-call) is
+ > recorded with what it cost, [each MCP tool call and agent
+ > call](docs/audit.md#mcp-and-agent-calls) with how it went, [sign-ins and
+ > connected accounts](docs/audit.md#sign-ins-sessions-and-accounts), [each
+ > change an admin makes](docs/audit.md#changes) with what was there before
+ > and after, and refused requests with why, though [not every
+-> refusal](docs/audit.md#what-isnt-recorded). There is no way to read the
+-> records yet. The web UI comes next.
++> refusal](docs/audit.md#what-isnt-recorded). An admin reads the records
++> through the API and [exports them](docs/audit.md#reading-and-exporting) as
++> CSV or NDJSON; anyone else reads their own. The web UI comes next.
+ > Everything below describes what release 1 will do; the
+ > [documentation](docs/README.md) describes what works today.
+ 
+ ## What release 1 will do
+ 
+ - **Environments.** Each team gets one bundle:
+   - who may use it, and an owner;
+   - its models and its default model, MCP servers (each with a tool
+     allow-list) and A2A agents;
+   - its skills, plugins and prompts;
+@@ -414,21 +415,21 @@ Release 1 aims to let an Obot admin move a real team in an afternoon.
+ - Not yet: importing Obot's profiles, budgets and access policies, and running
+   MCP servers centrally. Both are planned for release 2.
+ 
+ ## Later releases
+ 
+ Plans for after release 1, which can change:
+ 
+ | Release | Adds |
+ |---|---|
+ | 2 | Hosted MCP servers, with egress rules; importing Obot profiles, budgets and access policies; rate limits on requests and tokens; model routing and fallbacks; more coding tools; enforced settings for each coding tool, including sandbox and approval modes, the settings that switch hooks off, and what a tool sends around the gateway; an MCP Registry API endpoint, and the official MCP Registry as a catalog source; MCP's Enterprise-Managed Authorization (ID-JAG); Kubernetes pods and CI jobs signing in with their own identity tokens; SCIM; email invites and password resets; catalog entry lifecycle, access requests, scanners and signature checks; a webhook for risk signals from other security tools |
+-| 3 | Human approval of tool calls on a signed-in Sekisho page that shows the exact arguments, including on a phone; guardrails, starting with one-way redaction on the model route of personal data and secrets the provider would see, and checks of MCP tool results for hidden or agent-addressed text; audit streamed to a SIEM; detecting changed MCP tool definitions; rules that depend on earlier actions in a session; adoption analytics, with usage per catalog entry; tamper-evident audit; a compliance mapping, with a dated inventory export |
++| 3 | Human approval of tool calls on a signed-in Sekisho page that shows the exact arguments, including on a phone; guardrails, starting with one-way redaction on the model route of personal data and secrets the provider would see, and checks of MCP tool results for hidden or agent-addressed text; audit pushed to a SIEM; detecting changed MCP tool definitions; rules that depend on earlier actions in a session; adoption analytics, with usage per catalog entry; tamper-evident audit; a compliance mapping, with a dated inventory export |
+ | 4 | A device agent: an inventory of each machine's AI tools, and per-action rules |
+ 
+ ## Licence
+ 
+ Apache-2.0. See [LICENSE](LICENSE).
+ 
+ ## Background
+ 
+ Sekisho builds on ideas from several projects:
+ 
+diff --git a/crates/sekisho-cli/src/commands.rs b/crates/sekisho-cli/src/commands.rs
+index 8936d12..cde727e 100644
+--- a/crates/sekisho-cli/src/commands.rs
++++ b/crates/sekisho-cli/src/commands.rs
+@@ -1,18 +1,19 @@
+ //! The commands as the `sekisho` binary runs them: the process's variables
+ //! and folders, the platform's credential store and the terminal.
+ //!
+ //! `env list` and `keys` run on a [`Context`], so tests can give them
+ //! their own folders and store; they return what goes to stdout.
+ 
+ mod act_as;
+ mod agents;
++mod audit;
+ mod check;
+ mod connections;
+ mod env;
+ mod grants;
+ mod keys;
+ mod run;
+ mod status;
+ mod use_;
+ 
+ use std::io::Write;
+@@ -32,20 +33,21 @@ use crate::login::{self, Method, TerminalUi, WAIT, no_keyring_error};
+ use crate::mcp_bridge::{self, Bridge, FetchToken, FindEndpoint, Level};
+ use crate::output::{CliError, note};
+ use crate::server::Server;
+ use crate::token::{self, Sources};
+ 
+ pub use act_as::{ActAs, current_env, token_as};
+ pub use agents::{
+     AgentKeyRow, AgentRow, agent_keys_act, agent_keys_create, agent_keys_create_with,
+     agent_keys_list, agent_keys_rotate, agents_list,
+ };
++pub use audit::{AuditExportArgs, audit_export, audit_export_within};
+ pub use check::{CheckArgs, CheckOutput, check};
+ pub use connections::{ConnectionRow, ConnectionsAction, connections, open_in_browser};
+ pub use env::env_list;
+ pub use grants::{
+     GrantRow, agent_grants_list, agent_grants_request, agent_grants_revoke, grants_decide,
+     grants_pending,
+ };
+ pub use keys::{KeyAction, LimitFlags, keys_act, keys_create, keys_create_with, keys_list};
+ pub use run::run_tool;
+ pub use status::{StatusArgs, StatusReport, status, status_report};
+diff --git a/crates/sekisho-cli/src/commands/audit.rs b/crates/sekisho-cli/src/commands/audit.rs
+new file mode 100644
+index 0000000..c4edad8
+--- /dev/null
++++ b/crates/sekisho-cli/src/commands/audit.rs
+@@ -0,0 +1,101 @@
++//! `sekisho audit export`: the audit records of a time, saved as a file.
++//!
++//! The answer goes to a temporary file beside the one asked for, which takes
++//! its name only once the server has ended the answer: a file with that name
++//! is whole, and one that was there before stays until then.
++
++use std::fs::File;
++use std::io::{self, Write};
++use std::path::{Path, PathBuf};
++use std::time::Duration;
++
++use sha2::{Digest, Sha256};
++
++use super::Context;
++use crate::output::CliError;
++use crate::server::TIMEOUT;
++
++/// What to export, and where to.
++#[derive(Clone, Debug)]
++pub struct AuditExportArgs {
++    /// `events` or `calls`.
++    pub records: String,
++    /// RFC 3339 times, which the server reads.
++    pub from: String,
++    pub to: String,
++    /// `ndjson` or `csv`.
++    pub format: String,
++    pub out: PathBuf,
++}
++
++/// `sekisho audit export events|calls --from <time> --to <time>
++/// [--format ndjson|csv] -o <file>`: its path, bytes and SHA-256.
++pub async fn audit_export(ctx: &Context<'_>, args: &AuditExportArgs) -> Result<String, CliError> {
++    audit_export_within(ctx, args, TIMEOUT).await
++}
++
++/// [`audit_export`], given up after `idle` without a byte.
++pub async fn audit_export_within(
++    ctx: &Context<'_>,
++    args: &AuditExportArgs,
++    idle: Duration,
++) -> Result<String, CliError> {
++    let (server, credential) = ctx.person().await?;
++    let path = ctx.folder.join(&args.out);
++    let cant = |e: io::Error| CliError::error(format!("can't write {}: {e}", args.out.display()));
++    if path.is_dir() {
++        return Err(cant(io::ErrorKind::IsADirectory.into()));
++    }
++    // Only its owner reads it, as `tempfile` makes it. Dropped, it is deleted.
++    let mut temp = tempfile::Builder::new()
++        .prefix(".sekisho-audit-")
++        .suffix(".part")
++        .tempfile_in(path.parent().unwrap_or(Path::new(".")))
++        .map_err(cant)?;
++    let query = url::form_urlencoded::Serializer::new(String::new())
++        .append_pair("from", &args.from)
++        .append_pair("to", &args.to)
++        .append_pair("format", &args.format)
++        .finish();
++    let mut out = Hashed {
++        file: temp.as_file_mut(),
++        hash: Sha256::new(),
++        bytes: 0,
++    };
++    server
++        .download(
++            &format!("/api/v1/audit/{}?{query}", args.records),
++            Some(&credential),
++            idle,
++            &mut out,
++        )
++        .await?;
++    let Hashed { hash, bytes, .. } = out;
++    temp.as_file().sync_all().map_err(cant)?;
++    temp.persist(&path).map_err(|e| cant(e.error))?;
++    let sha256: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
++    Ok(format!(
++        "file    {}\nbytes   {bytes}\nsha256  {sha256}\n",
++        args.out.display()
++    ))
++}
++
++/// A file, and what was written to it.
++struct Hashed<'a> {
++    file: &'a mut File,
++    hash: Sha256,
++    bytes: u64,
++}
++
++impl Write for Hashed<'_> {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        let n = self.file.write(buf)?;
++        self.hash.update(&buf[..n]);
++        self.bytes += n as u64;
++        Ok(n)
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        self.file.flush()
++    }
++}
+diff --git a/crates/sekisho-cli/src/server.rs b/crates/sekisho-cli/src/server.rs
+index c359b7f..e10cdde 100644
+--- a/crates/sekisho-cli/src/server.rs
++++ b/crates/sekisho-cli/src/server.rs
+@@ -1,33 +1,35 @@
+ //! The CLI's HTTP client for Sekisho. TLS is rustls with `ring` and the
+ //! platform's certificate verifier, as in `sekisho_outbound`
+ //! (D178: reqwest stays plain HTTP, so this is hyper). A redirect is an error
+ //! naming its status, never followed (D197). Errors never hold a token.
+ 
++use std::io::Write;
+ use std::sync::{Arc, OnceLock};
+ use std::time::Duration;
+ 
+ use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
+-use http::{Method, Request};
++use http::{Method, Request, Response};
+ use http_body_util::{BodyExt, Full};
+-use hyper::body::Bytes;
++use hyper::body::{Bytes, Incoming};
+ use hyper_util::client::legacy::Client;
+ use hyper_util::client::legacy::connect::HttpConnector;
+ use hyper_util::rt::TokioExecutor;
+ use serde::Serialize;
+ use serde::de::DeserializeOwned;
+ 
+ use crate::config::ServerUrl;
+ use crate::credentials::Credential;
+ use crate::output::CliError;
+ 
+-/// Each request's deadline, connecting included.
++/// Each request's deadline, connecting included. A download's is for its
++/// answer to begin.
+ pub const TIMEOUT: Duration = Duration::from_secs(30);
+ 
+ /// The most an answer may hold.
+ pub const LIMIT: usize = 64 << 20;
+ 
+ pub(crate) type Https = hyper_rustls::HttpsConnector<HttpConnector>;
+ 
+ /// HTTP/1 over rustls with ring and the platform's verifier, or plain HTTP
+ /// where the URL rule allows it (D197): the connector every CLI request
+ /// goes through, `sekisho run`'s proxy included.
+@@ -75,20 +77,26 @@ pub enum CallError {
+     #[error("Sekisho answered {0} with no explanation")]
+     Status(u16),
+     #[error(
+         "Sekisho answered with a redirect ({0}), which the CLI never follows; check the server URL"
+     )]
+     Redirect(u16),
+     #[error("can't reach Sekisho: {0}")]
+     Transport(String),
+     #[error("Sekisho didn't answer within {} seconds", TIMEOUT.as_secs())]
+     Timeout,
++    #[error("the download was cut: Sekisho sent nothing for {} seconds", .0.as_secs_f32())]
++    Silent(Duration),
++    #[error("the download was cut: {0}")]
++    Cut(String),
++    #[error("can't write the download: {0}")]
++    Write(String),
+     #[error("Sekisho's answer isn't what the CLI expects: {0}")]
+     Decode(String),
+     #[error("Sekisho's answer is larger than {} MiB", LIMIT >> 20)]
+     TooLarge,
+ }
+ 
+ impl CallError {
+     /// The OAuth or API error code, when Sekisho gave one.
+     pub fn code(&self) -> Option<&str> {
+         match self {
+@@ -217,78 +225,138 @@ impl Server {
+     }
+ 
+     pub async fn get_bytes(
+         &self,
+         path: &str,
+         credential: Option<&Credential>,
+     ) -> Result<Vec<u8>, CallError> {
+         self.send(Method::GET, path, credential, None).await
+     }
+ 
++    /// Writes an answer to `out` as it comes, however large it is and however
++    /// long it takes: only `idle` without a byte ends it. After an error,
++    /// what `out` got isn't the answer.
++    pub async fn download(
++        &self,
++        path: &str,
++        credential: Option<&Credential>,
++        idle: Duration,
++        out: &mut (dyn Write + Send),
++    ) -> Result<(), CallError> {
++        let request = self.request(Method::GET, path, credential, None)?;
++        let answer = async {
++            let response = self.answer(request).await?;
++            let status = response.status().as_u16();
++            if (200..=299).contains(&status) {
++                return Ok(response.into_body());
++            }
++            // An error's is short, and read whole.
++            let body = read(response.into_body()).await?;
++            Err(refused(status, &body))
++        };
++        let mut body = tokio::time::timeout(TIMEOUT, answer)
++            .await
++            .map_err(|_| CallError::Timeout)??;
++        while let Some(frame) = tokio::time::timeout(idle, body.frame())
++            .await
++            .map_err(|_| CallError::Silent(idle))?
++        {
++            let frame = frame.map_err(|e| CallError::Cut(describe(&e)))?;
++            if let Ok(chunk) = frame.into_data() {
++                out.write_all(&chunk)
++                    .map_err(|e| CallError::Write(e.to_string()))?;
++            }
++        }
++        Ok(())
++    }
++
+     async fn send(
+         &self,
+         method: Method,
+         path: &str,
+         credential: Option<&Credential>,
+         body: Option<(&'static str, Vec<u8>)>,
+     ) -> Result<Vec<u8>, CallError> {
++        let request = self.request(method, path, credential, body)?;
++        let exchange = async {
++            let response = self.answer(request).await?;
++            let status = response.status().as_u16();
++            Ok((status, read(response.into_body()).await?))
++        };
++        let (status, body) = tokio::time::timeout(TIMEOUT, exchange)
++            .await
++            .map_err(|_| CallError::Timeout)??;
++        match status {
++            200..=299 => Ok(body),
++            _ => Err(refused(status, &body)),
++        }
++    }
++
++    fn request(
++        &self,
++        method: Method,
++        path: &str,
++        credential: Option<&Credential>,
++        body: Option<(&'static str, Vec<u8>)>,
++    ) -> Result<Request<Full<Bytes>>, CallError> {
+         let mut request = Request::builder()
+             .method(method)
+             .uri(self.url.join(path))
+             .header(USER_AGENT, self.user_agent.clone())
+             .header(ACCEPT, "application/json");
+         if let Some(credential) = credential {
+             let mut value = HeaderValue::from_str(&format!("Bearer {}", credential.secret()))
+                 .map_err(|_| CallError::Transport("the token can't be sent".to_owned()))?;
+             value.set_sensitive(true);
+             request = request.header(AUTHORIZATION, value);
+         }
+         let (content_type, bytes) = match body {
+             Some((content_type, bytes)) => (Some(content_type), bytes),
+             None => (None, Vec::new()),
+         };
+         if let Some(content_type) = content_type {
+             request = request.header(CONTENT_TYPE, content_type);
+         }
+-        let request = request
++        request
+             .body(Full::new(Bytes::from(bytes)))
+-            .map_err(|_| CallError::Transport("the request can't be made".to_owned()))?;
++            .map_err(|_| CallError::Transport("the request can't be made".to_owned()))
++    }
+ 
+-        let exchange = async {
+-            let response = self
+-                .client
+-                .request(request)
+-                .await
+-                .map_err(|e| CallError::Transport(describe(&e)))?;
+-            let status = response.status().as_u16();
+-            let mut body = response.into_body();
+-            let mut read = Vec::new();
+-            while let Some(frame) = body.frame().await {
+-                let frame = frame.map_err(|e| CallError::Transport(describe(&e)))?;
+-                if let Ok(chunk) = frame.into_data() {
+-                    if read.len() + chunk.len() > LIMIT {
+-                        return Err(CallError::TooLarge);
+-                    }
+-                    read.extend_from_slice(&chunk);
+-                }
+-            }
+-            Ok((status, read))
+-        };
+-        let (status, body) = tokio::time::timeout(TIMEOUT, exchange)
++    async fn answer(&self, request: Request<Full<Bytes>>) -> Result<Response<Incoming>, CallError> {
++        self.client
++            .request(request)
+             .await
+-            .map_err(|_| CallError::Timeout)??;
+-        match status {
+-            200..=299 => Ok(body),
+-            300..=399 => Err(CallError::Redirect(status)),
+-            _ => Err(api_error(status, &body)),
++            .map_err(|e| CallError::Transport(describe(&e)))
++    }
++}
++
++/// A whole body, of at most [`LIMIT`] bytes.
++async fn read(mut body: Incoming) -> Result<Vec<u8>, CallError> {
++    let mut read = Vec::new();
++    while let Some(frame) = body.frame().await {
++        let frame = frame.map_err(|e| CallError::Transport(describe(&e)))?;
++        if let Ok(chunk) = frame.into_data() {
++            if read.len() + chunk.len() > LIMIT {
++                return Err(CallError::TooLarge);
++            }
++            read.extend_from_slice(&chunk);
+         }
+     }
++    Ok(read)
++}
++
++/// An answer whose status isn't a success.
++fn refused(status: u16, body: &[u8]) -> CallError {
++    match status {
++        300..=399 => CallError::Redirect(status),
++        _ => api_error(status, body),
++    }
+ }
+ 
+ fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, CallError> {
+     let body: &[u8] = if body.is_empty() { b"null" } else { body };
+     serde_json::from_slice(body).map_err(|e| CallError::Decode(e.to_string()))
+ }
+ 
+ /// Sekisho's error code and message, when the answer carries them.
+ fn api_error(status: u16, body: &[u8]) -> CallError {
+     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+diff --git a/crates/sekisho-core/src/audit.rs b/crates/sekisho-core/src/audit.rs
+index a29838d..e0d8faf 100644
+--- a/crates/sekisho-core/src/audit.rs
++++ b/crates/sekisho-core/src/audit.rs
+@@ -373,23 +373,27 @@ impl AuditEvent {
+             .as_deref()
+             .map(|ua| cut(ua, USER_AGENT_MAX).to_owned());
+         self.request_id = context
+             .request_id
+             .as_deref()
+             .map(|id| cut(id, ID_MAX).to_owned());
+         self
+     }
+ 
+     /// Whether the writer may fold this event into an identical one that came
+-    /// moments before (D359): a refusal, never a success.
++    /// moments before (D359): a refusal, and of what succeeds only an admin's
++    /// read of the audit, whose pages are one read.
+     pub fn collapses(&self) -> bool {
+-        self.outcome != Outcome::Success && COLLAPSING.contains(&self.name)
++        match self.outcome {
++            Outcome::Success => self.name == "audit.viewed",
++            Outcome::Failure | Outcome::Unknown => COLLAPSING.contains(&self.name),
++        }
+     }
+ }
+ 
+ /// Who is acting, for what the store records in the change's own transaction
+ /// (D358). The actor is a verified person or agent, `anonymous`, or `system`;
+ /// the address and the User-Agent are the connection's (D277), never a field
+ /// the client wrote.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct AuditContext {
+     pub actor: Actor,
+diff --git a/crates/sekisho-e2e/src/lib.rs b/crates/sekisho-e2e/src/lib.rs
+index 254dd2d..8ae347d 100644
+--- a/crates/sekisho-e2e/src/lib.rs
++++ b/crates/sekisho-e2e/src/lib.rs
+@@ -411,22 +411,22 @@ pub fn compose_output(args: &[&str]) -> String {
+         .output()
+         .expect("docker");
+     assert!(
+         out.status.success(),
+         "docker compose {args:?}: {}",
+         String::from_utf8_lossy(&out.stderr)
+     );
+     String::from_utf8_lossy(&out.stdout).into_owned()
+ }
+ 
+-/// The audit records whose `column` is `of`, as JSON rows. Nothing reads them
+-/// through the API yet, so this reads the database.
++/// The audit records whose `column` is `of`, as JSON rows, straight from the
++/// database: all that a row holds, and as soon as it is there.
+ pub fn audit_rows(column: &str, of: &str) -> Vec<Value> {
+     rows("audit_events", column, of)
+ }
+ 
+ /// The model calls recorded in `env`, oldest first, once there are `n`: a
+ /// call is recorded a moment after its answer, and an estimate a few seconds
+ /// after.
+ pub async fn wait_model_calls(env: &str, n: usize) -> Vec<Value> {
+     let started = Instant::now();
+     loop {
+diff --git a/crates/sekisho-server/Cargo.toml b/crates/sekisho-server/Cargo.toml
+index c3fd1fb..53e99e2 100644
+--- a/crates/sekisho-server/Cargo.toml
++++ b/crates/sekisho-server/Cargo.toml
+@@ -33,27 +33,28 @@ sekisho-catalog = { workspace = true }
+ sekisho-cli = { workspace = true }
+ sekisho-core = { workspace = true }
+ sekisho-gateway = { workspace = true }
+ sekisho-hooks = { workspace = true }
+ sekisho-mcp = { workspace = true }
+ sekisho-outbound = { workspace = true }
+ sekisho-proto = { workspace = true }
+ sekisho-store = { workspace = true }
+ serde = { workspace = true }
+ serde_json = { workspace = true }
++sha2 = { workspace = true }
+ tempfile = { workspace = true }
+ thiserror = { workspace = true }
+ time = { workspace = true, features = ["serde", "formatting", "parsing"] }
+ tokio = { workspace = true, features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+ tokio-stream = { workspace = true, features = ["net"] }
+ tonic = { workspace = true }
+ tracing = { workspace = true }
+ tracing-subscriber = { workspace = true }
+ url = { workspace = true }
+ uuid = { workspace = true, features = ["serde", "v4"] }
+ 
+ [dev-dependencies]
+ reqwest = { workspace = true, features = ["form", "json"] }
+ sekisho-testkit = { workspace = true }
+-sha2 = { workspace = true }
+ sqlx = { workspace = true }
++time = { workspace = true, features = ["macros"] }
+ tokio = { workspace = true, features = ["test-util"] }
+diff --git a/crates/sekisho-server/src/api/audit.rs b/crates/sekisho-server/src/api/audit.rs
+new file mode 100644
+index 0000000..00472d8
+--- /dev/null
++++ b/crates/sekisho-server/src/api/audit.rs
+@@ -0,0 +1,971 @@
++//! Reading the audit records (D360, D361, D381): what may be asked for, who
++//! gets what, and the pages. An answer in NDJSON or CSV is
++//! [`audit_export`](super::audit_export)'s.
++//!
++//! Records have the field names of [`semconv`](sekisho_core::semconv), the
++//! same here and in both exports: OpenTelemetry's where it has one, and not
++//! the rest of the API's snake_case.
++//!
++//! **Two orders.** A browse goes back from now by when things happened. A pull
++//! goes on from a time by when they were recorded, which is how to get each
++//! record once. The cursor holds the window, so that a page asked for a minute
++//! later is of the same one. It isn't signed: who may read what is worked out
++//! again for each request, whatever the cursor or the filter says.
++//!
++//! **Each admin's read leaves `audit.viewed`**, but one of their own records.
++
++use std::collections::BTreeMap;
++
++use axum::extract::{Path, RawQuery, State};
++use axum::http::HeaderMap;
++use axum::http::header::ACCEPT;
++use axum::response::{IntoResponse, Response};
++use axum::{Extension, Json};
++use base64::Engine;
++use base64::engine::general_purpose::URL_SAFE_NO_PAD;
++use sekisho_core::audit::{AuditContext, EVENTS, Outcome, REASONS};
++use sekisho_core::coding_tool::ToolName;
++use sekisho_core::money::MicroUsd;
++use sekisho_core::semconv::{SCHEMA_VERSION, field_name};
++use sekisho_store::audit::query::{
++    AuditFilter, AuditPosition, AuditQuery, AuditReader, AuditRecord, AuditSource, Cell,
++    EnvironmentFilter, EventFilter, RecordKind,
++};
++use serde::{Deserialize, Serialize};
++use serde_json::{Map, Value, json};
++use sha2::{Digest, Sha256};
++use time::format_description::well_known::Rfc3339;
++use time::{Duration, OffsetDateTime, UtcOffset};
++use uuid::Uuid;
++
++use super::audit_export::{Export, Format};
++use super::{ApiError, Fields};
++use crate::app::AppState;
++use crate::auth::Caller;
++
++/// The most of a parameter's value.
++const VALUE_MAX: usize = 256;
++/// The most of a cursor, which is far shorter.
++const CURSOR_MAX: usize = 1024;
++/// The most records of a page, and how many without a `limit`.
++const LIMIT_MAX: usize = 1000;
++const LIMIT_DEFAULT: usize = 100;
++/// What a browse covers when it doesn't say.
++const BROWSED: Duration = Duration::DAY;
++/// The most an export covers.
++const EXPORTED_MAX: Duration = Duration::days(31);
++
++/// The filters, and which records have what each is about: events, and calls
++/// of MCP servers, of agents and of models.
++const FILTERS: [(&str, [bool; 4]); 14] = [
++    ("actor", [true; 4]),
++    ("on_behalf_of", [true; 4]),
++    ("environment", [true; 4]),
++    ("credential", [true; 4]),
++    ("request_id", [true; 4]),
++    ("coding_tool", [true; 4]),
++    ("event", [true, false, false, false]),
++    ("reason", [true, false, false, false]),
++    ("key", [true, false, false, false]),
++    ("outcome", [true, true, true, false]),
++    ("target", [true, true, true, false]),
++    ("tool", [false, true, false, false]),
++    ("model", [false, false, false, true]),
++    ("kind", [false, true, true, true]),
++];
++
++/// The parameters that aren't filters.
++const OTHERS: [&str; 6] = ["order", "from", "to", "limit", "cursor", "format"];
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Route {
++    Events,
++    Calls,
++}
++
++impl Route {
++    fn as_str(self) -> &'static str {
++        match self {
++            Self::Events => "events",
++            Self::Calls => "calls",
++        }
++    }
++
++    fn path(self) -> &'static str {
++        match self {
++            Self::Events => "/api/v1/audit/events",
++            Self::Calls => "/api/v1/audit/calls",
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Order {
++    /// By when it happened, newest first: a browse.
++    Occurred,
++    /// By when it was recorded, oldest first: a pull.
++    Recorded,
++}
++
++impl Order {
++    fn as_str(self) -> &'static str {
++        match self {
++            Self::Occurred => "occurred",
++            Self::Recorded => "recorded",
++        }
++    }
++}
++
++/// `GET /api/v1/audit/events`.
++pub(super) async fn events(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    ctx: AuditContext,
++    headers: HeaderMap,
++    RawQuery(query): RawQuery,
++) -> Result<Response, ApiError> {
++    read(state, caller, ctx, Route::Events, query, &headers).await
++}
++
++/// `GET /api/v1/audit/calls`.
++pub(super) async fn calls(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    ctx: AuditContext,
++    headers: HeaderMap,
++    RawQuery(query): RawQuery,
++) -> Result<Response, ApiError> {
++    read(state, caller, ctx, Route::Calls, query, &headers).await
++}
++
++/// `GET /api/v1/audit/calls/{request_id}`: what one request left.
++pub(super) async fn request(
++    State(state): State<AppState>,
++    Extension(caller): Extension<Caller>,
++    ctx: AuditContext,
++    Path(request_id): Path<String>,
++    RawQuery(query): RawQuery,
++) -> Result<Json<Value>, ApiError> {
++    if let Some((name, _)) = pairs(query.as_deref()).next() {
++        return Err(unknown(&name));
++    }
++    value_allowed("request_id", &request_id)?;
++    let found = state
++        .store()
++        .audit_of_request(&request_id, reader(&caller))
++        .await?;
++    if found.calls.is_empty() && found.events.is_empty() {
++        return Err(ApiError::NotFound);
++    }
++    if caller.admin {
++        let route = format!("{}/{{request_id}}", Route::Calls.path());
++        viewed(
++            &state,
++            &ctx,
++            json!({ "route": route, "request_id": request_id }),
++        );
++    }
++    let calls = objects(AuditSource::Calls(None), &found.calls);
++    let events = objects(AuditSource::Events, &found.events);
++    Ok(Json(json!({ "calls": calls, "events": events })))
++}
++
++async fn read(
++    state: AppState,
++    caller: Caller,
++    ctx: AuditContext,
++    route: Route,
++    query: Option<String>,
++    headers: &HeaderMap,
++) -> Result<Response, ApiError> {
++    let asked = Asked::parse(route, query.as_deref(), headers)?;
++    let me = caller.user.id;
++    if !caller.admin && asked.names_other_than(me) {
++        // One answer for a person, an agent and nobody.
++        return Err(ApiError::Denied(
++            "only admins read other people's records: actor, on_behalf_of and \
++             target=person: take your own ID"
++                .to_owned(),
++        ));
++    }
++    let query = AuditQuery {
++        source: asked.source,
++        filter: asked.filter.clone(),
++        reader: reader(&caller),
++    };
++    let details = asked.details(route);
++    let window = match asked.page {
++        Page::Export { format, from, to } => {
++            let mark = state.store().audit_watermark().await?;
++            if to > mark.settled {
++                return Err(invalid("to", "must be 5 seconds past, or more"));
++            }
++            if mark.served.is_none_or(|served| served < to) {
++                return Err(ApiError::Unavailable(
++                    "records from before `to` are still being written; try again".to_owned(),
++                ));
++            }
++            let export = Export {
++                state,
++                caller,
++                ctx,
++                query,
++                format,
++                from,
++                to,
++                name: route.as_str(),
++                details,
++            };
++            return Ok(export.answer());
++        }
++        Page::Browse(window) | Page::Pull(window) => window,
++    };
++    let (mut records, next) = match asked.page {
++        Page::Pull(_) => {
++            // One at the start has the ID before every other.
++            let after = window.after.unwrap_or(AuditPosition {
++                at: window.from,
++                id: Uuid::nil(),
++            });
++            let records = state.store().pull_audit(&query, after, asked.limit).await?;
++            let last = records.last().map(|r| AuditPosition {
++                at: r.recorded_at,
++                id: r.id,
++            });
++            (records, Some(last.unwrap_or(after)))
++        }
++        _ => {
++            // One more than the page says whether there is another.
++            let to = window.to.unwrap_or(window.from);
++            let records = state
++                .store()
++                .browse_audit(&query, window.from, to, window.after, asked.limit + 1)
++                .await?;
++            let more = records.len() > asked.limit;
++            let last = records.get(asked.limit - 1).filter(|_| more);
++            let next = last.map(|r| AuditPosition {
++                at: r.occurred_at,
++                id: r.id,
++            });
++            (records, next)
++        }
++    };
++    records.truncate(asked.limit);
++    if caller.admin && !asked.is_about(me) {
++        viewed(&state, &ctx, details);
++    }
++    let next = next.map(|position| {
++        Cursor {
++            v: Cursor::VERSION,
++            route: route.as_str().to_owned(),
++            order: asked.order.as_str().to_owned(),
++            at: micros(position.at),
++            id: position.id,
++            from: micros(window.from),
++            to: window.to.map(micros),
++            filter: digest(&asked.given),
++        }
++        .to_text()
++    });
++    let records = objects(asked.source, &records);
++    Ok(Json(json!({ "records": records, "next_cursor": next })).into_response())
++}
++
++fn reader(caller: &Caller) -> AuditReader {
++    if caller.admin {
++        AuditReader::Everything
++    } else {
++        AuditReader::Person(caller.user.id)
++    }
++}
++
++/// An admin's read on the record. The people it is about aren't told, so it
++/// has no target (D381).
++fn viewed(state: &AppState, ctx: &AuditContext, details: Value) {
++    let now = OffsetDateTime::now_utc();
++    let event = ctx.event("audit.viewed", Outcome::Success, now);
++    state.audit().submit(event.with_details(details));
++}
++
++/// The part of the records that one page starts in.
++#[derive(Clone, Copy, Debug)]
++struct Window {
++    from: OffsetDateTime,
++    /// None in a pull, which has no end.
++    to: Option<OffsetDateTime>,
++    after: Option<AuditPosition>,
++}
++
++#[derive(Clone, Copy, Debug)]
++enum Page {
++    Browse(Window),
++    Pull(Window),
++    Export {
++        format: Format,
++        from: OffsetDateTime,
++        to: OffsetDateTime,
++    },
++}
++
++/// What a request asks for, once every parameter of it is one.
++struct Asked {
++    source: AuditSource,
++    filter: AuditFilter,
++    order: Order,
++    limit: usize,
++    page: Page,
++    /// The filters, as given.
++    given: BTreeMap<&'static str, String>,
++    /// `from` and `to`, as given.
++    times: BTreeMap<&'static str, String>,
++}
++
++impl Asked {
++    fn parse(route: Route, query: Option<&str>, headers: &HeaderMap) -> Result<Self, ApiError> {
++        let mut given = parameters(route, query)?;
++        let mut others = BTreeMap::new();
++        for name in OTHERS {
++            if let Some(value) = given.remove(name) {
++                others.insert(name, value);
++            }
++        }
++        let mut fields = Fields::default();
++        let source = source(route, &given)?;
++        let filter = filter(source, &given, &mut fields)?;
++        let order = match others.get("order").map(String::as_str) {
++            None | Some("occurred") => Order::Occurred,
++            Some("recorded") => Order::Recorded,
++            Some(_) => {
++                fields.push("order", "must be occurred or recorded");
++                Order::Occurred
++            }
++        };
++        let format = match others.get("format") {
++            Some(name) => Format::parse(name).or_else(|| {
++                fields.push("format", "must be ndjson or csv");
++                None
++            }),
++            None => accepted(headers),
++        };
++        let limit = match others.get("limit") {
++            Some(text) => limit(text, &mut fields)?,
++            None => LIMIT_DEFAULT,
++        };
++        let from = others.get("from").map(|t| moment("from", t)).transpose()?;
++        let to = others.get("to").map(|t| moment("to", t)).transpose()?;
++        fields.finish()?;
++        let page = if let Some(format) = format {
++            for name in ["order", "cursor", "limit"] {
++                if others.contains_key(name) {
++                    return Err(bad(format!("`{name}` doesn't go with an export")));
++                }
++            }
++            let (Some(from), Some(to)) = (from, to) else {
++                let missing = if from.is_none() { "from" } else { "to" };
++                return Err(bad(format!("an export needs `{missing}`")));
++            };
++            check_window(from, to, "to")?;
++            if to - from > EXPORTED_MAX {
++                return Err(invalid("to", "must be at most 31 days after from"));
++            }
++            Page::Export { format, from, to }
++        } else {
++            let cursor = match others.get("cursor") {
++                Some(text) => Some(Cursor::read(text, route, order, &given, from, to)?),
++                None => None,
++            };
++            match (order, cursor) {
++                (Order::Recorded, _) if to.is_some() => {
++                    return Err(bad("`to` doesn't go with order=recorded".to_owned()));
++                }
++                (Order::Recorded, Some(window)) => Page::Pull(window),
++                (Order::Recorded, None) => Page::Pull(Window {
++                    from: from.ok_or_else(|| {
++                        bad("order=recorded needs `from` or a `cursor`".to_owned())
++                    })?,
++                    to: None,
++                    after: None,
++                }),
++                (Order::Occurred, Some(window)) => Page::Browse(window),
++                (Order::Occurred, None) => Page::Browse(browsed(from, to)?),
++            }
++        };
++        others.retain(|name, _| matches!(*name, "from" | "to"));
++        Ok(Self {
++            source,
++            filter,
++            order,
++            limit,
++            page,
++            given,
++            times: others,
++        })
++    }
++
++    /// Whether a filter names a person, an agent or nobody but `me`.
++    fn names_other_than(&self, me: Uuid) -> bool {
++        self.people().any(|id| id != me)
++    }
++
++    /// Whether a filter leaves only records of `me`.
++    fn is_about(&self, me: Uuid) -> bool {
++        self.people().any(|id| id == me)
++    }
++
++    fn people(&self) -> impl Iterator<Item = Uuid> {
++        let target = self.filter.target.as_ref();
++        let target = target
++            .filter(|(kind, _)| kind == "person")
++            .and_then(|(_, id)| id.parse().ok());
++        [self.filter.actor, self.filter.on_behalf_of, target]
++            .into_iter()
++            .flatten()
++    }
++
++    /// What is recorded of the read. An export's order is the pull's, always.
++    fn details(&self, route: Route) -> Value {
++        let filter: BTreeMap<_, _> = self.given.iter().chain(&self.times).collect();
++        let mut details = json!({ "route": route.path(), "filter": filter });
++        if let Some(kind) = self.given.get("kind") {
++            details["kind"] = json!(kind);
++        }
++        if !matches!(self.page, Page::Export { .. }) {
++            details["order"] = json!(self.order.as_str());
++        }
++        details
++    }
++}
++
++fn bad(message: String) -> ApiError {
++    ApiError::BadRequest(message)
++}
++
++fn invalid(field: &str, message: &str) -> ApiError {
++    let mut fields = Fields::default();
++    fields.push(field, message);
++    fields.fail()
++}
++
++fn unknown(name: &str) -> ApiError {
++    let short: String = name.chars().take(64).collect();
++    bad(format!("unknown parameter `{}`", short.escape_debug()))
++}
++
++fn pairs(query: Option<&str>) -> impl Iterator<Item = (String, String)> {
++    url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()).into_owned()
++}
++
++/// The parameters given, each known, once, and with a value that can be one.
++fn parameters(
++    route: Route,
++    query: Option<&str>,
++) -> Result<BTreeMap<&'static str, String>, ApiError> {
++    let mut given = BTreeMap::new();
++    for (name, value) in pairs(query) {
++        let filter = FILTERS.iter().find(|(known, _)| *known == name);
++        let known = match filter {
++            Some((known, [true, ..])) if route == Route::Events => *known,
++            Some((known, [_, calls @ ..])) if route == Route::Calls && calls.contains(&true) => {
++                *known
++            }
++            Some((known, _)) => {
++                return Err(bad(format!(
++                    "`{known}` isn't recorded for {}",
++                    route.as_str()
++                )));
++            }
++            None => OTHERS
++                .into_iter()
++                .find(|known| *known == name)
++                .ok_or_else(|| unknown(&name))?,
++        };
++        if known == "cursor" && !value.is_empty() {
++            if value.len() > CURSOR_MAX {
++                return Err(ApiError::InvalidCursor);
++            }
++        } else {
++            value_allowed(known, &value)?;
++        }
++        if given.insert(known, value).is_some() {
++            return Err(bad(format!("`{known}` is given twice")));
++        }
++    }
++    Ok(given)
++}
++
++fn value_allowed(name: &str, value: &str) -> Result<(), ApiError> {
++    if value.is_empty() {
++        return Err(bad(format!("`{name}` is empty")));
++    }
++    if value.len() > VALUE_MAX {
++        return Err(bad(format!("`{name}` is over {VALUE_MAX} bytes")));
++    }
++    if value.chars().any(char::is_control) {
++        return Err(bad(format!("`{name}` has a control character")));
++    }
++    Ok(())
++}
++
++/// Which records are read, once every filter is one they have.
++fn source(route: Route, given: &BTreeMap<&str, String>) -> Result<AuditSource, ApiError> {
++    if route == Route::Events {
++        return Ok(AuditSource::Events);
++    }
++    let kind = match given.get("kind") {
++        Some(name) => Some(
++            RecordKind::parse(name)
++                .ok_or_else(|| invalid("kind", "must be model, mcp or agent"))?,
++        ),
++        None => None,
++    };
++    for (name, [_, mcp, agent, model]) in FILTERS {
++        let Some(value) = given.get(name) else {
++            continue;
++        };
++        // A model call records a key's ID, and never a session's or a
++        // token's.
++        let model = model && !(name == "credential" && uuid(value).is_some());
++        let has = match kind {
++            None => mcp && agent && model,
++            Some(RecordKind::Mcp) => mcp,
++            Some(RecordKind::Agent) => agent,
++            Some(RecordKind::Model) => model,
++        };
++        if has {
++            continue;
++        }
++        if let Some(kind) = kind {
++            let kind = kind.as_str();
++            let what = if name == "credential" {
++                "`credential` takes a key's ID"
++            } else {
++                &format!("`{name}` isn't recorded")
++            };
++            return Err(bad(format!("{what} with kind={kind}")));
++        }
++        let add: Vec<&str> = [
++            (mcp, "kind=mcp"),
++            (agent, "kind=agent"),
++            (model, "kind=model"),
++        ]
++        .into_iter()
++        .filter_map(|(has, kind)| has.then_some(kind))
++        .collect();
++        return Err(bad(format!(
++            "`{name}` isn't recorded for every call: add {}",
++            add.join(" or ")
++        )));
++    }
++    Ok(AuditSource::Calls(kind))
++}
++
++/// An ID as Sekisho writes one, in either case.
++fn uuid(text: &str) -> Option<Uuid> {
++    (text.len() == 36).then(|| text.parse().ok()).flatten()
++}
++
++fn person(name: &str, text: &str) -> Result<Uuid, ApiError> {
++    uuid(text).ok_or_else(|| bad(format!("`{name}` must be a UUID")))
++}
++
++fn filter(
++    source: AuditSource,
++    given: &BTreeMap<&'static str, String>,
++    fields: &mut Fields,
++) -> Result<AuditFilter, ApiError> {
++    let mut filter = AuditFilter::default();
++    for (name, value) in given {
++        let text = value.clone();
++        match *name {
++            "actor" => filter.actor = Some(person(name, value)?),
++            "on_behalf_of" => filter.on_behalf_of = Some(person(name, value)?),
++            "environment" => {
++                filter.environment = Some(match uuid(value) {
++                    Some(id) => EnvironmentFilter::Id(id),
++                    None => EnvironmentFilter::Name(text),
++                });
++            }
++            "credential" => filter.credential = Some(text),
++            "request_id" => filter.request_id = Some(text),
++            "coding_tool" => {
++                filter.coding_tool = ToolName::parse(value);
++                if filter.coding_tool.is_none() {
++                    fields.push(*name, "isn't a coding tool's name, such as claude-code");
++                }
++            }
++            "event" => {
++                let known = if value.ends_with('.') {
++                    filter.event = Some(EventFilter::Prefix(text));
++                    EVENTS.iter().any(|event| event.starts_with(value.as_str()))
++                } else {
++                    filter.event = Some(EventFilter::Name(text));
++                    EVENTS.contains(&value.as_str())
++                };
++                if !known {
++                    fields.push(*name, "isn't an event, or the start of one up to a dot");
++                }
++            }
++            "reason" => {
++                if !REASONS.contains(&value.as_str()) {
++                    fields.push(*name, "isn't a reason");
++                }
++                filter.reason = Some(text);
++            }
++            "key" => filter.key = Some(text),
++            "outcome" => {
++                let all = [Outcome::Success, Outcome::Failure, Outcome::Unknown];
++                filter.outcome = all.into_iter().find(|o| o.as_str() == value);
++                if filter.outcome.is_none() {
++                    fields.push(*name, "must be success, failure or unknown");
++                }
++            }
++            "target" => {
++                let parts = value.split_once(':');
++                let Some((kind, id)) =
++                    parts.filter(|(kind, id)| !kind.is_empty() && !id.is_empty())
++                else {
++                    return Err(bad("`target` must be <kind>:<id>".to_owned()));
++                };
++                let id = if kind == "person" {
++                    let id = uuid(id)
++                        .ok_or_else(|| bad("`target=person:` must have a UUID".to_owned()))?;
++                    id.to_string()
++                } else {
++                    id.to_owned()
++                };
++                filter.target = Some((kind.to_owned(), id));
++            }
++            "tool" => filter.tool = Some(text),
++            "model" => filter.model = Some(text),
++            // In `source`.
++            "kind" => debug_assert!(matches!(source, AuditSource::Calls(Some(_)))),
++            other => unreachable!("no filter {other}"),
++        }
++    }
++    Ok(filter)
++}
++
++fn limit(text: &str, fields: &mut Fields) -> Result<usize, ApiError> {
++    if !text.bytes().all(|b| b.is_ascii_digit()) {
++        return Err(bad("`limit` must be a whole number".to_owned()));
++    }
++    let limit = text.parse().unwrap_or(usize::MAX);
++    if !(1..=LIMIT_MAX).contains(&limit) {
++        fields.push("limit", "must be from 1 to 1000");
++    }
++    Ok(limit)
++}
++
++/// The first type the request accepts, when an export has it.
++fn accepted(headers: &HeaderMap) -> Option<Format> {
++    let first = headers.get(ACCEPT)?.to_str().ok()?.split(',').next()?;
++    let media = first.split(';').next()?.trim();
++    [Format::Ndjson, Format::Csv]
++        .into_iter()
++        .find(|format| media.eq_ignore_ascii_case(format.media_type()))
++}
++
++/// A time as given, in the microseconds the records have.
++fn moment(name: &str, text: &str) -> Result<OffsetDateTime, ApiError> {
++    OffsetDateTime::parse(text, &Rfc3339)
++        .ok()
++        .and_then(|at| from_micros(micros(at)))
++        .ok_or_else(|| {
++            bad(format!(
++                "`{name}` must be an RFC 3339 time with an offset, such as \
++                 2026-01-31T09:00:00Z (write a `+` as %2B)"
++            ))
++        })
++}
++
++fn micros(at: OffsetDateTime) -> i64 {
++    // Years 0 to 9999 fit many times over.
++    i64::try_from(at.unix_timestamp_nanos().div_euclid(1000)).unwrap_or(i64::MAX)
++}
++
++/// The time of `micros`, if it is in the years RFC 3339 can write.
++fn from_micros(micros: i64) -> Option<OffsetDateTime> {
++    let at = OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1000).ok()?;
++    (0..=9999).contains(&at.year()).then_some(at)
++}
++
++fn check_window(from: OffsetDateTime, to: OffsetDateTime, field: &str) -> Result<(), ApiError> {
++    if from < to {
++        return Ok(());
++    }
++    Err(match field {
++        "to" => invalid("to", "must be after from"),
++        _ => invalid("from", "must be in the past"),
++    })
++}
++
++/// What a browse covers: a day, unless both its ends are given.
++fn browsed(from: Option<OffsetDateTime>, to: Option<OffsetDateTime>) -> Result<Window, ApiError> {
++    let blamed = if to.is_some() { "to" } else { "from" };
++    let now = OffsetDateTime::now_utc();
++    let to = to.unwrap_or_else(|| from_micros(micros(now)).unwrap_or(now));
++    let from = match from {
++        Some(from) => from,
++        None => to
++            .checked_sub(BROWSED)
++            .filter(|from| from.year() >= 0)
++            .ok_or_else(|| invalid("to", "is too long ago"))?,
++    };
++    check_window(from, to, blamed)?;
++    Ok(Window {
++        from,
++        to: Some(to),
++        after: None,
++    })
++}
++
++/// Where the next page goes on, and of which query.
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Cursor {
++    v: u8,
++    route: String,
++    order: String,
++    /// The last record's time by the order, in microseconds since 1970, as
++    /// the window's.
++    at: i64,
++    id: Uuid,
++    from: i64,
++    to: Option<i64>,
++    /// [`digest`] of the filters.
++    filter: String,
++}
++
++impl Cursor {
++    const VERSION: u8 = 1;
++
++    fn to_text(&self) -> String {
++        let json = serde_json::to_vec(self).expect("a cursor serializes");
++        URL_SAFE_NO_PAD.encode(json)
++    }
++
++    /// The window and place a cursor holds, if it is of this very query.
++    fn read(
++        text: &str,
++        route: Route,
++        order: Order,
++        given: &BTreeMap<&'static str, String>,
++        from: Option<OffsetDateTime>,
++        to: Option<OffsetDateTime>,
++    ) -> Result<Window, ApiError> {
++        let read = || {
++            let json = URL_SAFE_NO_PAD.decode(text).ok()?;
++            let cursor: Self = serde_json::from_slice(&json).ok()?;
++            let own = cursor.v == Self::VERSION
++                && cursor.route == route.as_str()
++                && cursor.order == order.as_str()
++                && cursor.filter == digest(given)
++                && cursor.to.is_some() == (order == Order::Occurred)
++                && from.is_none_or(|from| micros(from) == cursor.from)
++                // A pull has no `to`, which is said by the caller.
++                && (to.is_none() || cursor.to.is_none() || to.map(micros) == cursor.to);
++            if !own {
++                return None;
++            }
++            Some(Window {
++                from: from_micros(cursor.from)?,
++                to: match cursor.to {
++                    Some(to) => Some(from_micros(to)?),
++                    None => None,
++                },
++                after: Some(AuditPosition {
++                    at: from_micros(cursor.at)?,
++                    id: cursor.id,
++                }),
++            })
++        };
++        read().ok_or(ApiError::InvalidCursor)
++    }
++}
++
++/// The SHA-256, in hex, of the filters as given: by name, a line each.
++fn digest(given: &BTreeMap<&'static str, String>) -> String {
++    let mut hash = Sha256::new();
++    for (name, value) in given {
++        hash.update(format!("{name}={value}\n"));
++    }
++    hex(&hash.finalize())
++}
++
++pub(super) fn hex(bytes: &[u8]) -> String {
++    bytes.iter().map(|b| format!("{b:02x}")).collect()
++}
++
++/// The columns of a source's records and the field names they are answered
++/// under, in the CSV's order.
++pub(super) fn fields_of(source: AuditSource) -> Vec<(&'static str, &'static str)> {
++    source
++        .columns()
++        .into_iter()
++        .chain(["schema_version"])
++        .map(|column| (column, field_name(column)))
++        .collect()
++}
++
++fn objects(source: AuditSource, records: &[AuditRecord]) -> Vec<Value> {
++    let fields = fields_of(source);
++    records
++        .iter()
++        .map(|record| Value::Object(object(&fields, record)))
++        .collect()
++}
++
++/// A record in JSON, without what it doesn't have.
++pub(super) fn object(
++    fields: &[(&'static str, &'static str)],
++    record: &AuditRecord,
++) -> Map<String, Value> {
++    fields
++        .iter()
++        .map(|(column, field)| (*field, value(record, column)))
++        .filter(|(_, value)| !value.is_null())
++        .map(|(field, value)| (field.to_owned(), value))
++        .collect()
++}
++
++/// A column's value as it is answered; null when the record hasn't got it.
++pub(super) fn value(record: &AuditRecord, column: &str) -> Value {
++    let cell = record.cell(column);
++    match (column, cell) {
++        // The names are made now, by the mapping of this version.
++        ("schema_version", _) => json!(SCHEMA_VERSION),
++        ("kind", _) => json!(record.kind.map(RecordKind::as_str)),
++        // OpenTelemetry's count has the cached tokens in it.
++        ("input_tokens", _) => {
++            let parts = ["input_tokens", "cache_read_tokens", "cache_write_tokens"];
++            let counts = parts.map(|part| match record.cell(part) {
++                Cell::Int(n) => Some(*n),
++                _ => None,
++            });
++            let sum = counts
++                .iter()
++                .flatten()
++                .fold(0i64, |a, b| a.saturating_add(*b));
++            json!(counts.iter().any(Option::is_some).then_some(sum))
++        }
++        (_, Cell::Int(micro)) if column.starts_with("cost_") => {
++            json!(MicroUsd(*micro).to_usd_string())
++        }
++        (_, Cell::Null) => Value::Null,
++        (_, Cell::Text(text)) => json!(text),
++        (_, Cell::Int(n)) => json!(n),
++        (_, Cell::Bool(b)) => json!(b),
++        (_, Cell::Time(at)) => json!(stamp(*at)),
++        (_, Cell::Bytes(bytes)) => json!(hex(bytes)),
++        (_, Cell::Json(value)) => value.clone(),
++    }
++}
++
++/// RFC 3339 in UTC, always with six decimals.
++fn stamp(at: OffsetDateTime) -> String {
++    let at = at.to_offset(UtcOffset::UTC);
++    format!(
++        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}Z",
++        at.year(),
++        u8::from(at.month()),
++        at.day(),
++        at.hour(),
++        at.minute(),
++        at.second(),
++        at.microsecond()
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use time::macros::datetime;
++
++    use super::*;
++
++    fn given(filters: &[(&'static str, &str)]) -> BTreeMap<&'static str, String> {
++        let owned = filters
++            .iter()
++            .map(|(name, value)| (*name, (*value).to_owned()));
++        owned.collect()
++    }
++
++    #[test]
++    fn a_cursor_reads_back() {
++        let filters = given(&[("event", "key."), ("actor", "a")]);
++        let cursor = Cursor {
++            v: 1,
++            route: "events".into(),
++            order: "occurred".into(),
++            at: micros(datetime!(2026-12-26 09:00:00.000001 UTC)),
++            id: Uuid::from_u128(9),
++            from: micros(datetime!(2026-12-26 00:00 UTC)),
++            to: Some(micros(datetime!(2026-12-27 00:00 UTC))),
++            filter: digest(&filters),
++        };
++        let text = cursor.to_text();
++        assert!(!text.contains('='), "{text}");
++        let read = |route, order, filters| Cursor::read(&text, route, order, filters, None, None);
++        let window = read(Route::Events, Order::Occurred, &filters).unwrap();
++        assert_eq!(window.from, datetime!(2026-12-26 00:00 UTC));
++        assert_eq!(window.to, Some(datetime!(2026-12-27 00:00 UTC)));
++        let after = window.after.unwrap();
++        assert_eq!(after.at, datetime!(2026-12-26 09:00:00.000001 UTC));
++        assert_eq!(after.id, Uuid::from_u128(9));
++        for (route, order, filters) in [
++            (Route::Calls, Order::Occurred, &filters),
++            (Route::Events, Order::Recorded, &filters),
++            (Route::Events, Order::Occurred, &given(&[("event", "key.")])),
++        ] {
++            let read = read(route, order, filters);
++            assert!(matches!(read, Err(ApiError::InvalidCursor)));
++        }
++    }
++
++    /// The hash is of `name=value` lines, by name, so another version of
++    /// Sekisho finds the same.
++    #[test]
++    fn a_filters_hash_is_of_its_lines() {
++        let filters = given(&[("event", "key."), ("actor", "a")]);
++        let lines = Sha256::digest("actor=a\nevent=key.\n");
++        assert_eq!(digest(&filters), hex(&lines));
++        assert_eq!(digest(&given(&[])), hex(&Sha256::digest("")));
++    }
++
++    #[test]
++    fn times_before_1970_round_down() {
++        let at = datetime!(1969-12-31 23:59:59.999999500 UTC);
++        assert_eq!(micros(at), -1);
++        assert_eq!(
++            from_micros(-1),
++            Some(datetime!(1969-12-31 23:59:59.999999 UTC))
++        );
++        assert_eq!(from_micros(i64::MAX), None);
++        assert_eq!(from_micros(i64::MIN), None);
++    }
++
++    #[test]
++    fn times_have_six_decimals() {
++        let at = datetime!(2026-01-02 03:04:05 +01:00);
++        assert_eq!(stamp(at), "2026-01-02T02:04:05.000000Z");
++        let at = datetime!(2026-01-02 03:04:05.000120 UTC);
++        assert_eq!(stamp(at), "2026-01-02T03:04:05.000120Z");
++    }
++
++    #[test]
++    fn only_the_first_type_accepted_makes_an_export() {
++        for (accept, format) in [
++            ("text/csv", Some(Format::Csv)),
++            ("Text/CSV; header=present, */*;q=0.1", Some(Format::Csv)),
++            ("application/x-ndjson", Some(Format::Ndjson)),
++            ("application/json, text/csv", None),
++            ("*/*", None),
++            ("text/*", None),
++            ("", None),
++        ] {
++            let mut headers = HeaderMap::new();
++            headers.insert(ACCEPT, accept.parse().unwrap());
++            assert_eq!(accepted(&headers), format, "{accept}");
++        }
++        assert_eq!(accepted(&HeaderMap::new()), None);
++    }
++}
+diff --git a/crates/sekisho-server/src/api/audit_export.rs b/crates/sekisho-server/src/api/audit_export.rs
+new file mode 100644
+index 0000000..ee1b602
+--- /dev/null
++++ b/crates/sekisho-server/src/api/audit_export.rs
+@@ -0,0 +1,424 @@
++//! An export of the audit: every record of a window, as NDJSON or CSV.
++//!
++//! A task reads the records page by page and hands the bytes to the answer's
++//! body through a channel of one, so it goes no faster than the client reads,
++//! and it holds no connection of the database's while it waits.
++//!
++//! **A cut export never looks whole.** The body ends well only at the word of
++//! the task ([`Part::End`]); a channel that closes without it is an error, and
++//! the client's connection is cut.
++//!
++//! **Each export leaves one `audit.exported`**, written when the task ends,
++//! however it ends: with the SHA-256 of what the connection took, and whether
++//! that was all.
++
++use std::io;
++use std::pin::Pin;
++use std::task::{Context, Poll};
++use std::time::Duration;
++
++use axum::body::{Body, Bytes};
++use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
++use axum::response::{IntoResponse, Response};
++use sekisho_core::audit::{AuditContext, Outcome};
++use sekisho_store::audit::query::{AuditPosition, AuditQuery, AuditRecord, Cell};
++use serde_json::{Value, json};
++use sha2::{Digest, Sha256};
++use time::OffsetDateTime;
++use tokio::sync::mpsc;
++use tokio_stream::Stream;
++use uuid::Uuid;
++
++use super::audit::{fields_of, hex, object, value};
++use crate::app::{AppState, RunningExport};
++use crate::auth::{Caller, still_stands};
++
++/// How many records are read at a time.
++const PAGE: usize = 1000;
++/// About how much is handed over at a time. Small, so that a slow client
++/// still takes one in the time it has.
++const CHUNK: usize = 64 * 1024;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Format {
++    Ndjson,
++    Csv,
++}
++
++impl Format {
++    pub(super) fn parse(name: &str) -> Option<Self> {
++        [Self::Ndjson, Self::Csv]
++            .into_iter()
++            .find(|format| format.as_str() == name)
++    }
++
++    fn as_str(self) -> &'static str {
++        match self {
++            Self::Ndjson => "ndjson",
++            Self::Csv => "csv",
++        }
++    }
++
++    pub(super) fn media_type(self) -> &'static str {
++        match self {
++            Self::Ndjson => "application/x-ndjson",
++            Self::Csv => "text/csv",
++        }
++    }
++}
++
++/// An export that may begin.
++pub(super) struct Export {
++    pub state: AppState,
++    pub caller: Caller,
++    pub ctx: AuditContext,
++    pub query: AuditQuery,
++    pub format: Format,
++    pub from: OffsetDateTime,
++    pub to: OffsetDateTime,
++    /// The file's, after `sekisho-audit-`.
++    pub name: &'static str,
++    /// What was asked for, for the record.
++    pub details: Value,
++}
++
++impl Export {
++    /// The answer, whose body a task of its own fills.
++    pub(super) fn answer(self) -> Response {
++        let (chunks, parts) = mpsc::channel(1);
++        let format = self.format.as_str();
++        let content_type = match self.format {
++            Format::Ndjson => Format::Ndjson.media_type(),
++            Format::Csv => "text/csv; charset=utf-8; header=present",
++        };
++        let file = format!(
++            "attachment; filename=\"sekisho-audit-{}.{format}\"",
++            self.name
++        );
++        let sending = Sending {
++            _running: self.state.export_begins(),
++            stall: self.state.export_stall(),
++            chunks,
++            waiting: None,
++            hash: Sha256::new(),
++            rows: 0,
++            bytes: 0,
++            // What a task that is dropped or panics leaves.
++            ended: Some(Ended::Error),
++            export: self,
++        };
++        tokio::spawn(sending.run());
++        let headers = [
++            (CONTENT_TYPE, content_type.to_owned()),
++            (CONTENT_DISPOSITION, file),
++        ];
++        (headers, Body::from_stream(Parts(Some(parts)))).into_response()
++    }
++}
++
++/// Why an export ended before its last record.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Ended {
++    ClientGone,
++    /// The client took nothing for too long.
++    Stalled,
++    /// Sekisho stops.
++    Stopped,
++    /// The session ended, the person was disabled, or isn't an admin any more.
++    NotAllowed,
++    Error,
++}
++
++impl Ended {
++    fn as_str(self) -> &'static str {
++        match self {
++            Self::ClientGone => "client_gone",
++            Self::Stalled => "stalled",
++            Self::Stopped => "stopped",
++            Self::NotAllowed => "not_allowed",
++            Self::Error => "error",
++        }
++    }
++}
++
++enum Part {
++    Chunk(Bytes),
++    /// All of it was sent.
++    End,
++}
++
++/// The body: what the task sends, and an error if it goes without a word.
++struct Parts(Option<mpsc::Receiver<Part>>);
++
++impl Stream for Parts {
++    type Item = io::Result<Bytes>;
++
++    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
++        let Some(parts) = &mut self.0 else {
++            return Poll::Ready(None);
++        };
++        let part = std::task::ready!(parts.poll_recv(cx));
++        if let Some(Part::Chunk(chunk)) = part {
++            return Poll::Ready(Some(Ok(chunk)));
++        }
++        self.0 = None;
++        Poll::Ready(match part {
++            Some(_) => None,
++            None => Some(Err(io::Error::other("the export was cut short"))),
++        })
++    }
++}
++
++/// The task's side. Its record is written when it is dropped.
++struct Sending {
++    export: Export,
++    chunks: mpsc::Sender<Part>,
++    /// The last chunk sent, until the connection takes it, and its records.
++    waiting: Option<(Bytes, u64)>,
++    hash: Sha256,
++    rows: u64,
++    bytes: u64,
++    ended: Option<Ended>,
++    stall: Duration,
++    /// Last, so that a stop waits until the record is with the writer.
++    _running: RunningExport,
++}
++
++impl Sending {
++    async fn run(mut self) {
++        let stopped = self.export.state.stopped();
++        let chunks = self.chunks.clone();
++        self.ended = tokio::select! {
++            biased;
++            sent = self.send_all() => sent.err(),
++            () = stopped => Some(Ended::Stopped),
++            () = chunks.closed() => Some(Ended::ClientGone),
++        };
++    }
++
++    async fn send_all(&mut self) -> Result<(), Ended> {
++        let fields = fields_of(self.export.query.source);
++        let mut buffer = String::new();
++        if self.export.format == Format::Csv {
++            let names = fields.iter().map(|(_, field)| (*field).to_owned());
++            write_row(&mut buffer, names);
++        }
++        let mut rows = 0;
++        let mut after = AuditPosition {
++            at: self.export.from,
++            id: Uuid::nil(),
++        };
++        loop {
++            let store = self.export.state.store();
++            let page = store
++                .export_audit(&self.export.query, after, self.export.to, PAGE)
++                .await
++                .map_err(failed)?;
++            let more = page.len() == PAGE;
++            if let Some(last) = page.last() {
++                after = AuditPosition {
++                    at: last.recorded_at,
++                    id: last.id,
++                };
++            }
++            for record in page {
++                match self.export.format {
++                    Format::Ndjson => {
++                        buffer.push_str(&Value::Object(object(&fields, &record)).to_string());
++                        buffer.push('\n');
++                    }
++                    Format::Csv => {
++                        let cells = fields.iter().map(|(column, _)| cell(&record, column));
++                        write_row(&mut buffer, cells);
++                    }
++                }
++                rows += 1;
++                if buffer.len() >= CHUNK {
++                    self.send(&mut buffer, &mut rows).await?;
++                }
++            }
++            if !buffer.is_empty() {
++                self.send(&mut buffer, &mut rows).await?;
++            }
++            if !more {
++                break;
++            }
++            // Who asked may have lost the right to it meanwhile.
++            if !still_stands(&self.export.state, &self.export.caller)
++                .await
++                .map_err(failed)?
++            {
++                return Err(Ended::NotAllowed);
++            }
++        }
++        // The connection has it all; only now is it whole.
++        self.room().await?.send(Part::End);
++        Ok(())
++    }
++
++    /// Hands over what is in the buffer.
++    async fn send(&mut self, buffer: &mut String, rows: &mut u64) -> Result<(), Ended> {
++        let chunk = Bytes::from(std::mem::take(buffer));
++        let part = Part::Chunk(chunk.clone());
++        self.room().await?.send(part);
++        self.waiting = Some((chunk, std::mem::take(rows)));
++        Ok(())
++    }
++
++    /// Waits until the connection has taken the chunk before.
++    async fn room(&mut self) -> Result<mpsc::Permit<'_, Part>, Ended> {
++        let room = tokio::time::timeout(self.stall, self.chunks.reserve())
++            .await
++            .map_err(|_| Ended::Stalled)?
++            .map_err(|_| Ended::ClientGone)?;
++        if let Some((chunk, rows)) = self.waiting.take() {
++            self.hash.update(&chunk);
++            self.bytes += chunk.len() as u64;
++            self.rows += rows;
++        }
++        Ok(room)
++    }
++}
++
++impl Drop for Sending {
++    fn drop(&mut self) {
++        // The last chunk of an export that is cut between two of them.
++        if !self.chunks.is_closed()
++            && self.chunks.capacity() == self.chunks.max_capacity()
++            && let Some((chunk, rows)) = self.waiting.take()
++        {
++            self.hash.update(&chunk);
++            self.bytes += chunk.len() as u64;
++            self.rows += rows;
++        }
++        let mut details = self.export.details.take();
++        details["format"] = json!(self.export.format.as_str());
++        details["rows"] = json!(self.rows);
++        details["bytes"] = json!(self.bytes);
++        details["sha256"] = json!(hex(&self.hash.finalize_reset()));
++        details["complete"] = json!(self.ended.is_none());
++        let outcome = match self.ended {
++            None => Outcome::Success,
++            Some(ended) => {
++                details["ended"] = json!(ended.as_str());
++                Outcome::Failure
++            }
++        };
++        let now = OffsetDateTime::now_utc();
++        let event = self.export.ctx.event("audit.exported", outcome, now);
++        self.export
++            .state
++            .audit()
++            .submit(event.with_details(details));
++    }
++}
++
++fn failed(error: sekisho_store::StoreError) -> Ended {
++    tracing::error!(%error, "an export of the audit was cut short");
++    Ended::Error
++}
++
++/// A CSV cell's text, before quotes.
++fn cell(record: &AuditRecord, column: &str) -> String {
++    if let Cell::Json(value) = record.cell(column) {
++        return value.to_string();
++    }
++    match value(record, column) {
++        Value::Null => String::new(),
++        Value::String(text) => guarded(text),
++        // A number or a truth value.
++        other => other.to_string(),
++    }
++}
++
++/// A spreadsheet runs a cell that starts like a formula, so such a one gets a
++/// `'` in front; a negative number is none.
++fn guarded(text: String) -> String {
++    let formula = text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']);
++    let digits = text.strip_prefix('-').unwrap_or(&text);
++    let number = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
++    if formula && !number {
++        format!("'{text}")
++    } else {
++        text
++    }
++}
++
++/// One row by RFC 4180.
++fn write_row(csv: &mut String, cells: impl Iterator<Item = String>) {
++    for (n, cell) in cells.enumerate() {
++        if n > 0 {
++            csv.push(',');
++        }
++        if cell.contains([',', '"', '\r', '\n']) {
++            csv.push('"');
++            csv.push_str(&cell.replace('"', "\"\""));
++            csv.push('"');
++        } else {
++            csv.push_str(&cell);
++        }
++    }
++    csv.push_str("\r\n");
++}
++
++#[cfg(test)]
++mod tests {
++    use tokio_stream::StreamExt;
++
++    use super::*;
++
++    #[test]
++    fn formulas_are_guarded_and_numbers_are_not() {
++        for text in [
++            "=1", "+1", "-1+1", "@a", "\ta", "\ra", "\na", "-", "+", "=", "--1", "-1.5",
++        ] {
++            assert_eq!(guarded(text.to_owned()), format!("'{text}"), "{text:?}");
++        }
++        for text in [
++            "",
++            "-32601",
++            "-0",
++            "32601",
++            "a=1",
++            "'=1",
++            " =1",
++            "2026-01-01",
++        ] {
++            assert_eq!(guarded(text.to_owned()), text, "{text:?}");
++        }
++    }
++
++    #[test]
++    fn cells_are_quoted_when_they_must_be() {
++        let mut csv = String::new();
++        let cells = ["a b", "", "a,b", "say \"x\"", "1\r\n2", "3\n4", "'=\"1\""];
++        write_row(&mut csv, cells.into_iter().map(str::to_owned));
++        assert_eq!(
++            csv,
++            "a b,,\"a,b\",\"say \"\"x\"\"\",\"1\r\n2\",\"3\n4\",\"'=\"\"1\"\"\"\r\n"
++        );
++    }
++
++    #[tokio::test]
++    async fn a_body_without_its_end_is_an_error() {
++        for whole in [true, false] {
++            let (chunks, parts) = mpsc::channel(2);
++            let mut body = Parts(Some(parts));
++            let chunk = Part::Chunk(Bytes::from_static(b"a"));
++            chunks.send(chunk).await.unwrap_or_else(|_| panic!("open"));
++            if whole {
++                chunks
++                    .send(Part::End)
++                    .await
++                    .unwrap_or_else(|_| panic!("open"));
++            }
++            drop(chunks);
++            assert_eq!(body.next().await.unwrap().unwrap(), "a");
++            match body.next().await {
++                None => assert!(whole),
++                Some(end) => assert!(end.is_err() && !whole),
++            }
++            assert!(body.next().await.is_none());
++        }
++    }
++}
+diff --git a/crates/sekisho-server/src/api/audited.rs b/crates/sekisho-server/src/api/audited.rs
+index 8b14204..7c1d04f 100644
+--- a/crates/sekisho-server/src/api/audited.rs
++++ b/crates/sekisho-server/src/api/audited.rs
+@@ -422,22 +422,22 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
+ pub const ELSEWHERE: &[(&str, Writer)] = &[
+     ("audit.started", Writer::By("`sekisho serve`, as it starts")),
+     (
+         "audit.records_lost",
+         Writer::By("the audit writer, once it can write again"),
+     ),
+     (
+         "audit.retention_applied",
+         Writer::By("retention, every hour"),
+     ),
+-    ("audit.viewed", Writer::Pending(13)),
+-    ("audit.exported", Writer::Pending(13)),
++    ("audit.viewed", Writer::By("an admin's read of the audit")),
++    ("audit.exported", Writer::By("an export of the audit")),
+     (
+         "auth.refused",
+         Writer::By("the checks in front of the API, the hooks and `/oauth/*`"),
+     ),
+     (
+         "access.refused",
+         Writer::By("the checks in front of the API, the hooks and Sekisho's MCP server"),
+     ),
+     (
+         "token.refresh_refused",
+diff --git a/crates/sekisho-server/src/api/mod.rs b/crates/sekisho-server/src/api/mod.rs
+index fcbfd2a..bf08d3c 100644
+--- a/crates/sekisho-server/src/api/mod.rs
++++ b/crates/sekisho-server/src/api/mod.rs
+@@ -1,22 +1,25 @@
+ //! The API (`/api/v1`) and the gateway agents' endpoint (`/internal`).
+ //!
+ //! `/api/v1/me` routes are for any signed-in person, and those machines
+ //! read (an environment's delivery and files, spend, reference checks) for
+ //! environment keys too; every other `/api/v1`
+ //! route is for admins. JSON fields are snake_case and named like the
+ //! store's validation fields. Money is an exact USD decimal string; times
+-//! are RFC 3339.
++//! are RFC 3339. The records of the audit are the exception: they have the
++//! field names of `sekisho_core::semconv`, as their exports do.
+ 
+ mod agent_grants;
+ mod agent_keys;
+ mod agents;
++mod audit;
++mod audit_export;
+ mod audit_settings;
+ pub mod audited;
+ mod budgets;
+ mod catalog_entries;
+ mod catalog_sources;
+ mod check;
+ mod connections;
+ mod connectors;
+ mod delivery;
+ mod environments;
+@@ -65,20 +68,24 @@ pub(crate) fn router(state: AppState) -> Router {
+         .route("/api/v1/me/keys/{id}/{action}", post(me::act))
+         .route(
+             "/api/v1/me/connections",
+             get(connections::list).post(connections::create),
+         )
+         .route("/api/v1/me/connections/{id}", delete(connections::delete))
+         .route(
+             "/api/v1/me/environments/{name}/connections",
+             get(connections::in_environment),
+         )
++        // An admin reads all of the audit, and anyone else what is theirs.
++        .route("/api/v1/audit/events", get(audit::events))
++        .route("/api/v1/audit/calls", get(audit::calls))
++        .route("/api/v1/audit/calls/{request_id}", get(audit::request))
+         .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
+     // Agents (D334-D336): any signed-in person may ask, and each route works
+     // out from the person's levels on that agent what they may do; a person
+     // with no level on an agent gets the answer for one that isn't there.
+     let agents = Router::new()
+         .route("/api/v1/me/agents", get(agents::mine))
+         .route(
+             "/api/v1/agents/{name}",
+             get(agents::get).patch(agents::patch),
+         )
+@@ -299,20 +306,22 @@ pub(crate) fn router(state: AppState) -> Router {
+ pub enum ApiError {
+     /// No usable credential; the message says what to send.
+     Unauthorized(String),
+     /// Signed in, but not an admin.
+     Forbidden,
+     /// Signed in and allowed to see the thing, but not to do this to it; the
+     /// message says what is needed.
+     Denied(String),
+     NotFound,
+     BadRequest(String),
++    /// A page's cursor that is broken, or another query's.
++    InvalidCursor,
+     Validation(Vec<FieldError>),
+     Conflict(String),
+     InUse(String),
+     /// Something Sekisho depends on, such as Dex, can't be reached.
+     Unavailable(String),
+     Internal,
+ }
+ 
+ impl From<StoreError> for ApiError {
+     fn from(e: StoreError) -> Self {
+@@ -335,20 +344,25 @@ impl IntoResponse for ApiError {
+         let (status, code, message) = match &self {
+             ApiError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, "unauthorized", m.clone()),
+             ApiError::Forbidden => (
+                 StatusCode::FORBIDDEN,
+                 "forbidden",
+                 "only admins may do this".to_owned(),
+             ),
+             ApiError::Denied(m) => (StatusCode::FORBIDDEN, "forbidden", m.clone()),
+             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".to_owned()),
+             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m.clone()),
++            ApiError::InvalidCursor => (
++                StatusCode::BAD_REQUEST,
++                "invalid_cursor",
++                "this cursor isn't one of this query's pages; start again without it".to_owned(),
++            ),
+             ApiError::Validation(_) => (
+                 StatusCode::UNPROCESSABLE_ENTITY,
+                 "validation",
+                 "some fields are invalid".to_owned(),
+             ),
+             ApiError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone()),
+             ApiError::InUse(m) => (
+                 StatusCode::CONFLICT,
+                 "in_use",
+                 format!("still in use by {m}"),
+diff --git a/crates/sekisho-server/src/app.rs b/crates/sekisho-server/src/app.rs
+index 71796d3..ab7cd1c 100644
+--- a/crates/sekisho-server/src/app.rs
++++ b/crates/sekisho-server/src/app.rs
+@@ -58,35 +58,42 @@ pub struct Settings {
+     /// `SEKISHO_ADMIN_GROUPS`: members of these groups are admins.
+     pub admin_groups: Vec<String>,
+     /// How catalog sources are synced.
+     pub catalog: CatalogSettings,
+     /// How long an access token lasts: an hour, shorter only in an
+     /// end-to-end build (`SEKISHO_E2E_ACCESS_TOKEN_SECONDS`).
+     pub access_token_lifetime: time::Duration,
+     /// `SEKISHO_TRUSTED_PROXIES`: proxies whose `X-Forwarded-For` names the
+     /// client (D277).
+     pub trusted_proxies: Vec<IpNet>,
++    /// How long an export of the audit waits for a client that takes nothing
++    /// ([`EXPORT_STALL`]; shorter in tests).
++    pub export_stall: Duration,
+ }
+ 
++/// How long an export of the audit waits for a client that takes nothing.
++pub const EXPORT_STALL: Duration = Duration::from_secs(30);
++
+ impl fmt::Debug for Settings {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("Settings")
+             .field("hooks", &self.hooks)
+             .field("render", &self.render)
+             .field("long_poll", &self.long_poll)
+             .field("republish", &self.republish)
+             .field("public_url", &self.public_url.as_str())
+             .field("gateway_url", &self.gateway_url.as_str())
+             .field("admin_groups", &self.admin_groups)
+             .field("catalog", &self.catalog)
+             .field("access_token_lifetime", &self.access_token_lifetime)
+             .field("trusted_proxies", &self.trusted_proxies)
++            .field("export_stall", &self.export_stall)
+             .finish_non_exhaustive()
+     }
+ }
+ 
+ /// Cheap to clone; clones share one state.
+ #[derive(Clone)]
+ pub struct AppState {
+     inner: Arc<Inner>,
+ }
+ 
+@@ -107,20 +114,32 @@ struct Inner {
+     republish: Duration,
+     /// The newest gateway config version this replica has seen saved.
+     published: watch::Sender<i64>,
+     /// Whether shutdown has begun.
+     stopping: watch::Sender<bool>,
+     catalog: CatalogSettings,
+     gateway_url: Url,
+     /// Where refusals are recorded (D354).
+     audit: AuditWriter,
+     trusted_proxies: Vec<IpNet>,
++    export_stall: Duration,
++    /// How many exports of the audit are running.
++    exports: watch::Sender<usize>,
++}
++
++/// One running export of the audit, until it is dropped.
++pub(crate) struct RunningExport(AppState);
++
++impl Drop for RunningExport {
++    fn drop(&mut self) {
++        self.0.inner.exports.send_modify(|n| *n -= 1);
++    }
+ }
+ 
+ impl AppState {
+     pub fn new(
+         store: Store,
+         secret_box: SecretBox,
+         settings: Settings,
+         cache: Arc<AuthCache>,
+         dex: Arc<dyn Dex>,
+         audit: AuditWriter,
+@@ -163,20 +182,22 @@ impl AppState {
+                 hooks: settings.hooks,
+                 render: settings.render,
+                 long_poll: settings.long_poll,
+                 republish: settings.republish,
+                 published: watch::channel(0).0,
+                 stopping: watch::channel(false).0,
+                 catalog: settings.catalog,
+                 gateway_url: settings.gateway_url,
+                 audit,
+                 trusted_proxies: settings.trusted_proxies,
++                export_stall: settings.export_stall,
++                exports: watch::channel(0).0,
+             }),
+         }
+     }
+ 
+     pub fn store(&self) -> &Store {
+         &self.inner.store
+     }
+ 
+     /// `SEKISHO_GATEWAY_URL`, without a trailing slash.
+     pub(crate) fn gateway_url(&self) -> &Url {
+@@ -210,20 +231,39 @@ impl AppState {
+     }
+ 
+     /// Resolves once shutdown has begun.
+     pub fn stopped(&self) -> impl Future<Output = ()> + Send + 'static {
+         let mut stopping = self.inner.stopping.subscribe();
+         async move {
+             let _ = stopping.wait_for(|s| *s).await;
+         }
+     }
+ 
++    pub(crate) fn export_stall(&self) -> Duration {
++        self.inner.export_stall
++    }
++
++    /// Counts an export of the audit, for [`exports_ended`](Self::exports_ended).
++    pub(crate) fn export_begins(&self) -> RunningExport {
++        self.inner.exports.send_modify(|n| *n += 1);
++        RunningExport(self.clone())
++    }
++
++    /// Resolves once no export of the audit runs, and so each has left its
++    /// record with the audit writer. A stop ends those that run.
++    pub fn exports_ended(&self) -> impl Future<Output = ()> + Send + 'static {
++        let mut exports = self.inner.exports.subscribe();
++        async move {
++            let _ = exports.wait_for(|n| *n == 0).await;
++        }
++    }
++
+     /// The sign-in routes' state.
+     pub fn auth(&self) -> &AuthState {
+         &self.inner.auth
+     }
+ 
+     pub(crate) fn cache(&self) -> &AuthCache {
+         &self.inner.auth.cache
+     }
+ 
+     pub(crate) fn audit(&self) -> &AuditWriter {
+diff --git a/crates/sekisho-server/src/auth.rs b/crates/sekisho-server/src/auth.rs
+index 784d354..af2077d 100644
+--- a/crates/sekisho-server/src/auth.rs
++++ b/crates/sekisho-server/src/auth.rs
+@@ -264,20 +264,35 @@ async fn caller(
+         return Err(unauthorized("session ended; sign in again"));
+     }
+     let admin = is_admin(user.admin, &user.access(), state.admin_groups());
+     Ok(Caller {
+         user,
+         session,
+         admin,
+     })
+ }
+ 
++/// Whether what let `caller` in still holds, for an answer that takes long:
++/// their session goes on, they aren't disabled, and who was an admin is one.
++pub(crate) async fn still_stands(state: &AppState, caller: &Caller) -> Result<bool, StoreError> {
++    if state.cache().session_ended(&caller.session) {
++        return Ok(false);
++    }
++    let user = match state.store().user(&caller.user.id).await {
++        Ok(user) => user,
++        Err(StoreError::NotFound) => return Ok(false),
++        Err(e) => return Err(e),
++    };
++    let admin = is_admin(user.admin, &user.access(), state.admin_groups());
++    Ok(user.disabled_at.is_none() && (admin || !caller.admin))
++}
++
+ /// Runs the handler for a signed-in person, and records what it refuses.
+ async fn handle(recorder: Recorder, caller: Caller, mut req: Request, next: Next) -> Response {
+     let (actor, credential) = (person(&caller.user), session_credential(caller.session));
+     req.extensions_mut().insert(caller);
+     let response = next.run(req).await;
+     if let Some(reason) = refused_for(&response) {
+         recorder.denied(reason, actor, credential);
+     }
+     response
+ }
+diff --git a/crates/sekisho-server/src/config.rs b/crates/sekisho-server/src/config.rs
+index 0e40167..3d4f99f 100644
+--- a/crates/sekisho-server/src/config.rs
++++ b/crates/sekisho-server/src/config.rs
+@@ -414,20 +414,21 @@ impl ServerConfig {
+                 hooks,
+                 render,
+                 long_poll: LONG_POLL,
+                 republish: REPUBLISH,
+                 public_url,
+                 gateway_url,
+                 admin_groups,
+                 catalog,
+                 access_token_lifetime,
+                 trusted_proxies,
++                export_stall: crate::app::EXPORT_STALL,
+             },
+         })
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use std::collections::HashMap;
+ 
+     use super::*;
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index d645ee7..f5f41ad 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -115,20 +115,25 @@ enum Command {
+     /// Your environment keys, for CI and machines that can't sign in.
+     Keys {
+         #[command(subcommand)]
+         command: KeysCommand,
+     },
+     /// The agents you hold a level on, and the keys of those you Run.
+     Agents {
+         #[command(subcommand)]
+         command: AgentsCommand,
+     },
++    /// The audit records: an admin's are all of them, anyone else's their own.
++    Audit {
++        #[command(subcommand)]
++        command: AuditCommand,
++    },
+     /// Requests for tools of servers and A2A agents that agents may not call
+     /// until the entry's owner (or an admin) approves them.
+     Grants {
+         #[command(subcommand)]
+         command: GrantsCommand,
+     },
+     /// Your accounts at environments' remote MCP servers: list them,
+     /// connect one in your browser, or disconnect one.
+     Connections {
+         #[command(subcommand)]
+@@ -348,20 +353,43 @@ struct LimitArgs {
+ impl From<LimitArgs> for commands::LimitFlags {
+     fn from(a: LimitArgs) -> Self {
+         commands::LimitFlags {
+             models: a.models,
+             servers: a.servers,
+             tools: a.tools,
+         }
+     }
+ }
+ 
++#[derive(Subcommand)]
++enum AuditCommand {
++    /// Save the records of a time as a file, whole or not at all, and print
++    /// its path, size and SHA-256.
++    Export {
++        /// What happened, or the calls of models, MCP servers and agents.
++        #[arg(value_name = "RECORDS", value_parser = ["events", "calls"])]
++        records: String,
++        /// The first time, as RFC 3339: 2026-12-01T00:00:00Z. Records are
++        /// taken by when they were written.
++        #[arg(long)]
++        from: String,
++        /// The time after the last, at most 31 days later.
++        #[arg(long)]
++        to: String,
++        #[arg(long, default_value = "ndjson", value_parser = ["ndjson", "csv"])]
++        format: String,
++        /// The file; one that is there is replaced once the export is whole.
++        #[arg(short, long = "output", value_name = "FILE")]
++        out: PathBuf,
++    },
++}
++
+ #[derive(Subcommand)]
+ enum KeysCommand {
+     /// List your keys (never their tokens).
+     List {
+         /// Only this environment's.
+         #[arg(long)]
+         env: Option<String>,
+         /// Print JSON.
+         #[arg(long)]
+         json: bool,
+@@ -580,20 +608,39 @@ async fn main() -> ExitCode {
+         Command::Mcp { env, tool } => {
+             let result = commands::mcp(&env, tool).await;
+             let code = result.as_ref().err().map_or(0, |e| e.exit.code());
+             let _ = sekisho_cli::output::finish(result);
+             std::process::exit(i32::from(code));
+         }
+         Command::Env {
+             command: EnvCommand::List { json },
+         } => run_here(async |ctx| commands::env_list(ctx, json).await).await,
+         Command::Keys { command } => keys(command).await,
++        Command::Audit {
++            command:
++                AuditCommand::Export {
++                    records,
++                    from,
++                    to,
++                    format,
++                    out,
++                },
++        } => {
++            let args = commands::AuditExportArgs {
++                records,
++                from,
++                to,
++                format,
++                out,
++            };
++            run_here(async |ctx| commands::audit_export(ctx, &args).await).await
++        }
+         Command::Agents { command } => agents(command).await,
+         Command::Grants { command } => grants(command).await,
+         Command::Connections { command } => {
+             let action = match command.unwrap_or(ConnectionsCommand::List {
+                 env: None,
+                 json: false,
+             }) {
+                 ConnectionsCommand::List { env, json } => {
+                     commands::ConnectionsAction::List { env, json }
+                 }
+@@ -870,20 +917,21 @@ async fn run_service(command: Command) -> ExitCode {
+         Command::GatewayAgent {
+             server,
+             config_path,
+         } => gateway_agent(server, config_path).await,
+         Command::Login { .. }
+         | Command::Logout
+         | Command::Token { .. }
+         | Command::Mcp { .. }
+         | Command::Env { .. }
+         | Command::Keys { .. }
++        | Command::Audit { .. }
+         | Command::Agents { .. }
+         | Command::Grants { .. }
+         | Command::Connections { .. }
+         | Command::Use { .. }
+         | Command::Uninstall { .. }
+         | Command::Status { .. }
+         | Command::Check { .. }
+         | Command::Run { .. } => unreachable!("run above"),
+     };
+     match result {
+@@ -1133,41 +1181,47 @@ async fn serve(log: LogHandle) -> anyhow::Result<()> {
+             no_delay(tcp);
+         }
+         conn
+     });
+     let services = axum::serve(services_listener.tap_io(|tcp| no_delay(tcp)), services)
+         .with_graceful_shutdown(stopped.stopped());
+     // The gRPC hooks keep serving through the drain: running streams relay
+     // their answers, and those that finish report their usage here. Only
+     // then do they stop.
+     let grace = config.shutdown_grace;
++    // Streams, their charges and the audit records they leave all fit in this
++    // one budget, so a stop is no longer than before the audit log.
++    let budget = grace + DRAIN_ENDING + CHARGE_WAIT;
+     let audit_at_stop = audit.clone();
++    let exports_ended = stopped.exports_ended();
++    let admin = serve_until_stopped(admin.into_future(), stopped.stopped(), budget);
+     // Other Sekishos leave the requests this one relays to it while it says
+     // it runs (D364).
+     let running = tokio::spawn({
+         let (replicas, replica) = (replicas.clone(), replica.clone());
+         say_running(move || {
+             let (replicas, replica) = (replicas.clone(), replica.clone());
+             async move { replicas.renew_replica(&replica).await }
+         })
+     });
+     let drained = async move {
+         stopped.stopped().await;
+-        // Streams, their charges and the audit records they leave all fit in
+-        // this one budget, so a stop is no longer than before the audit log.
+-        let budget_ends = tokio::time::Instant::now() + grace + DRAIN_ENDING + CHARGE_WAIT;
++        let budget_ends = tokio::time::Instant::now() + budget;
+         tracing::info!(?grace, "waiting for running streams");
+         let left = drain.run(grace, CHARGE_WAIT).await;
+         // This one charges nothing more. Without the word, others find out a
+         // minute later.
+         running.abort();
+         let _ = tokio::time::timeout(REPLICA_LEAVES, replicas.remove_replica(&replica)).await;
++        // The stop ended the running exports of the audit; what each says of
++        // itself is flushed with the rest.
++        let _ = tokio::time::timeout(EXPORTS_END, exports_ended).await;
+         // Whatever the drain left of the budget, at most AUDIT_FLUSH_MAX, goes
+         // to the audit records still queued: a database that is away must not
+         // hold the stop.
+         let flush_for = budget_ends
+             .saturating_duration_since(tokio::time::Instant::now())
+             .min(AUDIT_FLUSH_MAX);
+         if tokio::time::timeout(flush_for, audit_at_stop.flush())
+             .await
+             .is_err()
+         {
+@@ -1228,20 +1282,44 @@ const DRAIN_ENDING: Duration = Duration::from_secs(1);
+ const SAY_RUNNING: Duration = Duration::from_secs(10);
+ 
+ /// The most one attempt at saying so may take. A connection that went dead
+ /// without a word never answers, and the next attempt gets another: five fit
+ /// in the time after which the others take this Sekisho for gone.
+ const SAY_RUNNING_WAIT: Duration = Duration::from_secs(5);
+ 
+ /// The most a stop gives telling the others that this Sekisho is gone.
+ const REPLICA_LEAVES: Duration = Duration::from_secs(1);
+ 
++/// The most a stop waits for the running exports of the audit to end.
++const EXPORTS_END: Duration = Duration::from_secs(1);
++
++/// The admin listener, until it ended by itself after `stopped`, or `budget`
++/// is over: its graceful end waits for every open answer, and a client that
++/// reads nothing would hold the stop for good.
++async fn serve_until_stopped(
++    serving: impl Future<Output = std::io::Result<()>>,
++    stopped: impl Future<Output = ()>,
++    budget: Duration,
++) -> std::io::Result<()> {
++    let given_up = async {
++        stopped.await;
++        tokio::time::sleep(budget).await;
++    };
++    tokio::select! {
++        ended = serving => ended,
++        () = given_up => {
++            tracing::warn!("answers were still being read when the stop ran out of time");
++            Ok(())
++        }
++    }
++}
++
+ /// Tells the other Sekishos on this database with `renew`, for as long as it
+ /// runs, that this one does.
+ async fn say_running<F>(renew: impl Fn() -> F)
+ where
+     F: Future<Output = Result<(), sekisho_store::StoreError>>,
+ {
+     let mut timer = tokio::time::interval(SAY_RUNNING);
+     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+     loop {
+         timer.tick().await;
+@@ -1353,20 +1431,22 @@ async fn shutdown() {
+     let terminate = std::future::pending::<()>();
+     tokio::select! {
+         () = ctrl_c => {},
+         () = terminate => {},
+     }
+     tracing::info!("shutting down");
+ }
+ 
+ #[cfg(test)]
+ mod tests {
++    use clap::error::ErrorKind;
++
+     use super::*;
+ 
+     fn run(args: &[&str]) -> Result<(Option<String>, Vec<String>), clap::Error> {
+         let mut argv = vec!["sekisho", "run"];
+         argv.extend_from_slice(args);
+         match Cli::try_parse_from(argv)?.command {
+             Command::Run { as_agent, args, .. } => Ok((as_agent, args)),
+             _ => unreachable!("parsed `run`"),
+         }
+     }
+@@ -1397,20 +1477,101 @@ mod tests {
+         assert!(renewed.len() > 5, "{renewed:?}");
+         for pair in renewed.windows(2) {
+             let apart = pair[1] - pair[0];
+             assert!(
+                 apart < sekisho_hooks::ratelimit::REPLICA_GONE,
+                 "{renewed:?}"
+             );
+         }
+     }
+ 
++    /// Nobody can hold a stop by asking for much and reading none of it.
++    #[tokio::test]
++    async fn a_client_that_reads_nothing_does_not_hold_the_stop() {
++        use tokio::io::{AsyncReadExt, AsyncWriteExt};
++        let large = axum::routing::get(async || vec![b'x'; 64 * 1024 * 1024]);
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let address = listener.local_addr().unwrap();
++        let (stop, stopping) = tokio::sync::watch::channel(false);
++        let stopped = || {
++            let mut stopping = stopping.clone();
++            async move {
++                let _ = stopping.wait_for(|stop| *stop).await;
++            }
++        };
++        let serving = axum::serve(listener, axum::Router::new().route("/", large))
++            .with_graceful_shutdown(stopped());
++        let budget = Duration::from_millis(300);
++        let served = tokio::spawn(serve_until_stopped(
++            serving.into_future(),
++            stopped(),
++            budget,
++        ));
++        let mut client = TcpStream::connect(address).await.unwrap();
++        let request = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
++        client.write_all(request).await.unwrap();
++        client.read_u8().await.unwrap();
++        assert!(!served.is_finished());
++        stop.send(true).unwrap();
++        tokio::time::timeout(Duration::from_secs(5), served)
++            .await
++            .expect("the budget ends the wait")
++            .unwrap()
++            .unwrap();
++    }
++
++    #[test]
++    fn an_export_needs_its_times_and_its_file() {
++        let parse = |args: &str| {
++            let all = ["sekisho", "audit", "export"].into_iter();
++            match Cli::try_parse_from(all.chain(args.split_whitespace())) {
++                Ok(cli) => match cli.command {
++                    Command::Audit {
++                        command: AuditCommand::Export { format, out, .. },
++                    } => Ok((format, out)),
++                    _ => panic!("another command"),
++                },
++                Err(error) => Err(error.kind()),
++            }
++        };
++        let times = "--from 2026-12-01T00:00:00Z --to 2027-01-01T00:00:00Z";
++        let (format, out) = parse(&format!("events {times} -o a.ndjson")).unwrap();
++        assert_eq!(
++            (format.as_str(), out),
++            ("ndjson", PathBuf::from("a.ndjson"))
++        );
++        let (format, _) = parse(&format!("calls {times} --format csv -o a.csv")).unwrap();
++        assert_eq!(format, "csv");
++        for (args, kind) in [
++            (
++                format!("events {times}"),
++                ErrorKind::MissingRequiredArgument,
++            ),
++            (format!("{times} -o a"), ErrorKind::MissingRequiredArgument),
++            (
++                "events --to 2027-01-01T00:00:00Z -o a".to_owned(),
++                ErrorKind::MissingRequiredArgument,
++            ),
++            (
++                "events --from 2026-12-01T00:00:00Z -o a".to_owned(),
++                ErrorKind::MissingRequiredArgument,
++            ),
++            (format!("people {times} -o a"), ErrorKind::InvalidValue),
++            (
++                format!("events {times} --format json -o a"),
++                ErrorKind::InvalidValue,
++            ),
++        ] {
++            assert_eq!(parse(&args).unwrap_err(), kind, "{args}");
++        }
++    }
++
+     #[test]
+     fn as_goes_before_the_tool_and_works_as_the_agent() {
+         let (agent, args) = run(&["--as", "report-bot", "gemini-cli", "--", "-p", "hi"]).unwrap();
+         assert_eq!(agent.as_deref(), Some("report-bot"));
+         assert_eq!(args, ["-p", "hi"]);
+     }
+ 
+     #[test]
+     fn as_after_the_tool_still_works_as_the_agent_not_as_the_person() {
+         // Without `last`, `--as` after the tool went to the tool as its own
+diff --git a/crates/sekisho-store/migrations/0030_audit_by_target.sql b/crates/sekisho-store/migrations/0030_audit_by_target.sql
+new file mode 100644
+index 0000000..43f3783
+--- /dev/null
++++ b/crates/sekisho-store/migrations/0030_audit_by_target.sql
+@@ -0,0 +1,10 @@
++-- Reading the audit (plan 6, Task 13): the records about one person or thing,
++-- and a key's whole history. On the partitioned table, so on every partition,
++-- the ones made later included.
++
++create index audit_events_target on audit_events (target_id, occurred_at, id)
++  where target_id is not null;
++
++-- The key a change is about. `credential_id` is the key a call was made with.
++create index audit_events_changed_key on audit_events ((details->>'key_id'), occurred_at, id)
++  where details->>'key_id' is not null;
+diff --git a/crates/sekisho-store/src/audit/mod.rs b/crates/sekisho-store/src/audit/mod.rs
+index 602dfe6..894bc83 100644
+--- a/crates/sekisho-store/src/audit/mod.rs
++++ b/crates/sekisho-store/src/audit/mod.rs
+@@ -5,28 +5,31 @@
+ //!
+ //! - [`record`] writes inside the caller's transaction: an admin change or an
+ //!   account event commits, or is rolled back, with the change itself
+ //!   (D358). It never goes through the queue.
+ //! - [`AuditWriter`] takes the records of the hooks, which have no
+ //!   transaction to share and must not wait for the database: a bounded
+ //!   queue, batches, retries for 30 s, and a count of what was lost, itself
+ //!   recorded once the database is back. MCP tool calls and agent calls
+ //!   ([`ToolCall`]) go through it too.
+ //!
++//! [`query`] reads them back, a page at a time.
++//!
+ //! Nothing here updates or deletes a row of these tables. They refuse it
+ //! (migration 0026), and [`Store::apply_retention`](crate::Store::apply_retention)
+ //! drops whole monthly partitions once their class's days are over.
+ 
+ mod backfill;
+ mod calls;
+ pub mod change;
+ mod partitions;
++pub mod query;
+ mod retention;
+ mod writer;
+ 
+ use sekisho_core::audit::{AuditEvent, USER_AGENT_MAX, cut};
+ use sekisho_core::semconv::SCHEMA_VERSION;
+ use serde_json::Value;
+ use sqlx::{PgConnection, Postgres, QueryBuilder};
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+ 
+diff --git a/crates/sekisho-store/src/audit/query.rs b/crates/sekisho-store/src/audit/query.rs
+new file mode 100644
+index 0000000..01aba74
+--- /dev/null
++++ b/crates/sekisho-store/src/audit/query.rs
+@@ -0,0 +1,850 @@
++//! Reading the audit records back (D360, D361): a browse, a pull, an export
++//! and one request's records.
++//!
++//! **Pages, never a cursor of the database's.** Each read is one page by
++//! `(time, id)`, so no connection or transaction waits for a client. Each
++//! takes a permit of [`Store`]'s `audit_reads` while its queries run: a
++//! quarter of the pool, so readers leave the rest to the hooks.
++//!
++//! **A browse goes by when a thing happened, a pull by when its row was
++//! written.** A row can be written a day after it happened, so a reader that
++//! wants each row once pulls by `recorded_at`.
++//!
++//! **The watermark.** `recorded_at` is the time of the INSERT, and a row is
++//! seen only at the commit: a model call's waits in between for its budgets.
++//! So a pull serves nothing at or past the start of the oldest transaction
++//! that is writing to these tables ([`Store::audit_watermark`]). A writer
++//! holds the table's lock until its rows are seen, began before anything it
++//! recorded, and one that comes later records later. Where a writer's start
++//! can't be read, nothing is served.
++//!
++//! **Who reads.** [`AuditReader`] is on every query, and a record that only
++//! targets a person loses here, not in the caller, what it says of whoever
++//! acted ([`HIDDEN_FROM_TARGET`], D376).
++
++use std::cmp::Reverse;
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
++
++use sekisho_core::audit::Outcome;
++use sekisho_core::coding_tool::ToolName;
++use serde_json::Value;
++use sqlx::postgres::PgRow;
++use sqlx::{PgConnection, Postgres, QueryBuilder, Row};
++use time::OffsetDateTime;
++use uuid::Uuid;
++
++use crate::{Result, Store};
++
++/// How far behind the database's clock a pull stays, beside the writers it
++/// waits for: a margin for a clock that is set back.
++pub const AUDIT_DELAY: Duration = Duration::from_secs(5);
++
++/// The most records of each kind [`Store::audit_of_request`] gives.
++pub const REQUEST_RECORDS_MAX: usize = 1000;
++
++/// How often the warning that a pull is held back is written.
++const HELD_BACK_WARNING_EVERY: Duration = Duration::from_secs(60);
++
++/// How far the audit can be read without missing a row. `$1` is the delay.
++///
++/// `clock` is read first, then the locks: a writer that comes after it
++/// records later than `settled`. `xact_start` is null for another role's
++/// session, where the reader may not see it, and a prepared transaction has no
++/// session at all: both count as a writer that began before everything.
++const WATERMARK: &str = "\
++    with clock as materialized (select clock_timestamp() as now), \
++    writers as ( \
++        select coalesce(a.xact_start, '-infinity') as since \
++        from pg_locks l left join pg_stat_activity a on a.pid = l.pid \
++        where l.locktype = 'relation' and l.granted and l.mode = 'RowExclusiveLock' \
++          and l.database = (select oid from pg_database where datname = current_database()) \
++          and l.relation in ('audit_events'::regclass, 'tool_calls'::regclass, \
++              'model_calls'::regclass)), \
++    mark as ( \
++        select clock.now - $1 as settled, \
++            least(clock.now - $1, (select min(since) from writers)) as served \
++        from clock) \
++    select settled, case when isfinite(served) then served end as served from mark";
++
++/// What kind of call a record is.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++pub enum RecordKind {
++    Model,
++    Mcp,
++    Agent,
++}
++
++impl RecordKind {
++    pub const ALL: [Self; 3] = [Self::Model, Self::Mcp, Self::Agent];
++
++    pub fn as_str(self) -> &'static str {
++        match self {
++            Self::Model => "model",
++            Self::Mcp => "mcp",
++            Self::Agent => "agent",
++        }
++    }
++
++    pub fn parse(text: &str) -> Option<Self> {
++        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
++    }
++}
++
++/// Which records are read: the events, or the calls, of one kind or of all.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AuditSource {
++    Events,
++    Calls(Option<RecordKind>),
++}
++
++impl AuditSource {
++    fn tables(self) -> &'static [Table] {
++        match self {
++            Self::Events => &[Table::Events],
++            Self::Calls(None) => &[Table::ToolCalls, Table::ModelCalls],
++            Self::Calls(Some(RecordKind::Model)) => &[Table::ModelCalls],
++            Self::Calls(Some(RecordKind::Mcp | RecordKind::Agent)) => &[Table::ToolCalls],
++        }
++    }
++
++    /// The columns a record of the source can have, in one order: of the
++    /// calls those of every kind, whichever is read.
++    pub fn columns(self) -> Vec<&'static str> {
++        let tables: &[Table] = match self {
++            Self::Events => &[Table::Events],
++            Self::Calls(_) => &[Table::ToolCalls, Table::ModelCalls],
++        };
++        let mut names = Vec::new();
++        for column in tables.iter().flat_map(|table| table.columns()) {
++            if !names.contains(&column.name) {
++                names.push(column.name);
++            }
++        }
++        names
++    }
++}
++
++/// An environment, by its ID or by its name as the record has it.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum EnvironmentFilter {
++    Id(Uuid),
++    Name(String),
++}
++
++/// One event, or all whose name starts with a prefix.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum EventFilter {
++    Name(String),
++    Prefix(String),
++}
++
++/// What a record must match, all of it. A filter for something a table
++/// doesn't record matches none of its rows.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct AuditFilter {
++    pub actor: Option<Uuid>,
++    pub on_behalf_of: Option<Uuid>,
++    pub environment: Option<EnvironmentFilter>,
++    /// The ID of the credential used: a key's, a session's or a token's.
++    pub credential: Option<String>,
++    pub request_id: Option<String>,
++    pub coding_tool: Option<ToolName>,
++    pub event: Option<EventFilter>,
++    pub reason: Option<String>,
++    /// The environment key a change is about, not the one a call used.
++    pub key: Option<String>,
++    pub outcome: Option<Outcome>,
++    /// The target's kind and ID.
++    pub target: Option<(String, String)>,
++    /// The MCP tool called.
++    pub tool: Option<String>,
++    pub model: Option<String>,
++}
++
++/// Whose records are read.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AuditReader {
++    /// An admin's.
++    Everything,
++    /// Those a person made, those made for them, and the events about them.
++    Person(Uuid),
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct AuditQuery {
++    pub source: AuditSource,
++    pub filter: AuditFilter,
++    pub reader: AuditReader,
++}
++
++/// Where a page ended: the last record's time, by the order read, and ID.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct AuditPosition {
++    pub at: OffsetDateTime,
++    pub id: Uuid,
++}
++
++/// How far the audit can be read ([`Store::audit_watermark`]).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Watermark {
++    /// The database's time less the delay.
++    pub settled: OffsetDateTime,
++    /// Every row recorded before this is there to read. `None` when that
++    /// can't be told, so nothing may be served.
++    pub served: Option<OffsetDateTime>,
++}
++
++/// One column's value.
++#[derive(Clone, Debug, PartialEq)]
++pub enum Cell {
++    Null,
++    Text(String),
++    Int(i64),
++    Bool(bool),
++    Time(OffsetDateTime),
++    Bytes(Vec<u8>),
++    Json(Value),
++}
++
++/// One row, as it is recorded, but for what its reader may not see.
++#[derive(Clone, Debug, PartialEq)]
++pub struct AuditRecord {
++    pub id: Uuid,
++    pub occurred_at: OffsetDateTime,
++    pub recorded_at: OffsetDateTime,
++    /// `None` for an event.
++    pub kind: Option<RecordKind>,
++    columns: &'static [Column],
++    cells: Vec<Cell>,
++}
++
++impl AuditRecord {
++    /// The value of `column`; null for one this kind of record hasn't got.
++    pub fn cell(&self, column: &str) -> &Cell {
++        self.columns
++            .iter()
++            .position(|c| c.name == column)
++            .and_then(|at| self.cells.get(at))
++            .unwrap_or(&Cell::Null)
++    }
++}
++
++/// The records of one request.
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct RequestRecords {
++    pub calls: Vec<AuditRecord>,
++    pub events: Vec<AuditRecord>,
++}
++
++/// What of a record about a person is about whoever acted (D376): left out
++/// for the person who is only its target.
++pub const HIDDEN_FROM_TARGET: [&str; 9] = [
++    "client_address",
++    "user_agent",
++    "credential_kind",
++    "credential_id",
++    "tool_name",
++    "tool_version",
++    "tool_session",
++    "request_id",
++    "trace_id",
++];
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Read {
++    Text,
++    Uuid,
++    Int2,
++    Int4,
++    Int8,
++    Bool,
++    Time,
++    Bytes,
++    Json,
++    /// An address, without its mask.
++    Address,
++}
++
++/// A column and how it is read.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct Column {
++    name: &'static str,
++    read: Read,
++}
++
++const fn column(name: &'static str, read: Read) -> Column {
++    Column { name, read }
++}
++
++const EVENT_COLUMNS: &[Column] = &[
++    column("id", Read::Uuid),
++    column("occurred_at", Read::Time),
++    column("recorded_at", Read::Time),
++    column("event", Read::Text),
++    column("outcome", Read::Text),
++    column("reason", Read::Text),
++    column("actor_kind", Read::Text),
++    column("actor_id", Read::Uuid),
++    column("actor_name", Read::Text),
++    column("on_behalf_of_id", Read::Uuid),
++    column("on_behalf_of_name", Read::Text),
++    column("credential_kind", Read::Text),
++    column("credential_id", Read::Text),
++    column("environment_id", Read::Uuid),
++    column("environment_name", Read::Text),
++    column("client_address", Read::Address),
++    column("user_agent", Read::Text),
++    column("tool_name", Read::Text),
++    column("tool_version", Read::Text),
++    column("tool_session", Read::Text),
++    column("request_id", Read::Text),
++    column("trace_id", Read::Text),
++    column("route", Read::Text),
++    column("target_kind", Read::Text),
++    column("target_id", Read::Text),
++    column("target_name", Read::Text),
++    column("before", Read::Json),
++    column("after", Read::Json),
++    column("details", Read::Json),
++    column("count", Read::Int4),
++    column("first_seen", Read::Time),
++    column("last_seen", Read::Time),
++];
++
++const TOOL_CALL_COLUMNS: &[Column] = &[
++    column("id", Read::Uuid),
++    column("occurred_at", Read::Time),
++    column("recorded_at", Read::Time),
++    column("kind", Read::Text),
++    column("request_id", Read::Text),
++    column("parent_request_id", Read::Text),
++    column("actor_kind", Read::Text),
++    column("actor_id", Read::Uuid),
++    column("actor_name", Read::Text),
++    column("on_behalf_of_id", Read::Uuid),
++    column("on_behalf_of_name", Read::Text),
++    column("credential_kind", Read::Text),
++    column("credential_id", Read::Text),
++    column("environment_id", Read::Uuid),
++    column("environment_name", Read::Text),
++    column("target_kind", Read::Text),
++    column("target_id", Read::Text),
++    column("target_name", Read::Text),
++    column("mcp_method", Read::Text),
++    column("a2a_method", Read::Text),
++    column("mcp_tool", Read::Text),
++    column("client_status", Read::Int2),
++    column("upstream_status", Read::Int2),
++    column("jsonrpc_code", Read::Int8),
++    column("tool_error", Read::Bool),
++    column("outcome", Read::Text),
++    column("error_type", Read::Text),
++    column("duration_ms", Read::Int4),
++    column("a2a_task_id", Read::Text),
++    column("grant_id", Read::Uuid),
++    column("definition_sha256", Read::Bytes),
++    column("tool_name", Read::Text),
++    column("tool_version", Read::Text),
++    column("tool_session", Read::Text),
++    column("user_agent", Read::Text),
++    column("trace_id", Read::Text),
++];
++
++const MODEL_CALL_COLUMNS: &[Column] = &[
++    column("id", Read::Uuid),
++    column("occurred_at", Read::Time),
++    column("recorded_at", Read::Time),
++    column("request_id", Read::Text),
++    column("actor_kind", Read::Text),
++    column("actor_id", Read::Uuid),
++    column("actor_name", Read::Text),
++    column("on_behalf_of_id", Read::Uuid),
++    column("on_behalf_of_name", Read::Text),
++    column("key_id", Read::Text),
++    column("environment_id", Read::Uuid),
++    column("environment_name", Read::Text),
++    column("labels", Read::Json),
++    column("provider", Read::Text),
++    column("model", Read::Text),
++    column("input_tokens", Read::Int8),
++    column("output_tokens", Read::Int8),
++    column("cache_read_tokens", Read::Int8),
++    column("cache_write_tokens", Read::Int8),
++    column("cost_input", Read::Int8),
++    column("cost_output", Read::Int8),
++    column("cost_cache_read", Read::Int8),
++    column("cost_cache_write", Read::Int8),
++    column("cost_total", Read::Int8),
++    column("priced_by", Read::Text),
++    column("estimated", Read::Bool),
++    column("status", Read::Int2),
++    column("tool_name", Read::Text),
++    column("tool_version", Read::Text),
++    column("tool_session", Read::Text),
++    column("user_agent", Read::Text),
++    column("trace_id", Read::Text),
++];
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Table {
++    Events,
++    ToolCalls,
++    ModelCalls,
++}
++
++impl Table {
++    fn name(self) -> &'static str {
++        match self {
++            Self::Events => "audit_events",
++            Self::ToolCalls => "tool_calls",
++            Self::ModelCalls => "model_calls",
++        }
++    }
++
++    fn columns(self) -> &'static [Column] {
++        match self {
++            Self::Events => EVENT_COLUMNS,
++            Self::ToolCalls => TOOL_CALL_COLUMNS,
++            Self::ModelCalls => MODEL_CALL_COLUMNS,
++        }
++    }
++
++    /// Where the ID of the credential used is.
++    fn credential(self) -> &'static str {
++        match self {
++            Self::Events | Self::ToolCalls => "credential_id",
++            Self::ModelCalls => "key_id",
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Order {
++    /// When it happened, newest first.
++    Occurred,
++    /// When it was recorded, oldest first.
++    Recorded,
++}
++
++/// The part of the order that is read. `from` and `to` are of the order's
++/// time; `from` is included, `to` isn't.
++struct Bounds {
++    order: Order,
++    from: Option<OffsetDateTime>,
++    to: Option<OffsetDateTime>,
++    after: Option<AuditPosition>,
++    limit: usize,
++}
++
++/// When the last warning was written. The store's own, so that each process
++/// writes one a minute.
++#[derive(Debug, Default)]
++pub(crate) struct HeldBack(Mutex<Option<Instant>>);
++
++impl HeldBack {
++    fn warn(&self) {
++        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
++        if last.is_some_and(|at| at.elapsed() < HELD_BACK_WARNING_EVERY) {
++            return;
++        }
++        *last = Some(Instant::now());
++        tracing::warn!(
++            action = "audit.pull_held_back",
++            "a transaction is writing to the audit tables and when it began can't be read: \
++             pulls and exports of the audit wait for its end"
++        );
++    }
++}
++
++impl Store {
++    /// One page of a browse: what happened from `from` until before `to`,
++    /// newest first, after the position `after`.
++    pub async fn browse_audit(
++        &self,
++        query: &AuditQuery,
++        from: OffsetDateTime,
++        to: OffsetDateTime,
++        after: Option<AuditPosition>,
++        limit: usize,
++    ) -> Result<Vec<AuditRecord>> {
++        let _room = self.audit_reads.acquire().await.ok();
++        let mut conn = self.pool.acquire().await?;
++        let bounds = Bounds {
++            order: Order::Occurred,
++            from: Some(from),
++            to: Some(to),
++            after,
++            limit,
++        };
++        read(&mut conn, query, &bounds).await
++    }
++
++    /// One page of a pull: what was recorded after the position `after`,
++    /// oldest first. A page that isn't full says only that there is no more
++    /// for now. To start at a time, its position has the nil ID.
++    pub async fn pull_audit(
++        &self,
++        query: &AuditQuery,
++        after: AuditPosition,
++        limit: usize,
++    ) -> Result<Vec<AuditRecord>> {
++        let _room = self.audit_reads.acquire().await.ok();
++        // One connection and no transaction: the page is read by a statement
++        // that starts after the watermark's and so sees what was committed.
++        let mut conn = self.pool.acquire().await?;
++        let mark = watermark(&mut conn, self.audit_delay).await?;
++        let Some(served) = mark.served else {
++            self.audit_held_back.warn();
++            return Ok(Vec::new());
++        };
++        let bounds = Bounds {
++            order: Order::Recorded,
++            from: None,
++            to: Some(served),
++            after: Some(after),
++            limit,
++        };
++        read(&mut conn, query, &bounds).await
++    }
++
++    /// One page of an export: a pull's, of what was recorded before `to`,
++    /// once [`audit_watermark`](Self::audit_watermark) has passed `to`.
++    pub async fn export_audit(
++        &self,
++        query: &AuditQuery,
++        after: AuditPosition,
++        to: OffsetDateTime,
++        limit: usize,
++    ) -> Result<Vec<AuditRecord>> {
++        let _room = self.audit_reads.acquire().await.ok();
++        let mut conn = self.pool.acquire().await?;
++        let bounds = Bounds {
++            order: Order::Recorded,
++            from: None,
++            to: Some(to),
++            after: Some(after),
++            limit,
++        };
++        read(&mut conn, query, &bounds).await
++    }
++
++    /// How far the audit can be read by `recorded_at` without missing a row
++    /// that a running transaction hasn't committed yet.
++    pub async fn audit_watermark(&self) -> Result<Watermark> {
++        let _room = self.audit_reads.acquire().await.ok();
++        let mut conn = self.pool.acquire().await?;
++        let mark = watermark(&mut conn, self.audit_delay).await?;
++        if mark.served.is_none() {
++            self.audit_held_back.warn();
++        }
++        Ok(mark)
++    }
++
++    /// What one request left, oldest first: its calls, those made for it
++    /// (D373), and its events.
++    pub async fn audit_of_request(
++        &self,
++        request_id: &str,
++        reader: AuditReader,
++    ) -> Result<RequestRecords> {
++        let _room = self.audit_reads.acquire().await.ok();
++        let mut conn = self.pool.acquire().await?;
++        let mut of = async |table| of_request(&mut conn, table, request_id, reader).await;
++        let events = of(Table::Events).await?;
++        let mut calls = of(Table::ToolCalls).await?;
++        calls.extend(of(Table::ModelCalls).await?);
++        calls.sort_by_key(|record| (record.occurred_at, record.id));
++        calls.truncate(REQUEST_RECORDS_MAX);
++        Ok(RequestRecords { calls, events })
++    }
++}
++
++async fn watermark(conn: &mut PgConnection, delay: Duration) -> Result<Watermark> {
++    let row = sqlx::query(WATERMARK)
++        .bind(delay)
++        .fetch_one(&mut *conn)
++        .await?;
++    Ok(Watermark {
++        settled: row.try_get("settled")?,
++        served: row.try_get("served")?,
++    })
++}
++
++/// One page, from every table the query reads: each gives a whole page, and
++/// the first of all of them are kept.
++async fn read(
++    conn: &mut PgConnection,
++    query: &AuditQuery,
++    bounds: &Bounds,
++) -> Result<Vec<AuditRecord>> {
++    let mut records = Vec::new();
++    let tables = query.source.tables();
++    for table in tables {
++        records.extend(page(conn, *table, query, bounds).await?);
++    }
++    if tables.len() > 1 {
++        // By time and then ID, as PostgreSQL orders them.
++        match bounds.order {
++            Order::Occurred => records.sort_by_key(|r| Reverse((r.occurred_at, r.id))),
++            Order::Recorded => records.sort_by_key(|r| (r.recorded_at, r.id)),
++        }
++        records.truncate(bounds.limit);
++    }
++    Ok(records)
++}
++
++async fn page(
++    conn: &mut PgConnection,
++    table: Table,
++    query: &AuditQuery,
++    bounds: &Bounds,
++) -> Result<Vec<AuditRecord>> {
++    let mut sql = select(table);
++    let (time, descending) = match bounds.order {
++        Order::Occurred => ("occurred_at", true),
++        Order::Recorded => ("recorded_at", false),
++    };
++    sql.push(" where true");
++    if let Some(from) = bounds.from {
++        sql.push(format_args!(" and {time} >= ")).push_bind(from);
++    }
++    if let Some(to) = bounds.to {
++        sql.push(format_args!(" and {time} < ")).push_bind(to);
++    }
++    if let Some(after) = bounds.after {
++        let past = if descending { '<' } else { '>' };
++        sql.push(format_args!(" and ({time}, id) {past} ("))
++            .push_bind(after.at)
++            .push(", ")
++            .push_bind(after.id)
++            .push(")");
++    }
++    matching(&mut sql, table, &query.filter);
++    if let AuditSource::Calls(Some(kind)) = query.source
++        && table == Table::ToolCalls
++    {
++        sql.push(" and kind = ").push_bind(kind.as_str());
++    }
++    // What a target is not shown, a filter must not confirm.
++    let AuditFilter {
++        credential,
++        request_id,
++        coding_tool,
++        ..
++    } = &query.filter;
++    let on_hidden = credential.is_some() || request_id.is_some() || coding_tool.is_some();
++    readable(&mut sql, table, query.reader, on_hidden);
++    let direction = if descending { "desc" } else { "asc" };
++    sql.push(format_args!(
++        " order by {time} {direction}, id {direction} limit "
++    ))
++    .push_bind(i64::try_from(bounds.limit).unwrap_or(i64::MAX));
++    records(conn, sql, table, query.reader).await
++}
++
++async fn of_request(
++    conn: &mut PgConnection,
++    table: Table,
++    request_id: &str,
++    reader: AuditReader,
++) -> Result<Vec<AuditRecord>> {
++    let mut sql = select(table);
++    sql.push(" where (request_id = ").push_bind(request_id);
++    if table == Table::ToolCalls {
++        sql.push(" or parent_request_id = ").push_bind(request_id);
++    }
++    sql.push(")");
++    readable(&mut sql, table, reader, true);
++    sql.push(" order by occurred_at, id limit ")
++        .push_bind(i64::try_from(REQUEST_RECORDS_MAX).unwrap_or(i64::MAX));
++    records(conn, sql, table, reader).await
++}
++
++fn select(table: Table) -> QueryBuilder<Postgres> {
++    let mut sql = QueryBuilder::new("select ");
++    for (n, column) in table.columns().iter().enumerate() {
++        if n > 0 {
++            sql.push(", ");
++        }
++        match column.read {
++            Read::Address => sql.push(format_args!("host({0}) as {0}", column.name)),
++            _ => sql.push(column.name),
++        };
++    }
++    sql.push(" from ").push(table.name());
++    sql
++}
++
++/// Adds the filter's conditions.
++fn matching(sql: &mut QueryBuilder<Postgres>, table: Table, filter: &AuditFilter) {
++    // Every field, so that one added later isn't passed over.
++    let AuditFilter {
++        actor,
++        on_behalf_of,
++        environment,
++        credential,
++        request_id,
++        coding_tool,
++        event,
++        reason,
++        key,
++        outcome,
++        target,
++        tool,
++        model,
++    } = filter;
++    if let Some(id) = actor {
++        sql.push(" and actor_id = ").push_bind(*id);
++    }
++    if let Some(id) = on_behalf_of {
++        sql.push(" and on_behalf_of_id = ").push_bind(*id);
++    }
++    match environment {
++        Some(EnvironmentFilter::Id(id)) => {
++            sql.push(" and environment_id = ").push_bind(*id);
++        }
++        Some(EnvironmentFilter::Name(name)) => {
++            sql.push(" and environment_name = ").push_bind(name);
++        }
++        None => {}
++    }
++    if let Some(id) = credential {
++        sql.push(format_args!(" and {} = ", table.credential()))
++            .push_bind(id);
++    }
++    if let Some(id) = request_id {
++        sql.push(" and request_id = ").push_bind(id);
++    }
++    if let Some(name) = coding_tool {
++        sql.push(" and tool_name = ").push_bind(name.as_str());
++    }
++    let events = table == Table::Events;
++    let calls = table == Table::ToolCalls;
++    let absent = (!events && (event.is_some() || reason.is_some() || key.is_some()))
++        || (table == Table::ModelCalls && (outcome.is_some() || target.is_some()))
++        || (!calls && tool.is_some())
++        || (table != Table::ModelCalls && model.is_some());
++    if absent {
++        sql.push(" and false");
++        return;
++    }
++    match event {
++        Some(EventFilter::Name(name)) => {
++            sql.push(" and event = ").push_bind(name);
++        }
++        Some(EventFilter::Prefix(prefix)) => {
++            sql.push(" and starts_with(event, ")
++                .push_bind(prefix)
++                .push(")");
++        }
++        None => {}
++    }
++    if let Some(reason) = reason {
++        sql.push(" and reason = ").push_bind(reason);
++    }
++    if let Some(key) = key {
++        // As the index has it.
++        sql.push(" and details->>'key_id' = ").push_bind(key);
++    }
++    if let Some(outcome) = outcome {
++        sql.push(" and outcome = ").push_bind(outcome.as_str());
++    }
++    if let Some((kind, id)) = target {
++        sql.push(" and target_kind = ")
++            .push_bind(kind)
++            .push(" and target_id = ")
++            .push_bind(id);
++    }
++    if let Some(tool) = tool {
++        sql.push(" and mcp_tool = ").push_bind(tool);
++    }
++    if let Some(model) = model {
++        sql.push(" and model = ").push_bind(model);
++    }
++}
++
++/// Adds whose records are read. `own_only` leaves out those that are only
++/// about the person.
++fn readable(sql: &mut QueryBuilder<Postgres>, table: Table, reader: AuditReader, own_only: bool) {
++    let AuditReader::Person(person) = reader else {
++        return;
++    };
++    sql.push(" and (actor_id = ")
++        .push_bind(person)
++        .push(" or on_behalf_of_id = ")
++        .push_bind(person);
++    if table == Table::Events && !own_only {
++        sql.push(" or (target_kind = 'person' and target_id = ")
++            .push_bind(person.to_string())
++            .push(")");
++    }
++    sql.push(")");
++}
++
++async fn records(
++    conn: &mut PgConnection,
++    mut sql: QueryBuilder<Postgres>,
++    table: Table,
++    reader: AuditReader,
++) -> Result<Vec<AuditRecord>> {
++    let rows = sql.build().fetch_all(conn).await?;
++    rows.iter().map(|row| record(row, table, reader)).collect()
++}
++
++fn record(row: &PgRow, table: Table, reader: AuditReader) -> Result<AuditRecord> {
++    let columns = table.columns();
++    let mut cells = Vec::with_capacity(columns.len());
++    for column in columns {
++        cells.push(cell(row, column)?);
++    }
++    if let AuditReader::Person(person) = reader {
++        let is = |column| -> Result<bool> {
++            Ok(row.try_get::<Option<Uuid>, _>(column)? == Some(person))
++        };
++        if !is("actor_id")? && !is("on_behalf_of_id")? {
++            for (column, cell) in columns.iter().zip(&mut cells) {
++                if HIDDEN_FROM_TARGET.contains(&column.name) {
++                    *cell = Cell::Null;
++                }
++            }
++        }
++    }
++    let kind = match table {
++        Table::Events => None,
++        Table::ModelCalls => Some(RecordKind::Model),
++        Table::ToolCalls => RecordKind::parse(row.try_get("kind")?),
++    };
++    Ok(AuditRecord {
++        id: row.try_get("id")?,
++        occurred_at: row.try_get("occurred_at")?,
++        recorded_at: row.try_get("recorded_at")?,
++        kind,
++        columns,
++        cells,
++    })
++}
++
++fn cell(row: &PgRow, column: &Column) -> Result<Cell> {
++    let name = column.name;
++    let cell = match column.read {
++        Read::Text | Read::Address => row.try_get::<Option<String>, _>(name)?.map(Cell::Text),
++        Read::Uuid => row
++            .try_get::<Option<Uuid>, _>(name)?
++            .map(|id| Cell::Text(id.to_string())),
++        Read::Int2 => row
++            .try_get::<Option<i16>, _>(name)?
++            .map(|n| Cell::Int(n.into())),
++        Read::Int4 => row
++            .try_get::<Option<i32>, _>(name)?
++            .map(|n| Cell::Int(n.into())),
++        Read::Int8 => row.try_get::<Option<i64>, _>(name)?.map(Cell::Int),
++        Read::Bool => row.try_get::<Option<bool>, _>(name)?.map(Cell::Bool),
++        Read::Time => row
++            .try_get::<Option<OffsetDateTime>, _>(name)?
++            .map(Cell::Time),
++        Read::Bytes => row.try_get::<Option<Vec<u8>>, _>(name)?.map(Cell::Bytes),
++        Read::Json => row.try_get::<Option<Value>, _>(name)?.map(Cell::Json),
++    };
++    Ok(cell.unwrap_or(Cell::Null))
++}
+diff --git a/crates/sekisho-store/src/audit/writer.rs b/crates/sekisho-store/src/audit/writer.rs
+index a0d0388..3e9e64b 100644
+--- a/crates/sekisho-store/src/audit/writer.rs
++++ b/crates/sekisho-store/src/audit/writer.rs
+@@ -18,20 +18,24 @@
+ //! actor, credential, client address, route, and for an `account.*` one the
+ //! person or client it is about) is held and the identical ones that follow
+ //! within 60 s are counted into it; the group is written as one row
+ //! with `count`, `first_seen` and `last_seen` when the minute ends, or at
+ //! once on [`AuditWriter::flush`]. For this, an IPv6 address counts as its
+ //! /64 and an IPv4-mapped one as its IPv4 address; the row keeps the first
+ //! refusal's full address. The groups are per replica and in memory:
+ //! what a crash loses is at most a minute of already-counted repeats of
+ //! refusals a replica had already begun to hold, and a stop flushes them.
+ //!
++//! An admin's read of the audit (`audit.viewed`) collapses too, the one success
++//! that does: the pages of one read, by what was asked for (its `details`),
++//! are one row (D361).
++//!
+ //! No request ever fails for audit in release 1 (D358).
+ 
+ use std::collections::HashMap;
+ use std::net::{IpAddr, Ipv6Addr};
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicU64, Ordering};
+ use std::time::Duration;
+ 
+ use sekisho_core::audit::{Actor, AuditEvent, ID_MAX, Outcome, cut};
+ use time::OffsetDateTime;
+@@ -289,53 +293,56 @@ enum Ready {
+     /// Under an ID chosen when it was taken, as [`Held`]'s is.
+     Call(Uuid, Box<ToolCall>),
+ }
+ 
+ impl Ready {
+     fn event(event: AuditEvent) -> Self {
+         Self::Event(Box::new(Held::single(event)))
+     }
+ }
+ 
+-/// What makes two refusals one (D359).
++/// What makes two refusals one, or two reads of the audit (D359).
+ #[derive(Clone, PartialEq, Eq, Hash)]
+ struct Key {
+     name: &'static str,
+     reason: Option<&'static str>,
+     credential: Option<String>,
+     address: Option<IpAddr>,
+     route: Option<&'static str>,
+     /// Who the record names. Some refusals name a person and show no
+     /// credential: without this, one person's record would count another's.
+     actor: (&'static str, Option<Uuid>),
+     /// Whose account, or which client, an `account.*` refusal is about
+     /// (D376): often all that parts two of them.
+     target: Option<String>,
++    /// What an `audit.viewed` read, as text: two filters are two rows.
++    details: Option<String>,
+ }
+ 
+ impl Key {
+     fn of(event: &AuditEvent) -> Self {
+         Self {
+             name: event.name,
+             reason: event.reason,
+             credential: event
+                 .credential
+                 .as_ref()
+                 .map(|c| cut(&c.id, ID_MAX).to_owned()),
+             address: event.client_address.map(one_client),
+             route: event.route,
+             actor: (event.actor.kind.as_str(), event.actor.id),
+             target: event
+                 .target
+                 .as_ref()
+                 .filter(|_| event.name.starts_with("account."))
+                 .and_then(|target| target.id.clone()),
++            details: (event.name == "audit.viewed").then(|| event.details.to_string()),
+         }
+     }
+ }
+ 
+ /// The address refusals collapse by (D359): an IPv6 address's /64, so that
+ /// one machine with a whole /64 can't make a row per address. Several
+ /// machines can share a /64 too (a LAN, or `fe80::/64`): their refusals that
+ /// name nobody become one row, which counts them all and shows one address.
+ /// An IPv4-mapped address is its IPv4 address first: they all share one /64.
+ fn one_client(address: IpAddr) -> IpAddr {
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index 4f6a572..0eaf942 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -27,27 +27,29 @@ mod oauth_state;
+ mod offboarding;
+ mod providers;
+ pub mod replicas;
+ mod sessions;
+ mod setup_links;
+ mod signing_keys;
+ mod tool_grants;
+ mod users;
+ 
+ use std::sync::Arc;
++use std::time::Duration;
+ 
+ use sekisho_core::audit::AuditContext;
+ use sqlx::PgPool;
+ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+ use tokio::sync::Semaphore;
+ 
+ use crate::address::OwnAddresses;
++use crate::audit::query::{AUDIT_DELAY, HeldBack};
+ 
+ pub use agents::Agent;
+ pub use audit::RetentionReport;
+ pub use budgets::{Budget, BudgetScope, BudgetStatus, Charged, NewBudget};
+ pub use catalog::{
+     Applied, Entry, EntryKey, FileMeta, FoundEntry, GitMode, GitModeSettings, NewSource,
+     Quarantine, QuarantineRecord, ResolveError, Revision, Source, SourcePatch, SyncFound,
+     SyncOutcome, SyncOutcomeKind, SyncRecord, SyncReport, SyncSummary, ToolkitMember,
+ };
+ pub use consents::{CONSENT_LIFETIME, Consent, ConsentAbout, NewConsent, consent_event};
+@@ -105,59 +107,75 @@ impl Default for StoreOptions {
+ 
+ /// Every connection's limits: a transaction left idle this long, or a lock
+ /// waited on this long, ends in an error instead of holding a connection.
+ /// A backstop for a wait that passes through Sekisho, which PostgreSQL
+ /// can't see as a deadlock; a refresh waits on Dex for at most about 20 s.
+ const CONNECTION_LIMITS: [(&str, &str); 2] = [
+     ("idle_in_transaction_session_timeout", "60s"),
+     ("lock_timeout", "30s"),
+ ];
+ 
+-/// How many charges may run at once in a pool of `connections`: a quarter of
+-/// it, so waiting on one busy budget leaves the rest to everything else.
+-fn charges_at_once(connections: u32) -> usize {
++/// How many charges may run at once in a pool of `connections`, and how many
++/// reads of the audit: a quarter of it for each, so waiting on one busy
++/// budget, or many exports, leaves the rest to everything else.
++fn a_quarter(connections: u32) -> usize {
+     (connections as usize / 4).max(1)
+ }
+ 
+ /// A handle on the database. Cheap to clone; clones share one pool.
+ #[derive(Clone, Debug)]
+ pub struct Store {
+     pool: PgPool,
+     /// Room for the charges running at once. They wait for each other on a
+     /// budget's row, each holding a connection, while `extAuthz` needs one
+     /// from the same pool for every request.
+     charges: Arc<Semaphore>,
++    /// Room for the reads of the audit running at once, as for `charges`.
++    audit_reads: Arc<Semaphore>,
++    /// How far behind the clock a pull of the audit stays.
++    audit_delay: Duration,
++    audit_held_back: Arc<HeldBack>,
+     own: Arc<OwnAddresses>,
+ }
+ 
+ impl Store {
+     pub async fn connect(url: &str, options: StoreOptions) -> Result<Self> {
+         let connect = url.parse::<PgConnectOptions>()?.options(CONNECTION_LIMITS);
+         let pool = PgPoolOptions::new()
+             .max_connections(options.max_connections)
+             .connect_with(connect)
+             .await?;
+         Ok(Self {
+             pool,
+-            charges: Arc::new(Semaphore::new(charges_at_once(options.max_connections))),
++            charges: Arc::new(Semaphore::new(a_quarter(options.max_connections))),
++            audit_reads: Arc::new(Semaphore::new(a_quarter(options.max_connections))),
++            audit_delay: AUDIT_DELAY,
++            audit_held_back: Arc::default(),
+             own: Arc::default(),
+         })
+     }
+ 
+     /// This handle, told where Sekisho itself answers: an A2A agent at one of
+     /// these addresses has no interface (D265). Left out, nothing counts as
+     /// Sekisho's own.
+     pub fn with_own_addresses(mut self, own: OwnAddresses) -> Self {
+         self.own = Arc::new(own);
+         self
+     }
+ 
++    /// This handle, with pulls of the audit `delay` behind the clock instead
++    /// of 5 s ([`audit::query::AUDIT_DELAY`]). For tests; it is no setting.
++    pub fn with_audit_delay(mut self, delay: Duration) -> Self {
++        self.audit_delay = delay;
++        self
++    }
++
+     pub fn own_addresses(&self) -> &OwnAddresses {
+         &self.own
+     }
+ 
+     /// Applies the migrations embedded at build time. Already-applied ones
+     /// are skipped.
+     pub async fn migrate(&self) -> Result<()> {
+         let mut conn = self.pool.acquire().await?;
+         // Another replica may hold the migration lock for longer than the
+         // usual lock limit.
+diff --git a/docs/README.md b/docs/README.md
+index de86df6..3bf7ee1 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -61,42 +61,46 @@ session on a model route: a running stream cut by it, a coding tool's session,
+ a token exchanged for an MCP endpoint or an agent, a limit that an admin set,
+ and the end that an upgrade gives to open sessions (each proven inside Sekisho
+ only); the `audit` lines in the server's log, which are checked inside
+ Sekisho's tests, never read back through a running stack; the [records of
+ changes](audit.md#changes), read from a running stack's database only for a
+ person's key that they made and an admin revoked, and a quarantine and its
+ lifting; the [records of
+ refusals](audit.md), read from a running stack's database only
+ for a revoked key and another environment's key on the model route and a
+ scope beyond its cap (the
+-rest inside Sekisho's tests), with no way to read them yet; a [log
++rest inside Sekisho's tests); [reading and
++exporting](audit.md#reading-and-exporting) the records beyond this: an admin
++and a person reading that person's key, calls and refusal, a pull that goes on
++where it was, and `sekisho audit export` in both formats (most filters, and an
++export that is cut, are proven inside Sekisho only); a [log
+ level](running.md#logs) set by an admin, the [deletion of old
+ records](audit.md#how-long-records-are-kept) and the [legal
+ hold](audit.md#legal-hold) (each proven inside Sekisho only); and
+ exchanging a Kubernetes service account's token for an agent's, which doesn't
+ exist yet.
+ The end-to-end tests send every request through agentgateway to a mock
+ provider that speaks each API (Anthropic Messages, Chat Completions,
+ Responses, Gemini, Bedrock Converse and Azure's paths), and check what
+ reached it and what was charged. **None of them calls a real provider
+ yet**, so nothing is proven against the real services: not Anthropic,
+ OpenAI or Gemini, not Bedrock (its AWS signing and cloud identity are
+ checked only as the mock receives them), not Azure (a key, an Entra
+ service principal, the cloud identity or Claude on Foundry), and not the
+ open-weight hosts or the host presets. Where a page says how a provider
+ answers, it comes from agentgateway's source and the providers' own
+ documentation.
+ 
+ | Page | What it covers |
+ |---|---|
+ | [Running Sekisho](running.md) | The `sekisho` binary's commands, its settings, and what it needs from PostgreSQL, Dex and agentgateway |
+-| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, what is kept of model, MCP and agent calls, how long all of it is kept, and the legal hold |
++| [Audit records](audit.md) | What Sekisho records when it refuses a request, when someone signs in and when something is changed, what a record holds, what is kept of model, MCP and agent calls, who can read it, exporting it and fetching it into a SIEM, how long all of it is kept, and the legal hold |
+ | [The API](api.md) | Who may call what, JSON conventions, error answers, and every route |
+ | [Providers and models](providers-and-models.md) | Model providers, their credentials, OpenAI-compatible hosts and presets, models and their prices |
+ | [Environments and keys](environments-and-keys.md) | Environments, who may use them, their catalog entries and toolkits, default models, labels, YAML, what machines read to install one, and environment keys |
+ | [Agents](agents.md) | Agents as service accounts: who may Run, Call and Manage them, their keys and budgets, and what an admin alone does |
+ | [Budgets and spend](budgets-and-spend.md) | Dollar budgets, and how each request is charged |
+ | [The gateway](gateway.md) | Calling models through an environment's routes, which client API reaches which model, and every refusal |
+ | [MCP](mcp.md) | How MCP clients register and sign in, `sekisho mcp` over SSH and in CI, redirect addresses and the MCP settings |
+ | [A2A agents](a2a-agents.md) | Calling A2A agents through an environment: routes and served cards, what may be asked, whose tasks are whose, agent credentials and the caller token |
+ | [Catalogs](catalogs.md) | Catalog sources (MCP servers, A2A agents, skills, plugins, prompts, instructions and toolkits), syncs, entries, owners, quarantine, registry credentials and importing Obot catalogs |
+ | [The `sekisho` CLI](cli.md) | Installing it, the tool versions tested end to end, signing in with `sekisho login`, where tokens are kept on each system, `sekisho token` and `logout`, `env list`, `keys` and `agents`, installing an environment with `sekisho use` and `uninstall` (what each of the eight coding tools gets), starting a tool with `sekisho run`, `sekisho mcp`, `sekisho status`, `sekisho check`, `SEKISHO_URL` and `SEKISHO_KEY`, exit codes |
+diff --git a/docs/agents.md b/docs/agents.md
+index 0fe6410..e855231 100644
+--- a/docs/agents.md
++++ b/docs/agents.md
+@@ -309,15 +309,19 @@ server, about the server.
+ Only a change is recorded: a level that was already held, a take of one that
+ wasn't, the same link or description again, a key suspended that already was, a
+ group an agent is already in, a repeated request, an approval of a grant that
+ is approved and fresh, and a refusal of one already refused write nothing. No
+ record holds a token, a secret or a header.
+ 
+ A failed probe (`tool_probe.failed`) is an [audit record](audit.md#what-is-recorded)
+ too, naming the server, with one word for why; the server's log says more in a
+ warning.
+ 
++Running or managing an agent doesn't show its records. An admin [reads
++them](audit.md#who-reads-what) with `actor=` and the agent's ID; anyone else
++reads those of what the agent did on their behalf.
++
+ ## On the command line
+ 
+ `sekisho agents` acts as you; see [the CLI](cli.md#agents). Tool requests are
+ `sekisho agents grants`, and an owner's decisions are
+ [`sekisho grants`](cli.md#grants).
+diff --git a/docs/api.md b/docs/api.md
+index 1528033..7cd3ecc 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -6,20 +6,22 @@ yet, so these pages show it with `curl`.
+ 
+ ## Who may call it
+ 
+ Every call needs a session token, `Authorization: Bearer <token>`, which
+ you get by [signing in](people-and-sign-in.md#signing-in). Environment keys
+ (`sek_…`) work on the gateway and on the four routes machines read (an
+ environment's delivery document and its files, spend, and reference
+ checks), never elsewhere on the API.
+ 
+ - `/api/v1/me…` is for anyone signed in.
++- `GET /api/v1/audit/…` is for anyone signed in, who gets [what they may
++  read](audit.md#who-reads-what): an admin everything, anyone else their own.
+ - The four routes machines read are for anyone signed in and for active
+   environment keys; a key reads only its own environment. A key that is
+   revoked, expired or suspended, or whose owner may no longer use its
+   environment, gets 401 with the reason.
+ - `/api/v1/agents…` (except what is marked for admins in
+   [Agents](agents.md#the-routes)) is for anyone signed in who holds a level
+   on the agent, or is an admin; anyone else gets the answer for an agent
+   that doesn't exist.
+ - Everything else is for admins: people marked as an admin, and members of
+   the groups in `SEKISHO_ADMIN_GROUPS`. Anyone else gets 403.
+@@ -40,20 +42,25 @@ their next call.
+ TOKEN=...   # an access token from /oauth/token
+ curl -s -H "Authorization: Bearer $TOKEN" https://sekisho.example.com/api/v1/me
+ ```
+ 
+ ## Conventions
+ 
+ - Request and answer bodies are JSON, with `snake_case` fields. A request
+   with a field the route doesn't know is refused (400; 422 for an
+   environment, listed with its other problems), so a misspelt field never
+   goes unnoticed. Environments may also be sent and read as YAML.
++- The records of the audit are the exception to `snake_case`: they have
++  [OpenTelemetry's names](audit.md#fields), such as `gen_ai.request.model`, or
++  start with `sekisho.`.
++- Lists are answered whole, except the audit's, which come in pages: ask with
++  the `next_cursor` of one as the `cursor` of the next.
+ - Money is a decimal string of US dollars with at most six decimal places,
+   such as `"3"` or `"0.075"`: no sign, exponent, separator or currency
+   symbol.
+ - Model prices are dollars per 1,000,000 tokens.
+ - Times are RFC 3339 in UTC, such as `"2026-12-01T00:00:00Z"`.
+ - IDs are UUIDs, except environment keys' (12 characters).
+ - Secrets you send (provider credentials, connector settings, catalog
+   sources' tokens, registry passwords) are never answered back, and never
+   written to the log.
+ 
+@@ -62,22 +69,23 @@ curl -s -H "Authorization: Bearer $TOKEN" https://sekisho.example.com/api/v1/me
+ Every error is JSON with an `error` code and a `message` for people:
+ 
+ ```json
+ {"error": "validation", "message": "some fields are invalid",
+  "fields": [{"field": "base_url", "message": "an OpenAI-compatible provider needs a base URL"}]}
+ ```
+ 
+ | Status | `error` | When |
+ |---|---|---|
+ | 400 | `bad_request` | The body isn't JSON, misses a required field, or has one the route doesn't know |
++| 400 | `invalid_cursor` | A `cursor` of the audit that isn't one, or is another query's: start again without it |
+ | 401 | `unauthorized` | No session token (or, where a key may call, no active key), or one that isn't valid; the answer has `WWW-Authenticate: Bearer realm="sekisho"` |
+-| 403 | `forbidden` | Not an admin, on an admin route |
++| 403 | `forbidden` | Not an admin, on an admin route or asking for someone else's audit records |
+ | 404 | `not_found` | No such thing, or a name that can't be one |
+ | 409 | `conflict` | It already exists, or it can't change that way (the message says why) |
+ | 409 | `in_use` | It can't be deleted while something uses it; the message names what |
+ | 422 | `validation` | Some fields are invalid; `fields` lists each with a message, all at once |
+ | 503 | `unavailable` | Something Sekisho needs, such as Dex, can't be reached; try again |
+ | 500 | `internal` | A fault in Sekisho; the details are in the server's log |
+ 
+ ## Routes
+ 
+ | Method and path | What it does | Page |
+@@ -138,17 +146,20 @@ Every error is JSON with an `error` code and a `message` for people:
+ | `POST /api/v1/catalog-sources/{name}/vmcps/{key}/environment` | Create an environment from one (never replacing one) | [Virtual servers](catalogs.md#virtual-servers) |
+ | `GET /api/v1/catalog/{kind}` | The catalog entries of a kind (`mcp-servers`, `a2a-agents`, `skills`, `plugins`, `prompts`, `instructions`, `toolkits`), each with the `toolkits` that list it | [Entries](catalogs.md#entries) |
+ | `GET`, `PATCH /api/v1/catalog/{kind}/{source}/{name}` | An entry with its revisions (a toolkit's with their `members`); change its owner | [Entries](catalogs.md#entries), [Toolkits](catalogs.md#toolkits), [Owners](catalogs.md#owners) |
+ | `GET /api/v1/catalog/{kind}/{source}/{name}/files/{path}` | A file of an entry's applied revision | [Entries](catalogs.md#entries) |
+ | `POST`, `DELETE /api/v1/catalog/{kind}/{source}/{name}/quarantine` | Quarantine an entry, or lift that | [Quarantine](catalogs.md#quarantine) |
+ | `PUT`, `DELETE /api/v1/catalog/a2a-agents/{source}/{name}/credential` | The one header Sekisho sends an A2A agent on every call (the value is never answered) | [Agent credentials](a2a-agents.md#agent-credentials) |
+ | `PUT`, `DELETE /api/v1/catalog/mcp-servers/{source}/{name}/oauth-client` | The OAuth client Sekisho uses at a server | [Clients](mcp.md#the-oauth-client-sekisho-uses) |
+ | `GET /api/v1/registry-credentials`, `PUT`, `DELETE /api/v1/registry-credentials/{host}` | Container registries' credentials | [Registry credentials](catalogs.md#registry-credentials) |
+ | `GET`, `PUT /api/v1/sign-in-settings` | How long sessions last | [How long a session lasts](people-and-sign-in.md#how-long-a-session-lasts) |
+ | `GET`, `PUT /api/v1/log-level` | How much `serve` logs | [Logs](running.md#logs) |
++| `GET /api/v1/audit/events` | What was refused, who signed in and what was changed, in pages or as a file | [Reading and exporting](audit.md#reading-and-exporting) |
++| `GET /api/v1/audit/calls` | The same for model, MCP and agent calls | [Reading and exporting](audit.md#reading-and-exporting) |
++| `GET /api/v1/audit/calls/{request_id}` | The calls and events of one request | [Reading and exporting](audit.md#reading-and-exporting) |
+ | `GET`, `PUT /api/v1/audit-retention` | How long audit records, calls and daily totals are kept | [How long records are kept](audit.md#how-long-records-are-kept) |
+ | `GET`, `PUT /api/v1/legal-hold` | The hold that stops the deletion of old records | [Legal hold](audit.md#legal-hold) |
+ | `GET`, `PUT /api/v1/mcp-settings` | How MCP clients may register | [MCP settings](mcp.md#settings) |
+ | `GET`, `PUT /api/v1/package-registries` | The npm and Python registries machines' local MCP servers use | [Package registries](catalogs.md#package-registries) |
+ 
+ Gateway agents use one more route, `GET /internal/gateway/config`, with
+ the gateway token ([Running Sekisho](running.md#the-gateway-agent)).
+diff --git a/docs/audit.md b/docs/audit.md
+index fd2e17c..a762d81 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -1,43 +1,46 @@
+ # Audit records
+ 
+ Sekisho keeps a record of the requests it refuses, and why, and of
+ [sign-ins, sessions and connected accounts](#sign-ins-sessions-and-accounts),
+ and of [changes](#changes): to people, keys, agents, budgets and how people
+ sign in, and to providers, models, environments, catalogs and settings.
+ Not every refusal is recorded: [What isn't recorded](#what-isnt-recorded)
+ lists those that aren't. Each model call it lets through is recorded too, in
+ another form ([Model calls](#model-calls)), and so is each call to an MCP
+ server's tool or to an agent ([MCP and agent calls](#mcp-and-agent-calls)).
+-The records are stored in PostgreSQL. **There is no command, API or page to
+-read them yet.** Sekisho [deletes them when they are old
+-enough](#how-long-records-are-kept).
++The records are stored in PostgreSQL. You read them [through the
++API](#reading-and-exporting) and save them [as files](#exports), also with
++`sekisho audit export`; there is no page for them yet. Sekisho [deletes them
++when they are old enough](#how-long-records-are-kept).
+ 
+ No record, and no `audit` line in the server's log, holds a token, a key's
+ secret, a cookie, a prompt, an answer, or a tool's arguments or result. agentgateway's
+ log is its own: at its `TRACE` level it writes whole requests, query
+ included, so a token can appear there. A record can't be changed or deleted
+ in place: its tables are append-only, and the database refuses `UPDATE`,
+ `DELETE` and `TRUNCATE` on them. The only way a record leaves is with its
+ whole month.
+ 
+ ## What is recorded
+ 
+ | Event | Recorded when | `reason` |
+ |---|---|---|
+ | `auth.refused` | A credential doesn't authenticate, or a model, MCP or agent request has none. Also an A2A request that spells a JSON key in another way (`respelled_key`) | `no_credential`, `malformed_credential`, `unknown_key`, `revoked`, `expired`, `suspended`, `invalid`, `invalid_token`, `token_expired`, `session_ended`, `user_disabled`, `invalid_client`, `invalid_grant`, `respelled_key`, `unavailable` |
+ | `access.refused` | A caller whose credential passed is refused; also a request refused for what it is or asks for, whoever sends it (`bad_origin`, `not_found`) | `wrong_environment`, `no_access`, `delegation_refused`, `not_admin`, `forbidden`, `bad_origin`, `not_found`, `server_quarantined`, `tool_not_granted`, `model_not_found`, `model_not_allowed`, `api_not_served`, `budget_exhausted`, `key_limits`, `limits_too_large`, `agent_tools_too_many`, `wrong_person`, `invalid_target`, `unauthorized_client`, `not_json`, `batch`, `duplicate_key`, `method_not_allowed`, `push_notifications`, `list_tasks`, `too_large`, `invalid_request`, `unavailable` |
+ | `token.refresh_refused` | A refresh token is refused | `session_expired`, `session_ended`, `refresh_reused`, `invalid_grant`, `invalid_target`, `idp_refused`, `user_disabled`, `no_access`, `unavailable` |
+ | `token.exchange_refused` | An exchange for a token [for an MCP endpoint](people-and-sign-in.md#a-token-for-one-mcp-endpoint) or [for an agent](people-and-sign-in.md#a-token-for-an-agent) is refused | `invalid_token`, `token_expired`, `session_ended`, `user_disabled`, `no_access`, `delegation_refused`, `invalid_target` |
+ | `mcp.scope_beyond_cap` | A call to an MCP server needs more than its [scope cap](mcp.md#scope-caps) allows | `scope_beyond_cap` |
+ | `agent.call_ended` | A call to an agent that was let through ends ([MCP and agent calls](#mcp-and-agent-calls)) | |
+ | `tool_probe.failed` | A [probe](agents.md#what-an-agent-may-call) of an MCP server's tools fails. It names the server, and one word says why: `sign_in`, `unreachable`, `too_many_pages`, `too_many_tools`, `unreadable`, `invalid_header`, `not_kept` or `entry_unreadable` | |
++| `audit.viewed` | An admin [reads records](#who-reads-what) that aren't their own, with what they asked for | |
++| `audit.exported` | An [export](#exports) ends, with what was asked for, how much was sent and its SHA-256 | |
+ | `audit.started` | A `serve` replica starts, with its version and an ID for this run | |
+ | `audit.records_lost` | Records were lost ([below](#when-records-are-lost)), with how many | |
+ | `audit.retention_applied` | Sekisho deletes [records that are old enough](#how-long-records-are-kept): one record for each month of a table, with the month and the days that were set, and one for the daily totals, with the day before which they went, the days and how many rows. It is saved with the deletion, or neither is. The target is the table | |
+ 
+ The reasons are the ones the answers carry, where the answer names one
+ ([When the gateway says no](gateway.md#when-the-gateway-says-no)). Some
+ cover more than their name says:
+ 
+ - `no_credential`: no `Authorization` header. Sekisho reads no other, so a
+   key sent only as `x-api-key` or `x-goog-api-key` is recorded this way.
+@@ -328,21 +331,23 @@ trace ID or a request ID. Also:
+ - On the agent-tool record, a person acting as an agent has the credential
+   `session` with the ID of their session. Other records show them as
+   `delegated`, with the token's ID.
+ - An `mcp.scope_beyond_cap` record has a credential only for a key, and
+   doesn't say who was behind an agent.
+ 
+ What a client chooses is cut to a fixed length before it is stored. The name
+ of a model, an agent or a tool that was asked for is not recorded, nor is the
+ name of an environment that doesn't exist.
+ 
+-An event that isn't a refusal is never merged with another.
++An event that isn't a refusal is never merged with another, except
++`audit.viewed`: the [same read](#who-reads-what) within 60 seconds is one
++record.
+ 
+ Each refusal is also a line in the server's log at `info`, target `audit`,
+ with the event, the reason and the request ID where there is one. The
+ exception is a client that a person turns down: that is saved with the change
+ it makes. At the [levels](running.md#logs) `warn` and `error` those lines
+ stop; the records don't.
+ 
+ ## Identical refusals are one record
+ 
+ A client that keeps trying doesn't fill the database. Refusals with the same
+@@ -358,20 +363,24 @@ same reason within a minute, the record names only the first server.
+ Refusals that name nobody are counted together by what else they share. So
+ those from one /64 can become one record that counts several machines while
+ showing one address: the machines on a network usually share a /64, and
+ every link-local address is in `fe80::/64`.
+ 
+ Records with no client address ([What a record holds](#what-a-record-holds))
+ merge across machines: one person's calls from several machines with one
+ credential are one record. An `mcp.scope_beyond_cap` record without a
+ credential counts all the calls that name the same person or agent.
+ 
++An admin's reads of the audit (`audit.viewed`) are counted the same way, though
++they aren't refusals: those of one admin that ask for the same, with the same
++filter.
++
+ This is per `serve` replica, and in memory: a record is written when its
+ minute ends, or when Sekisho stops.
+ 
+ ## When records are lost
+ 
+ Writing a record never delays a request and never changes its answer (where
+ a record names a person, their name may be read first). Records wait in a
+ queue of 10,000 and are written in batches. If the database is away, a
+ batch is tried again for 30 seconds and then dropped; a record that finds the
+ queue full is dropped at once. Each loss is counted and logged, and once the
+@@ -511,20 +520,252 @@ not `delegated`.
+ 
+ While Sekisho is upgraded, a gateway that still has the older version's
+ configuration doesn't tell Sekisho which agent call ended. Such a call has no
+ `agent.call_ended`, and the server logs a warning. The calls themselves go on.
+ Nor does such a gateway remove an `x-sekisho-request` header that a client
+ sends with a tool call. If the client makes up an ID in Sekisho's form (32
+ lowercase hexadecimal digits) and the tool asks an agent, the client's ID is
+ recorded as the parent of those requests. The tool call's own ID is always
+ Sekisho's.
+ 
++## Reading and exporting
++
++Three routes read the records. They are for anyone signed in, with a session
++token; an environment key, an agent's key and a token for the gateway get 401.
++
++| Route | What it answers |
++|---|---|
++| `GET /api/v1/audit/events` | Everything above but the calls: `{"records": […], "next_cursor": …}` |
++| `GET /api/v1/audit/calls` | The same for model, MCP and agent calls, together |
++| `GET /api/v1/audit/calls/{request_id}` | What one request left: `{"calls": […], "events": […]}`, oldest first, at most 1,000 of each. A tool call that asked an agent has the requests it made with it. 404 if there is nothing you may read |
++
++```bash
++curl -s -H "Authorization: Bearer $TOKEN" \
++  'https://sekisho.example.com/api/v1/audit/events?event=key.&key=k3x7m2qa5tzd'
++```
++
++Without a time you get the last 24 hours, newest first.
++
++| Parameter | Meaning |
++|---|---|
++| `from`, `to` | Times with an offset, such as `2026-12-01T00:00:00Z`; in a URL, write a `+` as `%2B`. `from` is included and `to` isn't. With only `to` you get the 24 hours before it, with only `from` everything since |
++| `limit` | 1 to 1,000 records a page; 100 without it |
++| `cursor` | The `next_cursor` of the page before, with the same filters. It is `null` on the last page. The cursor keeps the times, so you needn't send them again |
++| `order` | `occurred`, by when it happened, newest first; or `recorded`, by when it was written, oldest first: for [a program that wants each record once](#into-a-siem). `recorded` needs a `from` or a `cursor`, and takes no `to` |
++| `format` | `ndjson` or `csv`: [an export](#exports) |
++
++### Filters
++
++Every filter you give must match, exactly and case included.
++
++| Filter | Events | MCP calls | Agent calls | Model calls |
++|---|---|---|---|---|
++| `actor`: the ID of the person or agent who acted | yes | yes | yes | yes |
++| `on_behalf_of`: the ID of the person behind an agent | yes | yes | yes | yes |
++| `environment`: its ID, or its name as it was | yes | yes | yes | yes |
++| `credential`: the ID of the key, session or token used | yes | yes | yes | a key's only |
++| `request_id` | yes | yes | yes | yes |
++| `coding_tool`, such as `claude-code` | yes | yes | yes | yes |
++| `event`: a name, or the start of names up to a dot, such as `key.` | yes | | | |
++| `reason` | yes | | | |
++| `key`: the ID of the key that was made or changed, whoever did it. Calls made with a key have it as `credential` | yes | | | |
++| `outcome`: `success`, `failure` or `unknown` | yes | yes | yes | |
++| `target`: `<kind>:<id>`, such as `person:<ID>` or `mcp_server:<ID>` | yes | yes | yes | |
++| `tool`: the MCP tool's name | | yes | | |
++| `model` | | | | yes |
++| `kind`: `mcp`, `agent` or `model` | | yes | yes | yes |
++
++On calls, a filter that not every kind has needs the `kind` with it, and the
++answer says which. A parameter that isn't there, is empty or is given twice is
++an error (400), never ignored. A rotated agent key's `agent_key.rotated` is
++about the new key; `replaces` in its details is the old one's ID.
++
++### Who reads what
++
++- **An admin** reads everything.
++- **Anyone else** reads what they did, what was done on their behalf by an
++  agent, and the events that are about them, such as an admin revoking their
++  key. `actor`, `on_behalf_of` and `target=person:` then take their own ID
++  only: any other, whether it is somebody's or nobody's, is the same 403, which
++  is recorded as every refusal is.
++- Where they are only the one an event is about, some of it is left out,
++  because it is about whoever did it: the client's address, the `User-Agent`,
++  the coding tool with its version and session, the credential, the request ID
++  and the trace ID. Filtering by those doesn't find the record either. The name
++  of who did it stays.
++- Managing or running an agent doesn't show its records, only those of what it
++  did on your behalf.
++
++**Reading is recorded too.** Each page an admin reads leaves `audit.viewed`,
++unless the filter names the admin's own ID as `actor`, `on_behalf_of` or
++`target`. Its `details` have the `route`, the `order`, the `kind` and the
++`filter` as it was given with its times, or the `request_id`. The same read
++within 60 seconds is one record with a `count`, further pages included if they
++are asked for with the same filter and times.
++The people whose records an admin reads aren't told: the record names nobody as
++its target.
++
++### Exports
++
++With `format=ndjson` (a JSON object on each line) or `format=csv`, `events`
++and `calls` answer everything between `from` and `to` as a file. An `Accept`
++header whose first type is `application/x-ndjson` or `text/csv` does the same.
++[`sekisho audit export`](cli.md#exporting-the-audit) saves one for you:
++
++```bash
++sekisho audit export events --from 2026-12-01T00:00:00Z \
++  --to 2027-01-01T00:00:00Z -o events-2026-12.ndjson
++```
++
++- `from` and `to` are both needed, at most 31 days apart, and go by when a
++  record was **written**, oldest first. So exports whose times follow on each
++  other have every record once. `to` must be 5 seconds past. If something from
++  before `to` is still being written, the answer is 503: try again.
++- It takes the filters, and people get what they may read, as above. `limit`,
++  `cursor` and `order` don't go with it.
++- **A file that was cut never looks whole:** the connection breaks, and `curl`
++  exits with an error. An export is cut when Sekisho stops, when the client
++  takes nothing for 30 seconds, and when the session of who asked ends or they
++  stop being an admin.
++- Each export leaves one `audit.exported`, whoever asked. Its `details` have the
++  `route`, `kind`, `format` and `filter`, the `rows` and `bytes` sent, the
++  `sha256` of those bytes, and whether it was `complete`; if not, `ended` says
++  why: `client_gone`, `stalled`, `stopped`, `not_allowed` or `error`.
++
++An export holds what the records hold, people's names and addresses included,
++so keep the file accordingly.
++
++### Fields
++
++The answers and both formats have the same fields. Where OpenTelemetry has a
++name for one, it is that; the others start with `sekisho.`. JSON leaves out
++what a record doesn't have. A CSV has a column for every field of its route,
++always in the same order, and an empty cell.
++
++| Field | What it is |
++|---|---|
++| `sekisho.id`, `sekisho.occurred_at`, `sekisho.recorded_at` | The record's ID, when it happened and when it was written |
++| `sekisho.event`, `sekisho.reason`, `sekisho.outcome` | As in the tables above |
++| `sekisho.kind` | On a call: `model`, `mcp` or `agent` |
++| `sekisho.actor_kind`, `sekisho.actor_id`, `sekisho.actor_name` | Who acted |
++| `sekisho.on_behalf_of_id`, `sekisho.on_behalf_of_name` | Who was behind an agent |
++| `sekisho.credential_kind`, `sekisho.credential_id` | The credential used; on a model call, `sekisho.key_id` |
++| `sekisho.environment_id`, `sekisho.environment_name`, `sekisho.labels` | The environment, and on a model call its labels |
++| `client.address`, `user_agent.original` | The client's address and its `User-Agent` |
++| `user_agent.name`, `user_agent.version`, `gen_ai.conversation.id` | The coding tool, its version and its session |
++| `sekisho.request_id`, `sekisho.parent_request_id`, `trace_id` | The request, the one it was made for, and the trace |
++| `sekisho.route` | Where a request was refused |
++| `sekisho.target_kind`, `sekisho.target_id`, `sekisho.target_name` | Whom or what it is about; on a call, the server or agent |
++| `sekisho.before`, `sekisho.after`, `sekisho.details` | JSON objects |
++| `sekisho.count`, `sekisho.first_seen`, `sekisho.last_seen` | How many one record stands for, and when they came |
++| `mcp.method.name`, `gen_ai.tool.name`, `sekisho.a2a_method`, `sekisho.a2a_task_id` | What was called |
++| `sekisho.client_status`, `sekisho.upstream_status`, `sekisho.jsonrpc_code`, `sekisho.tool_error`, `error.type`, `sekisho.duration_ms` | How an MCP or agent call went |
++| `sekisho.grant_id`, `sekisho.definition_sha256` | What allowed an agent's call |
++| `gen_ai.provider.name`, `gen_ai.request.model`, `sekisho.status` | A model call's provider, model and HTTP status |
++| `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | Its tokens. The input **includes** what was read from and written to the cache |
++| `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens` | The cached part of the input |
++| `sekisho.cost.input_usd`, `sekisho.cost.output_usd`, `sekisho.cost.cache_read_usd`, `sekisho.cost.cache_write_usd`, `sekisho.cost.total_usd` | What it cost in US dollars, as a string such as `"1.234567"` |
++| `sekisho.priced_by`, `sekisho.estimated` | [How it was priced](budgets-and-spend.md#what-is-kept-of-each-call) |
++| `sekisho.schema_version` | The version of these names, now 1 |
++
++Times are UTC with six decimals.
++
++**Opening a CSV in a spreadsheet.** Much of a record is text that a client
++chose, and a spreadsheet runs a cell that starts like a formula. So such a cell
++gets a `'` in front, which isn't in the record. Import the columns as text, so
++that IDs and long numbers stay as they are. NDJSON has the exact values.
++
++### Into a SIEM
++
++Sekisho doesn't push its records anywhere; a small program can fetch them.
++`order=recorded` goes on from where it was: every page has a `next_cursor`, and
++an empty one gives back a cursor to ask with again later. This keeps a file up
++to date:
++
++```bash
++url=https://sekisho.example.com/api/v1/audit/events
++next=$(cat cursor 2>/dev/null || echo "from=2026-12-27T00:00:00Z")
++while token=$(sekisho token); do
++  if page=$(curl -sf -H "Authorization: Bearer $token" \
++      "$url?order=recorded&limit=1000&$next"); then
++    # Send them on here. Keep the cursor only once they are stored.
++    jq -c '.records[]' <<<"$page" >> events.ndjson || exit 1
++    next="cursor=$(jq -r .next_cursor <<<"$page")"
++    echo "$next" > cursor
++    [ "$(jq '.records | length' <<<"$page")" -gt 0 ] && continue
++  fi
++  sleep 60
++done
++```
++
++- Do the same with `/api/v1/audit/calls`, with a cursor of its own.
++- If the program stops between storing a page and keeping its cursor, it gets
++  that page again: drop repeats by `sekisho.id`.
++- **It runs as a signed-in admin**, and stops when that session ends: [7 days
++  after signing in](people-and-sign-in.md#how-long-a-session-lasts) by default.
++  Someone must then sign in again.
++- A record comes about 5 seconds after it was written. Refusals and
++  `audit.viewed` are written up to a minute after they happened, and a model
++  call whose answer was cut up to a day after. They aren't missed, but
++  `sekisho.occurred_at` can be older than that of records you have.
++- A long transaction that writes to the audit tables holds the pull back until
++  it ends. Nothing is lost.
++- The polling is itself recorded: one `audit.viewed` a minute, which the next
++  page brings.
++
++**For OCSF 1.10**, these are the classes that fit. It is a guide for your own
++mapping; Sekisho doesn't write OCSF.
++
++| Events | Class |
++|---|---|
++| `auth.succeeded`, `auth.failed` | Authentication (3002) |
++| `session.…`, `token.delegated_issued` | Authorize Session (3003) |
++| `account.…`, `local_account.…`, `user.…` | Account Change (3001) |
++| `tool_grant.…`, `agent_access.…`, `group.members_changed`, `environment.access_changed` | User Access Management (3005) |
++| `key.…`, `agent_key.…`, `agent.…` but `agent.call_ended` | Entity Management (3004) |
++| `provider.…`, `model.…`, `environment.…`, `catalog.…`, `catalog_source.…`, `budget.…`, `connector.…`, settings and the other changes | Entity Management (3004) |
++| `auth.refused`, `access.refused`, `token.refresh_refused`, `token.exchange_refused`, `mcp.scope_beyond_cap` | API Activity (6003) |
++| `audit.viewed`, `audit.exported` | API Activity (6003) |
++| Model, MCP and agent calls, `agent.call_ended` | API Activity (6003) |
++
++| OCSF field | From |
++|---|---|
++| `time` | `sekisho.occurred_at`, in milliseconds since 1970 |
++| `actor.user.uid`, `actor.user.name` | `sekisho.actor_id`, `sekisho.actor_name` |
++| `src_endpoint.ip` | `client.address` |
++| `status_id` | `sekisho.outcome`: 1 for `success`, 2 for `failure`, 0 for `unknown` |
++| `message` | `sekisho.event`, with `sekisho.reason` |
++
++### Keeping records longer
++
++To keep records past [their time](#how-long-records-are-kept), export `events`
++and `calls` once for each month, a day or more after it ended and before the
++records are deleted. The months are those in which records were written, so
++exports from the first of one month to the first of the next leave nothing out
++between them. A longer setting or the [legal hold](#legal-hold) keeps them in
++the database instead.
++
++### Checking a file
++
++The SHA-256 of a file is on the record of its export:
++
++```bash
++sha256sum events-2026-12.ndjson
++curl -s -H "Authorization: Bearer $TOKEN" \
++  'https://sekisho.example.com/api/v1/audit/events?event=audit.exported' |
++  jq -r '.records[]."sekisho.details" | [.complete, .rows, .sha256] | @tsv'
++```
++
++If they are the same, the file is what Sekisho sent. Saving a CSV from a
++spreadsheet changes it. An export that was running when `serve` was killed
++leaves no record.
++
+ ## How long records are kept
+ 
+ | Records | Tables | Kept for, by default | You can set | A record stays at most |
+ |---|---|---|---|---|
+ | Security records: everything [above](#what-is-recorded) but the calls | `audit_events` | 365 days | `security_days`, 90 to 3,650 | 31 days longer than set |
+ | [Model calls](#model-calls), and [MCP and agent calls](#mcp-and-agent-calls) | `model_calls`, `tool_calls` | 90 days | `usage_days`, 30 to 730 | 31 days longer than set |
+ | [Daily totals of spend](budgets-and-spend.md#what-is-kept-of-each-call) | `spend_daily` | 400 days | `spend_days`, 90 to 3,650 | a day longer than set |
+ 
+ An admin reads the three with `GET /api/v1/audit-retention` and sets them, all
+ at once, with `PUT`:
+@@ -547,21 +788,22 @@ nothing and logs an error.
+ Good to know:
+ 
+ - PCI DSS asks for 12 months of security records, and a SOC 2 audit often
+   covers 12 months. The default keeps that long; a shorter `security_days`
+   doesn't.
+ - The end of an agent call (`agent.call_ended`) is kept as long as security
+   records: by default, longer than the call's own record.
+ - Deleting a month needs its table for a moment. While it waits for the table,
+   for two seconds at most, new records of that table wait too. A long read of
+   the table, such as a `pg_dump`, puts the deletion off to a later hour, and
+-  the log says so at `warn`.
++  the log says so at `warn`. An [export](#exports) reads in short pages and
++  doesn't; records deleted while it runs are missing from it.
+ - A backup of the database keeps records past their time. If you restore an
+   old one to look at its records, turn the legal hold on in the first hour.
+ - `serve` drops tables that `migrate` made, so both must use the same database
+   role.
+ - Budgets don't go by these records: deleting them changes no budget.
+ 
+ ### Legal hold
+ 
+ An admin stops every deletion of old records with
+ `PUT /api/v1/legal-hold`:
+diff --git a/docs/budgets-and-spend.md b/docs/budgets-and-spend.md
+index a720670..bbd4f0c 100644
+--- a/docs/budgets-and-spend.md
++++ b/docs/budgets-and-spend.md
+@@ -195,22 +195,23 @@ replica that relays its answer:
+ 
+ Run one version of Sekisho at a time: an older replica doesn't check with the
+ others, so an old and a new one running together can charge a request twice.
+ 
+ ## What is kept of each call
+ 
+ Every model request that got past Sekisho's checks becomes one record, saved
+ together with what it adds to the budgets: both are there, or neither is.
+ It is there a moment after the answer ends. A request that failed or was cut
+ off can take about five seconds more, while Sekisho waits for its usage.
+-**There is no command, API or page to read them yet**: they are in
+-PostgreSQL, in the table `model_calls`, and Sekisho deletes them after [90 days
++You can [read and export](audit.md#reading-and-exporting) them, there with an
++input count that includes the cache. They are in PostgreSQL, in the table
++`model_calls`, and Sekisho deletes them after [90 days
+ or more](audit.md#how-long-records-are-kept). A record can't be changed or
+ deleted in place. It never holds a prompt, an answer, a
+ token or the client's address. It holds:
+ 
+ - when the request started, and its ID;
+ - who is charged: the person or the agent, with their name or email as it
+   was, and for an agent the person behind it (its key's creator, or whoever
+   acts as it); and the key's ID, if a key was used;
+ - the environment, with the [labels](environments-and-keys.md#labels) it had
+   when the request started: changing them later doesn't change old records;
+diff --git a/docs/cli.md b/docs/cli.md
+index 69559fd..7e36078 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -1233,20 +1233,39 @@ read-only default. It acts as you, so it needs `sekisho login`.
+ | `sekisho grants refuse <agent> <entry> <tool>` | Refuse a request, or stop an approved grant working |
+ 
+ `<entry>` is `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`
+ (with the tool `*`). A request you made yourself can't be approved by you,
+ unless you are an admin (exit 1, 403). For anyone who isn't the owner or an
+ admin, a request is not there (404). What a tool says about itself is written
+ by its server: control characters and hidden ones (bidirectional overrides,
+ zero-width and tag characters) are replaced by spaces before it is printed, and it
+ is never to be taken as an instruction.
+ 
++## Exporting the audit
++
++```bash
++sekisho audit export events --from 2026-12-01T00:00:00Z \
++  --to 2027-01-01T00:00:00Z -o events-2026-12.ndjson
++```
++
++saves the [audit records](audit.md#exports) written in that time as a file:
++`events`, or `calls` for model, MCP and agent calls. An admin gets
++everyone's, anyone else [their own](audit.md#who-reads-what). It acts as you,
++so it needs `sekisho login`. `--from` and `--to` are at most 31 days apart, and
++`--format csv` makes a CSV instead of NDJSON.
++
++It prints the file's path, its size in bytes and its SHA-256, which is also on
++[the export's own record](audit.md#checking-a-file). The file gets its name only
++once it is whole; until then a file of that name that was there stays as it
++was. If the download is cut, or nothing comes for 30 seconds, the command exits
++with 1 and leaves no file. On Linux and macOS only you can read the file.
++
+ ## Settings
+ 
+ | Variable | Meaning |
+ |---|---|
+ | `SEKISHO_URL` | The server, used before the one in `config.json` |
+ | `SEKISHO_KEY` | An environment key. `sekisho token` prints it, and nothing is read from the credential store. With `SEKISHO_URL`, no config file is needed: for CI |
+ | `SEKISHO_CONFIG_DIR` | One folder for `config.json` and `refresh.lock`, instead of the defaults below |
+ | `SEKISHO_RUN_URL`, `SEKISHO_RUN_KEY` | Set by [`sekisho run`](#starting-a-tool-with-sekisho-run) for the tool it starts; `sekisho token` then asks the run's proxy |
+ | `SEKISHO_MCP_LOG` | How much [`sekisho mcp`](#the-mcp-endpoint-over-ssh-and-in-ci-sekisho-mcp) logs on stderr: `off`, `error` (the default), `info` or `debug`. The log never holds a token or what a message says |
+ 
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 6fa27f1..2c3dade 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -685,21 +685,22 @@ Each `tools/call` on the endpoint is [one record](audit.md#mcp-and-agent-calls):
+ who called which tool of which server, and how it went. It keeps the status
+ the server sent, also where Sekisho answers the client in other words
+ ([below](#when-a-server-says-no)), and never the arguments or the result.
+ Where the server is down or Sekisho had no token for it, the record has no
+ server status. Where the gateway refuses a request itself because it isn't
+ well-formed MCP, the record usually shows the gateway's status as the server's
+ ([the known cases](audit.md#mcp-and-agent-calls)). A call to a tool that the
+ caller isn't granted is recorded as a refusal too. A call that ends without a
+ complete answer, because the server is down, its stream broke off or the client
+ left, is `unknown`. Lists, prompts, resources and starting a session aren't
+-recorded.
++recorded. [Reading and exporting](audit.md#reading-and-exporting) says how to
++read the records.
+ 
+ ## When a server says no
+ 
+ When a server refuses a call, or Sekisho can't get the token the server
+ needs, the tool gets an error written by Sekisho, never what the server said.
+ It is the tool's own error (HTTP status 200: the call failed, not the
+ session), so a model reads it and can tell you what to do.
+ 
+ A tool you signed in is you, so it gets a link where one helps. A key can't
+ sign in: it gets the same news without a link, and says that the key's owner
+diff --git a/docs/people-and-sign-in.md b/docs/people-and-sign-in.md
+index 11ccec7..0e4c2fd 100644
+--- a/docs/people-and-sign-in.md
++++ b/docs/people-and-sign-in.md
+@@ -326,20 +326,25 @@ ends their sessions, stops their keys and removes their
+ [connected accounts](mcp.md#connecting-your-accounts). Enabling them again
+ brings the keys back, but they have to connect their accounts again. Nobody
+ can remove their own mark or disable themselves, so there is always an admin
+ left. A `PATCH` with both is all or nothing.
+ 
+ ### You
+ 
+ `GET /api/v1/me` answers who you are: your ID, email, name, whether your
+ account is local, whether you're an admin, and every group you're in.
+ 
++You can also read [the audit records](audit.md#who-reads-what) of what you did,
++and of what was done to you, such as an admin revoking your key or ending your
++session: `GET /api/v1/audit/events` and `/calls`, or `sekisho audit export`.
++Who did it is there, but not from where.
++
+ ## Groups
+ 
+ Sekisho's own groups sit beside identity providers' groups. Either can be
+ in an environment's `access_groups` or in `SEKISHO_ADMIN_GROUPS`.
+ 
+ | Call | What it does |
+ |---|---|
+ | `POST /api/v1/groups` with `{"name": "data"}` | Make a group (1–63 lowercase letters, digits or hyphens) |
+ | `GET /api/v1/groups` | Every group with its members' user IDs |
+ | `PUT /api/v1/groups/{name}/members/{user}` | Add someone |
+diff --git a/docs/running.md b/docs/running.md
+index 30e877c..ba0210e 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -44,21 +44,21 @@ The `sekisho` binary (the image's entry point) has these commands:
+ | `sekisho login`, `sekisho token`, `sekisho logout` | For developers: sign in to a Sekisho server, print a fresh token, sign out. See [The `sekisho` CLI](cli.md) |
+ | `sekisho mcp <env>` | For coding tools over SSH and in CI: a local MCP server that forwards to the environment's MCP endpoint. See [MCP](mcp.md#over-ssh-and-in-ci-sekisho-mcp) |
+ 
+ `sekisho serve` stops on SIGTERM (what Docker and Kubernetes send; on Unix
+ only) or Ctrl-C, and logs `shutting down` at
+ [`info`](#logs):
+ 
+ 1. The API and the `extAuthz` hook stop taking connections and finish the
+    requests already running. Gateway agents' waiting polls answer at
+    once; each agent asks again, reaching another replica or the restarted
+-   server.
++   server. An [export of the audit](audit.md#exports) that is running is cut.
+ 2. Answers still streaming through agentgateway get
+    `SEKISHO_SHUTDOWN_GRACE` (default `20s`) to finish. They pass through
+    Sekisho's stream guard, so the gRPC hooks keep serving meanwhile, and
+    a stream that finishes still reports its usage.
+ 3. Streams still running after the grace are ended, as a
+    [revoked key](gateway.md#while-a-request-runs) ends one, and new ones
+    are refused with 503: the tool keeps what it already got. Each is
+    charged an [estimate](budgets-and-spend.md#how-a-request-is-charged).
+ 4. Sekisho waits up to 7 seconds for spend still being recorded, the
+    reports it [kept for another replica](budgets-and-spend.md#with-several-replicas)

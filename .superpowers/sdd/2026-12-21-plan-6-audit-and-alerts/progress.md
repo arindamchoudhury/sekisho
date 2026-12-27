@@ -212,3 +212,16 @@ Task 12: judge (task-12-review-judge.md): approve once fixed; 1 Important, 9 Min
 Task 12: fix round 1 DONE (J1-J10; tree d4e237fb1d5b05b80daf8659e8c748d2f897a970; store and server 650 passed, 0 failed, fmt and clippy clean; all eight deliberate breaks fail their test). The judge checks the fixes (task-12-fix-round-1.diff); final run on this tree: e2e hosts and audit, then the workspace.
 Task 12: the judge approved fix round 1. Final code (tree d4e237fb), WSL2: fmt and clippy clean, workspace 2074 passed, 0 failed; e2e hosts 22/22, audit 5/5.
 Task 12: complete (commit 9dbb650 on 1511b30, review clean).
+Task 13: text review before building started (2026-12-26, the owner's word: review and correct the text only, no building), against bdb7104: three Opus 5.6 reviewers at high effort, then a judge. Files task-13-text-review-{plan,correctness,tests-docs,judge}.md.
+Task 13: the owner's word (2026-12-26): start building once its text is reviewed. Its commit isn't approved yet: ask.
+- Task 13 text, review 3 (correctness): 0 Critical, 7 Important, 9 Minor (`task-13-text-review-correctness.md`). All three are in; the judge is next (2026-12-26).
+- Task 13: the owner's word (2026-12-26): commit Task 13 once the review and tests pass, and then shut down the system (this computer; last step, after the commit and its notes, and only if they passed; no forced close of other programs). No push.
+- Task 13 text: the judge: 56 findings merged to 27 points, 0 Critical, 14 Important, 13 Minor (`task-13-text-review-judge.md`). Applied to the plan, index, design, decisions.tsv: D359 and D361 amended, D381 new.
+Ruling: the owner's two questions (a SIEM signs in with an admin's session; people aren't told an admin read their records) take the judge's recommendation, (a) in both, as our call — neither holds building up, both are small to change — put both to the owner in the closing message.
+Task 13: building starts, BASE bdb7104.
+Task 13: built (task-13-report.md, DONE_WITH_CONCERNS, 12 deviations; Windows: core, store, server, CLI 1072 passed). Code tree eb4d2592bf15c36a52800f24e824326ba14cfcc3. Three reviewers and a judge next; then WSL2 once.
+Task 13 code reviews (2026-12-27): plan 0C/0I/5M, correctness 0C/2I/5M, tests and docs 0C/2I/14M (task-13-review-{plan,correctness,tests-docs}.md). Judge next; then the builder's fix round, a re-check by the judge, WSL2 once.
+Task 13: judge: 28 findings, 26 upheld (3 Important, 23 Minor), 2 rejected; fix round 1 = J1-J13 with the builder. P1-P9 and one 9.11 edit are the controller's (task-13-review-judge.md).
+Task 13: fix round 1 done (J1-J13, Windows 1076 passed), code tree 99b42b2ec02b4905c4cd4c552c49a7ec161ac2f4; the judge re-checks and WSL2 runs (e2e audit, workspace).
+Task 13: the judge approved fix round 1. Final code, WSL2: fmt and clippy (--all-features) clean, workspace 2123 passed, 0 failed; e2e audit 6/6, people 15/15, spend 4/4; the tested copy equalled the checkout.
+Task 13: complete (commit f4abd01 on bdb7104, review clean). Next after the notes' commit: shut down the computer (the owner's word).

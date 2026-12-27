@@ -1308,3 +1308,16 @@ needed.
   Important, 9 Minor, fixed in one round and approved. WSL2 on the final
   code: fmt and clippy clean, workspace 2074 passed; e2e hosts 22/22, audit
   5/5, on the pinned gateway.
+- **Plan 6, Task 13's text reviewed before building (2026-12-26):** three
+  Opus reviewers and a judge: 0 Critical, 14 Important and 13 Minor points.
+  D359 and D361 amended, D381 new: a pull waits for open writers of the
+  audit instead of trusting 5 s; the 2-hour search limit is gone; exports
+  read in short pages and never end cleanly when cut; the CLI only exports.
+  Two choices the user may still change: a SIEM signs in with an admin's
+  session, and people aren't told that an admin read their records.
+- **Plan 6, Task 13 built (2026-12-27, `f4abd01`):** reading, paging and
+  exporting audit (D360, D361, D381). An Opus 5.6 agent built it; three
+  reviewers and a judge: 0 Critical, 3 Important, 23 Minor, fixed in one
+  round and approved. WSL2 on the final code: fmt and clippy (every feature)
+  clean, workspace 2123 passed; e2e audit 6/6, people 15/15, spend 4/4, on
+  the pinned gateway.
