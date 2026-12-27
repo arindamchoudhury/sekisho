@@ -39,7 +39,7 @@ problems were found by reading, not by the script.
    - When a decision changes an older one, correct the older row's text too,
      and name the new ID there.
 2. **Run** `bash .claude/skills/auditing-sekisho-docs/audit.sh`. It takes
-   about 2 minutes. It exits 1 on a `MALFORMED` line or `NOT CHECKED`: fix
+   a few seconds. It exits 1 on a `MALFORMED` line or `NOT CHECKED`: fix
    that first, because those decisions weren't checked.
 3. **Judge every `MISSING` by hand**: is it a narrow regex or a real gap?
    Fix the document, or make the regex match its wording without matching

@@ -49,6 +49,7 @@ still never part of the public documentation. Where they are:
    SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`);
    `.claude/` (this file and the project skills); `docs/`, the public
    documentation of what works today (never `docs/superpowers/`); the code;
+   `.github/`, the checks GitHub Actions runs (D386);
    `.private/`, `CLAUDE.local.md` and `.superpowers/` (rule 1).
    Each change updates the pages it affects in `docs/`, in the same
    commit; the README describes the whole release and links there.

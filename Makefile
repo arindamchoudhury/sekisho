@@ -15,6 +15,8 @@ COMPOSE := docker compose -f e2e/docker-compose.yml
 LOGS := target/check
 # KEEP=1 leaves the end-to-end stack running after `make e2e`.
 KEEP ?=
+# The suites `make e2e-suites` runs: files of crates/sekisho-e2e/tests.
+SUITES ?=
 
 # Shell helpers, at the top of each recipe.
 define LIB
@@ -41,7 +43,21 @@ tests() {
 }
 endef
 
-.PHONY: help check prereqs build lint test unix images e2e e2e-down
+# Stops Sekisho in the running stack, which must exit 0 in time.
+define SIGTERM
+step 'SIGTERM'
+start=$$SECONDS
+$(COMPOSE) stop -t 10 sekisho
+took=$$((SECONDS - start))
+code=$$(docker inspect --format '{{.State.ExitCode}}' "$$($(COMPOSE) ps -aq sekisho)")
+[ "$$code" = 0 ] || fail "sekisho exited with $$code on SIGTERM, not 0"
+[ "$$took" -lt 10 ] || fail "sekisho took $${took}s to stop: SIGTERM wasn't handled"
+logs=$$($(COMPOSE) logs sekisho)
+grep -q 'shutting down' <<< "$$logs" || fail "sekisho didn't log 'shutting down'"
+ok "SIGTERM: sekisho exited 0 in $${took}s and logged 'shutting down'"
+endef
+
+.PHONY: help check prereqs build lint test unix images e2e e2e-suites e2e-down
 
 help:
 	@echo 'make check      everything below, in order (about two and a half hours the first time)'
@@ -52,6 +68,7 @@ help:
 	echo 'make unix       what only Linux and other Unix systems exercise'
 	echo 'make images     the release image, the end-to-end image and the coding tools image'
 	echo 'make e2e        the end-to-end suite once, the scale test, then SIGTERM (KEEP=1 keeps the stack)'
+	echo 'make e2e-suites SUITES="audit people"   only those end-to-end suites, on a fresh stack'
 	echo 'make e2e-down   remove the end-to-end stack and its volumes'
 	echo "Logs: $(LOGS)/"
 
@@ -160,17 +177,26 @@ e2e:
 	ulimit -S -n 4096
 	tests e2e-scale 1 cargo test -p sekisho-e2e --locked --test scale -- \
 	  --ignored --nocapture
-	step 'SIGTERM'
-	start=$$SECONDS
-	$(COMPOSE) stop -t 10 sekisho
-	took=$$((SECONDS - start))
-	code=$$(docker inspect --format '{{.State.ExitCode}}' "$$($(COMPOSE) ps -aq sekisho)")
-	[ "$$code" = 0 ] || fail "sekisho exited with $$code on SIGTERM, not 0"
-	[ "$$took" -lt 10 ] || fail "sekisho took $${took}s to stop: SIGTERM wasn't handled"
-	logs=$$($(COMPOSE) logs sekisho)
-	grep -q 'shutting down' <<< "$$logs" || fail "sekisho didn't log 'shutting down'"
-	ok "SIGTERM: sekisho exited 0 in $${took}s and logged 'shutting down'"
+	$(SIGTERM)
 	if [ -n '$(KEEP)' ]; then echo 'The stack is still running: make e2e-down removes it.'; fi
+
+e2e-suites:
+	@$(LIB)
+	[ -n '$(SUITES)' ] || fail 'name the suites: make e2e-suites SUITES="audit people"'
+	names=()
+	for suite in $(SUITES); do
+	  [ -f "crates/sekisho-e2e/tests/$$suite.rs" ] || fail "no end-to-end suite $$suite"
+	  names+=(--test "$$suite")
+	done
+	step 'End-to-end stack'
+	$(COMPOSE) up -d --wait
+	if [ -z '$(KEEP)' ]; then trap '$(COMPOSE) down -v > /dev/null 2>&1 || true' EXIT; fi
+	step "End-to-end suites $(SUITES) (log: $(LOGS)/e2e-suites.log)"
+	# The scale test holds 1,000 streams open.
+	ulimit -S -n 4096
+	tests e2e-suites '' cargo test -p sekisho-e2e --locked --no-fail-fast \
+	  "$${names[@]}" -- --ignored --test-threads=1
+	$(SIGTERM)
 
 e2e-down:
 	@$(COMPOSE) down -v

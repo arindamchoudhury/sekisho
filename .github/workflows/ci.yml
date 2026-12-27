@@ -1,0 +1,123 @@
+# The Makefile's targets on clean Linux machines: lint, test and unix for each
+# push; the images and the end-to-end suites when the workflow is started by
+# hand and names them. docs/testing-on-linux.md says what each proves.
+name: CI
+
+on:
+  push:
+    # Working notes: nothing here builds or tests them.
+    paths-ignore:
+      - ".private/**"
+      - ".superpowers/**"
+      - "CLAUDE.local.md"
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: 'End-to-end suites, such as "audit people", or "all"'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# A newer push to a branch replaces its run. On main every run finishes.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.run_id || 'latest' }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  # The machine's disk is small, and nobody debugs or builds twice there.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  lint:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make lint
+
+  test:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make prereqs
+      - run: make test
+      - run: make unix
+      - name: What failed
+        if: failure()
+        run: |
+          for log in target/check/*.log; do
+            echo "::group::$log"
+            grep -nE 'FAILED|panicked|^error' "$log" || true
+            tail -n 300 "$log"
+            echo "::endgroup::"
+          done
+      - name: Disk and memory
+        if: always()
+        run: df -h / && free -m
+
+  # Which suites share a machine and its stack. "all" is split in four, so that
+  # the two long ones and the scale test, which must run last, have their own.
+  e2e-plan:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          SUITES: ${{ inputs.suites }}
+        run: |
+          [[ "$SUITES" =~ ^[a-z0-9_]+(\ [a-z0-9_]+)*$ ]] || { echo "not a list of suites"; exit 1; }
+          if [ "$SUITES" = all ]; then
+            rest=$(cd crates/sekisho-e2e/tests && ls ./*.rs | sed 's|^\./||; s|\.rs$||' \
+              | grep -vxE 'tool_mcp|mcp|delivery|scale' | paste -sd ' ')
+            groups=$(jq -cn --arg rest "$rest" '["tool_mcp", "mcp delivery", $rest, "scale"]')
+          else
+            groups=$(jq -cn --arg one "$SUITES" '[$one]')
+          fi
+          echo "groups=$groups" | tee -a "$GITHUB_OUTPUT"
+
+  e2e:
+    needs: e2e-plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        suites: ${{ fromJSON(needs.e2e-plan.outputs.groups) }}
+    env:
+      SUITES: ${{ matrix.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make prereqs
+      - run: make images
+      - run: make e2e-suites SUITES="$SUITES"
+      - name: What failed
+        if: failure()
+        run: |
+          for log in target/check/*.log; do
+            echo "::group::$log"
+            grep -nE 'FAILED|panicked|^error' "$log" || true
+            tail -n 300 "$log"
+            echo "::endgroup::"
+          done
+      - name: Disk and memory
+        if: always()
+        run: df -h / && free -m

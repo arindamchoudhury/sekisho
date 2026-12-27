@@ -21,6 +21,17 @@ take about 70 minutes.
 checks as commands to run one at a time. On Windows, run them in WSL 2:
 [Testing on WSL 2](testing-on-wsl.md) sets it up.
 
+GitHub Actions (`.github/workflows/ci.yml`) runs `make lint`, `make test` and
+`make unix` on Ubuntu 24.04 for each push. The images and the end-to-end
+suites run there when you start the workflow and name the suites, or `all`:
+
+```bash
+gh workflow run ci.yml -f suites="audit people"
+```
+
+A suite is a file in `crates/sekisho-e2e/tests`. `make e2e-suites
+SUITES="audit people"` runs the same ones on your own machine.
+
 ## Prerequisites
 
 Any x86-64 or arm64 Linux with these works; Ubuntu 24.04 and Debian 13 are
