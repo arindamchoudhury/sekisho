@@ -3403,6 +3403,14 @@ principals.
   split over four machines; only GitHub's own checkout action, pinned by
   commit; read access to the code and no secret; not for a push of working
   notes alone. Provenance for release builds comes with those builds (plan 8).
+- **Faster test runs (decided, 2026-12-27; D387).** The tests share one
+  PostgreSQL server for a run, and nothing is compiled twice. **Details (our
+  calls):** `make test` starts the server and names it in
+  `SEKISHO_TEST_POSTGRES_URL`; each test gets a database of its own, copied
+  from a template that the migrations made, and dropped after; without the
+  variable a test starts its own server, as do the tests that make roles or
+  databases; an end-to-end machine doesn't build the release image, and
+  `make unix` uses what `make test` compiled.
 - **No existence oracle (our call).** A request under `/env/<name>/` gets the
   same answer before sign-in whether or not the environment exists.
   Otherwise agentgateway would answer an unmatched path with 404 and a
@@ -4541,12 +4549,16 @@ real install yet:
   5 and 13).
 - The checks run on GitHub Actions for each push; the builds and the full
   test run happen there, not in WSL2 (the owner, 2026-12-27; D386, section 10).
+- The tests share one PostgreSQL server for a run, and nothing is compiled
+  twice (the owner, 2026-12-27; D387, section 10).
 
 **Our calls, open to change:**
 
 - What GitHub Actions runs (2026-12-27; D386, section 10): the Makefile's
   `lint`, `build`, `images`, `test` and `unix` for a push, the end-to-end suites it is told
   when started by hand, with one action pinned by commit and no secret.
+- How the tests share a server (2026-12-27; D387, section 10): a database
+  per test, copied from a migrated template.
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section
   13): Antigravity's gateway mode through `sekisho run`, its MCP servers
   through the local bridge, its app's models left to enforced settings; Kiro

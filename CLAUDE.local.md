@@ -1,7 +1,6 @@
 # Personal notes for this checkout
 
-Tracked in Git since the repository went private (2026-12-11); it leaves
-Git and its history before the repository is public again. Never a secret
+Tracked in Git, and may be public (the user, 2026-12-27). Never a secret
 here. Claude Code loads this after
 `.claude/CLAUDE.md`. Anything personal or machine-specific goes here, never in
 `.claude/`, which is public.
@@ -13,7 +12,9 @@ history entries there, never here, and update "Current state" below in place.
 
 ## Current state (2026-12-26)
 
-- **Git:** `origin` is `github.com/arindamchoudhury/sekisho`, private since 2026-12-11 (the user made it so);
+- **Git:** `origin` is `github.com/arindamchoudhury/sekisho`, public again since 2026-12-27
+  (private repositories' Actions minutes cost money). The notes
+  stay in Git; a scan of the history, notes and Actions logs found no secret;
   GitHub has only `main`. Claude works and commits directly on `main` (no
   branches), only after the user's yes; the user pushes. When another
   session has uncommitted work in this checkout, commit by path
@@ -31,7 +32,7 @@ history entries there, never here, and update "Current state" below in place.
   and e2e suites when started with `suites` = `audit people` (or `all`). Claude
   starts those with `gh workflow run ci.yml -f suites="..."` (the user gave
   the `gh` token Actions: Read and write, 2026-12-27; not tried since).
-- **Decisions:** D1–D386, audit 386/386 (2026-12-27, from the main checkout; a worktree can't reach the memory notes) (`audit.sh` takes about 5 s).
+- **Decisions:** D1–D387, audit 387/387 (2026-12-27, from the main checkout; a worktree can't reach the memory notes) (`audit.sh` takes about 5 s).
   The Hacker News sweep's questions 1–7 are all decided. No issues or
   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
   AI-written ones), so the drafts in `.private/research/` stay unposted;

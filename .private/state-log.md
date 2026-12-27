@@ -1362,3 +1362,16 @@ needed.
   `1.8.1-2`. Kilo's first failure was a hook that passed the gateway's 2 s
   limit while database queries took 1-2.4 s; the Qwen Code test types into
   the tool on fixed delays, so a slow start misses them.
+- **Going public again (the owner, 2026-12-27):** Actions minutes of a private
+  repository cost money (92 a push, about 187 that day), and are free for a
+  public one, on machines with 4 CPUs. The owner doesn't mind the notes being
+  public as long as no token is (D326 amended), and made it public that day. Scanned before it: every Git
+  object, pull request 1, the changed files and the three runs' logs, for 18
+  token formats, for random-looking values beside a secret's name, and for this
+  machine's real GitHub tokens. Found: AWS's example key, made-up
+  test values, and two environment keys that `tests/authz.rs` had generated.
+- **Faster test runs (2026-12-27, D387):** one PostgreSQL per run, a database
+  per test. `DROP DATABASE` waits for every session on the server, also one
+  still signing in: a test that waited for its drop held up its own half-open
+  connection until PostgreSQL's 60 s limit, so a test waits one second at most
+  and the server finishes alone.

@@ -62,7 +62,7 @@ Global Constraints, Review Focus, test-first tasks and self-review.
 ## The plan
 
 - Save it to `.private/superpowers/plans/YYYY-MM-DD-plan-<n>-<slug>.md`. It is
-  internal: never `git add` it.
+  a working note: never link it from the README or `docs/`.
 - Copy into Global Constraints the design values that apply: fail closed,
   micro-USD, the pins, and "a Sekisho token never reaches a provider".
 - **Docs in every task.** `docs/` documents what works today, and each

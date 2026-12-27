@@ -21,8 +21,8 @@ before it starts.
 
 ## Maintainers' private notes
 
-The design and plans are working notes in `.private/`. Since the repository
-went private (the owner's decision, 2026-12-11) they are tracked in Git,
+The design and plans are working notes in `.private/`. They are tracked in
+Git since 2026-12-11, and may be public (the owner, 2026-12-27),
 with `CLAUDE.local.md` and the plans' ledgers in `.superpowers/`. They are
 still never part of the public documentation. Where they are:
 
@@ -38,13 +38,13 @@ still never part of the public documentation. Where they are:
 ## Rules
 
 1. **Private notes stay out of the public documentation.** They live in
-   `.private/` and are committed like the code (the owner's decision,
-   2026-12-11, once the repository went private), but never linked from
+   `.private/` and are committed like the code, but never linked from
    the README or `docs/`. The superpowers skills save specs and plans to
    `docs/superpowers/` by default: save them to `.private/superpowers/`
    instead. `.git/info/exclude` keeps `/docs/superpowers/` as a safety
-   net. **Before the repository is made public again,** `.private/`,
-   `CLAUDE.local.md` and `.superpowers/` must leave Git and its history.
+   net. The notes may be public and stay in Git and its history (the
+   owner, 2026-12-27), so **no token or other secret is ever in them**:
+   check logs and test output for one before committing them.
 2. **Tracked files:** `README.md`; `LICENSE` (the official Apache-2.0 text,
    SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`);
    `.claude/` (this file and the project skills); `docs/`, the public
@@ -53,8 +53,7 @@ still never part of the public documentation. Where they are:
    `.private/`, `CLAUDE.local.md` and `.superpowers/` (rule 1).
    Each change updates the pages it affects in `docs/`, in the same
    commit; the README describes the whole release and links there.
-3. **`.claude/` is tracked in Git: write it as if it were public**, as it was until 2026-12-11
-   and may be again. Keep secrets, personal details and notes about one
+3. **`.claude/` is tracked in Git: write it for the public.** Keep secrets, personal details and notes about one
    person's machine out of it. Put those in `CLAUDE.local.md` at the repo
    root, which Claude Code loads after this file. No file in Git, private
    notes included, ever holds a secret.
