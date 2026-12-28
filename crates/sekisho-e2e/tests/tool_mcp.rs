@@ -229,6 +229,59 @@ if (tool === "claude-code") {
 }
 "#;
 
+/// Qwen Code's sign-in, which only its `/mcp` dialog has: a session in which
+/// each key is typed a moment after the screen shows what it answers, so a
+/// slow machine only takes longer, up to the script's time limit. A text is
+/// looked for in what was drawn since the last key. If one never comes,
+/// `timeout` ends the session, and what was awaited is told with the end of
+/// the screen, without its addresses: the walk would take a cut one for a
+/// sign-in.
+const QWEN_SIGN_IN: &str = r#"#!/usr/bin/env node
+const { spawn } = require("child_process");
+const steps = [
+  [/Type your message/, "/mcp\r"],
+  // The server, the only one listed.
+  [/needs authenti/, "\r"],
+  // Its actions: Reconnect, Disable, Authenticate.
+  [/› Reconnect/, "\x1b[B"],
+  [/› Disable/, "\x1b[B"],
+  [/› Authenticate/, "\r"],
+  // Then out: the second of two quick Ctrl+C ends it, and a busy screen can
+  // miss one, so they go on until it has ended. A sign-in that fails shows
+  // its error instead, which is told when the time is up.
+  [/Authentication successful/, "\x03"],
+];
+const child = spawn("script",
+  ["-qec", "stty cols 10000 rows 50; sekisho run qwen-code --", "/dev/null"],
+  { stdio: ["pipe", "pipe", "ignore"] });
+let drawn = "", typing = false;
+const plain = () => drawn
+  .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b./g, "");
+child.stdin.on("error", () => {});
+child.stdout.setEncoding("utf8");
+child.stdout.on("data", (text) => {
+  drawn += text;
+  if (typing || !steps.length || !steps[0][0].test(plain())) return;
+  typing = true;
+  // A moment for the dialog that was just drawn to listen for keys.
+  setTimeout(() => {
+    drawn = "";
+    typing = false;
+    child.stdin.write(steps.shift()[1]);
+    if (!steps.length) setInterval(() => child.stdin.write("\x03"), 500);
+  }, 300);
+});
+const tell = () => {
+  if (steps.length) {
+    // Without the long borders and blanks of so wide a screen.
+    console.log("QWEN never showed " + steps[0][0] + "; the screen ended with:\n"
+      + plain().replace(/https?:\S*/g, "<address>").replace(/([─ ])\1+/g, "$1").slice(-2000));
+  }
+};
+process.on("SIGTERM", () => { tell(); child.kill(); process.exit(124); });
+child.on("exit", (code) => { tell(); process.exit(steps.length ? 1 : code ?? 1); });
+"#;
+
 impl Desk {
     /// The address this person's tool is sent to.
     fn endpoint(&self) -> String {
@@ -299,14 +352,16 @@ impl Desk {
     }
 
     /// What a person's "yes" to the tool's question about the new folder
-    /// writes ([`TRUST`]).
+    /// writes ([`TRUST`]). Also puts [`QWEN_SIGN_IN`] at the desk, for Qwen
+    /// Code's script.
     fn trust(&self, service: &str, target: &str, dir: &str) {
         tools_write_in(service, "/home/node/bin/e2e-trust", TRUST);
+        tools_write_in(service, "/home/node/bin/e2e-qwen-sign-in", QWEN_SIGN_IN);
         tools_in(
             service,
             &[],
             &format!(
-                "chmod +x /home/node/bin/e2e-trust && /home/node/bin/e2e-trust {target} {dir} {}",
+                "chmod +x /home/node/bin/e2e-* && /home/node/bin/e2e-trust {target} {dir} {}",
                 self.env
             ),
         )
@@ -576,10 +631,10 @@ const QWEN_CODE: Case = Case {
     registers: Registers::Pre("sekisho-qwen-code"),
     redirect: ("localhost", Some(7777), "/oauth/callback"),
     says: &[],
-    // A run with a prompt can't sign in. A session asks to trust the
-    // project's server first; its /mcp dialog signs in: the server, down to
-    // Authenticate (after Reconnect and Disable), Enter.
-    script: r"qwen mcp approve sekisho-{env}; (sleep 14; printf '/mcp\r'; sleep 7; printf '\r'; sleep 5; printf '\033[B'; sleep 1; printf '\033[B'; sleep 1; printf '\r'; sleep 25; printf '\003'; sleep 1; printf '\003'; sleep 3) | timeout 90 script -qec 'stty cols 10000 rows 50; sekisho run qwen-code --' /dev/null >/dev/null 2>&1; echo SESSION-EXIT=$?; sekisho run qwen-code -- -p '{call}' --yolo; echo EXEC-EXIT=$?",
+    // A run with a prompt can't sign in: a session does, in its /mcp dialog
+    // ([`QWEN_SIGN_IN`]).
+    script: "qwen mcp approve sekisho-{env}; timeout 120 e2e-qwen-sign-in; echo SESSION-EXIT=$?; \
+             sekisho run qwen-code -- -p '{call}' --yolo; echo EXEC-EXIT=$?",
     bridge: "qwen mcp approve sekisho-{env}; sekisho run qwen-code -- -p '{call}' --yolo; \
              echo EXEC-EXIT=$?",
     offers: "echo",

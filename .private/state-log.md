@@ -1441,3 +1441,20 @@ needed.
   together. Copying the test database is little of it: 126 ms a copy and
   drop, 32 ms each with 16 at once; keeping the server in memory saves about
   a tenth of one alone and a fifth with 16 at once.
+- **`tool_mcp` split over GitHub's machines (2026-12-28, D389):** the owner
+  asked to run its coding tools two at a time. On one stack they would disturb
+  each other (one Sekisho session per keyring, one file of opened addresses,
+  port 19876 for both OpenCode and Kilo CLI, the mock's `revokeAll` and
+  `looseClients`), so the owner chose separate GitHub machines, each with its
+  own stack; the four parts are our call. They hold each of the 99 tests once (checked with `--list`); the
+  split itself has not run on GitHub yet. Qwen Code's sign-in typed on fixed
+  delays; now each key waits for the text it answers (`QWEN_SIGN_IN`). In its
+  recorded session "Type your message" came after 6.6 s and sign-in ended at
+  31.5 s, and the session stayed open for more than 30 s after. Local stack on
+  Windows: the sign-in test took 103 s, now 23-27 s. With `tools-desk` held to
+  half a CPU the old issuer check failed 2 of 2 and the new passed 3 of 3, but
+  two of those took 135 s, probably a missed Ctrl+C, which is now repeated.
+  After that all three Qwen sign-in tests passed, at full speed (25-29 s, one
+  run each) and with half a CPU (45-72 s, 4 runs of 4). Three Opus reviewers
+  and a judge then found nothing Critical or Important; the Minor findings
+  that held are fixed. Copilot CLI's sign-in still waits a fixed 25 s.

@@ -37,8 +37,14 @@ They run the end-to-end image that the push's `make images` built, when GitHub
 still has the one for exactly that code, and build it otherwise. The coding
 tools image is built each time, which takes about a minute.
 
+`tool_mcp`, by far the longest suite, runs on four machines at once, each with
+its own stack and some of the coding tools. On one stack two tools at a time
+would share a sign-in, a browser and ports.
+
 A suite is a file in `crates/sekisho-e2e/tests`. `make e2e-suites
-SUITES="audit people"` runs the same ones on your own machine.
+SUITES="audit people"` runs the same ones on your own machine. `TESTS` picks
+tests by a part of their name, as `cargo test` does: `make e2e-suites
+SUITES=tool_mcp TESTS="opencode kilo_cli"` runs two of the coding tools.
 
 ## Prerequisites
 
