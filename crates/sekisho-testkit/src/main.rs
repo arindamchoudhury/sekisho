@@ -93,6 +93,10 @@
 //! /_otlp/received` lists each export with its headers and every span's
 //! attributes, and `DELETE /_otlp/received` empties the list ([`otlp`]).
 //!
+//! Receivers of webhooks (plan 6, task 14): `POST /_webhooks/{answer}/{test}`
+//! answers as asked, and `GET /_webhooks/{test}` lists what came
+//! ([`webhooks`]).
+//!
 //! Every other path answers 200 `{"mock": "unrouted"}`, so a request that
 //! should never have reached the provider is visible. Every request except
 //! `/_…` and `/healthz` is recorded: `GET /_requests` lists them (method, raw
@@ -124,7 +128,7 @@ use sekisho_testkit::git_http::{self, Repo};
 use sekisho_testkit::stand_in_hooks::{self, Hooks};
 use sekisho_testkit::{
     a2a_agent, agents, caller, eventstream, github, mcp_server, otlp, packages, registry,
-    tls_hello, upstream_oauth,
+    tls_hello, upstream_oauth, webhooks,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -185,6 +189,7 @@ async fn main() {
         .merge(tls_hello::router(hellos))
         .merge(sink.router())
         .merge(upstream_oauth::router(oauth))
+        .merge(webhooks::router())
         .fallback(unrouted)
         .layer(middleware::from_fn_with_state(seen, record));
     let listener = tokio::net::TcpListener::bind(&addr)

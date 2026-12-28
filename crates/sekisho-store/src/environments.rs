@@ -29,6 +29,7 @@ use crate::error::{FieldError, bad_column, check};
 use crate::keys::about_keys;
 use crate::notify::{ChangeKind, notify};
 use crate::users::agent_cannot;
+use crate::webhooks::delete_webhooks_of;
 use crate::{Result, Store, StoreError};
 
 /// What an admin sets on an environment. Lists keep their order.
@@ -1448,9 +1449,9 @@ pub(crate) async fn catalogs_in(
 }
 
 impl Store {
-    /// Deletes the environment with its keys, its budgets and the budgets of
-    /// its keys. Each key it ends has a record of its own, as offboarding's
-    /// do.
+    /// Deletes the environment with its keys, its budgets, the budgets of its
+    /// keys and its webhooks. Each key it ends has a record of its own, as
+    /// offboarding's do, and so has each webhook.
     pub async fn delete_environment(&self, name: &EnvName, ctx: &AuditContext) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         // `for update`: a new key or budget of the environment waits for it,
@@ -1479,6 +1480,9 @@ impl Store {
         .await?;
         let keys = about_keys(&mut tx, &ended).await?;
         let budgets = budgets_of_environment(&mut tx, env.id).await?;
+        // After the budgets, as a charge locks them. They would go with the
+        // environment, but unrecorded.
+        let webhooks = delete_webhooks_of(&mut tx, env.id).await?;
         let people = who(&mut tx, &Vec::from_iter(env.owner)).await?;
         sqlx::query("delete from environments where id = $1")
             .bind(env.id)
@@ -1499,6 +1503,11 @@ impl Store {
         events.extend(
             keys.iter()
                 .map(|key| key.revoked(ctx, "no_environment", now)),
+        );
+        events.extend(
+            webhooks
+                .iter()
+                .map(|webhook| webhook.deleted(ctx, now).with_reason("no_environment")),
         );
         record_many(&mut tx, &events).await?;
         crate::mcp::prune(&mut tx, ctx, now).await?;

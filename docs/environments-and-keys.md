@@ -67,13 +67,14 @@ If other changes to the same environment keep getting in first, a `PUT` is
 409 `conflict` and nothing is saved: send it again.
 
 `DELETE /api/v1/environments/{name}` deletes the environment with its
-keys, its budgets and its keys' budgets.
+keys, its budgets, its keys' budgets and its [webhooks](alerts.md).
 
 Each change is an [audit
 record](audit.md#providers-environments-catalogs-and-settings) with what the
 environment was and what it is; a change to its access groups has a record of
-its own. A deletion records the budgets that went with it and each key it
-revoked. Saving an environment as it already is records nothing.
+its own. A deletion records the budgets that went with it, each key it
+revoked and each webhook it deleted. Saving an environment as it already is
+records nothing.
 
 ### Catalog entries
 

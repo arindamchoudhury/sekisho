@@ -33,6 +33,7 @@ use tokio::task::JoinHandle;
 use tokio_stream::StreamExt;
 use url::Url;
 
+use crate::alerts::deliver::{DEADLINE, Deliverer};
 use crate::catalog::CatalogSettings;
 use crate::log::LogHandle;
 
@@ -241,6 +242,11 @@ impl AppState {
         async move {
             let _ = stopping.wait_for(|s| *s).await;
         }
+    }
+
+    /// Whether shutdown has begun.
+    fn stopping(&self) -> bool {
+        *self.inner.stopping.borrow()
     }
 
     pub(crate) fn export_stall(&self) -> Duration {
@@ -470,6 +476,12 @@ async fn apply_retention(store: &Store) -> Result<(), StoreError> {
             "deleted the request IDs of old model calls"
         );
     }
+    if report.webhook_messages > 0 {
+        tracing::info!(
+            messages = report.webhook_messages,
+            "deleted old webhook messages and their delivery log"
+        );
+    }
     if !report.busy.is_empty() {
         tracing::warn!(
             tables = ?report.busy,
@@ -477,6 +489,43 @@ async fn apply_retention(store: &Store) -> Result<(), StoreError> {
         );
     }
     Ok(())
+}
+
+/// How often due webhook deliveries are looked for.
+pub const WEBHOOKS_EVERY: Duration = Duration::from_secs(1);
+
+/// Sends the webhook deliveries that are due, `every` so often, in a task of
+/// its own, until shutdown begins. A delivery that is being sent then is sent
+/// again by another replica, or after the start, unless it still ends in time.
+pub fn start_webhook_delivery(state: &AppState, every: Duration) -> JoinHandle<()> {
+    let state = state.clone();
+    let deliverer = Deliverer::new(
+        state.store().clone(),
+        state.secret_box().clone(),
+        Outbound::new(state.catalog().allow_plain_http),
+        state.auth().connections.own.clone(),
+        DEADLINE,
+    );
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(every);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut stopped = std::pin::pin!(state.stopped());
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut stopped => return,
+                _ = timer.tick() => {}
+            }
+            let sent = async {
+                // One clock for every replica: the database's.
+                let now = state.store().database_time().await?;
+                deliverer.run_due_while(now, || !state.stopping()).await
+            };
+            if let Err(error) = sent.await {
+                tracing::error!(%error, "looking for due webhook deliveries failed");
+            }
+        }
+    })
 }
 
 /// How often the log level an admin set is read, and so how soon every

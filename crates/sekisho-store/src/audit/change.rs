@@ -44,6 +44,7 @@ use crate::oauth_clients::McpSettings;
 use crate::providers::{Provider, ProviderOptions};
 use crate::tool_grants::{Grant, GrantState};
 use crate::users::User;
+use crate::webhooks::Webhook;
 
 /// The record of a change to `target`. `before` is `None` for what was made,
 /// `after` for what is gone.
@@ -282,6 +283,37 @@ impl From<&Budget> for BudgetRecord {
             limit_micro_usd: budget.limit.0,
             window: budget.window.kind.as_str(),
             calendar: budget.window.calendar,
+        }
+    }
+}
+
+/// A webhook, by the host of its URL: the rest of it can be a secret, as a
+/// chat tool's is.
+#[derive(Clone, Debug, Serialize)]
+pub struct WebhookRecord {
+    pub(crate) name: String,
+    pub(crate) url_host: String,
+    pub(crate) format: &'static str,
+    /// The types it gets; empty is every type.
+    pub(crate) events: Vec<&'static str>,
+    /// Null is the whole install.
+    pub(crate) environment: Option<String>,
+    pub(crate) include_person_names: bool,
+    pub(crate) allow_private_network: bool,
+    pub(crate) disabled: bool,
+}
+
+impl From<&Webhook> for WebhookRecord {
+    fn from(webhook: &Webhook) -> Self {
+        Self {
+            name: webhook.name.clone(),
+            url_host: webhook.url_host.clone(),
+            format: webhook.format.as_str(),
+            events: webhook.events.iter().map(|e| e.as_str()).collect(),
+            environment: webhook.environment.as_ref().map(|e| e.name.clone()),
+            include_person_names: webhook.include_person_names,
+            allow_private_network: webhook.allow_private_network,
+            disabled: webhook.disabled_at.is_some(),
         }
     }
 }

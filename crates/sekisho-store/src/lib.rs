@@ -33,6 +33,7 @@ mod setup_links;
 mod signing_keys;
 mod tool_grants;
 mod users;
+pub mod webhooks;
 
 use std::sync::Arc;
 use std::time::Duration;

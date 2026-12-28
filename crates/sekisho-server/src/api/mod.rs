@@ -42,6 +42,7 @@ mod registry_credentials;
 mod sign_in_settings;
 mod signing_keys;
 mod users;
+mod webhooks;
 
 use std::fmt::Display;
 
@@ -301,6 +302,29 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(
             "/api/v1/registry-credentials/{host}",
             put(registry_credentials::put).delete(registry_credentials::delete),
+        )
+        .route(
+            "/api/v1/webhooks",
+            get(webhooks::list).post(webhooks::create),
+        )
+        .route(
+            "/api/v1/webhooks/{id}",
+            get(webhooks::get)
+                .patch(webhooks::update)
+                .delete(webhooks::delete),
+        )
+        .route(
+            "/api/v1/webhooks/{id}/rotate-secret",
+            post(webhooks::rotate_secret),
+        )
+        .route("/api/v1/webhooks/{id}/test", post(webhooks::test))
+        .route(
+            "/api/v1/webhooks/{id}/deliveries",
+            get(webhooks::deliveries),
+        )
+        .route(
+            "/api/v1/webhooks/{id}/deliveries/{delivery}/redeliver",
+            post(webhooks::redeliver),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
     let internal = Router::new()

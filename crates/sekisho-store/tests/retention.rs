@@ -14,11 +14,13 @@ use sekisho_core::money::MicroUsd;
 use sekisho_core::names::EnvName;
 use sekisho_core::window::{BudgetWindow, WindowKind};
 use sekisho_store::model_calls::{ModelCall, PartSpend, PricedBy, Tokens};
+use sekisho_store::webhooks::{Alert, EventType, NewWebhook, WebhookFormat, enqueue};
 use sekisho_store::{BudgetScope, EnvironmentSpec, NewBudget, Retention, RetentionReport, Store};
 use sekisho_testkit::audit::of;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use time::{Date, OffsetDateTime};
+use url::Url;
 use uuid::Uuid;
 
 const TABLES: [&str; 3] = ["audit_events", "tool_calls", "model_calls"];
@@ -219,9 +221,16 @@ async fn until_waiting(store: &Store, which: &str) {
 /// deletion waits, inside its transaction, until the change waits for the
 /// settings' lock, so the change comes next however slow the machine is.
 async fn run_with(store: &Store, change: impl Future<Output = ()>) -> RetentionReport {
-    run(
-        store,
-        "create function wait_for_the_change() returns trigger language plpgsql as $$ \
+    run_with_at(store, "audit_events", change).await
+}
+
+/// [`run_with`], while the first deletion from `table` is under way.
+async fn run_with_at(
+    store: &Store,
+    table: &str,
+    change: impl Future<Output = ()>,
+) -> RetentionReport {
+    let wait = "create function wait_for_the_change() returns trigger language plpgsql as $$ \
          begin \
              for i in 1..6000 loop \
                  if exists (select from pg_locks \
@@ -235,10 +244,9 @@ async fn run_with(store: &Store, change: impl Future<Output = ()>) -> RetentionR
              raise 'nothing waits for the lock of the settings'; \
          end $$; \
          create trigger wait_for_the_change before insert on audit_events for each row \
-         when (new.event = 'audit.retention_applied' and new.target_name = 'audit_events') \
-         execute function wait_for_the_change()",
-    )
-    .await;
+         when (new.event = 'audit.retention_applied' and new.target_name = '{table}') \
+         execute function wait_for_the_change()";
+    run(store, &wait.replace("{table}", table)).await;
     let (report, ()) = tokio::join!(store.apply_retention(APRIL), async {
         until(store, "granted and locktype = 'advisory'").await;
         change.await;
@@ -770,4 +778,198 @@ async fn a_partition_with_another_name_ends_the_run() {
     assert!(error.contains("tool_calls_archive"), "{error}");
     let tools = one(&store, "select count(*) from tool_calls").await;
     assert_eq!(tools, 2);
+}
+
+/// A webhook, and a message to it at each of these times, in this state. The
+/// messages' IDs.
+async fn messages(
+    store: &sekisho_testkit::TestStore,
+    sb: &sekisho_core::secret_box::SecretBox,
+    at: &[(OffsetDateTime, &str)],
+) -> Vec<Uuid> {
+    let new = NewWebhook {
+        name: "ops".into(),
+        url: Url::parse("https://hooks.example.com/1").unwrap(),
+        format: WebhookFormat::Standard,
+        events: Vec::new(),
+        environment: None,
+        include_person_names: false,
+        allow_private_network: false,
+    };
+    let admin = common::admin(store).await;
+    store
+        .create_webhook(sb, new, admin, &system())
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (occurred_at, state) in at {
+        let mut tx = store.pool().begin().await.unwrap();
+        let alert = Alert {
+            event_type: EventType::BudgetExhausted,
+            data: json!({}),
+            person_name: None,
+            environments: &[],
+            occurred_at: *occurred_at,
+        };
+        enqueue(&mut tx, &alert).await.unwrap();
+        tx.commit().await.unwrap();
+        let id: Uuid = sqlx::query_scalar("select id from webhook_outbox order by id desc limit 1")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        if *state != "pending" {
+            sqlx::query(
+                "update webhook_deliveries set state = $2, next_attempt_at = null, \
+                 finished_at = now() where outbox_id = $1",
+            )
+            .bind(id)
+            .bind(*state)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "insert into webhook_attempts (id, delivery_id, started_at, status, duration_ms) \
+             select gen_random_uuid(), id, $2, 500, 1 from webhook_deliveries where outbox_id = $1",
+        )
+        .bind(id)
+        .bind(occurred_at)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    ids
+}
+
+/// The messages left, each of which still has its delivery and attempt.
+async fn messages_left(store: &Store) -> Vec<Uuid> {
+    let left: Vec<Uuid> = sqlx::query_scalar("select id from webhook_outbox order by id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    for table in ["webhook_deliveries", "webhook_attempts"] {
+        let rows = one(store, &format!("select count(*) from {table}")).await;
+        assert_eq!(rows, left.len() as i64, "{table}");
+    }
+    left
+}
+
+/// Messages go after the usage days, with their deliveries and attempts; one
+/// that still waits to be sent stays, and so does everything under a hold.
+#[tokio::test]
+async fn the_delivery_log_is_pruned() {
+    let (store, sb) = common::store().await;
+    // 90 days before `APRIL`.
+    let (old, kept) = (
+        datetime!(2024-12-31 23:59:59.999999 UTC),
+        datetime!(2025-01-01 00:00 UTC),
+    );
+    let ids = messages(
+        &store,
+        &sb,
+        &[
+            (old, "delivered"),
+            (old, "failed"),
+            (old, "cancelled"),
+            (old, "pending"),
+            (kept, "delivered"),
+        ],
+    )
+    .await;
+    store.ensure_partition_for(APRIL).await.unwrap();
+    store
+        .set_legal_hold(Some("case 12"), APRIL, &system())
+        .await
+        .unwrap();
+    assert!(store.apply_retention(APRIL).await.unwrap().held);
+    assert_eq!(messages_left(&store).await, ids);
+
+    store.set_legal_hold(None, APRIL, &system()).await.unwrap();
+    let report = store.apply_retention(APRIL).await.unwrap();
+    assert_eq!(
+        report,
+        RetentionReport {
+            webhook_messages: 3,
+            ..RetentionReport::default()
+        }
+    );
+    assert_eq!(messages_left(&store).await, ids[3..]);
+    // They are no audit records, so nothing says that they went.
+    assert_eq!(applied(&store).await, []);
+}
+
+/// The hold is read again under the settings' lock, just before they go: here
+/// it is turned on while the daily totals, which go before them, are deleted.
+#[tokio::test]
+async fn a_hold_turned_on_before_the_delivery_log_goes_keeps_it() {
+    let (store, sb) = common::store().await;
+    let old = datetime!(2024-06-01 00:00 UTC);
+    let ids = messages(&store, &sb, &[(old, "delivered")]).await;
+    store.ensure_partition_for(APRIL).await.unwrap();
+    add_total(&store, "2024-02-25").await;
+    let report = run_with_at(&store, "spend_daily", async {
+        store
+            .set_legal_hold(Some("case 12"), APRIL, &system())
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!((report.spend_rows, report.webhook_messages), (1, 0));
+    // `busy` only if saving the hold took over a second.
+    assert!(report.held || !report.busy.is_empty(), "{report:?}");
+    assert_eq!(messages_left(&store).await, ids);
+}
+
+/// The endpoints are locked before their deliveries, as a deletion of one
+/// does: in another order the two could deadlock.
+#[tokio::test]
+async fn the_delivery_log_waits_for_an_endpoint_that_is_deleted() {
+    let (store, sb) = common::store().await;
+    let old = datetime!(2024-06-01 00:00 UTC);
+    let ids = messages(&store, &sb, &[(old, "delivered")]).await;
+    store.ensure_partition_for(APRIL).await.unwrap();
+    let mut deleting = store.pool().begin().await.unwrap();
+    sqlx::query("select 1 from webhook_endpoints for update")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    let report = store.apply_retention(APRIL).await.unwrap();
+    assert_eq!(report.busy, ["webhook_outbox"]);
+    assert_eq!(report.webhook_messages, 0);
+    assert_eq!(messages_left(&store).await, ids);
+    deleting.rollback().await.unwrap();
+    let report = store.apply_retention(APRIL).await.unwrap();
+    assert_eq!(report.webhook_messages, 1, "{report:?}");
+}
+
+/// A redelivery asked for while the log is pruned keeps its message.
+#[tokio::test]
+async fn a_redelivery_outlives_the_pruning_it_met() {
+    let (store, sb) = common::store().await;
+    let old = datetime!(2024-06-01 00:00 UTC);
+    let ids = messages(&store, &sb, &[(old, "failed")]).await;
+    let row = "select endpoint_id, id from webhook_deliveries";
+    let (endpoint, delivery): (Uuid, Uuid) =
+        sqlx::query_as(row).fetch_one(store.pool()).await.unwrap();
+    // `redeliver` stops half way, at the delivery, which is locked here.
+    let mut holding = store.pool().begin().await.unwrap();
+    sqlx::query("select 1 from webhook_deliveries for update")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+    let asking = (*store).clone();
+    let asking = tokio::spawn(async move { asking.redeliver(endpoint, delivery).await });
+    // Whoever waits for a row holds its place in the row's queue.
+    let waits =
+        |table: &str| format!("granted and locktype = 'tuple' and relation = '{table}'::regclass");
+    until(&store, &waits("webhook_deliveries")).await;
+    let pruning = (*store).clone();
+    let pruning = tokio::spawn(async move { pruning.apply_retention(APRIL).await });
+    until(&store, &waits("webhook_outbox")).await;
+    holding.commit().await.unwrap();
+    asking.await.unwrap().unwrap();
+    let report = pruning.await.unwrap().unwrap();
+    assert_eq!(report.webhook_messages, 0, "{report:?}");
+    assert_eq!(messages_left(&store).await, ids);
 }

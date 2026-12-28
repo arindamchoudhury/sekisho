@@ -77,7 +77,8 @@ and what they carried.
 > auditor reads the records through the API and [exports
 > them](docs/audit.md#reading-and-exporting) as CSV or NDJSON; anyone else reads
 > their own. A program such as a SIEM's collector pulls them with an [audit
-> key](docs/audit.md#audit-keys). The web UI comes next.
+> key](docs/audit.md#audit-keys). An admin can add and test signed
+> [webhooks](docs/alerts.md); the alerts they are for come next, and then the web UI.
 > Everything below describes what release 1 will do; the
 > [documentation](docs/README.md) describes what works today.
 

@@ -102,7 +102,7 @@ pub async fn rows_but_sessions(pool: &PgPool) -> Vec<AuditRow> {
 
 /// The starts of the names of the events that record a change: to a person, a
 /// group, a key, an agent, a grant, a budget, how people sign in, a provider,
-/// a model, an environment, a catalog or a setting.
+/// a model, an environment, a catalog, a webhook or a setting.
 const CHANGES: &[&str] = &[
     "user.",
     "group.",
@@ -130,6 +130,7 @@ const CHANGES: &[&str] = &[
     "mcp_client.",
     "agent_credential.",
     "git_mode.",
+    "webhook.",
 ];
 
 /// [`rows_but_sessions`], but for those of what a test sets up: what the calls

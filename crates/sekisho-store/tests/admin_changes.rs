@@ -26,6 +26,7 @@ use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::window::{BudgetWindow, WindowKind};
+use sekisho_store::webhooks::{Attempt, EventType, NewWebhook, WebhookFormat, WebhookPatch};
 use sekisho_store::{
     AdminVia, Agent, BudgetScope, Confirmation, ConnectionKey, EntryKey, EnvironmentSpec,
     FoundEntry, GitModeSettings, IssuedBy, LimitsSpec, LogLevel, McpSettings, NewBudget,
@@ -38,6 +39,7 @@ use sekisho_testkit::audit::{AuditRow, of, rows, rows_but_sessions};
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
+use url::Url;
 use uuid::Uuid;
 
 const URL: &str = "https://mcp.example.com/alpha";
@@ -4521,4 +4523,198 @@ async fn no_secret_reaches_an_admin_record() {
             assert!(!row.text.contains(text), "{} holds a secret", row.event);
         }
     }
+}
+
+// ---- webhooks ----
+
+/// A URL whose path and query, both of them secrets, are easy to look for.
+fn marked_url(n: u32) -> Url {
+    Url::parse(&format!(
+        "https://hooks.example.com:8443/pathmarker{n}?sig=querymarker{n}"
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_webhooks_life_is_recorded() {
+    let w = world().await;
+    let new = NewWebhook {
+        name: "ops".into(),
+        url: marked_url(1),
+        format: WebhookFormat::Chat,
+        events: vec![EventType::BudgetExhausted],
+        environment: Some(env()),
+        include_person_names: true,
+        allow_private_network: false,
+    };
+    // One that is refused leaves nothing.
+    let nameless = NewWebhook {
+        name: " ".into(),
+        ..new.clone()
+    };
+    let refused = w
+        .store
+        .create_webhook(&w.sb, nameless, w.admin, &w.admins)
+        .await;
+    assert!(matches!(refused, Err(StoreError::Validation(_))));
+    assert_eq!(w.since(w.made).await.len(), 0);
+
+    let (made, first) = w
+        .store
+        .create_webhook(&w.sb, new, w.admin, &w.admins)
+        .await
+        .unwrap();
+    let row = one(&w.store, "webhook.created").await;
+    acted(&row, "person", Some(w.admin));
+    about(&row, "webhook", made.id, "ops");
+    assert_eq!(row.environment_name.as_deref(), Some("team"));
+    assert_eq!(row.before, None);
+    let state = json!({
+        "name": "ops",
+        "url_host": "hooks.example.com:8443",
+        "format": "chat",
+        "events": ["budget.exhausted"],
+        "environment": "team",
+        "include_person_names": true,
+        "allow_private_network": false,
+        "disabled": false,
+    });
+    assert_eq!(row.after.as_ref(), Some(&state));
+
+    // What changes nothing records nothing.
+    let patch = async |patch: WebhookPatch| {
+        w.store
+            .update_webhook(&w.sb, made.id, patch, &w.admins)
+            .await
+            .unwrap()
+    };
+    let before = w.count().await;
+    patch(WebhookPatch {
+        name: Some("ops".into()),
+        disabled: Some(false),
+        ..WebhookPatch::default()
+    })
+    .await;
+    assert_eq!(w.count().await, before);
+    patch(WebhookPatch {
+        format: Some(WebhookFormat::Teams),
+        events: Some(Vec::new()),
+        disabled: Some(true),
+        ..WebhookPatch::default()
+    })
+    .await;
+    // A URL that is given is recorded as replaced, the same one or not.
+    patch(WebhookPatch {
+        url: Some(marked_url(1)),
+        disabled: Some(false),
+        ..WebhookPatch::default()
+    })
+    .await;
+    patch(WebhookPatch {
+        url: Some(marked_url(1)),
+        ..WebhookPatch::default()
+    })
+    .await;
+    let rows = w.since(before).await;
+    assert_eq!(names(&rows), ["webhook.updated"; 3]);
+    acted(&rows[0], "person", Some(w.admin));
+    about(&rows[0], "webhook", made.id, "ops");
+    assert_eq!(change(&rows[0], "format"), (json!("chat"), json!("teams")));
+    assert_eq!(change(&rows[0], "disabled"), (json!(false), json!(true)));
+    assert_eq!(
+        change(&rows[0], "events"),
+        (json!(["budget.exhausted"]), json!([]))
+    );
+    assert_eq!(rows[0].detail().get("url_replaced"), None);
+    for row in &rows[1..] {
+        assert_eq!(row.detail(), json!({"url_replaced": true}));
+    }
+
+    let (_, second) = w
+        .store
+        .rotate_webhook_secret(&w.sb, made.id, &w.admins)
+        .await
+        .unwrap();
+    let row = one(&w.store, "webhook.secret_rotated").await;
+    acted(&row, "person", Some(w.admin));
+    about(&row, "webhook", made.id, "ops");
+    assert_eq!(row.detail(), json!({"secret_replaced": true}));
+
+    // A 410 is Sekisho's own doing.
+    w.store.enqueue_test(made.id).await.unwrap();
+    let now = w.store.database_time().await.unwrap();
+    let claim = w.store.claim_delivery(now).await.unwrap().unwrap();
+    let gone = Attempt {
+        started_at: now,
+        duration: std::time::Duration::from_millis(5),
+        status: Some(410),
+        error: None,
+        retry_at: None,
+    };
+    w.store.finish_attempt(&claim, &gone, now).await.unwrap();
+    let row = one(&w.store, "webhook.disabled").await;
+    acted(&row, "system", None);
+    about(&row, "webhook", made.id, "ops");
+    assert_eq!(change(&row, "disabled"), (json!(false), json!(true)));
+    assert_eq!(row.detail(), json!({"status": 410}));
+
+    w.store.delete_webhook(made.id, &w.admins).await.unwrap();
+    let row = one(&w.store, "webhook.deleted").await;
+    acted(&row, "person", Some(w.admin));
+    about(&row, "webhook", made.id, "ops");
+    assert_eq!(row.reason, None);
+    assert_eq!(row.after, None);
+    assert_eq!(row.before.as_ref().unwrap()["disabled"], true);
+
+    let everything = rows_of_text(&w).await;
+    for secret in [&first, &second] {
+        let secret = secret.text();
+        let bare = secret.expose().strip_prefix("whsec_").unwrap();
+        assert!(!everything.contains(bare));
+    }
+    for marker in ["pathmarker", "querymarker"] {
+        assert!(!everything.contains(marker), "{marker}");
+    }
+}
+
+/// Every record there is, as text.
+async fn rows_of_text(w: &World) -> String {
+    let texts: Vec<String> = sqlx::query_scalar("select a::text from audit_events a")
+        .fetch_all(w.store.pool())
+        .await
+        .unwrap();
+    assert!(texts.len() > w.made);
+    texts.join("\n")
+}
+
+/// An environment's webhooks end with it, and say so as its keys do.
+#[tokio::test]
+async fn deleting_an_environment_records_its_webhooks() {
+    let w = world().await;
+    let new = NewWebhook {
+        name: "ops".into(),
+        url: marked_url(1),
+        format: WebhookFormat::Standard,
+        events: Vec::new(),
+        environment: Some(env()),
+        include_person_names: false,
+        allow_private_network: false,
+    };
+    let (made, _) = w
+        .store
+        .create_webhook(&w.sb, new, w.admin, &w.admins)
+        .await
+        .unwrap();
+    w.key("laptop").await;
+    let before = w.count().await;
+    w.store.delete_environment(&env(), &w.admins).await.unwrap();
+    let rows = w.since(before).await;
+    assert_eq!(
+        names(&rows),
+        ["environment.deleted", "key.revoked", "webhook.deleted"]
+    );
+    acted(&rows[2], "person", Some(w.admin));
+    about(&rows[2], "webhook", made.id, "ops");
+    assert_eq!(rows[2].reason.as_deref(), Some("no_environment"));
+    assert_eq!(rows[2].environment_name.as_deref(), Some("team"));
 }

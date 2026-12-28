@@ -23,14 +23,14 @@ client API reaches which model no longer match what the gateway does.
 
 Sekisho reaches some places itself, so the server needs outbound HTTPS to
 them: the Git hosts of catalog sources, the container registries of their
-images (to resolve each image tag to its digest), and A2A agents (to fetch
-and pin their cards). It reaches MCP servers too
-([Checking MCP servers](#checking-mcp-servers)). Before each connection it
-resolves the host and checks every address
+images (to resolve each image tag to its digest), A2A agents (to fetch
+and pin their cards), and the hosts of [webhooks](alerts.md). It reaches MCP
+servers too ([Checking MCP servers](#checking-mcp-servers)). Before each
+connection it resolves the host and checks every address
 ([below](#private-and-refused-addresses)). It then connects to the checked
-addresses only, and follows no redirects. It uses no HTTP proxy, and verifies
-certificates against the system's certificate store (the image's
-`ca-certificates`).
+addresses only, and follows no redirects. It uses no HTTP proxy, so a closed
+network needs a direct route to these hosts. It verifies certificates against
+the system's certificate store (the image's `ca-certificates`).
 
 ### Private and refused addresses
 
@@ -41,7 +41,7 @@ host has several addresses, all of them must pass.
 
 | Address | Rule |
 |---|---|
-| Private and local: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, `::1`, `fc00::/7`, `fec0::/10`, `64:ff9b:1::/48` | Only with `allow_private_network` on the provider or the catalog source, or in Git mode's settings |
+| Private and local: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, `::1`, `fc00::/7`, `fec0::/10`, `64:ff9b:1::/48` | Only with `allow_private_network` on the provider, the catalog source or the webhook, or in Git mode's settings |
 | Cloud metadata: `169.254.169.254`, `100.100.100.200`, `168.63.129.16`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `fd00:a9fe:a9fe::1`, `fd00:42::42` | Never |
 | Link-local, unspecified, reserved, multicast and Teredo: `169.254.0.0/16`, `0.0.0.0/8`, `224.0.0.0/4`, `255.255.255.255`, `::`, `fe80::/10`, `ff00::/8`, `2001::/32` | Never |
 | Any other | Allowed |
@@ -148,7 +148,7 @@ but never quoting a secret.
 |---|---|---|
 | `SEKISHO_DATABASE_URL` | yes | PostgreSQL, such as `postgres://sekisho:...@db/sekisho` |
 | `SEKISHO_DATABASE_MAX_CONNECTIONS` | no | The connection pool's size, 1 to 1000; default 20. At most a quarter of it (at least one) records spend at any time, so many requests ending on one budget don't keep new ones waiting |
-| `SEKISHO_ENCRYPTION_KEY` | yes | Standard base64 of 32 random bytes (`openssl rand -base64 32`). It encrypts provider credentials and signing keys in the database: keep it safe, and keep it the same |
+| `SEKISHO_ENCRYPTION_KEY` | yes | Standard base64 of 32 random bytes (`openssl rand -base64 32`). It encrypts provider credentials, signing keys, and the URLs and secrets of [webhooks](alerts.md) in the database: keep it safe, and keep it the same |
 | `SEKISHO_PUBLIC_URL` | yes | Where people and programs reach Sekisho, such as `https://sekisho.example.com` |
 | `SEKISHO_GATEWAY_URL` | no | Where coding tools reach agentgateway, such as `https://ai.example.com`: each environment's delivery document gives tools `<this>/env/<name>` as their model routes' base. Default: `SEKISHO_PUBLIC_URL`, for an ingress that sends `/env/` and `/.well-known/oauth-protected-resource/env/` to agentgateway and the rest to Sekisho. A path in this URL comes before `env/` in both |
 | `SEKISHO_BOOTSTRAP_TOKEN` | yes | At least 16 characters; makes the first admin on `/setup`, and nothing once there is one |
@@ -171,8 +171,8 @@ but never quoting a secret.
 | `SEKISHO_SHUTDOWN_GRACE` | no | How long answers still streaming get to finish when Sekisho stops ([Commands](#commands)): a whole number and a unit, such as `45s` or `2m`; from `0s` to `1h`; default `20s` |
 | `SEKISHO_CATALOG_SYNC_INTERVAL` | no | How long after a catalog source's sync the next is due: a whole number and a unit, `s`, `m`, `h` or `d`, such as `30m`; from `1m` to `7d`; default `1h`. Sekisho looks for due sources every 30 seconds, and syncs one at a time |
 
-`SEKISHO_E2E_PLAIN_HTTP=1` lets catalog sources, registries and agents be
-reached over plain HTTP, and the [package registries](catalogs.md#package-registries)
+`SEKISHO_E2E_PLAIN_HTTP=1` lets catalog sources, registries, agents and
+webhooks be reached over plain HTTP, and the [package registries](catalogs.md#package-registries)
 be `http://` URLs. `SEKISHO_E2E_ACCESS_TOKEN_SECONDS` (10 to 3600) makes
 access tokens last that long instead of an hour.
 `SEKISHO_E2E_TOOL_PROBE_SECONDS` (5 to 3600) makes the

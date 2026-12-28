@@ -586,6 +586,10 @@ pub const EVENTS: &[&str] = &[
     "git_mode.applied",
     "setting.changed",
     // Webhooks (D362).
+    "webhook.created",
+    "webhook.updated",
+    "webhook.deleted",
+    "webhook.secret_rotated",
     "webhook.disabled",
 ];
 

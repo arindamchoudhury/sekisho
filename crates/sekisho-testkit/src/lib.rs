@@ -6,7 +6,8 @@
 //! in for Dex. [`git_http`], [`registry`] and [`agents`] stand in for the Git
 //! hosts, container registries and A2A agents catalogs reach. [`mcp_server`],
 //! [`upstream_oauth`] and [`stand_in_hooks`] stand in for MCP servers, their
-//! authorization server and Sekisho's gateway hooks.
+//! authorization server and Sekisho's gateway hooks, and [`webhooks`] for the
+//! receivers alerts go to.
 
 pub mod a2a_agent;
 pub mod agents;
@@ -26,6 +27,7 @@ pub mod shared;
 pub mod stand_in_hooks;
 pub mod tls_hello;
 pub mod upstream_oauth;
+pub mod webhooks;
 
 pub use fake_dex::FakeDex;
 use shared::TestDatabase;

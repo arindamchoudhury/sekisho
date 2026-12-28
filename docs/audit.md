@@ -247,7 +247,7 @@ account is recorded each time, and so is
 | `model.created`, `model.deleted` | A [model](providers-and-models.md) is added, with its provider and prices, or deleted | |
 | `environment.created`, `environment.updated` | An [environment](environments-and-keys.md) is made or changed, by an admin or by [Git mode](environments-and-keys.md#git-mode), or gets a new owner. A handover by offboarding is in `user.offboarded` alone | For an update, `changed` names the fields, with the models, catalog entries and tools added and removed |
 | `environment.access_changed` | An environment admits other groups, or is made with some. If nothing else changed, it is the only record | The groups added and removed |
-| `environment.deleted` | An environment is deleted. `key.revoked` or `agent_key.revoked`, with the reason `no_environment`, is there for each of its keys that wasn't revoked yet | How many keys were revoked, and the budgets that went with it |
+| `environment.deleted` | An environment is deleted. `key.revoked` or `agent_key.revoked`, with the reason `no_environment`, is there for each of its keys that wasn't revoked yet, and `webhook.deleted`, with the same reason, for each of its [webhooks](alerts.md) | How many keys were revoked, and the budgets that went with it |
 | `catalog_source.created`, `catalog_source.updated` | A [catalog source](catalogs.md#sources) is added or changed | `secret_replaced` when a token was given |
 | `catalog_source.deleted` | A source is deleted | How many entries, MCP clients, agent credentials and tool approvals went with it |
 | `catalog_source.synced` | A sync works and finds something: a source's first always, and another when it finds new or changed entries, or when other entries are missing than the last time | The commit, and how many entries are new, updated and missing. What the sync refused, such as an invalid file, is only in its report |
@@ -264,11 +264,15 @@ account is recorded each time, and so is
 | `audit.legal_hold_changed` | An admin turns the [legal hold](#legal-hold) on or off, or gives another reason. The states hold whether it is on, its reason and since when, so when it is turned off, `before` has the reason it had | |
 | `mcp_settings.updated` | The [settings for MCP clients](mcp.md#settings) change | |
 | `mcp_client.set`, `mcp_client.deleted` | An admin sets or deletes [the OAuth client Sekisho uses](mcp.md#the-oauth-client-sekisho-uses) at an MCP server | `secret_replaced` when it was set |
+| `webhook.created`, `webhook.updated`, `webhook.deleted` | A [webhook endpoint](alerts.md) is added, changed, turned off or on by an admin, or deleted. The states have its URL's host, and no more of the URL | `url_replaced` when a URL was given |
+| `webhook.secret_rotated` | An endpoint gets [a new secret](alerts.md#a-new-secret) | `secret_replaced` |
+| `webhook.disabled` | A receiver answers 410, which turns the endpoint off. The actor is `system` | The `status`, 410 |
 | `agent_credential.set`, `agent_credential.deleted` | An admin sets or deletes the header Sekisho sends to an [A2A agent](a2a-agents.md#agent-credentials). The record has the header's name, never its value | `secret_replaced` when it was set |
 
 **When only a secret changed.** Sekisho doesn't compare a key, token, password
 or client secret that it is given with the one it has. So giving one is always
-recorded, even if it is the same, and `secret_replaced` says so. No record
+recorded, even if it is the same, and `secret_replaced` says so. A webhook's
+URL can be a secret too, so it is the same there, with `url_replaced`. No record
 holds the secret, its hash or how long it is. A state says `has_token` where a
 token can be missing.
 
@@ -804,7 +808,7 @@ mapping; Sekisho doesn't write OCSF.
 | `session.…`, `token.delegated_issued` | Authorize Session (3003) |
 | `account.…`, `local_account.…`, `user.…`, `tool_grant.…`, `agent_access.…`, `group.members_changed`, `environment.access_changed` | User Management (3007) |
 | `key.…`, `agent_key.…`, `audit_key.…`, `agent.…` but `agent.call_ended` | Entity Management (3004) |
-| `provider.…`, `model.…`, `environment.…`, `catalog.…`, `catalog_source.…`, `budget.…`, `connector.…`, settings and the other changes | Entity Management (3004) |
+| `provider.…`, `model.…`, `environment.…`, `catalog.…`, `catalog_source.…`, `budget.…`, `webhook.…`, `connector.…`, settings and the other changes | Entity Management (3004) |
 | `auth.refused`, `access.refused`, `token.refresh_refused`, `token.exchange_refused`, `mcp.scope_beyond_cap` | API Activity (6003) |
 | `audit.viewed`, `audit.exported` | API Activity (6003) |
 | Model, MCP and agent calls, `agent.call_ended` | API Activity (6003) |
@@ -855,8 +859,9 @@ leaves no record.
 | Security records: everything [above](#what-is-recorded) but the calls | `audit_events` | 365 days | `security_days`, 90 to 3,650 | 31 days longer than set |
 | [Model calls](#model-calls), and [MCP and agent calls](#mcp-and-agent-calls) | `model_calls`, `tool_calls` | 90 days | `usage_days`, 30 to 730 | 31 days longer than set |
 | [Daily totals of spend](budgets-and-spend.md#what-is-kept-of-each-call) | `spend_daily` | 400 days | `spend_days`, 90 to 3,650 | a day longer than set |
+| [Webhooks' messages and their delivery log](alerts.md#the-delivery-log) | `webhook_outbox`, `webhook_deliveries`, `webhook_attempts` | 90 days | `usage_days`, as for the calls | an hour longer than set, but for a message with a delivery that still waits |
 
-An admin reads the three with `GET /api/v1/audit-retention` and sets them, all
+An admin reads the three settings with `GET /api/v1/audit-retention` and sets them, all
 at once, with `PUT`:
 
 ```bash
@@ -867,7 +872,8 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
 ```
 
 Records leave a whole month (UTC) at a time, once the month ended as many days
-ago as you set; daily totals leave by the day. Sekisho looks every hour, first
+ago as you set; daily totals leave by the day, and webhooks' messages one by
+one. Sekisho looks every hour, first
 an hour after it starts, and goes by the database's clock. **A shorter setting
 acts at the next look, and what is deleted can't be brought back.** To keep
 more, raise the setting or turn on the [legal hold](#legal-hold) before the
@@ -909,8 +915,8 @@ the hold is on changes the reason and keeps `since`. `{"on": false}`, without
 a reason, turns it off, and what is due by then goes at the next look. The
 reason is one line of at most 500 characters.
 
-While it is on, Sekisho deletes no audit record, model, MCP or agent call or
-daily total, for the whole install. Once the request has answered, nothing
+While it is on, Sekisho deletes no audit record, no model, MCP or agent call,
+no daily total and no webhook's message or delivery log, for the whole install. Once the request has answered, nothing
 more goes. It doesn't bring back what is gone. It doesn't cover ended sessions
 and used links, which are removed after a week and whose events are in the
 audit, what an admin deletes, or the logs of Sekisho, Dex and agentgateway.
@@ -961,5 +967,7 @@ The reason is kept in the audit: put no personal data in it.
   [limits](environments-and-keys.md#narrower-keys) for one.
   `catalog_source.applied` names the entry; the reason is only in the answer
   to the apply.
+- Tests and redeliveries of [webhooks](alerts.md), and deliveries that fail. The
+  endpoint's [delivery log](alerts.md#the-delivery-log) has them.
 - A catalog sync that fails or finds nothing new, and a proposal in Git mode,
   which only opens a pull request.

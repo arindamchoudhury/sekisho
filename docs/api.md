@@ -60,8 +60,9 @@ curl -s -H "Authorization: Bearer $TOKEN" https://sekisho.example.com/api/v1/me
 - The records of the audit are the exception to `snake_case`: they have
   [OpenTelemetry's names](audit.md#fields), such as `gen_ai.request.model`, or
   start with `sekisho.`.
-- Lists are answered whole, except the audit's, which come in pages: ask with
-  the `next_cursor` of one as the `cursor` of the next.
+- Lists are answered whole, except two. The audit's come in pages: ask with
+  the `next_cursor` of one as the `cursor` of the next. A webhook's
+  [deliveries](alerts.md#the-delivery-log) take a `limit` and a `before`.
 - Money is a decimal string of US dollars with at most six decimal places,
   such as `"3"` or `"0.075"`: no sign, exponent, separator or currency
   symbol.
@@ -70,8 +71,9 @@ curl -s -H "Authorization: Bearer $TOKEN" https://sekisho.example.com/api/v1/me
 - IDs are UUIDs, except those of environment keys and audit keys (12
   characters).
 - Secrets you send (provider credentials, connector settings, catalog
-  sources' tokens, registry passwords) are never answered back, and never
-  written to the log.
+  sources' tokens, registry passwords, webhooks' URLs) are never answered back,
+  and never written to the log. The signing secret of a
+  [webhook](alerts.md) is answered once, when it is made.
 
 ## Errors
 
@@ -169,6 +171,12 @@ Every error is JSON with an `error` code and a `message` for people:
 | `POST /api/v1/audit-keys/{id}/revoke` | Revoke one | [Audit keys](audit.md#audit-keys) |
 | `GET`, `PUT /api/v1/audit-retention` | How long audit records, calls and daily totals are kept | [How long records are kept](audit.md#how-long-records-are-kept) |
 | `GET`, `PUT /api/v1/legal-hold` | The hold that stops the deletion of old records | [Legal hold](audit.md#legal-hold) |
+| `GET`, `POST /api/v1/webhooks` | The endpoints Sekisho sends signed messages to; add one, which answers its secret once | [Alerts](alerts.md#adding-an-endpoint) |
+| `GET`, `PATCH`, `DELETE /api/v1/webhooks/{id}` | Read, change, turn off or on, or delete one | [Alerts](alerts.md#the-routes) |
+| `POST /api/v1/webhooks/{id}/rotate-secret` | Give it a new secret, answered once | [A new secret](alerts.md#a-new-secret) |
+| `POST /api/v1/webhooks/{id}/test` | Send it a test message (202; 409 while it is off) | [Alerts](alerts.md#the-routes) |
+| `GET /api/v1/webhooks/{id}/deliveries` | What was sent to it, newest first, with each attempt | [The delivery log](alerts.md#the-delivery-log) |
+| `POST /api/v1/webhooks/{id}/deliveries/{delivery}/redeliver` | Send a message again (202; 409 while it is off) | [The delivery log](alerts.md#the-delivery-log) |
 | `GET`, `PUT /api/v1/mcp-settings` | How MCP clients may register | [MCP settings](mcp.md#settings) |
 | `GET`, `PUT /api/v1/package-registries` | The npm and Python registries machines' local MCP servers use | [Package registries](catalogs.md#package-registries) |
 

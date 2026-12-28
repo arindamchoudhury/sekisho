@@ -25,9 +25,10 @@ use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
 use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
 use sekisho_server::app::{
     AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, LOG_LEVEL_EVERY, MCP_UPKEEP_EVERY,
-    PARTITION_UPKEEP_EVERY, RETENTION_EVERY, SESSION_END_EVERY, register_with_dex, service,
-    start_log_level, start_mcp_upkeep, start_partition_upkeep, start_publisher, start_retention,
-    start_session_ends, start_sign_in_upkeep, start_tool_probes,
+    PARTITION_UPKEEP_EVERY, RETENTION_EVERY, SESSION_END_EVERY, WEBHOOKS_EVERY, register_with_dex,
+    service, start_log_level, start_mcp_upkeep, start_partition_upkeep, start_publisher,
+    start_retention, start_session_ends, start_sign_in_upkeep, start_tool_probes,
+    start_webhook_delivery,
 };
 use sekisho_server::catalog::sync::start_scheduler;
 use sekisho_server::config::ServerConfig;
@@ -1090,10 +1091,11 @@ async fn serve(log: LogHandle) -> anyhow::Result<()> {
         &state,
         MCP_UPKEEP_EVERY.min(state.catalog().tool_probe_every),
     );
+    start_webhook_delivery(&state, WEBHOOKS_EVERY);
     if state.catalog().allow_plain_http {
         tracing::warn!(
-            "SEKISHO_E2E_PLAIN_HTTP is on: catalog sources, registries and agents may be \
-             reached over plain HTTP"
+            "SEKISHO_E2E_PLAIN_HTTP is on: catalog sources, registries, agents and webhooks may \
+             be reached over plain HTTP"
         );
     }
     start_scheduler(state.clone(), state.catalog().sync_every);

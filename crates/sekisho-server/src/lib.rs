@@ -2,6 +2,7 @@
 //! config publishing, agentgateway's hooks and catalog syncs (served by
 //! `sekisho serve`).
 
+pub mod alerts;
 mod api;
 pub mod app;
 pub mod auth;

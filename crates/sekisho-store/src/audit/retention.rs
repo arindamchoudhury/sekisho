@@ -1,6 +1,7 @@
 //! Deletes the records whose time is over, by class (D351): `audit_events`
 //! after the security days, `tool_calls` and `model_calls` after the usage
-//! days, `spend_daily` after the spend days.
+//! days, `spend_daily` after the spend days. The webhooks' messages, with
+//! their deliveries and attempts, go after the usage days too.
 //!
 //! The monthly tables lose whole partitions, each in one short transaction:
 //! `DROP TABLE` together with the record that it went. The drop takes ACCESS
@@ -18,6 +19,7 @@ use sekisho_core::audit::{Actor, AuditEvent, Outcome, Target};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
+use uuid::Uuid;
 
 use crate::audit::partitions::{next_month, partition_month};
 use crate::audit::record;
@@ -29,6 +31,7 @@ use crate::{Result, Store, StoreError};
 const LOCK_WAIT: &str = "set local lock_timeout = '1s'";
 
 const SPEND_DAILY: &str = "spend_daily";
+const WEBHOOK_OUTBOX: &str = "webhook_outbox";
 
 /// Which of the settings says how long a table keeps its records.
 type DaysOf = fn(&Retention) -> i64;
@@ -49,6 +52,8 @@ pub struct RetentionReport {
     pub dropped: Vec<String>,
     /// How many of the daily totals' rows were deleted.
     pub spend_rows: u64,
+    /// How many messages to webhooks were deleted, with their deliveries.
+    pub webhook_messages: u64,
     /// How many request IDs of model calls were deleted.
     pub ids: u64,
     /// The tables that were in use, and so are left for the next run.
@@ -112,6 +117,16 @@ impl Store {
                 return Ok(report);
             }
             Err(error) if in_use(&error) => report.busy.push(SPEND_DAILY),
+            Err(error) => return Err(error),
+        }
+
+        match self.delete_webhook_messages(now).await {
+            Ok(Deletion::Done(rows)) => report.webhook_messages = rows,
+            Ok(Deletion::Held) => {
+                report.held = true;
+                return Ok(report);
+            }
+            Err(error) if in_use(&error) => report.busy.push(WEBHOOK_OUTBOX),
             Err(error) => return Err(error),
         }
 
@@ -204,6 +219,45 @@ impl Store {
             tx.commit().await?;
             tracing::info!(%before, days, rows, "deleted old daily totals");
         }
+        Ok(Deletion::Done(rows))
+    }
+
+    /// Deletes the webhooks' messages older than the usage days, but for those
+    /// with a delivery that still waits. Their deliveries and attempts, the
+    /// delivery log, go with them. Not recorded: they are no audit records.
+    async fn delete_webhook_messages(&self, now: OffsetDateTime) -> Result<Deletion> {
+        let Some((mut tx, days)) = self.deleting().await? else {
+            return Ok(Deletion::Held);
+        };
+        // The endpoints first, as everywhere: deleting one takes the same
+        // deliveries in another order.
+        sqlx::query("select 1 from webhook_endpoints order by id for share")
+            .execute(&mut *tx)
+            .await?;
+        // Locked first and looked at again after: a redelivery asked for
+        // meanwhile locks its message too, and then waits or is seen.
+        let old: Vec<Uuid> = sqlx::query_scalar(
+            "select id from webhook_outbox o where occurred_at < $1 \
+             and not exists (select from webhook_deliveries d \
+                 where d.outbox_id = o.id and d.state = 'pending') \
+             order by id for update",
+        )
+        .bind(now - Duration::days(days.usage_days))
+        .fetch_all(&mut *tx)
+        .await?;
+        if old.is_empty() {
+            return Ok(Deletion::Done(0));
+        }
+        let rows = sqlx::query(
+            "delete from webhook_outbox o where id = any($1) \
+             and not exists (select from webhook_deliveries d \
+                 where d.outbox_id = o.id and d.state = 'pending')",
+        )
+        .bind(&old)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
         Ok(Deletion::Done(rows))
     }
 

@@ -290,6 +290,7 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
             "key.revoked",
             "agent_key.revoked",
             "account.disconnected",
+            "webhook.deleted",
         ]),
     ),
     (
@@ -424,6 +425,32 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
         "/api/v1/registry-credentials/{host}",
         Events(&["registry_credential.deleted"]),
     ),
+    ("POST", "/api/v1/webhooks", Events(&["webhook.created"])),
+    (
+        "PATCH",
+        "/api/v1/webhooks/{id}",
+        Events(&["webhook.updated"]),
+    ),
+    (
+        "DELETE",
+        "/api/v1/webhooks/{id}",
+        Events(&["webhook.deleted"]),
+    ),
+    (
+        "POST",
+        "/api/v1/webhooks/{id}/rotate-secret",
+        Events(&["webhook.secret_rotated"]),
+    ),
+    (
+        "POST",
+        "/api/v1/webhooks/{id}/test",
+        Nothing("sends a message; the endpoint's delivery log has it"),
+    ),
+    (
+        "POST",
+        "/api/v1/webhooks/{id}/deliveries/{delivery}/redeliver",
+        Nothing("sends a message; the endpoint's delivery log has it"),
+    ),
 ];
 
 /// The events no route of [`AUDITED`] writes, and who does.
@@ -508,5 +535,8 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
         "tool.first_seen_read_only",
         Writer::By("a probe of an MCP server"),
     ),
-    ("webhook.disabled", Writer::Pending(14)),
+    (
+        "webhook.disabled",
+        Writer::By("a webhook delivery that its receiver answers with 410"),
+    ),
 ];
