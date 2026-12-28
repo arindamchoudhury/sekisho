@@ -1446,8 +1446,12 @@ needed.
   each other (one Sekisho session per keyring, one file of opened addresses,
   port 19876 for both OpenCode and Kilo CLI, the mock's `revokeAll` and
   `looseClients`), so the owner chose separate GitHub machines, each with its
-  own stack; the four parts are our call. They hold each of the 99 tests once (checked with `--list`); the
-  split itself has not run on GitHub yet. Qwen Code's sign-in typed on fixed
+  own stack; the four parts are our call. They hold each of the 99 tests once (checked with `--list`).
+  On GitHub (run 52321906769, `04ffaac`) all 99 passed in 20 min 42 s; the
+  tests alone took 15.2 min for Codex, 12.7 for Pi, Copilot CLI and Qwen
+  Code, 10.5 for OpenCode and Kilo CLI and 8.9 for Claude Code and Gemini
+  CLI, so one machine would need about 47 min plus 5 to prepare.
+  Qwen Code's sign-in typed on fixed
   delays; now each key waits for the text it answers (`QWEN_SIGN_IN`). In its
   recorded session "Type your message" came after 6.6 s and sign-in ended at
   31.5 s, and the session stayed open for more than 30 s after. Local stack on
