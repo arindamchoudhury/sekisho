@@ -3427,6 +3427,14 @@ principals.
   every file it is built from, and builds it when there is none; the coding
   tools image (5.4 GB, a minute to build) isn't kept. Release builds
   (plan 8) get no cache.
+- **Test programs side by side (our call, 2026-12-28; D388).** `make test`
+  runs the workspace's tests with cargo-nextest when it is installed, which
+  runs the test programs side by side: 187 s for `cargo test`'s 356 s in WSL2
+  on a quiet machine. Without it `make test` uses `cargo test`, as GitHub
+  Actions does until nextest is measured on its 4 CPUs. No retries, which
+  hide races. Each test is then a process of its own, so a test can't count
+  on being the only one that touches what test runs share, such as the label
+  that marks leftover containers.
 - **No existence oracle (our call).** A request under `/env/<name>/` gets the
   same answer before sign-in whether or not the environment exists.
   Otherwise agentgateway would answer an unmatched path with 404 and a
@@ -4591,6 +4599,8 @@ real install yet:
   when started by hand, with GitHub's own actions pinned by commit and no secret.
 - How the tests share a server (2026-12-27; D387, section 10): a database
   per test, copied from a migrated template.
+- `make test` uses cargo-nextest when it is installed and `cargo test`
+  otherwise, as on GitHub Actions (2026-12-28; D388, section 10).
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section
   13): Antigravity's gateway mode through `sekisho run`, its MCP servers
   through the local bridge, its app's models left to enforced settings; Kiro

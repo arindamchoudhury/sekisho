@@ -17,6 +17,9 @@ LOGS := target/check
 KEEP ?=
 # The suites `make e2e-suites` runs: files of crates/sekisho-e2e/tests.
 SUITES ?=
+# `make test` runs the tests with cargo-nextest when it is installed, and with
+# `cargo test` when it isn't or with NEXTEST=no.
+NEXTEST ?= $(shell cargo nextest --version > /dev/null 2>&1 && echo yes || echo no)
 # A file `docker save` wrote from the end-to-end image of this same code:
 # `make e2e-images` loads it instead of compiling. The workflow sets it.
 E2E_IMAGE ?=
@@ -28,8 +31,25 @@ ok() { printf 'ok    %s\n' "$$*"; }
 fail() { printf 'FAIL  %s\n' "$$*" >&2; exit 1; }
 # Whether version $$1 is $$2 or later.
 ver_ge() { [ "$$(printf '%s\n' "$$2" "$$1" | sort -V | head -n 1)" = "$$2" ]; }
-# Passed and failed tests in a cargo test log.
-count() { awk '/^test result:/ { p += $$4; f += $$6 } END { print p + 0, f + 0 }' "$$1"; }
+# Passed and failed tests in a log of cargo test's or cargo-nextest's. One that
+# nextest stopped or couldn't start counts as failed.
+count() {
+  awk '
+    /^test result:/ { p += $$4; f += $$6 }
+    /^ +Summary \[/ {
+      p = f = 0
+      sub(/.* tests? run: /, "")
+      # "passed (1 slow, 1 leaky)": what passed, told apart.
+      gsub(/ \([^)]*\)/, "")
+      n = split($$0, part, ", ")
+      for (i = 1; i <= n; i++) {
+        split(part[i], word, " ")
+        if (word[2] == "passed") p = word[1]
+        else if (word[2] != "skipped") f += word[1]
+      }
+    }
+    END { print p + 0, f + 0 }' "$$1"
+}
 # Fails unless $$1, what `sekisho --help` printed, lists every command.
 lists_commands() {
   local command
@@ -37,16 +57,16 @@ lists_commands() {
     grep -qw -- "$$command" <<< "$$1" || fail "sekisho --help doesn't list $$command"
   done
 }
-# Runs cargo test into a log, shows each test program and each test's result as
-# it finishes, and fails unless every test passed (exactly
-# $$2 of them, when given, so a filter that matches nothing can't pass).
+# Runs cargo test or cargo-nextest into a log, shows each test's result as it
+# finishes, and fails unless every test passed (exactly $$2 of them, when
+# given, so a filter that matches nothing can't pass).
 tests() {
   local name=$$1 want=$$2 status=0 p f
   shift 2
   mkdir -p $(LOGS)
   # The status is cargo's: grep's only says whether a line matched.
   "$$@" 2>&1 | tee $(LOGS)/$$name.log \
-    | grep --line-buffered -E '^ +(Running|Finished) |^test .* \.\.\. ' \
+    | grep --line-buffered -E '^ +(Running|Starting|Finished|Summary) |^test .* \.\.\. |^ *[A-Z][A-Z0-9 +/-]*\[' \
     || status=$${PIPESTATUS[0]}
   read -r p f < <(count $(LOGS)/$$name.log)
   [ "$$status" = 0 ] && [ "$$f" = 0 ] && [ "$$p" -gt 0 ] \
@@ -78,7 +98,7 @@ help:
 	echo 'make prereqs    cargo, git 2.37 or later, Docker and Compose v2'
 	echo 'make build      the workspace, the release binaries, sekisho --help'
 	echo 'make lint       cargo fmt --check and clippy -D warnings'
-	echo 'make test       every workspace test (Docker must be running)'
+	echo 'make test       every workspace test (Docker must be running); faster with cargo-nextest'
 	echo 'make unix       what only Linux and other Unix systems exercise'
 	echo 'make images     the release image, the end-to-end image and the coding tools image'
 	echo 'make e2e-images only the end-to-end and coding tools images'
@@ -142,7 +162,14 @@ test:
 	[ -n "$$ready" ] || fail "PostgreSQL didn't start: $$(docker logs "$$server" 2>&1 | tail -n 5)"
 	address=$$(docker port "$$server" 5432/tcp)
 	export SEKISHO_TEST_POSTGRES_URL="postgres://postgres:sekisho@$$address/postgres"
-	tests workspace '' cargo test --workspace --locked --no-fail-fast
+	if [ '$(NEXTEST)' != no ]; then
+	  # It runs the test programs side by side, not one after another. No
+	  # retries, whatever someone's own nextest settings say: they hide races.
+	  tests workspace '' cargo nextest run --workspace --locked --no-fail-fast \
+	    --retries 0 --color never
+	else
+	  tests workspace '' cargo test --workspace --locked --no-fail-fast
+	fi
 
 unix:
 	@$(LIB)
