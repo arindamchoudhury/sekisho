@@ -3206,10 +3206,17 @@ cards and now webhooks. It treats these as public today:
 
 - **Never,** even with `allow_private_network`: 0.0.0.0/8, 224.0.0.0/4,
   ff00::/8, 255.255.255.255, Teredo 2001::/32, and as metadata
-  `fd20:ce::254` (Google) and `fd00:ec2::23` (AWS EKS Pod Identity).
+  `fd20:ce::254` (Google), `fd00:ec2::23` (AWS EKS Pod Identity),
+  `fd00:c1::a9fe:a9fe` (Oracle), `fd00:a9fe:a9fe::1` (Akamai) and
+  `fd00:42::42` (Scaleway), each from the vendor's own page.
 - **Private:** 192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4 but its last
   address (Google Cloud allows all three as private subnets), fec0::/10,
-  and 64:ff9b:1::/48 unless its last 32 bits are an address that is Never.
+  and 64:ff9b:1::/48, unless a cloud metadata or link-local IPv4 address is
+  at one of the places RFC 6052 has for a /48, /56, /64 or /96 prefix
+  (bytes 6, 7, 9, 10; 7, 9-11; 9-12; 12-15), whatever byte 8 is: then
+  Never. Changed by the code review (2026-12-28): the last 32 bits alone
+  refused every host behind a /48 or /56 prefix and let the metadata
+  address through behind a /64 one.
 - **The class of the IPv4 address inside:** 64:ff9b::/96, 2002::/16, and
   ::/96 after `::` and `::1`.
 - Unchanged: everything else, the documentation ranges among it.
@@ -3220,20 +3227,27 @@ network is the NAT64 one.
 
 **Files:** `crates/sekisho-store/src/address.rs`. **Docs:**
 `docs/running.md` (the paragraph on what Sekisho reaches),
-`docs/providers-and-models.md`, `docs/catalogs.md`, `docs/mcp.md`: the
-ranges, once in `docs/running.md` and linked from the others; that after an
-upgrade a host in a range that is now private needs
-`allow_private_network`.
+`docs/providers-and-models.md`, `docs/catalogs.md`, `docs/mcp.md`,
+`docs/environments-and-keys.md`: the ranges, once in `docs/running.md` and
+linked from the others; that after an upgrade a host in a range that is now
+private needs `allow_private_network`.
 
-- [ ] **Step 1: Write the failing test:** rows in `addresses_are_classified`
+- [x] **Step 1: Write the failing test:** rows in `addresses_are_classified`
   (the module's own; its row for `fec0::1` becomes Private) for
   the first and last address of each range and the neighbours outside it;
   a public, a private, a loopback and a metadata IPv4 inside `64:ff9b::`,
   `2002:` and `::`; `resolve_checked` answers `64:ff9b::cb00:710a`
   unchanged. Run: FAIL.
-- [ ] **Step 2: Implement; docs.** `cargo test -p` for `sekisho-store`,
+- [x] **Step 2: Implement; docs.** `cargo test -p` for `sekisho-store`,
   `-outbound`, `-mcp` and `-server` pass. Review, ask, then commit
   `fix(address): judge more private, relay and metadata ranges (D362)`.
+
+**As built (2026-12-28, `1b2a8e9`):** by an Opus 5.6 agent, reviewed by three
+others and a judge (1 Important, 10 Minor, fixed). The code review changed the
+64:ff9b:1::/48 rule and added three metadata addresses (above). Windows:
+`sekisho-store`, `-outbound`, `-mcp` and `-server` 860 passed. Follow-up, not
+part of it: an MCP server marked `Unsupported` at its daily check, by a failed
+DNS lookup too, is asked again only after a day.
 
 #### Part B: the webhooks
 

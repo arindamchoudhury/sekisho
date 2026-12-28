@@ -846,7 +846,8 @@ migrations **(our call** on the libraries).
     checked when it is saved, as in Obot: its host is resolved; loopback and
     private network addresses are allowed only when the provider's
     `allow_private_network` setting is on; link-local, unspecified and cloud
-    metadata addresses never are. The check runs only at save time, since
+    metadata addresses never are (the ranges: section 10, "Which addresses").
+    The check runs only at save time, since
     agentgateway makes the connection, so plan 8's Helm chart also blocks
     cloud metadata addresses from agentgateway. A base URL with a user
     name, password, query or fragment is refused, since agentgateway
@@ -3433,8 +3434,24 @@ principals.
   route closes the gap.
 - Every admin change is audited.
 - The CLI never sends a token to a different origin on a redirect.
-- Provider base URLs are checked for loopback, private, link-local and
-  cloud metadata addresses when saved (section 9.3).
+- Provider base URLs are checked when saved (section 9.3), by the rule
+  below.
+- **Which addresses (our call; ranges added 2026-12-28).** One rule for
+  every destination Sekisho checks:
+  - never: cloud metadata (AWS, EKS Pod Identity, Azure, Google, Alibaba,
+    Oracle, Akamai, Scaleway), link-local, 0.0.0.0/8 and `::`, multicast,
+    broadcast, Teredo;
+  - only with `allow_private_network`: loopback, the private and
+    carrier-grade NAT ranges, `fc00::/7`, and 192.0.0.0/24, 198.18.0.0/15,
+    240.0.0.0/4, `fec0::/10` and `64:ff9b:1::/48`;
+  - an IPv4 address inside a NAT64 (`64:ff9b::/96`), 6to4, IPv4-mapped or
+    IPv4-compatible one is judged as itself. `64:ff9b:1::/48`, a network's
+    own NAT64, is private whatever it carries, and never allowed when a
+    metadata or link-local IPv4 address is at any of the places RFC 6052
+    has for a /48, /56, /64 or /96 prefix. Obot reads the same places, but
+    only when byte 8 is zero; Sekisho doesn't look at that byte, since
+    Jool, a common translator, doesn't either;
+  - the connection goes to the address the lookup gave, a NAT64 one too.
 - Everything Sekisho fetches itself (Git sources, container registries,
   agent cards, GitHub's API) gets the same check each time, with the
   source's or setting's `allow_private_network`, and the connection goes
@@ -3482,11 +3499,9 @@ principals.
   only agentgateway's release puts it last, and its `main` no longer
   does.
 - Alert webhooks are signed (section 9.6), carry no prompt or response
-  content, and go only to URLs an admin entered. Like CIMD fetches, they
-  refuse private and loopback addresses unless an admin allows that host,
-  and link-local, metadata, multicast, broadcast and Teredo ones always; an
-  IPv4 address inside a NAT64 or 6to4 one is judged as itself **(our call;
-  ranges added 2026-12-28)**. The same check guards every destination.
+  content, and go only to URLs an admin entered. They refuse private and
+  loopback addresses unless an admin allows that host, by the rule above
+  ("Which addresses"). CIMD fetches go by it too, with no switch.
 - The unmanaged config report (section 9.10) never leaves the developer's
   machine.
 

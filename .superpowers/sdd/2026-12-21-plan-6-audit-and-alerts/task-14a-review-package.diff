@@ -1,0 +1,533 @@
+diff --git a/crates/sekisho-store/src/address.rs b/crates/sekisho-store/src/address.rs
+index 3cf5056..76d8046 100644
+--- a/crates/sekisho-store/src/address.rs
++++ b/crates/sekisho-store/src/address.rs
+@@ -105,22 +105,24 @@ fn read_base_url(raw: &str, drop_extras: bool) -> Result<BaseUrl, BaseUrlError>
+     Ok(BaseUrl {
+         tls,
+         host,
+         port,
+         path: url.path().trim_end_matches('/').to_owned(),
+     })
+ }
+ 
+ /// Checks every address `url`'s host resolves to:
+ /// - loopback and private network addresses need `allow_private`;
+-/// - link-local, unspecified and cloud metadata addresses are never allowed;
+-/// - IPv4-mapped IPv6 addresses count as IPv4;
++/// - link-local, unspecified, reserved, multicast, Teredo and cloud metadata
++///   addresses are never allowed;
++/// - IPv4-mapped IPv6 addresses count as IPv4, and an address that carries an
++///   IPv4 one through NAT64 or 6to4 as that one;
+ /// - a host that doesn't resolve needs `allow_private`, since it may resolve
+ ///   only on the gateway's network.
+ ///
+ /// Errors name an address but never the URL or its host.
+ pub async fn check_destination(url: &BaseUrl, allow_private: bool) -> Result<(), String> {
+     let addresses = lookup(&url.host, url.port).await;
+     if addresses.is_empty() {
+         return if allow_private {
+             Ok(())
+         } else {
+@@ -217,70 +219,116 @@ enum Class {
+     Private(&'static str),
+     /// Never allowed.
+     Never(&'static str),
+ }
+ 
+ const METADATA: &str = "a cloud metadata address";
+ const LINK_LOCAL: &str = "a link-local address";
+ const UNSPECIFIED: &str = "an unspecified address";
+ const LOOPBACK: &str = "a loopback address";
+ const PRIVATE: &str = "a private network address";
++const MULTICAST: &str = "a multicast address";
++const RESERVED: &str = "a reserved address";
++const TEREDO: &str = "a Teredo tunnel address";
+ 
+ /// AWS, Azure and GCP's instance metadata (169.254.169.254), Alibaba Cloud's
+ /// (100.100.100.200) and Azure's wire server (168.63.129.16).
+ const METADATA_V4: [Ipv4Addr; 3] = [
+     Ipv4Addr::new(169, 254, 169, 254),
+     Ipv4Addr::new(100, 100, 100, 200),
+     Ipv4Addr::new(168, 63, 129, 16),
+ ];
+-/// AWS's IPv6 instance metadata.
+-const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
++/// AWS's IPv6 instance metadata, AWS EKS Pod Identity's and Google Cloud's.
++const METADATA_V6: [Ipv6Addr; 3] = [
++    Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254),
++    Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x23),
++    Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254),
++];
+ 
++/// The address to connect to. Only the mapped form becomes IPv4: an
++/// IPv6-only network reaches an IPv4 host at its NAT64 address alone, so
++/// [`classify`] judges the address inside that one and nothing replaces it.
+ fn as_ipv4_if_mapped(ip: IpAddr) -> IpAddr {
+     match ip {
+         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+         v4 => v4,
+     }
+ }
+ 
+-/// Metadata addresses are checked first: two of them sit inside ranges that
+-/// are otherwise private (100.64.0.0/10, fc00::/7).
++/// Metadata addresses are checked first: some sit inside ranges that are
++/// otherwise private (100.64.0.0/10, fc00::/7). An address in no range here
++/// is public, the documentation ranges too.
+ fn classify(ip: IpAddr) -> Class {
+     match ip {
+         IpAddr::V4(a) => {
+-            let [first, second, ..] = a.octets();
++            let [first, second, third, _] = a.octets();
+             if METADATA_V4.contains(&a) {
+                 Class::Never(METADATA)
+             } else if a.is_unspecified() {
+                 Class::Never(UNSPECIFIED)
+             } else if a.is_link_local() {
+                 Class::Never(LINK_LOCAL)
++            } else if first == 0 || a.is_broadcast() {
++                Class::Never(RESERVED) // 0.0.0.0/8 and 255.255.255.255
++            } else if a.is_multicast() {
++                Class::Never(MULTICAST) // 224.0.0.0/4
+             } else if a.is_loopback() {
+                 Class::Private(LOOPBACK)
+-            } else if a.is_private() || (first == 100 && (second & 0xc0) == 64) {
+-                Class::Private(PRIVATE) // with 100.64.0.0/10, carrier-grade NAT
++            } else if a.is_private()
++                || (first == 100 && (second & 0xc0) == 64)
++                || (first, second, third) == (192, 0, 0)
++                || (first == 198 && (second & 0xfe) == 18)
++                || first >= 240
++            {
++                // With 100.64.0.0/10, carrier-grade NAT, and three ranges that
++                // Google Cloud allows as private subnets: 192.0.0.0/24,
++                // 198.18.0.0/15 and 240.0.0.0/4.
++                Class::Private(PRIVATE)
+             } else {
+                 Class::Public
+             }
+         }
+         IpAddr::V6(a) => {
+-            let first = a.segments()[0];
+-            if a == METADATA_V6 {
++            let segments = a.segments();
++            let first = segments[0];
++            // The IPv4 address that starts at 16-bit segment `at`.
++            let inside = |at: usize| {
++                let [a, b] = segments[at].to_be_bytes();
++                let [c, d] = segments[at + 1].to_be_bytes();
++                classify(IpAddr::V4(Ipv4Addr::new(a, b, c, d)))
++            };
++            if METADATA_V6.contains(&a) {
+                 Class::Never(METADATA)
+             } else if a.is_unspecified() {
+                 Class::Never(UNSPECIFIED)
+             } else if (first & 0xffc0) == 0xfe80 {
+                 Class::Never(LINK_LOCAL)
+             } else if a.is_loopback() {
+                 Class::Private(LOOPBACK)
+-            } else if (first & 0xfe00) == 0xfc00 {
+-                Class::Private(PRIVATE) // fc00::/7, unique local
++            } else if a.is_multicast() {
++                Class::Never(MULTICAST) // ff00::/8
++            } else if segments[..2] == [0x2001, 0] {
++                Class::Never(TEREDO) // 2001::/32
++            } else if (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfec0 {
++                Class::Private(PRIVATE) // fc00::/7, unique local; fec0::/10, site-local
++            } else if segments[..3] == [0x64, 0xff9b, 1] {
++                // 64:ff9b:1::/48, a network's own NAT64 (RFC 8215), usually to
++                // private IPv4. Where the IPv4 address sits depends on that
++                // network, so only the usual place, the end, is read.
++                match inside(6) {
++                    never @ Class::Never(_) => never,
++                    _ => Class::Private(PRIVATE),
++                }
++            } else if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || segments[..6] == [0; 6] {
++                inside(6) // 64:ff9b::/96, NAT64; ::/96, IPv4-compatible
++            } else if first == 0x2002 {
++                inside(1) // 2002::/16, 6to4
+             } else {
+                 Class::Public
+             }
+         }
+     }
+ }
+ 
+ /// Where Sekisho itself answers, which no MCP server or agent may be.
+ #[derive(Clone, Debug, Default)]
+ pub struct OwnAddresses {
+@@ -356,20 +404,38 @@ mod tests {
+         let refused = resolve_checked(&v4(127, 0, 0, 1), 8443, false)
+             .await
+             .unwrap_err();
+         assert!(refused.contains("needs allow_private_network"), "{refused}");
+         let metadata = resolve_checked(&v4(169, 254, 169, 254), 80, true)
+             .await
+             .unwrap_err();
+         assert!(metadata.contains("metadata"), "{metadata}");
+         let mapped = url::Host::Ipv6("::ffff:169.254.169.254".parse().unwrap());
+         assert!(resolve_checked(&mapped, 80, true).await.is_err());
++        // Judged by the IPv4 address inside it, but never replaced by it:
++        // an IPv6-only network reaches only the NAT64 address.
++        let v6 = |s: &str| url::Host::Ipv6(s.parse().unwrap());
++        let nat64: SocketAddr = "[64:ff9b::cb00:710a]:443".parse().unwrap();
++        assert_eq!(
++            resolve_checked(&v6("64:ff9b::cb00:710a"), 443, false)
++                .await
++                .unwrap(),
++            [nat64]
++        );
++        let private = resolve_checked(&v6("64:ff9b::10.1.2.3"), 443, false)
++            .await
++            .unwrap_err();
++        assert!(private.contains("needs allow_private_network"), "{private}");
++        let metadata = resolve_checked(&v6("64:ff9b::169.254.169.254"), 80, true)
++            .await
++            .unwrap_err();
++        assert!(metadata.contains("can't be used"), "{metadata}");
+         // Sekisho connects itself, so a host it can't resolve is refused
+         // even with allow_private_network, unlike a provider's base URL.
+         let nowhere = url::Host::Domain("sekisho-test.invalid".to_owned());
+         let err = resolve_checked(&nowhere, 443, true).await.unwrap_err();
+         assert!(err.contains("doesn't resolve"), "{err}");
+     }
+ 
+     #[test]
+     fn base_urls_are_read_as_agentgateway_reads_them() {
+         let ok = |url: &str| parse_base_url(url).map(|b| (b.host_port(), b.path, b.tls));
+@@ -436,18 +502,127 @@ mod tests {
+         assert_eq!(class("100.127.255.255"), Class::Private(PRIVATE));
+         assert_eq!(class("172.31.255.255"), Class::Private(PRIVATE));
+         assert_eq!(class("172.32.0.0"), Class::Public);
+         assert_eq!(class("127.1.2.3"), Class::Private(LOOPBACK));
+         assert_eq!(class("169.254.0.1"), Class::Never(LINK_LOCAL));
+         assert_eq!(class("100.100.100.200"), Class::Never(METADATA));
+         assert_eq!(class("::"), Class::Never(UNSPECIFIED));
+         assert_eq!(class("fd00:ec2::254"), Class::Never(METADATA));
+         assert_eq!(class("fd00:ec2::253"), Class::Private(PRIVATE));
+         assert_eq!(class("febf::1"), Class::Never(LINK_LOCAL));
+-        assert_eq!(class("fec0::1"), Class::Public);
++        assert_eq!(class("fec0::1"), Class::Private(PRIVATE));
+         assert_eq!(class("2001:db8::1"), Class::Public);
+         assert_eq!(
+             classify(as_ipv4_if_mapped("::ffff:127.0.0.1".parse().unwrap())),
+             Class::Private(LOOPBACK)
+         );
++
++        // The first and last address of each range, and its neighbours.
++        let rows = [
++            ("0.0.0.0", Class::Never(UNSPECIFIED)),
++            ("0.0.0.1", Class::Never(RESERVED)),
++            ("0.255.255.255", Class::Never(RESERVED)),
++            ("1.0.0.0", Class::Public),
++            ("191.255.255.255", Class::Public),
++            ("192.0.0.0", Class::Private(PRIVATE)),
++            ("192.0.0.255", Class::Private(PRIVATE)),
++            ("192.0.1.0", Class::Public),
++            ("198.17.255.255", Class::Public),
++            ("198.18.0.0", Class::Private(PRIVATE)),
++            ("198.19.255.255", Class::Private(PRIVATE)),
++            ("198.20.0.0", Class::Public),
++            ("223.255.255.255", Class::Public),
++            ("224.0.0.0", Class::Never(MULTICAST)),
++            ("239.255.255.255", Class::Never(MULTICAST)),
++            ("240.0.0.0", Class::Private(PRIVATE)),
++            ("255.255.255.254", Class::Private(PRIVATE)),
++            ("255.255.255.255", Class::Never(RESERVED)),
++            // Metadata beside its private neighbours.
++            ("fd00:ec2::22", Class::Private(PRIVATE)),
++            ("fd00:ec2::23", Class::Never(METADATA)),
++            ("fd00:ec2::24", Class::Private(PRIVATE)),
++            ("fd20:ce::253", Class::Private(PRIVATE)),
++            ("fd20:ce::254", Class::Never(METADATA)),
++            ("fd20:ce::255", Class::Private(PRIVATE)),
++            // fec0::/10, between link-local and multicast.
++            (
++                "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
++                Class::Never(LINK_LOCAL),
++            ),
++            ("fec0::", Class::Private(PRIVATE)),
++            (
++                "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
++                Class::Private(PRIVATE),
++            ),
++            ("ff00::", Class::Never(MULTICAST)),
++            (
++                "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
++                Class::Never(MULTICAST),
++            ),
++            // Teredo, 2001::/32.
++            ("2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff", Class::Public),
++            ("2001::", Class::Never(TEREDO)),
++            ("2001:0:ffff:ffff:ffff:ffff:ffff:ffff", Class::Never(TEREDO)),
++            ("2001:1::", Class::Public),
++            // The documentation ranges stay public.
++            ("192.0.2.1", Class::Public),
++            ("198.51.100.1", Class::Public),
++            ("3fff::1", Class::Public),
++            // Local NAT64, 64:ff9b:1::/48. Its first and last addresses end
++            // in 0.0.0.0 and 255.255.255.255.
++            ("64:ff9b:0:ffff:ffff:ffff:ffff:ffff", Class::Public),
++            ("64:ff9b:1::", Class::Never(UNSPECIFIED)),
++            ("64:ff9b:1::1.0.0.0", Class::Private(PRIVATE)),
++            (
++                "64:ff9b:1:ffff:ffff:ffff:255.255.255.254",
++                Class::Private(PRIVATE),
++            ),
++            ("64:ff9b:1:ffff:ffff:ffff:ffff:ffff", Class::Never(RESERVED)),
++            ("64:ff9b:2::", Class::Public),
++            ("64:ff9b:1::203.0.113.10", Class::Private(PRIVATE)),
++            ("64:ff9b:1::10.1.2.3", Class::Private(PRIVATE)),
++            ("64:ff9b:1::127.0.0.1", Class::Private(PRIVATE)),
++            ("64:ff9b:1::169.254.169.254", Class::Never(METADATA)),
++            ("64:ff9b:1:2:3:4:169.254.0.1", Class::Never(LINK_LOCAL)),
++        ];
++        for (address, expected) in rows {
++            assert_eq!(class(address), expected, "{address}");
++        }
++
++        // The class of the IPv4 address inside: NAT64 and IPv4-compatible
++        // addresses end in it, 6to4 has it after its first 16 bits.
++        for (v4, expected) in [
++            ("0.0.0.2", Class::Never(RESERVED)),
++            ("203.0.113.10", Class::Public),
++            ("10.1.2.3", Class::Private(PRIVATE)),
++            ("127.0.0.1", Class::Private(LOOPBACK)),
++            ("169.254.169.254", Class::Never(METADATA)),
++            ("168.63.129.16", Class::Never(METADATA)),
++            ("255.255.255.255", Class::Never(RESERVED)),
++        ] {
++            let [a, b, c, d] = v4.parse::<Ipv4Addr>().unwrap().octets();
++            for address in [
++                format!("64:ff9b::{v4}"),
++                format!("::{v4}"),
++                format!("2002:{a:02x}{b:02x}:{c:02x}{d:02x}::"),
++                format!("2002:{a:02x}{b:02x}:{c:02x}{d:02x}:ffff:ffff:ffff:ffff:ffff"),
++            ] {
++                assert_eq!(class(&address), expected, "{address}");
++            }
++        }
++        for (address, expected) in [
++            // `::` and `::1` are themselves, not 0.0.0.0 and 0.0.0.1.
++            ("::", Class::Never(UNSPECIFIED)),
++            ("::1", Class::Private(LOOPBACK)),
++            // The neighbours of ::/96, 64:ff9b::/96 and 2002::/16.
++            ("::1:a9fe:a9fe", Class::Public),
++            ("64:ff9a:ffff:ffff:ffff:ffff:a9fe:a9fe", Class::Public),
++            ("64:ff9b::", Class::Never(UNSPECIFIED)),
++            ("64:ff9b::1:a9fe:a9fe", Class::Public),
++            ("2001:ffff:a9fe:a9fe::", Class::Public),
++            ("2002::", Class::Never(UNSPECIFIED)),
++            ("2003:a9fe:a9fe::", Class::Public),
++        ] {
++            assert_eq!(class(address), expected, "{address}");
++        }
+     }
+ }
+diff --git a/docs/catalogs.md b/docs/catalogs.md
+index cab3e48..49e9846 100644
+--- a/docs/catalogs.md
++++ b/docs/catalogs.md
+@@ -32,21 +32,21 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+ 
+ | Field | Required | What it is |
+ |---|---|---|
+ | `name` | yes | 1–63 lowercase letters, digits or hyphens, starting and ending with a letter or digit. `environments` is reserved for [Git mode](environments-and-keys.md#git-mode)'s source, of kind `environments`, which is managed through `/api/v1/git-mode` |
+ | `kind` | yes | What the repository holds: `catalog`, `skills`, `plugins`, `prompts` or `instructions` ([below](#what-each-kind-reads)) |
+ | `url` | yes | The repository's `https://` URL, at most 2,048 characters, with no user name, password, query or fragment, not starting with `-` |
+ | `ref` | no | The branch or tag to follow (or a full `refs/…` name): 1–255 letters, digits or `. _ / -`, not starting with `-` or `/`, without `..`, `//` or `@{`. Without one, the repository's default branch |
+ | `folder` | no | The folder of the repository to read, such as `skills/team`: the same characters, without `.` or `..` parts. Without one, the root |
+ | `username` | no | Sent with `token`; without one, `x-access-token` (what GitHub expects). At most 255 characters, no spaces, control characters or `:` |
+ | `token` | no | A token that can read the repository, at most 4,096 characters, no spaces or control characters. Sealed in the database, sent only to that repository, and never answered back: answers say `has_token` |
+-| `allow_private_network` | no | `true` lets the repository's host, and the registries and agents its entries name, be on a private or local address. Default `false` |
++| `allow_private_network` | no | `true` lets the repository's host, and the registries and agents its entries name, be on a [private or local address](running.md#private-and-refused-addresses). Default `false` |
+ 
+ The answer (201) is the source. Its first sync starts at once and
+ **applies itself**: environments use what it found. Every invalid field is
+ listed at once (422); a name that is taken is 409.
+ 
+ | Route | Does |
+ |---|---|
+ | `GET /api/v1/catalog-sources` | Every source, by name |
+ | `GET /api/v1/catalog-sources/{name}` | One source |
+ | `PATCH /api/v1/catalog-sources/{name}` | Change `url`, `ref`, `folder`, `username`, `token` or `allow_private_network`; `null` clears `ref`, `username` or `token`. The name and kind never change |
+@@ -145,22 +145,24 @@ the cap and how many keys). It is 409 when there is nothing to apply.
+ Sekisho runs the system `git` (2.37 or later; [Running](running.md)),
+ hardened:
+ 
+ - `https://` only, no redirects, no submodules fetched, no hooks, symlinks
+   written as plain files, and no system, global or user Git configuration;
+   the server's proxy and `GIT_*` settings never reach it;
+ - symlinks and submodules are found in Git's own record of the commit,
+   since the checkout holds neither as such, and refuse what holds them
+   ([below](#what-each-kind-reads));
+ - the host's addresses are checked first and Git is pinned to them, so DNS
+-  can't move it. Private, local and metadata addresses are refused unless
+-  `allow_private_network` is set;
++  can't move it. Private and local addresses are refused unless
++  `allow_private_network` is set, and others, such as cloud metadata
++  addresses, always ([the
++  ranges](running.md#private-and-refused-addresses));
+ - the token goes in an `Authorization: Basic` header (`username:token`),
+   never in the URL or on the command line, and is removed from every error
+   and report Sekisho stores;
+ - a checkout over 100 MiB, or a sync over 5 minutes, fails.
+ 
+ ## What each kind reads
+ 
+ Whatever the kind, an entry's files are read only from inside its folder:
+ a symlink or a submodule anywhere in an entry, or a path that leaves the
+ repository, refuses it, and so does a catalog or environment file that is
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 2c3dade..ad08241 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -553,21 +553,22 @@ server without a credential (`server/discover` or `initialize`, then
+ 
+ - it answers: no sign-in;
+ - it refuses with 401 and publishes usable OAuth metadata: sign-in;
+ - anything else: unknown, and asked again after 1, 5 and then every 30
+   minutes.
+ 
+ A known answer is checked again daily. Sekisho looks for servers to ask
+ every 30 seconds, so a new entry stays out of an environment's tools for up
+ to that long. Servers are asked at the addresses
+ their source allows (private networks only with
+-[`allow_private_network`](catalogs.md#sources)), never at Sekisho's own.
++[`allow_private_network`](catalogs.md#sources); [which addresses are
++private](running.md#private-and-refused-addresses)), never at Sekisho's own.
+ 
+ A server that lists its tools to anyone but refuses a call is found out by
+ its first refusal: when its 401 names usable OAuth metadata, sign-in is
+ turned on for it, and the person who was refused gets a link (see below).
+ A challenge Sekisho can't read cleanly (a parameter given twice, a quote
+ that never ends, scopes that aren't scope names, more than 8 KiB) is not
+ believed at all.
+ 
+ ## Sekisho's own tools
+ 
+@@ -596,22 +597,23 @@ coding tool puts its own prefix in front: keep agent names short
+ ([Long names](#long-names)).
+ 
+ ### Asking an agent
+ 
+ Every request is checked as the [A2A route](a2a-agents.md#what-may-be-asked)
+ checks one, on the exact bytes Sekisho sends, and the agent gets the same
+ things: its own credential, a [token that says who is
+ calling](a2a-agents.md#telling-the-agent-who-calls) only when its entry says
+ so, and nothing of the person's credentials. A request that would be refused
+ is a tool error and nothing is sent. Sekisho connects only to addresses
+-the entry's source allows: a private one needs the source's
+-`allow_private_network`, and Sekisho's own address never.
++the entry's source allows: a
++[private one](running.md#private-and-refused-addresses) needs the source's
++`allow_private_network`, and Sekisho's own address is never allowed.
+ 
+ **Conversations.** When an agent gives a task or a context, Sekisho keeps
+ them under a conversation ID of its own, and the tool's answer says
+ `conversation_id: <id>`. Pass it back to continue. The ID belongs to the
+ person, the agent and the environment: anyone else's, one that was never
+ made and one that is gone all get the same error. The agent's own IDs are
+ never shown to the model. A conversation lasts 30 days after its last use.
+ An agent that answers with a message and no task has no conversation.
+ 
+ **What comes back.**
+diff --git a/docs/providers-and-models.md b/docs/providers-and-models.md
+index 3021265..bf9215a 100644
+--- a/docs/providers-and-models.md
++++ b/docs/providers-and-models.md
+@@ -57,21 +57,24 @@ it is required, written as the host documents it, such as
+   or port, a backslash, or a space. agentgateway would otherwise refuse
+   its whole config file, and no environment's changes would reach it. A
+   provider saved by an earlier version with such a URL is left out of the
+   gateway's config, with its models, and Sekisho logs a warning naming it,
+   until its `base_url` is fixed (`PATCH`, with its credential).
+ - Sekisho resolves the host when the provider is saved, as agentgateway
+   reads it: lowercased, percent-decoded, and an IP address in any form
+   (`0xa9.254.169.254` is `169.254.169.254`). Loopback and private network
+   addresses, and hosts that don't resolve from Sekisho (they may resolve
+   on the gateway's network), need `"allow_private_network": true`.
+-  Link-local and cloud metadata addresses are never allowed.
++  Some addresses, such as link-local and cloud metadata ones, are never
++  allowed. [Private and refused
++  addresses](running.md#private-and-refused-addresses) lists the ranges, and
++  says what an upgrade changes.
+ - With AWS access keys or the cloud identity, a Bedrock provider's
+   `base_url` must be an `https://` host ending in `.amazonaws.com` or
+   `.api.aws`, and with an Entra service principal or the cloud identity an
+   Azure provider's must end in `.openai.azure.com`,
+   `.services.ai.azure.com` or `.cognitiveservices.azure.com`, so a cloud
+   credential never goes anywhere else.
+ 
+ ### Amazon Bedrock
+ 
+ ```json
+diff --git a/docs/running.md b/docs/running.md
+index eea9e75..a02ae55 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -17,26 +17,57 @@ route and a mock model), so copy its shape, not its secrets or its
+ | `git` | 2.37 or later | On the server, which runs it to read catalog sources; the image has it. 2.37 brought `http.curloptResolve`, which Sekisho uses to pin each Git host to the addresses it checked: an older `git` ignores it, so with one every sync fails, saying so |
+ 
+ `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` keeps agentgateway on Bedrock's
+ Converse API. Without it, agentgateway v1.8 calls Bedrock's native
+ endpoints, which need other IAM permissions, and Sekisho's checks of which
+ client API reaches which model no longer match what the gateway does.
+ 
+ Sekisho reaches some places itself, so the server needs outbound HTTPS to
+ them: the Git hosts of catalog sources, the container registries of their
+ images (to resolve each image tag to its digest), and A2A agents (to fetch
+-and pin their cards). Before each connection it resolves the host and checks
+-every address: a cloud metadata, link-local or unspecified address is never
+-reached, and a private or loopback address only for a source with
+-`allow_private_network`. It then connects to the checked addresses only, and
+-follows no redirects. It uses no HTTP proxy, and verifies certificates
+-against the system's certificate store (the image's `ca-certificates`).
++and pin their cards). It reaches MCP servers too
++([Checking MCP servers](#checking-mcp-servers)). Before each connection it
++resolves the host and checks every address
++([below](#private-and-refused-addresses)). It then connects to the checked
++addresses only, and follows no redirects. It uses no HTTP proxy, and verifies
++certificates against the system's certificate store (the image's
++`ca-certificates`).
++
++### Private and refused addresses
++
++Sekisho checks the addresses of a provider's `base_url` when the provider is
++saved, and those of the outside hosts above at each connection it makes. If a
++host has several addresses, all of them must pass.
++
++| Address | Rule |
++|---|---|
++| Private and local: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, `::1`, `fc00::/7`, `fec0::/10`, `64:ff9b:1::/48` | Only with `allow_private_network` on the provider or the catalog source, or in Git mode's settings |
++| Cloud metadata: `169.254.169.254`, `100.100.100.200`, `168.63.129.16`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254` | Never |
++| Link-local, unspecified, reserved, multicast and Teredo: `169.254.0.0/16`, `0.0.0.0/8`, `224.0.0.0/4`, `255.255.255.255`, `::`, `fe80::/10`, `ff00::/8`, `2001::/32` | Never |
++| Any other | Allowed |
++
++"Never" holds with `allow_private_network` too, and for the addresses that
++are inside a private range.
++
++An IPv6 address that carries an IPv4 one is judged by the IPv4 one: NAT64
++(`64:ff9b::/96`), 6to4 (`2002::/16`), and the forms `::ffff:10.0.0.1` and
++`::10.0.0.1`. So on an IPv6-only network a public host works as usual, and a
++private one needs `allow_private_network`. An address in `64:ff9b:1::/48` is
++private whatever it carries, and refused when its last 32 bits are an IPv4
++address in a "Never" row.
++
++**After an upgrade**, some hosts that an earlier version took for public
++need `allow_private_network`: those in `192.0.0.0/24`, `198.18.0.0/15`,
++`240.0.0.0/4`, `fec0::/10` and `64:ff9b:1::/48`, and those at a private IPv4
++address inside an IPv6 one. Sekisho doesn't connect to them until you turn it
++on. A host at an address in a "Never" row must move. A provider that is
++already saved keeps working, and is checked the next time you change it.
+ 
+ ## Commands
+ 
+ The `sekisho` binary (the image's entry point) has these commands:
+ 
+ | Command | What it does |
+ |---|---|
+ | `sekisho serve` | Runs the API, sign-in, agentgateway's hooks, and publishes agentgateway's configuration. It can run as several replicas on one database |
+ | `sekisho migrate` | Applies database migrations (needs `SEKISHO_DATABASE_URL`) |
+ | `sekisho gateway-agent --server <url> --config-path <file>` | Runs beside agentgateway, fetches its configuration from Sekisho and writes the file agentgateway reads (needs `SEKISHO_GATEWAY_TOKEN`) |

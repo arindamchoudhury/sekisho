@@ -11,8 +11,8 @@ Values from the design, and rules for this plan. Every task includes them.
   written to an audit row, a trace row, a webhook body or a log line**
   (D357). Webhook secrets and URLs are sealed like provider keys.
 - **Pins: PostgreSQL 18** (from Task 1; D350), TimescaleDB 2.32 Apache
-  features only and optional (D356), agentgateway `1.8.1-2` by digest,
-  Dex v2.46.1, Rust 1.100.0.
+  features only and optional (D356), agentgateway `1.8.1-3` by digest
+  (`1.8.1-2` until 2026-12-27), Dex v2.46.1, Rust 1.100.0.
 - **Everything except traces works on plain PostgreSQL 18 with no
   extension.** The default test store has none; only the trace tests use
   the TimescaleDB image.
@@ -21,10 +21,11 @@ Values from the design, and rules for this plan. Every task includes them.
 - **Migrations 0001–0025 never change.** This plan adds 0026 (audit
   tables), 0027 (model calls and daily spend), 0028 (a tool
   call's parent, Task 7, D373), 0029 (session absolute end), 0030
-  (records by target, Task 13), 0031 (webhooks and alerts), 0032 (trace
-  spans).
+  (records by target and by key, Task 13), 0031 (auditors and audit keys,
+  Task 13b), 0032 (webhooks and alerts), 0033 (trace spans).
 - **Names:** crates `sekisho-*`, variables `SEKISHO_*`, headers
-  `x-sekisho-*`, key tokens `sek_<id>_<secret>`. LF line endings.
+  `x-sekisho-*`, key tokens `sek_<id>_<secret>`, audit keys'
+  `sekaudit_<id>_<secret>` (D383). LF line endings.
   Record field names follow `sekisho_core::semconv` (Task 3).
 - **Dependencies:** a new crate version must be at least 14 days old,
   indirect ones too. After any change to `Cargo.lock`, run `bash
@@ -32,12 +33,19 @@ Values from the design, and rules for this plan. Every task includes them.
   HEAD` and apply the pins it prints. Docker images follow the same 14-day
   caution: TimescaleDB 2.32.3 (2026-12-10) is usable from 2026-12-24;
   before that, the newest 2.32.x at least 14 days old.
+- **From 2026-12-27 the full run is GitHub Actions', not WSL2's** (the
+  owner, D386): quick tests on Windows, then commit and push at the owner's
+  yes, then `gh workflow run ci.yml -f suites="..."` for the e2e suites the
+  task changes. Where Tasks 14 to 17 say WSL2, read this. Where one of them
+  runs an e2e suite before its commit, the order is: quick tests, docs,
+  review, commit at the owner's yes, the owner's push, the push's run, then
+  the suites, once. Until then:
 - **Test first. Test in WSL2** (the owner's rule): `rsync` the checkout to
   `~/sekisho`, run there (`docs/testing-on-wsl.md`; `DOCKER_CONFIG` set to
   a directory holding `{}`). Before each commit, `cargo test -p <crate>`
   for the crates touched, `cargo fmt --check` and `cargo clippy
   --workspace --all-targets -- -D warnings`. `cargo test --workspace` at
-  the end of Tasks 1, 4, 10, 13 and 16.
+  the end of Tasks 1, 4, 10, 13, 13b and 16.
 - **Runs of e2e suites.** A task runs the suites it changes once, on a
   fresh stack. A failure is investigated, not rerun until green; after a
   fix, the suite that failed runs again. Only Task 17 runs every suite,
@@ -92,12 +100,19 @@ task named owns each test.
 4. **A webhook receiver that redirects, hangs, answers 410 or resolves to
    a private or metadata address,** or an admin rotates its secret
    mid-retry. Redirects fail, 410 disables, private addresses are refused
-   unless allowed, both signatures are sent during the overlap, and the
-   `webhook-id` stays the same across retries (Task 14).
+   unless allowed, both signatures are sent during the overlap, each attempt
+   is signed with its own time, and the `webhook-id` stays the same across
+   retries. A receiver that hangs delays no other; an endpoint deleted or
+   disabled during a charge doesn't fail the charge (Task 14).
 5. **A session at its absolute end in the middle of work:** a refresh, an
    MCP client's refresh, a `--as` exchange and a gateway request with a
-   token issued before the end all stop at the end, and Dex's own
-   `absoluteLifetime` refusal reads as "sign in again" (`invalid_grant`), never a 5xx (Task 11).
+   token issued before the end all stop at the end, a stream or call
+   running at the end is cut within about a minute, and Dex's own
+   `absoluteLifetime` refusal reads as "sign in again" (`invalid_grant`),
+   never a 5xx (Task 11).
 6. **A person reading audit** asks for someone else's records by filter,
    cursor or request ID, or reuses a cursor with another filter (Task 13).
+7. **An audit key where it doesn't belong,** or one that ends while it reads:
+   any other API route and the gateway refuse it; revoked or expired, it
+   gets no other page, and an export it began never looks whole (Task 13b).
 
