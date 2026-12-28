@@ -1487,9 +1487,11 @@ migrations **(our call** on the libraries).
     over `https://`, to private hosts only when an admin allows it;
   - **formats and repeats (our call, D363; `teams` added 2026-12-28):**
     each endpoint has a `format`: `standard`; `chat`, a body with `text`
-    alone, for Slack, Mattermost and Google Chat; or `teams`, an Adaptive
-    Card, the body Microsoft documents for Teams' workflow webhooks. One
-    alert per budget, window and threshold, with a severity; a per-person
+    alone, for Slack, Mattermost and Google Chat; names in it are defused,
+    so that none calls a channel or passes for a link (our call,
+    2026-12-28); or `teams`, an Adaptive Card, the body Microsoft documents
+    for Teams' workflow webhooks. One alert per budget, window and
+    threshold, with a severity; a per-person
     budget's alert names the person, in any format, only when the endpoint
     opts in;
   - alerts are recorded in the audit log and shown next to the budget.

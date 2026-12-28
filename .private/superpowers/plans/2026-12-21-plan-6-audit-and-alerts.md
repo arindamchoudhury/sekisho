@@ -3313,7 +3313,8 @@ DNS lookup too, is asked again only after a day.
   nothing. `for share` makes it wait for an endpoint being deleted or
   disabled and look again, so neither fails a charge nor leaves a delivery
   behind. Locks are taken in this order everywhere: environment, budget or
-  entry, then endpoints, then deliveries.
+  entry, then endpoints, then outbox rows, then deliveries, the deletion of
+  old messages too.
 - `enqueue_test(endpoint)`: an outbox row and one delivery, for that
   endpoint alone, whatever its `events`.
 - `claim_delivery(now)`, one short transaction, on the pattern of
@@ -3368,7 +3369,9 @@ DNS lookup too, is asked again only after a day.
   `allow_private_network`: the URL parses, is `https://`, has a host, no
   user info and no fragment (a query is allowed: Teams' URLs have their
   secret there); `resolve_checked` passes; `is_own_address` doesn't match.
-  Each send checks the last two again, with `OwnAddresses` resolved anew.
+  Each send checks the last two again, with `OwnAddresses` resolved anew;
+  there the rule for private addresses is `Outbound::open`'s, which judges
+  the addresses it connects to.
 - **`https://` always.** `allow_private_network` opens private and loopback
   addresses, not plain HTTP. `http://` passes only where
   `state.catalog().allow_plain_http` is on: tests and the `e2e` build. A
@@ -3390,8 +3393,9 @@ DNS lookup too, is asked again only after a day.
   `{"type":"message","attachments":[{"contentType":"application/vnd.microsoft.card.adaptive","contentUrl":null,"content":{"$schema":"http://adaptivecards.io/schemas/adaptive-card.json","type":"AdaptiveCard","version":"1.2","body":[{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"<line>"}]}]}}]}`.
   A `TextRun` has no Markdown.
 - The line is one line: control characters become spaces. In `chat`, one
-  function that every line passes escapes `&`, `<` and `>`, so a name can't
-  call a channel or disguise a link.
+  function that every line passes escapes `&`, `<` and `>`, and puts a
+  zero-width space after `@` and between `]` and `(`, which Mattermost reads
+  as mentions and links, so a name can't call a channel or disguise a link.
 - The body is made at each attempt. A person's name is added, in every
   format, only with `include_person_names`: `data.person` in `standard`.
 - `sign(secrets, id, ts, body)`: `v1,` + base64 of HMAC-SHA256 over
@@ -3432,7 +3436,7 @@ answers by `{answer}`: `200`, `204`, `302` (to `200` of the same test),
 so `record` stays as it is. The e2e URL is
 `http://mock-model:8000/_webhooks/…` with `allow_private_network`.
 
-- [ ] **Step 3: Write the failing tests.** Time is always passed in; no test
+- [x] **Step 3: Write the failing tests.** Time is always passed in; no test
   waits more than a second for a schedule.
   - `sign`: `the_reference_librarys_vector_is_signed_alike` (Go's, in the
     judge's file; join `whsec_` and the key in code);
@@ -3480,22 +3484,26 @@ so `record` stays as it is. The e2e URL is
     over the raw body; still one request after 10 s);
     `a_failed_delivery_is_tried_again` (`500-then-200`: two requests, one
     `webhook-id`, both in the delivery log).
-- [ ] **Step 4: Run** them. Expected: FAIL.
-- [ ] **Step 5: Implement.** Then on Windows: `cargo test -p` for
+- [ ] **Step 4: Run** them. Expected: FAIL. (Not on record: the first
+  builder was stopped before it reported. Breaking the finished code, one
+  behaviour at a time, showed that the tests fail instead.)
+- [x] **Step 5: Implement.** Then on Windows: `cargo test -p` for
   `sekisho-core`, `-store`, `-testkit` and `-server`, `cargo test -p
   sekisho-e2e --no-run`, fmt, clippy. PASS.
-- [ ] **Step 6: Docs.**
+- [x] **Step 6: Docs.**
   - `docs/alerts.md`: endpoints and the three formats; that only
     `webhook.test` is sent until Task 15, and which types can be chosen;
     rotation, retries, 410, pausing, the delivery log and how long it is
     kept, private receivers. **For receivers:** verify the raw body before
     parsing it, with a Standard Webhooks library; try each signature;
     refuse a time more than 5 minutes off; keep each `webhook-id` for at
-    least 24 hours, since one can come twice. **For admins:** a chat tool's
+    least three days, since one can come twice, and more than two days later
+    with `Retry-After`. **For admins:** a chat tool's
     URL is itself the secret and the tool checks no signature; everyone in
     the channel reads the alert; allowing private addresses lets Sekisho
-    reach into your network; after a leaked secret, the old one signs for
-    24 hours more, so make a new endpoint and delete the old; when an admin
+    reach into your network; after a leaked secret, rotate and at
+    once put the new one in the receiver **in place of** the old: only the
+    receiver can stop trusting it; when an admin
     leaves, look at the endpoints they made. **Teams:** its flow must accept
     "Anyone"; "delivered" means that the service took it, not that a message
     was posted. None of the chat tools was tried live: say so.
@@ -3510,9 +3518,9 @@ so `record` stays as it is. The e2e URL is
     `docs/environments-and-keys.md`: deleting an environment deletes its
     webhooks. `docs/README.md`: the page, and what isn't proven end to end.
     `README.md`: the status paragraph, one clause.
-- [ ] **Step 7: Review** by three reviewers and a judge; ask, then commit
+- [x] **Step 7: Review** by three reviewers and a judge; ask, then commit
   `feat(alerts): signed webhooks with an outbox, retries and rotation (D362,
-  D363)`.
+  D363)`. (`291a1c0`, 2026-12-28.)
 - [ ] **Step 8: On GitHub,** once the owner has pushed: the push's run
   passes, then once `gh workflow run ci.yml -f suites="alerts"`. A failure is
   investigated and fixed in a commit of its own. Then the as-built note.
@@ -3520,6 +3528,9 @@ so `record` stays as it is. The e2e URL is
 ---
 
 ### Task 15: Alerts for budgets, quarantine and lost audit records (D362, D363, D177)
+
+**Left by Task 14:** the `alerts` e2e tests delete their endpoints at the
+end. Once alerts are sent, later suites on that stack would queue to them.
 
 **Files:**
 - Modify: `crates/sekisho-store/src/model_calls.rs` (crossings become

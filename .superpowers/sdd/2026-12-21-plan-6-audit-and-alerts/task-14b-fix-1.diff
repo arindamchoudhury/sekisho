@@ -1,0 +1,564 @@
+Fix round 1 only: the reviewed state against the working tree
+ crates/sekisho-server/src/alerts/deliver.rs |  4 +-
+ crates/sekisho-server/src/alerts/mod.rs     | 22 ++++++++-
+ crates/sekisho-server/tests/webhooks.rs     | 71 ++++++++++++++++++++++++++---
+ crates/sekisho-store/src/audit/retention.rs |  5 ++
+ crates/sekisho-store/src/webhooks.rs        |  9 ++--
+ crates/sekisho-store/tests/retention.rs     | 22 +++++++++
+ crates/sekisho-store/tests/webhooks.rs      | 20 ++++++++
+ docs/README.md                              | 12 ++---
+ docs/alerts.md                              | 46 +++++++++++--------
+ 9 files changed, 169 insertions(+), 42 deletions(-)
+diff --git a/crates/sekisho-server/src/alerts/deliver.rs b/crates/sekisho-server/src/alerts/deliver.rs
+index b8275dc..9e6b658 100644
+--- a/crates/sekisho-server/src/alerts/deliver.rs
++++ b/crates/sekisho-server/src/alerts/deliver.rs
+@@ -146,17 +146,19 @@ impl Deliverer {
+         }
+     }
+ 
+     /// Sends the message as it is now. The status decides, so the answer's
+     /// body is dropped unread.
+     async fn send(&self, claim: &Claim, started_at: OffsetDateTime) -> Result<Answer, String> {
+         let destination = claim.open(&self.secret_box)?;
+         let url = &destination.url;
+-        reachable(url, claim.allow_private_network, &self.own).await?;
++        // Whether it may be private is `open`'s to say, below: it judges the
++        // addresses it connects to.
++        reachable(url, true, &self.own).await?;
+         let body = body(&claim.message).to_string().into_bytes();
+         let id = claim.webhook_id.to_string();
+         let timestamp = started_at.unix_timestamp();
+         let signature = sign(&destination.secrets, &id, timestamp, &body);
+         let mut headers = HeaderMap::new();
+         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+         for (name, value) in [
+             ("webhook-id", id),
+diff --git a/crates/sekisho-server/src/alerts/mod.rs b/crates/sekisho-server/src/alerts/mod.rs
+index 2f32189..a790411 100644
+--- a/crates/sekisho-server/src/alerts/mod.rs
++++ b/crates/sekisho-server/src/alerts/mod.rs
+@@ -62,22 +62,26 @@ fn line(message: &Message, person: Option<&str>) -> String {
+             // Unicode's own line and paragraph ends aren't control characters.
+             '\u{2028}' | '\u{2029}' => ' ',
+             c if c.is_control() => ' ',
+             c => c,
+         })
+         .collect()
+ }
+ 
+-/// `line` for a chat tool: these three characters would start a mention or a
+-/// link there. Every line sent to one passes here.
++/// `line` for a chat tool, where a name could call the channel or be a link.
++/// The first three characters are Slack's and Google Chat's marks. The last
++/// two are Mattermost's, broken by a zero-width space, which no tool shows.
++/// Every line sent to one passes here.
+ fn chat_text(line: &str) -> String {
+     line.replace('&', "&amp;")
+         .replace('<', "&lt;")
+         .replace('>', "&gt;")
++        .replace('@', "@\u{200b}")
++        .replace("](", "]\u{200b}(")
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use time::macros::datetime;
+ 
+     use super::*;
+ 
+@@ -127,16 +131,30 @@ mod tests {
+             "Test of the Sekisho webhook \
+              \"&lt;!channel&gt; &lt;https://x|y&gt;  &amp; more \""
+         );
+         message.include_person_names = true;
+         let sent = body(&message);
+         let text = sent["text"].as_str().unwrap();
+         assert!(text.ends_with(" (Ada &lt;Lovelace&gt;)"), "{text}");
+         assert!(!text.contains(['<', '>', '\n', '\r']), "{text}");
++        // Mattermost's own marks: `text` is Markdown there.
++        message.endpoint_name = "@channel [Sign in](https://x)".to_owned();
++        message.person_name = Some("@here [Ada](https://y)".to_owned());
++        let sent = body(&message);
++        let text = sent["text"].as_str().unwrap();
++        for mark in ["@channel", "@here", "]("] {
++            assert!(!text.contains(mark), "{text}");
++        }
++        let shown = text.replace('\u{200b}', "");
++        assert_eq!(
++            shown,
++            "Test of the Sekisho webhook \"@channel [Sign in](https://x)\" \
++             (@here [Ada](https://y))"
++        );
+     }
+ 
+     #[test]
+     fn a_teams_body_is_a_card_with_one_text_run() {
+         let mut message = message(WebhookFormat::Teams);
+         let line = "Test of the Sekisho webhook \"Ops\"";
+         assert_eq!(
+             body(&message),
+diff --git a/crates/sekisho-server/tests/webhooks.rs b/crates/sekisho-server/tests/webhooks.rs
+index 5729dd3..4c1cd26 100644
+--- a/crates/sekisho-server/tests/webhooks.rs
++++ b/crates/sekisho-server/tests/webhooks.rs
+@@ -438,34 +438,47 @@ async fn a_retry_after_is_waited_for() {
+         wait >= time::Duration::HOUR && wait < time::Duration::minutes(61),
+         "{wait}"
+     );
+ }
+ 
+ #[tokio::test]
+ async fn a_receiver_that_hangs_delays_no_other() {
+     let hooks = hooks().await;
+-    let (hanging, _) = hooks.endpoint(&hooks.url("hangs", "hangs")).await;
++    let slow = Holding::answering(200).await;
++    let (hanging, _) = hooks.endpoint(&slow.url).await;
+     let (quick, _) = hooks.endpoint(&hooks.url("200", "quick")).await;
+     hooks.test(hanging).await;
+     hooks.test(quick).await;
+-    let deliverer = hooks.deliverer_on((*hooks.app.store).clone(), Duration::from_secs(3));
+-    let now = hooks.now().await;
++    let deliverer = hooks.deliverer();
++    deliverer.run_due(hooks.now().await).await.unwrap();
++    slow.arrived().await;
+     let began = Instant::now();
+-    deliverer.run_due(now).await.unwrap();
+     while hooks.delivery(quick).await["state"] != "delivered" {
+-        assert!(began.elapsed() < Duration::from_secs(3), "it was delayed");
++        assert!(began.elapsed() < Duration::from_secs(5), "it was delayed");
+         tokio::time::sleep(Duration::from_millis(20)).await;
+     }
+     assert_eq!(hooks.delivery(hanging).await["log"], json!([]));
++    slow.release.notify_one();
++    deliverer.idle().await;
++    assert_eq!(hooks.delivery(hanging).await["state"], "delivered");
++}
++
++#[tokio::test]
++async fn a_receiver_that_hangs_is_cut_off() {
++    let hooks = hooks().await;
++    let (id, _) = hooks.endpoint(&hooks.url("hangs", "hangs")).await;
++    hooks.test(id).await;
++    let deliverer = hooks.deliverer_on((*hooks.app.store).clone(), Duration::from_millis(200));
++    deliverer.run_due(hooks.now().await).await.unwrap();
+     deliverer.idle().await;
+-    let cut = hooks.delivery(hanging).await;
++    let cut = hooks.delivery(id).await;
+     assert_eq!(cut["state"], "pending");
+     assert_eq!(cut["log"][0]["status"], Value::Null);
+-    assert_eq!(cut["log"][0]["error"], "no answer within 3s");
++    assert_eq!(cut["log"][0]["error"], "no answer within 200ms");
+ }
+ 
+ /// One replica sends eight at once, and the ninth when one of them ends.
+ #[tokio::test]
+ async fn at_most_eight_are_sent_at_once() {
+     let hooks = hooks().await;
+     let receiver = Holding::answering(200).await;
+     for _ in 0..9 {
+@@ -581,16 +594,56 @@ async fn a_test_goes_to_its_endpoint_alone() {
+     let sent = hooks.delivery(asked).await;
+     assert_eq!(header(&got[0], "webhook-id"), sent["webhook_id"]);
+     let body: Value = serde_json::from_slice(&raw(&got[0])).unwrap();
+     assert_eq!(body["type"], "webhook.test");
+     assert_eq!(body["timestamp"], sent["occurred_at"]);
+     assert!(body["data"].is_object());
+ }
+ 
++/// The format and the names come from the endpoint as it is stored.
++#[tokio::test]
++async fn a_chat_and_a_card_reach_their_receivers() {
++    let hooks = hooks().await;
++    for format in ["chat", "teams"] {
++        let mut endpoint = new(&hooks.url("200", format));
++        endpoint["format"] = json!(format);
++        endpoint["include_person_names"] = json!(true);
++        let r = hooks
++            .app
++            .admin("POST", "/api/v1/webhooks", Some(endpoint))
++            .await;
++        assert_eq!(r.status, 201, "{}", r.text);
++    }
++    let mut conn = hooks.app.store.pool().acquire().await.unwrap();
++    let alert = Alert {
++        event_type: EventType::BudgetExhausted,
++        data: json!({}),
++        person_name: Some("Ada Lovelace".to_owned()),
++        environments: &[],
++        occurred_at: hooks.now().await,
++    };
++    enqueue(&mut conn, &alert).await.unwrap();
++    drop(conn);
++    hooks.send_now().await;
++    let sent = async |test: &str| -> Value {
++        let got = hooks.got(test).await;
++        assert_eq!(got.len(), 1, "{test}");
++        serde_json::from_slice(&raw(&got[0])).unwrap()
++    };
++    let line = "Sekisho alert: budget.exhausted (Ada Lovelace)";
++    assert_eq!(sent("chat").await, json!({ "text": line }));
++    let card = &sent("teams").await["attachments"][0];
++    assert_eq!(
++        card["contentType"],
++        "application/vnd.microsoft.card.adaptive"
++    );
++    assert_eq!(card["content"]["body"][0]["inlines"][0]["text"], line);
++}
++
+ #[tokio::test]
+ async fn a_redelivery_keeps_the_webhook_id() {
+     let hooks = hooks().await;
+     let (id, _) = hooks.endpoint(&hooks.url("200", "again")).await;
+     let (other, _) = hooks.endpoint(&hooks.url("200", "other")).await;
+     let delivery = hooks.test(id).await;
+     hooks.send_now().await;
+     let path = format!("/api/v1/webhooks/{id}/deliveries/{delivery}/redeliver");
+@@ -950,16 +1003,20 @@ async fn an_unreadable_secret_sends_nothing() {
+         assert_eq!(failed["state"], "pending");
+         let why = failed["log"][0]["error"].as_str().unwrap();
+         assert!(why.contains(what) && why.contains(fix), "{why}");
+         assert!(why.contains("SEKISHO_ENCRYPTION_KEY"), "{why}");
+         // What the error asks for is enough.
+         if column == "secret_sealed" {
+             hooks.rotate(id).await;
+         } else {
++            // The switch alone needs the URL that is stored.
++            let switch = json!({ "allow_private_network": true });
++            let why = refused(&hooks.patch(id, switch).await, "allow_private_network");
++            assert!(why.contains("SEKISHO_ENCRYPTION_KEY"), "{why}");
+             let url = hooks.url("200", column);
+             hooks.patch(id, json!({ "url": url })).await;
+         }
+         hooks.send_at(time_in(&failed, "next_attempt_at")).await;
+         let sent = hooks.delivery(id).await;
+         assert_eq!(sent["state"], "delivered", "{sent}");
+     }
+ }
+diff --git a/crates/sekisho-store/src/audit/retention.rs b/crates/sekisho-store/src/audit/retention.rs
+index 3a521a5..5a5e20a 100644
+--- a/crates/sekisho-store/src/audit/retention.rs
++++ b/crates/sekisho-store/src/audit/retention.rs
+@@ -224,16 +224,21 @@ impl Store {
+ 
+     /// Deletes the webhooks' messages older than the usage days, but for those
+     /// with a delivery that still waits. Their deliveries and attempts, the
+     /// delivery log, go with them. Not recorded: they are no audit records.
+     async fn delete_webhook_messages(&self, now: OffsetDateTime) -> Result<Deletion> {
+         let Some((mut tx, days)) = self.deleting().await? else {
+             return Ok(Deletion::Held);
+         };
++        // The endpoints first, as everywhere: deleting one takes the same
++        // deliveries in another order.
++        sqlx::query("select 1 from webhook_endpoints order by id for share")
++            .execute(&mut *tx)
++            .await?;
+         // Locked first and looked at again after: a redelivery asked for
+         // meanwhile locks its message too, and then waits or is seen.
+         let old: Vec<Uuid> = sqlx::query_scalar(
+             "select id from webhook_outbox o where occurred_at < $1 \
+              and not exists (select from webhook_deliveries d \
+                  where d.outbox_id = o.id and d.state = 'pending') \
+              order by id for update",
+         )
+diff --git a/crates/sekisho-store/src/webhooks.rs b/crates/sekisho-store/src/webhooks.rs
+index 480d57b..e27c8a4 100644
+--- a/crates/sekisho-store/src/webhooks.rs
++++ b/crates/sekisho-store/src/webhooks.rs
+@@ -707,29 +707,28 @@ impl Store {
+             .map(from_row)
+             .collect()
+     }
+ 
+     pub async fn webhook(&self, id: Uuid) -> Result<Webhook> {
+         webhook_in(&mut *self.pool.acquire().await?, id).await
+     }
+ 
+-    /// The endpoint's URL, to check it again under other settings.
++    /// The endpoint's URL, to check it again when `allow_private_network`
++    /// alone changes. Validation, for that field, when it can't be opened.
+     pub async fn webhook_url(&self, secret_box: &SecretBox, id: Uuid) -> Result<Url> {
+         let sealed: Vec<u8> =
+             sqlx::query_scalar("select url_sealed from webhook_endpoints where id = $1")
+                 .bind(id)
+                 .fetch_optional(&self.pool)
+                 .await?
+                 .ok_or(StoreError::NotFound)?;
+-        // Not `bad_column`, which quotes what it found.
+         open_url(secret_box, &sealed).ok_or_else(|| {
+-            StoreError::Db(sqlx::Error::Decode(
+-                "a webhook's URL can't be opened with SEKISHO_ENCRYPTION_KEY".into(),
+-            ))
++            let message = "the URL can't be opened with SEKISHO_ENCRYPTION_KEY; give `url` too";
++            StoreError::Validation(vec![FieldError::new("allow_private_network", message)])
+         })
+     }
+ 
+     /// Changes an endpoint. Its waiting deliveries go to a new URL; disabling
+     /// it cancels them, and enabling it brings none back.
+     pub async fn update_webhook(
+         &self,
+         secret_box: &SecretBox,
+diff --git a/crates/sekisho-store/tests/retention.rs b/crates/sekisho-store/tests/retention.rs
+index ebff294..2ab99a6 100644
+--- a/crates/sekisho-store/tests/retention.rs
++++ b/crates/sekisho-store/tests/retention.rs
+@@ -916,16 +916,38 @@ async fn a_hold_turned_on_before_the_delivery_log_goes_keeps_it() {
+     })
+     .await;
+     assert_eq!((report.spend_rows, report.webhook_messages), (1, 0));
+     // `busy` only if saving the hold took over a second.
+     assert!(report.held || !report.busy.is_empty(), "{report:?}");
+     assert_eq!(messages_left(&store).await, ids);
+ }
+ 
++/// The endpoints are locked before their deliveries, as a deletion of one
++/// does: in another order the two could deadlock.
++#[tokio::test]
++async fn the_delivery_log_waits_for_an_endpoint_that_is_deleted() {
++    let (store, sb) = common::store().await;
++    let old = datetime!(2024-06-01 00:00 UTC);
++    let ids = messages(&store, &sb, &[(old, "delivered")]).await;
++    store.ensure_partition_for(APRIL).await.unwrap();
++    let mut deleting = store.pool().begin().await.unwrap();
++    sqlx::query("select 1 from webhook_endpoints for update")
++        .execute(&mut *deleting)
++        .await
++        .unwrap();
++    let report = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(report.busy, ["webhook_outbox"]);
++    assert_eq!(report.webhook_messages, 0);
++    assert_eq!(messages_left(&store).await, ids);
++    deleting.rollback().await.unwrap();
++    let report = store.apply_retention(APRIL).await.unwrap();
++    assert_eq!(report.webhook_messages, 1, "{report:?}");
++}
++
+ /// A redelivery asked for while the log is pruned keeps its message.
+ #[tokio::test]
+ async fn a_redelivery_outlives_the_pruning_it_met() {
+     let (store, sb) = common::store().await;
+     let old = datetime!(2024-06-01 00:00 UTC);
+     let ids = messages(&store, &sb, &[(old, "failed")]).await;
+     let row = "select endpoint_id, id from webhook_deliveries";
+     let (endpoint, delivery): (Uuid, Uuid) =
+diff --git a/crates/sekisho-store/tests/webhooks.rs b/crates/sekisho-store/tests/webhooks.rs
+index 2de6eb7..2f5c48a 100644
+--- a/crates/sekisho-store/tests/webhooks.rs
++++ b/crates/sekisho-store/tests/webhooks.rs
+@@ -363,16 +363,36 @@ async fn the_oldest_due_delivery_goes_first_and_one_at_a_time() {
+     // One that failed waits for its time, and no longer.
+     let at = now + Duration::seconds(5);
+     w.finish(&other, answered(500, Some(at)), now).await;
+     w.nothing_due(at - Duration::MICROSECOND).await;
+     let again = w.claim(at).await;
+     assert_eq!((again.delivery, again.attempt), (third, 2));
+ }
+ 
++/// Two replicas that look at the same moment: the second doesn't wait for the
++/// first, so it can't take the same delivery after it.
++#[tokio::test]
++async fn an_endpoint_being_claimed_is_passed_over() {
++    let w = world().await;
++    let endpoint = w.add(new("ops")).await;
++    let delivery = w.store.enqueue_test(endpoint.id).await.unwrap();
++    let now = w.now().await;
++    let mut claiming = w.store.pool().begin().await.unwrap();
++    sqlx::query("select 1 from webhook_endpoints for update")
++        .execute(&mut *claiming)
++        .await
++        .unwrap();
++    let limit = std::time::Duration::from_secs(5);
++    let looked = tokio::time::timeout(limit, w.nothing_due(now)).await;
++    looked.expect("it waits for the other claim");
++    claiming.rollback().await.unwrap();
++    assert_eq!(w.claim(now).await.delivery, delivery);
++}
++
+ #[tokio::test]
+ async fn a_lease_left_behind_is_taken_after_60_seconds() {
+     let w = world().await;
+     let endpoint = w.add(new("a")).await;
+     w.store.enqueue_test(endpoint.id).await.unwrap();
+     let now = w.now().await;
+     let lost = w.claim(now).await;
+     let ends = now + Duration::seconds(60);
+diff --git a/docs/README.md b/docs/README.md
+index af73414..9b3abfc 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -43,19 +43,17 @@ are proven end to end against the gateway: who may Run and Call an agent, an
+ agent's key following its creator through a group and offboarding, an agent
+ starting read-only and growing by an owner's approval, a key limited to some
+ models, servers and tools, acting as an agent with `--as`, and tokens signed
+ with ES384 (a forged one refused). So is reading and exporting the audit: an
+ admin and a person reading that person's key, calls and refusal, a pull that
+ goes on where it was, and `sekisho audit export` in both formats; an auditor
+ exporting another person's calls; and an audit key reading them, refused by the
+ gateway on the model, MCP and A2A routes, and refused on the audit's once it is
+-revoked. So are [webhooks](alerts.md), against a receiver in the mock: a signed
+-test message that arrives once with two Sekishos running, and one that is tried
+-again after a failure. Not proven end to end: a provider *negotiating* the hybrid post-quantum key exchange (a
++revoked. Not proven end to end: a provider *negotiating* the hybrid post-quantum key exchange (a
+ test sees the gateway offer it first, but the mock doesn't speak it and no real provider was
+ tried); MCP tasks on a server limited to some tools (proven by a render
+ test only); an EdDSA token from before the upgrade verifying through the
+ gateway (proven inside Sekisho only, since a fresh stack has no EdDSA key),
+ and an upgrade with old and new replicas running together (not supported and
+ unsafe: an old replica that is left running can't read the new ES384 key, so
+ its auth cache stops reloading and it keeps honouring revoked keys, offboarded
+ people and ended sessions as of its last good load; stop every old replica
+@@ -75,20 +73,20 @@ refusals](audit.md), read from a running stack's database only
+ for a revoked key and another environment's key on the model route and a
+ scope beyond its cap (the
+ rest inside Sekisho's tests); most filters of [reading and
+ exporting](audit.md#reading-and-exporting) the records, an export that is
+ cut, an auditor by a group, and an audit key that expires or is replaced (each
+ proven inside Sekisho only); a [log
+ level](running.md#logs) set by an admin, the [deletion of old
+ records](audit.md#how-long-records-are-kept) and the [legal
+-hold](audit.md#legal-hold) (each proven inside Sekisho only); a [webhook's
+-later attempts](alerts.md#attempts), its 410, its new secret and its refused
+-addresses (proven inside Sekisho only), and any real chat tool, none of which was
+-tried; and
++hold](audit.md#legal-hold) (each proven inside Sekisho only);
++[webhooks](alerts.md) (proven inside Sekisho only, with receivers that speak
++plain HTTP: no message was sent over `https://`, and no real chat tool was
++tried); and
+ exchanging a Kubernetes service account's token for an agent's, which doesn't
+ exist yet.
+ The end-to-end tests send every request through agentgateway to a mock
+ provider that speaks each API (Anthropic Messages, Chat Completions,
+ Responses, Gemini, Bedrock Converse and Azure's paths), and check what
+ reached it and what was charged. **None of them calls a real provider
+ yet**, so nothing is proven against the real services: not Anthropic,
+ OpenAI or Gemini, not Bedrock (its AWS signing and cloud identity are
+diff --git a/docs/alerts.md b/docs/alerts.md
+index ce19d36..eaf3f86 100644
+--- a/docs/alerts.md
++++ b/docs/alerts.md
+@@ -73,47 +73,49 @@ endpoints.
+ ```
+ 
+ `timestamp` is when it happened. What `data` holds depends on the type. With
+ `include_person_names`, a message about a person has their name in
+ `data.person`.
+ 
+ **`chat`** is one line of text, `{"text": "…"}`, for the incoming webhooks of
+ Slack, Mattermost, Google Chat and others that take that. The characters `&`,
+-`<` and `>` are escaped as Slack asks, so that a name can't call a whole
+-channel or pass for a link. A tool that doesn't undo this shows `&lt;` for
+-`<`.
++`<` and `>` are escaped as Slack asks, and an `@` and the `](` of a Markdown
++link get an invisible character, so that a name can't call a whole channel or
++pass for a link. A tool that doesn't undo the escaping shows `&lt;` for `<`.
+ 
+ **`teams`** is the same line in an Adaptive Card, for a Microsoft Teams
+ workflow that starts when a webhook request is received. That workflow must
+ accept requests from **Anyone**: Sekisho has no Microsoft account to sign in
+ with.
+ 
+ **None of the chat tools was tried live.** The formats follow what the tools
+ publish.
+ 
+ ## Attempts
+ 
+ A message is delivered when the endpoint answers with a 2xx status within 15
+ seconds. The body of the answer doesn't matter and isn't read. Anything else
+ is a failed attempt. A redirect is one too: Sekisho follows none.
+ 
+-There are at most eight attempts. The first comes within about a second. The
+-others wait 5 seconds, 5 minutes, 30 minutes, 2 hours, 5 hours, 8 hours and 8
+-hours after the one before, each give or take a tenth: about a day in all. If
+-an answer has a `Retry-After` that is longer, Sekisho waits that long, but no
+-more than 8 hours. After the eighth attempt the message has failed. The
+-endpoint stays on, and you can send the message again.
++There are at most eight attempts. The first comes within about a second, if
++nothing else waits for that endpoint. The others wait 5 seconds, 5 minutes, 30
++minutes, 2 hours, 5 hours, 8 hours and 8 hours after the one before, each give
++or take a tenth: about a day in all. If an answer has a `Retry-After` that is
++longer, Sekisho waits that long, but no more than 8 hours. After the eighth
++attempt the message has failed. The endpoint stays on, and you can send the
++message again.
+ 
+-One endpoint gets one message at a time, and a slow one doesn't delay the
+-others.
++One endpoint gets one message at a time, so a burst goes out at about one a
++second from each Sekisho. Each Sekisho sends to eight endpoints at once: a slow
++one doesn't delay the others, but eight that don't answer do.
+ 
+ **A 410 (Gone) turns the endpoint off**, with `disabled_reason` `gone`, unless
+-its URL was replaced while the message was on its way. Its waiting messages
+-are cancelled.
++its URL was replaced while the message was on its way. The message that got the
++410 has failed, and the waiting ones are cancelled.
+ 
+ **Pausing.** `PATCH` with `{"disabled": true}` turns an endpoint off, and
+ `{"disabled": false}` turns it on again. While it is off, nothing new is
+ sent to it, and a test or a redelivery is a 409. What was waiting is cancelled
+ and doesn't come back when it is on again. Send it again from the delivery log
+ if you need it.
+ 
+ **Changing the URL.** Waiting messages go to the new one.
+@@ -129,19 +131,19 @@ or up to 200 with `limit`. For older ones, give the last one's `id` as
+ `before`.
+ 
+ | Field | Meaning |
+ |---|---|
+ | `id` | The delivery's ID |
+ | `webhook_id` | The `webhook-id` that the receiver sees |
+ | `event_type`, `occurred_at` | What happened, and when |
+ | `state` | `pending`, `delivered`, `failed`, or `cancelled` because the endpoint was turned off |
+-| `attempts` | How many there were. A redelivery begins again at 0 |
++| `attempts` | How many were begun. A redelivery begins again at 0. One that was cut off because Sekisho stopped counts, and isn't in `log` |
+ | `next_attempt_at`, `finished_at` | When it is tried next; when it ended |
+-| `log` | Every attempt, oldest first, also those before a redelivery: `started_at`, the answer's `status`, an `error` that says why there was none, and `duration_ms` |
++| `log` | Every attempt that ended, oldest first, also those before a redelivery: `started_at`, the answer's `status`, an `error` when no answer came or it was a redirect, and `duration_ms` |
+ 
+ It never holds the message, the answer's body or the URL. It is kept for as
+ many days as [model calls](audit.md#how-long-records-are-kept), 90 by default.
+ A message with a waiting delivery stays longer, and so does everything under a
+ [legal hold](audit.md#legal-hold).
+ 
+ ## For receivers
+ 
+@@ -159,30 +161,34 @@ The key of the HMAC is what the part of the secret after `whsec_` decodes to in
+ base64, not its text.
+ 
+ 1. **Verify the raw body before you parse it.** A body that was parsed and
+    written again can differ, and then no signature fits.
+ 2. **Try each signature.** There are two for a day after the secret was
+    replaced. One that fits is enough.
+ 3. **Refuse a `webhook-timestamp` more than 5 minutes off**, so that nobody can
+    send you an old message again. The libraries do this.
+-4. **Remember each `webhook-id` for at least 24 hours**, and do nothing for one
+-   you have seen. An admin can also send an old message again on purpose, with
+-   its old ID.
++4. **Remember each `webhook-id` for at least three days**, and do nothing for
++   one you have seen: the last attempt can come more than two days after the
++   first. An admin can also send an old message again on purpose, with its old
++   ID.
+ 5. **Answer with a 2xx first, then do the work.** You have 15 seconds.
+ 
+ ## A new secret
+ 
+ `POST /api/v1/webhooks/{id}/rotate-secret` answers with a new `secret`. The
+ old one signs too for 24 hours, until `previous_secret_until`, so you have that
+ long to give the receiver the new one. If you rotate again within the 24 hours,
+ the oldest secret goes at once.
+ 
+-**If a secret leaked, don't rotate it:** whoever has it could use it for 24
+-hours more. Add a new endpoint and delete the old one.
++**If a secret leaked,** whoever has it can send your receiver messages that
++look like Sekisho's, for as long as the receiver takes that secret. Nothing in
++Sekisho ends that. Give the endpoint a new secret, and at once put it in the
++receiver **in place of** the leaked one: don't keep both. No message is lost,
++since Sekisho signs with both for the 24 hours.
+ 
+ If the `SEKISHO_ENCRYPTION_KEY` changed, Sekisho can't read an endpoint's URL
+ and secret any more. It sends nothing, and the delivery log says so. Give the
+ URL again with `PATCH`, and rotate the secret.
+ 
+ ## For admins
+ 
+ - **A chat tool's URL is itself the secret.** Whoever has it can post to the

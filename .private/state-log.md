@@ -1415,3 +1415,10 @@ needed.
   attempt log, a lease on the endpoint, a `teams` format, a class for each
   address range, and budget alerts recorded and shown (Task 15). Nothing is
   built or committed.
+- **Plan 6 Task 14 built (2026-12-28):** Part A, the address ranges
+  (`1b2a8e9`), and Part B, the webhooks (`291a1c0`), each by Opus agents,
+  reviewed by three and a judge. Part B: 1 Important (the advice for a leaked
+  secret), 11 Minor, all fixed; core, store, testkit and server 1001 passed on
+  Windows. Not run: the workspace and e2e `alerts` on GitHub, a delivery over
+  HTTPS, any real chat tool. Left: Step 8 after the push, and follow-up F1
+  (a failed DNS lookup removes an MCP server's tools for up to a day).
