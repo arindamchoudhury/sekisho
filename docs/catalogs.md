@@ -39,7 +39,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
 | `folder` | no | The folder of the repository to read, such as `skills/team`: the same characters, without `.` or `..` parts. Without one, the root |
 | `username` | no | Sent with `token`; without one, `x-access-token` (what GitHub expects). At most 255 characters, no spaces, control characters or `:` |
 | `token` | no | A token that can read the repository, at most 4,096 characters, no spaces or control characters. Sealed in the database, sent only to that repository, and never answered back: answers say `has_token` |
-| `allow_private_network` | no | `true` lets the repository's host, and the registries and agents its entries name, be on a private or local address. Default `false` |
+| `allow_private_network` | no | `true` lets the repository's host, and the registries, MCP servers and agents its entries name, be on a [private or local address](running.md#private-and-refused-addresses). Default `false` |
 
 The answer (201) is the source. Its first sync starts at once and
 **applies itself**: environments use what it found. Every invalid field is
@@ -152,8 +152,10 @@ hardened:
   since the checkout holds neither as such, and refuse what holds them
   ([below](#what-each-kind-reads));
 - the host's addresses are checked first and Git is pinned to them, so DNS
-  can't move it. Private, local and metadata addresses are refused unless
-  `allow_private_network` is set;
+  can't move it. Private and local addresses are refused unless
+  `allow_private_network` is set, and others, such as cloud metadata
+  addresses, always ([the
+  ranges](running.md#private-and-refused-addresses));
 - the token goes in an `Authorization: Basic` header (`username:token`),
   never in the URL or on the command line, and is removed from every error
   and report Sekisho stores;

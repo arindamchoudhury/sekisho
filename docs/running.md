@@ -24,12 +24,75 @@ client API reaches which model no longer match what the gateway does.
 Sekisho reaches some places itself, so the server needs outbound HTTPS to
 them: the Git hosts of catalog sources, the container registries of their
 images (to resolve each image tag to its digest), and A2A agents (to fetch
-and pin their cards). Before each connection it resolves the host and checks
-every address: a cloud metadata, link-local or unspecified address is never
-reached, and a private or loopback address only for a source with
-`allow_private_network`. It then connects to the checked addresses only, and
-follows no redirects. It uses no HTTP proxy, and verifies certificates
-against the system's certificate store (the image's `ca-certificates`).
+and pin their cards). It reaches MCP servers too
+([Checking MCP servers](#checking-mcp-servers)). Before each connection it
+resolves the host and checks every address
+([below](#private-and-refused-addresses)). It then connects to the checked
+addresses only, and follows no redirects. It uses no HTTP proxy, and verifies
+certificates against the system's certificate store (the image's
+`ca-certificates`).
+
+### Private and refused addresses
+
+Sekisho checks the addresses of a provider's `base_url` when the provider is
+saved, and those of the outside hosts above, and of GitHub's API in [Git
+mode](environments-and-keys.md#git-mode), at each connection it makes. If a
+host has several addresses, all of them must pass.
+
+| Address | Rule |
+|---|---|
+| Private and local: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, `::1`, `fc00::/7`, `fec0::/10`, `64:ff9b:1::/48` | Only with `allow_private_network` on the provider or the catalog source, or in Git mode's settings |
+| Cloud metadata: `169.254.169.254`, `100.100.100.200`, `168.63.129.16`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `fd00:a9fe:a9fe::1`, `fd00:42::42` | Never |
+| Link-local, unspecified, reserved, multicast and Teredo: `169.254.0.0/16`, `0.0.0.0/8`, `224.0.0.0/4`, `255.255.255.255`, `::`, `fe80::/10`, `ff00::/8`, `2001::/32` | Never |
+| Any other | Allowed |
+
+"Never" holds with `allow_private_network` too, and for the addresses that
+are inside a private range.
+
+An IPv6 address that carries an IPv4 one is judged by the IPv4 one: NAT64
+(`64:ff9b::/96`), 6to4 (`2002::/16`), and the forms `::ffff:10.0.0.1` and
+`::10.0.0.1`. So on an IPv6-only network a public host works as usual, and a
+private one needs `allow_private_network`. An address in `64:ff9b:1::/48`, a
+network's own NAT64, is private whatever it carries. It is never allowed if a
+cloud metadata or link-local IPv4 address is at any place where NAT64 may put
+one (RFC 6052, for a prefix of 48, 56, 64 or 96 bits). With a 48- or 56-bit
+prefix that also refuses a few private hosts whose own address has `169.254`
+in it, such as `10.169.254.5`.
+
+Two things go by other rules:
+
+- A client's [metadata document](mcp.md#a-client-id-metadata-document) must be
+  at a public address: `allow_private_network` doesn't apply to it.
+- agentgateway makes the model calls, the calls to MCP servers' tools and the
+  calls to an agent's own route. Sekisho doesn't check the addresses those
+  calls connect to: keep the gateway away from cloud metadata addresses with a
+  rule in your network.
+
+**Before you upgrade**, look for hosts that an earlier version took for
+public: those in `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, `fec0::/10`
+and `64:ff9b:1::/48`, and those at a private IPv4 address inside an IPv6 one.
+A public name counts too if your network's DNS answers it with such an
+address, as Istio's DNS proxy (`240.240.0.0/16`) and some VPN clients do. Turn
+`allow_private_network` on for them **before** the upgrade: the earlier
+version has the setting, and nothing stops. A host in a "Never" row must move.
+
+If you turn it on only afterwards:
+
+- A provider that is already saved keeps working. It is checked the next time
+  you change it, even if you change only its key.
+- A repository there can't be synced, and an entry whose registry or agent
+  card is there is refused at the next sync. Environments keep what they have.
+  The first sync after the change puts it right; you can [start
+  one](catalogs.md#syncs).
+- An MCP server whose sign-in Sekisho [finds out
+  itself](mcp.md#how-sekisho-knows-a-server-signs-people-in) leaves its
+  environments' tools at its next daily check, and comes back up to a day
+  after you turn the setting on. Two kinds stay: a server whose entry settles
+  the sign-in, and one that Sekisho took for open until it refused a person's
+  call. But until you turn it on nobody can sign in to them with OAuth, and if
+  their authorization server is at such an address too, a connected account
+  stops working when its access token ends.
+- `sekisho_ask_<agent>` tools fail until you turn it on.
 
 ## Commands
 

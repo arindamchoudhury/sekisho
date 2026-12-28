@@ -64,7 +64,10 @@ it is required, written as the host documents it, such as
   (`0xa9.254.169.254` is `169.254.169.254`). Loopback and private network
   addresses, and hosts that don't resolve from Sekisho (they may resolve
   on the gateway's network), need `"allow_private_network": true`.
-  Link-local and cloud metadata addresses are never allowed.
+  Some addresses, such as link-local and cloud metadata ones, are never
+  allowed. [Private and refused
+  addresses](running.md#private-and-refused-addresses) lists the ranges, and
+  says what an upgrade changes.
 - With AWS access keys or the cloud identity, a Bedrock provider's
   `base_url` must be an `https://` host ending in `.amazonaws.com` or
   `.api.aws`, and with an Entra service principal or the cloud identity an

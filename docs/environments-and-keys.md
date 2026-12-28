@@ -249,7 +249,7 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/j
 | `ref` | no | The branch to follow; without one, the default branch. Pull requests are opened against it |
 | `folder` | no | The folder holding the environment files; without one, the root |
 | `username`, `token` | no | What reads the repository, as for a catalog source. A `PUT` without `token` clears it |
-| `allow_private_network` | no | `true` lets the Git host and GitHub's API be on a private or local address |
+| `allow_private_network` | no | `true` lets the Git host and GitHub's API be on a [private or local address](running.md#private-and-refused-addresses) |
 | `github_api_url` | for other hosts | GitHub's REST API: `https://api.github.com` for `github.com` (the default), or GitHub Enterprise Server's, such as `https://ghe.example.com/api/v3` |
 | `github_token` | yes | Opens pull requests. A fine-grained token for that repository alone, with read and write access to **Contents** and **Pull requests**. Sealed in the database and never answered back |
 

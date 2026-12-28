@@ -74,8 +74,9 @@ depends on the server's URL.
 
 `client_id` may be an `https` URL with a path, without a user name,
 fragment or dot segments. Sekisho fetches the JSON document there: at most
-5 KiB, within 5 seconds, from a public address, following no redirect. It
-must have:
+5 KiB, within 5 seconds, from a
+[public address](running.md#private-and-refused-addresses), following no
+redirect. It must have:
 
 - `client_id`, equal to that URL;
 - `client_name`, 1 to 64 visible characters;
@@ -553,14 +554,17 @@ server without a credential (`server/discover` or `initialize`, then
 
 - it answers: no sign-in;
 - it refuses with 401 and publishes usable OAuth metadata: sign-in;
-- anything else: unknown, and asked again after 1, 5 and then every 30
-  minutes.
+- it answers anything else, or nothing: unknown, and asked again after 1, 5
+  and then every 30 minutes;
+- its host doesn't resolve, or is at an address its source doesn't allow, or
+  is Sekisho's own: left out of the tools, and asked again a day later.
 
 A known answer is checked again daily. Sekisho looks for servers to ask
 every 30 seconds, so a new entry stays out of an environment's tools for up
 to that long. Servers are asked at the addresses
 their source allows (private networks only with
-[`allow_private_network`](catalogs.md#sources)), never at Sekisho's own.
+[`allow_private_network`](catalogs.md#sources); [which addresses are
+private](running.md#private-and-refused-addresses)), never at Sekisho's own.
 
 A server that lists its tools to anyone but refuses a call is found out by
 its first refusal: when its 401 names usable OAuth metadata, sign-in is
@@ -603,8 +607,9 @@ things: its own credential, a [token that says who is
 calling](a2a-agents.md#telling-the-agent-who-calls) only when its entry says
 so, and nothing of the person's credentials. A request that would be refused
 is a tool error and nothing is sent. Sekisho connects only to addresses
-the entry's source allows: a private one needs the source's
-`allow_private_network`, and Sekisho's own address never.
+the entry's source allows: a
+[private one](running.md#private-and-refused-addresses) needs the source's
+`allow_private_network`, and Sekisho's own address is never allowed.
 
 **Conversations.** When an agent gives a task or a context, Sekisho keeps
 them under a conversation ID of its own, and the tool's answer says
