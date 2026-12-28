@@ -1441,3 +1441,6 @@ needed.
   together. Copying the test database is little of it: 126 ms a copy and
   drop, 32 ms each with 16 at once; keeping the server in memory saves about
   a tenth of one alone and a fifth with 16 at once.
+- **Plan 6 Task 14 done (2026-12-28):** pushed as `272bdf4` with the nextest
+  branch merged (D388). The push's run passed; e2e `alerts` 2 of 2 on its first
+  run, 8 m 22 s in all.

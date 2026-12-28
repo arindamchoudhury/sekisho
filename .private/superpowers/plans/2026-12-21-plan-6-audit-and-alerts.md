@@ -3521,9 +3521,19 @@ so `record` stays as it is. The e2e URL is
 - [x] **Step 7: Review** by three reviewers and a judge; ask, then commit
   `feat(alerts): signed webhooks with an outbox, retries and rotation (D362,
   D363)`. (`291a1c0`, 2026-12-28.)
-- [ ] **Step 8: On GitHub,** once the owner has pushed: the push's run
+- [x] **Step 8: On GitHub,** once the owner has pushed: the push's run
   passes, then once `gh workflow run ci.yml -f suites="alerts"`. A failure is
   investigated and fixed in a commit of its own. Then the as-built note.
+
+**As built (2026-12-28, `291a1c0`):** by two Opus 5.6 agents, the second
+checking and finishing the first's work, reviewed by three others and a judge
+(1 Important, 11 Minor, fixed). The judge's corrections are in the text above.
+Also: `format` may be left out and is then `standard`; at a send, private
+addresses are judged by `Outbound::open` alone. Windows: `sekisho-core`,
+`-store`, `-testkit` and `-server` 1001 passed. GitHub, on `272bdf4` (with
+D388 merged): the push's run `52314878548` passed, about 2,230 tests; `alerts`
+2 of 2 in run `52316201544`. Never tried: a delivery over `https://`, and any
+real chat tool.
 
 ---
 

@@ -48,7 +48,9 @@ admin and a person reading that person's key, calls and refusal, a pull that
 goes on where it was, and `sekisho audit export` in both formats; an auditor
 exporting another person's calls; and an audit key reading them, refused by the
 gateway on the model, MCP and A2A routes, and refused on the audit's once it is
-revoked. Not proven end to end: a provider *negotiating* the hybrid post-quantum key exchange (a
+revoked. So are [webhooks](alerts.md), against a receiver in the mock: a signed
+test message that arrives once with two Sekishos running, and one that is tried
+again after a failure. Not proven end to end: a provider *negotiating* the hybrid post-quantum key exchange (a
 test sees the gateway offer it first, but the mock doesn't speak it and no real provider was
 tried); MCP tasks on a server limited to some tools (proven by a render
 test only); an EdDSA token from before the upgrade verifying through the
@@ -79,9 +81,9 @@ proven inside Sekisho only); a [log
 level](running.md#logs) set by an admin, the [deletion of old
 records](audit.md#how-long-records-are-kept) and the [legal
 hold](audit.md#legal-hold) (each proven inside Sekisho only);
-[webhooks](alerts.md) (proven inside Sekisho only, with receivers that speak
-plain HTTP: no message was sent over `https://`, and no real chat tool was
-tried); and
+a [webhook's later attempts](alerts.md#attempts), its 410, its new secret and
+its refused addresses (proven inside Sekisho only), a webhook over `https://`,
+and any real chat tool; and
 exchanging a Kubernetes service account's token for an agent's, which doesn't
 exist yet.
 The end-to-end tests send every request through agentgateway to a mock
