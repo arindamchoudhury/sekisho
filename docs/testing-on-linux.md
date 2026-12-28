@@ -9,7 +9,7 @@ stops at the first that fails:
 | `make prereqs` | cargo, git 2.37 or later, Docker and Compose v2 are there |
 | `make build` | The workspace and the release binaries build with the locked dependencies; `sekisho --help` lists `serve`, `migrate`, `admin-link`, `gateway-agent`, `login`, `logout`, `token`, `mcp`, `env`, `keys`, `connections`, `agents`, `grants`, `use`, `uninstall`, `status`, `check` and `run` |
 | `make lint` | `cargo fmt --check` and `cargo clippy -D warnings` are clean |
-| `make test` | Every workspace test passes (about 2,150). It starts one `postgres:18` through Docker, where each database test gets a database of its own, and removes it after; a few tests start a server for themselves |
+| `make test` | Every workspace test passes (about 2,150). It starts one `postgres:18` through Docker, where each database test gets a database of its own, and removes it after; a few tests start a server for themselves. It uses cargo-nextest when that is installed, [below](#faster-workspace-tests) |
 | `make unix` | What only Linux and other Unix systems exercise, [below](#what-make-unix-checks) |
 | `make images` | The release image and the end-to-end image build straight from the `Dockerfile`; the release image's `--version` works and its `sekisho --help` lists every command, and the end-to-end image has git 2.37 or later and runs as uid 65532. The coding tools image (`e2e/tools.Dockerfile`: the eight coding tools from npm, uv, pipx and the end-to-end image's `sekisho`) builds, and each answers `--version`. `make release-image` and `make e2e-images` build only the first, or only the other two |
 | `make e2e` | The end-to-end suite passes once (with `tests/delivery.rs` and `tests/tool_mcp.rs`, which run each coding tool in the stack's `tools` and `tools-desk` containers), then the scale test passes once, then Sekisho stops cleanly on SIGTERM; the stack is removed after |
@@ -91,6 +91,26 @@ the suite's run and runs it once at the end.
 
 To look around the end-to-end stack after the suite, keep it running with
 `make e2e KEEP=1`, then remove it with `make e2e-down`.
+
+## Faster workspace tests
+
+`cargo test` runs the workspace's test programs one after another.
+[cargo-nextest](https://nexte.st) runs their tests side by side, and
+`make test` uses it when it is installed. In WSL 2 with 16 CPUs, on a quiet
+machine, the tests took 187 seconds with it and 356 without, after the same
+build. It is optional: GitHub Actions uses `cargo test`. Install it from the
+checkout, whose `rust-toolchain.toml` names the Rust version:
+
+```bash
+cargo install cargo-nextest --version 0.9.152 --locked
+```
+
+or take [a built one](https://nexte.st/docs/installation/pre-built-binaries/).
+`make test NEXTEST=no` uses `cargo test` all the same. cargo-nextest runs no
+doc tests; the workspace has none.
+
+Some tests wait only a few seconds for an answer and fail on a busy machine
+with either one, so don't run them beside another build.
 
 ## What `make unix` checks
 

@@ -1422,3 +1422,22 @@ needed.
   Windows. Not run: the workspace and e2e `alerts` on GitHub, a delivery over
   HTTPS, any real chat tool. Left: Step 8 after the push, and follow-up F1
   (a failed DNS lookup removes an MCP server's tools for up to a day).
+- **Workspace tests with cargo-nextest (2026-12-28, D388):** the owner asked
+  how to make WSL2's tests faster and allowed runs there to measure it.
+  nextest 0.9.152 and `cargo test` on `e9ca92e`, one build, a quiet machine
+  (the Task 14 session paused): 187 s and 356 s, 2,156 passed both ways. On a
+  busy machine nextest took 200, 226 and 359 s, with 1, 1 and 12 failures
+  (the 12 while 16 compilers ran on Windows), and `cargo test` 440 s, with 1.
+  Under nextest the leftover test lost its container to another test process,
+  so it now has a label of its own: beside a competing remover the old test
+  failed 25 of 25, the new one passed 25 of 25. Reviewed by three reviewers
+  and a judge (8 Minor upheld, fixed; approved after fixes). The final code:
+  160 s with nextest, 341 s with `NEXTEST=no` (before the next fix), 2,157
+  passed each; `make unix` passed. An older flaky test turned up:
+  `a_call_to_no_server_names_none` looked for "zq" in a record whose random
+  key ID can hold it (9 of 592 runs failed); it now looks for whole names (600
+  of 600), a fix made after the review. A cold build took 194 s. Of the
+  end-to-end suites, `tool_mcp` takes 69-84 minutes, the others about 30
+  together. Copying the test database is little of it: 126 ms a copy and
+  drop, 32 ms each with 16 at once; keeping the server in memory saves about
+  a tenth of one alone and a fifth with 16 at once.

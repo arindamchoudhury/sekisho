@@ -89,7 +89,8 @@ container each through Docker (testcontainers), so Docker must be running.
 `make test` is faster: its tests share one server, which it names in
 `SEKISHO_TEST_POSTGRES_URL`, and each copies a database there. Set the
 variable to a superuser's URL on a throwaway PostgreSQL 18 server to do the
-same by hand.
+same by hand. `make test` is faster still with
+[cargo-nextest](testing-on-linux.md#faster-workspace-tests).
 
 ```bash
 docker pull postgres:18   # once, so the first suite doesn't time out pulling it

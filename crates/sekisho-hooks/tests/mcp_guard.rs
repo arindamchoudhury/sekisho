@@ -3121,7 +3121,10 @@ async fn a_call_to_no_server_names_none() {
         // The gateway's answer, not a server's.
         assert_eq!(statuses(row), (Some(400), None));
         assert_eq!(outcome(row), ("failure", Some("-32602")));
-        assert!(!row.text.contains("zq"), "{}", row.text);
+        // Whole words: the record's random key ID can hold a "zq" of its own.
+        for word in ["zqserver", "zqtool", "zqnosep"] {
+            assert!(!row.text.contains(word), "{}", row.text);
+        }
     }
     // Nor is it a refusal: nothing Sekisho has was asked for.
     assert_eq!(reasons(&w).await, []);

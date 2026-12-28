@@ -42,11 +42,17 @@ pub async fn remove_leftovers_once() {
 /// with their anonymous volumes, and returns their IDs. Never fails: a
 /// `docker` command that is missing or refuses removes nothing.
 pub async fn remove_leftovers() -> Vec<String> {
+    remove_stale(STARTED_LABEL).await
+}
+
+/// Removes the containers whose `label` holds a start more than
+/// [`STALE_AFTER`] ago, and returns their IDs.
+async fn remove_stale(label: &str) -> Vec<String> {
     let listing = Command::new("docker")
         .args(["ps", "--all", "--no-trunc", "--filter"])
-        .arg(format!("label={STARTED_LABEL}"))
+        .arg(format!("label={label}"))
         .arg("--format")
-        .arg(format!("{{{{.ID}}}} {{{{.Label \"{STARTED_LABEL}\"}}}}"))
+        .arg(format!("{{{{.ID}}}} {{{{.Label \"{label}\"}}}}"))
         .output()
         .await;
     let Ok(listing) = listing else {
@@ -99,6 +105,8 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use uuid::Uuid;
+
     use super::*;
 
     const NOW: u64 = 1_800_000_000;
@@ -128,18 +136,51 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
+    /// [`remove_leftovers`] looks for the label test containers carry. Another
+    /// test process may remove this one first, so only that it goes is checked.
+    #[tokio::test]
+    async fn leftovers_are_found_by_the_label_containers_carry() {
+        let old = now() - STALE_AFTER.as_secs() - 60;
+        let label = format!("{}={old}", started_label().0);
+        let id = docker(&["create", "--label", &label, "postgres:18"]).await;
+        let filter = format!("id={id}");
+        for _ in 0..30 {
+            remove_leftovers().await;
+            if docker(&["ps", "--all", "--quiet", "--filter", &filter])
+                .await
+                .is_empty()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        docker(&["rm", "--force", "--volumes", &id]).await;
+        panic!("{id} was not removed");
+    }
+
     /// Needs Docker, like [`crate::store`]. `docker create` makes a container
     /// without starting it, so the test needs no time to start one.
+    ///
+    /// The starts are under a label of this test's own: another test process
+    /// may be removing leftovers at the same time, and would take the old one
+    /// first. [`STARTED_LABEL`] says now, so a killed run leaves nothing for
+    /// good.
     #[tokio::test]
     async fn a_leftover_is_removed_and_a_new_container_kept() {
         let old = (now() - STALE_AFTER.as_secs() - 60).to_string();
-        let (_, new) = started_label();
-        let old_label = format!("{STARTED_LABEL}={old}");
-        let new_label = format!("{STARTED_LABEL}={new}");
-        let old_id = docker(&["create", "--label", &old_label, "postgres:18"]).await;
-        let new_id = docker(&["create", "--label", &new_label, "postgres:18"]).await;
+        let (started, new) = started_label();
+        let own = format!("sekisho.test.leftover-{}", Uuid::new_v4().simple());
+        let kept = format!("{started}={new}");
+        let old_label = format!("{own}={old}");
+        let new_label = format!("{own}={new}");
+        let create = |label: String| {
+            let kept = kept.clone();
+            async move { docker(&["create", "--label", &kept, "--label", &label, "postgres:18"]).await }
+        };
+        let old_id = create(old_label).await;
+        let new_id = create(new_label).await;
 
-        let removed = remove_leftovers().await;
+        let removed = remove_stale(&own).await;
 
         let left = |id: String| async move {
             docker(&[
