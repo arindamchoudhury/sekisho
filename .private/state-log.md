@@ -1444,3 +1444,24 @@ needed.
 - **Plan 6 Task 14 done (2026-12-28):** pushed as `272bdf4` with the nextest
   branch merged (D388). The push's run passed; e2e `alerts` 2 of 2 on its first
   run, 8 m 22 s in all.
+- **`tool_mcp` split over GitHub's machines (2026-12-28, D389):** the owner
+  asked to run its coding tools two at a time. On one stack they would disturb
+  each other (one Sekisho session per keyring, one file of opened addresses,
+  port 19876 for both OpenCode and Kilo CLI, the mock's `revokeAll` and
+  `looseClients`), so the owner chose separate GitHub machines, each with its
+  own stack; the four parts are our call. They hold each of the 99 tests once (checked with `--list`).
+  On GitHub (run 52321906769, `04ffaac`) all 99 passed in 20 min 42 s; the
+  tests alone took 15.2 min for Codex, 12.7 for Pi, Copilot CLI and Qwen
+  Code, 10.5 for OpenCode and Kilo CLI and 8.9 for Claude Code and Gemini
+  CLI, so one machine would need about 47 min plus 5 to prepare.
+  Qwen Code's sign-in typed on fixed
+  delays; now each key waits for the text it answers (`QWEN_SIGN_IN`). In its
+  recorded session "Type your message" came after 6.6 s and sign-in ended at
+  31.5 s, and the session stayed open for more than 30 s after. Local stack on
+  Windows: the sign-in test took 103 s, now 23-27 s. With `tools-desk` held to
+  half a CPU the old issuer check failed 2 of 2 and the new passed 3 of 3, but
+  two of those took 135 s, probably a missed Ctrl+C, which is now repeated.
+  After that all three Qwen sign-in tests passed, at full speed (25-29 s, one
+  run each) and with half a CPU (45-72 s, 4 runs of 4). Three Opus reviewers
+  and a judge then found nothing Critical or Important; the Minor findings
+  that held are fixed. Copilot CLI's sign-in still waits a fixed 25 s.

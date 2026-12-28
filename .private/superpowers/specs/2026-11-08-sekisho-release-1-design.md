@@ -3407,7 +3407,7 @@ principals.
   and tested. **Details (our calls):** the
   end-to-end suites run when the workflow is started and names them, since a
   full pass takes hours and a task needs only the suites it changes; `all` is
-  split over four machines; only GitHub's own actions, for the checkout
+  split over seven machines (D389); only GitHub's own actions, for the checkout
   and the cache, pinned by commit; read access to the code and no secret; not for a push of working
   notes alone. Provenance for release builds comes with those builds (plan 8).
 - **Faster test runs (decided, 2026-12-27; D387).** The tests share one
@@ -3437,6 +3437,17 @@ principals.
   hide races. Each test is then a process of its own, so a test can't count
   on being the only one that touches what test runs share, such as the label
   that marks leftover containers.
+- **The coding tools' tests on machines of their own (decided, 2026-12-28;
+  D389).** `tool_mcp` (99 tests, 69-84 minutes in WSL2) is split by coding
+  tool over GitHub's machines, each with its own stack. Two tools at a time
+  on one stack was the first idea and is not done: the tests share one desk
+  container with one Sekisho session in its keyring and one file of opened
+  addresses, OpenCode and Kilo CLI both need port 19876, and the mock's
+  `revokeAll` and `looseClients` reach every test. **Details (our calls):**
+  four parts: Codex, alone since two of its tests each wait at least 330 s;
+  Claude Code and Gemini CLI; OpenCode and Kilo CLI; and all that the other
+  parts don't name, so a new tool or test always runs. Within a part tests
+  still run one at a time, and `make e2e` runs them all in turn.
 - **No existence oracle (our call).** A request under `/env/<name>/` gets the
   same answer before sign-in whether or not the environment exists.
   Otherwise agentgateway would answer an unmatched path with 404 and a
@@ -4591,6 +4602,8 @@ real install yet:
   5 and 13).
 - The checks run on GitHub Actions for each push; the builds and the full
   test run happen there, not in WSL2 (the owner, 2026-12-27; D386, section 10).
+  The coding tools' MCP tests are split over machines, by tool (the owner,
+  2026-12-28; D389, section 10).
 - The tests share one PostgreSQL server for a run, and nothing is compiled
   twice (the owner, 2026-12-27; D387, section 10).
 
@@ -4603,6 +4616,8 @@ real install yet:
   per test, copied from a migrated template.
 - `make test` uses cargo-nextest when it is installed and `cargo test`
   otherwise, as on GitHub Actions (2026-12-28; D388, section 10).
+- How many machines `tool_mcp` takes and which coding tools share one
+  (2026-12-28; D389, section 10).
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section
   13): Antigravity's gateway mode through `sekisho run`, its MCP servers
   through the local bridge, its app's models left to enforced settings; Kiro

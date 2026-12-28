@@ -32,7 +32,7 @@ history entries there, never here, and update "Current state" below in place.
   and e2e suites when started with `suites` = `audit people` (or `all`). Claude
   starts those with `gh workflow run ci.yml -f suites="..."` (the user gave
   the `gh` token Actions: Read and write, 2026-12-27; it works).
-- **Decisions:** D1–D388, audit 388/388 (2026-12-28; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
+- **Decisions:** D1–D389, audit 389/389 (2026-12-28; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
   The Hacker News sweep's questions 1–7 are all decided. No issues or
   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
   AI-written ones), so the drafts in `.private/research/` stay unposted;
@@ -51,10 +51,9 @@ history entries there, never here, and update "Current state" below in place.
     plan 6b).
   - The gateway agent speaks plain HTTP only and refuses `https://` server
     URLs (raise for plan 8).
-  - Fail now and then when WSL2 is loaded (10–32), pass on a quiet machine
+  - Fails now and then when WSL2 is loaded (10–32), passes on a quiet machine
     (2026-12-27): `tool_mcp`'s `kilo_cli::connects_a_server_mid_session`
-    (one hook passed the gateway's 2 s limit) and
-    `qwen_code::records_the_issuer_check` (it types on fixed delays).
+    (one hook passed the gateway's 2 s limit).
   - Flaky under a loaded full run: `sign_in_checks_the_verifier_and_the_nonce`
     (`sekisho-auth`) timed out at Dex once (2026-11); four others were fixed
     2026-12-26. The

@@ -17,6 +17,9 @@ LOGS := target/check
 KEEP ?=
 # The suites `make e2e-suites` runs: files of crates/sekisho-e2e/tests.
 SUITES ?=
+# Which of their tests, by parts of their names, or `--skip` and a part: what
+# cargo test takes after `--`. All of them when empty.
+TESTS ?=
 # `make test` runs the tests with cargo-nextest when it is installed, and with
 # `cargo test` when it isn't or with NEXTEST=no.
 NEXTEST ?= $(shell cargo nextest --version > /dev/null 2>&1 && echo yes || echo no)
@@ -103,7 +106,7 @@ help:
 	echo 'make images     the release image, the end-to-end image and the coding tools image'
 	echo 'make e2e-images only the end-to-end and coding tools images'
 	echo 'make e2e        the end-to-end suite once, the scale test, then SIGTERM (KEEP=1 keeps the stack)'
-	echo 'make e2e-suites SUITES="audit people"   only those end-to-end suites, on a fresh stack'
+	echo 'make e2e-suites SUITES="audit people"   only those end-to-end suites, on a fresh stack (TESTS="codex": only tests so named)'
 	echo 'make e2e-down   remove the end-to-end stack and its volumes'
 	echo "Logs: $(LOGS)/"
 
@@ -268,7 +271,7 @@ e2e-suites:
 	# The scale test holds 1,000 streams open.
 	ulimit -S -n 4096
 	tests e2e-suites '' cargo test -p sekisho-e2e --locked --no-fail-fast \
-	  "$${names[@]}" -- --ignored --test-threads=1
+	  "$${names[@]}" -- --ignored --test-threads=1 $(TESTS)
 	$(SIGTERM)
 
 e2e-down:

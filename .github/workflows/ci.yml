@@ -164,8 +164,11 @@ jobs:
       - *trim
       - *save
 
-  # Which suites share a machine and its stack. "all" is split in four, so that
-  # the two long ones and the scale test, which must run last, have their own.
+  # Which suites share a machine and its stack. "all" gives the long ones and
+  # the scale test, which must run last, machines of their own. tool_mcp is
+  # split by coding tool: on one stack two tools would share a sign-in, a
+  # browser and ports. The last part skips what the others name, so a new tool
+  # or test runs there and none is left out.
   e2e-plan:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -186,8 +189,17 @@ jobs:
               | grep -vxE 'tool_mcp|mcp|delivery|scale' | paste -sd ' ')
             groups=$(jq -cn --arg rest "$rest" '["tool_mcp", "mcp delivery", $rest, "scale"]')
           else
-            groups=$(jq -cn --arg one "$SUITES" '[$one]')
+            # tool_mcp has machines of its own; the others named share one.
+            groups=$(jq -cn --arg named "$SUITES" '($named | split(" ") | unique) as $all
+              | [($all[] | select(. == "tool_mcp")),
+                 ($all - ["tool_mcp"] | select(length > 0) | join(" "))]')
           fi
+          groups=$(jq -c '
+            ["codex", "claude_code gemini_cli", "opencode kilo_cli"] as $parts
+            | ($parts | join(" ") | split(" ") | map("--skip " + .) | join(" ")) as $others
+            | map(if . == "tool_mcp"
+                then {suites: ., tests: ($parts + [$others])[]}
+                else {suites: ., tests: ""} end)' <<< "$groups")
           echo "groups=$groups" | tee -a "$GITHUB_OUTPUT"
 
   e2e:
@@ -197,9 +209,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suites: ${{ fromJSON(needs.e2e-plan.outputs.groups) }}
+        include: ${{ fromJSON(needs.e2e-plan.outputs.groups) }}
     env:
       SUITES: ${{ matrix.suites }}
+      TESTS: ${{ matrix.tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,7 +235,7 @@ jobs:
       - run: make e2e-images E2E_IMAGE="$E2E_IMAGE"
         env:
           E2E_IMAGE: ${{ steps.e2e-image.outputs.cache-hit == 'true' && 'target/e2e-image/image.tar' || '' }}
-      - run: make e2e-suites SUITES="$SUITES"
+      - run: make e2e-suites SUITES="$SUITES" TESTS="$TESTS"
       - name: What failed
         if: failure()
         run: |
