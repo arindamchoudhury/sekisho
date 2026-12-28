@@ -1479,19 +1479,22 @@ migrations **(our call** on the libraries).
     with a 24-hour overlap when it is rotated; written to a PostgreSQL
     outbox in the transaction of the charge or quarantine that caused it;
     retried with backoff and jitter for about 24 hours; a redirect is a
-    failure, 410 disables the endpoint, `Retry-After` is honoured; a
-    delivery log without bodies; test and redeliver; sent only through
-    `sekisho-outbound` over `https://`, to private hosts only when an
-    admin allows it;
-  - **formats and repeats (our call, D363):** each endpoint has a
-    `format`, `standard` or `chat` (a body with a top-level `text` that
-    Slack's and Teams' workflow webhooks read); one alert per budget,
-    window and threshold, with a severity; a per-person budget's alert
-    names the person in a chat body only when the endpoint opts in;
+    failure, 410 disables the endpoint, `Retry-After` is honoured up to 8
+    hours; a delivery log without bodies, kept as long as usage records;
+    test and redeliver; a disabled endpoint gets nothing, and nothing old
+    when it is enabled again; sent only through `sekisho-outbound`, always
+    over `https://`, to private hosts only when an admin allows it;
+  - **formats and repeats (our call, D363; `teams` added 2026-12-28):**
+    each endpoint has a `format`: `standard`; `chat`, a body with `text`
+    alone, for Slack, Mattermost and Google Chat; or `teams`, an Adaptive
+    Card, the body Microsoft documents for Teams' workflow webhooks. One
+    alert per budget, window and threshold, with a severity; a per-person
+    budget's alert names the person, in any format, only when the endpoint
+    opts in;
   - alerts are recorded in the audit log and shown next to the budget.
 
   Sekisho doesn't send email in release 1 (section 5). A chat tool's
-  incoming webhook takes the alerts through the `chat` format (D363); it
+  webhook takes the alerts through the `chat` or `teams` format (D363); it
   could not take the signed JSON body as it was, which this text used to
   say.
 - **Thresholds and alerts are built in plan 6, display currency and
@@ -3480,8 +3483,10 @@ principals.
   does.
 - Alert webhooks are signed (section 9.6), carry no prompt or response
   content, and go only to URLs an admin entered. Like CIMD fetches, they
-  refuse private, link-local and loopback addresses unless an admin allows
-  that host **(our call)**.
+  refuse private and loopback addresses unless an admin allows that host,
+  and link-local, metadata, multicast, broadcast and Teredo ones always; an
+  IPv4 address inside a NAT64 or 6to4 one is judged as itself **(our call;
+  ranges added 2026-12-28)**. The same check guards every destination.
 - The unmanaged config report (section 9.10) never leaves the developer's
   machine.
 
@@ -4634,9 +4639,10 @@ real install yet:
   the admin who made them and are named when refused on another API route
   (D383); alert
   webhooks follow Standard Webhooks with a secret per endpoint, an
-  outbox and about 24 hours of retries (D362); a `chat` format, one alert
-  per budget, window and threshold, and persons named only by opt-in
-  (D363); one `model_calls` row per request, charged once (D364), an
+  outbox and about 24 hours of retries (D362); a `chat` and a `teams`
+  format, one alert per budget, window and threshold, and persons named
+  only by opt-in (D363); one `model_calls` row per request, charged once
+  (D364), an
   answer charged by the replica that relays it, another one charging an
   incomplete report only when that replica is gone, and unpriced calls
   recorded without a cost (D371); an MCP

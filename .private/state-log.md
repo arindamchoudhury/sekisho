@@ -1408,3 +1408,10 @@ needed.
   suites took 7 m 47 s including compiling the test programs, 77 GB stayed
   free. Claude started it with `gh workflow run`, so the token's Actions
   permission works.
+- **Plan 6 Task 14's text reviewed (2026-12-28):** three Opus reviewers and a
+  judge against `fa87375`: 0 Critical, 13 Important, 18 Minor upheld. The
+  task's text is replaced, and Tasks 15 and 17, design 9.6, the security
+  section and section 14, D362 and D363 match. New: a queue apart from the
+  attempt log, a lease on the endpoint, a `teams` format, a class for each
+  address range, and budget alerts recorded and shown (Task 15). Nothing is
+  built or committed.

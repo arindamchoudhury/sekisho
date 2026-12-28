@@ -100,7 +100,7 @@ Regulation 1103/97. Details and clause ids are in the research notes.
 | Browsing and export | No API (EE: offset cursor over Langfuse) | Offset plus `COUNT`; scheduled JSONL exports with an ID keyset | ASVS 16.2.4: machine-parseable; RFC 4180; OWASP CSV injection | Keyset cursors on `(occurred_at, id)` with a commit watermark; NDJSON and CSV streamed, formula cells guarded; OTel names with `schema_version`; an OCSF 1.10 mapping documented, no CEF or ECS (D357, D361) |
 | Reading the log | — | — | PCI 10.2.1.3, 10.2.1.6; CNIL 2021-122 | Admin reads of others' records, exports with SHA-256, replica starts, log-level, retention and legal-hold changes are recorded (D360) |
 | Retention | Loki per stream | 90 days by default, deleted in batches | CIS 8.10 ≥ 90 d; PCI 10.5.1 12 months; GDPR 5(1)(e) | Three classes, monthly partitions dropped whole, a legal hold; offboarding never deletes records (D351) |
-| Webhooks | None | None (its "webhooks" are MCP filters); its safe client honours `HTTPS_PROXY` unchecked | Standard Webhooks 1.0.0: per-endpoint secrets, retries over days, 410 disables; OWASP SSRF | Standard Webhooks `v1`, a secret per endpoint with rotation, an outbox, about 24 h of retries, `sekisho-outbound` only (D362); a `chat` format (D363) |
+| Webhooks | None | None (its "webhooks" are MCP filters); its safe client honours `HTTPS_PROXY` unchecked | Standard Webhooks 1.0.0: per-endpoint secrets, retries over days, 410 disables; OWASP SSRF | Standard Webhooks `v1`, a secret per endpoint with rotation, an outbox, about 24 h of retries, `sekisho-outbound` only (D362); a `chat` and a `teams` format (D363) |
 | Sessions | Console sessions bounded; CLI and tool sessions slide forever | Local sessions 7 days fixed | SP 800-63B-4 §2.1.3 (AAL1 ≤ 30 d), ASVS 7.3.2, 10.4.8 | Absolute 7 days by default, fixed at sign-in, for every session including MCP clients' and `--as` (D353, D366) |
 | Log level | Fixed INFO | `LevelVar` and `--debug` | — | `SEKISHO_LOG` at start and an admin setting at run time, audited (D354) |
 
@@ -128,8 +128,8 @@ and `decisions.tsv` when this plan was written.
 | D359 | Every authentication and authorization refusal is recorded with a closed reason code (the codes the API and hooks return); identical refusals (actor, reason, credential, address, route; the actor added 2026-12-22, and an IPv6 address counted as its /64; for `account.*`, the target too, D376) within 60 s on one replica collapse into one row with a count, first and last time. `audit.viewed` is the one success that does too, keyed by its filter (2026-12-26) |
 | D360 | The log of the log: admin reads of others' records (`audit.viewed`), exports (`audit.exported`, with the file's SHA-256), replica starts (`audit.started`), and changes to the log level, retention and legal hold are recorded. No hash chain in release 1 (later). It also said "no auditor role": D382 replaces that |
 | D361 | `GET /api/v1/audit/events` and `/api/v1/audit/calls` page by an opaque cursor bound to its filter, default 100 and at most 1,000 a page, in two orders: browsing, newest first by `(occurred_at, id)`; and pulling (`order=recorded`, for a SIEM), oldest first by `(recorded_at, id)`, serving only rows recorded more than 5 s ago and before any transaction still writing to the audit began, so a late commit isn't skipped (amended 2026-12-26, which also drops a search limit of 2 hours: a row can be written a day late). `from` and `to` bound `recorded_at` in a pull and an export; the same routes stream NDJSON or CSV exports of at most 31 days, cells starting `=`, `+`, `-`, `@`, tab, CR or LF prefixed with `'` unless they are a whole number. People read only their own records, those that target them included (D375) |
-| D362 | Alert webhooks follow Standard Webhooks: `webhook-id`, `webhook-timestamp`, `webhook-signature` `v1` HMAC-SHA256 with a 32-byte `whsec_` secret per endpoint and a 24-hour overlap on rotation (replaces the per-install secret); a PostgreSQL outbox written in the event's transaction; backoff with jitter for about 24 hours (replaces "up to an hour"); 3xx is a failure, 410 disables, `Retry-After` honoured; a delivery log without bodies; test and redeliver; sent only through `sekisho-outbound` over `https://`, private hosts only when an admin allows |
-| D363 | Each endpoint has a `format`: `standard` or `chat` (a body with a top-level `text`). Corrects 9.6's claim that a chat tool's incoming webhook can take the alerts as they were. One alert per budget, window and threshold, with a severity; a per-person budget alert names the person in a chat body only when the endpoint opts in |
+| D362 | Alert webhooks follow Standard Webhooks: `webhook-id`, `webhook-timestamp`, `webhook-signature` `v1` HMAC-SHA256 with a 32-byte `whsec_` secret per endpoint and a 24-hour overlap on rotation (replaces the per-install secret); a PostgreSQL outbox written in the event's transaction; backoff with jitter for about 24 hours (replaces "up to an hour"); 3xx is a failure, 410 disables, `Retry-After` honoured up to 8 hours; a delivery log without bodies, kept as long as usage records (D351); test and redeliver; disabling an endpoint cancels what waits; sent only through `sekisho-outbound`, always over `https://`, private hosts only when an admin allows. The address check learns more ranges, for every destination it guards (details amended 2026-12-28, Task 14's review) |
+| D363 | Each endpoint has a `format`: `standard`, `chat` (`{"text"}` alone: Slack, Mattermost, Google Chat) or `teams` (an Adaptive Card, which is what Teams' workflow webhooks document; added 2026-12-28). Corrects 9.6's claim that a chat tool's incoming webhook can take the alerts as they were. One alert per budget, window and threshold, with a severity; a per-person budget alert names the person, in any format, only when the endpoint opts in |
 | D364 | Each model call is one `model_calls` row written by the charger, unique on its request ID: the row and the budget charges commit together and a repeated charge changes nothing (fixes the double count of `budgets.rs` `charge`). It keeps input, output, cache-read and cache-write counts and spend apart (null when the provider gives none), the coding tool, version, session, the raw User-Agent (256 characters), the credential's ID and the environment's labels as they were; `spend_daily` keeps the daily totals |
 | D365 | An MCP tool call's record keeps the HTTP status the server gave, its JSON-RPC error code and `isError` apart from what the client saw, and its outcome follows OTel's MCP rule; an agent call is recorded once, by `admit` (D106), its status added when it ends |
 | D366 | How the absolute lifetime is built: `sessions.absolute_expires_at`, existing sessions get `created_at` + 7 days at the upgrade (some end at once, the docs say so); the hooks check it on every request; a session reaching it is recorded as `session.ended` with `absolute_limit`. After Task 11's judged text review (our call, 2026-12-26): it is the session's only end, since with a maximum of 30 days it is also D353's idle limit; a task of its own ends sessions every minute, so running streams and calls are cut within about a minute; `expires_in` is capped with `exp`; the limit is set in whole hours; Dex's `absoluteLifetime` and `validIfNotUsedFor` stay unset, since a value there would also stop people's keys and delete their connected accounts |
@@ -186,7 +186,10 @@ Values from the design, and rules for this plan. Every task includes them.
 - **From 2026-12-27 the full run is GitHub Actions', not WSL2's** (the
   owner, D386): quick tests on Windows, then commit and push at the owner's
   yes, then `gh workflow run ci.yml -f suites="..."` for the e2e suites the
-  task changes. Where Tasks 14 to 17 say WSL2, read this. Until then:
+  task changes. Where Tasks 14 to 17 say WSL2, read this. Where one of them
+  runs an e2e suite before its commit, the order is: quick tests, docs,
+  review, commit at the owner's yes, the owner's push, the push's run, then
+  the suites, once. Until then:
 - **Test first. Test in WSL2** (the owner's rule): `rsync` the checkout to
   `~/sekisho`, run there (`docs/testing-on-wsl.md`; `DOCKER_CONFIG` set to
   a directory holding `{}`). Before each commit, `cargo test -p <crate>`
@@ -247,8 +250,10 @@ task named owns each test.
 4. **A webhook receiver that redirects, hangs, answers 410 or resolves to
    a private or metadata address,** or an admin rotates its secret
    mid-retry. Redirects fail, 410 disables, private addresses are refused
-   unless allowed, both signatures are sent during the overlap, and the
-   `webhook-id` stays the same across retries (Task 14).
+   unless allowed, both signatures are sent during the overlap, each attempt
+   is signed with its own time, and the `webhook-id` stays the same across
+   retries. A receiver that hangs delays no other; an endpoint deleted or
+   disabled during a charge doesn't fail the charge (Task 14).
 5. **A session at its absolute end in the middle of work:** a refresh, an
    MCP client's refresh, a `--as` exchange and a gateway request with a
    token issued before the end all stop at the end, a stream or call
@@ -277,9 +282,9 @@ task named owns each test.
 | `crates/sekisho-server/src/{main,app}.rs`, `src/log.rs` (new) | Log level, partition and retention loops, receiver wiring |
 | `crates/sekisho-server/src/api/{audit,audit_settings,webhooks}.rs` (new), every admin write route | Routes, admin-change records |
 | `crates/sekisho-{core,store}/src/audit_keys.rs`, `crates/sekisho-server/src/api/audit_keys.rs` (new) | Audit keys: the token, the table, the admin routes (Task 13b) |
-| `crates/sekisho-server/src/alerts/{mod,deliver}.rs` (new) | Alert events and webhook delivery |
+| `crates/sekisho-server/src/alerts/{mod,deliver,sign}.rs` (new) | The three bodies, webhook delivery and signatures |
 | `crates/sekisho-server/src/otlp/{mod,grpc,http}.rs` (new), `crates/sekisho-proto/` | The receiver and the vendored OTLP protos |
-| `crates/sekisho-testkit/src/{lib,leftovers,main}.rs` | PostgreSQL 18, the TimescaleDB store, a webhook receiver in the mock |
+| `crates/sekisho-testkit/src/{lib,leftovers,main}.rs`, `src/webhooks.rs` (new) | PostgreSQL 18, the TimescaleDB store, a webhook receiver for the server's tests and the mock |
 | `crates/sekisho-e2e/tests/{audit,alerts,traces,people}.rs` | End-to-end tests |
 | `docs/audit.md` (new), `docs/alerts.md` (new), `docs/{api,running,gateway,people-and-sign-in,budgets-and-spend,mcp,a2a-agents,agents,catalogs,testing-on-*,README}.md` | Public pages |
 
@@ -3188,92 +3193,315 @@ key pulled every record once, a revoked key and a person's token were refused.
 
 ### Task 14: Webhooks (D362, D363)
 
-**Found while writing this plan (2026-12-21):**
-`crates/sekisho-store/src/address.rs` `classify` (`:247`) refuses
-metadata, unspecified and link-local addresses and treats loopback,
-RFC 1918, 100.64.0.0/10 and fc00::/7 as private. It does not cover
-0.0.0.0/8 beyond `0.0.0.0`, 192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4,
-255.255.255.255, multicast, NAT64 `64:ff9b::/96` or 6to4 `2002::/16`
-(an IPv4 address inside them is not checked as one). Webhooks are the
-first destination an admin types that Sekisho calls on its own, so this
-task closes those.
+**Text reviewed 2026-12-28** by three reviewers and a judge:
+`.superpowers/sdd/2026-12-21-plan-6-audit-and-alerts/task-14-text-review-judge.md`
+has the reasons. Two commits: the address ranges, which change five
+features that exist, then the webhooks.
+
+#### Part A: the address ranges
+
+`crates/sekisho-store/src/address.rs` `classify` guards every destination
+Sekisho checks: providers, MCP servers, catalog sources, registries, agent
+cards and now webhooks. It treats these as public today:
+
+- **Never,** even with `allow_private_network`: 0.0.0.0/8, 224.0.0.0/4,
+  ff00::/8, 255.255.255.255, Teredo 2001::/32, and as metadata
+  `fd20:ce::254` (Google) and `fd00:ec2::23` (AWS EKS Pod Identity).
+- **Private:** 192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4 but its last
+  address (Google Cloud allows all three as private subnets), fec0::/10,
+  and 64:ff9b:1::/48 unless its last 32 bits are an address that is Never.
+- **The class of the IPv4 address inside:** 64:ff9b::/96, 2002::/16, and
+  ::/96 after `::` and `::1`.
+- Unchanged: everything else, the documentation ranges among it.
+
+Only `classify` unwraps an address. `as_ipv4_if_mapped` stays as it is: the
+connection goes to the address the lookup gave, which on an IPv6-only
+network is the NAT64 one.
+
+**Files:** `crates/sekisho-store/src/address.rs`. **Docs:**
+`docs/running.md` (the paragraph on what Sekisho reaches),
+`docs/providers-and-models.md`, `docs/catalogs.md`, `docs/mcp.md`: the
+ranges, once in `docs/running.md` and linked from the others; that after an
+upgrade a host in a range that is now private needs
+`allow_private_network`.
+
+- [ ] **Step 1: Write the failing test:** rows in `addresses_are_classified`
+  (the module's own; its row for `fec0::1` becomes Private) for
+  the first and last address of each range and the neighbours outside it;
+  a public, a private, a loopback and a metadata IPv4 inside `64:ff9b::`,
+  `2002:` and `::`; `resolve_checked` answers `64:ff9b::cb00:710a`
+  unchanged. Run: FAIL.
+- [ ] **Step 2: Implement; docs.** `cargo test -p` for `sekisho-store`,
+  `-outbound`, `-mcp` and `-server` pass. Review, ask, then commit
+  `fix(address): judge more private, relay and metadata ranges (D362)`.
+
+#### Part B: the webhooks
 
 **Files:**
 - Create: `crates/sekisho-store/migrations/0032_webhooks_and_alerts.sql`,
   `crates/sekisho-store/src/webhooks.rs`,
   `crates/sekisho-server/src/alerts/{mod,deliver,sign}.rs`,
-  `crates/sekisho-server/src/api/webhooks.rs`
-- Modify: `crates/sekisho-store/src/address.rs` (the ranges above;
-  NAT64 and 6to4 judged by their embedded IPv4),
-  `crates/sekisho-outbound/src/lib.rs` (callers may pass a deadline under
-  30 s), `crates/sekisho-server/src/app.rs` (the delivery loop),
-  `crates/sekisho-testkit/src/main.rs` (a webhook receiver in the mock:
-  records requests; answers by path with 200, 302, 410, 429 with
-  `Retry-After`, 500, or hangs)
-- Test: `crates/sekisho-server/tests/{webhooks,webhook_sign}.rs`,
-  `crates/sekisho-store/tests/address.rs`, e2e `alerts` (new)
-- Docs: `docs/alerts.md` (new: endpoints, the `standard` and `chat`
-  formats, verifying a signature with the Standard Webhooks libraries,
-  rotation, retries, 410, the delivery log, private receivers; linked
-  from `docs/README.md`), `docs/api.md`
+  `crates/sekisho-server/src/api/webhooks.rs`,
+  `crates/sekisho-testkit/src/webhooks.rs`
+- Modify: `crates/sekisho-core/src/audit.rs` (`EVENTS`),
+  `crates/sekisho-store/src/lib.rs`, `src/audit/change.rs`
+  (`WebhookRecord`), `src/audit/retention.rs`, `src/environments.rs`
+  (`delete_environment`), `crates/sekisho-server/src/{lib,app,main}.rs`,
+  `src/api/{mod,audited}.rs`, `crates/sekisho-testkit/src/{lib,main}.rs`.
+  **Not** `sekisho-outbound`, and no new crate
+- Test: `crates/sekisho-store/tests/{webhooks,admin_changes,retention}.rs`,
+  `crates/sekisho-server/tests/webhooks.rs`, unit tests in
+  `alerts/{sign,deliver,mod}.rs`, `crates/sekisho-e2e/tests/alerts.rs` (new)
+- Docs: `docs/alerts.md` (new), and the pages in Step 6
 
-**Interfaces:**
-- Migration `0032`: `webhook_endpoints (id uuid, name, url_sealed bytea,
-  url_host text, secret_sealed bytea, previous_secret_sealed bytea,
-  previous_secret_until timestamptz, format text CHECK (format in
-  ('standard','chat')), events text[], environment_id uuid NULL,
-  include_person_names bool DEFAULT false, allow_private bool DEFAULT
-  false, disabled_at, disabled_reason, created_at, created_by)`;
-  `webhook_outbox (id uuid, event_type, payload jsonb, created_at)`;
-  `webhook_deliveries (id uuid, endpoint_id, outbox_id, webhook_id text,
-  attempt smallint, next_attempt_at, status smallint NULL, error text
-  NULL, duration_ms, delivered_at)`, unique `(endpoint_id, outbox_id)`
-  per delivery chain; `alter table budgets add column thresholds
-  smallint[] NOT NULL DEFAULT '{50,80,100}'` (each 1–100, sorted);
-  `alerts_sent (budget_id, window_start, threshold, sent_at, primary key
-  the first three)`. URLs and secrets are sealed with the install's
-  `SecretBox`, as provider keys are; `url_host` is kept for display.
-- Routes (admin only): `GET/POST /api/v1/webhooks`, `GET/PATCH/DELETE
-  /api/v1/webhooks/{id}`, `POST /api/v1/webhooks/{id}/rotate-secret`
-  (the new secret shown once; the old one signs too for 24 h), `POST
-  /api/v1/webhooks/{id}/test` (`webhook.test`), `GET
-  /api/v1/webhooks/{id}/deliveries`, `POST
-  /api/v1/webhooks/{id}/deliveries/{delivery}/redeliver`. Each write is
-  an admin record (Task 9's rule); the URL's host only, never its path or
-  query, is recorded.
-- `sign(secrets: &[&[u8]], id: &str, ts: i64, body: &[u8]) -> String`:
-  `v1,<base64(HMAC-SHA256(secret, "{id}.{ts}.{body}"))>`, one per secret,
-  space-separated. Secrets are `whsec_` + base64 of 32 random bytes.
-- Body, `standard`: `{ "type": …, "timestamp": …, "data": {…} }`;
-  `chat`: `{ "text": "<one line>" }` plus the same `type` and `data`
-  (D363; Slack and Teams workflow webhooks read `text`; whether each
-  ignores the other keys is checked in Step 4 against their docs and
-  noted in `docs/alerts.md`).
-- Delivery: one replica at a time per row (`FOR UPDATE SKIP LOCKED`),
-  `https://` only unless `allow_private`; `sekisho-outbound` with a 15 s
-  deadline, no redirects; the schedule 0, 5 s, 5 min, 30 min, 2 h, 5 h,
-  8 h, 8 h with ±10 % jitter (about 24 h); 2xx is delivered; 3xx and
-  other 4xx and 5xx retry; 410 disables the endpoint
-  (`webhook.disabled`, recorded); `Retry-After` on 429 and 503 is
-  honoured up to the next scheduled attempt's double; `webhook-id` is the
-  outbox row's ID on every attempt; the log keeps status, duration and a
-  one-line error, never a body.
+**The store**
+- Migration `0032`:
+  - `webhook_endpoints`: `id`, `name`, `url_sealed bytea`, `url_host text`,
+    `secret_sealed bytea`, `previous_secret_sealed bytea null`,
+    `previous_secret_until timestamptz null`, `format text` (check:
+    `standard`, `chat`, `teams`; default `standard`), `events text[] not
+    null default '{}'`, `environment_id uuid null references environments
+    on delete cascade` (null is the whole install, so never `set null`),
+    `include_person_names` and `allow_private_network` (both false by
+    default), `disabled_at null`, `disabled_reason null` (check: `admin`,
+    `gone`; set with `disabled_at` or not at all), `claimed_until
+    timestamptz null`, `created_at`, `created_by uuid not null references
+    users`.
+  - `webhook_outbox`: `id`, `event_type`, `data jsonb`, `person_name text
+    null`, `occurred_at`. No name of a person is ever in `data`.
+  - `webhook_deliveries`, the queue: `id`, `endpoint_id` and `outbox_id`
+    (both cascade; unique together), `state` (check: `pending`,
+    `delivered`, `failed`, `cancelled`), `attempts smallint not null default
+    0`, `next_attempt_at null`, `created_at`, `finished_at null`; a check
+    that `next_attempt_at` is set exactly when pending. Indexes:
+    `(endpoint_id, next_attempt_at) where state = 'pending'`,
+    `(endpoint_id, id desc)`, `(outbox_id)`.
+  - `webhook_attempts`, the log: `id`, `delivery_id` (cascade, indexed),
+    `started_at`, `status smallint null`, `error text null`, `duration_ms`.
+    Never a body.
+  - For Task 15: `budgets.thresholds smallint[] not null default
+    '{50,80,100}'` with a check that each is 1 to 100 and none is null; and
+    `alerts_sent (budget_id references budgets on delete cascade,
+    window_start, threshold, sent_at)`, primary key the first three. It is
+    kept as long as `spend` is.
+  - Code makes the IDs of the last three webhook tables with
+    `Uuid::now_v7()`. URLs and secrets are sealed with the `SecretBox`, as
+    provider keys are; `url_host` has the port when the URL gives one.
+- `EventType`, a closed enum: `budget.threshold_crossed`,
+  `budget.exhausted`, `catalog.entry_quarantined`,
+  `catalog.entry_quarantine_lifted`, `audit.write_failed`, `webhook.test`.
+  `events` takes the first five; another value is a 422 on `events`.
+- `enqueue(conn, &Alert { event_type, data, person_name, environments: &[Uuid],
+  occurred_at })` is the only writer of alerts, and runs in the event's
+  transaction. It selects, `order by id for share`, the endpoints that
+  aren't disabled, whose `events` are empty or have the type, and whose
+  `environment_id` is null or among `environments`; with none it writes
+  nothing. `for share` makes it wait for an endpoint being deleted or
+  disabled and look again, so neither fails a charge nor leaves a delivery
+  behind. Locks are taken in this order everywhere: environment, budget or
+  entry, then endpoints, then deliveries.
+- `enqueue_test(endpoint)`: an outbox row and one delivery, for that
+  endpoint alone, whatever its `events`.
+- `claim_delivery(now)`, one short transaction, on the pattern of
+  `claim_due_source`: the enabled endpoint without a live lease whose due
+  delivery is the oldest, `for update … skip locked`; `claimed_until = now +
+  60 s`; its oldest due delivery, with `attempts + 1`. If that one already
+  had 8 attempts (a crash lost the last result) it becomes `failed` instead.
+  No transaction or connection is held while sending.
+- `finish_attempt(claim, result, now)`, one transaction: gives the lease up
+  `where claimed_until` is still the claim's, and if it isn't writes nothing
+  but a debug line; adds the attempt's row; changes the delivery only if it
+  is still pending with the same `attempts`, so an attempt that ends after a
+  redelivery was asked for, or after a pause, undoes neither.
+- **How a delivery ends:** `delivered` by a 2xx; `failed` after the eighth
+  attempt or by a 410; `cancelled` when its endpoint is disabled. After
+  `failed` the endpoint stays on.
+- **A 410** disables the endpoint (`gone`), if `url_sealed` is still what was
+  called; if the URL was replaced meanwhile it is a failure like another.
+  Disabling, by a 410 or an admin, cancels every pending delivery in the
+  same transaction. Enabling brings none back.
+- `delete_environment` deletes the environment's endpoints first and records
+  a `webhook.deleted` for each, reason `no_environment`, as for its keys.
+- `apply_retention` deletes outbox rows older than the usage days (D351)
+  with no pending delivery; deliveries and attempts go with them. Through
+  `deleting()`, so never under a legal hold. Not recorded: they are no audit
+  records.
 
-- [ ] **Step 1: Write the failing tests:** signatures match the Standard
-  Webhooks spec's published test vector; during rotation both
-  signatures are sent and after 24 h one; `a_redirect_is_a_failure`;
-  `410_disables`; `retry_after_is_honoured`; `the_webhook_id_is_stable_
-  across_retries`; `private_and_metadata_hosts_are_refused_unless_
-  allowed` (metadata never); the new address ranges, NAT64 and 6to4 with
-  a private IPv4 inside; `two_replicas_deliver_once`; `no_body_in_the_
-  delivery_log`; the URL's path and query appear in no audit row.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the tests and e2e `alerts` once (the test event
-  reaches the mock's receiver, signed). Check Slack's and Teams' current
-  docs on extra keys; write what they say in `docs/alerts.md`. PASS.
-- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(alerts): signed
-  webhooks with an outbox, retries and rotation (D362, D363)`.
+**The routes** (the `admin` router)
+- `POST /api/v1/webhooks`: `name` (`check_label`), `url`, `format`,
+  `events`, `environment` (a name or null), `include_person_names`,
+  `allow_private_network`. 201 with the endpoint and its `secret`.
+- `GET /api/v1/webhooks`, `GET`, `PATCH`, `DELETE /api/v1/webhooks/{id}`.
+  `PATCH` takes the same fields but `environment`, and `disabled` (`true` is
+  reason `admin`). Pending deliveries go to a new URL.
+- `POST …/{id}/rotate-secret`: the new `secret`. The old one signs too until
+  `previous_secret_until`, 24 h later; one from before it goes at once.
+- `POST …/{id}/test` and `POST …/{id}/deliveries/{delivery}/redeliver`: 202
+  with the delivery's ID; 409 for a disabled endpoint; 404 for another
+  endpoint's delivery. A redelivery is a fresh series: due now, `attempts`
+  0, the same `webhook-id`, the old attempts stay in the log. One that is
+  pending may be sent sooner this way.
+- `GET …/{id}/deliveries`, newest first, `limit` (50; at most 200) and
+  `before` (a delivery's ID): `id`, `webhook_id`, `event_type`,
+  `occurred_at`, `state`, `attempts`, `next_attempt_at`, `finished_at`, and
+  `log` with each attempt's `started_at`, `status`, `error`, `duration_ms`.
+- An endpoint's answer has these fields with `url_host` in place of `url`,
+  and `disabled_at`, `disabled_reason`, `previous_secret_until`,
+  `created_at`, `created_by` (the email). The URL is never answered back,
+  the secret only by `POST` and `rotate-secret`. The types that hold either
+  have a `Debug` that hides it; no error or log line quotes the URL.
+- **Checked when saved,** on `POST` and on a `PATCH` of `url` or
+  `allow_private_network`: the URL parses, is `https://`, has a host, no
+  user info and no fragment (a query is allowed: Teams' URLs have their
+  secret there); `resolve_checked` passes; `is_own_address` doesn't match.
+  Each send checks the last two again, with `OwnAddresses` resolved anew.
+- **`https://` always.** `allow_private_network` opens private and loopback
+  addresses, not plain HTTP. `http://` passes only where
+  `state.catalog().allow_plain_http` is on: tests and the `e2e` build. A
+  receiver with a private certificate authority works through the system's
+  certificate store.
+- **Audit:** `webhook.created`, `webhook.updated`, `webhook.deleted` and
+  `webhook.secret_rotated` join `EVENTS`; `webhook.disabled` is written by a
+  410 alone, by `system`, and moves to `Writer::By`. `WebhookRecord`:
+  `name`, `url_host`, `format`, `events`, `environment`,
+  `include_person_names`, `allow_private_network`, `disabled`. Details:
+  `url_replaced` whenever a URL is given, never compared; `secret_replaced`
+  for a rotation. In `AUDITED`, `/test` and `/redeliver` are
+  `Nothing("sends a message; the endpoint's delivery log has it")`.
+
+**The bodies and the signature**
+- `standard`: `{"type", "timestamp", "data"}`; `timestamp` is
+  `occurred_at`, RFC 3339. `chat`: `{"text": "<line>"}` and nothing else.
+  `teams`:
+  `{"type":"message","attachments":[{"contentType":"application/vnd.microsoft.card.adaptive","contentUrl":null,"content":{"$schema":"http://adaptivecards.io/schemas/adaptive-card.json","type":"AdaptiveCard","version":"1.2","body":[{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"<line>"}]}]}}]}`.
+  A `TextRun` has no Markdown.
+- The line is one line: control characters become spaces. In `chat`, one
+  function that every line passes escapes `&`, `<` and `>`, so a name can't
+  call a channel or disguise a link.
+- The body is made at each attempt. A person's name is added, in every
+  format, only with `include_person_names`: `data.person` in `standard`.
+- `sign(secrets, id, ts, body)`: `v1,` + base64 of HMAC-SHA256 over
+  `{id}.{ts}.{body}`, one for each secret, the new one first, separated by
+  spaces. Secrets are `whsec_` + base64 of 32 random bytes, and the key is
+  those bytes, not the text. `sekisho_core::mac::hmac_sha256`.
+- Every format carries `webhook-id` (the outbox row's ID),
+  `webhook-timestamp` (**this attempt's** time, signed anew each time),
+  `webhook-signature` and `content-type: application/json`. What is signed
+  is exactly the bytes sent.
+
+**Delivery**
+- `Deliverer { store, outbound, own, deadline }` (15 s in `main`), with
+  `run_due(now)`, which claims while fewer than 8 are being sent and starts
+  each in a task, and `idle()`, which waits for them (the tests').
+  `start_webhook_delivery` is a task of its own that calls `run_due` every
+  second with the database's time, and claims nothing once shutdown began.
+- An attempt is `Outbound::open` inside `tokio::time::timeout(deadline)`.
+  The status decides, at the headers; the body is dropped unread. No
+  redirect is followed: 3xx is a failure. An endpoint whose URL or secret
+  can't be opened sends nothing, and fails with that error in its log.
+- `next_attempt(attempt, jitter, retry_after, now) -> Option<OffsetDateTime>`
+  is pure: 0, 5 s, 5 min, 30 min, 2 h, 5 h, 8 h, 8 h (23 h 35 min), each
+  ±10 %. `Retry-After` on any answer that failed, in seconds or as an HTTP
+  date (`time`'s RFC 2822 reader takes one), is waited for if it is longer
+  than the schedule, up to 8 h. One that can't be read is ignored. It never
+  adds an attempt.
+- Delivery is **at least once:** a crash after sending sends again after the
+  lease, with the same `webhook-id`.
+
+**The receiver** (`sekisho-testkit/src/webhooks.rs`): `router()`, used in
+process by the server's tests and merged in the mock's `main.rs`. `POST
+/_webhooks/{answer}/{test}` keeps the headers and the raw body (base64) and
+answers by `{answer}`: `200`, `204`, `302` (to `200` of the same test),
+`410`, `500`, `429` with a `Retry-After` from the query, `500-then-200`,
+`hangs`, `endless` (200, and a body that never ends). `GET
+/_webhooks/{test}` lists them. `/_…` isn't recorded as a provider's request,
+so `record` stays as it is. The e2e URL is
+`http://mock-model:8000/_webhooks/…` with `allow_private_network`.
+
+- [ ] **Step 3: Write the failing tests.** Time is always passed in; no test
+  waits more than a second for a schedule.
+  - `sign`: `the_reference_librarys_vector_is_signed_alike` (Go's, in the
+    judge's file; join `whsec_` and the key in code);
+    `two_secrets_make_two_signatures`, each verified with its own.
+  - `next_attempt`: each gap at both ends of the jitter; `Retry-After`
+    shorter, longer, over 8 h, as a date, unreadable; none after the eighth.
+  - Bodies: `chat` has one key; the `teams` body as above; an endpoint named
+    `<!channel> <https://x|y>`.
+  - Store: `an_alert_reaches_the_endpoints_it_concerns` (type, environment,
+    install, two environments at once, disabled, made later: none);
+    `an_endpoint_deleted_during_a_charge_doesnt_fail_it` and
+    `…_disabled_…_gets_nothing` (two transactions);
+    `a_lease_left_behind_is_taken_after_60_seconds`;
+    `a_lost_eighth_attempt_ends_the_delivery`;
+    `a_late_result_undoes_no_redelivery`;
+    `an_environments_endpoints_go_with_it`; `the_delivery_log_is_pruned`
+    (pending and legal hold: kept).
+  - `a_webhooks_life_is_recorded` (`admin_changes.rs`): markers in the URL's
+    path and query are in no audit row, a refused creation and a 410
+    included.
+  - Server: `a_2xx_is_delivered_whatever_its_body` (204, 200, `endless`);
+    `a_redirect_is_a_failure` (the target got nothing);
+    `a_410_disables_the_endpoint` (what waited is cancelled, one record by
+    `system`) and `a_410_from_a_replaced_url_doesnt`;
+    `each_attempt_is_signed_afresh` (fail, rotate, retry later: same ID and
+    body, new time, both secrets verify; after 24 h one);
+    `a_second_rotation_drops_the_oldest_secret`;
+    `a_delivery_ends_after_eight_attempts`;
+    `a_receiver_that_hangs_delays_no_other`;
+    `no_connection_is_held_while_sending`; `two_replicas_deliver_once` (the
+    second passes while the receiver holds the first request);
+    `a_restart_loses_nothing`; `a_test_goes_to_its_endpoint_alone`;
+    `a_redelivery_keeps_the_webhook_id`; `a_disabled_endpoint_is_quiet` (409s,
+    enabled again, nothing old sent);
+    `private_hosts_need_the_switch_and_metadata_never_passes` (when saved,
+    and at a send after the switch was turned off); `plain_http_is_refused`
+    (`app_from` with `allow_plain_http: false`, the switch on);
+    `sekishos_own_addresses_are_refused`;
+    `the_url_and_the_secret_are_never_answered_back` (nor in clear in any
+    column, nor logged); `no_body_in_the_delivery_log` (markers in the event
+    and in the answer); `an_unreadable_secret_sends_nothing`;
+    `an_unknown_event_type_is_refused`.
+  - e2e `alerts` (`#[ignore]`, as every e2e test), with both replicas
+    running: `a_signed_test_event_arrives_once` (the signature computed again
+    over the raw body; still one request after 10 s);
+    `a_failed_delivery_is_tried_again` (`500-then-200`: two requests, one
+    `webhook-id`, both in the delivery log).
+- [ ] **Step 4: Run** them. Expected: FAIL.
+- [ ] **Step 5: Implement.** Then on Windows: `cargo test -p` for
+  `sekisho-core`, `-store`, `-testkit` and `-server`, `cargo test -p
+  sekisho-e2e --no-run`, fmt, clippy. PASS.
+- [ ] **Step 6: Docs.**
+  - `docs/alerts.md`: endpoints and the three formats; that only
+    `webhook.test` is sent until Task 15, and which types can be chosen;
+    rotation, retries, 410, pausing, the delivery log and how long it is
+    kept, private receivers. **For receivers:** verify the raw body before
+    parsing it, with a Standard Webhooks library; try each signature;
+    refuse a time more than 5 minutes off; keep each `webhook-id` for at
+    least 24 hours, since one can come twice. **For admins:** a chat tool's
+    URL is itself the secret and the tool checks no signature; everyone in
+    the channel reads the alert; allowing private addresses lets Sekisho
+    reach into your network; after a leaked secret, the old one signs for
+    24 hours more, so make a new endpoint and delete the old; when an admin
+    leaves, look at the endpoints they made. **Teams:** its flow must accept
+    "Anyone"; "delivered" means that the service took it, not that a message
+    was posted. None of the chat tools was tried live: say so.
+  - `docs/running.md`: webhook hosts among the places Sekisho reaches itself
+    (no proxy: a closed network needs a direct route);
+    `SEKISHO_ENCRYPTION_KEY` seals webhooks' URLs and secrets;
+    `SEKISHO_E2E_PLAIN_HTTP` covers webhooks. `docs/audit.md`: the five
+    events, OCSF's row (Entity Management), the reason `no_environment`,
+    "How long records are kept" and the legal hold (the delivery log),
+    "What isn't recorded" (tests, redeliveries, failed deliveries).
+    `docs/api.md`: the routes, and the URL and secret under Conventions.
+    `docs/environments-and-keys.md`: deleting an environment deletes its
+    webhooks. `docs/README.md`: the page, and what isn't proven end to end.
+    `README.md`: the status paragraph, one clause.
+- [ ] **Step 7: Review** by three reviewers and a judge; ask, then commit
+  `feat(alerts): signed webhooks with an outbox, retries and rotation (D362,
+  D363)`.
+- [ ] **Step 8: On GitHub,** once the owner has pushed: the push's run
+  passes, then once `gh workflow run ci.yml -f suites="alerts"`. A failure is
+  investigated and fixed in a commit of its own. Then the as-built note.
 
 ---
 
@@ -3287,13 +3515,16 @@ task closes those.
   body; validation), the quarantine store functions (outbox rows in their
   transaction), `crates/sekisho-store/src/audit/writer.rs` (on counted
   losses, one `audit.write_failed` alert per 10 minutes),
-  `crates/sekisho-server/src/alerts/mod.rs` (the event types, severity,
-  the `chat` line for each)
+  `crates/sekisho-server/src/alerts/mod.rs` (the line for each type),
+  `crates/sekisho-core/src/audit.rs` and
+  `crates/sekisho-server/src/api/audited.rs` (two new events)
 - Test: `crates/sekisho-store/tests/alerts.rs`, e2e `alerts`
 - Docs: `docs/alerts.md` (each alert, its `data` fields and severity),
   `docs/budgets-and-spend.md` (thresholds; an alert per budget, window and
   threshold once; per-person budgets name the person only for endpoints
-  that opt in), `docs/catalogs.md` (quarantine alerts)
+  that opt in), `docs/catalogs.md` (quarantine alerts), `docs/audit.md`
+  (the two events), `docs/api.md` (`thresholds`, and `alerts` in a budget's
+  status)
 
 **Interfaces:**
 - Event types: `budget.threshold_crossed` (`info` under 80 %, `warning`
@@ -3302,25 +3533,39 @@ task closes those.
   (`warning`), `audit.write_failed` (`critical`, the count lost),
   `webhook.test`. `data` carries IDs and names already in the records
   (budget, window, threshold, spent and limit in micro-USD and as USD
-  text, environment, the payer's kind; the person's name only for an
-  endpoint with `include_person_names`).
-- An endpoint receives an alert when its `events` include the type (empty
-  means all) and, if it names an environment, the alert is about it.
+  text, environment, the payer's kind) and the severity. A person's name
+  goes in `Alert::person_name`, never in `data`: Task 14 adds it for an
+  endpoint with `include_person_names`.
+- Every alert goes through Task 14's `webhooks::enqueue`, in the event's
+  transaction, which chooses the endpoints. `environments` is the budget's
+  or its key's environment, none for a person's budget across all of them;
+  every environment that lists a quarantined entry; none for
+  `audit.write_failed`, which only endpoints of the whole install get.
 - `alerts_sent` makes an alert once per (budget, window, threshold), even
-  when two replicas see the crossing.
+  when two replicas see the crossing. The row is written whether or not an
+  endpoint exists.
+- **Recorded and shown (9.6, decided):** each row of `alerts_sent` comes
+  with an audit record in the same transaction, by `system`, about the
+  budget: `budget.threshold_crossed` or `budget.exhausted`, with the window,
+  threshold, spend and limit in `details`. `GET /api/v1/budgets/{id}/status`
+  answers `alerts`: the thresholds crossed in the current window, each with
+  its time.
 
 - [ ] **Step 1: Write the failing tests:**
   `a_crossing_sends_one_alert_across_replicas`;
   `a_rolled_back_charge_sends_nothing`; `a_jump_past_two_thresholds_
   sends_both`; `a_new_window_alerts_again`; `thresholds_are_validated`;
   `a_quarantine_and_its_lifting_alert`; `a_per_person_budget_names_the_
-  person_only_when_opted_in`; `lost_records_alert_at_most_every_10_
-  minutes`.
+  person_only_when_opted_in` (in each format); `lost_records_alert_at_most_
+  every_10_minutes`; `a_crossing_is_recorded_and_shown_without_an_endpoint`.
 - [ ] **Step 2: Run** them. Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the tests and e2e `alerts` and `spend` once. PASS.
-- [ ] **Step 5: Docs** as listed. Ask, then commit `feat(alerts): budget,
+- [ ] **Step 4: Run** the tests on Windows. PASS.
+- [ ] **Step 5: Docs** as listed; `docs/alerts.md` no longer says that only
+  the test event is sent. Review, ask, then commit `feat(alerts): budget,
   quarantine and lost-record alerts, sent once`.
+- [ ] **Step 6: On GitHub,** after the push's run: `alerts` and `spend`,
+  once. Then the as-built note.
 
 ---
 
@@ -3452,7 +3697,8 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
   - an auditor and an audit key read everyone's records and reach nothing
     else, and the gateway refuses the key (Task 13b's e2e tests);
   - a budget crossing 80 % and 100 % sends one signed alert each to a
-    `standard` endpoint and a `chat` endpoint; a quarantine alerts;
+    `standard`, a `chat` and a `teams` endpoint, leaves one record each and
+    shows both in its status; a quarantine alerts;
   - a session ends at its limit (Task 11's `a_session_ends_at_its_limit`);
   - traces on: a request's spans are joined to its record.
 - [ ] **Step 2: The full pass.** Every e2e suite once on a fresh stack,
