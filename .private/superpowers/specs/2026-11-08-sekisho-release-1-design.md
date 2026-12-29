@@ -1644,6 +1644,21 @@ migrations **(our call** on the libraries).
       that capability from what clients declare, and replaces any URL-mode
       request that still arrives with a tool error that names no URL. Form
       questions pass unchanged.
+    - **A request that can be read two ways is refused (our call, 2026-12-29,
+      D391).** The gateway builds `serde_json` with `raw_value`, so where it
+      reads any JSON it takes an object that starts with the key
+      `$serde_json::private::RawValue` for the JSON in the text under it. It
+      also takes an array where an object of known fields belongs. In both
+      ways a client could declare `url` past D291, or give a call an ID the
+      guard didn't see. The guard answers such a request with 400 and -32600
+      and records `invalid_request`: that key anywhere, since taking `_meta`
+      or `url` out of an object can leave it first, or `params`, `_meta`, the
+      capabilities or `elicitation` that are no object. No client sends these,
+      and it is what D370 does for answers. JSON nested too deep, with a
+      number out of range or half a surrogate pair gets the same answer; the
+      gateway refused it before. A reader of our own that takes the key as any
+      other was built and dropped: it is as blind to the text under it. What
+      isn't JSON still goes on, for the gateway to refuse.
     - **Too big to read, so not passed on; headings can't be forged (our calls, 2026-12-14, D333, plan 5's review).** Sekisho reads each
       answer from a server before the client gets it, so an answer, or one
       event of a stream, that grows past 4 MiB before it ends is cut off
@@ -3432,11 +3447,35 @@ principals.
 - **Test programs side by side (our call, 2026-12-28; D388).** `make test`
   runs the workspace's tests with cargo-nextest when it is installed, which
   runs the test programs side by side: 187 s for `cargo test`'s 356 s in WSL2
-  on a quiet machine. Without it `make test` uses `cargo test`, as GitHub
-  Actions does until nextest is measured on its 4 CPUs. No retries, which
-  hide races. Each test is then a process of its own, so a test can't count
-  on being the only one that touches what test runs share, such as the label
-  that marks leftover containers.
+  on a quiet machine. Without it `make test` uses `cargo test`. GitHub
+  Actions installs it too (the owner, 2026-12-28): the release file of one
+  version, checked against its SHA-256, so no action that isn't GitHub's own
+  runs. On GitHub's four CPUs it saves little: 441 s of running against 457 s
+  (2026-12-29). No retries, which hide races. Each test is then a process of its own,
+  so a test can't count on being the only one that touches what test runs
+  share, such as the label that marks leftover containers.
+- **A weekly check of the dependencies (decided, 2026-12-29; D390).** The
+  owner asked for it after sqlx 0.9.0 had lost writes for 40 days with a fix
+  out. **Details (our calls):** Dependabot, GitHub's own, opens pull requests
+  each Monday for crates and actions, with their release notes, which `ci.yml`
+  tests: patches together, larger steps one by one, and only versions 14 days
+  old (`cooldown`, and Cargo's own rule for indirect crates). Only crates that
+  a `Cargo.toml` names get one. A workflow runs cargo-deny against RustSec's
+  advisories each Monday and when `Cargo.lock` changes; it reads the crates really built, where cargo-audit reads the whole
+  lockfile (SQLite's, which nothing builds). A security
+  notice, a withdrawn version or an exception that no longer applies fails it;
+  a notice that nobody maintains a crate does so only for one that a
+  `Cargo.toml` names. Exceptions are in
+  `deny.toml`, each with a reason and an end date. cargo-deny is one version's
+  release file, checked against its SHA-256 (D388's way). This follows OpenSSF
+  Scorecard: an update tool, a vulnerability check, pinned dependencies. ACH
+  runs govulncheck weekly and Obot scans its images; neither follows updates.
+  Dependabot's settings and the schedule work only from `main`. GitHub mails a
+  failed scheduled run to whoever last changed the schedule, and stops
+  schedules after 60 days without a commit. Pull requests for security fixes
+  need Dependabot alerts and security updates switched on in the repository's
+  settings, which only the owner can do (done 2026-12-29). Nothing follows the container images
+  or the pinned cargo-deny and nextest yet.
 - **The coding tools' tests on machines of their own (decided, 2026-12-28;
   D389).** `tool_mcp` (99 tests, 69-84 minutes in WSL2) is split by coding
   tool over GitHub's machines, each with its own stack. Two tools at a time
@@ -4606,6 +4645,8 @@ real install yet:
   2026-12-28; D389, section 10).
 - The tests share one PostgreSQL server for a run, and nothing is compiled
   twice (the owner, 2026-12-27; D387, section 10).
+- GitHub checks the dependencies each week, for updates and for published
+  security notices (the owner, 2026-12-29; D390, section 10).
 
 **Our calls, open to change:**
 
@@ -4615,9 +4656,12 @@ real install yet:
 - How the tests share a server (2026-12-27; D387, section 10): a database
   per test, copied from a migrated template.
 - `make test` uses cargo-nextest when it is installed and `cargo test`
-  otherwise, as on GitHub Actions (2026-12-28; D388, section 10).
+  otherwise (2026-12-28; D388, section 10). GitHub Actions installs it (the
+  owner, 2026-12-28).
 - How many machines `tool_mcp` takes and which coding tools share one
   (2026-12-28; D389, section 10).
+- How the weekly check works (2026-12-29; D390, section 10): Dependabot for
+  updates, cargo-deny for security notices, exceptions that end.
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section
   13): Antigravity's gateway mode through `sekisho run`, its MCP servers
   through the local bridge, its app's models left to enforced settings; Kiro
@@ -4719,6 +4763,9 @@ real install yet:
   `[` gets a space before it; connection lookups match the catalog entry as well as the URL and cap
   (D333; section 9.7, plan 5's independent review, 2026-12-14).
 
+- An MCP request the gateway could read another way than the guard is refused
+  (400, `invalid_request`), not passed on (D391; section 9.7, 2026-12-29, the
+  review of serde_json 1.0.157).
 - What Sekisho can't read of an MCP server's or an agent's answer isn't
   passed on, and neither is a redirect: the client gets 502, or, where the
   status has already gone out, the MCP call a tool error after the events

@@ -46,7 +46,8 @@ cover more than their name says:
   key sent only as `x-api-key` or `x-goog-api-key` is recorded this way.
 - `wrong_person`: an `mcp-session-id` that isn't this person's, whether it
   is another person's or one that was made up.
-- `invalid_request`: two `mcp-session-id` headers.
+- `invalid_request`: two `mcp-session-id` headers, or an MCP request that
+  could be read two ways or not whole ([gateway](gateway.md#when-a-server-says-no)).
 - `server_quarantined`: the MCP server or the agent asked for is
   [quarantined](catalogs.md#quarantine), or the environment gets it only
   through quarantined toolkits. The caller is answered as for one that isn't

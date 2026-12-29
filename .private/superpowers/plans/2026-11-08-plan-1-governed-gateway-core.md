@@ -15,7 +15,7 @@ long-polls the rendered config, and writes it atomically. Replicas share state
 through PostgreSQL and `LISTEN/NOTIFY`. This productises the spike.
 
 **Tech Stack:** Rust 1.99.1 (edition 2024), tokio 1.54.1, axum 0.8.9,
-tonic/tonic-build 0.14.6, prost/prost-build 0.14.4, sqlx 0.9.0 (postgres,
+tonic/tonic-build 0.14.6, prost/prost-build 0.14.4, sqlx 0.9.1 (postgres,
 runtime-tokio, time, uuid, migrate), serde 1.0.229, serde_json 1.0.154,
 serde_yaml_ng 0.10.0, clap 4.6.7, tracing 0.1.44, tracing-subscriber 0.3.23,
 reqwest 0.13.5, aes-gcm 0.11.1, sha2 0.11.1, rand 0.10.3, base64 0.23.1,

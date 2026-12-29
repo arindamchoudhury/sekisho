@@ -99,7 +99,7 @@ grep 'test result' workspace-tests.log | awk '{p+=$4; f+=$6} END {print "passed"
 grep -E 'FAILED|panicked' workspace-tests.log
 ```
 
-Expected: about 2,150 passed and 0 failed, and the last `grep` prints
+Expected: about 2,200 passed and 0 failed, and the last `grep` prints
 nothing. `--no-fail-fast` keeps going after a failing suite, so one failure
 doesn't hide others. The run takes 5 to 10 minutes; most of it is starting
 PostgreSQL containers. The end-to-end tests are marked `#[ignore]` and run

@@ -1465,3 +1465,69 @@ needed.
   run each) and with half a CPU (45-72 s, 4 runs of 4). Three Opus reviewers
   and a judge then found nothing Critical or Important; the Minor findings
   that held are fixed. Copilot CLI's sign-in still waits a fixed 25 s.
+- **Lost writes fixed: sqlx 0.9.1 (2026-12-29):** with sqlx 0.9.0, a caller
+  dropped while it started a transaction (one await in `begin`) put its
+  connection back in the pool inside the open transaction. Later single
+  writes on it reported success and were committed only if some later
+  transaction there committed; otherwise they were lost, and their row locks
+  held others up until PostgreSQL ended the session after a minute idle.
+  `Tools::run` drops its work when a long agent call becomes a task; any of
+  the store's 118 `begin`s was exposed. Found reviewing the shorter
+  `tasks.rs` test, which failed 26 of 80 with 40 at once ("There is no such
+  conversation"). sqlx 0.9.1 (2026-11-18) has the fix (sqlx#4394): 0 of 80,
+  and `pool.rs` has a test that fails on 0.9.0. No install is known to have
+  lost a write, but it was silent. 0.9.1 also made `PgListener` reconnect
+  without a pause after most errors (4,781 tries in 2.5 s against a proxy
+  that closes), so the change listener now reconnects itself, a second
+  apart, with a test. On Windows with other suites running, two
+  `sekisho-hooks` tests timed out once and pass alone (5 of 5):
+  `an_answer_with_more_ids_than_any_has_is_not_passed_on` (a 3 s limit, 2.8 s
+  alone) and `a_complete_report_at_the_other_replica_is_the_only_charge`.
+- **cargo-nextest on GitHub and three shorter waits (2026-12-28, D388):** the
+  owner asked for both on one branch. With `cargo test` the push's `make test`
+  took 575 s on GitHub (run 52321907906): 103 s compiling and 457 s running 152
+  test programs one after another. The workflow now installs nextest 0.9.152,
+  its release file checked by SHA-256. It saves almost nothing there (run
+  52494178260, 2026-12-29): the tests ran in 441 s, 16 s less, with the three
+  shorter waits in that. nextest runs four at a time on four CPUs, and all four
+  were busy throughout (1,725 s of tests), as `cargo test`'s own threads must have
+  been. `make test` took 677 s in all, since the newer sqlx was compiled anew
+  (219 s). Three `sekisho-mcp` tests waited
+  long: two sat out a real 10 s limit, the third slept 700 ms for each of nine
+  cases in both protocol versions. `McpState` now holds the refresh and check limits (10 s each, as
+  before), which two tests shorten; the third waits once for its nine cases,
+  not nine times, for both protocol versions side by side. On Windows: 11.1,
+  11.9 and 21.0 s, now 2.1, 3.1 and 6.3 s.
+- **Weekly dependency check, and four security updates (2026-12-29, D390):** the
+  first look with OSV's data found 15 of 502 locked crates with notices.
+  Updated: serde_json 1.0.154 to 1.0.157 (RUSTSEC-2026-0650: with `raw_value`
+  on, as the server has it, JSON in strings nested through the key
+  `$serde_json::private::RawValue` overflows the stack and ends the process;
+  reproduced on a 2 MiB stack with 4 KB in a debug build and between 27 and
+  52 KB in a release build; nobody has to sign in, since `/oauth/revoke` and
+  every bearer token's header are parsed before the signature is checked;
+  `session_token.rs` has a test), url 2.5.9, rustix 1.1.6, pulldown-cmark
+  0.13.6. serde, serde_core and serde_derive 1.0.229 and pin-project-lite
+  0.2.17 had been withdrawn: now 1.0.230 and 0.2.19. Excepted in
+  `deny.toml`: zbus, and rsa, crypto-bigint and curve25519-dalek until the
+  upgrade to jsonwebtoken 12, p384 0.14 and ed25519-dalek 3. The rest are crates
+  without a maintainer that others bring, and SQLite, which isn't built.
+- **A request that can be read two ways is refused (2026-12-29, D391):** the
+  review of the serde_json update found that 1.0.157's `RawValue` refuses an
+  object that starts with the reserved key, which the MCP guard took as nothing
+  to do. A reader of our own came first; its review showed that the gateway
+  doesn't take the key as any other but reads the text under it, and takes
+  arrays for objects, so `url` could be declared past D291 before this too (only
+  its first layer: answers that ask for a URL are still replaced). Now the guard
+  refuses such a request. The judge found that the first version looked only at
+  an object's first key: behind `_meta` it passed, and beside `url` it made the
+  guard panic. The key is now refused anywhere. **Open:** the gateway fork
+  (`3d250d1b`) has serde_json 1.0.154 with `raw_value`. In a stand-in with the
+  same parser, not the gateway itself, nested text under that key ended a
+  release build at 28 KB (2 MiB stack). The guard refuses it on MCP routes, if
+  the gateway doesn't read the body before; model and agent routes have no such
+  check. The fork needs 1.0.157 and a new image.
+- **Merged into `main` (2026-12-29, D388, D390, D391):** `weekly-dependency-check`,
+  which holds `nextest-on-github`. On GitHub the first dependency check passed
+  in 16 s (run 52506010975) and CI passed (run 52506010658: 2224 tests, none
+  failed). The e2e suites haven't run on this code yet.

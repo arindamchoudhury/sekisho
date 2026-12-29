@@ -107,6 +107,9 @@ impl Store {
 
 async fn subscribe(pool: &PgPool) -> Result<PgListener, sqlx::Error> {
     let mut listener = PgListener::connect_with(pool).await?;
+    // `forward` reconnects: sqlx 0.9.1 tries again without a pause after most
+    // errors.
+    listener.eager_reconnect(false);
     listener.listen(CHANNEL).await?;
     Ok(listener)
 }
@@ -120,22 +123,29 @@ async fn forward(pool: PgPool, mut listener: PgListener, tx: mpsc::Sender<Change
         };
         let kinds = match received {
             Ok(Some(n)) => ChangeKind::parse(n.payload()).into_iter().collect(),
-            // PgListener lost its connection and has reconnected.
-            Ok(None) => ChangeKind::ALL.to_vec(),
-            Err(error) => {
-                tracing::warn!(%error, "change listener failed; reconnecting");
+            // The connection is lost, or listening failed. Only a lost
+            // connection's first try to reconnect comes at once.
+            lost => {
+                let mut wait = false;
+                if let Err(error) = lost {
+                    tracing::warn!(%error, "change listener failed; reconnecting");
+                    wait = true;
+                }
                 listener = loop {
                     if pool.is_closed() {
                         return;
                     }
-                    tokio::select! {
-                        () = tx.closed() => return,
-                        () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    if wait {
+                        tokio::select! {
+                            () = tx.closed() => return,
+                            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        }
                     }
                     match subscribe(&pool).await {
                         Ok(listener) => break listener,
                         Err(error) => tracing::warn!(%error, "change listener reconnect failed"),
                     }
+                    wait = true;
                 };
                 ChangeKind::ALL.to_vec()
             }

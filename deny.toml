@@ -1,0 +1,20 @@
+# Which published security notices about our crates stop the weekly check
+# (.github/workflows/dependencies.yml). By hand: `cargo deny check advisories`.
+
+[advisories]
+version = 2
+# Code that breaks Rust's safety rules counts wherever it is. A crate without
+# a maintainer counts when we depend on it ourselves; for an indirect one, that
+# is up to the crates that use it.
+unsound = "all"
+unmaintained = "workspace"
+yanked = "deny"
+# An exception that no longer applies must go.
+unused-ignored-advisory = "deny"
+# Each exception says why, and ends, so that somebody looks again.
+ignore = [
+  { id = "RUSTSEC-2023-0071", expiry = "2027-01-31", reason = "rsa leaks a private key through timing when it signs or decrypts; Sekisho only verifies Dex's RSA signatures. Fixed by the upgrade to jsonwebtoken 12, still to do." },
+  { id = "RUSTSEC-2026-0387", expiry = "2027-01-31", reason = "crypto-bigint 0.5 isn't always constant-time, and p384 0.13 signs our tokens with it. Fixed by the upgrade to p384 0.14 and jsonwebtoken 12, still to do." },
+  { id = "RUSTSEC-2026-0620", expiry = "2027-01-31", reason = "curve25519-dalek's AVX-512 code, which 4.x compiles only with a nightly Rust; ours is stable. Fixed by the upgrade to ed25519-dalek 3 and jsonwebtoken 12, still to do." },
+  { id = "RUSTSEC-2026-0724", expiry = "2027-01-17", reason = "Another program of the same person can cut the CLI off from the Linux keyring. The fix, zbus 5.19.1, is 14 days old on 2027-01-11." },
+]

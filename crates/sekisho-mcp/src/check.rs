@@ -187,7 +187,7 @@ async fn check_one(s: &McpState, caller: &Caller, server: &EnvServer) -> Result<
             return Ok(());
         }
         let asked =
-            tokio::time::timeout(ASKS_FOR, ask_with(s, &url, remote.allow_private, headers));
+            tokio::time::timeout(s.asks_for, ask_with(s, &url, remote.allow_private, headers));
         if let Ok((Asked::Open, text)) = asked.await {
             let text = acceptable(&server.target, &text.unwrap_or_default());
             s.store
@@ -212,7 +212,7 @@ async fn check_one(s: &McpState, caller: &Caller, server: &EnvServer) -> Result<
         debug!(server = %server.target, "a connection isn't checked at an address it may not use");
         return Ok(());
     }
-    let asked = tokio::time::timeout(ASKS_FOR, ask_with(s, &url, remote.allow_private, headers));
+    let asked = tokio::time::timeout(s.asks_for, ask_with(s, &url, remote.allow_private, headers));
     let Ok((asked, text)) = asked.await else {
         return Ok(());
     };

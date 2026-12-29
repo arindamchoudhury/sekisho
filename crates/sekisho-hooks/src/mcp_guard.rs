@@ -104,6 +104,7 @@ const NO_URLS: &str = "An MCP server asked you to open a web page, which Sekisho
                        Ask an admin.";
 /// JSON-RPC's internal error.
 const INTERNAL_ERROR: i32 = -32603;
+const INVALID_REQUEST: i32 = -32600;
 /// The first protocol where each request carries what the client can do.
 const NEW_PROTOCOL: &str = "2026-07-28";
 /// The request that calls a tool.
@@ -487,6 +488,25 @@ fn not_passed_on() -> Vec<u8> {
     })
     .to_string()
     .into_bytes()
+}
+
+/// For a request the gateway could read another way than the guard. No ID:
+/// it may be what is unclear.
+fn unclear() -> ProcessingResponse {
+    immediate_response(
+        400,
+        "application/json",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": {
+                "code": INVALID_REQUEST,
+                "message": "Sekisho can't read this request for certain, so it didn't pass it on.",
+            },
+        })
+        .to_string(),
+        "invalid_request",
+    )
 }
 
 /// The session ID wasn't started by this person here.
@@ -945,7 +965,10 @@ impl McpStream {
     fn request_body(&mut self, cache: &AuthCache, body: HttpBody) -> Step {
         let mut mutated = None;
         if self.call.is_none() {
-            let changed = without_url_mode(&body.body);
+            let Ok(changed) = without_url_mode(&body.body) else {
+                self.refused = Some("invalid_request");
+                return Step::last(unclear());
+            };
             // What the gateway runs is the body as it leaves here.
             let mut call = read_call(changed.as_deref().unwrap_or(&body.body));
             call.watched = call
@@ -1447,15 +1470,14 @@ mod tests {
         }
     }
 
-    /// The key serde_json keeps for itself, which the gateway takes as any
-    /// other: it can't make a request unreadable.
+    /// A key like the one a request is refused for (`Unclear`), which the
+    /// gateway takes as any other: it can't make a request unreadable.
     #[test]
-    fn a_key_serde_json_keeps_for_itself_hides_nothing() {
+    fn a_key_serde_json_keeps_for_numbers_hides_nothing() {
         for params in [
-            r#"{"name":"wiki_do","arguments":{"$serde_json::private::RawValue":1}}"#,
             r#"{"name":"wiki_do","arguments":{"$serde_json::private::Number":true}}"#,
-            r#"{"name":"wiki_do","_meta":{"a":{"$serde_json::private::RawValue":1}}}"#,
-            r#"{"$serde_json::private::RawValue":1,"name":"wiki_do"}"#,
+            r#"{"name":"wiki_do","_meta":{"a":{"$serde_json::private::Number":"1"}}}"#,
+            r#"{"$serde_json::private::Number":1,"name":"wiki_do"}"#,
         ] {
             let body = format!(r#"{{"id":4,"method":"tools/call","params":{params}}}"#);
             let c = read_call(body.as_bytes());

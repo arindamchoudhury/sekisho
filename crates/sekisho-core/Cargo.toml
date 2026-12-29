@@ -23,4 +23,6 @@ time = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+# As the server has it, for the test of RUSTSEC-2026-0650.
+serde_json = { workspace = true, features = ["raw_value"] }
 time = { workspace = true, features = ["macros"] }

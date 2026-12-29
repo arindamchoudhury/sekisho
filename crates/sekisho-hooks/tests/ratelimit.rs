@@ -1948,7 +1948,9 @@ async fn a_call_without_a_price_is_recorded_as_unpriced() {
     // admin nor the catalog has this model.
     complete(&mut rig, payer, "no-such-model", &measures).await;
     ended_early(&mut rig, "no-such-model", 200, 10).await;
-    let rows = recorded(&rig, 2).await;
+    let mut rows = recorded(&rig, 2).await;
+    // Written side by side, so in either order.
+    rows.sort_by_key(|row| row["estimated"].as_bool());
     for (row, estimated) in rows.iter().zip([false, true]) {
         assert_eq!(
             pick(row, &["provider", "model", "priced_by", "estimated"]),

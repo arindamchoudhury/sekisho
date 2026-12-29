@@ -147,6 +147,19 @@ jobs:
       - *restore
       - *ours
       - run: make prereqs
+      # `make test` uses it when it is there. A release file with another sum
+      # is refused.
+      - name: Install cargo-nextest
+        env:
+          VERSION: 0.9.152
+          SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          file=cargo-nextest-$VERSION-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/$file"
+          echo "$SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$file" -C ~/.cargo/bin cargo-nextest
+          cargo nextest --version
       - run: make test
       - run: make unix
       - name: What failed
@@ -154,7 +167,7 @@ jobs:
         run: |
           for log in target/check/*.log; do
             echo "::group::$log"
-            grep -nE 'FAILED|panicked|^error' "$log" || true
+            grep -nE 'FAIL|panicked|^error' "$log" || true
             tail -n 300 "$log"
             echo "::endgroup::"
           done
