@@ -32,7 +32,10 @@ history entries there, never here, and update "Current state" below in place.
   and e2e suites when started with `suites` = `audit people` (or `all`). Claude
   starts those with `gh workflow run ci.yml -f suites="..."` (the user gave
   the `gh` token Actions: Read and write, 2026-12-27; it works).
-- **Decisions:** D1–D389, audit 389/389 (2026-12-28; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
+  `dependencies.yml` runs cargo-deny each Monday and Dependabot opens update
+  pull requests (D390), both only from `main`; the owner has to switch on
+  Dependabot alerts and security updates in the repository's settings.
+- **Decisions:** D1–D391, audit 391/391 (2026-12-29; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
   The Hacker News sweep's questions 1–7 are all decided. No issues or
   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
   AI-written ones), so the drafts in `.private/research/` stay unposted;
@@ -43,6 +46,12 @@ history entries there, never here, and update "Current state" below in place.
   it up unless they do. Its stack `sekisho-spike` is stopped, on
   PostgreSQL 18.
 - **Known open items:**
+  - The gateway fork still has serde_json 1.0.154 (RUSTSEC-2026-0650, with
+    `raw_value` on): it needs 1.0.157 and a new image.
+  - `deny.toml`'s exceptions end, and the weekly check then fails: zbus on
+    2027-01-17 (5.19.1 may be used from 2027-01-11); rsa, crypto-bigint and
+    curve25519-dalek on 2027-01-31, closed by jsonwebtoken 12, p384 0.14 and
+    ed25519-dalek 3.
   - Deleting a connector isn't retried by Sekisho: after a 5xx an admin
     deletes it again (our call, 2026-12-26: ending access by itself whenever
     Dex lacks a connector would lock everyone out if Dex lost its storage).

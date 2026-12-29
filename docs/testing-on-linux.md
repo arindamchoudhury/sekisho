@@ -41,6 +41,14 @@ tools image is built each time, which takes about a minute.
 its own stack and some of the coding tools. On one stack two tools at a time
 would share a sign-in, a browser and ports.
 
+Each Monday, and when `Cargo.lock` changes, a second workflow
+(`.github/workflows/dependencies.yml`) fails if a crate Sekisho is built with
+has a published security notice or was withdrawn, or if nobody maintains a
+crate Sekisho names itself any more. `deny.toml` holds the rules
+and the exceptions, each with its reason and an end date. Dependabot
+(`.github/dependabot.yml`) opens pull requests for newer versions each Monday,
+once they are 14 days old.
+
 A suite is a file in `crates/sekisho-e2e/tests`. `make e2e-suites
 SUITES="audit people"` runs the same ones on your own machine. `TESTS` picks
 tests by a part of their name, as `cargo test` does: `make e2e-suites

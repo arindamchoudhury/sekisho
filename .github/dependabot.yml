@@ -1,0 +1,35 @@
+# Each Monday Dependabot opens pull requests for newer versions, with their
+# release notes; ci.yml tests each. A version must be 14 days old, our rule for
+# every dependency. Only crates that a Cargo.toml names get one.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    cooldown:
+      default-days: 14
+    # All the small ones together. The others can break something: one each,
+    # and enough of them that they don't keep the small ones waiting.
+    open-pull-requests-limit: 20
+    groups:
+      patches:
+        update-types: [patch]
+    commit-message:
+      prefix: "build(deps)"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "build(deps)"

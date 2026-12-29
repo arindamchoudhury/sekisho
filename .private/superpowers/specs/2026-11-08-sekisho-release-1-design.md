@@ -3450,9 +3450,32 @@ principals.
   on a quiet machine. Without it `make test` uses `cargo test`. GitHub
   Actions installs it too (the owner, 2026-12-28): the release file of one
   version, checked against its SHA-256, so no action that isn't GitHub's own
-  runs. No retries, which hide races. Each test is then a process of its own,
+  runs. On GitHub's four CPUs it saves little: 441 s of running against 457 s
+  (2026-12-29). No retries, which hide races. Each test is then a process of its own,
   so a test can't count on being the only one that touches what test runs
   share, such as the label that marks leftover containers.
+- **A weekly check of the dependencies (decided, 2026-12-29; D390).** The
+  owner asked for it after sqlx 0.9.0 had lost writes for 40 days with a fix
+  out. **Details (our calls):** Dependabot, GitHub's own, opens pull requests
+  each Monday for crates and actions, with their release notes, which `ci.yml`
+  tests: patches together, larger steps one by one, and only versions 14 days
+  old (`cooldown`, and Cargo's own rule for indirect crates). Only crates that
+  a `Cargo.toml` names get one. A workflow runs cargo-deny against RustSec's
+  advisories each Monday and when `Cargo.lock` changes; it reads the crates really built, where cargo-audit reads the whole
+  lockfile (SQLite's, which nothing builds). A security
+  notice, a withdrawn version or an exception that no longer applies fails it;
+  a notice that nobody maintains a crate does so only for one that a
+  `Cargo.toml` names. Exceptions are in
+  `deny.toml`, each with a reason and an end date. cargo-deny is one version's
+  release file, checked against its SHA-256 (D388's way). This follows OpenSSF
+  Scorecard: an update tool, a vulnerability check, pinned dependencies. ACH
+  runs govulncheck weekly and Obot scans its images; neither follows updates.
+  Dependabot's settings and the schedule work only from `main`. GitHub mails a
+  failed scheduled run to whoever last changed the schedule, and stops
+  schedules after 60 days without a commit. Pull requests for security fixes
+  need Dependabot alerts and security updates switched on in the repository's
+  settings, which only the owner can do. Nothing follows the container images
+  or the pinned cargo-deny and nextest yet.
 - **The coding tools' tests on machines of their own (decided, 2026-12-28;
   D389).** `tool_mcp` (99 tests, 69-84 minutes in WSL2) is split by coding
   tool over GitHub's machines, each with its own stack. Two tools at a time
@@ -4622,6 +4645,8 @@ real install yet:
   2026-12-28; D389, section 10).
 - The tests share one PostgreSQL server for a run, and nothing is compiled
   twice (the owner, 2026-12-27; D387, section 10).
+- GitHub checks the dependencies each week, for updates and for published
+  security notices (the owner, 2026-12-29; D390, section 10).
 
 **Our calls, open to change:**
 
@@ -4635,6 +4660,8 @@ real install yet:
   owner, 2026-12-28).
 - How many machines `tool_mcp` takes and which coding tools share one
   (2026-12-28; D389, section 10).
+- How the weekly check works (2026-12-29; D390, section 10): Dependabot for
+  updates, cargo-deny for security notices, exceptions that end.
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section
   13): Antigravity's gateway mode through `sekisho run`, its MCP servers
   through the local bridge, its app's models left to enforced settings; Kiro

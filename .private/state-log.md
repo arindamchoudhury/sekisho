@@ -1487,13 +1487,31 @@ needed.
   owner asked for both on one branch. With `cargo test` the push's `make test`
   took 575 s on GitHub (run 52321907906): 103 s compiling and 457 s running 152
   test programs one after another. The workflow now installs nextest 0.9.152,
-  its release file checked by SHA-256. It has not run on GitHub yet: what it
-  saves on 4 CPUs is still to be measured. Three `sekisho-mcp` tests waited
+  its release file checked by SHA-256. It saves almost nothing there (run
+  52494178260, 2026-12-29): the tests ran in 441 s, 16 s less, with the three
+  shorter waits in that. nextest runs four at a time on four CPUs, and all four
+  were busy throughout (1,725 s of tests), as `cargo test`'s own threads must have
+  been. `make test` took 677 s in all, since the newer sqlx was compiled anew
+  (219 s). Three `sekisho-mcp` tests waited
   long: two sat out a real 10 s limit, the third slept 700 ms for each of nine
   cases in both protocol versions. `McpState` now holds the refresh and check limits (10 s each, as
   before), which two tests shorten; the third waits once for its nine cases,
   not nine times, for both protocol versions side by side. On Windows: 11.1,
   11.9 and 21.0 s, now 2.1, 3.1 and 6.3 s.
+- **Weekly dependency check, and four security updates (2026-12-29, D390):** the
+  first look with OSV's data found 15 of 502 locked crates with notices.
+  Updated: serde_json 1.0.154 to 1.0.157 (RUSTSEC-2026-0650: with `raw_value`
+  on, as the server has it, JSON in strings nested through the key
+  `$serde_json::private::RawValue` overflows the stack and ends the process;
+  reproduced on a 2 MiB stack with 4 KB in a debug build and between 27 and
+  52 KB in a release build; nobody has to sign in, since `/oauth/revoke` and
+  every bearer token's header are parsed before the signature is checked;
+  `session_token.rs` has a test), url 2.5.9, rustix 1.1.6, pulldown-cmark
+  0.13.6. serde, serde_core and serde_derive 1.0.229 and pin-project-lite
+  0.2.17 had been withdrawn: now 1.0.230 and 0.2.19. Excepted in
+  `deny.toml`: zbus, and rsa, crypto-bigint and curve25519-dalek until the
+  upgrade to jsonwebtoken 12, p384 0.14 and ed25519-dalek 3. The rest are crates
+  without a maintainer that others bring, and SQLite, which isn't built.
 - **A request that can be read two ways is refused (2026-12-29, D391):** the
   review of the serde_json update found that 1.0.157's `RawValue` refuses an
   object that starts with the reserved key, which the MCP guard took as nothing
