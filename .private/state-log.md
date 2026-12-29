@@ -1531,3 +1531,19 @@ needed.
   which holds `nextest-on-github`. On GitHub the first dependency check passed
   in 16 s (run 52506010975) and CI passed (run 52506010658: 2224 tests, none
   failed). The e2e suites haven't run on this code yet.
+- **Refusals in two environments are two records (2026-12-29, D359 amended):**
+  the first end-to-end run of `all` on GitHub (52509670670) failed twice at
+  `an_audit_key_reads_the_audit_and_the_gateway_refuses_it`. A test of
+  `agents_acceptance` about 40 s before sends forged tokens in an environment
+  of its own; its refusal (`malformed_credential` on the model route, from the
+  same address) held the group, so the audit test's was counted in a record
+  that names the other environment. The suites had only run apart before.
+  The environment is now in the grouping key. That run's other failure,
+  `copilot_cli::connects_a_server_mid_session` (a new Copilot run had no tools
+  of the server just connected), passed the second time and is unexplained:
+  no container log was kept. An end-to-end run that fails or runs out of time
+  now keeps them, followed from the start: the review found that a log read at
+  the end lacks the containers that tests replaced.
+- **The lost-write test failed once on GitHub (2026-12-29):** PostgreSQL
+  answered BEGIN within the step that the test drops it in. It tries again
+  now (`972c7b8`).

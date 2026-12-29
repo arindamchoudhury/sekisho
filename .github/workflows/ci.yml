@@ -253,11 +253,24 @@ jobs:
         if: failure()
         run: |
           for log in target/check/*.log; do
+            # The containers' log is long: it is in the files kept below.
+            [ "$log" != target/check/e2e-stack.log ] || continue
             echo "::group::$log"
             grep -nE 'FAILED|panicked|^error' "$log" || true
             tail -n 300 "$log"
             echo "::endgroup::"
           done
+      # Whole, with what the stack's containers logged. The stack is made for
+      # the run, so no token in them is worth anything after it.
+      - name: Keep the logs
+        # A run that takes too long is cancelled, not failed.
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-logs-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: target/check/*.log
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Disk and memory
         if: always()
         run: df -h / && free -m

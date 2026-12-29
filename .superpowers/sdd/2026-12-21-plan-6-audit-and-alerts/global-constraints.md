@@ -89,7 +89,7 @@ task named owns each test.
    daily total counted once (Task 6).
 2. **A refusal storm** (a leaked key in a loop, a scanner without a
    credential). Rows collapse to one per 60 s per (reason, credential,
-   address, route) with the true count; the hook's median stays under
+   address, route, environment) with the true count; the hook's median stays under
    5 ms; nothing is lost when the writer's queue fills, or the loss is
    counted and alerted (Tasks 3, 5).
 3. **A month boundary or a stopped server.** A record at 23:59:59.999 on

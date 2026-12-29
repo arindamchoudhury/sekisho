@@ -2768,8 +2768,16 @@ migrations **(our call** on the libraries).
     fails for audit in release 1.
   - **D359:** every authentication and authorization refusal is recorded
     with a closed reason code; identical refusals (actor, reason,
-    credential, address, route) within 60 s on one replica collapse into
-    one row with a count, first and last time. The actor was added on
+    credential, address, route, environment) within 60 s on one replica
+    collapse into one row with a count, first and last time. The
+    environment was added on 2026-12-29 (the owner's yes): without it, bad
+    credentials tried in one environment and then in another left a record
+    of the first only, and a search for the second found nothing. The price:
+    one address can now hold about 16 groups for each environment that
+    exists, not about 16 in all. By our estimate from the code, one that
+    names some 625 environments fills the 10,000 groups a replica holds;
+    past that, rows are written singly with a warning, as before (a client
+    with many IPv6 /64s could already do this). The actor was added on
     2026-12-22: without it one row could name a person for another
     person's refusals. An IPv6 address counts as its /64 here (also
     2026-12-22), so one machine with a block of addresses can't make a
@@ -3419,12 +3427,16 @@ principals.
   Each push runs the Makefile's `lint`, `images`, `test` and `unix` targets
   (`build` compiled the same code again, so the owner dropped it the same
   day; the release image's check covers `sekisho --help`) on clean Linux machines, so that what was pushed is what was built
-  and tested. **Details (our calls):** the
-  end-to-end suites run when the workflow is started and names them, since a
-  full pass takes hours and a task needs only the suites it changes; `all` is
-  split over seven machines (D389); only GitHub's own actions, for the checkout
-  and the cache, pinned by commit; read access to the code and no secret; not for a push of working
-  notes alone. Provenance for release builds comes with those builds (plan 8).
+  and tested. An end-to-end run that fails keeps its logs (the owner's yes,
+  2026-12-29). **Details (our calls):** the end-to-end suites run when the
+  workflow is started and names them, since a full pass takes hours and a task
+  needs only the suites it changes; `all` is split over seven machines (D389);
+  only GitHub's own actions, for the checkout, the cache and the kept logs,
+  pinned by commit; read access to the code and no secret; not for a push of
+  working notes alone. The logs of a machine that fails or runs out of time are
+  kept for 14 days as the run's files, with its containers' logs, followed from
+  the start because some tests replace a container. Provenance for release
+  builds comes with those builds (plan 8).
 - **Faster test runs (decided, 2026-12-27; D387).** The tests share one
   PostgreSQL server for a run, and nothing is compiled twice. **Details (our
   calls):** `make test` starts the server and names it in
@@ -4652,7 +4664,9 @@ real install yet:
 
 - What GitHub Actions runs (2026-12-27; D386, section 10): the Makefile's
   `lint`, `images`, `test` and `unix` for a push, the end-to-end suites it is told
-  when started by hand, with GitHub's own actions pinned by commit and no secret.
+  when started by hand, with GitHub's own actions pinned by commit and no
+  secret. How a failed end-to-end run keeps its logs (2026-12-29): 14 days, as
+  the run's files. That it keeps them is the owner's (2026-12-29).
 - How the tests share a server (2026-12-27; D387, section 10): a database
   per test, copied from a migrated template.
 - `make test` uses cargo-nextest when it is installed and `cargo test`
@@ -4711,7 +4725,8 @@ real install yet:
   refusal is recorded with a closed reason, identical ones collapsing per
   60 s per replica, only where the actor is the same too, so a row
   never names one person for another's refusals, an IPv6 address
-  counting as its /64 (D359, amended 2026-12-22), and an admin's reads of
+  counting as its /64 (D359, amended 2026-12-22), only where the
+  environment is the same too (amended 2026-12-29), and an admin's reads of
   one filter too (amended 2026-12-26); the log of the log, with no hash chain
   in release 1 (D360, which D382 amends); a cursor API with a browse order and
   a `recorded_at` pull order that waits for open writers of the audit, and

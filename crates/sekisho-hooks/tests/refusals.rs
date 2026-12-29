@@ -293,6 +293,34 @@ async fn a_malformed_credential_is_recorded() {
     assert_eq!(row.actor_kind, "anonymous");
 }
 
+/// Each environment's record counts its own: a bad credential tried in one
+/// doesn't hide the same one tried in another (D359).
+#[tokio::test]
+async fn a_bad_credential_in_two_environments_is_two_records() {
+    let rig = rig().await;
+    for environment in ["team", "other", "other"] {
+        let (status, _) = rig
+            .model(environment, GPT5, Some("not-a-credential-4711"))
+            .await;
+        assert_eq!(status, 401);
+    }
+    let mut counts: Vec<_> = rig
+        .rows()
+        .await
+        .into_iter()
+        .map(|row| (row.environment_name, row.reason, row.count))
+        .collect();
+    counts.sort();
+    let reason = Some("malformed_credential".to_owned());
+    assert_eq!(
+        counts,
+        [
+            (Some("other".to_owned()), reason.clone(), 2),
+            (Some("team".to_owned()), reason, 1),
+        ]
+    );
+}
+
 impl Rig {
     /// A delegated token of alice's for the bot in `team`, from `from` for an
     /// hour, with the session it was made in and its `jti`.
