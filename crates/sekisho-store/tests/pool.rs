@@ -56,11 +56,16 @@ async fn a_transaction_dropped_as_it_starts_loses_no_later_write() {
         .await
         .unwrap();
     let mut conn = one.pool().acquire().await.unwrap();
-    {
-        // One step sends BEGIN and waits for the answer.
+    let mut tries = 0;
+    loop {
+        // One step sends BEGIN and waits for the answer. When PostgreSQL
+        // answers within it, there was nothing to drop: again.
         let mut begin = pin!(conn.begin());
-        let waits = poll_fn(|cx| Poll::Ready(begin.as_mut().poll(cx).is_pending())).await;
-        assert!(waits, "the transaction started before it could be dropped");
+        if poll_fn(|cx| Poll::Ready(begin.as_mut().poll(cx).is_pending())).await {
+            break;
+        }
+        tries += 1;
+        assert!(tries < 100, "each transaction started before its drop");
     }
     drop(conn);
     sqlx::query("insert into writes values (1)")
