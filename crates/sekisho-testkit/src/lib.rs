@@ -23,6 +23,7 @@ pub mod otlp;
 pub mod packages;
 pub mod people;
 pub mod registry;
+pub mod route_fields;
 pub mod shared;
 pub mod stand_in_hooks;
 pub mod tls_hello;

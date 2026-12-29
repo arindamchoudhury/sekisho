@@ -14,6 +14,7 @@ use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName};
+use sekisho_core::request_fields::FIELDS_HEADER;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::subject_token::SubjectKey;
 use sekisho_core::window::{BudgetWindow, WindowKind};
@@ -23,6 +24,7 @@ use sekisho_hooks::cache::AuthCache;
 use sekisho_store::{BudgetScope, EnvironmentSpec, NewBudget, NewModel, NewProvider, Store};
 use sekisho_testkit::TestStore;
 use sekisho_testkit::people::person;
+use sekisho_testkit::route_fields::ONLY_MODEL;
 use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::time::{Instant, sleep};
@@ -324,7 +326,11 @@ impl World {
             "POST",
             MODEL_PATH,
             token,
-            &[("x-sekisho-env", "team"), (ROUTE_MODEL_HEADER, MODEL)],
+            &[
+                ("x-sekisho-env", "team"),
+                (ROUTE_MODEL_HEADER, MODEL),
+                (FIELDS_HEADER, ONLY_MODEL),
+            ],
         )
         .await
     }
@@ -671,6 +677,7 @@ async fn an_agent_keys_spend_is_charged_to_the_agent() {
                 .header("authorization", format!("Bearer {}", w.token))
                 .header("x-sekisho-env", "team")
                 .header(ROUTE_MODEL_HEADER, MODEL)
+                .header(FIELDS_HEADER, ONLY_MODEL)
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )

@@ -22,6 +22,7 @@ use sekisho_core::delegated_token::{DelegatedClaims, issue};
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{AgentName, EnvName, GroupName, ModelName, ProviderName};
+use sekisho_core::request_fields::FIELDS_HEADER;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token;
 use sekisho_core::subject_token::SubjectKey;
@@ -35,6 +36,7 @@ use sekisho_store::{
 };
 use sekisho_testkit::TestStore;
 use sekisho_testkit::people::{person, rebound, session_token};
+use sekisho_testkit::route_fields::ONLY_MODEL;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tower::ServiceExt;
@@ -431,7 +433,11 @@ impl World {
             "POST",
             &path,
             token,
-            &[("x-sekisho-env", environment), (ROUTE_MODEL_HEADER, GPT5)],
+            &[
+                ("x-sekisho-env", environment),
+                (ROUTE_MODEL_HEADER, GPT5),
+                (FIELDS_HEADER, ONLY_MODEL),
+            ],
         )
         .await
     }
@@ -868,7 +874,12 @@ async fn the_agents_other_environments_are_refused() {
     );
     // No route environment named at all.
     let bare = w
-        .request("POST", MODEL_PATH, &a.token, &[(ROUTE_MODEL_HEADER, GPT5)])
+        .request(
+            "POST",
+            MODEL_PATH,
+            &a.token,
+            &[(ROUTE_MODEL_HEADER, GPT5), (FIELDS_HEADER, ONLY_MODEL)],
+        )
         .await;
     assert_eq!((bare.status, bare.reason()), (403, "wrong_environment"));
     // And a token for `other` works there and not in `team`.
@@ -968,7 +979,11 @@ async fn a_model_the_agent_cannot_use_is_refused() {
             "GET",
             MODEL_PATH,
             &a.token,
-            &[("x-sekisho-env", "team"), (ROUTE_MODEL_HEADER, GPT5)],
+            &[
+                ("x-sekisho-env", "team"),
+                (ROUTE_MODEL_HEADER, GPT5),
+                (FIELDS_HEADER, ONLY_MODEL),
+            ],
         )
         .await;
     assert_eq!(path.status, 404);

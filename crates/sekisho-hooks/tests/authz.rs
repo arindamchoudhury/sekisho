@@ -14,6 +14,7 @@ use sekisho_core::formats::{AzureEndpoint, ProviderKind};
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
+use sekisho_core::request_fields::{FIELDS_HEADER, GUARDED_KEYS};
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token::{AUDIENCE, SessionClaims, SigningKey, issue};
@@ -29,7 +30,8 @@ use sekisho_store::{
 };
 use sekisho_testkit::TestStore;
 use sekisho_testkit::people::{person, session_token_at};
-use serde_json::Value;
+use sekisho_testkit::route_fields::{ONLY_MODEL, encoded};
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::time::{Instant, sleep};
@@ -301,7 +303,22 @@ async fn send(
     model: &[HeaderValue],
     authorization: &[HeaderValue],
 ) -> Reply {
+    let fields = [HeaderValue::from_static(ONLY_MODEL)];
+    send_fields(app, method, path, (env, model, &fields), authorization).await
+}
+
+/// [`send`] with explicit [`FIELDS_HEADER`] values too.
+async fn send_fields(
+    app: &Hook,
+    method: &str,
+    path: &str,
+    (env, model, fields): (&[HeaderValue], &[HeaderValue], &[HeaderValue]),
+    authorization: &[HeaderValue],
+) -> Reply {
     let mut headers = HeaderMap::new();
+    for value in fields {
+        headers.append(FIELDS_HEADER, value.clone());
+    }
     for value in authorization {
         headers.append(AUTHORIZATION, value.clone());
     }
@@ -1024,6 +1041,362 @@ async fn a_model_outside_the_environment_is_not_found() {
     assert_eq!(r.text, elsewhere.text);
 }
 
+/// A POST naming `model` whose body had `fields` too ([`encoded`]).
+async fn post_fields(app: &Hook, token: &str, path: &str, model: &str, fields: Value) -> Reply {
+    let env = [HeaderValue::from_static("data-team")];
+    let model = [HeaderValue::from_str(model).unwrap()];
+    let fields = [HeaderValue::from_str(&encoded(fields)).unwrap()];
+    let token = [HeaderValue::from_str(&bearer(token)).unwrap()];
+    send_fields(app, "POST", path, (&env, &model, &fields), &token).await
+}
+
+const MESSAGES: &str = "/env/data-team/anthropic/v1/messages";
+/// A second model of [`MODEL`]'s provider, and one of [`CLAUDE`]'s.
+const MODEL_B: &str = "gpt-5-mini";
+const CLAUDE_B: &str = "claude-opus-4-5";
+
+/// data-team with [`MODEL_B`] and [`CLAUDE_B`] listed as well.
+async fn hook_with_second_models() -> Hook {
+    let app = hook().await;
+    for (name, provider) in [(MODEL_B, "openai"), (CLAUDE_B, "anthropic")] {
+        app.store
+            .create_model(
+                NewModel {
+                    name: ModelName::parse(name).unwrap(),
+                    provider: ProviderName::parse(provider).unwrap(),
+                    input_price: None,
+                    output_price: None,
+                    cache_read_price: None,
+                    cache_write_price: None,
+                },
+                &AuditContext::system(),
+            )
+            .await
+            .unwrap();
+    }
+    let models = [MODEL, CLAUDE, GEMINI, FOUNDRY_CLAUDE, MODEL_B, CLAUDE_B];
+    env(&app.store, "data-team", &models).await;
+    wait_for("the second models", || {
+        app.cache
+            .environment(&EnvName::parse("data-team").unwrap())
+            .is_some_and(|e| e.models.contains_key(CLAUDE_B))
+    })
+    .await;
+    app
+}
+
+/// A provider written in Go reads `Model` as `model`, and the last one wins
+/// (D393).
+#[tokio::test]
+async fn a_respelled_key_is_400() {
+    let app = hook().await;
+    for key in [
+        "Model",
+        "MODEL",
+        "Models",
+        "Fallbacks",
+        "Preset",
+        "\u{17f}tream",
+        // The Kelvin sign.
+        "fallbac\u{212a}s",
+        "Stream_Options",
+        "Tools",
+        "Input",
+        "Messages",
+    ] {
+        let r = post_fields(
+            &app,
+            &app.token,
+            PATH,
+            MODEL,
+            json!({ "keys": ["model", key] }),
+        )
+        .await;
+        assert_eq!(
+            (r.status, error(&r)),
+            (400, "respelled_key"),
+            "{key}: {}",
+            r.json
+        );
+        assert!(
+            r.json["message"].as_str().unwrap().contains(key),
+            "{}",
+            r.json
+        );
+    }
+    for fields in [
+        json!({ "tools": [{ "type": "advisor_20260301", "Model": MODEL_B }] }),
+        json!({ "tools": [{ "type": "image_generation", "model": MODEL, "svg": { "model": MODEL, "Model": "x" } }] }),
+        json!({ "tools": [{ "type": "openrouter:fusion", "parameters": { "analysis_models": [MODEL], "Analysis_model\u{17f}": ["x"] } }] }),
+        json!({ "tools": [{ "type": "openrouter:subagent", "parameters": { "TOOLS": [] } }] }),
+        json!({ "fallbacks": [{ "model": MODEL, "Model": "x" }] }),
+        json!({ "tools": [{ "type": "openrouter:subagent", "parameters": { "Model": "x" } }] }),
+        json!({ "tools": [{ "Type": "image_generation" }] }),
+        json!({ "tools": [{ "type": "function", "Type": "image_generation" }] }),
+        json!({ "tools": [{ "type": "image_generation", "model": MODEL, "Svg": { "model": "x" } }] }),
+        json!({ "tools": [{ "type": "openrouter:subagent", "Parameters": { "model": "x" } }] }),
+        json!({ "tools": [{ "type": "image_generation", "model": MODEL, "Output_Format": "svg" }] }),
+    ] {
+        let r = post_fields(&app, &app.token, PATH, MODEL, fields.clone()).await;
+        assert_eq!(
+            (r.status, error(&r)),
+            (400, "respelled_key"),
+            "{fields}: {}",
+            r.json
+        );
+    }
+    // Every guarded key as it should be.
+    let all = json!({ "keys": GUARDED_KEYS, "tools": [] });
+    let r = post_fields(&app, &app.token, PATH, MODEL, all).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+}
+
+#[tokio::test]
+async fn a_second_model_the_environment_lists_is_allowed() {
+    let app = hook_with_second_models().await;
+    let (session, _) = session(&app, app.alice).await;
+    for (path, model, fields) in [
+        (PATH, MODEL, json!({ "models": [MODEL, MODEL_B] })),
+        (
+            PATH,
+            MODEL,
+            json!({ "models": [], "fallbacks": [], "tools": [] }),
+        ),
+        (
+            MESSAGES,
+            CLAUDE,
+            json!({ "fallbacks": [{ "model": CLAUDE_B, "max_tokens": 5 }] }),
+        ),
+        (
+            MESSAGES,
+            CLAUDE,
+            json!({ "tools": [{ "type": "advisor_20260301", "model": CLAUDE_B }, { "type": "web_search_20250305" }] }),
+        ),
+        (
+            PATH,
+            MODEL,
+            json!({ "tools": [
+                { "type": "image_generation", "model": MODEL_B, "svg": { "model": MODEL } },
+                { "type": "openrouter:advisor", "parameters": { "model": MODEL_B } },
+                { "type": "openrouter:fusion", "parameters": { "model": MODEL, "analysis_models": [MODEL_B] } },
+                // It runs the request's own model unless it names one.
+                { "type": "openrouter:subagent" },
+                { "type": "openrouter:subagent", "parameters": null },
+                { "type": "openrouter:subagent", "parameters": { "model": null } },
+                // Only OpenRouter reads a tool's `parameters`.
+                { "type": "web_search", "parameters": { "model": "gpt-9" } },
+                { "type": "openrouter:web_search", "parameters": {} },
+                // So does this one's judge; only its analysts have a default.
+                { "type": "openrouter:fusion", "parameters": { "analysis_models": [MODEL_B] } },
+                { "type": "openrouter:image_generation", "parameters": { "model": MODEL_B } },
+                { "type": "image_generation", "model": MODEL_B, "output_format": "png" },
+            ] }),
+        ),
+        // Tools nested in a tool, an input item or a message. A nested one
+        // still has all its keys.
+        (
+            PATH,
+            MODEL,
+            json!({
+                "tools": [{ "type": "openrouter:subagent", "parameters": { "tools": [
+                    { "type": "openrouter:advisor", "name": "a", "parameters": { "model": MODEL_B } },
+                    { "type": "openrouter:web_search" }
+                ] } }],
+                "input_tools": [[{ "type": "image_generation", "model": MODEL_B }], [{ "type": "web_search" }]]
+            }),
+        ),
+        (
+            MESSAGES,
+            CLAUDE,
+            json!({ "message_tools": [[[], [{ "type": "advisor_20260301", "model": CLAUDE_B }]]] }),
+        ),
+    ] {
+        for token in [&app.token, &session] {
+            let r = post_fields(&app, token, path, model, fields.clone()).await;
+            assert_eq!(r.status, 200, "{fields}: {}", r.json);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_second_model_that_isnt_allowed_is_400() {
+    let app = hook_with_second_models().await;
+    // Another environment's model of the same provider, one Sekisho has
+    // nowhere, and one this environment lists from another provider, which
+    // would get the name as it is.
+    for second in ["ml-model", "gpt-9", CLAUDE] {
+        for fields in [
+            json!({ "models": [MODEL_B, second] }),
+            json!({ "fallbacks": [{ "model": second }] }),
+            json!({ "tools": [{ "type": "advisor_20260301", "model": second }] }),
+            json!({ "tools": [{ "type": "image_generation", "model": MODEL_B, "svg": { "model": second } }] }),
+            json!({ "tools": [{ "type": "openrouter:subagent", "parameters": { "model": second } }] }),
+            json!({ "tools": [{ "type": "openrouter:fusion", "parameters": { "model": MODEL, "analysis_models": [second] } }] }),
+            // A tool Sekisho doesn't know, and one without a type.
+            json!({ "tools": [{ "type": "new_tool", "model": second }] }),
+            json!({ "tools": [{ "model": second }] }),
+            json!({ "tools": [{ "type": "openrouter:subagent", "parameters": { "tools": [
+                { "type": "openrouter:advisor", "parameters": { "model": second } }
+            ] } }] }),
+            // A model beside `parameters` doesn't stand for the one in it.
+            json!({ "tools": [{ "type": "openrouter:advisor", "model": MODEL_B, "parameters": { "model": second } }] }),
+            json!({ "input_tools": [[], [{ "type": "image_generation", "model": second }]] }),
+            json!({ "message_tools": [[[{ "type": "advisor_20260301", "model": second }]]] }),
+        ] {
+            let r = post_fields(&app, &app.token, PATH, MODEL, fields.clone()).await;
+            assert_eq!(
+                (r.status, error(&r)),
+                (400, "second_model_not_allowed"),
+                "{fields}: {}",
+                r.json
+            );
+            assert!(
+                r.json["message"].as_str().unwrap().contains(second),
+                "{}",
+                r.json
+            );
+        }
+    }
+    // Claude Code tries again without its advisor when it reads this.
+    let advisor = json!({ "tools": [{ "type": "advisor_20260301", "model": "claude-9" }] });
+    let r = post_fields(&app, &app.token, MESSAGES, CLAUDE, advisor).await;
+    let message = r.json["message"].as_str().unwrap();
+    assert!(
+        message.contains("Input tag 'advisor_20260301'"),
+        "{message}"
+    );
+    // And without its fallbacks when it reads one of these.
+    for (fallbacks, code, words) in [
+        (
+            json!([{ "model": "claude-9" }]),
+            "second_model_not_allowed",
+            "claude-9 is not a valid fallback target for",
+        ),
+        (
+            json!("default"),
+            "second_model_hidden",
+            "The `fallbacks` parameter is not supported",
+        ),
+    ] {
+        let fields = json!({ "fallbacks": fallbacks });
+        let r = post_fields(&app, &app.token, MESSAGES, CLAUDE, fields).await;
+        assert_eq!((r.status, error(&r)), (400, code));
+        let message = r.json["message"].as_str().unwrap();
+        assert!(message.contains(words), "{message}");
+    }
+    // The refusal for a hidden model names the tool too.
+    for (tool, words) in [
+        (
+            json!({ "type": "advisor_20260301" }),
+            "Input tag 'advisor_20260301'",
+        ),
+        (json!({ "model": 5 }), "A tool without a type"),
+    ] {
+        let fields = json!({ "tools": [tool] });
+        let r = post_fields(&app, &app.token, MESSAGES, CLAUDE, fields).await;
+        assert_eq!((r.status, error(&r)), (400, "second_model_hidden"));
+        let message = r.json["message"].as_str().unwrap();
+        assert!(message.contains(words), "{message}");
+    }
+}
+
+/// The provider would pick the model, or a stored setting, and nothing says
+/// which.
+#[tokio::test]
+async fn a_field_that_hides_the_second_model_is_400() {
+    let app = hook_with_second_models().await;
+    for fields in [
+        json!({ "fallbacks": "default" }),
+        json!({ "fallbacks": [{}] }),
+        json!({ "fallbacks": ["default"] }),
+        json!({ "models": MODEL }),
+        json!({ "models": [5] }),
+        json!({ "models": { "0": MODEL } }),
+        json!({ "preset": "p" }),
+        json!({ "tools": "not_a_list" }),
+        json!({ "tools": ["not_an_object"] }),
+        json!({ "tools": [{ "type": "web_search", "model": 5 }] }),
+        // What the gateway sends for a list that is too long to look through.
+        json!({ "tools": ["too_many"] }),
+        json!({ "input_tools": ["too_long"] }),
+        json!({ "message_tools": [["too_many"]] }),
+        json!({ "tools": [{ "type": "advisor_20260301" }] }),
+        json!({ "tools": [{ "type": "advisor_20270101" }] }),
+        json!({ "tools": [{ "type": "image_generation" }] }),
+        json!({ "tools": [{ "type": "image_generation", "model": MODEL_B, "svg": {} }] }),
+        json!({ "tools": [{ "type": "openrouter:advisor" }] }),
+        json!({ "tools": [{ "type": "openrouter:image_generation", "parameters": {} }] }),
+        json!({ "tools": [{ "type": "openrouter:fusion", "parameters": { "model": MODEL } }] }),
+        json!({ "tools": [{ "type": "openrouter:fusion", "parameters": { "analysis_models": [] } }] }),
+        json!({ "tools": [{ "type": "image_generation", "model": MODEL_B, "output_format": "svg" }] }),
+        // OpenRouter reads neither `model`.
+        json!({ "tools": [{ "type": "openrouter:advisor", "model": MODEL_B, "parameters": {} }] }),
+        json!({ "tools": [{ "type": "openrouter:image_generation", "model": MODEL_B }] }),
+        json!({ "tools": [{ "type": "openrouter:subagent", "parameters": { "tools": "x" } }] }),
+        json!({ "tools": [{ "type": "openrouter:subagent", "parameters": { "tools": [
+            { "type": "openrouter:image_generation" }
+        ] } }] }),
+        json!({ "input_tools": [["not_a_list"]] }),
+        json!({ "input_tools": [[{ "type": "image_generation" }]] }),
+        json!({ "message_tools": [[[{ "type": "advisor_20260301" }]]] }),
+        json!({ "tools": [{ "type": "openrouter:web_search", "parameters": "x" }] }),
+    ] {
+        let r = post_fields(&app, &app.token, PATH, MODEL, fields.clone()).await;
+        assert_eq!(
+            (r.status, error(&r)),
+            (400, "second_model_hidden"),
+            "{fields}: {}",
+            r.json
+        );
+    }
+}
+
+/// The gateway leaves the header out when it can't read the body, so nothing
+/// is known of the request's other models.
+#[tokio::test]
+async fn a_request_without_readable_fields_is_400() {
+    let app = hook().await;
+    let env = [HeaderValue::from_static("data-team")];
+    let model = [HeaderValue::from_static(MODEL)];
+    let key = [HeaderValue::from_str(&bearer(&app.token)).unwrap()];
+    let good = HeaderValue::from_static(ONLY_MODEL);
+    let not_base64 = HeaderValue::from_static("{}");
+    // base64 of `{}`, and of the fields as a list: `[["model"],null,null,null,null,[],[]]`.
+    let (empty, list) = (
+        HeaderValue::from_static("e30="),
+        HeaderValue::from_static("W1sibW9kZWwiXSxudWxsLG51bGwsbnVsbCxudWxsLFtdLFtdXQ=="),
+    );
+    for fields in [
+        &[][..],
+        &[good.clone(), good],
+        &[not_base64],
+        &[empty],
+        &[list],
+    ] {
+        let r = send_fields(&app, "POST", PATH, (&env, &model, fields), &key).await;
+        assert_eq!(
+            (r.status, error(&r)),
+            (400, "unreadable_fields"),
+            "{fields:?}: {}",
+            r.json
+        );
+    }
+    // One without all the fields: base64 of `{"keys":["model"]}`.
+    let part = [HeaderValue::from_static("eyJrZXlzIjpbIm1vZGVsIl19")];
+    let r = send_fields(&app, "POST", PATH, (&env, &model, &part), &key).await;
+    assert_eq!((r.status, error(&r)), (400, "unreadable_fields"));
+    // Access, the model itself and the API that reaches it come first.
+    let r = send_fields(&app, "POST", PATH, (&env, &model, &[]), &[]).await;
+    assert_eq!(r.status, 401);
+    let other = [HeaderValue::from_static("ml-model")];
+    let r = send_fields(&app, "POST", PATH, (&env, &other, &[]), &key).await;
+    assert_eq!((r.status, error(&r)), (404, "model_not_found"));
+    let claude = [HeaderValue::from_static(CLAUDE)];
+    let responses = "/env/data-team/openai/v1/responses";
+    let r = send_fields(&app, "POST", responses, (&env, &claude, &[]), &key).await;
+    assert_eq!((r.status, error(&r)), (400, "api_not_served"));
+}
+
 #[tokio::test]
 async fn responses_cannot_reach_claude_on_anthropic_or_foundry() {
     let app = hook().await;
@@ -1628,6 +2001,7 @@ async fn a_foreign_origin_is_refused_before_anything_else() {
             ("origin", "https://evil.example.com"),
             ("x-sekisho-env", "data-team"),
             ("x-sekisho-model", MODEL),
+            (FIELDS_HEADER, ONLY_MODEL),
         ],
     )
     .await;
@@ -2104,7 +2478,11 @@ async fn an_allowed_request_names_the_coding_tool() {
         ("x-claude-code-session-id", "s-1"),
     ];
     let model = |extra: &[(&'static str, &'static str)]| {
-        let mut all = vec![("x-sekisho-env", "data-team"), ("x-sekisho-model", MODEL)];
+        let mut all = vec![
+            ("x-sekisho-env", "data-team"),
+            ("x-sekisho-model", MODEL),
+            (FIELDS_HEADER, ONLY_MODEL),
+        ];
         all.extend_from_slice(extra);
         all
     };
@@ -2142,7 +2520,11 @@ async fn an_allowed_request_names_the_coding_tool() {
 async fn an_allowed_request_gives_the_record_its_user_agent_and_trace() {
     let app = hook().await;
     let key = bearer(&app.token);
-    let base = [("x-sekisho-env", "data-team"), ("x-sekisho-model", MODEL)];
+    let base = [
+        ("x-sekisho-env", "data-team"),
+        ("x-sekisho-model", MODEL),
+        (FIELDS_HEADER, ONLY_MODEL),
+    ];
     let answer = async |extra: &[(&'static str, &'static str)]| {
         let all = [&base[..], extra].concat();
         let r = mcp(&app, "POST", PATH, Some(&key), &all).await;

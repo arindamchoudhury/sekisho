@@ -395,19 +395,25 @@ fn model_entries_match_their_environment() {
     assert_eq!(model_entries(&doc), &want);
 }
 
-/// agentgateway overwrites both headers from the path and the request body,
-/// so a client's own `x-sekisho-env` or `x-sekisho-model` never chooses an
-/// environment or a model.
+/// agentgateway overwrites the headers from the path and the request body,
+/// so a client's own `x-sekisho-env`, `x-sekisho-model` or
+/// `x-sekisho-fields` never chooses an environment or a model.
 #[test]
 fn client_headers_never_choose_the_environment() {
     let doc = rendered(&fixtures::basic());
     let p = policies(&doc);
     let env_from_path = "request.path.split(\"/\")[2]";
+    let added = &p["extAuthz"]["protocol"]["http"]["addRequestHeaders"];
+    // `golden/basic.yaml` holds the whole expression, and the e2e `hosts`
+    // suite runs it.
+    let fields = added["x-sekisho-fields"].as_str().unwrap();
+    assert!(fields.starts_with("toJson(llmRequest)"), "{fields}");
     assert_eq!(
-        p["extAuthz"]["protocol"]["http"]["addRequestHeaders"],
+        *added,
         json!({
             "x-sekisho-env": env_from_path,
             "x-sekisho-model": "llm.requestModel",
+            "x-sekisho-fields": fields,
             "x-sekisho-peer": "source.address",
             "x-forwarded-for": "request.headers.join()[\"x-forwarded-for\"]",
         })
@@ -499,7 +505,11 @@ fn client_credentials_are_removed_before_the_provider() {
             "x-api-key",
             "api-key",
             "x-goog-api-key",
+            // Each names an Azure deployment nobody checked (D393).
+            "x-ms-spillover-deployment",
+            "x-ms-oai-image-generation-deployment",
             "x-sekisho-model",
+            "x-sekisho-fields",
             "x-sekisho-key",
             "x-sekisho-person",
             "x-sekisho-tool",

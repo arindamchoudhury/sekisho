@@ -35,7 +35,7 @@ history entries there, never here, and update "Current state" below in place.
   `dependencies.yml` runs cargo-deny each Monday and Dependabot opens update
   pull requests (D390), both only from `main`; the owner has switched on
   Dependabot alerts and security updates (2026-12-29).
-- **Decisions:** D1–D392, audit 392/392 (2026-12-29; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
+- **Decisions:** D1–D393, audit 393/393 (2026-12-29; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
   The Hacker News sweep's questions 1–7 are all decided. No issues or
   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
   AI-written ones), so the drafts in `.private/research/` stay unposted;
@@ -46,6 +46,9 @@ history entries there, never here, and update "Current state" below in place.
   it up unless they do. Its stack `sekisho-spike` is stopped, on
   PostgreSQL 18.
 - **Known open items:**
+  - D393 (a second model in a request) is on branch `second-model-check`: built
+    and reviewed, its e2e tests not run yet. A second model's tokens may be
+    charged at the wrong price (plan 6b).
   - `deny.toml`'s exceptions end, and the weekly check then fails: zbus on
     2027-01-17 (5.19.1 may be used from 2027-01-11); rsa, crypto-bigint and
     curve25519-dalek on 2027-01-31, closed by jsonwebtoken 12, p384 0.14 and

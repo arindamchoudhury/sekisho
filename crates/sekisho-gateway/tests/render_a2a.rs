@@ -9,7 +9,7 @@ use sekisho_gateway::{
 };
 use serde_json::{Value, json};
 
-const REMOVED: [&str; 22] = [
+const REMOVED: [&str; 23] = [
     "authorization",
     "x-api-key",
     "api-key",
@@ -18,6 +18,7 @@ const REMOVED: [&str; 22] = [
     "proxy-authorization",
     "x-sekisho-env",
     "x-sekisho-model",
+    "x-sekisho-fields",
     "x-sekisho-key",
     "x-sekisho-person",
     "x-sekisho-tool",

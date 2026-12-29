@@ -414,7 +414,10 @@ async fn the_cache_holds_each_environments_models() {
         .unwrap();
     cache.spawn_refresh(store.clone());
     let data = EnvName::parse("data-team").unwrap();
-    let models = |cache: &AuthCache| cache.environment(&data).unwrap().models;
+    let models = |cache: &AuthCache| -> HashMap<String, ProviderKind> {
+        let listed = cache.environment(&data).unwrap().models;
+        listed.into_iter().map(|(name, m)| (name, m.kind)).collect()
+    };
     assert_eq!(
         models(&cache),
         HashMap::from([("gpt-5".to_owned(), ProviderKind::OpenAi)])

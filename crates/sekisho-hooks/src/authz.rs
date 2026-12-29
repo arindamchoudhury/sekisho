@@ -2,11 +2,13 @@
 //! path and `Authorization` header; a 2xx answer lets the request through and
 //! any other answer goes back to the client as is.
 //!
-//! agentgateway's `llm:` block adds two headers to the hook request from its
+//! agentgateway's `llm:` block adds three headers to the hook request from its
 //! config (`addRequestHeaders`), overwriting any copy the client sent:
 //! `x-sekisho-env`, the environment segment of the client's path
-//! (`/env/<env>/…`), and `x-sekisho-model`, the model the request names
-//! (`llm.requestModel`, from the body, or from the path for Gemini).
+//! (`/env/<env>/…`), `x-sekisho-model`, the model the request names
+//! (`llm.requestModel`, from the body, or from the path for Gemini), and
+//! `x-sekisho-fields`, what the body says of other models
+//! ([`crate::fields`]).
 //!
 //! Checks, in order: a well-formed `Bearer` credential (else 401). For an
 //! environment key: known, with the right secret (else 403 `unknown_key`),
@@ -18,7 +20,11 @@
 //! 404 `not_found`), naming a model the environment lists (else 404
 //! `model_not_found`, the same answer whether or not Sekisho has the model
 //! elsewhere), which the client's API reaches (else 400 `api_not_served`,
-//! naming the APIs that do). Then no used-up budget (else 402, D234). So a caller
+//! naming the APIs that do). Then the body's other fields (D393): readable,
+//! no guarded key in another spelling, and every other model named, listed by
+//! the environment from the same provider and allowed by the key (else 400
+//! `unreadable_fields`, `respelled_key`, `second_model_hidden` or
+//! `second_model_not_allowed`). Then no used-up budget (else 402, D234). So a caller
 //! learns nothing about an environment's models before its access is
 //! checked. The model refusals carry no `reason`.
 //!
@@ -76,6 +82,7 @@ use crate::cache::{AuthCache, CachedEnvironment, CachedUser};
 use crate::calls::CallOrigin;
 use crate::context::{LOG_TARGET, RequestContext, request_context};
 use crate::credential::{Accept, Authenticated, Delegation, Refusal, authenticate, presented};
+use crate::fields::{FieldsRefusal, Place, SecondModel, second_models};
 use crate::mcp_guard::Caller;
 use crate::ratelimit::Payer;
 
@@ -143,6 +150,14 @@ enum Decision {
         model: String,
         api: ClientApi,
         kind: ProviderKind,
+    },
+    /// The request's other fields can't be checked (D393).
+    Fields(FieldsRefusal),
+    /// The request names another model that the environment doesn't list from
+    /// this provider, or the key may not use.
+    SecondModel {
+        model: String,
+        second: SecondModel,
     },
     BudgetExhausted(BudgetStatus),
     Unavailable,
@@ -479,6 +494,8 @@ impl Decision {
             Decision::ModelNotFound(_) => (ACCESS, "model_not_found"),
             Decision::ModelNotAllowed(_) => (ACCESS, "model_not_allowed"),
             Decision::ApiNotServed { .. } => (ACCESS, "api_not_served"),
+            Decision::Fields(refused) => (ACCESS, fields_reason(refused)),
+            Decision::SecondModel { .. } => (ACCESS, "second_model_not_allowed"),
             Decision::BudgetExhausted(_) => (ACCESS, "budget_exhausted"),
             // Before anyone is known, it is the credential that couldn't be
             // checked.
@@ -654,7 +671,8 @@ fn route_model(headers: &HeaderMap) -> Option<&str> {
 /// Why the request may not reach the model it names, if it may not: it
 /// must be a POST to a model endpoint (as the gateway's authorization rule
 /// admits too), for a model the environment lists, through an API that
-/// reaches it. `path` is the client's, without its query.
+/// reaches it, and name no other model the caller may not use (D393).
+/// `path` is the client's, without its query.
 fn model_refusal(
     method: &Method,
     path: &str,
@@ -666,18 +684,47 @@ fn model_refusal(
         return Some(Decision::NotFound);
     };
     let named = route_model(headers);
-    let Some((model, kind)) = named.and_then(|m| env.models.get_key_value(m)) else {
+    let Some((model, listed)) = named.and_then(|m| env.models.get_key_value(m)) else {
         return Some(Decision::ModelNotFound(named.map(str::to_owned)));
     };
     // A key's own list narrows the environment's, never widens it.
     if limits.is_some_and(|limits| !limits.allows_model(model)) {
         return Some(Decision::ModelNotAllowed(model.clone()));
     }
-    (!reaches(api, *kind, model)).then(|| Decision::ApiNotServed {
-        model: model.clone(),
-        api,
-        kind: *kind,
-    })
+    if !reaches(api, listed.kind, model) {
+        return Some(Decision::ApiNotServed {
+            model: model.clone(),
+            api,
+            kind: listed.kind,
+        });
+    }
+    let seconds = match second_models(headers) {
+        Ok(seconds) => seconds,
+        Err(refused) => return Some(Decision::Fields(refused)),
+    };
+    // The provider gets the name as it is, so it must be that provider's.
+    seconds
+        .into_iter()
+        .find(|second| {
+            let same_provider = env
+                .models
+                .get(&second.name)
+                .is_some_and(|other| other.provider == listed.provider);
+            !same_provider || limits.is_some_and(|limits| !limits.allows_model(&second.name))
+        })
+        .map(|second| Decision::SecondModel {
+            model: model.clone(),
+            second,
+        })
+}
+
+/// The refusal's code, for the answer and the record.
+fn fields_reason(refused: &FieldsRefusal) -> &'static str {
+    match refused {
+        FieldsRefusal::Unreadable => "unreadable_fields",
+        FieldsRefusal::Respelled(_) => "respelled_key",
+        FieldsRefusal::Hidden(_) => "second_model_hidden",
+    }
 }
 
 /// Whether the request's `Origin`, if it sends one, is the gateway's.
@@ -1237,7 +1284,9 @@ impl Decision {
             Decision::NotFound | Decision::ModelNotFound(_) | Decision::ModelNotAllowed(_) => {
                 StatusCode::NOT_FOUND
             }
-            Decision::ApiNotServed { .. } => StatusCode::BAD_REQUEST,
+            Decision::ApiNotServed { .. } | Decision::Fields(_) | Decision::SecondModel { .. } => {
+                StatusCode::BAD_REQUEST
+            }
             // D234: not 429, which coding tools retry for minutes.
             Decision::BudgetExhausted(_) => StatusCode::PAYMENT_REQUIRED,
             Decision::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -1387,6 +1436,47 @@ impl IntoResponse for Decision {
                     "{model} can't be reached through the {}; use {}",
                     api.described(),
                     apis_reaching(kind, &model),
+                ),
+            }),
+            Decision::Fields(refused) => json!({
+                "error": fields_reason(&refused),
+                "message": match refused {
+                    FieldsRefusal::Unreadable => "Sekisho couldn't check the request's fields: \
+                        send a JSON object with fewer or shorter lists. \
+                        Just after Sekisho is upgraded, try again in a moment"
+                        .to_owned(),
+                    FieldsRefusal::Respelled(key) => format!(
+                        "the key {key} is another spelling of one Sekisho checks; \
+                         write it in lower case"
+                    ),
+                    // Claude Code sends a request again without `fallbacks`
+                    // when a refusal has these words.
+                    FieldsRefusal::Hidden(Place::Field("fallbacks")) => "The `fallbacks` \
+                        parameter is not supported unless it lists each model by name; do \
+                        that, or leave it out"
+                        .to_owned(),
+                    FieldsRefusal::Hidden(place) => format!(
+                        "{} may run a model the request doesn't name; name each model, \
+                         or leave it out",
+                        place.described()
+                    ),
+                },
+            }),
+            Decision::SecondModel { model, second } => json!({
+                "error": "second_model_not_allowed",
+                "message": format!(
+                    "{}: the environment must list it from the same provider, and your key \
+                     must allow it",
+                    match second.place {
+                        // As above: Claude Code reads these words too.
+                        Place::Field("fallbacks") =>
+                            format!("{} is not a valid fallback target for {model}", second.name),
+                        place => format!(
+                            "{} names {}, which you may not use with {model}",
+                            place.described(),
+                            second.name
+                        ),
+                    },
                 ),
             }),
             Decision::BudgetExhausted(s) => {

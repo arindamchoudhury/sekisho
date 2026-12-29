@@ -17,6 +17,7 @@ use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::key_limits::{MAX_TOOLS_HEADER, Reach, Reachable, Tools, reach, tools_header};
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
+use sekisho_core::request_fields::FIELDS_HEADER;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::subject_token::SubjectKey;
 use sekisho_hooks::a2a::CallerSigner;
@@ -28,6 +29,7 @@ use sekisho_store::{
 };
 use sekisho_testkit::TestStore;
 use sekisho_testkit::people::{person, rebound, session_token};
+use sekisho_testkit::route_fields::{ONLY_MODEL, encoded};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tower::ServiceExt;
@@ -450,7 +452,11 @@ impl World {
             "POST",
             MODEL_PATH,
             token,
-            &[("x-sekisho-env", "team"), (ROUTE_MODEL_HEADER, model)],
+            &[
+                ("x-sekisho-env", "team"),
+                (ROUTE_MODEL_HEADER, model),
+                (FIELDS_HEADER, ONLY_MODEL),
+            ],
             Vec::new(),
         )
         .await
@@ -911,6 +917,41 @@ async fn an_answer_past_64_kib_is_refused_never_cut() {
 }
 
 // ---- models ----
+
+/// D393: a second model the request names is held to the key's list too.
+#[tokio::test]
+async fn a_second_model_outside_the_keys_list_is_400() {
+    let w = world().await;
+    let call = async |token: &str, model: &str, second: &str| {
+        let fields = encoded(json!({ "models": [second] }));
+        w.request(
+            "POST",
+            MODEL_PATH,
+            token,
+            &[
+                ("x-sekisho-env", "team"),
+                (ROUTE_MODEL_HEADER, model),
+                (FIELDS_HEADER, &fields),
+            ],
+            Vec::new(),
+        )
+        .await
+    };
+    let unlimited = w.key(LimitsSpec::default()).await;
+    assert_eq!(call(&unlimited, GPT5, GPT4O).await.status, 200);
+    let narrow = w
+        .key(LimitsSpec {
+            models: only(&[GPT5]),
+            ..LimitsSpec::default()
+        })
+        .await;
+    assert_eq!(call(&narrow, GPT5, GPT5).await.status, 200);
+    let reply = call(&narrow, GPT5, GPT4O).await;
+    assert_eq!(
+        (reply.status, &reply.json["error"]),
+        (400, &Value::from("second_model_not_allowed"))
+    );
+}
 
 #[tokio::test]
 async fn a_model_outside_the_keys_list_is_404_model_not_found() {

@@ -1093,8 +1093,8 @@ impl Store {
     /// The environment's models in its order, with their providers' kinds,
     /// for saying which client APIs reach each.
     pub async fn environment_models(&self, environment: Uuid) -> Result<Vec<crate::EnvModel>> {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "select m.name, p.kind from environment_models em \
+        let rows: Vec<(String, Uuid, String)> = sqlx::query_as(
+            "select m.name, p.id, p.kind from environment_models em \
              join models m on m.id = em.model_id join providers p on p.id = m.provider_id \
              where em.environment_id = $1 order by em.position",
         )
@@ -1102,9 +1102,10 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
-            .map(|(name, kind)| {
+            .map(|(name, provider, kind)| {
                 Ok(crate::EnvModel {
                     name: ModelName::parse(&name).map_err(|_| bad_column("model name", &name))?,
+                    provider,
                     kind: ProviderKind::parse(&kind)
                         .ok_or_else(|| bad_column("provider kind", &kind))?,
                 })

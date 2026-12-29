@@ -1553,3 +1553,21 @@ needed.
   - **Open, only read in the code by that review:** `"Model"` beside `"model"`
     is sent on, and so are fields that name another model (OpenRouter's
     `models`, a `model` in `tools[]`). A session of its own works on both.
+- **A second model in a request (2026-12-29, D393), on branch
+  `second-model-check`:** closes the open point above. Reproduced on image
+  `1.8.1-3` and with a real Ollama 0.40.26, then built: the gateway tells the
+  hook what the body says of other models (`x-sekisho-fields`), and the hook
+  lets a second model through only where the caller may use it (the owner's
+  policy). Tests on Windows, after both reviews: 1207 passed in the hook, gateway,
+  core, store and testkit crates, lint clean. The rendered expression was tried on `1.8.1-3` with mock
+  servers, not on `1.8.1-4`. The e2e tests are written and haven't run.
+  Findings: `.private/research/second-model-check.md`.
+  - Reviewed by three Opus reviewers and a judge: no Critical, 6 Important, the
+    rest Minor. Fixed: tools defined outside `tools` went unchecked (Responses
+    `input` items, Anthropic messages, OpenRouter's nested tools), and so did a
+    few tools that hide their model; the docs on spend were wrong. The fixed
+    expression ran in the fork's CEL crates, not in a gateway.
+  - Reviewed again after the fixes (three and a judge): 1 Critical, which this
+    branch had added. A small body with a long list kept the gateway busy for
+    minutes, before the key was checked. The expression now limits what it
+    looks at; 13 Minor fixed too, 2 rejected.

@@ -21,6 +21,8 @@ use tokio::time::sleep;
 /// shape), its model at input $1, output $2 and cache reads $0.10.
 const CHAT_HOST_KEY: &str = "e2e-chat-host-key";
 const QWEN: &str = "qwen-mock";
+/// Another model of the same host, which a request may name beside QWEN.
+const QWEN_SMALL: &str = "qwen-small-mock";
 /// A second chat-only host, for two providers of one format.
 const CHAT_HOST_B_KEY: &str = "e2e-chat-host-b-key";
 const MISTRAL: &str = "mistral-mock";
@@ -85,6 +87,7 @@ async fn ensure_hosts() {
     }
     for (model, provider) in [
         (QWEN, "host-chat"),
+        (QWEN_SMALL, "host-chat"),
         (MISTRAL, "host-chat-b"),
         (KIMI, "host-messages"),
         (GPT_OSS, "host-responses"),
@@ -521,6 +524,284 @@ async fn an_unlisted_model_is_refused_by_sekisho() {
     assert!(requests_since(before).await.is_empty());
 }
 
+/// D393: a provider that ignores a key's case would run `Model`, and one
+/// that reads `models`, `fallbacks` or a tool's `model` runs those. The
+/// gateway tells Sekisho of each, and none reaches a provider unless the
+/// environment lists that model from the same provider.
+#[tokio::test]
+#[ignore]
+async fn a_request_cannot_name_another_model_past_sekisho() {
+    ensure_hosts().await;
+    // MISTRAL is listed too, but from another provider.
+    let models = [QWEN, QWEN_SMALL, MISTRAL, CLAUDE_MODEL, GEMINI];
+    let (env, _, token, budget) = cloud_env("second-model", &models, "openai").await;
+    let before = mock_requests().await.len();
+    let post = |url: &str, model: &str, extra: &Value| {
+        let mut body = json!({
+            "model": model, "max_tokens": 16, "messages": [{ "role": "user", "content": "hi" }]
+        });
+        if url.ends_with("/responses") {
+            body = json!({ "model": model, "input": "hi" });
+        }
+        if url.ends_with(":generateContent") {
+            body = json!({ "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }] });
+        }
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        http()
+            .post(format!("{GATEWAY}/env/{env}/{url}"))
+            .bearer_auth(&token)
+            .header("x-mock-chunks", "1")
+            .header("x-mock-interval-ms", "0")
+            // A forged copy changes nothing.
+            .header("x-sekisho-fields", "forged")
+            .json(&body)
+    };
+    let chat = "openai/v1/chat/completions";
+    let messages = "anthropic/v1/messages";
+    let responses = "openai/v1/responses";
+    let gemini = format!("gemini/v1beta/models/{GEMINI}:generateContent");
+    let gemini = gemini.as_str();
+    let advisor = |model: &str| {
+        json!({ "tools": [
+            { "type": "advisor_20260301", "name": "advisor", "model": model }
+        ] })
+    };
+
+    for (url, model, extra, error) in [
+        (chat, QWEN, json!({ "Model": QWEN_SMALL }), "respelled_key"),
+        // U+017F, which Go reads as an `s`.
+        (chat, QWEN, json!({ "\u{17f}tream": true }), "respelled_key"),
+        (
+            messages,
+            CLAUDE_MODEL,
+            json!({ "MODEL": "claude-other" }),
+            "respelled_key",
+        ),
+        (
+            responses,
+            QWEN,
+            json!({ "Model": QWEN_SMALL }),
+            "respelled_key",
+        ),
+        (
+            chat,
+            QWEN,
+            json!({ "models": [QWEN_SMALL, "unlisted"] }),
+            "second_model_not_allowed",
+        ),
+        (
+            chat,
+            QWEN,
+            json!({ "models": [MISTRAL] }),
+            "second_model_not_allowed",
+        ),
+        (
+            messages,
+            CLAUDE_MODEL,
+            advisor("claude-other"),
+            "second_model_not_allowed",
+        ),
+        (
+            messages,
+            CLAUDE_MODEL,
+            json!({ "fallbacks": "default" }),
+            "second_model_hidden",
+        ),
+        (
+            chat,
+            QWEN,
+            json!({ "preset": "mine" }),
+            "second_model_hidden",
+        ),
+        (
+            gemini,
+            GEMINI,
+            json!({ "Model": "gemini-other" }),
+            "respelled_key",
+        ),
+        // Tools that don't name their model, or not in a `model` of theirs.
+        (
+            responses,
+            QWEN,
+            json!({ "tools": [{ "type": "image_generation" }] }),
+            "second_model_hidden",
+        ),
+        (
+            chat,
+            QWEN,
+            json!({ "tools": [{ "type": "openrouter:subagent", "parameters": { "model": "unlisted" } }] }),
+            "second_model_not_allowed",
+        ),
+        (
+            chat,
+            QWEN,
+            json!({ "tools": [{ "type": "openrouter:subagent", "parameters": { "tools": [
+                { "type": "openrouter:advisor", "parameters": { "model": "unlisted" } }
+            ] } }] }),
+            "second_model_not_allowed",
+        ),
+        // Tools that the conversation adds.
+        (
+            responses,
+            QWEN,
+            json!({ "input": [{ "type": "additional_tools", "role": "developer", "tools": [
+                { "type": "image_generation", "model": "unlisted" }
+            ] }] }),
+            "second_model_not_allowed",
+        ),
+        (
+            responses,
+            QWEN,
+            json!({ "input": [{ "type": "configuration_update", "tools": { "add": [
+                { "definition": { "type": "image_generation" } }
+            ] } }] }),
+            "second_model_hidden",
+        ),
+        (
+            messages,
+            CLAUDE_MODEL,
+            json!({ "messages": [{ "role": "user", "content": [
+                { "type": "text", "text": "hi" },
+                { "type": "tool_addition", "tool": { "type": "tool_definition", "definition": {
+                    "type": "advisor_20260301", "name": "advisor", "model": "claude-other"
+                } } }
+            ] }] }),
+            "second_model_not_allowed",
+        ),
+        (
+            messages,
+            CLAUDE_MODEL,
+            json!({ "messages": [{ "role": "user", "content": [
+                { "type": "x", "tool_changes": [{ "tool": { "definition": {
+                    "type": "advisor_20260301", "model": "claude-other"
+                } } }] }
+            ] }] }),
+            "second_model_not_allowed",
+        ),
+        (
+            responses,
+            QWEN,
+            json!({ "input": [{ "tools": { "replace": [{ "type": "image_generation" }] } }] }),
+            "second_model_hidden",
+        ),
+        // Fields of the wrong type, and tools whose keys give them away.
+        (
+            responses,
+            QWEN,
+            json!({ "input": [{ "tools": "x" }] }),
+            "second_model_hidden",
+        ),
+        (chat, QWEN, json!({ "tools": "x" }), "second_model_hidden"),
+        (chat, QWEN, json!({ "tools": [1] }), "second_model_hidden"),
+        (
+            chat,
+            QWEN,
+            json!({ "tools": [{ "type": "function", "Model": "x" }] }),
+            "respelled_key",
+        ),
+        (
+            chat,
+            QWEN,
+            json!({ "tools": [{ "Type": "image_generation" }] }),
+            "respelled_key",
+        ),
+        (
+            chat,
+            QWEN,
+            json!({ "tools": [{ "model": "unlisted" }] }),
+            "second_model_not_allowed",
+        ),
+        (
+            responses,
+            QWEN,
+            json!({ "tools": [
+                { "type": "image_generation", "model": QWEN_SMALL, "output_format": "svg" }
+            ] }),
+            "second_model_hidden",
+        ),
+        (
+            messages,
+            CLAUDE_MODEL,
+            json!({ "fallbacks": [{ "model": "claude-other" }] }),
+            "second_model_not_allowed",
+        ),
+        // Lists over the limits. Without limits these keep the gateway busy
+        // for much longer than the client waits.
+        (
+            chat,
+            QWEN,
+            json!({ "tools": vec![1; 64_000] }),
+            "second_model_hidden",
+        ),
+        (
+            chat,
+            QWEN,
+            json!({ "messages": vec![1; 1_100_000] }),
+            "unreadable_fields",
+        ),
+    ] {
+        let request = post(url, model, &extra).timeout(Duration::from_secs(20));
+        let (status, body, text) = send(request).await;
+        let mut extra = extra.to_string();
+        extra.truncate(300);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{url} {extra}: {text}");
+        assert_eq!(body["error"], error, "{url} {extra}: {text}");
+    }
+    // A body that isn't JSON, on the route whose model is in the path. The
+    // forged header, which says the body names no other model, would do.
+    let forged = "eyJrZXlzIjpbIm1vZGVsIl0sIm1vZGVscyI6bnVsbCwiZmFsbGJhY2tzIjpudWxsLCJwcmVzZXQiOm51bGwsInRvb2xzIjpudWxsLCJpbnB1dF90b29scyI6W10sIm1lc3NhZ2VfdG9vbHMiOltdfQ==";
+    let request = http()
+        .post(format!("{GATEWAY}/env/{env}/{gemini}"))
+        .bearer_auth(&token)
+        .header("x-sekisho-fields", forged)
+        .body("not json");
+    let (status, body, text) = send(request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert_eq!(body["error"], "unreadable_fields", "{text}");
+    assert!(requests_since(before).await.is_empty());
+
+    // What the environment lists goes through, and so does a function whose
+    // schema has a property named `model`.
+    let function = json!({ "tools": [{ "type": "function", "function": {
+        "name": "pick",
+        "parameters": { "type": "object", "properties": { "model": { "type": "string" } } }
+    } }] });
+    ok(post(chat, QWEN, &json!({ "models": [QWEN_SMALL] }))).await;
+    ok(post(chat, QWEN, &function)).await;
+    ok(post(messages, CLAUDE_MODEL, &advisor(CLAUDE_MODEL))).await;
+    wait_charged(&budget, 2 * cost(1, 2, 1) + cost(3, 15, 1)).await;
+    let seen = requests_since(before).await;
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    for r in &seen {
+        assert!(r["headers"].get("x-sekisho-fields").is_none(), "{r}");
+    }
+}
+
+/// D393: two Azure headers name another deployment, so they stop at the
+/// gateway.
+#[tokio::test]
+#[ignore]
+async fn azures_deployment_headers_never_reach_it() {
+    ensure_hosts().await;
+    let (env, _, token, _) = cloud_env("azure-headers", &[AZURE_GPT], "openai").await;
+    let names = [
+        "x-ms-spillover-deployment",
+        "x-ms-oai-image-generation-deployment",
+    ];
+    let before = mock_requests().await.len();
+    ok(chat(&env, &token, AZURE_GPT, 1)
+        .header(names[0], "other")
+        .header(names[1], "other"))
+    .await;
+    let r = the_request_since(before).await;
+    assert_bearer(&r, "/openai/v1/chat/completions", AZURE_KEY);
+    for name in names {
+        assert!(r["headers"].get(name).is_none(), "{name}: {r}");
+    }
+}
+
 #[tokio::test]
 #[ignore]
 async fn spoofed_headers_cannot_cross_environments() {
@@ -727,6 +1008,7 @@ async fn the_tool_header_reaches_the_hook_and_not_the_provider() {
     for name in [
         "x-sekisho-env",
         "x-sekisho-model",
+        "x-sekisho-fields",
         "x-sekisho-key",
         "x-sekisho-person",
         "x-sekisho-subject",

@@ -94,9 +94,17 @@ pub struct CachedEnvironment {
     pub owner: Option<Uuid>,
     /// The admin's labels, for the record of a model call (D364).
     pub labels: serde_json::Value,
-    /// The models the environment lists, by name, with their provider's
-    /// kind.
-    pub models: HashMap<String, ProviderKind>,
+    /// The models the environment lists, by name.
+    pub models: HashMap<String, CachedModel>,
+}
+
+/// What the hooks need to know about a model an environment lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CachedModel {
+    /// The provider's ID: a second model a request names must be of the same
+    /// provider, which gets the name as it is (D393).
+    pub provider: Uuid,
+    pub kind: ProviderKind,
 }
 
 #[derive(Default)]
@@ -294,7 +302,13 @@ impl AuthCache {
                         models: e
                             .models
                             .into_iter()
-                            .map(|m| (m.name.as_str().to_owned(), m.kind))
+                            .map(|m| {
+                                let model = CachedModel {
+                                    provider: m.provider,
+                                    kind: m.kind,
+                                };
+                                (m.name.as_str().to_owned(), model)
+                            })
                             .collect(),
                     };
                     (e.name, cached)

@@ -488,6 +488,8 @@ What a limited key gets:
 
 - **Models.** A request for a model outside `models` gets 404
   `model_not_found`, "this key may not use model X" ([The gateway](gateway.md#when-the-gateway-says-no)).
+  A [second model](gateway.md#a-request-that-names-another-model) outside it
+  gets 400 `second_model_not_allowed`.
   The delivery document lists only the key's models, and no default
   that the key may not use.
 - **MCP servers.** The endpoint lists only the servers in `entries`, and

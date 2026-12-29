@@ -50,7 +50,9 @@ exporting another person's calls; and an audit key reading them, refused by the
 gateway on the model, MCP and A2A routes, and refused on the audit's once it is
 revoked. So are [webhooks](alerts.md), against a receiver in the mock: a signed
 test message that arrives once with two Sekishos running, and one that is tried
-again after a failure. Not proven end to end: a provider *negotiating* the hybrid post-quantum key exchange (a
+again after a failure. Not proven end to end: what a real provider does with
+[a request that names another model](gateway.md#a-request-that-names-another-model),
+and whether Claude Code tries again without it; a provider *negotiating* the hybrid post-quantum key exchange (a
 test sees the gateway offer it first, but the mock doesn't speak it and no real provider was
 tried); MCP tasks on a server limited to some tools (proven by a render
 test only); an EdDSA token from before the upgrade verifying through the

@@ -1026,9 +1026,10 @@ migrations **(our call** on the libraries).
   model entry per environment and model, matched on an environment header.
   Its policies run in agentgateway's fixed order, so Sekisho's hooks still
   see the client's own path:
-  1. `extAuthz`, told the environment from the path's second segment and
+  1. `extAuthz`, told the environment from the path's second segment,
      the model from `llm.requestModel`, which agentgateway reads from the
-     body or the Gemini path before any policy runs;
+     body or the Gemini path before any policy runs, and what the body says
+     of other models (D393, below);
   2. an authorization rule that admits only POST to the model endpoints
      listed above, so nothing else reaches a provider, and no query but
      Claude Code's `beta=true` and Gemini CLI's `alt=sse`;
@@ -1062,6 +1063,91 @@ migrations **(our call** on the libraries).
     route's authorization rule also refuses (plan 1d Task 5).
 
   None of these answers has a `reason` field, unlike the key refusals.
+
+  **A request that names a second model (the policy decided by the owner,
+  2026-12-29; the rest our call; D393).** The gateway reads `model` and
+  passes on the fields it doesn't know, so a caller could get past the check
+  above in two ways, both reproduced on the gateway image `1.8.1-3`:
+  - *another spelling*: with `"Model"` beside `"model"`, a provider that
+    ignores a key's case runs the later one. Ollama 0.40.26 did, on Chat
+    Completions, Messages and Responses, and read `ſtream` as `stream`;
+  - *another field*: DeepInfra's and OpenRouter's `models`, `fallbacks` of
+    Anthropic and OpenRouter, OpenRouter's `preset`, and tools the provider
+    runs with a model of their own (Anthropic's advisor, the image tool of
+    OpenAI and Azure, OpenRouter's advisor, subagent, fusion and image
+    tools). That providers act on these is from their documentation; no
+    live provider was called.
+
+  **The owner's policy: a second model is allowed when the caller may use
+  it, and a field that names none is refused; its tokens may be charged at the
+  wrong price until spend is changed (plan 6b).** Refusing every such field,
+  and only documenting them, were the alternatives. How (our calls):
+  - the gateway sends `extAuthz` one more header, `x-sekisho-fields`: base64
+    of a JSON object with the top-level keys that match a guarded one in any
+    case, `models`, `fallbacks`, `preset`, and the type, model, `svg`,
+    `parameters` and `output_format` of each tool that isn't `function`,
+    `custom` or `namespace`. A function's schema may have a property named
+    `model`, so those are left out, unless the tool itself has a `model`. CEL
+    only picks the fields out; every rule is in the hook, in Rust;
+  - tools are read wherever a request defines them: `tools`; the `input` items
+    of a Responses request (OpenAI's `additional_tools`, `tool_search_output`
+    and `configuration_update`); an Anthropic message's `tool_addition` and
+    `tool_changes` (inline tools, a beta); and `parameters.tools` of
+    OpenRouter's own tools. The review found that the first version read only
+    `tools`;
+  - the checks run after the ones above and before the budget. Each answers
+    400 and is recorded as `access.refused`: first the header and the
+    top-level keys, then each field in turn, respelled or hidden, whichever is
+    met first; last, whether the named models are allowed.
+    `unreadable_fields`, no header or one that can't be read; `respelled_key`, a guarded key in another
+    case, also in a tool, its `svg` and OpenRouter `parameters`, and a
+    fallback; `second_model_hidden`, a field that may run a model it doesn't
+    name; `second_model_not_allowed`, a second model that the environment
+    doesn't list from the *same provider* (the name goes there as it is) or
+    that the key may not use;
+  - hidden are: `fallbacks: "default"`; `preset`; an advisor or image tool
+    without its model, which OpenRouter's take in `parameters`, so a `model`
+    beside it doesn't count; an SVG image without `svg.model`; OpenRouter's
+    fusion without `analysis_models` (its `model` is the request's own by
+    default);
+  - the expression's cost is bounded. The gateway evaluates it before the hook
+    has checked the key, and no timeout stops it; CEL's `filter` and `map` copy
+    the list for each item they keep, so the first version took 141 s of CPU
+    for 64,000 items (189 bytes gzipped), without a valid key. The second
+    review found this. Now a long list (over 3,000 at the top, 500 or 100
+    inside) is only searched, and refused as `second_model_hidden` when it has a
+    tool to check; so are more than 64 such tools, or 16 in one message. A body
+    with over 1,000,000 characters of JSON outside its strings, or an answer
+    over 300,000, gives no header. The worst accepted body found took 1.1 s, a
+    refused one of 32 MB 3.2 s. A `filter` that appends instead, in the fork,
+    would remove the cause (D310);
+  - a missing header fails closed: until a gateway has loaded the new config
+    after an upgrade, its model calls are refused. It stays a 400, not a 503:
+    the hook can't tell an old config from a body the gateway couldn't read,
+    and a tool would repeat a bad request;
+  - the refusals of an advisor and of `fallbacks` use words that Claude Code
+    2.1.355 looks for before it sends a request again without them (read in its
+    documentation and its binary; the retry wasn't seen). In a simple call to a
+    mock it sent neither;
+  - a tool type Sekisho doesn't know passes unless it names a model, since
+    coding tools send new ones often;
+  - Azure's headers `x-ms-spillover-deployment` and
+    `x-ms-oai-image-generation-deployment` name a deployment too, and are
+    removed. Azure's image tool asks for the second, so it probably doesn't
+    work through Sekisho.
+
+  Not covered, and documented: a model an admin lists that is itself a router
+  (`openrouter/auto`), a moderation model's field, OpenRouter's `plugins`,
+  Vercel's `providerOptions.gateway.models`, and any field not listed here.
+  Spend: Sekisho looks up admin prices for the request's `model` only, never
+  for the second. With them all tokens are charged at those; without them
+  agentgateway's catalog prices the model that answered, and Anthropic's
+  `usage.iterations` line by line, at the first model's prices where it doesn't
+  know one. A cut-off answer's estimate always uses the request's `model` and
+  leaves the iterations out, and OpenAI's image tokens aren't charged. ACH (`16928ae`) refuses
+  `fallbacks`, but not `models`, a tool's model or `Model`; Obot
+  (`1a40b1e2b`) checks each fallback, but not the advisor. Research:
+  `.private/research/second-model-check.md`.
 
   These checks come after the key and access checks and before the budget
   check. agentgateway's own OpenAI-shaped 404 for an unknown model stays
@@ -4661,6 +4747,10 @@ real install yet:
   twice (the owner, 2026-12-27; D387, section 10).
 - GitHub checks the dependencies each week, for updates and for published
   security notices (the owner, 2026-12-29; D390, section 10).
+- A model request may name a second model when the caller may use that one
+  too; a field that names none is refused. Its tokens may be charged at the
+  wrong price until spend is changed (the owner, 2026-12-29; D393, section
+  9.4).
 
 **Our calls, open to change:**
 
@@ -4783,6 +4873,11 @@ real install yet:
 - The patched gateway answers 400 to a model request that holds
   `$serde_json::private::RawValue` as a key, since a second model could hide
   behind it (D392; section 3's fork, its image `1.8.1-4`, 2026-12-29).
+- How a second model is checked (D393; section 9.4, 2026-12-29): the gateway
+  sends the hook what the body says of other models in `x-sekisho-fields`,
+  tools in Responses `input` items and Anthropic messages included. A second
+  model must be listed *from the same provider*; a guarded key in another
+  spelling and a missing header are refused too; each refusal is a 400.
 - What Sekisho can't read of an MCP server's or an agent's answer isn't
   passed on, and neither is a redirect: the client gets 502, or, where the
   status has already gone out, the MCP call a tool error after the events

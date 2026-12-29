@@ -15,6 +15,7 @@ use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::EnvKeyId;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{AgentName, EnvName, ModelName, ProviderName};
+use sekisho_core::request_fields::FIELDS_HEADER;
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::subject_token::SubjectKey;
 use sekisho_core::window::{BudgetWindow, WindowKind};
@@ -28,7 +29,8 @@ use sekisho_store::{
 use sekisho_testkit::TestStore;
 use sekisho_testkit::audit::{AuditRow, rows_but_changes};
 use sekisho_testkit::people::{person, session_token};
-use serde_json::Value;
+use sekisho_testkit::route_fields::{ONLY_MODEL, encoded};
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -187,7 +189,8 @@ impl Rig {
             .header(PEER_HEADER, PEER)
             .header("user-agent", "curl/8")
             .header("x-sekisho-env", environment)
-            .header(ROUTE_MODEL_HEADER, model);
+            .header(ROUTE_MODEL_HEADER, model)
+            .header(FIELDS_HEADER, ONLY_MODEL);
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
         }
@@ -685,6 +688,51 @@ async fn an_api_the_model_cant_be_reached_through_is_recorded() {
     assert_eq!(row.actor_id, Some(rig.alice));
     assert_eq!(row.credential_id.as_deref(), Some(rig.key.as_str()));
     assert_eq!(row.environment_name.as_deref(), Some("team"));
+}
+
+/// D393: each way a request's fields are refused is its own reason.
+#[tokio::test]
+async fn a_second_model_or_a_respelled_key_is_recorded() {
+    let rig = rig().await;
+    let cases = [
+        (Some(json!({ "keys": ["model", "Model"] })), "respelled_key"),
+        (
+            Some(json!({ "models": ["gpt-9"] })),
+            "second_model_not_allowed",
+        ),
+        (
+            Some(json!({ "fallbacks": "default" })),
+            "second_model_hidden",
+        ),
+        (None, "unreadable_fields"),
+    ];
+    for (fields, _) in &cases {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/env/team/openai/v1/chat/completions")
+            .header(PEER_HEADER, PEER)
+            .header("x-sekisho-env", "team")
+            .header(ROUTE_MODEL_HEADER, GPT5)
+            .header("authorization", format!("Bearer {}", rig.token));
+        if let Some(fields) = fields {
+            request = request.header(FIELDS_HEADER, encoded(fields.clone()));
+        }
+        let (status, _) = rig
+            .send(request.body(axum::body::Body::empty()).unwrap())
+            .await;
+        assert_eq!(status, 400, "{fields:?}");
+    }
+    let rows = rig.rows().await;
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|row| (row.event.as_str(), row.reason.as_deref().unwrap()))
+        .collect();
+    assert_eq!(seen, cases.map(|(_, reason)| ("access.refused", reason)));
+    for row in &rows {
+        assert_eq!(row.actor_id, Some(rig.alice));
+        // What a client named isn't kept.
+        assert!(!row.text.contains("gpt-9"), "{}", row.text);
+    }
 }
 
 /// The caller is known and only the budget can't be read.

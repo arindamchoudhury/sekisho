@@ -7,7 +7,7 @@ use sekisho_store::{EntryKey, EnvServer, ScopeCap, ServerSignIn};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const REMOVED: [&str; 18] = [
+const REMOVED: [&str; 19] = [
     "authorization",
     "x-api-key",
     "api-key",
@@ -16,6 +16,7 @@ const REMOVED: [&str; 18] = [
     "proxy-authorization",
     "x-sekisho-env",
     "x-sekisho-model",
+    "x-sekisho-fields",
     "x-sekisho-key",
     "x-sekisho-person",
     "x-sekisho-tool",

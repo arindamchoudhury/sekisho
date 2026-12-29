@@ -18,6 +18,7 @@ use sekisho_core::formats::{AzureResourceType, HostApi, ProviderKind};
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::ModelName;
 use sekisho_core::pricing::Measure;
+use sekisho_core::request_fields::{CLIENT_TOOLS, FIELDS_HEADER, GUARDED_KEYS, TOOL_KEYS};
 use sekisho_core::{
     ON_BEHALF_OF_HEADER, PEER_HEADER, REQUEST_HEADER, SESSION_HEADER, TOOL_HEADER,
     TOOL_VERSION_HEADER, TRACE_HEADER, USER_AGENT_HEADER,
@@ -88,6 +89,12 @@ const PATH_REWRITE: &str =
 /// credential is added after the transformation removes them.
 const CLIENT_CREDENTIAL_HEADERS: [&str; 4] =
     ["authorization", "x-api-key", "api-key", "x-goog-api-key"];
+/// Headers that name an Azure deployment other than the request's model: one
+/// to spill over to, and the image tool's (D393). Azure alone reads them.
+const AZURE_DEPLOYMENT_HEADERS: [&str; 2] = [
+    "x-ms-spillover-deployment",
+    "x-ms-oai-image-generation-deployment",
+];
 /// The gateway's own peer, told to the hook as [`PEER_HEADER`] (D277).
 const PEER_ADDRESS: &str = "source.address";
 /// The client's headers the hook reads about who is asking, on every route
@@ -102,9 +109,10 @@ const CLIENT_CONTEXT_HEADERS: [&str; 5] = [
 ];
 /// Every header name Sekisho uses. No upstream gets a client's copy of one:
 /// see [`removed_headers`].
-const SEKISHO_HEADERS: [&str; 17] = [
+const SEKISHO_HEADERS: [&str; 18] = [
     ENV_HEADER,
     MODEL_HEADER,
+    FIELDS_HEADER,
     "x-sekisho-key",
     "x-sekisho-person",
     // The coding tool's name is the client's to send (D227), but the hook
@@ -238,11 +246,12 @@ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
             "host": hooks.authz_http,
             "protocol": { "http": {
                 // Overwrite any client copy: the environment from the path,
-                // the model from the body or the Gemini path, and the
-                // connection's address.
+                // the model from the body or the Gemini path, what the body
+                // says of other models, and the connection's address.
                 "addRequestHeaders": with_client_address(json!({
                     ENV_HEADER: ENV_FROM_PATH,
                     MODEL_HEADER: "llm.requestModel",
+                    FIELDS_HEADER: *REQUEST_FIELDS,
                 })),
                 // Exposes the key id the hook verified (`none` for a
                 // session) as `extauthz.key`, and the person it names as
@@ -279,11 +288,141 @@ fn llm_policies(snapshot: &GatewaySnapshot, options: &RenderOptions) -> Value {
         },
         "transformations": { "request": {
             "set": { ENV_HEADER: ENV_FROM_PATH, ":path": PATH_REWRITE },
-            "remove": removed_headers(&[], &[ENV_HEADER]),
+            "remove": removed_headers(&AZURE_DEPLOYMENT_HEADERS, &[ENV_HEADER]),
             "metadata": { ENV_METADATA: ENV_FROM_PATH, PATH_METADATA: CLIENT_PATH },
         } },
     })
 }
+
+/// [`FIELDS_HEADER`]'s value (D393), read from the parsed body. A key matches
+/// in any case, as Go reads it: `(?i)` folds `ſ` (U+017F) to `s` too. An item
+/// of the wrong type is sent as text the hook refuses; where the expression
+/// fails instead, the hook gets no header and refuses too. A function's schema
+/// stays out, so a large set of tools adds nothing.
+///
+/// Tools are also read where a conversation adds them: in the `input` items of
+/// a Responses request (a list, or `replace` and `add` of definitions), and in
+/// the content of an Anthropic message (`tool`, or `tool_changes`).
+///
+/// The gateway evaluates this before the hook has checked the key, and nothing
+/// stops it once it runs, so its cost must stay bounded whatever the body
+/// holds: `filter` and `map` copy the list for each item they keep, which took
+/// minutes for a small body. Hence the limits; what is over one is refused.
+static REQUEST_FIELDS: LazyLock<String> = LazyLock::new(|| {
+    let any_case = |keys: &[&str]| cel_string(&format!("(?i)^({})$", keys.join("|")));
+    let texts = |all: &[&str]| {
+        all.iter()
+            .map(|s| cel_string(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let (guarded, exact) = (any_case(&GUARDED_KEYS), texts(&GUARDED_KEYS));
+    // Of `list`, what `keep` says, as `sent`. `filter` and `map` copy the list
+    // for every item they keep, so a longer list is only searched, and refused
+    // if it has one to keep.
+    let few = |list: &str, v: &str, keep: &str, sent: &str, longest: u32, most: u32| {
+        format!(
+            "(size({list}) > {longest} ? ({list}.exists({v}, {keep}) ? ['too_long'] : []) \
+             : {list}.filter({v}, {keep}).with(l, size(l) > {most} ? ['too_many'] \
+             : l.map({v}, {sent})))"
+        )
+    };
+    // A tool `t` that a provider may run, and the keys the hook reads of it.
+    let runs = format!(
+        "(type(t) != map || t.exists(k, k.matches({model}) || (k != 'type' && k.matches({kind}))) \
+         || ('type' in t && !(t.type in [{own}])))",
+        model = any_case(&["model"]),
+        kind = any_case(&["type"]),
+        own = texts(&CLIENT_TOOLS),
+    );
+    let tool = format!(
+        "(type(t) == map && size(t) <= 64 ? t.filterKeys(k, k.matches({})) : 'not_an_object')",
+        any_case(&TOOL_KEYS)
+    );
+    // A Responses item's `tools`: a list, or lists of definitions to change.
+    let entry = "(type(e) == map && 'definition' in e ? e.definition : e)";
+    let change = |name: &str| {
+        format!("('{name}' in i.tools && i.tools.{name} != null ? i.tools.{name} : [])")
+    };
+    let (entry_runs, entry_tool) = (
+        format!("{entry}.with(t, {runs})"),
+        format!("{entry}.with(t, {tool})"),
+    );
+    let changes = |name: &str| {
+        let list = change(name);
+        format!("(type({list}) != list || {list}.exists(e, {entry_runs}))")
+    };
+    let changed = |name: &str| {
+        let list = change(name);
+        let few = few(&list, "e", &entry_runs, &entry_tool, 100, 16);
+        format!("(type({list}) != list ? ['not_a_list'] : {few})")
+    };
+    let item_adds = format!(
+        "type(i) == map && 'tools' in i && i.tools != null && (type(i.tools) == list \
+         ? i.tools.exists(t, {runs}) : type(i.tools) != map || {} || {})",
+        changes("replace"),
+        changes("add"),
+    );
+    let item_tools = format!(
+        "type(i.tools) == list ? {} : type(i.tools) != map ? ['not_a_list'] : {} + {}",
+        few("i.tools", "t", &runs, &tool, 500, 64),
+        changed("replace"),
+        changed("add"),
+    );
+    // An Anthropic content block `b`: a `tool`, or `tool_changes` with some.
+    let defines = |v: &str| {
+        format!(
+            "(type({v}) == map && 'tool' in {v} && type({v}.tool) == map \
+             && 'definition' in {v}.tool && {v}.tool.definition.with(t, {runs}))"
+        )
+    };
+    let has = "'tool_changes' in b && b.tool_changes != null";
+    let block_adds = format!(
+        "type(b) == map && ({} || ({has} && (type(b.tool_changes) != list \
+         || b.tool_changes.exists(c, {}))))",
+        defines("b"),
+        defines("c"),
+    );
+    let block_tools = format!(
+        "{has} && type(b.tool_changes) != list ? ['not_a_list'] : {}",
+        few(
+            &format!("([b] + ({has} ? b.tool_changes : []))"),
+            "c",
+            &defines("c"),
+            &format!("c.tool.definition.with(t, {tool})"),
+            100,
+            16,
+        )
+    );
+    let message_adds = format!(
+        "type(m) == map && 'content' in m && type(m.content) == list \
+         && m.content.exists(b, {block_adds})"
+    );
+    let message_tools = few("m.content", "b", &block_adds, &block_tools, 500, 16);
+    let value = |key: &str| format!("'{key}' in r ? r.{key} : null");
+    // A body of very many values is refused before any is looked at: what is
+    // left of its JSON without the strings says how many there are.
+    format!(
+        "toJson(llmRequest).with(j, size(j) > 1000000 \
+         && size(j.regexReplaceAll({strings}, '')) > 1000000) ? fail('too many values') \
+         : llmRequest.filterKeys(k, k in [{exact}]).with(r, base64Encode(toJson({{\
+         'keys': size(llmRequest) > 1000 ? (llmRequest.exists(k, k.matches({guarded}) \
+         && !(k in [{exact}])) ? 'too_many' : []) : llmRequest.filter(k, k.matches({guarded})), \
+         'models': {models}, 'fallbacks': {fallbacks}, 'preset': {preset}, \
+         'tools': !('tools' in r) || r.tools == null ? null \
+         : type(r.tools) != list ? 'not_a_list' : {tools}, \
+         'input_tools': 'input' in r && type(r.input) == list ? {input} : [], \
+         'message_tools': 'messages' in r && type(r.messages) == list ? {messages} : []}}))\
+         .with(h, size(h) > 300000 ? fail('too long') : h))",
+        strings = cel_string(r#""(?:[^"\\]|\\.)*""#),
+        models = value("models"),
+        fallbacks = value("fallbacks"),
+        preset = value("preset"),
+        tools = few("r.tools", "t", &runs, &tool, 3000, 64),
+        input = few("r.input", "i", &item_adds, &item_tools, 3000, 64),
+        messages = few("r.messages", "m", &message_adds, &message_tools, 3000, 64),
+    )
+});
 
 /// What `extAuthz` sends the hook of the client's request: the route's
 /// `own` headers and [`CLIENT_CONTEXT_HEADERS`].

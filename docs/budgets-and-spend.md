@@ -158,6 +158,28 @@ neither the budgets nor the record have the request, unless another replica
 relayed its answer or [keeps a report of it](#with-several-replicas), and
 charges it later.
 
+### A second model
+
+A request may [name another model](gateway.md#a-request-that-names-another-model),
+as a fallback or for a tool. Its record names the model in `model`, and what is
+charged depends on that model:
+
+- if it has prices of its own, all the tokens the provider counts are charged
+  at those prices, whichever model used them. That is too little when the
+  other model costs more, and too much when it costs less;
+- if it has none, agentgateway's catalog prices the model that answered, and
+  each step of an Anthropic answer at its own model. Where it doesn't know
+  that model, it takes the prices of the one in `model`. Prices that an admin
+  gave the other model aren't used.
+
+When an answer is cut off, the estimate uses the prices of the model in
+`model`, whichever answered, and leaves out what an Anthropic advisor used.
+The image tokens that OpenAI's `image_generation` tool reports apart from
+the others are never charged.
+
+To limit the error, don't list two models of one provider at different prices
+in an environment whose tools use such fields.
+
 ### With several replicas
 
 An answer passes through one replica, and agentgateway may report its usage to

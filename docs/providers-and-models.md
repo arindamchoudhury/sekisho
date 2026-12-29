@@ -120,6 +120,11 @@ serverless on Foundry are reported to refuse that field with a 422
 that don't stream work. Sekisho can't yet leave the field out; a model
 setting for it is planned. This isn't proven against Foundry.
 
+The gateway removes the headers `x-ms-spillover-deployment` and
+`x-ms-oai-image-generation-deployment`, which name another deployment past
+Sekisho's checks. Azure's `image_generation` tool asks for the second one, so
+it probably doesn't work through Sekisho; this isn't proven against Azure.
+
 ### The gateway's cloud identity
 
 With `"cloud_identity": true`, Sekisho stores no secret: agentgateway signs

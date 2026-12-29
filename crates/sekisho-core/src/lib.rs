@@ -18,6 +18,7 @@ pub mod money;
 pub mod names;
 pub mod presets;
 pub mod pricing;
+pub mod request_fields;
 pub mod routes;
 pub mod secret;
 pub mod secret_box;

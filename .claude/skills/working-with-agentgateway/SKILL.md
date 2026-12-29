@@ -77,6 +77,12 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
     (`a67194a5`, checked the same way). Keep the reserved-key check
     (`has_reserved_key`, D392) until upstream has a fix of its own: its test
     `model_routes_refuse_a_reserved_key` says when it can go;
+  - check that `REQUEST_FIELDS` (`crates/sekisho-gateway/src/render/mod.rs`,
+    D393) still gives the hook every field: a failure refuses all model calls,
+    and a tool it misses goes unchecked. The `hosts` suite's
+    `a_request_cannot_name_another_model_past_sekisho` runs most of it and its
+    limits. Look for
+    new places where a provider's API takes a model or defines a tool;
   - check the gateway's own error texts, which Sekisho matches exactly to
     tell them from a server's (D374): the constants `STREAM_FAILED`,
     `NO_DIRECT_REQUESTS`, `SEND_FAILED`, `NO_TOKEN` and `NO_SESSION` in
@@ -100,6 +106,7 @@ field on purpose to prove the check bites.
 | Config file | Reloads about 25 ms after a write for a small config; at 1,500 environments (a 1.5 MB file) a load takes about 0.6 s, and the file watch waits 250 ms for writes to settle. A reload never ends running streams, even when it removes the stream's own route |
 | Config file watch | In the releases, when the file is replaced (an atomic write and rename), the watch stops, the config reloads, and only then is the file watched again (`util.rs` `watch_files_with_options`, `state_manager.rs` `watch_config_file`; still so at v1.8.1). A replacement during the reload is never loaded: the gateway keeps the older config until the next write. Common after a burst of changes to a large config. Reported as agentgateway/agentgateway#4427. The fork watches again before it reloads (upstream PR 4429), so such a replacement is loaded next, and the gateway agent writes each version once (D311; D162's second write after 2 s is gone): e2e `scale` ends a burst on the newest config without it |
 | One `llm:` block | Serves every environment's model routes at `pathPrefix: /env`: `llm.providers` once each, with the credential in `defaults.auth`; `llm.models` one entry per environment and model, `matches` on the `x-sekisho-env` header the transformation sets from the path, and `requestHeaders.remove` of it. Policies on the block apply to every entry. A model the router has no entry for (another environment's, or unknown) gets the router's OpenAI-shaped 404; Sekisho's `extAuthz` answers first, since the router resolves only at the backend call, after the route policies |
+| `extAuthz` and the body | `llmRequest` is the parsed body in `addRequestHeaders`, fields the gateway doesn't know included, and those go to the provider as they are, `Model` beside `model` too. `filter`, `filterKeys`, `matches`, `toJson` and `base64Encode` work on it. When the expression fails, the header is left out and nothing says so, so the hook must refuse without it (D393). `addRequestHeaders` is evaluated before the hook answers, so for any caller, and no timeout stops it. `filter`, `map`, `filterKeys` and `list + list` copy the list for each item they keep (16,000 items: 3.8 s), so cap the length first; `exists` and `size` are cheap. The gateway decodes and parses the body, up to 32 MiB, before any route policy |
 | `extAuthz` and the model | `llm.requestModel` is already set when `extAuthz` runs (from the body, or the path for Gemini), so `addRequestHeaders` can send it to the hook. `extAuthz` runs before the route's `authorization` rule, and receives the client's method, path and query |
 | Provider `baseUrl` | Refused when the whole file loads if it has user info, a query or a fragment (`apply_base_url`), which holds back every environment's config |
 | Gemini key | On the native endpoints, a key that starts with `AIza` or `AQ.` moves from `Authorization: Bearer` to `x-goog-api-key`; any other value stays a bearer token (an OAuth token). Gemini's OpenAI-compatible endpoint always gets a bearer token |

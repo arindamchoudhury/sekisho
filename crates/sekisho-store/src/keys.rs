@@ -85,12 +85,14 @@ pub struct EnvAccess {
     pub models: Vec<EnvModel>,
 }
 
-/// A model an environment lists, with its provider's kind, for checking
-/// which client APIs reach it. A model's name and provider never change, so
+/// A model an environment lists, with its provider and that one's kind, for
+/// checking which client APIs reach it and which other models a request to
+/// it may name. A model's name and provider never change, so
 /// [`ChangeKind::Environments`] covers every change to these lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnvModel {
     pub name: ModelName,
+    pub provider: Uuid,
     pub kind: ProviderKind,
 }
 
@@ -570,8 +572,8 @@ impl Store {
         let mut agents = agents_in(&mut tx, &ids, &self.own, false).await?;
         let mut held = quarantined_in(&mut tx, &ids, &servers, &agents).await?;
         let connected = connected_keys_in(&mut tx).await?;
-        let env_models: Vec<(String, String, String)> = sqlx::query_as(
-            "select e.name, m.name, p.kind from environment_models em \
+        let env_models: Vec<(String, String, Uuid, String)> = sqlx::query_as(
+            "select e.name, m.name, p.id, p.kind from environment_models em \
              join environments e on e.id = em.environment_id \
              join models m on m.id = em.model_id \
              join providers p on p.id = m.provider_id \
@@ -596,9 +598,10 @@ impl Store {
         let access: HashMap<Uuid, Access> =
             users.iter().map(|u| (u.id, u.access.clone())).collect();
         let mut models: HashMap<String, Vec<EnvModel>> = HashMap::new();
-        for (env, name, kind) in env_models {
+        for (env, name, provider, kind) in env_models {
             let model = EnvModel {
                 name: ModelName::parse(&name).map_err(|_| bad_column("model name", &name))?,
+                provider,
                 kind: ProviderKind::parse(&kind)
                     .ok_or_else(|| bad_column("provider kind", &kind))?,
             };

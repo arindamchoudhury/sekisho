@@ -30,6 +30,7 @@ tool sends is never used.
 A client's copy of a header of Sekisho's own never reaches a provider, MCP
 server or agent either, and it can't choose an environment, a model or a
 caller with one. Those headers are `x-sekisho-env`, `x-sekisho-model`,
+`x-sekisho-fields`,
 `x-sekisho-key`, `x-sekisho-person`, `x-sekisho-subject`,
 `x-sekisho-caller`, `x-sekisho-mcp`, `x-sekisho-mcp-tools`,
 `x-sekisho-instructions`, `x-sekisho-tool`, `x-sekisho-tool-version`,
@@ -160,6 +161,10 @@ second model could hide behind it. Text that only mentions it is fine.
 | 404 | `not_found` | Not a POST to a model endpoint |
 | 404 | `model_not_found` | The environment lists no model by that name, or the request names none. The answer is the same whether or not Sekisho has the model in another environment. A key limited to other models ([Narrower keys](environments-and-keys.md#narrower-keys)) gets "this key may not use model X" for one the environment does list |
 | 400 | `api_not_served` | The client's API can't reach the model; the message names the APIs that can |
+| 400 | `unreadable_fields` | Sekisho couldn't check the body's fields: it isn't a JSON object (without a `model` in it, `model_not_found` comes first), it is [too large to look through](#a-request-that-names-another-model), or, just after an upgrade of Sekisho, the gateway hasn't loaded its new configuration yet |
+| 400 | `respelled_key` | The body has a key such as `Model` or `STREAM`: another spelling of one Sekisho checks, which some providers would read as that one |
+| 400 | `second_model_hidden` | A field or tool may run another model without saying which |
+| 400 | `second_model_not_allowed` | The request [names another model](#a-request-that-names-another-model) that you may not use with this one |
 | 402 | `budget_exhausted` | A budget the request counts against is used up; `budget` and `resets_at` say which and until when. The answer carries `x-should-retry: false`, so coding tools show it rather than retry for minutes (Codex retries five times first) |
 | 503 | `unavailable` | Sekisho couldn't check the request; try again |
 
@@ -193,6 +198,56 @@ an operator chose otherwise ([`SEKISHO_HOOKS_FAIL_OPEN`](running.md#settings)).
 That setting never applies to MCP or A2A requests: there the check is also
 what picks whose account a server is called with, so without it nothing is
 let through.
+
+### A request that names another model
+
+Some providers take more models than `model`: a list to fall back on, or a
+tool that runs one of its own. Sekisho checks each of these like `model`:
+
+- `models` (DeepInfra, OpenRouter) and `fallbacks` (Anthropic, OpenRouter);
+- the model of a tool the provider runs, such as Anthropic's advisor,
+  OpenAI's `image_generation` or OpenRouter's own tools, wherever the request
+  defines it: in `tools`, in another OpenRouter tool, in the `input` items of
+  a Responses request, or in an Anthropic message.
+
+The environment must list that model, **from the same provider** as the
+request's `model`, and [a key's own list](environments-and-keys.md#narrower-keys)
+must allow it. A request that can run a model without naming it is refused:
+
+- `"fallbacks": "default"`, or OpenRouter's `preset`;
+- an `image_generation` or advisor tool with no `model` (OpenRouter's take it
+  in `parameters`);
+- `image_generation` with `"output_format": "svg"` and no `svg.model`;
+- `openrouter:fusion` with no `analysis_models`.
+
+Your own functions aren't affected, even when their parameters have a
+property named `model`.
+
+What providers do with these fields is taken from their documentation; none
+was tried. Claude Code's advisor needs its model in the environment. When the
+advisor or a fallback is refused, Claude Code is expected to try once more
+without it. That hasn't been tried with Sekisho.
+
+To keep the check fast, a request is also refused when it has:
+
+- more than 3,000 tools, messages or `input` items, and one of them is or adds
+  a tool that the provider runs. Without such a tool, a long session passes.
+  Inside one message or item the limit is 500, or 100 changes to its tools;
+- more than 64 tools that the provider runs, or more than 16 added by one
+  message;
+- more than 1,000,000 characters of JSON outside its strings, which takes
+  several times the longest sessions tried. Long texts and images don't count.
+
+Known limits:
+
+- A listed model that is itself a router, such as `openrouter/auto`, picks
+  others by itself. List it only if you accept any of them.
+- Sekisho knows the fields above. A provider may have others, such as the
+  model of a moderation check, OpenRouter's `plugins`, or `providerOptions` on
+  Vercel's gateway. A type of tool Sekisho doesn't know passes unless it has a
+  `model`.
+- [What a second model uses](budgets-and-spend.md#a-second-model) may be
+  charged at the wrong price.
 
 ## MCP requests
 
