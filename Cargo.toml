@@ -59,7 +59,7 @@ hyper = { version = "1.12.0", default-features = false }
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12"] }
 hyper-util = { version = "0.1.21", default-features = false }
 ipnet = "2.12.2"
-jsonschema = { version = "0.60.1", default-features = false }
+jsonschema = { version = "0.61.2", default-features = false }
 # Edits a coding tool's JSON-with-comments config in place, keeping the
 # user's comments (plan 4, Task 4).
 jsonc-parser = { version = "0.34.0", default-features = false, features = ["cst", "serde_json"] }
