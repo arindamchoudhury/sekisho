@@ -103,7 +103,7 @@ time = "0.3.55"
 tokio = "1.54.1"
 tokio-stream = "0.1.19"
 # Edits Codex's TOML keeping the user's comments (plan 4).
-toml_edit = "0.23.9"
+toml_edit = "0.25.19"
 tonic = "0.14.6"
 tonic-prost = "0.14.6"
 tonic-prost-build = "0.14.6"
