@@ -119,6 +119,6 @@ documentation.
 | [Testing on WSL 2](testing-on-wsl.md) | Running the Linux checks on Windows, in a WSL 2 distribution with Docker Desktop |
 
 Sekisho runs [agentgateway](https://github.com/agentgateway/agentgateway),
-[with four fixes of its own](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1), in front of the model providers, and
+[with six fixes of its own](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1), in front of the model providers, and
 answers its checks. People
 sign in through [Dex](https://github.com/dexidp/dex), which Sekisho manages.

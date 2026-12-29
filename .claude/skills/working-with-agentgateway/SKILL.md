@@ -17,12 +17,14 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
 
 ## Pinned version and bumping
 
-- The pin is `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-3`
-  (image index `sha256:2ab3e49a…8774`): v1.8.1 (git `b22a72a0`, taken before
+- The pin is `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-4`
+  (image index `sha256:fcf7a815…e404`): v1.8.1 (git `b22a72a0`, taken before
   it was 14 days old for v1.8.0's MCP session fixes, D246, D288) plus the
   fixes on [`sekisho/v1.8.1`](https://github.com/arindamchoudhury/agentgateway/tree/sekisho/v1.8.1) (D310): the config watch (upstream
   PR 4429), an MCP server's own address in `Host`, an MCP target read whole from one config
-  (`3d250d1b`), and upstream #4670 (`bb98295b`): the hybrid X25519MLKEM768 key exchange is offered first on every TLS backend (D331).
+  (`3d250d1b`), upstream #4670 (`bb98295b`): the hybrid X25519MLKEM768 key exchange is offered first on every TLS backend (D331),
+  upstream #4912 (`a67194a5`): serde_json 1.0.157, which closes RUSTSEC-2026-0650, with jsonwebtoken 12, and a 400 for a
+  model request that holds serde_json's reserved key (`3bb4f713`, D392).
 - **To publish a build:** commit on the branch, push it, then push a tag
   `sekisho-v<release>-<n>`; its workflow builds and pushes the image. Never
   push a `v*.*.*` tag to the fork: it starts upstream's release workflow. On
@@ -71,6 +73,10 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
     first with a key share. Drop the fork's cherry-pick of #4670 at the
     first release that carries it (check with `git merge-base --is-ancestor
     bb98295b <tag>` in the agentgateway clone);
+  - drop the cherry-pick of #4912 at the first release that carries it
+    (`a67194a5`, checked the same way). Keep the reserved-key check
+    (`has_reserved_key`, D392) until upstream has a fix of its own: its test
+    `model_routes_refuse_a_reserved_key` says when it can go;
   - check the gateway's own error texts, which Sekisho matches exactly to
     tell them from a server's (D374): the constants `STREAM_FAILED`,
     `NO_DIRECT_REQUESTS`, `SEND_FAILED`, `NO_TOKEN` and `NO_SESSION` in

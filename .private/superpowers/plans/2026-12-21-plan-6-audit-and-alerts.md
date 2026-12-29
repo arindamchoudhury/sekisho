@@ -53,7 +53,7 @@ optional detail. First, the whole project moves to PostgreSQL 18.
 **Tech Stack:** Rust 1.100 (edition 2024), axum, tonic 0.14.6, prost
 0.14.4, protox 0.10.0, sqlx and **PostgreSQL 18**, TimescaleDB 2.32 (the
 Apache-2.0 edition's features only, optional), agentgateway v1.8.1 (our
-fork `1.8.1-3`), Dex v2.46.1, the existing crates. New indirect crates
+fork `1.8.1-4`), Dex v2.46.1, the existing crates. New indirect crates
 only for gzip (`flate2` and its dependencies, through tonic's `gzip`
 feature).
 
@@ -161,8 +161,8 @@ Values from the design, and rules for this plan. Every task includes them.
   written to an audit row, a trace row, a webhook body or a log line**
   (D357). Webhook secrets and URLs are sealed like provider keys.
 - **Pins: PostgreSQL 18** (from Task 1; D350), TimescaleDB 2.32 Apache
-  features only and optional (D356), agentgateway `1.8.1-3` by digest
-  (`1.8.1-2` until 2026-12-27), Dex v2.46.1, Rust 1.100.0.
+  features only and optional (D356), agentgateway `1.8.1-4` by digest
+  (`1.8.1-3` until 2026-12-29), Dex v2.46.1, Rust 1.100.0.
 - **Everything except traces works on plain PostgreSQL 18 with no
   extension.** The default test store has none; only the trace tests use
   the TimescaleDB image.

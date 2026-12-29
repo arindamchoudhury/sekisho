@@ -11,8 +11,8 @@ Values from the design, and rules for this plan. Every task includes them.
   written to an audit row, a trace row, a webhook body or a log line**
   (D357). Webhook secrets and URLs are sealed like provider keys.
 - **Pins: PostgreSQL 18** (from Task 1; D350), TimescaleDB 2.32 Apache
-  features only and optional (D356), agentgateway `1.8.1-3` by digest
-  (`1.8.1-2` until 2026-12-27), Dex v2.46.1, Rust 1.100.0.
+  features only and optional (D356), agentgateway `1.8.1-4` by digest
+  (`1.8.1-3` until 2026-12-29), Dex v2.46.1, Rust 1.100.0.
 - **Everything except traces works on plain PostgreSQL 18 with no
   extension.** The default test store has none; only the trace tests use
   the TimescaleDB image.

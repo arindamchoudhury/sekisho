@@ -267,7 +267,21 @@ flowchart TB
   and upstream #4670 (the hybrid X25519MLKEM768 key exchange offered first).
   **From 2026-12-27 it is `1.8.1-3`**, which also reads an MCP target whole
   from one config (fork commit `3d250d1b`): see the exchange's binding in
-  section 9.7.
+  section 9.7. **From 2026-12-29 it is `1.8.1-4`**, with two more fixes:
+  - upstream #4912 (`a67194a5`): serde_json 1.0.157, which closes
+    RUSTSEC-2026-0650, and jsonwebtoken 12. Before it, nested JSON under
+    `$serde_json::private::RawValue` ended the gateway's process, on model
+    routes before the caller had signed in. #4912's google-cloud-auth 1.20
+    fetches metadata tokens without `HTTP_PROXY` and follows no redirect;
+  - **A model request with the JSON parser's reserved key is refused (our
+    call, 2026-12-29, D392).** agentgateway keeps the fields it doesn't know
+    in one JSON value. With the known ones taken out, that key could come
+    first there, and the text under it became fields nobody had checked: a
+    request approved for one model went on with a second `model` beside it.
+    The gateway answers 400 to a request that holds the key at any depth
+    once it is read. An object that starts with it is already read as the
+    JSON in its text, the same for the check, the policies and the provider.
+    Upstream has no fix (looked 2026-12-29), so this one stays with the fork.
 - **Dex.** The sign-in layer behind Sekisho's OAuth server: local accounts and
   every external identity provider (section 9.1). It runs as its own
   container, managed by Sekisho through Dex's gRPC API.
@@ -4766,6 +4780,9 @@ real install yet:
 - An MCP request the gateway could read another way than the guard is refused
   (400, `invalid_request`), not passed on (D391; section 9.7, 2026-12-29, the
   review of serde_json 1.0.157).
+- The patched gateway answers 400 to a model request that holds
+  `$serde_json::private::RawValue` as a key, since a second model could hide
+  behind it (D392; section 3's fork, its image `1.8.1-4`, 2026-12-29).
 - What Sekisho can't read of an MCP server's or an agent's answer isn't
   passed on, and neither is a redirect: the client gets 502, or, where the
   status has already gone out, the MCP call a tool error after the events

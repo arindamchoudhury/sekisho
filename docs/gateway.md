@@ -146,10 +146,12 @@ and grants for MCP tools, and its budgets. Spend is charged to the agent.
 
 Sekisho answers its refusals as JSON, with an `error` code and a `message`
 for people. It checks in this order, so nobody learns which models an
-environment has before their credential and access pass. One refusal
-comes after Sekisho's checks and is agentgateway's own: a query other
-than `?beta=true` or `?alt=sse` gets agentgateway's 403, not Sekisho's
-JSON.
+environment has before their credential and access pass. Two refusals
+come after Sekisho's checks and are agentgateway's own, not Sekisho's
+JSON: a query other than `?beta=true` or `?alt=sse` gets a 403, and a
+request with a field named `$serde_json::private::RawValue`, at any depth,
+gets a 400. agentgateway's JSON parser keeps that name for itself, and a
+second model could hide behind it. Text that only mentions it is fine.
 
 | Status | `error` | When |
 |---|---|---|

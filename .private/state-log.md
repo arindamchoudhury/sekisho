@@ -1531,3 +1531,25 @@ needed.
   which holds `nextest-on-github`. On GitHub the first dependency check passed
   in 16 s (run 52506010975) and CI passed (run 52506010658: 2224 tests, none
   failed). The e2e suites haven't run on this code yet.
+- **Gateway image `1.8.1-4` (2026-12-29, D392):** two commits on the fork's
+  `sekisho/v1.8.1`, tag `sekisho-v1.8.1-4`, image index
+  `sha256:fcf7a815d69b062e4011424b8bb391d51b741943b687f936c9f12199a429e404`,
+  built by the fork's run 52517288231. Pinned here; the e2e suites haven't run on it yet.
+  - `126fc4c6`, upstream #4912 (`a67194a5`): serde_json 1.0.157 and
+    jsonwebtoken 12. Reproduced on Windows in debug builds: with 1.0.154,
+    nested text under the reserved key ended the test process on model routes
+    (the caller isn't signed in, `extAuthz` hasn't answered), in MCP
+    arguments, in answers of MCP servers and agents, and in `jwtAuth` tokens.
+    Not run: a release build, the published image, Linux, Sekisho's stack.
+    google-cloud-auth 1.20.0 and its two companions were taken up to six hours before
+    they were 14 days old (the owner).
+  - `3bb4f713` (D392): the first review found that the key also hides a second
+    `model` from `extAuthz`. Reproduced: approved as `allowed`, sent on with
+    `"model":"forbidden"` beside it, on Chat Completions, Responses and
+    Messages. Which of the two a real provider runs isn't known. Upstream has
+    no fix and wasn't told.
+  - Each reviewed by three Opus reviewers and a judge: no Critical. On
+    Windows 429 integration and 2,507 unit tests passed.
+  - **Open, only read in the code by that review:** `"Model"` beside `"model"`
+    is sent on, and so are fields that name another model (OpenRouter's
+    `models`, a `model` in `tools[]`). A session of its own works on both.

@@ -35,7 +35,7 @@ history entries there, never here, and update "Current state" below in place.
   `dependencies.yml` runs cargo-deny each Monday and Dependabot opens update
   pull requests (D390), both only from `main`; the owner has switched on
   Dependabot alerts and security updates (2026-12-29).
-- **Decisions:** D1–D391, audit 391/391 (2026-12-29; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
+- **Decisions:** D1–D392, audit 392/392 (2026-12-29; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
   The Hacker News sweep's questions 1–7 are all decided. No issues or
   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
   AI-written ones), so the drafts in `.private/research/` stay unposted;
@@ -46,8 +46,6 @@ history entries there, never here, and update "Current state" below in place.
   it up unless they do. Its stack `sekisho-spike` is stopped, on
   PostgreSQL 18.
 - **Known open items:**
-  - The gateway fork still has serde_json 1.0.154 (RUSTSEC-2026-0650, with
-    `raw_value` on): it needs 1.0.157 and a new image.
   - `deny.toml`'s exceptions end, and the weekly check then fails: zbus on
     2027-01-17 (5.19.1 may be used from 2027-01-11); rsa, crypto-bigint and
     curve25519-dalek on 2027-01-31, closed by jsonwebtoken 12, p384 0.14 and
@@ -75,7 +73,10 @@ history entries there, never here, and update "Current state" below in place.
   `sekisho/v1.8.1`, which tracks `origin`, the fork
   `https://github.com/arindamchoudhury/agentgateway.git`; `upstream` is
   `agentgateway/agentgateway` (the user, 2026-12-26; both folders share
-  these remotes). Head `3d250d1b` (a target read whole from one config,
+  these remotes). Head `3bb4f713` (a model request with
+  serde_json's reserved key refused, D392; on `126fc4c6`, upstream #4912;
+  tag `sekisho-v1.8.1-4`, image index `sha256:fcf7a815…e404`, pushed and pinned
+  2026-12-29); before it `3d250d1b` (a target read whole from one config,
   tag `sekisho-v1.8.1-3`, image index `sha256:2ab3e49a…8774`, pushed and pinned 2026-12-27); before it `ac3c24da` (#4670 cherry-picked, tag `sekisho-v1.8.1-2`, image index `sha256:60c48ac6…1de5`, pushed 2026-12-15; before it `7c706b39`, Node 24 actions, pushed
   2026-12-08); tag `sekisho-v1.8.1-1` is on `a4e6d82b`. The image
   workflow runs only on a `sekisho-v*` tag.
