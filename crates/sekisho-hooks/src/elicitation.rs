@@ -19,7 +19,10 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
 
+use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use serde_json::value::RawValue;
 
@@ -32,65 +35,153 @@ const URL_ELICITATION_REQUIRED: i32 = -32042;
 /// could hide behind padding (a control message is small).
 pub const MOST_READ: usize = 4 << 20;
 
-/// An object read one level deep, its members as sent. Unlike a `Value`, it
-/// takes every key a client can send, also the ones `serde_json` keeps for
-/// itself.
+/// An object read one level deep, its members as sent.
 pub(crate) type Fields = BTreeMap<String, Box<RawValue>>;
+
+/// A request the gateway could read as something else than is read here, so
+/// it isn't passed on (D391).
+///
+/// - It holds [`RESERVED`] as a key. Where an object starts with it, the
+///   gateway reads the text under it as JSON of its own, in place of the
+///   object. It counts wherever it stands, since the gateway takes members
+///   such as `_meta` out first, which can leave it at the start.
+/// - Where an object belongs stands something else. The gateway takes an
+///   array too, its items as the object's members in their order.
+/// - It can't be read whole: nested too deep, a number out of range, half a
+///   surrogate pair.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unclear;
+
+/// The key `serde_json` keeps for itself where it is built with `raw_value`.
+const RESERVED: &str = "$serde_json::private::RawValue";
+
+/// Any JSON without the key [`RESERVED`]; it doesn't deserialize from other.
+struct Clear;
+
+impl<'de> Deserialize<'de> for Clear {
+    fn deserialize<D: Deserializer<'de>>(json: D) -> Result<Self, D::Error> {
+        json.deserialize_any(Clear)
+    }
+}
+
+impl<'de> Visitor<'de> for Clear {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("JSON without a reserved key")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            if key == RESERVED {
+                return Err(de::Error::custom("a reserved key"));
+            }
+            map.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+}
 
 /// The body with the `url` mode left out of the elicitation the client
 /// declares, if it declares one. Every other byte of every other member stays
 /// as sent. A capability that is empty because of this is removed, since an
-/// empty one means form mode only. `None` when nothing changes.
-pub fn without_url_mode(body: &[u8]) -> Option<Vec<u8>> {
-    let mut message: Fields = serde_json::from_slice(body).ok()?;
+/// empty one means form mode only. `None` when nothing changes, and for what
+/// isn't one JSON object, which the gateway refuses.
+pub fn without_url_mode(body: &[u8]) -> Result<Option<Vec<u8>>, Unclear> {
+    if serde_json::from_slice::<IgnoredAny>(body).is_err() {
+        return Ok(None);
+    }
+    let Clear = serde_json::from_slice(body).map_err(|_| Unclear)?;
+    if body.trim_ascii_start().first() != Some(&b'{') {
+        return Ok(None);
+    }
+    let mut message: Fields = serde_json::from_slice(body).map_err(|_| Unclear)?;
     let method: Option<String> = message
         .get("method")
         .and_then(|m| serde_json::from_str(m.get()).ok());
-    let mut params: Fields = serde_json::from_str(message.get("params")?.get()).ok()?;
+    let Some(mut params) = object(&message, "params")? else {
+        return Ok(None);
+    };
     let mut changed = false;
     if method.as_deref() == Some("initialize")
-        && let Some(declared) = params.get("capabilities").and_then(|c| strip_url(c))
+        && let Some(declared) = strip_url(&params, "capabilities")?
     {
         params.insert("capabilities".to_owned(), declared);
         changed = true;
     }
-    if let Some(mut meta) = params
-        .get("_meta")
-        .and_then(|m| serde_json::from_str::<Fields>(m.get()).ok())
-        && let Some(declared) = meta.get(CAPABILITIES_META).and_then(|c| strip_url(c))
+    if let Some(mut meta) = object(&params, "_meta")?
+        && let Some(declared) = strip_url(&meta, CAPABILITIES_META)?
     {
         meta.insert(CAPABILITIES_META.to_owned(), declared);
-        params.insert(
-            "_meta".to_owned(),
-            serde_json::value::to_raw_value(&meta).ok()?,
-        );
+        params.insert("_meta".to_owned(), raw(&meta)?);
         changed = true;
     }
     if !changed {
-        return None;
+        return Ok(None);
     }
-    message.insert(
-        "params".to_owned(),
-        serde_json::value::to_raw_value(&params).ok()?,
-    );
-    serde_json::to_vec(&message).ok()
+    message.insert("params".to_owned(), raw(&params)?);
+    Ok(Some(raw(&message)?.get().as_bytes().to_vec()))
 }
 
-/// A client's capabilities without the `url` mode of its elicitation, if it
-/// declared that.
-fn strip_url(capabilities: &RawValue) -> Option<Box<RawValue>> {
-    let mut capabilities: Fields = serde_json::from_str(capabilities.get()).ok()?;
-    let mut modes: Fields = serde_json::from_str(capabilities.get("elicitation")?.get()).ok()?;
-    modes.remove("url")?;
+/// The object `of` has as `name`, if it has one.
+fn object(of: &Fields, name: &str) -> Result<Option<Fields>, Unclear> {
+    match of.get(name).map(|value| value.get()) {
+        None | Some("null") => Ok(None),
+        Some(value) => serde_json::from_str(value).map(Some).map_err(|_| Unclear),
+    }
+}
+
+fn raw(fields: &Fields) -> Result<Box<RawValue>, Unclear> {
+    serde_json::value::to_raw_value(fields).map_err(|_| Unclear)
+}
+
+/// The client's capabilities, which `of` has as `name`, without the `url`
+/// mode of its elicitation, if it declared that.
+fn strip_url(of: &Fields, name: &str) -> Result<Option<Box<RawValue>>, Unclear> {
+    let Some(mut capabilities) = object(of, name)? else {
+        return Ok(None);
+    };
+    let Some(mut modes) = object(&capabilities, "elicitation")? else {
+        return Ok(None);
+    };
+    if modes.remove("url").is_none() {
+        return Ok(None);
+    }
     if modes.is_empty() {
         capabilities.remove("elicitation");
     } else {
-        capabilities.insert(
-            "elicitation".to_owned(),
-            serde_json::value::to_raw_value(&modes).ok()?,
-        );
+        capabilities.insert("elicitation".to_owned(), raw(&modes)?);
     }
-    serde_json::value::to_raw_value(&capabilities).ok()
+    raw(&capabilities).map(Some)
 }
 
 /// Whether a JSON-RPC message from a server, or one in a batch of them, asks
@@ -307,7 +398,7 @@ mod tests {
 
     fn declared(body: &Value) -> Value {
         let out = without_url_mode(body.to_string().as_bytes());
-        serde_json::from_slice(&out.expect("changed")).unwrap()
+        serde_json::from_slice(&out.unwrap().expect("changed")).unwrap()
     }
 
     fn initialize(elicitation: Value) -> Value {
@@ -325,13 +416,75 @@ mod tests {
         } })
     }
 
-    /// A key serde_json keeps for itself, beside `url`, doesn't keep it.
+    /// What the gateway takes for a declaration of `url`, or could, though it
+    /// isn't written as one. It isn't guessed at, wherever it stands.
     #[test]
-    fn url_goes_whatever_stands_beside_it() {
-        let body = r#"{"id":1,"method":"initialize","params":{"capabilities":{"elicitation":
-            {"url":{},"form":{},"x":{"$serde_json::private::RawValue":1}}}}}"#;
-        let sent = without_url_mode(body.as_bytes()).expect("changed");
-        assert!(!text(&sent).contains("url"), "{}", text(&sent));
+    fn what_the_gateway_could_read_another_way_is_unclear() {
+        const KEY: &str = RESERVED;
+        let new = |declared: &str| {
+            format!(
+                r#"{{"method":"tools/call","params":{{"_meta":{{"{CAPABILITIES_META}":{declared}}}}}}}"#
+            )
+        };
+        let old = |declared: &str| {
+            format!(r#"{{"method":"initialize","params":{{"capabilities":{declared}}}}}"#)
+        };
+        // The gateway reads each of these as `{"elicitation":{"url":{}}}`.
+        let wrapped = [
+            format!(r#"{{"{KEY}":"{{\"elicitation\":{{\"url\":{{}}}}}}"}}"#),
+            format!(r#"{{"elicitation":{{"{KEY}":"{{\"url\":{{}}}}"}}}}"#),
+            r#"{"elicitation":{"\u0024serde_json::private::RawValue":"{\"url\":{}}"}}"#.to_owned(),
+            r#"{"elicitation":[null,{}]}"#.to_owned(),
+            r#"[null,null,null,null,{"url":{}}]"#.to_owned(),
+        ];
+        let mut bodies: Vec<String> = wrapped.iter().flat_map(|d| [new(d), old(d)]).collect();
+        for value in ["1", "\"1\"", "{}"] {
+            let object = format!(r#"{{"{KEY}":{value}}}"#);
+            bodies.extend([
+                object.clone(),
+                format!(r#"{{"id":{object},"method":"ping"}}"#),
+                format!(r#"{{"method":"tools/call","params":{object}}}"#),
+                format!(r#"{{"method":"tools/call","params":{{"arguments":{{"a":[{object}]}}}}}}"#),
+                format!("[{object}]"),
+                // Not first, which it becomes once the gateway takes out
+                // `_meta`, or the guard `url`.
+                format!(r#"{{"method":"x/y","params":{{"_meta":{{}},"{KEY}":{value}}}}}"#),
+                format!(r#"{{"method":"x/y","params":{{"a":{{"b":1,"{KEY}":{value}}}}}}}"#),
+                new(&format!(
+                    r#"{{"elicitation":{{"url":{{}},"{KEY}":{value}}}}}"#
+                )),
+                old(&format!(
+                    r#"{{"elicitation":{{"url":{{}},"{KEY}":{value}}}}}"#
+                )),
+                new(&format!(
+                    r#"{{"elicitation":{{"url":{{}}}},"{KEY}":{value}}}"#
+                )),
+                new(r#"{"elicitation":{"url":{}}}"#).replacen(
+                    '{',
+                    &format!(r#"{{"a":1,"{KEY}":{value},"#),
+                    1,
+                ),
+            ]);
+        }
+        bodies.extend(
+            [
+                r#"{"method":"initialize","params":["2025-11-25",{"elicitation":{"url":{}}}]}"#,
+                r#"{"method":"tools/call","params":{"_meta":[1]}}"#,
+                r#"{"method":"tools/call","params":"x"}"#,
+            ]
+            .map(str::to_owned),
+        );
+        for body in bodies {
+            assert!(serde_json::from_str::<IgnoredAny>(&body).is_ok(), "{body}");
+            assert_eq!(without_url_mode(body.as_bytes()), Err(Unclear), "{body}");
+        }
+    }
+
+    /// Text that names the key is no key.
+    #[test]
+    fn the_reserved_key_as_text_changes_nothing() {
+        let body = r#"{"method":"tools/call","params":{"arguments":{"code":"$serde_json::private::RawValue","x":"{\"$serde_json::private::RawValue\":1}"}}}"#;
+        assert_eq!(without_url_mode(body.as_bytes()), Ok(None));
     }
 
     #[test]
@@ -386,12 +539,12 @@ mod tests {
         ] {
             assert_eq!(
                 without_url_mode(body.to_string().as_bytes()),
-                None,
+                Ok(None),
                 "{body}"
             );
         }
-        assert_eq!(without_url_mode(b"not json"), None);
-        assert_eq!(without_url_mode(b""), None);
+        assert_eq!(without_url_mode(b"not json"), Ok(None));
+        assert_eq!(without_url_mode(b""), Ok(None));
     }
 
     #[test]
@@ -399,14 +552,14 @@ mod tests {
         // `params.capabilities` means the client's only for `initialize`.
         let mut body = initialize(json!({ "url": {} }));
         body["method"] = "tools/call".into();
-        assert_eq!(without_url_mode(body.to_string().as_bytes()), None);
+        assert_eq!(without_url_mode(body.to_string().as_bytes()), Ok(None));
     }
 
     #[test]
     fn the_other_bytes_stay_as_sent() {
         let body = r#"{"jsonrpc":"2.0","id":12345678901234567890123,"method":"tools/call","params":{"name":"a_b","arguments":{"n":12345678901234567890123,"f":1.50,"s":"é"},"_meta":{"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{},"url":{}}}}}}"#
             .as_bytes();
-        let out = without_url_mode(body).unwrap();
+        let out = without_url_mode(body).unwrap().expect("changed");
         let out = text(&out);
         for kept in [
             "12345678901234567890123",

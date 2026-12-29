@@ -1289,4 +1289,25 @@ mod tests {
             assert!(!looks_like_jwt(bad), "{bad:?}");
         }
     }
+
+    /// Anybody can send a token, and these read it before its signature is
+    /// checked. serde_json 1.0.154 overflowed the stack on this, which ends
+    /// the process (RUSTSEC-2026-0650).
+    #[test]
+    fn a_token_of_deeply_nested_json_is_only_refused() {
+        let mut nested = "1".to_owned();
+        for _ in 0..100 {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        let part = |json: String| URL_SAFE_NO_PAD.encode(json);
+        let header = part(format!(r#"{{"alg":"ES384","kid":"k","x":{nested}}}"#));
+        let payload = part(format!(r#"{{"aud":"a","x":{nested}}}"#));
+        let token = format!("{header}.{payload}.c2ln");
+        assert!(looks_like_jwt(&token));
+        assert_eq!(unverified_audience(&token), None);
+        assert_eq!(unverified_kid(&token), None);
+    }
 }

@@ -1644,6 +1644,21 @@ migrations **(our call** on the libraries).
       that capability from what clients declare, and replaces any URL-mode
       request that still arrives with a tool error that names no URL. Form
       questions pass unchanged.
+    - **A request that can be read two ways is refused (our call, 2026-12-29,
+      D391).** The gateway builds `serde_json` with `raw_value`, so where it
+      reads any JSON it takes an object that starts with the key
+      `$serde_json::private::RawValue` for the JSON in the text under it. It
+      also takes an array where an object of known fields belongs. In both
+      ways a client could declare `url` past D291, or give a call an ID the
+      guard didn't see. The guard answers such a request with 400 and -32600
+      and records `invalid_request`: that key anywhere, since taking `_meta`
+      or `url` out of an object can leave it first, or `params`, `_meta`, the
+      capabilities or `elicitation` that are no object. No client sends these,
+      and it is what D370 does for answers. JSON nested too deep, with a
+      number out of range or half a surrogate pair gets the same answer; the
+      gateway refused it before. A reader of our own that takes the key as any
+      other was built and dropped: it is as blind to the text under it. What
+      isn't JSON still goes on, for the gateway to refuse.
     - **Too big to read, so not passed on; headings can't be forged (our calls, 2026-12-14, D333, plan 5's review).** Sekisho reads each
       answer from a server before the client gets it, so an answer, or one
       event of a stream, that grows past 4 MiB before it ends is cut off
@@ -4721,6 +4736,9 @@ real install yet:
   `[` gets a space before it; connection lookups match the catalog entry as well as the URL and cap
   (D333; section 9.7, plan 5's independent review, 2026-12-14).
 
+- An MCP request the gateway could read another way than the guard is refused
+  (400, `invalid_request`), not passed on (D391; section 9.7, 2026-12-29, the
+  review of serde_json 1.0.157).
 - What Sekisho can't read of an MCP server's or an agent's answer isn't
   passed on, and neither is a redirect: the client gets 502, or, where the
   status has already gone out, the MCP call a tool error after the events

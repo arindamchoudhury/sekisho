@@ -260,6 +260,14 @@ asks for the task (`tasks/get`) gets the refusal, and a notice that carries
 one (`notifications/tasks`) is dropped while its stream goes on. Questions
 in a form pass unchanged.
 
+A client's MCP request that the gateway could read another way than Sekisho
+is refused with 400 and the JSON-RPC error -32600: one with the key
+`$serde_json::private::RawValue` anywhere, or one where `params`, `_meta`,
+the client's capabilities or its `elicitation` is something else than an
+object. No MCP client sends these. JSON that can't be read whole gets the same
+answer: nested more than about 125 deep, a number too large, or half of a
+surrogate pair in a text.
+
 Sekisho reads each answer before the client gets it, the way a client
 reads it: past a byte order mark, with bytes that aren't UTF-8 replaced.
 What it can't read isn't passed on, since a request could hide in it.

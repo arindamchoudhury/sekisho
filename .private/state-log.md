@@ -1494,3 +1494,18 @@ needed.
   before), which two tests shorten; the third waits once for its nine cases,
   not nine times, for both protocol versions side by side. On Windows: 11.1,
   11.9 and 21.0 s, now 2.1, 3.1 and 6.3 s.
+- **A request that can be read two ways is refused (2026-12-29, D391):** the
+  review of the serde_json update found that 1.0.157's `RawValue` refuses an
+  object that starts with the reserved key, which the MCP guard took as nothing
+  to do. A reader of our own came first; its review showed that the gateway
+  doesn't take the key as any other but reads the text under it, and takes
+  arrays for objects, so `url` could be declared past D291 before this too (only
+  its first layer: answers that ask for a URL are still replaced). Now the guard
+  refuses such a request. The judge found that the first version looked only at
+  an object's first key: behind `_meta` it passed, and beside `url` it made the
+  guard panic. The key is now refused anywhere. **Open:** the gateway fork
+  (`3d250d1b`) has serde_json 1.0.154 with `raw_value`. In a stand-in with the
+  same parser, not the gateway itself, nested text under that key ended a
+  release build at 28 KB (2 MiB stack). The guard refuses it on MCP routes, if
+  the gateway doesn't read the body before; model and agent routes have no such
+  check. The fork needs 1.0.157 and a new image.

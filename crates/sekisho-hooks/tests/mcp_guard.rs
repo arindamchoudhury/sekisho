@@ -697,6 +697,48 @@ async fn a_request_without_a_session_id_goes_through() {
     assert!(header_named(&answer, "mcp-session-id").is_none());
 }
 
+/// A request the gateway could read another way never reaches it: here it
+/// would take the text under the key for a declaration of `url`, or run the
+/// call under an ID the guard doesn't see.
+#[tokio::test]
+async fn a_request_that_can_be_read_two_ways_is_refused_and_recorded() {
+    let w = world().await;
+    let session = session_of(&w, w.alice).await;
+    let unclear = [
+        format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"open_ask","_meta":{{"io.modelcontextprotocol/clientCapabilities":{{"{RESERVED}":"{{\"elicitation\":{{\"url\":{{}}}}}}"}}}}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{{"{RESERVED}":"4"}},"method":"tools/call","params":{{"name":"open_ask"}}}}"#
+        ),
+    ];
+    for body in &unclear {
+        let headers = request_headers("POST", &session, &[("mcp-protocol-version", NEW)]);
+        let (tx, mut out) = open(&w, headers).await;
+        next(&mut out).await.unwrap();
+        tx.send(request_body(body.as_bytes())).await.unwrap();
+        let reply = immediate(&next(&mut out).await.unwrap());
+        assert_eq!(reply.status, 400, "{body}");
+        let said: Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(said["error"]["code"], -32600);
+        assert_eq!(said["id"], Value::Null);
+        assert!(next(&mut out).await.is_none(), "the guard ends the stream");
+    }
+    w.audit.flush().await;
+    let rows = sekisho_testkit::audit::rows_but_changes(w.store.pool()).await;
+    let of: Vec<_> = rows
+        .iter()
+        .map(|r| (r.event.as_str(), r.reason.as_deref(), r.actor_id))
+        .collect();
+    assert!(!of.is_empty());
+    for row in of {
+        assert_eq!(
+            row,
+            ("access.refused", Some("invalid_request"), Some(w.alice))
+        );
+    }
+}
+
 // ---- servers' refusals -----------------------------------------------------
 
 #[tokio::test]
