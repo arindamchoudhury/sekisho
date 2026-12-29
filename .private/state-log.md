@@ -1465,3 +1465,21 @@ needed.
   run each) and with half a CPU (45-72 s, 4 runs of 4). Three Opus reviewers
   and a judge then found nothing Critical or Important; the Minor findings
   that held are fixed. Copilot CLI's sign-in still waits a fixed 25 s.
+- **Lost writes fixed: sqlx 0.9.1 (2026-12-29):** with sqlx 0.9.0, a caller
+  dropped while it started a transaction (one await in `begin`) put its
+  connection back in the pool inside the open transaction. Later single
+  writes on it reported success and were committed only if some later
+  transaction there committed; otherwise they were lost, and their row locks
+  held others up until PostgreSQL ended the session after a minute idle.
+  `Tools::run` drops its work when a long agent call becomes a task; any of
+  the store's 118 `begin`s was exposed. Found reviewing the shorter
+  `tasks.rs` test, which failed 26 of 80 with 40 at once ("There is no such
+  conversation"). sqlx 0.9.1 (2026-11-18) has the fix (sqlx#4394): 0 of 80,
+  and `pool.rs` has a test that fails on 0.9.0. No install is known to have
+  lost a write, but it was silent. 0.9.1 also made `PgListener` reconnect
+  without a pause after most errors (4,781 tries in 2.5 s against a proxy
+  that closes), so the change listener now reconnects itself, a second
+  apart, with a test. On Windows with other suites running, two
+  `sekisho-hooks` tests timed out once and pass alone (5 of 5):
+  `an_answer_with_more_ids_than_any_has_is_not_passed_on` (a 3 s limit, 2.8 s
+  alone) and `a_complete_report_at_the_other_replica_is_the_only_charge`.
