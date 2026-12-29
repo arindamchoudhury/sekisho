@@ -98,17 +98,16 @@ async fn a_503_keeps_the_old_token_while_it_is_valid() {
 
 #[tokio::test]
 async fn a_server_that_never_answers_releases_the_row() {
-    let w = expiring().await;
+    let mut w = expiring().await;
+    let usual = std::mem::replace(&mut w.state.refresh_timeout, Duration::from_secs(1));
+    assert_eq!(usual, Duration::from_secs(10));
     let key = w.key("a").await;
     w.control(json!({ "delayMs": 60_000 })).await;
     let before = Instant::now();
     // The old token is still valid for a while.
     access(upstream_token(&w.state, &key).await);
     let took = before.elapsed();
-    assert!(
-        took >= Duration::from_secs(9) && took < Duration::from_secs(20),
-        "{took:?}"
-    );
+    assert!(took >= w.state.refresh_timeout && took < usual, "{took:?}");
     assert!(w.store.lock_connection(&key).await.unwrap().is_some());
 }
 

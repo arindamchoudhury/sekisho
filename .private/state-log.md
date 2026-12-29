@@ -1483,3 +1483,14 @@ needed.
   `sekisho-hooks` tests timed out once and pass alone (5 of 5):
   `an_answer_with_more_ids_than_any_has_is_not_passed_on` (a 3 s limit, 2.8 s
   alone) and `a_complete_report_at_the_other_replica_is_the_only_charge`.
+- **cargo-nextest on GitHub and three shorter waits (2026-12-28, D388):** the
+  owner asked for both on one branch. With `cargo test` the push's `make test`
+  took 575 s on GitHub (run 52321907906): 103 s compiling and 457 s running 152
+  test programs one after another. The workflow now installs nextest 0.9.152,
+  its release file checked by SHA-256. It has not run on GitHub yet: what it
+  saves on 4 CPUs is still to be measured. Three `sekisho-mcp` tests waited
+  long: two sat out a real 10 s limit, the third slept 700 ms for each of nine
+  cases in both protocol versions. `McpState` now holds the refresh and check limits (10 s each, as
+  before), which two tests shorten; the third waits once for its nine cases,
+  not nine times, for both protocol versions side by side. On Windows: 11.1,
+  11.9 and 21.0 s, now 2.1, 3.1 and 6.3 s.

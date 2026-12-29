@@ -325,14 +325,18 @@ async fn every_state_of_an_agents_task_is_an_mcp_status() {
         ),
         ("later:500:state:canceled:stopped", "cancelled", None, ""),
     ];
-    for version in [Agent::new("weather"), Agent::new("legacy").v03()] {
+    let check = async |version: Agent<'static>| {
         let name = version.name;
         let r = rig(&[version]).await;
         let ana = r.session(r.w.user);
-        for (message, status, error, word) in cases {
-            let task = r.task_of(&ana, name, message).await;
-            wait_ms(700).await;
-            let got = r.get(&ana, &id_of(&task)).await.unwrap();
+        let mut ids = Vec::new();
+        for (message, ..) in cases {
+            ids.push(id_of(&r.task_of(&ana, name, message).await));
+        }
+        // One wait for all of them.
+        wait_ms(700).await;
+        for ((message, status, error, word), id) in cases.into_iter().zip(ids) {
+            let got = r.get(&ana, &id).await.unwrap();
             let label = format!("{name}: {message}: {got}");
             assert_eq!(got["status"], status, "{label}");
             if let Some(error) = error {
@@ -345,7 +349,11 @@ async fn every_state_of_an_agents_task_is_an_mcp_status() {
                 );
             }
         }
-    }
+    };
+    tokio::join!(
+        check(Agent::new("weather")),
+        check(Agent::new("legacy").v03())
+    );
 }
 
 #[tokio::test]

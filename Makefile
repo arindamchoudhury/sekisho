@@ -168,8 +168,9 @@ test:
 	if [ '$(NEXTEST)' != no ]; then
 	  # It runs the test programs side by side, not one after another. No
 	  # retries, whatever someone's own nextest settings say: they hide races.
+	  # What a failed test printed comes again at the end, where it is looked for.
 	  tests workspace '' cargo nextest run --workspace --locked --no-fail-fast \
-	    --retries 0 --color never
+	    --retries 0 --failure-output immediate-final --color never
 	else
 	  tests workspace '' cargo test --workspace --locked --no-fail-fast
 	fi

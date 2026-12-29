@@ -9,12 +9,13 @@ use sekisho_catalog::model::{McpServerSpec, ServerInstructions, SignIn};
 use sekisho_catalog::names::SourceName;
 use sekisho_core::audit::AuditContext;
 use sekisho_hooks::mcp_guard::Caller;
-use sekisho_mcp::check::{acceptable, check_now};
+use sekisho_mcp::check::{ASKS_FOR, acceptable, check_now};
 use sekisho_mcp::{McpState, Upstream, upstream_token};
 use sekisho_outbound::{Outbound, OwnAddresses};
 use sekisho_store::{ConnectionInfo, SourcePatch};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use url::Url;
 use world::{World, env, world};
 
@@ -111,34 +112,40 @@ async fn a_token_the_server_refuses_is_found_before_the_next_call() {
 }
 
 /// What a check of a connection to a server that fails leaves as it was.
-async fn failing_server_changes_nothing(path: &str) {
-    let w = world(vec![("notes", path.into(), &plain)], true).await;
+/// Returns how long the check took, with `asks_for` to wait for an answer.
+async fn failing_server_changes_nothing(path: &str, asks_for: Duration) -> Duration {
+    let mut w = world(vec![("notes", path.into(), &plain)], true).await;
+    let usual = std::mem::replace(&mut w.state.asks_for, asks_for);
+    assert_eq!(usual, ASKS_FOR);
     w.connect("notes").await;
     age_connection(&w).await;
     let before = connection(&w).await;
     let asked = requests(&w, "notes").await;
 
+    let started = Instant::now();
     check_now(&w.state, &person(&w), &env(), true)
         .await
         .unwrap();
+    let took = started.elapsed();
     assert!(requests(&w, "notes").await > asked, "the server was asked");
     let after = connection(&w).await;
     assert!(!after.needs_sign_in);
     assert_eq!(after.wanted_scopes, before.wanted_scopes);
     assert_eq!(after.scopes, before.scopes);
+    took
 }
 
 #[tokio::test]
 async fn a_server_that_answers_500_changes_nothing() {
-    failing_server_changes_nothing("/mcp/notes/auth-oauth/broken").await;
+    failing_server_changes_nothing("/mcp/notes/auth-oauth/broken", ASKS_FOR).await;
 }
 
 #[tokio::test]
 async fn a_server_that_never_answers_changes_nothing_and_the_check_ends() {
-    let started = std::time::Instant::now();
-    failing_server_changes_nothing("/mcp/notes/auth-oauth/hang").await;
-    // Sekisho gives a check ASKS_FOR, and no more.
-    assert!(started.elapsed() < sekisho_mcp::check::ASKS_FOR * 2);
+    let asks_for = Duration::from_secs(2);
+    let took = failing_server_changes_nothing("/mcp/notes/auth-oauth/hang", asks_for).await;
+    // Sekisho gives a check that long, and no more.
+    assert!(took >= asks_for && took < ASKS_FOR, "{took:?}");
 }
 
 #[tokio::test]

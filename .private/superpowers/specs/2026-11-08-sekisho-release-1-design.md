@@ -3432,11 +3432,12 @@ principals.
 - **Test programs side by side (our call, 2026-12-28; D388).** `make test`
   runs the workspace's tests with cargo-nextest when it is installed, which
   runs the test programs side by side: 187 s for `cargo test`'s 356 s in WSL2
-  on a quiet machine. Without it `make test` uses `cargo test`, as GitHub
-  Actions does until nextest is measured on its 4 CPUs. No retries, which
-  hide races. Each test is then a process of its own, so a test can't count
-  on being the only one that touches what test runs share, such as the label
-  that marks leftover containers.
+  on a quiet machine. Without it `make test` uses `cargo test`. GitHub
+  Actions installs it too (the owner, 2026-12-28): the release file of one
+  version, checked against its SHA-256, so no action that isn't GitHub's own
+  runs. No retries, which hide races. Each test is then a process of its own,
+  so a test can't count on being the only one that touches what test runs
+  share, such as the label that marks leftover containers.
 - **The coding tools' tests on machines of their own (decided, 2026-12-28;
   D389).** `tool_mcp` (99 tests, 69-84 minutes in WSL2) is split by coding
   tool over GitHub's machines, each with its own stack. Two tools at a time
@@ -4615,7 +4616,8 @@ real install yet:
 - How the tests share a server (2026-12-27; D387, section 10): a database
   per test, copied from a migrated template.
 - `make test` uses cargo-nextest when it is installed and `cargo test`
-  otherwise, as on GitHub Actions (2026-12-28; D388, section 10).
+  otherwise (2026-12-28; D388, section 10). GitHub Actions installs it (the
+  owner, 2026-12-28).
 - How many machines `tool_mcp` takes and which coding tools share one
   (2026-12-28; D389, section 10).
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section

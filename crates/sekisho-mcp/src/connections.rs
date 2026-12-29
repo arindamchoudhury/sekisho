@@ -16,7 +16,7 @@ use crate::http_client::{ClientAuth, post_form};
 use crate::scopes::OFFLINE_ACCESS;
 
 /// Under agentgateway's exchange timeout.
-const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Refresh a token with less than this left.
 const MARGIN: time::Duration = time::Duration::seconds(60);
 
@@ -185,7 +185,7 @@ async fn token(s: &McpState, key: &ConnectionKey) -> Upstream {
         &auth,
         &params,
     );
-    let (status, body) = match tokio::time::timeout(REFRESH_TIMEOUT, request).await {
+    let (status, body) = match tokio::time::timeout(s.refresh_timeout, request).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(e)) => {
             warn!(error = %e, "couldn't refresh a connection");

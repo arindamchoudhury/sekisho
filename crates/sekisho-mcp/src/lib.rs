@@ -15,6 +15,7 @@ pub mod services;
 pub mod tools;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use sekisho_core::access::can_use;
 use sekisho_core::audit::{AuditContext, Outcome, Target, URL_MAX, cut, listed};
@@ -41,6 +42,10 @@ pub struct McpState {
     pub public_url: Url,
     /// Where Sekisho itself answers: no server may be there.
     pub own: Arc<OwnAddresses>,
+    /// How long a refresh of a connection may take; shorter in tests.
+    pub refresh_timeout: Duration,
+    /// How long a server has to answer one check; shorter in tests.
+    pub asks_for: Duration,
     /// Where refusals and failed probes are recorded; nothing is without it.
     audit: Option<AuditWriter>,
     /// One dynamic registration at a time on this replica.
@@ -61,6 +66,8 @@ impl McpState {
             outbound,
             public_url,
             own,
+            refresh_timeout: connections::REFRESH_TIMEOUT,
+            asks_for: check::ASKS_FOR,
             registering: Arc::default(),
             audit: None,
         }
