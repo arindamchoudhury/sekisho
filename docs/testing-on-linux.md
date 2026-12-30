@@ -96,8 +96,11 @@ failed and which log to read, and `make` exits non-zero.
 
 Each test's name and result appear as it finishes, here and on GitHub's page
 of the run. The full output goes to logs in `target/check/`: `workspace.log`,
-`unix-*.log`, `e2e.log` and `e2e-scale.log`. `make help`
-lists the targets.
+`unix-*.log`, `e2e.log` and `e2e-scale.log`, or `e2e-suites.log` when the
+suites are named, as on GitHub. What the end-to-end stack's containers logged is
+in `e2e-stack.log`. On GitHub, an end-to-end run that fails or takes too long
+keeps these logs for 14 days as files on the run's page. `make help` lists the
+targets.
 
 The scale test leaves 300 environments in the stack, which makes every
 later config load take about half a second, so `make e2e` leaves it out of

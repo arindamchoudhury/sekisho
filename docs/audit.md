@@ -362,14 +362,15 @@ stop; the records don't.
 ## Identical refusals are one record
 
 A client that keeps trying doesn't fill the database. Refusals with the same
-event, reason, person or agent, credential, client address and route within
-60 seconds become one record with a `count`, a first and a last time. Refused
-clients and connected accounts must also be about the same client or person. For
-this, IPv6 addresses in one /64 count as one address, and an IPv4-mapped
-address (`::ffff:192.0.2.1`) counts as its IPv4 address. The rest of the
-record (the environment, the MCP server, the coding tool, the address in full)
-is the first refusal's. So when one person can't connect to two servers for the
-same reason within a minute, the record names only the first server.
+event, reason, person or agent, credential, client address, route and
+environment within 60 seconds become one record with a `count`, a first and a
+last time. Refused clients and connected accounts must also be about the same
+client or person. For this, IPv6 addresses in one /64 count as one address, and
+an IPv4-mapped address (`::ffff:192.0.2.1`) counts as its IPv4 address. The rest
+of the record (the MCP server, the coding tool, the address in full) is the
+first refusal's. So when one person can't connect to two servers of one
+environment for the same reason within a minute, the record names only the
+first server.
 
 Refusals that name nobody are counted together by what else they share. So
 those from one /64 can become one record that counts several machines while
@@ -377,9 +378,10 @@ showing one address: the machines on a network usually share a /64, and
 every link-local address is in `fe80::/64`.
 
 Records with no client address ([What a record holds](#what-a-record-holds))
-merge across machines: one person's calls from several machines with one
-credential are one record. An `mcp.scope_beyond_cap` record without a
-credential counts all the calls that name the same person or agent.
+merge across machines: one person's calls in one environment from several
+machines with one credential are one record. An `mcp.scope_beyond_cap` record
+without a credential counts all the calls in one environment that name the same
+person or agent.
 
 Reads of the audit by an admin, an auditor or an audit key (`audit.viewed`) are
 counted the same way, though they aren't refusals: those of one person or one

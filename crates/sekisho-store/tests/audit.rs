@@ -437,6 +437,45 @@ async fn a_collapsed_record_names_only_its_own_person() {
     handle.await.unwrap();
 }
 
+/// What someone tries in a second environment within the minute isn't counted
+/// in the first one's record, where a search for the second wouldn't find it
+/// (D359). A refusal in no known environment is apart from both.
+#[tokio::test]
+async fn refusals_in_two_environments_are_two_rows() {
+    let (store, _) = common::store().await;
+    let base = now();
+    store.ensure_partitions(base).await.unwrap();
+    let (writer, handle) = AuditWriter::start(store.clone(), 10_000);
+    let env = |id: u128, name: &str| EnvRef {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+    };
+    for _ in 0..3 {
+        writer.submit(refusal("198.51.100.7", base).with_environment(env(1, "staging")));
+        writer.submit(refusal("198.51.100.7", base).with_environment(env(2, "prod")));
+        writer.submit(refusal("198.51.100.7", base));
+    }
+    writer.flush().await;
+
+    let rows: Vec<(Option<String>, i32)> = sqlx::query_as(
+        "select environment_name, count from audit_events \
+         where event = 'access.refused' order by environment_name nulls last",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (Some("prod".into()), 3),
+            (Some("staging".into()), 3),
+            (None, 3)
+        ]
+    );
+    drop(writer);
+    handle.await.unwrap();
+}
+
 /// A refused connection names whose account it was for: one record never counts
 /// another person's. What other refusals are about doesn't part them.
 #[tokio::test]

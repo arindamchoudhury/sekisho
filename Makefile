@@ -78,6 +78,28 @@ tests() {
     || fail "$$name: $$p passed, expected $$want; see $(LOGS)/$$name.log"
   ok "$$name: $$p passed, 0 failed"
 }
+# Starts the end-to-end stack and keeps what its containers log. It follows
+# them, since some tests replace a container, whose log then goes with it.
+stack_start() {
+  mkdir -p $(LOGS)
+  $(COMPOSE) up -d --wait || {
+    $(COMPOSE) logs --no-color --timestamps > $(LOGS)/e2e-stack.log 2>&1 || true
+    fail "the stack didn't start; see $(LOGS)/e2e-stack.log"
+  }
+  $(COMPOSE) logs -f --no-color --timestamps > $(LOGS)/e2e-stack.log 2>&1 &
+  follower=$$!
+  trap stack_end EXIT
+}
+# When a recipe with a running stack ends, however it does.
+stack_end() {
+  [ "$$?" = 0 ] || echo "What the containers logged: $(LOGS)/e2e-stack.log" >&2
+  # The last lines are still on their way.
+  sleep 1
+  # When following ended early, what the containers of now logged is added.
+  kill "$$follower" 2> /dev/null \
+    || $(COMPOSE) logs --no-color --timestamps >> $(LOGS)/e2e-stack.log 2>&1 || true
+  if [ -z '$(KEEP)' ]; then $(COMPOSE) down -v > /dev/null 2>&1 || true; fi
+}
 endef
 
 # Stops Sekisho in the running stack, which must exit 0 in time.
@@ -242,8 +264,7 @@ e2e-images:
 e2e:
 	@$(LIB)
 	step 'End-to-end stack'
-	$(COMPOSE) up -d --wait
-	if [ -z '$(KEEP)' ]; then trap '$(COMPOSE) down -v > /dev/null 2>&1 || true' EXIT; fi
+	stack_start
 	# The scale test leaves 300 environments behind, which slows every later
 	# config load, so it runs once, after the rest.
 	step "End-to-end suite (log: $(LOGS)/e2e.log)"
@@ -266,8 +287,7 @@ e2e-suites:
 	  names+=(--test "$$suite")
 	done
 	step 'End-to-end stack'
-	$(COMPOSE) up -d --wait
-	if [ -z '$(KEEP)' ]; then trap '$(COMPOSE) down -v > /dev/null 2>&1 || true' EXIT; fi
+	stack_start
 	step "End-to-end suites $(SUITES) (log: $(LOGS)/e2e-suites.log)"
 	# The scale test holds 1,000 streams open.
 	ulimit -S -n 4096
