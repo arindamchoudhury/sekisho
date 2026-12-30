@@ -48,10 +48,9 @@ history entries there, never here, and update "Current state" below in place.
 - **Known open items:**
   - A second model's tokens may be charged at the wrong price (D393, merged
     2026-12-30; plan 6b).
-  - `deny.toml`'s exceptions end, and the weekly check then fails: zbus on
-    2027-01-17 (5.19.1 may be used from 2027-01-11); rsa, crypto-bigint and
-    curve25519-dalek on 2027-01-31, closed by jsonwebtoken 12, p384 0.14 and
-    ed25519-dalek 3.
+  - `deny.toml`'s exceptions for zbus and zvariant (RUSTSEC-2026-0724, 0740,
+    0741) end 2027-01-17, and the weekly check then fails: zbus 5.19.2 and
+    zvariant 5.15.2 close all three and may be used from 2027-01-12.
   - Deleting a connector isn't retried by Sekisho: after a 5xx an admin
     deletes it again (our call, 2026-12-26: ending access by itself whenever
     Dex lacks a connector would lock everyone out if Dex lost its storage).

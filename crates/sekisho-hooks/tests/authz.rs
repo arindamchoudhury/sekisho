@@ -753,7 +753,7 @@ async fn forged_and_foreign_tokens_are_refused() {
         jsonwebtoken::encode(
             &header,
             &claims(ISSUER, later),
-            &jsonwebtoken::EncodingKey::from_secret(&key.public().key),
+            &jsonwebtoken::EncodingKey::from_secret(&key.public().key).unwrap(),
         )
         .unwrap()
     };

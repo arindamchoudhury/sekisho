@@ -18,7 +18,7 @@ use std::fmt;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
-use p384::elliptic_curve::sec1::ToEncodedPoint;
+use p384::elliptic_curve::sec1::ToSec1Point;
 pub use p384::elliptic_curve::zeroize::Zeroizing;
 use p384::pkcs8::EncodePrivateKey;
 use serde::{Deserialize, Serialize};
@@ -216,7 +216,7 @@ impl SigningKey {
             SigningAlgorithm::Es384 => p384_secret(&self.private)
                 .expect("a P-384 key's scalar was checked")
                 .public_key()
-                .to_encoded_point(false)
+                .to_sec1_point(false)
                 .as_bytes()
                 .to_vec(),
         };
@@ -566,7 +566,7 @@ mod tests {
         jsonwebtoken::encode(
             &header,
             payload,
-            &jsonwebtoken::EncodingKey::from_secret(secret),
+            &jsonwebtoken::EncodingKey::from_secret(secret).unwrap(),
         )
         .unwrap()
     }
@@ -777,6 +777,15 @@ mod tests {
             })
         );
         assert_eq!(PublicKey::from_jwk(&jwk), Some(key.public()));
+        // Appendix A.4's signature, which Ed25519 always makes the same.
+        let message = "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc";
+        let signature =
+            jsonwebtoken::crypto::sign(message.as_bytes(), &key.encoding_key(), Algorithm::EdDSA)
+                .unwrap();
+        assert_eq!(
+            signature,
+            "hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+        );
         // Anyone holding only the published JWK can check the tokens of an
         // EdDSA key that has not retired yet.
         let t = issue(&key, &claims(ISSUER, at(3600)));
@@ -954,6 +963,14 @@ mod tests {
             (
                 "a PS384 header".into(),
                 hand_made(header("PS384", es.kid()), payload.clone(), &[1; 256]),
+            ),
+            (
+                "a critical header nobody knows (RFC 7515 section 4.1.11)".into(),
+                signed_by(
+                    &es,
+                    json!({"alg": "ES384", "typ": "JWT", "kid": es.kid(), "crit": ["x"], "x": 1}),
+                    payload.clone(),
+                ),
             ),
         ];
         for (what, secret) in &secrets {

@@ -445,10 +445,12 @@ migrations **(our call** on the libraries).
     key whose algorithm isn't ES384, as a forced rotation does, so the
     ES384 key signs a minute later and the Ed25519 key stays published 65
     minutes after that. **How (our
-    calls, 2026-12-14, D343):** `jsonwebtoken` 11.1.0 with `p384` 0.13.1;
+    calls, 2026-12-14, D343):** `jsonwebtoken` with `p384`, 12.0.0 and
+    0.14.0 since 2026-12-30 (11.1.0 and 0.13.1 before);
     the algorithm comes from the stored key, never from a token's header;
-    ES384 costs about 1.7 ms to sign and 1.1 ms to verify against 40 µs for
-    EdDSA, so the hooks keep a bounded cache of verified tokens (10,000
+    ES384 cost about 1.7 ms to sign and 1.1 ms to verify against 40 µs for
+    EdDSA (11.1.0 and 0.13.1; beside them on a busy machine, the new versions
+    signed in a third to a half of the time and verified in about 70%), so the hooks keep a bounded cache of verified tokens (10,000
     entries); every replica must be upgraded before the first ES384 key
     exists, since an older binary can't read it; and an agent that pinned
     `EdDSA` for caller tokens must change at the switch (the docs say so).

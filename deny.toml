@@ -13,8 +13,7 @@ yanked = "deny"
 unused-ignored-advisory = "deny"
 # Each exception says why, and ends, so that somebody looks again.
 ignore = [
-  { id = "RUSTSEC-2023-0071", expiry = "2027-01-31", reason = "rsa leaks a private key through timing when it signs or decrypts; Sekisho only verifies Dex's RSA signatures. Fixed by the upgrade to jsonwebtoken 12, still to do." },
-  { id = "RUSTSEC-2026-0387", expiry = "2027-01-31", reason = "crypto-bigint 0.5 isn't always constant-time, and p384 0.13 signs our tokens with it. Fixed by the upgrade to p384 0.14 and jsonwebtoken 12, still to do." },
-  { id = "RUSTSEC-2026-0620", expiry = "2027-01-31", reason = "curve25519-dalek's AVX-512 code, which 4.x compiles only with a nightly Rust; ours is stable. Fixed by the upgrade to ed25519-dalek 3 and jsonwebtoken 12, still to do." },
   { id = "RUSTSEC-2026-0724", expiry = "2027-01-17", reason = "Another program of the same person can cut the CLI off from the Linux keyring. The fix, zbus 5.19.1, is 14 days old on 2027-01-11." },
+  { id = "RUSTSEC-2026-0740", expiry = "2027-01-17", reason = "Another program that may send the CLI D-Bus messages can cut it off from the Linux keyring or use up its memory. The fix, zbus 5.19.2, is 14 days old on 2027-01-12." },
+  { id = "RUSTSEC-2026-0741", expiry = "2027-01-17", reason = "The same flaw in zvariant, which zbus reads messages with. The fix, zvariant 5.15.2, is 14 days old on 2027-01-12." },
 ]

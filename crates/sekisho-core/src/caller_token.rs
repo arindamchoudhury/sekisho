@@ -352,7 +352,7 @@ mod tests {
             let t = jsonwebtoken::encode(
                 &h,
                 &claims(None),
-                &jsonwebtoken::EncodingKey::from_secret(&es.public().key),
+                &jsonwebtoken::EncodingKey::from_secret(&es.public().key).unwrap(),
             )
             .unwrap();
             assert_eq!(

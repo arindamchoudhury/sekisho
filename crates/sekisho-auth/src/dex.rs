@@ -727,6 +727,8 @@ impl Dex for DexClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use jsonwebtoken::{Algorithm, EncodingKey, Header};
     use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
     use serde_json::{Value, json};
@@ -740,6 +742,26 @@ mod tests {
         0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
         0x20,
     ];
+
+    /// The modulus of a 2048-bit RSA key made with OpenSSL, which nobody kept.
+    const RS256_N: &str = concat!(
+        "q4rSEGMWi9JBH8UxpJuwluoO7ISPIGvVghoyuXTEwlxqOD1XcJ8HLqfsV1vb1OeujLbtWt7aRU-cN_YRaIZd",
+        "myguwO5zS9C4DTs5BxwE0l-7Ps19srnLXVCprFcdhr47sE8GSUaTlrSD6QIkoiM6gTLqVCdC7dSSDZCYqi2p",
+        "O45ha-76zXXJAYNCtW7ahltcqB0qkvFTpLR5iy_Sp4EkEQl9W8tzNxbNWr19-Tu-wz9rosiNWM4rrHmtByEr",
+        "xpeyl1k8d7qsjxDjSiN8BY6IBEEyedtbRpStygG4Dzz3wGtu-MAmhu9tOE5Syg3yM1oRGqEEH3SkQYo2I_Y2",
+        "vb9akQ",
+    );
+    /// An ID token that OpenSSL signed with it: Dex's own algorithm.
+    const RS256_TOKEN: &str = concat!(
+        "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYSJ9.eyJpc3MiOiJodHRwOi8vZGV4LnRlc3Q6NTU1Ni9kZXgiLCJ",
+        "zdWIiOiJDZ1YxTFdGa1lSSUZiRzlqWVd3IiwiYXVkIjoic2VraXNobyIsImV4cCI6MTc5NDQ4ODQwMCwiaWF",
+        "0IjoxNzk0NDg0ODAwLCJub25jZSI6Im4iLCJlbWFpbCI6ImFkYUBleGFtcGxlLmNvbSIsImVtYWlsX3Zlcml",
+        "maWVkIjp0cnVlLCJuYW1lIjoiYWRhIiwiZ3JvdXBzIjpbImVuZyJdfQ.efXaH5x_DKxdqo7YHlmlqsysYxAU",
+        "gI-I5tqeVJFKMEZRUrg1ena-8YCkfPOHb-O8gDqtUb-mtFRUsCVV2UCV22U_bQz0gZ5Ham1O_3aaEWcnydnz",
+        "-Xs35Co0rUx7Q69fiDHTgNjVEBxOAZK_7m-7uZWchyZw3rdBcFMRKLgTBznjqNVsi-WMq0wPVFEuuTHG7w9I",
+        "e_n90eeRSaIc27V_DbxdC8V2aCwXsPHevf0Na5mRECS1cHvTUZ2TcgMnrh7gk0XaeQ2l9-KIzgmmDnxnx8JW",
+        "7iVmqc_b3cex7A769spXOQXiZv0fXH3cFZd7r0LmpjLY32MEYgxIKxdvKMyiFw",
+    );
 
     /// These tests sign with Ed25519 whatever Sekisho's own tokens use: Dex's
     /// ID tokens are checked with the algorithm of the JWK that names them.
@@ -833,7 +855,7 @@ mod tests {
             jsonwebtoken::encode(
                 &header,
                 &good(),
-                &EncodingKey::from_secret(&key.public().key),
+                &EncodingKey::from_secret(&key.public().key).unwrap(),
             )
             .unwrap()
         };
@@ -863,6 +885,28 @@ mod tests {
         for (what, token) in cases {
             let r = verify_id_token(&token, &keys, &check(Some("n")), now());
             assert!(matches!(r, Err(DexError::Invalid(_))), "{what}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn an_rs256_id_token_is_checked() {
+        let keys: JwkSet = serde_json::from_value(json!({ "keys": [{
+            "kty": "RSA", "use": "sig", "alg": "RS256", "kid": "rsa",
+            "n": RS256_N, "e": "AQAB",
+        }]}))
+        .unwrap();
+        let c = verify_id_token(RS256_TOKEN, &keys, &check(Some("n")), now()).unwrap();
+        assert_eq!(c.email, "ada@example.com");
+
+        // The same token with one bit of its signature changed, and with the
+        // signature of nothing.
+        let (message, signature) = RS256_TOKEN.rsplit_once('.').unwrap();
+        let mut bytes = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        bytes[100] ^= 1;
+        for bad in [bytes, vec![0; 256]] {
+            let token = format!("{message}.{}", URL_SAFE_NO_PAD.encode(bad));
+            let r = verify_id_token(&token, &keys, &check(Some("n")), now());
+            assert!(matches!(r, Err(DexError::Invalid(_))), "{r:?}");
         }
     }
 

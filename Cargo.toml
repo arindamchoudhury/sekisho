@@ -50,7 +50,7 @@ base64 = "0.23.1"
 bcrypt = "0.19.3"
 clap = { version = "4.6.7", features = ["derive"] }
 crc = "3.4.0"
-ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std", "zeroize"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 etcetera = "0.11.0"
 glob = "0.3.4"
 http = "1.5.0"
@@ -63,7 +63,7 @@ jsonschema = { version = "0.60.1", default-features = false }
 # Edits a coding tool's JSON-with-comments config in place, keeping the
 # user's comments (plan 4, Task 4).
 jsonc-parser = { version = "0.34.0", default-features = false, features = ["cst", "serde_json"] }
-jsonwebtoken = { version = "11.1.0", default-features = false, features = ["rust_crypto"] }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 # The CLI's credential store (plan 4, D195, D213): the platform's keyring
 # through keyring's v1 stores, keyring-core for entries with modifiers, and
 # the kernel's keyutils on Linux without Secret Service.
@@ -71,9 +71,9 @@ keyring = { version = "4.2.0", default-features = false, features = ["v1"] }
 keyring-core = "1.0.1"
 linux-keyutils-keyring-store = "1.0.0"
 open = "5.4.5"
-# ES384 signing keys (plan 5b, D327, D343): the version jsonwebtoken 11.1.0
+# ES384 signing keys (plan 5b, D327, D343): the version jsonwebtoken 12.0.0
 # already uses, so the lockfile gains no second p384 or elliptic-curve.
-p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 prost = "0.14.4"
 prost-types = "0.14.4"
 protox = "0.10.0"

@@ -1624,3 +1624,18 @@ needed.
   waited and compiled nothing. All suites passed in 12 minutes 55 seconds, the
   wait included; the slowest machine took 9 minutes 3 seconds. `main` was then
   fast-forwarded here from `917e080` to `15a6e5c` (D393, D359, D389).
+- **jsonwebtoken 12, p384 0.14 and ed25519-dalek 3 (2026-12-30, D343):**
+  Dependabot's security update for `rsa` couldn't do it (it needs a new major
+  version of jsonwebtoken). `rsa` 0.10.0, `crypto-bigint` 0.7.12 and
+  `curve25519-dalek` 5.1.0 close RUSTSEC-2023-0071, 2026-0387 and 2026-0620,
+  whose exceptions left `deny.toml`. Tokens are byte for byte the same in both
+  versions, so old and new replicas take each other's; ES384 is faster.
+  jsonwebtoken now refuses unknown `crit` headers and empty HMAC keys. New
+  tests: an RS256 ID token signed by OpenSSL, RFC 8037's Ed25519 signature, a
+  `crit` header. Reviewed by three and a judge (0 Critical, 0 Important, 4
+  Minor, fixed; approved). Windows, core, auth, hooks and store: 1225 passed; 2
+  `ratelimit` tests with short time limits failed while another build ran and
+  passed three times after. Not run on GitHub yet, nor cargo-deny. New the day
+  before, on `main` too: RUSTSEC-2026-0740 (zbus) and 0741 (zvariant), whose
+  fixes are 14 days old on 2027-01-12; excepted in `deny.toml` until
+  2027-01-17 (the owner's yes, 2026-12-30).

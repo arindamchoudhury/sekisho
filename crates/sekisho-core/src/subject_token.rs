@@ -105,7 +105,8 @@ pub fn issue(key: &SubjectKey, s: &Subject, now: OffsetDateTime) -> String {
     };
     let mut header = Header::new(Algorithm::HS256);
     header.typ = Some(TYP.to_owned());
-    jsonwebtoken::encode(&header, &claims, &EncodingKey::from_secret(&key.0))
+    let signing = EncodingKey::from_secret(&key.0).expect("the key is 32 bytes, never empty");
+    jsonwebtoken::encode(&header, &claims, &signing)
         .expect("an HMAC key always signs, and the claims always serialize")
 }
 
@@ -120,10 +121,10 @@ pub fn verify(key: &SubjectKey, token: &str, now: OffsetDateTime) -> Option<Subj
     validation.validate_exp = false;
     validation.set_audience(&[AUDIENCE]);
     validation.set_required_spec_claims(&["exp", "aud", "sub"]);
-    let claims =
-        jsonwebtoken::decode::<Claims>(token, &DecodingKey::from_secret(&key.0), &validation)
-            .ok()?
-            .claims;
+    let checking = DecodingKey::from_secret(&key.0).ok()?;
+    let claims = jsonwebtoken::decode::<Claims>(token, &checking, &validation)
+        .ok()?
+        .claims;
     if claims.exp <= now.unix_timestamp() {
         return None;
     }
