@@ -177,12 +177,13 @@ jobs:
       - *trim
       - *save
 
-  # Which suites share a machine and its stack. "all" gives the long ones and
-  # the scale test, which must run last, machines of their own, and the others
-  # three, about as long as each other; one named nowhere here runs with the
-  # last of these. tool_mcp is split by coding tool: on one stack two tools
-  # would share a sign-in, a browser and ports. Codex has two machines, since
-  # two of its tests each wait over five minutes. A part is named by parts of
+  # Which suites share a machine and its stack. "all" gives the scale
+  # test, which must have a fresh stack, and the long ones machines of their
+  # own, and pairs the others; one named nowhere here runs with the rest.
+  # tool_mcp is split by coding tool: on one stack two tools would share a
+  # sign-in, a browser and ports. Two of Codex's tests each wait over five
+  # minutes, so each has a machine, and no other machine's tests should take
+  # longer than those. A part is named by parts of
   # its tests' names. The last skips what the others name, so a new tool or
   # test runs there and none is left out.
   e2e-plan:
@@ -203,7 +204,7 @@ jobs:
           if [ "$SUITES" = all ]; then
             all=$(cd crates/sekisho-e2e/tests && ls ./*.rs | sed 's|^\./||; s|\.rs$||' | paste -sd ' ')
             groups=$(jq -cn --arg all "$all" '
-              ["tool_mcp", "mcp delivery", "audit people", "catalogs e2e spend"] as $named
+              ["tool_mcp", "mcp", "delivery", "audit spike_plan6", "e2e spend", "a2a people"] as $named
               | (($all | split(" ")) - ["scale"] - ($named | join(" ") | split(" "))) as $rest
               | $named + [$rest | select(length > 0) | join(" ")] + ["scale"]')
           else
@@ -213,9 +214,9 @@ jobs:
                  ($all - ["tool_mcp"] | select(length > 0) | join(" "))]')
           fi
           groups=$(jq -c '
-            ["codex:: codex_ends_a_long_agent_call_through_its_own_sign_in",
-             "codex_ends_a_long_agent_call_through_the_bridge",
-             "claude_code gemini_cli", "opencode kilo_cli", "copilot_cli pi::"] as $parts
+            ["codex_ends_a_long_agent_call_through_its_own_sign_in",
+             "codex_ends_a_long_agent_call_through_the_bridge", "codex:: pi::",
+             "claude_code", "gemini_cli", "opencode", "kilo_cli", "copilot_cli"] as $parts
             | ($parts | join(" ") | split(" ") | map("--skip " + .) | join(" ")) as $others
             | map(if . == "tool_mcp"
                 then {suites: ., tests: ($parts + [$others])[]}

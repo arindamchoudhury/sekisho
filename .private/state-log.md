@@ -1599,5 +1599,6 @@ needed.
 - **The end-to-end run split further (2026-12-30, D389 amended):** run
   52557777132 of `all` took 29 minutes, as fourteen suites shared a machine
   (22 minutes of tests); Codex took 21 and Copilot CLI, Pi and Qwen Code 18.
-  Eleven machines now, not seven. By that run's times the longest should take
-  about 15 to 16 minutes; not run yet.
+  Sixteen machines now, not seven (`4f9835e` had eleven, never pushed alone).
+  By that run's times the longest should take about 12 to 13 minutes; not run
+  yet.
