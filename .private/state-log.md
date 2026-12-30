@@ -1534,7 +1534,7 @@ needed.
 - **Gateway image `1.8.1-4` (2026-12-29, D392):** two commits on the fork's
   `sekisho/v1.8.1`, tag `sekisho-v1.8.1-4`, image index
   `sha256:fcf7a815d69b062e4011424b8bb391d51b741943b687f936c9f12199a429e404`,
-  built by the fork's run 52517288231. Pinned here; the e2e suites haven't run on it yet.
+  built by the fork's run 52517288231. Pinned here.
   - `126fc4c6`, upstream #4912 (`a67194a5`): serde_json 1.0.157 and
     jsonwebtoken 12. Reproduced on Windows in debug builds: with 1.0.154,
     nested text under the reserved key ended the test process on model routes
@@ -1553,6 +1553,20 @@ needed.
   - **Open, only read in the code by that review:** `"Model"` beside `"model"`
     is sent on, and so are fields that name another model (OpenRouter's
     `models`, a `model` in `tools[]`). A session of its own works on both.
+
+  The first e2e run on it (52539315942 on `917e080`: `mcp a2a hosts spend
+  people audit`) failed at two tests, neither likely the image's:
+  - `an_audit_key_reads_the_audit_and_the_gateway_refuses_it`, which had
+    failed on image `1.8.1-3` too; fixed by `f40a026` (D359, below).
+  - `an_mcp_endpoint_stays_closed_when_the_hooks_may_fail_open`: two requests
+    reached the server between the test's count and its end, though the
+    gateway refused both of the test's own. Most likely Sekisho's own read of
+    the tool list (every 5 s in this stack, two requests), as the test
+    counted before it stopped Sekisho; the log doesn't show who sent them.
+    The test counts after the stop now (2026-12-30), not run on GitHub yet.
+
+  With the first fixed and the second not, all suites passed on this image at
+  `15a6e5c` (run 52722030494).
 - **A second model in a request (2026-12-29, D393), on branch
   `second-model-check`:** closes the open point above. Reproduced on image
   `1.8.1-3` and with a real Ollama 0.40.26, then built: the gateway tells the
