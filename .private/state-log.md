@@ -1606,3 +1606,15 @@ needed.
   each machine built the same image when none was saved, 2.5 to 4 minutes
   each, and branches never saved one. The job `e2e-image` now looks for a saved
   one and builds it only when there is none. Not run on GitHub yet.
+- **The first run of `all` on 16 machines passed (2026-12-30):** 52718875833,
+  every suite, 13 minutes 52 seconds from start to end (29 before); the
+  slowest machine, one of Codex's long tests, took 13 minutes 15 seconds.
+  `an_audit_key_reads_the_audit_and_the_gateway_refuses_it` passed with
+  the environment in the grouping key (D359), and so did the changed
+  `copilot_cli::connects_a_server_mid_session`, once, which doesn't prove its
+  cause. The push run 52718876854 passed too. Both ran `64f1bc3`, before the
+  image was built once (`53ee2c3`).
+- **A push and an end-to-end run share the image job (2026-12-30, D389
+  amended):** started together, each still built the same image. `e2e-image`
+  now runs for both, one at a time for each branch, and the push's `images`
+  loads what it made. Not run on GitHub yet.

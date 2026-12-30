@@ -3609,9 +3609,12 @@ principals.
   minutes before its first test, and half the suites take under 35 seconds.
   **The end-to-end image is built once for a run (decided, 2026-12-30):** a job
   of its own looks for a saved one and builds it only when there is none; all
-  the machines wait for it and load it. **Details (our calls):** a push on any
-  branch saves the image too, not only one on `main`; its name is a hash of the
-  tracked files without those known not to change it (tests, documents, the
+  the machines wait for it and load it. A push uses the same job (the owner,
+  2026-12-30: the two built the same image at the same time). **Details (our
+  calls):** the job runs one at a time for each branch, so the second run waits
+  and finds the first one's image; the push's `images` loads it and compiles
+  only the release image; images are saved on every branch, not only on `main`;
+  the name is a hash of the tracked files without those known not to change it (tests, documents, the
   workflows, the tools image's Dockerfile), so a kind of file nobody thought of
   gives a new image, not an old one; a machine that finds none after all
   builds its own. The tools image, 20 times as large, is still built on each.

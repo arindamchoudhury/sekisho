@@ -33,11 +33,13 @@ or `all`:
 gh workflow run ci.yml -f suites="audit people"
 ```
 
-They all run one end-to-end image. The run first looks for the one a push or an
-earlier run on the branch, or on `main`, saved for the same code; if GitHub has
-none, one machine builds it, once, and saves it for the others and for later
-runs. A change to tests or documents alone doesn't need a new one. The coding
-tools image is built on each machine, which takes about a minute.
+They all run one end-to-end image, and so does the push's `make images`. A run
+first looks for one that a push or an earlier run on the branch, or on `main`,
+saved for the same code. If GitHub has none, one machine builds it, once, and
+saves it for the others and for later runs; a push and an end-to-end run
+started together take turns, so only the first builds it. A change to tests or
+documents alone doesn't need a new one. The coding tools image is built on
+each machine, which takes about a minute.
 
 `tool_mcp`, by far the longest suite, runs on nine machines at once, each with
 its own stack and one or two of the coding tools. On one stack two tools at a time
