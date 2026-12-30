@@ -102,24 +102,33 @@ jobs:
         run: df -h / && free -m
       # The end-to-end jobs run this image instead of compiling it again. The
       # tools image is 20 times its size and builds in a minute, so it isn't kept.
+      # The name leaves out only files known not to change the image, so a new
+      # kind of file gives a new image, never an old one.
       - &e2e-key
         name: Name the end-to-end image after what it is built from
         id: e2e-key
         run: |
-          files=$(git ls-files -s -- . ':!.private' ':!.superpowers' ':!.claude' ':!CLAUDE.local.md')
-          echo "key=e2e-image-v1-$(sha256sum <<< "$files" | cut -d ' ' -f 1)" | tee -a "$GITHUB_OUTPUT"
-      - name: Look for that image
+          files=$(git ls-files -s -- . ':!.private' ':!.superpowers' ':!.claude' \
+            ':!CLAUDE.local.md' ':!README.md' ':!docs' ':!Makefile' ':!deny.toml' \
+            ':!.github/workflows' ':!.github/dependabot.yml' \
+            ':!e2e/tools.Dockerfile' ':!e2e/dex.yaml' \
+            ':(exclude,glob)crates/*/tests/**' ':!crates/sekisho-e2e/src')
+          echo "key=e2e-image-v2-$(sha256sum <<< "$files" | cut -d ' ' -f 1)" | tee -a "$GITHUB_OUTPUT"
+      - &e2e-look
+        name: Look for that image
         id: e2e-image
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/e2e-image
           key: ${{ steps.e2e-key.outputs.key }}
           lookup-only: true
-      - name: Take the end-to-end image
-        if: github.ref == 'refs/heads/main' && steps.e2e-image.outputs.cache-hit != 'true'
+      - &e2e-take
+        name: Take the end-to-end image
+        if: steps.e2e-image.outputs.cache-hit != 'true'
         run: mkdir -p target/e2e-image && docker save sekisho-e2e:dev -o target/e2e-image/image.tar
-      - name: Save the end-to-end image
-        if: github.ref == 'refs/heads/main' && steps.e2e-image.outputs.cache-hit != 'true'
+      - &e2e-save
+        name: Save the end-to-end image
+        if: steps.e2e-image.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/e2e-image
@@ -223,8 +232,34 @@ jobs:
                 else {suites: ., tests: ""} end)' <<< "$groups")
           echo "groups=$groups" | tee -a "$GITHUB_OUTPUT"
 
+  # The end-to-end image, built once for all the machines below, and only when
+  # GitHub has none of this code saved, from a push or an earlier run.
+  e2e-image:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.e2e-key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *e2e-key
+      - *e2e-look
+      - name: Restore the image build's outside crates
+        id: image-crates
+        if: steps.e2e-image.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *image-crates
+      - *image-fill
+      - name: Build the end-to-end image
+        if: steps.e2e-image.outputs.cache-hit != 'true'
+        run: docker compose -f e2e/docker-compose.yml build migrate
+      - *e2e-take
+      - *e2e-save
+
   e2e:
-    needs: e2e-plan
+    needs: [e2e-plan, e2e-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
@@ -239,14 +274,14 @@ jobs:
         with:
           persist-credentials: false
       - run: make prereqs
-      - *e2e-key
       - name: Restore the end-to-end image of this code
         id: e2e-image
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/e2e-image
-          key: ${{ steps.e2e-key.outputs.key }}
-      # Without one, the image is built here, from the outside crates if kept.
+          key: ${{ needs.e2e-image.outputs.key }}
+      # Saving it can fail without failing its job. Then the image is built
+      # here, from the outside crates if kept.
       - name: Restore the image build's outside crates
         id: image-crates
         if: steps.e2e-image.outputs.cache-hit != 'true'

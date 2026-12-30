@@ -1602,3 +1602,7 @@ needed.
   Sixteen machines now, not seven (`4f9835e` had eleven, never pushed alone).
   By that run's times the longest should take about 12 to 13 minutes; not run
   yet.
+- **The end-to-end image built once for a run (2026-12-30, D389 amended):**
+  each machine built the same image when none was saved, 2.5 to 4 minutes
+  each, and branches never saved one. The job `e2e-image` now looks for a saved
+  one and builds it only when there is none. Not run on GitHub yet.

@@ -3530,7 +3530,7 @@ principals.
   and tested. An end-to-end run that fails keeps its logs (the owner's yes,
   2026-12-29). **Details (our calls):** the end-to-end suites run when the
   workflow is started and names them, since a full pass takes hours and a task
-  needs only the suites it changes; `all` is split over seven machines (D389);
+  needs only the suites it changes; `all` is split over 16 machines (D389);
   only GitHub's own actions, for the checkout, the cache and the kept logs,
   pinned by commit; read access to the code and no secret; not for a push of
   working notes alone. The logs of a machine that fails or runs out of time are
@@ -3607,6 +3607,14 @@ principals.
   spike_plan6`, `e2e spend`, `a2a people`, and those named nowhere, so a new
   suite always runs. One machine for each suite isn't done: each takes 6 to 7
   minutes before its first test, and half the suites take under 35 seconds.
+  **The end-to-end image is built once for a run (decided, 2026-12-30):** a job
+  of its own looks for a saved one and builds it only when there is none; all
+  the machines wait for it and load it. **Details (our calls):** a push on any
+  branch saves the image too, not only one on `main`; its name is a hash of the
+  tracked files without those known not to change it (tests, documents, the
+  workflows, the tools image's Dockerfile), so a kind of file nobody thought of
+  gives a new image, not an old one; a machine that finds none after all
+  builds its own. The tools image, 20 times as large, is still built on each.
 - **No existence oracle (our call).** A request under `/env/<name>/` gets the
   same answer before sign-in whether or not the environment exists.
   Otherwise agentgateway would answer an unmatched path with 404 and a
@@ -4763,7 +4771,8 @@ real install yet:
   test run happen there, not in WSL2 (the owner, 2026-12-27; D386, section 10).
   The coding tools' MCP tests are split over machines, by tool (the owner,
   2026-12-28; D389, section 10), and a run of every suite takes 16
-  machines (the owner, 2026-12-30).
+  machines and builds the end-to-end image at most once (the owner,
+  2026-12-30).
 - The tests share one PostgreSQL server for a run, and nothing is compiled
   twice (the owner, 2026-12-27; D387, section 10).
 - GitHub checks the dependencies each week, for updates and for published
@@ -4786,7 +4795,8 @@ real install yet:
   otherwise (2026-12-28; D388, section 10). GitHub Actions installs it (the
   owner, 2026-12-28).
 - How many machines `tool_mcp` takes, which coding tools share one, and which
-  of the other suites do (2026-12-28, changed 2026-12-30; D389, section 10).
+  of the other suites do, and how the end-to-end image is named and saved
+  (2026-12-28, changed 2026-12-30; D389, section 10).
 - How the weekly check works (2026-12-29; D390, section 10): Dependabot for
   updates, cargo-deny for security notices, exceptions that end.
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section
