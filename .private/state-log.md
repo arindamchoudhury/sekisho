@@ -1563,7 +1563,11 @@ needed.
     gateway refused both of the test's own. Most likely Sekisho's own read of
     the tool list (every 5 s in this stack, two requests), as the test
     counted before it stopped Sekisho; the log doesn't show who sent them.
-    The test counts after the stop now (2026-12-30), not run on GitHub yet.
+    The test counts after the stop now (`2633905`, 2026-12-30), and `mcp`
+    passed 38 of 38 with it (run 52771160119); one pass doesn't prove the
+    cause. Its twin for agents in `a2a.rs` counts before the stop too, and
+    needs no change: Sekisho sends an agent nothing by itself but a read of
+    its card, which the mock doesn't record (read in the code).
 
   With the first fixed and the second not, all suites passed on this image at
   `15a6e5c` (run 52722030494).
