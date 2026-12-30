@@ -1663,5 +1663,9 @@ needed.
   same system image, except the one on `main` that saves them. Three reviewers
   and a judge: 0 Critical, 0 Important, 5 Minor, fixed. The crates' cache has a
   new name, so the first push compiles them all once more; the end-to-end
-  image's name went to v3 so that this push builds it and saves them. Not run
-  on GitHub yet.
+  image's name went to v3 so that this push builds it and saves them.
+  Committed as `0381e7e`; its push run 52764339406 passed in 11 minutes 52
+  seconds, with every outside crate compiled: `release-image` 9 minutes 6
+  seconds, `e2e-image` 7 minutes 17 seconds, `e2e-images` 1 minute 35 seconds,
+  `test` 11 minutes 48 seconds. It saved the crates under their new name; no run
+  has used them yet.
