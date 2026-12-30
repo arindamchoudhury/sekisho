@@ -178,10 +178,13 @@ jobs:
       - *save
 
   # Which suites share a machine and its stack. "all" gives the long ones and
-  # the scale test, which must run last, machines of their own. tool_mcp is
-  # split by coding tool: on one stack two tools would share a sign-in, a
-  # browser and ports. The last part skips what the others name, so a new tool
-  # or test runs there and none is left out.
+  # the scale test, which must run last, machines of their own, and the others
+  # three, about as long as each other; one named nowhere here runs with the
+  # last of these. tool_mcp is split by coding tool: on one stack two tools
+  # would share a sign-in, a browser and ports. Codex has two machines, since
+  # two of its tests each wait over five minutes. A part is named by parts of
+  # its tests' names. The last skips what the others name, so a new tool or
+  # test runs there and none is left out.
   e2e-plan:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -198,9 +201,11 @@ jobs:
         run: |
           [[ "$SUITES" =~ ^[a-z0-9_]+(\ [a-z0-9_]+)*$ ]] || { echo "not a list of suites"; exit 1; }
           if [ "$SUITES" = all ]; then
-            rest=$(cd crates/sekisho-e2e/tests && ls ./*.rs | sed 's|^\./||; s|\.rs$||' \
-              | grep -vxE 'tool_mcp|mcp|delivery|scale' | paste -sd ' ')
-            groups=$(jq -cn --arg rest "$rest" '["tool_mcp", "mcp delivery", $rest, "scale"]')
+            all=$(cd crates/sekisho-e2e/tests && ls ./*.rs | sed 's|^\./||; s|\.rs$||' | paste -sd ' ')
+            groups=$(jq -cn --arg all "$all" '
+              ["tool_mcp", "mcp delivery", "audit people", "catalogs e2e spend"] as $named
+              | (($all | split(" ")) - ["scale"] - ($named | join(" ") | split(" "))) as $rest
+              | $named + [$rest | select(length > 0) | join(" ")] + ["scale"]')
           else
             # tool_mcp has machines of its own; the others named share one.
             groups=$(jq -cn --arg named "$SUITES" '($named | split(" ") | unique) as $all
@@ -208,7 +213,9 @@ jobs:
                  ($all - ["tool_mcp"] | select(length > 0) | join(" "))]')
           fi
           groups=$(jq -c '
-            ["codex", "claude_code gemini_cli", "opencode kilo_cli"] as $parts
+            ["codex:: codex_ends_a_long_agent_call_through_its_own_sign_in",
+             "codex_ends_a_long_agent_call_through_the_bridge",
+             "claude_code gemini_cli", "opencode kilo_cli", "copilot_cli pi::"] as $parts
             | ($parts | join(" ") | split(" ") | map("--skip " + .) | join(" ")) as $others
             | map(if . == "tool_mcp"
                 then {suites: ., tests: ($parts + [$others])[]}

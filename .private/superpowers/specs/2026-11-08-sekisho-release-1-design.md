@@ -3595,10 +3595,16 @@ principals.
   container with one Sekisho session in its keyring and one file of opened
   addresses, OpenCode and Kilo CLI both need port 19876, and the mock's
   `revokeAll` and `looseClients` reach every test. **Details (our calls):**
-  four parts: Codex, alone since two of its tests each wait at least 330 s;
-  Claude Code and Gemini CLI; OpenCode and Kilo CLI; and all that the other
-  parts don't name, so a new tool or test always runs. Within a part tests
-  still run one at a time, and `make e2e` runs them all in turn.
+  six parts: Codex in two, since two of its tests each wait at least 330 s;
+  Claude Code and Gemini CLI; OpenCode and Kilo CLI; Copilot CLI and Pi; and
+  all that the other parts don't name, so a new tool or test always runs.
+  Within a part tests still run one at a time, and `make e2e` runs them all in
+  turn. **The other suites in three groups (decided, 2026-12-30):** with
+  `all`, fourteen of them shared one machine and took 29 minutes. Their groups
+  (our call) are `audit people`, `catalogs e2e spend`, and those named
+  nowhere, so a new suite always runs. One machine for each suite isn't done:
+  each machine takes about 7 minutes before its first test, and half the
+  suites take under 35 seconds.
 - **No existence oracle (our call).** A request under `/env/<name>/` gets the
   same answer before sign-in whether or not the environment exists.
   Otherwise agentgateway would answer an unmatched path with 404 and a
@@ -4754,7 +4760,8 @@ real install yet:
 - The checks run on GitHub Actions for each push; the builds and the full
   test run happen there, not in WSL2 (the owner, 2026-12-27; D386, section 10).
   The coding tools' MCP tests are split over machines, by tool (the owner,
-  2026-12-28; D389, section 10).
+  2026-12-28; D389, section 10), and the shorter suites over three (the
+  owner, 2026-12-30).
 - The tests share one PostgreSQL server for a run, and nothing is compiled
   twice (the owner, 2026-12-27; D387, section 10).
 - GitHub checks the dependencies each week, for updates and for published
@@ -4776,8 +4783,8 @@ real install yet:
 - `make test` uses cargo-nextest when it is installed and `cargo test`
   otherwise (2026-12-28; D388, section 10). GitHub Actions installs it (the
   owner, 2026-12-28).
-- How many machines `tool_mcp` takes and which coding tools share one
-  (2026-12-28; D389, section 10).
+- How many machines `tool_mcp` takes, which coding tools share one, and which
+  of the other suites do (2026-12-28, changed 2026-12-30; D389, section 10).
 - How the weekly check works (2026-12-29; D390, section 10): Dependabot for
   updates, cargo-deny for security notices, exceptions that end.
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section

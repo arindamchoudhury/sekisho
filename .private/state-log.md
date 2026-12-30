@@ -1596,3 +1596,8 @@ needed.
 - **The lost-write test failed once on GitHub (2026-12-29):** PostgreSQL
   answered BEGIN within the step that the test drops it in. It tries again
   now (`972c7b8`).
+- **The end-to-end run split further (2026-12-30, D389 amended):** run
+  52557777132 of `all` took 29 minutes, as fourteen suites shared a machine
+  (22 minutes of tests); Codex took 21 and Copilot CLI, Pi and Qwen Code 18.
+  Eleven machines now, not seven. By that run's times the longest should take
+  about 15 to 16 minutes; not run yet.
