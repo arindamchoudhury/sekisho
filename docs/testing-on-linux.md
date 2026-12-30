@@ -52,7 +52,8 @@ has a published security notice or was withdrawn, or if nobody maintains a
 crate Sekisho names itself any more. `deny.toml` holds the rules
 and the exceptions, each with its reason and an end date. Dependabot
 (`.github/dependabot.yml`) opens pull requests for newer versions each Monday,
-once they are 14 days old.
+once they are 14 days old, and skips rustls after 0.23.47, which deprecates the
+cryptography library Sekisho uses.
 
 A suite is a file in `crates/sekisho-e2e/tests`. `make e2e-suites
 SUITES="audit people"` runs the same ones on your own machine. `TESTS` picks

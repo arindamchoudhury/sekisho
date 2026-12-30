@@ -1231,6 +1231,17 @@ async fn agents_are_asked_continued_and_fetched_as_tools_on_each_version() {
             "sekisho_ask_modern",
         ])
         .await;
+    // Only Sekisho's own server is here, and it has no prompts or resources:
+    // the gateway, which advertises them, answers with empty lists.
+    for (method, list) in [
+        ("prompts/list", "prompts"),
+        ("resources/list", "resources"),
+        ("resources/templates/list", "resourceTemplates"),
+    ] {
+        let (status, _, body) = tools.post(method, json!({}), 3).await;
+        assert_eq!(status, StatusCode::OK, "{method}: {body}");
+        assert_eq!(body["result"][list], json!([]), "{method}: {body}");
+    }
     let (_, _, body) = tools.post("tools/list", json!({}), 2).await;
     let description = body["result"]["tools"]
         .as_array()

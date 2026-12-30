@@ -242,7 +242,9 @@ fn stream_context(headers: &HttpHeaders, route: &'static str) -> RequestContext 
         "session-id",
         "traceparent",
     ] {
-        if let Some(value) = header(headers, name).and_then(|v| HeaderValue::from_str(&v).ok()) {
+        if let Some(value) =
+            header(headers, name).and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok())
+        {
             map.insert(name, value);
         }
     }
@@ -865,5 +867,28 @@ pub(crate) fn immediate(code: i32, error: &str, reason: &'static str) -> Process
             details: reason.into(),
         })),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sekisho_proto::ext_proc::HeaderMap as HeaderMapProto;
+
+    use super::*;
+
+    #[test]
+    fn a_stream_keeps_a_user_agent_that_is_more_than_ascii() {
+        let headers = HttpHeaders {
+            headers: Some(HeaderMapProto {
+                headers: vec![ProtoHeaderValue {
+                    key: "user-agent".to_owned(),
+                    raw_value: "tool/1.0 é".into(),
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        };
+        let context = stream_context(&headers, "mcp");
+        assert_eq!(context.user_agent.as_deref(), Some("tool/1.0 "));
     }
 }

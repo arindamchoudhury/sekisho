@@ -53,13 +53,13 @@ crc = "3.4.0"
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 etcetera = "0.11.0"
 glob = "0.3.4"
-http = "1.5.0"
+http = "1.6.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.12.0", default-features = false }
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12"] }
 hyper-util = { version = "0.1.21", default-features = false }
 ipnet = "2.12.2"
-jsonschema = { version = "0.60.1", default-features = false }
+jsonschema = { version = "0.61.2", default-features = false }
 # Edits a coding tool's JSON-with-comments config in place, keeping the
 # user's comments (plan 4, Task 4).
 jsonc-parser = { version = "0.34.0", default-features = false, features = ["cst", "serde_json"] }
@@ -79,12 +79,13 @@ prost-types = "0.14.4"
 protox = "0.10.0"
 rand = "0.10.3"
 reqwest = { version = "0.13.5", default-features = false }
-# The mock MCP servers (plan 5), and later Sekisho's own MCP server.
-rmcp = { version = "3.10.0", default-features = false }
+# Sekisho's own MCP server and the mock MCP servers (plan 5).
+rmcp = { version = "3.14.0", default-features = false }
 # TLS for what Sekisho fetches itself (catalog sources' registries and agent
 # cards), through hyper-rustls with ring passed explicitly: no aws-lc-rs build,
-# and reqwest stays plain HTTP everywhere (D178).
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# and reqwest stays plain HTTP everywhere (D178). Held at 0.23.47:
+# 0.23.48 deprecates the ring provider and offers P-384 first (D394).
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -95,15 +96,16 @@ sha2 = "0.11.1"
 similar = "3.2.1"
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "time", "uuid", "migrate", "macros"] }
 tempfile = "3.27.0"
-testcontainers = "0.28.0"
+testcontainers = "0.29.2"
 thiserror = "2.0.21"
-# agentgateway's tokenizer (v1.7.0, unchanged in v1.8.1), for counting answers (plan 1c).
-tiktoken = { version = "4.1.2", default-features = false, features = ["vocab-o200k_base"] }
+# agentgateway's tokenizer, for counting answers (plan 1c). v1.8.1 locks 5.2.0;
+# 5.9.2 counted 40,543 texts the same (2026-12-30).
+tiktoken = { version = "5.9.2", default-features = false, features = ["vocab-o200k_base"] }
 time = "0.3.55"
 tokio = "1.54.1"
 tokio-stream = "0.1.19"
 # Edits Codex's TOML keeping the user's comments (plan 4).
-toml_edit = "0.23.9"
+toml_edit = "0.25.21"
 tonic = "0.14.6"
 tonic-prost = "0.14.6"
 tonic-prost-build = "0.14.6"

@@ -26,7 +26,7 @@ use tracing::{debug, warn};
 use url::Url;
 
 use crate::discovery::parse_challenge;
-use crate::probe::{Asked, ask_with};
+use crate::probe::{Asked, ask_with, fixed_headers};
 use crate::refusals::{connection_key, within_cap};
 use crate::{McpState, Upstream, upstream_token};
 
@@ -120,13 +120,7 @@ pub fn acceptable(target: &str, text: &str) -> String {
 /// The headers a call to the server carries: the entry's fixed ones, and the
 /// person's credential when there is one.
 fn headers(server: &EnvServer, token: Option<&Secret>) -> Option<HeaderMap> {
-    let mut headers = HeaderMap::new();
-    for (name, value) in &server.fixed_headers {
-        headers.insert(
-            HeaderName::from_bytes(name.as_bytes()).ok()?,
-            HeaderValue::from_str(value).ok()?,
-        );
-    }
+    let mut headers = fixed_headers(&server.fixed_headers).ok()?;
     if let Some(token) = token {
         let (name, value) = match &server.sign_in {
             ServerSignIn::OAuth => (AUTHORIZATION, format!("Bearer {}", token.expose())),
@@ -140,7 +134,8 @@ fn headers(server: &EnvServer, token: Option<&Secret>) -> Option<HeaderMap> {
             ),
             _ => return None,
         };
-        let mut value = HeaderValue::from_str(&value).ok()?;
+        // The prefix may be more than ASCII, as in `fixed_headers`.
+        let mut value = HeaderValue::from_bytes(value.as_bytes()).ok()?;
         value.set_sensitive(true);
         headers.insert(name, value);
     }
@@ -244,4 +239,56 @@ async fn check_one(s: &McpState, caller: &Caller, server: &EnvServer) -> Result<
         Asked::Unclear => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use sekisho_catalog::names::{EntryKind, EntryName, SourceName};
+    use sekisho_store::{EntryKey, ScopeCap};
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn server(fixed: &str, prefix: &str) -> EnvServer {
+        EnvServer {
+            target: "tracker".to_owned(),
+            entry: EntryKey {
+                kind: EntryKind::McpServer,
+                source: SourceName::parse("tools").unwrap(),
+                name: EntryName::parse("tracker").unwrap(),
+            },
+            entry_id: Uuid::nil(),
+            url: "https://tracker.example.com/mcp".to_owned(),
+            cap: ScopeCap(None),
+            tools: None,
+            fixed_headers: vec![("X-Team".to_owned(), fixed.to_owned())],
+            sign_in: ServerSignIn::PersonalHeader {
+                name: "X-Key".to_owned(),
+                prefix: Some(prefix.to_owned()),
+            },
+            keep_instructions: false,
+        }
+    }
+
+    #[test]
+    fn a_fixed_header_that_is_not_valid_says_which_part() {
+        let fixed = |name: &str, value: &str| {
+            fixed_headers(&[(name.to_owned(), value.to_owned())]).map(|_| ())
+        };
+        assert_eq!(fixed("X-Team", "Zürich"), Ok(()));
+        assert_eq!(fixed("X Team", "a"), Err("name"));
+        assert_eq!(fixed("X-Team", "a\nb"), Err("value"));
+    }
+
+    #[test]
+    fn a_check_sends_the_header_values_the_gateway_would() {
+        let secret = Secret::new("s3");
+        let sent = headers(&server("Zürich", "Schlüssel "), Some(&secret)).unwrap();
+        assert_eq!(sent["x-team"].as_bytes(), "Zürich".as_bytes());
+        assert_eq!(sent["x-key"].as_bytes(), "Schlüssel s3".as_bytes());
+        assert!(sent["x-key"].is_sensitive());
+        // A line break would start another header.
+        assert!(headers(&server("a\r\nb: c", ""), Some(&secret)).is_none());
+        assert!(headers(&server("a", "b\n"), Some(&secret)).is_none());
+    }
 }

@@ -35,7 +35,7 @@ history entries there, never here, and update "Current state" below in place.
   `dependencies.yml` runs cargo-deny each Monday and Dependabot opens update
   pull requests (D390), both only from `main`; the owner has switched on
   Dependabot alerts and security updates (2026-12-29).
-- **Decisions:** D1–D393, audit 393/393 (2026-12-29; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
+- **Decisions:** D1–D394, audit 394/394 (2026-12-30; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
   The Hacker News sweep's questions 1–7 are all decided. No issues or
   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
   AI-written ones), so the drafts in `.private/research/` stay unposted;
@@ -46,6 +46,8 @@ history entries there, never here, and update "Current state" below in place.
   it up unless they do. Its stack `sekisho-spike` is stopped, on
   PostgreSQL 18.
 - **Known open items:**
+  - rustls is held at 0.23.47 (D394): 0.23.48 deprecates `ring`'s provider.
+    Whether to move to aws-lc-rs, which would end the hold, is the owner's.
   - A second model's tokens may be charged at the wrong price (D393, merged
     2026-12-30; plan 6b).
   - `deny.toml`'s exceptions for zbus and zvariant (RUSTSEC-2026-0724, 0740,

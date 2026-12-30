@@ -7,9 +7,10 @@
 //! container a test process starts removes the labelled ones older than
 //! [`STALE_AFTER`].
 //!
-//! testcontainers 0.28's `watchdog` feature is meant to remove them on
-//! `SIGINT` and `SIGTERM`, but on Linux it caught both signals and did
-//! nothing: the run went on to the end and removed nothing. So it stays off.
+//! testcontainers' `watchdog` feature is meant to remove them on `SIGINT` and
+//! `SIGTERM`, but on Linux 0.28's caught both signals and did nothing: the run
+//! went on to the end and removed nothing. 0.29 changed it, not tried here. So
+//! it stays off.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

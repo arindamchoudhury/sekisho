@@ -61,6 +61,11 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
     and `crates/llm/src/azure.rs`;
   - check `sekisho_core::presets` against `ProviderPreset` in
     `crates/llm/src/custom.rs`;
+  - if the tag locks `http` 1.6 or later, check that a fixed header with more
+    than ASCII in its value still loads: `SerAsHeaderValue` in
+    `crates/core/src/serdes.rs` parses it, which 1.6 refuses, and then the
+    whole config is refused. Patch it to `from_bytes`, or refuse such values
+    in the catalog;
   - check whether the config file watch still misses a replacement during
     a reload (`watch_files_with_options` in `util.rs`,
     `watch_config_file` in `state_manager.rs`; reported as

@@ -1792,3 +1792,64 @@ async fn a_tool_calls_id_is_taken_only_when_it_is_one_sekisho_made() {
         Some("4bf92f3577b34da6a3ce929d0e0e4736")
     );
 }
+
+/// The gateway tells its clients that it has prompts and resources, and asks
+/// every server for them. An error from this one would be the client's answer
+/// where no other server has any.
+#[tokio::test]
+async fn prompts_and_resources_are_empty_lists_not_errors() {
+    use tower::ServiceExt;
+    let r = rig(vec![], &[], quick()).await;
+    let secrets = r.w.store.gateway_secrets(&r.w.sb).await.unwrap();
+    let subject = sekisho_core::subject_token::issue(
+        &secrets.subject_key,
+        &r.session(r.w.user),
+        OffsetDateTime::now_utc(),
+    );
+    let router = sekisho_mcp::services::router(
+        r.w.state.clone(),
+        std::sync::Arc::new(secrets),
+        r.tools.clone(),
+    );
+    let lists = [
+        ("prompts/list", "prompts"),
+        ("resources/list", "resources"),
+        ("resources/templates/list", "resourceTemplates"),
+    ];
+    let old = ("2025-11-25", json!({}));
+    let new = (
+        "2026-07-28",
+        json!({ "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        } }),
+    );
+    for ((version, params), (method, list)) in [old, new]
+        .iter()
+        .flat_map(|v| lists.iter().map(move |l| (v, *l)))
+    {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/mcp/dev")
+            .header("host", "sekisho:9082")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", *version)
+            .header("mcp-method", method)
+            .header("x-sekisho-subject", &subject)
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 200, "{version} {method}");
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains(&format!("\"{list}\":[]")),
+            "{version} {method}: {text}"
+        );
+        assert!(!text.contains("\"error\""), "{version} {method}: {text}");
+    }
+}

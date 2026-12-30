@@ -3574,7 +3574,9 @@ principals.
   each Monday for crates and actions, with their release notes, which `ci.yml`
   tests: patches together, larger steps one by one, and only versions 14 days
   old (`cooldown`, and Cargo's own rule for indirect crates). Only crates that
-  a `Cargo.toml` names get one. A workflow runs cargo-deny against RustSec's
+  a `Cargo.toml` names get one. rustls is the exception (D394): Dependabot
+  skips versions after 0.23.47, security fixes included, so only the weekly
+  check reports those. A workflow runs cargo-deny against RustSec's
   advisories each Monday and when `Cargo.lock` changes; it reads the crates really built, where cargo-audit reads the whole
   lockfile (SQLite's, which nothing builds). A security
   notice, a withdrawn version or an exception that no longer applies fails it;
@@ -3651,8 +3653,15 @@ principals.
   to the address that was checked, so a second DNS answer can't redirect
   it; redirects aren't followed. These calls use TLS through rustls with
   its `ring` provider, already in the build, and the operating system's
-  trusted roots, never aws-lc-rs, which needs CMake to build **(our call,
-  2026-11-17)**.
+  trusted roots, not aws-lc-rs **(our call, 2026-11-17)**. The reason given
+  then, that aws-lc-rs needs CMake, no longer holds: an ordinary Linux
+  build of 1.19.0 needs only a C compiler (seen 2026-12-30). **rustls is held at 0.23.47 (our call,
+  2026-12-30; D394):** 0.23.48 deprecates its `ring` provider, which has no
+  post-quantum exchange, and offers P-384 before X25519, so a server without
+  P-384 would cost one more round trip. `Cargo.toml` asks for that version alone
+  and Dependabot skips later ones; the weekly check still reports a security
+  notice (D390). Both go when Sekisho moves to aws-lc-rs, which is the owner's
+  to decide, or sets the order itself and allows the deprecated call.
 - **TLS to model providers offers the hybrid post-quantum key exchange
   first (decided, 2026-12-12, D331).** agentgateway v1.8.1 offers
   X25519, P-256, P-384 and only then X25519MLKEM768
@@ -4804,6 +4813,8 @@ real install yet:
   (2026-12-28, changed 2026-12-30; D389, section 10).
 - How the weekly check works (2026-12-29; D390, section 10): Dependabot for
   updates, cargo-deny for security notices, exceptions that end.
+- rustls stays at 0.23.47 until Sekisho leaves `ring` or sets the key
+  exchange order itself (2026-12-30; D394, section 10).
 - How release 2 supports Antigravity and Kiro (2026-12-27; D385, section
   13): Antigravity's gateway mode through `sekisho run`, its MCP servers
   through the local bridge, its app's models left to enforced settings; Kiro

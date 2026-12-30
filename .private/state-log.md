@@ -1639,3 +1639,17 @@ needed.
   before, on `main` too: RUSTSEC-2026-0740 (zbus) and 0741 (zvariant), whose
   fixes are 14 days old on 2027-01-12; excepted in `deny.toml` until
   2027-01-17 (the owner's yes, 2026-12-30).
+- **Ten of Dependabot's eleven pull requests, redone on `main` (2026-12-30,
+  D394):** PRs 2-10 and 12; 11 (p384) was in already. Each was reviewed by
+  three and a judge, then the change itself again (0 Critical, 0 Important, 10
+  Minor, fixed; approved). Versions are the pull requests', except tonic
+  0.14.11 and rustls, held at 0.23.47. Two needed code: rmcp 3.14 answers an
+  error for prompts and resources a server doesn't advertise, so Sekisho's own
+  server now returns empty lists (new e2e check in `a2a`), and http 1.6's
+  `from_str` refuses what isn't ASCII, so fixed headers, the personal prefix and
+  the audit's User-Agent use `from_bytes`. tiktoken 5.9.2 counted 40,543 texts as
+  4.1.2 did. PR 4's failed test was the old `pool.rs` test, which `972c7b8` had
+  fixed: no lost write. Windows: lint clean; 720 tests in eight crates and 945
+  in store, auth and server passed; hooks and mcp 563 passed alone, after 7
+  tests with time limits had failed while the other groups ran (their files
+  passed three times). Not run on GitHub yet, nor any e2e suite.

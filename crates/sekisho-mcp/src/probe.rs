@@ -2,7 +2,7 @@
 //! without a credential.
 
 use http::Method;
-use http::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, WWW_AUTHENTICATE};
+use http::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, WWW_AUTHENTICATE};
 use sekisho_catalog::model::SignIn;
 use sekisho_core::audit::{Actor, AuditContext, AuditEvent, Outcome, Target};
 use sekisho_core::tool_defs::ToolDef;
@@ -132,6 +132,19 @@ async fn probe_one(s: &McpState, target: ProbeTarget) {
     }
 }
 
+/// An entry's fixed headers, or which part of one is not valid. A value may be
+/// more than ASCII, as the gateway sends it, so it isn't read with `from_str`,
+/// which refuses that.
+pub(crate) fn fixed_headers(fixed: &[(String, String)]) -> Result<HeaderMap, &'static str> {
+    let mut headers = HeaderMap::new();
+    for (name, value) in fixed {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "name")?;
+        let value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| "value")?;
+        headers.insert(name, value);
+    }
+    Ok(headers)
+}
+
 async fn probe_tools(
     s: &McpState,
     server: &RemoteServer,
@@ -140,19 +153,12 @@ async fn probe_tools(
     let url = reachable(s, server)
         .await
         .map_err(|why| ("unreachable", why))?;
-    let invalid = |what: &str| {
+    let headers = fixed_headers(fixed).map_err(|what| {
         (
             "invalid_header",
             format!("a fixed header {what} is not valid"),
         )
-    };
-    let mut headers = HeaderMap::new();
-    for (name, value) in fixed {
-        let name =
-            http::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid("name"))?;
-        let value = HeaderValue::from_str(value).map_err(|_| invalid("value"))?;
-        headers.insert(name, value);
-    }
+    })?;
     list_tools(s, &url, server.allow_private, headers)
         .await
         .map_err(|e| (e.word(), e.to_string()))

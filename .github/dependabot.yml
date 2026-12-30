@@ -14,6 +14,14 @@ updates:
     # All the small ones together. The others can break something: one each,
     # and enough of them that they don't keep the small ones waiting.
     open-pull-requests-limit: 20
+    # 0.23.48 deprecates the ring provider Sekisho uses, which fails lint, and
+    # offers P-384 first. `Cargo.toml` holds 0.23.47 until Sekisho leaves ring, or
+    # sets the order itself and allows the deprecated call (D394). Lift both
+    # together. This skips security updates too: only the weekly check
+    # (dependencies.yml) reports a notice for rustls.
+    ignore:
+      - dependency-name: rustls
+        versions: [">=0.23.48"]
     groups:
       patches:
         update-types: [patch]
