@@ -74,10 +74,10 @@ jobs:
           path: *crates
           key: ${{ steps.crates.outputs.cache-primary-key }}
 
-  # The end-to-end image, which the push's `images` and the end-to-end machines
-  # load instead of compiling it again. It is built only when GitHub has none of
-  # this code saved. A push and an end-to-end run started together take turns
-  # here, so the second finds the first one's.
+  # The end-to-end image, which the push's `e2e-images` and the end-to-end
+  # machines load instead of compiling it again. It is built only when GitHub
+  # has none of this code saved. A push and an end-to-end run started together
+  # take turns here, so the second finds the first one's.
   e2e-image:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -100,7 +100,7 @@ jobs:
             ':!.github/workflows' ':!.github/dependabot.yml' \
             ':!e2e/tools.Dockerfile' ':!e2e/dex.yaml' \
             ':(exclude,glob)crates/*/tests/**' ':!crates/sekisho-e2e/src')
-          echo "key=e2e-image-v2-$(sha256sum <<< "$files" | cut -d ' ' -f 1)" | tee -a "$GITHUB_OUTPUT"
+          echo "key=e2e-image-v3-$(sha256sum <<< "$files" | cut -d ' ' -f 1)" | tee -a "$GITHUB_OUTPUT"
       - name: Look for that image
         id: e2e-image
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -109,17 +109,22 @@ jobs:
           key: ${{ steps.e2e-key.outputs.key }}
           lookup-only: true
       # The Dockerfile compiles in a cache mount, which starts empty here:
-      # .github/crates.Dockerfile fills it with the outside crates.
+      # .github/crates.Dockerfile fills it with the outside crates. When the
+      # crates changed, the newest older ones are taken and Cargo compiles only
+      # what differs; only ones built in the same system image, since Cargo
+      # doesn't notice another. Not where they are saved: that build starts
+      # empty, or every save would also keep the crates no longer used.
       - name: Restore the image build's outside crates
         id: image-crates
         if: steps.e2e-image.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &image-crates
           path: target/image-crates
-          key: crates-v1-ubuntu-24.04-image-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'Dockerfile', '.github/crates.Dockerfile') }}
+          key: crates-v1-ubuntu-24.04-image-${{ hashFiles('Dockerfile', '.github/crates.Dockerfile', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: ${{ (github.job != 'e2e-image' || github.ref != 'refs/heads/main') && format('crates-v1-ubuntu-24.04-image-{0}-', hashFiles('Dockerfile', '.github/crates.Dockerfile', '.cargo/config.toml')) || '' }}
       - &image-fill
         name: Give them to the image build
-        if: steps.image-crates.outputs.cache-hit == 'true'
+        if: steps.image-crates.outputs.cache-matched-key != ''
         run: >-
           docker build -f .github/crates.Dockerfile --target restore
           --build-context crates=target/image-crates .
@@ -147,9 +152,10 @@ jobs:
           path: target/image-crates
           key: ${{ steps.image-crates.outputs.cache-primary-key }}
 
-  images:
+  # `make images` in two jobs: the release image shares nothing with the
+  # end-to-end one but the outside crates, so it doesn't wait for it.
+  release-image:
     if: github.event_name == 'push'
-    needs: e2e-image
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -161,6 +167,20 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *image-crates
       - *image-fill
+      - run: make release-image
+      - name: Disk and memory
+        if: always()
+        run: df -h / && free -m
+
+  e2e-images:
+    if: github.event_name == 'push'
+    needs: e2e-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The tools image is 20 times the size of the end-to-end one and builds in
       # a minute, so it isn't kept.
       - &e2e-restore
@@ -170,8 +190,18 @@ jobs:
         with:
           path: target/e2e-image
           key: ${{ needs.e2e-image.outputs.key }}
-      - run: make images E2E_IMAGE="$E2E_IMAGE"
-        env: &e2e-file
+      # Saving it can fail without failing its job. Then the image is built
+      # here, from the outside crates if kept.
+      - &e2e-crates
+        name: Restore the image build's outside crates
+        id: image-crates
+        if: steps.e2e-image.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *image-crates
+      - *image-fill
+      - &e2e-make
+        run: make e2e-images E2E_IMAGE="$E2E_IMAGE"
+        env:
           E2E_IMAGE: ${{ steps.e2e-image.outputs.cache-hit == 'true' && 'target/e2e-image/image.tar' || '' }}
       - name: Disk and memory
         if: always()
@@ -281,16 +311,9 @@ jobs:
           persist-credentials: false
       - run: make prereqs
       - *e2e-restore
-      # Saving it can fail without failing its job. Then the image is built
-      # here, from the outside crates if kept.
-      - name: Restore the image build's outside crates
-        id: image-crates
-        if: steps.e2e-image.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with: *image-crates
+      - *e2e-crates
       - *image-fill
-      - run: make e2e-images E2E_IMAGE="$E2E_IMAGE"
-        env: *e2e-file
+      - *e2e-make
       - run: make e2e-suites SUITES="$SUITES" TESTS="$TESTS"
       - name: What failed
         if: failure()

@@ -23,9 +23,10 @@ checks as commands to run one at a time. On Windows, run them in WSL 2:
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `make lint`, `make images`,
 `make test` and `make unix` on Ubuntu 24.04 for each push. It leaves out
-`make build`, since the others compile the same code. Crates
-from crates.io come compiled from a cache there, for the images too; Sekisho's
-own are always compiled from the pushed code. The
+`make build`, since the others compile the same code, and runs `make images` as
+its two halves on separate machines: `make release-image` and
+`make e2e-images`. Crates from crates.io come compiled from a cache there, for
+the images too; Sekisho's own are always compiled from the pushed code. The
 end-to-end suites run there when you start the workflow and name the suites,
 or `all`:
 
@@ -33,8 +34,8 @@ or `all`:
 gh workflow run ci.yml -f suites="audit people"
 ```
 
-They all run one end-to-end image, and so does the push's `make images`. A run
-first looks for one that a push or an earlier run on the branch, or on `main`,
+They all run one end-to-end image, and so does the push's `make e2e-images`. A
+run first looks for one that a push or an earlier run on the branch, or on `main`,
 saved for the same code. If GitHub has none, one machine builds it, once, and
 saves it for the others and for later runs; a push and an end-to-end run
 started together take turns, so only the first builds it. A change to tests or

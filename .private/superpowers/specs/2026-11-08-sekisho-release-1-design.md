@@ -3548,7 +3548,12 @@ principals.
   databases; an end-to-end machine doesn't build the release image, and
   `make unix` uses what `make test` compiled. Lint, test and the images keep the
   compiled outside crates in GitHub's cache (the owner, 2026-12-27), written
-  only on `main` and named after the lockfile, manifests and toolchain.
+  only on `main` and named after the lockfile, manifests and toolchain. The
+  image builds are to use it after a change of the crates too (the owner,
+  2026-12-30). How (our call): they start from the newest older crates built in
+  the same system image and compile only what differs. The build on `main` that
+  saves them starts empty, or crates no longer used would pile up; lint and
+  test take only an exact match.
   Sekisho's own crates are never taken from it: Cargo goes by file times, so
   an older commit's output could pass for the pushed one's; a job fails if
   any is left after the cleaning. The image build's crates go in and out of
@@ -3616,8 +3621,10 @@ principals.
   the machines wait for it and load it. A push uses the same job (the owner,
   2026-12-30: the two built the same image at the same time). **Details (our
   calls):** the job runs one at a time for each branch, so the second run waits
-  and finds the first one's image; the push's `images` loads it and compiles
-  only the release image; images are saved on every branch, not only on `main`;
+  and finds the first one's image; the push's `e2e-images` loads it, while
+  `release-image` compiles the release image on a machine of its own without
+  waiting for it (the owner, 2026-12-30); images are saved on every branch, not
+  only on `main`;
   the name is a hash of the tracked files without those known not to change it (tests, documents, the
   workflows, the tools image's Dockerfile), so a kind of file nobody thought of
   gives a new image, not an old one; a machine that finds none after all
@@ -4786,9 +4793,12 @@ real install yet:
   The coding tools' MCP tests are split over machines, by tool (the owner,
   2026-12-28; D389, section 10), and a run of every suite takes 16
   machines and builds the end-to-end image at most once (the owner,
-  2026-12-30).
+  2026-12-30). A push builds the release image on a machine of its own, without
+  waiting for the end-to-end one (the owner, 2026-12-30).
 - The tests share one PostgreSQL server for a run, and nothing is compiled
-  twice (the owner, 2026-12-27; D387, section 10).
+  twice (the owner, 2026-12-27; D387, section 10). The image builds use the
+  cached outside crates after a change of the crates too (the owner,
+  2026-12-30).
 - GitHub checks the dependencies each week, for updates and for published
   security notices (the owner, 2026-12-29; D390, section 10).
 - A model request may name a second model when the caller may use that one
@@ -4804,7 +4814,9 @@ real install yet:
   secret. How a failed end-to-end run keeps its logs (2026-12-29): 14 days, as
   the run's files. That it keeps them is the owner's (2026-12-29).
 - How the tests share a server (2026-12-27; D387, section 10): a database
-  per test, copied from a migrated template.
+  per test, copied from a migrated template. Which older crates an image build
+  starts from, and that the build on `main` that saves them starts empty
+  (2026-12-30).
 - `make test` uses cargo-nextest when it is installed and `cargo test`
   otherwise (2026-12-28; D388, section 10). GitHub Actions installs it (the
   owner, 2026-12-28).

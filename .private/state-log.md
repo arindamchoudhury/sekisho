@@ -1653,3 +1653,15 @@ needed.
   in store, auth and server passed; hooks and mcp 563 passed alone, after 7
   tests with time limits had failed while the other groups ran (their files
   passed three times). Not run on GitHub yet, nor any e2e suite.
+- **The push's `images` job split (2026-12-30, D387 and D389 amended):** the
+  owner asked why it waits for `e2e-image`. In run 52756280609 (17 minutes) it
+  took 8 minutes 7 seconds, of which only the last 1 minute 17 seconds, the
+  tools image and the checks, need that image. `release-image` now starts at once
+  and `e2e-images` waits. That run also compiled every outside crate twice,
+  because Dependabot had changed `Cargo.lock` and the cache took only an exact
+  match; an image build now starts from the newest older crates built in the
+  same system image, except the one on `main` that saves them. Three reviewers
+  and a judge: 0 Critical, 0 Important, 5 Minor, fixed. The crates' cache has a
+  new name, so the first push compiles them all once more; the end-to-end
+  image's name went to v3 so that this push builds it and saves them. Not run
+  on GitHub yet.
