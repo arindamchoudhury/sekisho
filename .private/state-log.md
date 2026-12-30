@@ -1618,3 +1618,9 @@ needed.
   amended):** started together, each still built the same image. `e2e-image`
   now runs for both, one at a time for each branch, and the push's `images`
   loads what it made. Not run on GitHub yet.
+- **The shared image job works, and `second-model-check` is in `main`
+  (2026-12-30):** at `15a6e5c` the push run 52722030518 built the image (3
+  minutes 39 seconds) and the end-to-end run 52722030494, started with it,
+  waited and compiled nothing. All suites passed in 12 minutes 55 seconds, the
+  wait included; the slowest machine took 9 minutes 3 seconds. `main` was then
+  fast-forwarded here from `917e080` to `15a6e5c` (D393, D359, D389).
