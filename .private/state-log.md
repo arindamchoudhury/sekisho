@@ -1560,7 +1560,8 @@ needed.
   lets a second model through only where the caller may use it (the owner's
   policy). Tests on Windows, after both reviews: 1207 passed in the hook, gateway,
   core, store and testkit crates, lint clean. The rendered expression was tried on `1.8.1-3` with mock
-  servers, not on `1.8.1-4`. The e2e tests are written and haven't run.
+  servers, not on `1.8.1-4`. The e2e tests passed
+  on GitHub on 2026-12-29 (`hosts` 24/24, run 52557777132).
   Findings: `.private/research/second-model-check.md`.
   - Reviewed by three Opus reviewers and a judge: no Critical, 6 Important, the
     rest Minor. Fixed: tools defined outside `tools` went unchecked (Responses
@@ -1571,3 +1572,11 @@ needed.
     branch had added. A small body with a long list kept the gateway busy for
     minutes, before the key was checked. The expression now limits what it
     looks at; 13 Minor fixed too, 2 rejected.
+  - That run's two failures, both seen on `main` before this branch: the audit
+    test, which `f40a026` (branch `audit-by-environment`) should fix, and
+    `copilot_cli::connects_a_server_mid_session` (2026-12-30). Copilot's new
+    run offered its model the list without the newly connected server, in a
+    run of 0 s. Most likely it is a list Copilot kept from the run before, as
+    it offered tools early on 2026-12-12; not proven. The test now calls a
+    tool of the first server before the new one's, and says on a failure what
+    each request offered and whether the connection stands.

@@ -394,6 +394,19 @@ impl Desk {
         assert!(saved.status().is_success(), "{}", saved.status());
     }
 
+    /// Their connection to `pat`, as Sekisho tells it to them.
+    async fn connection_to_pat(&self) -> Value {
+        let api = sign_in(&self.email, &self.password).await.access;
+        let (s, list) = by(&api, "GET", "/api/v1/me/connections", None).await;
+        assert_eq!(s, StatusCode::OK, "{list}");
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["server"] == "pat")
+            .unwrap_or_else(|| panic!("no connection to pat: {list}"))
+            .clone()
+    }
+
     /// Their own account at `server`'s authorization server, from Sekisho's
     /// link, as a person does in a browser.
     async fn connect_account(&self, server: &str) {
@@ -913,7 +926,17 @@ async fn proves_mid_session(case: &Case) {
         "RECORD {}: a server connected mid-session needs a restart of the tool\n{out}",
         case.tool
     );
-    let again = format!("{} {secret}", call_prompt("pat_whoami", &json!({})));
+    let connection = d.connection_to_pat().await;
+    assert_eq!(connection["needs_sign_in"], false, "{connection}");
+    // Copilot CLI can offer its model a list without `pat` in the first
+    // request of a run, so the model waits, calls a tool of `open`, and only
+    // its next request has to offer `pat`'s.
+    let text = marker();
+    let again = format!(
+        "{} {} E2EWAIT:3000 {text}",
+        call_prompt("echo", &json!({ "text": text })),
+        then_prompt("pat_whoami", &json!({}))
+    );
     let script = case
         .bridge
         .replace("{env}", &d.env)
@@ -923,10 +946,19 @@ async fn proves_mid_session(case: &Case) {
         .await;
     let out = walked.output();
     let said = out.split("The tool said:").nth(1).unwrap_or_default();
-    assert!(
-        said.contains(&secret),
-        "a new run has no tools of `pat` either\n{out}"
-    );
+    if !said.contains(&secret) {
+        // Which it was: a list the tool kept, or a connection that is gone.
+        let offered: Vec<_> = model_requests(&text)
+            .await
+            .into_iter()
+            .map(|r| offered_names(&[r]))
+            .collect();
+        panic!(
+            "a new run has no tools of `pat` either\n{out}\n--- the connection\n{}\n\
+             --- offered in each request\n{offered:#?}",
+            d.connection_to_pat().await
+        );
+    }
 }
 
 /// What the mock's authorization server was asked for, in order: each
@@ -1221,14 +1253,7 @@ async fn proves_keys(case: &Case) {
     assert!(!used(before).await.is_empty(), "{out}");
 
     // The account disconnected: the same key no longer reaches it.
-    let (s, list) = by(&api, "GET", "/api/v1/me/connections", None).await;
-    assert_eq!(s, StatusCode::OK, "{list}");
-    let id = list
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["server"] == "pat")
-        .unwrap_or_else(|| panic!("no connection to pat: {list}"))["id"]
+    let id = d.connection_to_pat().await["id"]
         .as_str()
         .unwrap()
         .to_owned();

@@ -47,7 +47,7 @@ history entries there, never here, and update "Current state" below in place.
   PostgreSQL 18.
 - **Known open items:**
   - D393 (a second model in a request) is on branch `second-model-check`: built
-    and reviewed, its e2e tests not run yet. A second model's tokens may be
+    and reviewed, its e2e tests passed (2026-12-29), not merged. A second model's tokens may be
     charged at the wrong price (plan 6b).
   - `deny.toml`'s exceptions end, and the weekly check then fails: zbus on
     2027-01-17 (5.19.1 may be used from 2027-01-11); rsa, crypto-bigint and

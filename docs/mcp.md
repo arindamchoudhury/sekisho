@@ -233,8 +233,9 @@ Other things a person meets:
   that takes 20 seconds, the person connected an account at a second server
   meanwhile, and the model's next call was to that server's tool. In a run
   with a prompt, only Kilo CLI found it. The other seven needed a restart,
-  and each had the tool in a new run. An interactive session may list
-  again sooner; it wasn't tried.
+  and each had the tool in a new run. In some of the tests' runs,
+  Copilot CLI's new run still offered its model the old list. An
+  interactive session may list again sooner; it wasn't tried.
 - **A server that asks for more access.** None of the eight does anything
   with a server's 403 `insufficient_scope`. Pointed straight at a server
   that wants two scopes and whose 401 names none, each tool signed in once
