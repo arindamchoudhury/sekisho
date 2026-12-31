@@ -22,13 +22,34 @@ const SESSION: &str = "mcp-session-id";
 
 /// Checks every server that is due.
 pub async fn check_due(s: &McpState) -> Result<(), StoreError> {
+    let refused = s.store.refused_servers().await?;
     for server in s.store.due_checks(OffsetDateTime::now_utc()).await? {
-        // Only where the answer would be used.
         let spec = &server.spec;
-        if spec.sign_in != SignIn::Auto || spec.static_oauth || spec.oauth_scopes.is_some() {
+        let settled =
+            spec.sign_in != SignIn::Auto || spec.static_oauth || spec.oauth_scopes.is_some();
+        let state = if !settled {
+            check(s, &server).await
+        } else if refused.contains(&(server.entry, server.url.clone())) {
+            // The entry says how people sign in, but a refusal recorded before
+            // it did still keeps the server out, until its address passes.
+            match reachable(s, &server).await {
+                Ok(_) => {
+                    // Not `record_check`: the check stays due, so an entry
+                    // that goes back to `auto` is asked in the next round.
+                    s.store
+                        .record_server_state(server.entry, &server.url, &ServerState::Unknown)
+                        .await?;
+                    continue;
+                }
+                Err(why) => ServerState::Unsupported(why),
+            }
+        } else {
             continue;
+        };
+        if let ServerState::Unsupported(why) = &state {
+            tracing::warn!(server = %server.key.name, source = %server.key.source, reason = %why,
+                "an MCP server failed the check of its host and address");
         }
-        let state = check(s, &server).await;
         s.store
             .record_check(server.entry, &server.url, &state, OffsetDateTime::now_utc())
             .await?;

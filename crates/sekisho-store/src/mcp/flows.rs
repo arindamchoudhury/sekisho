@@ -1,6 +1,8 @@
 //! Sign-ins at servers waiting for their answer, and the servers to check
 //! (D261).
 
+use std::collections::HashSet;
+
 use sekisho_catalog::model::{EntrySpec, McpRuntime, McpServerSpec};
 use sekisho_core::keys::hash_secret;
 use sekisho_core::secret::Secret;
@@ -97,6 +99,17 @@ impl Store {
         let mut servers = self.remote_servers().await?;
         servers.retain(|s| !later.iter().any(|(e, u)| *e == s.entry && *u == s.url));
         Ok(servers)
+    }
+
+    /// The servers whose last check found that they can't be used, by entry
+    /// and URL.
+    pub async fn refused_servers(&self) -> Result<HashSet<(Uuid, String)>> {
+        let refused: Vec<(Uuid, String)> = sqlx::query_as(
+            "select entry_id, url from mcp_server_sign_in where mode = 'unsupported'",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(refused.into_iter().collect())
     }
 
     /// Records a check and when the next is due: after 1, 5 and then every

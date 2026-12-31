@@ -276,8 +276,8 @@ An allowed request can use the environment's servers that need no sign-in,
 and those the person has connected
 ([MCP servers](mcp.md#connecting-your-accounts)). A key uses its owner's
 connected accounts only if it was created to. Quarantined servers, and ones
-Sekisho hasn't checked yet or can't sign in to, are left out, as are ones
-whose URL names the gateway's own computer.
+Sekisho hasn't checked yet, can't use or can't sign in to, are left out, as are
+ones whose URL names the gateway's own computer.
 
 A server gets the headers its catalog entry fixes and, if it signs people
 in, the person's own token or header, and its own address in `Host`. It never gets the client's Sekisho

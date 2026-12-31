@@ -565,6 +565,13 @@ Two kinds of server stay in the tools: one that takes a header of each person's
 own, when the answer is unknown, and one whose refusal of a call turned sign-in
 on (below), whatever a later check finds. That one is checked daily.
 
+Settling the sign-in in the entry doesn't by itself bring back a server that was
+left out because it can't be used. Sekisho keeps checking its host and address at
+the times above, and the server comes back once they pass.
+
+Whenever a server's host or address fails a check, Sekisho logs a warning with
+the server's name, its source and the reason ([Logs](running.md#logs)).
+
 Sekisho looks for servers to ask every 30 seconds, so a new entry stays out of
 an environment's tools for up to that long. Servers are asked at the addresses
 their source allows (private networks only with

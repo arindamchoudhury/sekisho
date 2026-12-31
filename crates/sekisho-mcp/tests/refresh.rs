@@ -343,3 +343,53 @@ async fn a_server_that_refuses_only_listing_signs_in_and_a_challenge_stays() {
         .unwrap();
     assert_eq!(sign_in(&w, "open").await, ServerSignIn::OAuth);
 }
+
+#[tokio::test]
+async fn an_entry_that_settles_its_sign_in_comes_back_once_its_address_passes() {
+    let closed = |s: &mut McpServerSpec| s.sign_in = SignIn::None;
+    let forced = |s: &mut McpServerSpec| s.sign_in = SignIn::Oauth;
+    let mut w = world(
+        vec![
+            ("open", "/mcp/open".into(), &closed),
+            ("oauth", "/mcp/b/auth-oauth".into(), &forced),
+            ("lost", "http://no-such-host.invalid/mcp".into(), &closed),
+            ("metadata", "http://169.254.169.254/mcp".into(), &closed),
+            ("own", "http://127.0.0.1:9/mcp".into(), &forced),
+        ],
+        true,
+    )
+    .await;
+    w.state.own = std::sync::Arc::new(sekisho_outbound::OwnAddresses {
+        urls: Vec::new(),
+        internal: vec![("127.0.0.1".into(), 9)],
+    });
+    // Refused while each was still `sign_in: auto`.
+    for name in ["open", "oauth", "lost", "metadata", "own"] {
+        let key = w.key(name).await;
+        let refused = ServerState::Unsupported("its host didn't resolve".into());
+        w.store
+            .record_server_state(key.entry, &key.url, &refused)
+            .await
+            .unwrap();
+    }
+    sekisho_mcp::probe::check_due(&w.state).await.unwrap();
+    assert_eq!(sign_in(&w, "open").await, ServerSignIn::None);
+    assert_eq!(sign_in(&w, "oauth").await, ServerSignIn::OAuth);
+    let now = time::OffsetDateTime::now_utc();
+    let at_once = w.store.due_checks(now).await.unwrap();
+    let soon = now + time::Duration::seconds(90);
+    let soon = w.store.due_checks(soon).await.unwrap();
+    // Still refused: out, and asked again after a minute, not every round.
+    for name in ["lost", "metadata", "own"] {
+        let found = sign_in(&w, name).await;
+        assert!(matches!(found, ServerSignIn::Unsupported(_)), "{name}");
+        let entry = w.key(name).await.entry;
+        assert!(!at_once.iter().any(|s| s.entry == entry), "{name}");
+        assert!(soon.iter().any(|s| s.entry == entry), "{name}");
+    }
+    // Back in, and still due: asked in the next round if set back to `auto`.
+    for name in ["open", "oauth"] {
+        let entry = w.key(name).await.entry;
+        assert!(at_once.iter().any(|s| s.entry == entry), "{name}");
+    }
+}
