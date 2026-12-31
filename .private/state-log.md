@@ -1704,3 +1704,8 @@ needed.
   This test alone now waits 2 s, and looks for a second charge after that: 209 of
   209 runs passed, 204 of them under the same loads, about 2 s slower each. In
   all 209 the relaying Sekisho's own check came before the test's last look.
+- **The whole workspace on Windows, without Norton (2026-12-31):** Norton is
+  gone and Defender runs instead. With nextest 2,235 tests passed in each of two
+  runs, 296 and 317 s with cargo's start (281 skipped, the end-to-end ones
+  among them); compiling our crates' tests before it took 313 s. The MCP probe
+  tests that failed here before passed both times.

@@ -91,15 +91,6 @@ history entries there, never here, and update "Current state" below in place.
   `down -v`. The e2e image is built with `sekisho-server/e2e`; tests name
   entries `name@source`, since the stack keeps earlier runs' entries.
   `make check` runs prereqs, build, lint, test, unix, images and e2e.
-- **Offline image build** (Norton's TLS scanning, see "This machine"):
-  `cargo vendor --locked` into the scratchpad's `build/vendor` (again if a
-  build fails on a missing file); a copy of the Dockerfile with
-  `COPY --from=vendor . /vendor`, `COPY --from=cargoconf config.toml
-  /usr/local/cargo/config.toml` and `--offline`; then `docker buildx build
-  --load -t sekisho-e2e:dev --build-arg SEKISHO_FEATURES=sekisho-server/e2e
-  --build-context vendor=... --build-context cargoconf=...`, and
-  `up -d --no-build --wait`. The tools image: `docker buildx
-  --build-context sekisho=docker-image://sekisho-e2e:dev`.
 - **Database tests share one PostgreSQL** (the user, 2026-12-28): start it
   once, `docker run --rm -d --name sekisho-test-postgres -e
   POSTGRES_PASSWORD=sekisho -p 127.0.0.1:55432:5432 postgres:18 -c fsync=off
@@ -113,6 +104,7 @@ history entries there, never here, and update "Current state" below in place.
   crates use `cargo nextest run --locked --retries 0 -p <crate>`, with the same
   PostgreSQL variable; for one test file `cargo test` is as fast. Never beside
   another build or test run: tests with short waits then fail.
+  The whole workspace takes about 5 minutes once compiled (2026-12-31).
 - **Linux:** WSL distro `Ubuntu` (24.04) at `~/sekisho` runs `make check`
   (`docs/testing-on-wsl.md`). Symlink tests skip on Windows; run them in a
   `rust` slim image offline from `cargo vendor`, with the Docker volume
@@ -170,20 +162,14 @@ history entries there, never here, and update "Current state" below in place.
   CRLF ever shows up again: `sed -i 's/\r$//'` on the files, then `git add`
   them. Count CRs with `tr -cd '\r' < f | wc -c`: `grep $'\r'` is unreliable
   in Git Bash.
-- Norton's SSL/TLS scanning re-signs HTTPS with "Norton Web/Mail Shield
-  Root", which Windows trusts but containers don't, so a Docker build can't
-  download crates that aren't in BuildKit's cache (seen 2026-11-11 with
-  `tiktoken`). The user chose to vendor on the host instead: `cargo vendor
-  --locked <scratch>/vendor`, then build `sekisho-e2e:dev` from a scratch
-  copy of the Dockerfile that adds `COPY --from=vendor . /vendor`, a cargo
-  source replacement and `--offline`, with `docker buildx build
-  --build-context vendor=<scratch>/vendor ...`, then `docker compose ... up
-  -d --no-build --wait`. The repo's Dockerfile stays unchanged.
-- Something here (likely Norton) mangles loopback HTTP responses to
-  requests with an `mcp-protocol-version` header, so `sekisho-mcp`'s two
-  probe tests fail on Windows: run them in WSL.
-  Replies on `/mcp` paths are mangled too: test such routes in process
-  (`oneshot`).
+- **Norton is gone** (the user, 2026-12-31); Microsoft Defender runs instead.
+  HTTPS is no longer re-signed, on the host or in containers (certificates
+  checked that day), so a Docker build shouldn't need crates vendored on the
+  host any more; no build tried yet. The old way is in this file's history,
+  before 2026-12-31.
+- MCP tests over loopback count on Windows again: without Norton all of
+  `sekisho-mcp`'s 139 tests passed twice, the probe tests that used to fail
+  included (2026-12-31).
 - **Every review uses three reviewers and a judge** (the user, 2026-12-26):
   plan and decisions; correctness; tests and docs; then a judge who tries to
   disprove each finding. All Opus at high effort; never a single reviewer.
@@ -192,10 +178,7 @@ history entries there, never here, and update "Current state" below in place.
   commit and push at the user's yes; the push runs the workspace, and the e2e
   suites the task changes are started with `gh workflow run`. Don't start
   runs in WSL2. Builds go there too (the user, 2026-12-27): release
-  binaries and images aren't built here, only what a quick test compiles. MCP tests over loopback don't count on Windows (Norton,
-  above).
-- Norton AI Agent Protection flags `.git` deletions and some file reads. The
-  user has to approve them; they have been false positives so far.
+  binaries and images aren't built here, only what a quick test compiles.
 - The user's `gh` token is refused by the `ackstorm` org, so clone its repos
   with `git clone`. It also can't change repo settings: `gh repo edit` on
   `arindamchoudhury/sekisho` returns HTTP 403, so the user sets the
