@@ -52,6 +52,9 @@ const CHAT: &str = "/env/data-team/openai/v1/chat/completions";
 const LOOK: Duration = Duration::from_millis(300);
 /// Long enough for anything that is still to be charged.
 const SETTLED: Duration = Duration::from_millis(1_500);
+/// How long the Sekisho that relayed an answer waits for its report. Short,
+/// since most tests have none coming.
+const TALLY_WAIT: Duration = Duration::from_millis(300);
 
 struct NoRefusals;
 
@@ -91,7 +94,7 @@ struct Rig {
     b: Replica,
 }
 
-async fn replica(store: &Store, cache: &Arc<AuthCache>) -> Replica {
+async fn replica(store: &Store, cache: &Arc<AuthCache>, tally_wait: Duration) -> Replica {
     let (tallies, drain) = (Tallies::new(), Drain::new());
     store.renew_replica(tallies.replica()).await.unwrap();
     let clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync> = Arc::new(OffsetDateTime::now_utc);
@@ -101,7 +104,7 @@ async fn replica(store: &Store, cache: &Arc<AuthCache>) -> Replica {
         clock: Arc::clone(&clock),
         charge_secret_sha256: hash_secret(CHARGE_SECRET),
         tallies: tallies.clone(),
-        tally_wait: Duration::from_millis(300),
+        tally_wait,
         fallbacks: Fallbacks::new(LOOK, 100),
         unpriced: Unpriced::default(),
         drain: drain.clone(),
@@ -137,6 +140,11 @@ async fn replica(store: &Store, cache: &Arc<AuthCache>) -> Replica {
 /// Two Sekishos on one database, with `claude-priced` and `gpt-priced` at
 /// $3 / $15 a million tokens and `claude-fable-5` at the catalog's $10 / $50.
 async fn rig() -> Rig {
+    rig_waiting(TALLY_WAIT).await
+}
+
+/// A rig whose replicas wait `tally_wait` for a report.
+async fn rig_waiting(tally_wait: Duration) -> Rig {
     let (store, secret_box) = sekisho_testkit::store().await;
     for (provider, kind) in [
         ("anthropic", ProviderKind::Anthropic),
@@ -204,8 +212,8 @@ async fn rig() -> Rig {
     let cache = AuthCache::load(&store, url(), url()).await.unwrap();
     cache.spawn_refresh(store.clone());
     Rig {
-        a: replica(&store, &cache).await,
-        b: replica(&store, &cache).await,
+        a: replica(&store, &cache, tally_wait).await,
+        b: replica(&store, &cache, tally_wait).await,
         budget,
         token,
         key: key.id.as_str().to_owned(),
@@ -628,7 +636,10 @@ async fn a_kept_report_is_charged_once_its_replica_is_gone() {
 /// Sekisho that relayed the answer adds nothing.
 #[tokio::test]
 async fn a_complete_report_at_the_other_replica_is_the_only_charge() {
-    let mut rig = rig().await;
+    // The other Sekisho's charge must be in the database before this is over,
+    // on a busy machine too.
+    let tally_wait = Duration::from_secs(2);
+    let mut rig = rig_waiting(tally_wait).await;
     let entries = rig.entries("claude-fable-5");
     let mut relay = Relay::open(&rig.a, MESSAGES, &rig.token, &entries).await;
     let id = relay.id.clone();
@@ -646,6 +657,8 @@ async fn a_complete_report_at_the_other_replica_is_the_only_charge() {
     let report = rig.call("claude-fable-5", &id, &measures);
     rig.b.rls.should_rate_limit(report).await.unwrap();
     drop(relay);
+    // Only then could the one that relayed the answer charge it as well.
+    sleep(tally_wait).await;
     let rows = rig.rows(1).await;
     assert_eq!(
         pick(

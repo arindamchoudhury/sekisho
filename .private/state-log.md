@@ -1687,3 +1687,20 @@ needed.
   seconds, `e2e-image` 7 minutes 17 seconds, `e2e-images` 1 minute 35 seconds,
   `test` 11 minutes 48 seconds. It saved the crates under their new name; no run
   has used them yet.
+- **cargo-nextest on Windows (2026-12-30, D388):** installed at the owner's word
+  from the official release, SHA-256 checked. One build, one PostgreSQL, times
+  include cargo's start: store, hooks and server (1,206 tests) took 359 and 351 s
+  with `cargo test`, 224 and 229 s with nextest; hooks alone (424) 94 and 72 s,
+  105 s with `-j 8`; `authz.rs` alone (46) 8.7 and 9.8 s. In the first nextest run
+  `replicas.rs`'s `a_complete_report_at_the_other_replica_is_the_only_charge`
+  failed: the estimate was charged before the other replica's report. It passed
+  the nine nextest runs after. The next entry has the cause and the fix.
+- **That test's race proven and fixed (2026-12-31):** the relaying Sekisho
+  waited 300 ms (`tally_wait`; production 5 s, `TALLY_WAIT`) for the other's
+  charge. Quiet, it failed 0 of 20 runs; beside 14 busy CPUs 1 of 12, 32 copies at
+  once 8 of 64. PostgreSQL's log shows the estimate recorded first, the report's
+  charge refused, and one charge each time. The other 88 charging tests
+  (`replicas.rs`, `ratelimit.rs`, `tally.rs`) passed 8 runs each at 32 at once.
+  This test alone now waits 2 s, and looks for a second charge after that: 209 of
+  209 runs passed, 204 of them under the same loads, about 2 s slower each. In
+  all 209 the relaying Sekisho's own check came before the test's last look.

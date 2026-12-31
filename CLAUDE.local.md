@@ -109,6 +109,10 @@ history entries there, never here, and update "Current state" below in place.
   may be stopped at the start of a day. If its engine hangs, at the user's
   yes: `taskkill //F //T` its processes, `wsl --terminate docker-desktop`,
   start it again, check with `hello-world`.
+- **cargo-nextest 0.9.152 is installed on Windows** (2026-12-30): for whole
+  crates use `cargo nextest run --locked --retries 0 -p <crate>`, with the same
+  PostgreSQL variable; for one test file `cargo test` is as fast. Never beside
+  another build or test run: tests with short waits then fail.
 - **Linux:** WSL distro `Ubuntu` (24.04) at `~/sekisho` runs `make check`
   (`docs/testing-on-wsl.md`). Symlink tests skip on Windows; run them in a
   `rust` slim image offline from `cargo vendor`, with the Docker volume
