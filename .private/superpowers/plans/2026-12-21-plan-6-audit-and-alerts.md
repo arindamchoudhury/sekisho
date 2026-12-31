@@ -3249,7 +3249,9 @@ others and a judge (1 Important, 10 Minor, fixed). The code review changed the
 part of it: an MCP server marked `Unsupported` at its daily check, by a failed
 DNS lookup too, is asked again only after a day. Done 2026-12-31 (F1, the
 owner's times): it is asked again after 1, 5 and then every 30 minutes, as when
-the answer is unknown.
+the answer is unknown. An entry whose `sign_in` was set after such a
+  refusal has its host and address checked at the same times, and comes back
+  once they pass (F1b, 2026-12-31).
 
 #### Part B: the webhooks
 

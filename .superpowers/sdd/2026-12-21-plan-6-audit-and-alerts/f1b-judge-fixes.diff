@@ -1,0 +1,127 @@
+diff --git a/crates/sekisho-mcp/src/probe.rs b/crates/sekisho-mcp/src/probe.rs
+--- a/crates/sekisho-mcp/src/probe.rs
++++ b/crates/sekisho-mcp/src/probe.rs
+@@ -33,15 +33,22 @@
+             // The entry says how people sign in, but a refusal recorded before
+             // it did still keeps the server out, until its address passes.
+             match reachable(s, &server).await {
+-                Ok(_) => ServerState::Unknown,
++                Ok(_) => {
++                    // Not `record_check`: the check stays due, so an entry
++                    // that goes back to `auto` is asked in the next round.
++                    s.store
++                        .record_server_state(server.entry, &server.url, &ServerState::Unknown)
++                        .await?;
++                    continue;
++                }
+                 Err(why) => ServerState::Unsupported(why),
+             }
+         } else {
+             continue;
+         };
+         if let ServerState::Unsupported(why) = &state {
+-            tracing::warn!(server = %server.key.name, reason = %why,
+-                "an MCP server can't be used and is left out of the tools");
++            tracing::warn!(server = %server.key.name, source = %server.key.source, reason = %why,
++                "an MCP server failed the check of its host and address");
+         }
+         s.store
+             .record_check(server.entry, &server.url, &state, OffsetDateTime::now_utc())
+diff --git a/crates/sekisho-mcp/tests/refresh.rs b/crates/sekisho-mcp/tests/refresh.rs
+--- a/crates/sekisho-mcp/tests/refresh.rs
++++ b/crates/sekisho-mcp/tests/refresh.rs
+@@ -348,17 +348,23 @@
+ async fn an_entry_that_settles_its_sign_in_comes_back_once_its_address_passes() {
+     let closed = |s: &mut McpServerSpec| s.sign_in = SignIn::None;
+     let forced = |s: &mut McpServerSpec| s.sign_in = SignIn::Oauth;
+-    let w = world(
++    let mut w = world(
+         vec![
+             ("open", "/mcp/open".into(), &closed),
+             ("oauth", "/mcp/b/auth-oauth".into(), &forced),
+             ("lost", "http://no-such-host.invalid/mcp".into(), &closed),
++            ("metadata", "http://169.254.169.254/mcp".into(), &closed),
++            ("own", "http://127.0.0.1:9/mcp".into(), &forced),
+         ],
+         true,
+     )
+     .await;
++    w.state.own = std::sync::Arc::new(sekisho_outbound::OwnAddresses {
++        urls: Vec::new(),
++        internal: vec![("127.0.0.1".into(), 9)],
++    });
+     // Refused while each was still `sign_in: auto`.
+-    for name in ["open", "oauth", "lost"] {
++    for name in ["open", "oauth", "lost", "metadata", "own"] {
+         let key = w.key(name).await;
+         let refused = ServerState::Unsupported("its host didn't resolve".into());
+         w.store
+@@ -369,8 +375,21 @@
+     sekisho_mcp::probe::check_due(&w.state).await.unwrap();
+     assert_eq!(sign_in(&w, "open").await, ServerSignIn::None);
+     assert_eq!(sign_in(&w, "oauth").await, ServerSignIn::OAuth);
+-    assert!(matches!(
+-        sign_in(&w, "lost").await,
+-        ServerSignIn::Unsupported(_)
+-    ));
++    let now = time::OffsetDateTime::now_utc();
++    let at_once = w.store.due_checks(now).await.unwrap();
++    let soon = now + time::Duration::seconds(90);
++    let soon = w.store.due_checks(soon).await.unwrap();
++    // Still refused: out, and asked again after a minute, not every round.
++    for name in ["lost", "metadata", "own"] {
++        let found = sign_in(&w, name).await;
++        assert!(matches!(found, ServerSignIn::Unsupported(_)), "{name}");
++        let entry = w.key(name).await.entry;
++        assert!(!at_once.iter().any(|s| s.entry == entry), "{name}");
++        assert!(soon.iter().any(|s| s.entry == entry), "{name}");
++    }
++    // Back in, and still due: asked in the next round if set back to `auto`.
++    for name in ["open", "oauth"] {
++        let entry = w.key(name).await.entry;
++        assert!(at_once.iter().any(|s| s.entry == entry), "{name}");
++    }
+ }
+diff --git a/docs/gateway.md b/docs/gateway.md
+--- a/docs/gateway.md
++++ b/docs/gateway.md
+@@ -276,8 +276,8 @@
+ and those the person has connected
+ ([MCP servers](mcp.md#connecting-your-accounts)). A key uses its owner's
+ connected accounts only if it was created to. Quarantined servers, and ones
+-Sekisho hasn't checked yet or can't sign in to, are left out, as are ones
+-whose URL names the gateway's own computer.
++Sekisho hasn't checked yet, can't use or can't sign in to, are left out, as are
++ones whose URL names the gateway's own computer.
+ 
+ A server gets the headers its catalog entry fixes and, if it signs people
+ in, the person's own token or header, and its own address in `Host`. It never gets the client's Sekisho
+diff --git a/docs/mcp.md b/docs/mcp.md
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -569,6 +569,9 @@
+ left out because it can't be used. Sekisho keeps checking its host and address at
+ the times above, and the server comes back once they pass.
+ 
++Whenever a server's host or address fails a check, Sekisho logs a warning with
++the server's name, its source and the reason ([Logs](running.md#logs)).
++
+ Sekisho looks for servers to ask every 30 seconds, so a new entry stays out of
+ an environment's tools for up to that long. Servers are asked at the addresses
+ their source allows (private networks only with
+diff --git a/docs/running.md b/docs/running.md
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -88,9 +88,9 @@
+   itself](mcp.md#how-sekisho-knows-a-server-signs-people-in) leaves its
+   environments' tools at its next daily check, and comes back within about half
+   an hour of your turning the setting on. Two kinds stay: a server whose entry
+-  settles the sign-in, and one that Sekisho took for open until it refused a
+-  person's call. But until you turn it on nobody can sign in to them with
+-  OAuth, and if their authorization server is at such an address too, a
++  already settled the sign-in, and one that Sekisho took for open until it
++  refused a person's call. But until you turn it on nobody can sign in to them
++  with OAuth, and if their authorization server is at such an address too, a
+   connected account stops working when its access token ends.
+ - `sekisho_ask_<agent>` tools fail until you turn it on.
+ 

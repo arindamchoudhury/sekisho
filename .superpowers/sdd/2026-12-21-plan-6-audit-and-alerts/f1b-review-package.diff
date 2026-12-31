@@ -1,0 +1,176 @@
+diff --git a/crates/sekisho-mcp/src/probe.rs b/crates/sekisho-mcp/src/probe.rs
+index da3c953..3d33835 100644
+--- a/crates/sekisho-mcp/src/probe.rs
++++ b/crates/sekisho-mcp/src/probe.rs
+@@ -15,27 +15,41 @@ use uuid::Uuid;
+ 
+ use crate::McpState;
+ use crate::discovery::{LIMIT, discover, parse_challenge};
+ 
+ const PROTOCOL: &str = "2026-07-28";
+ const BEFORE: &str = "2025-11-25";
+ const SESSION: &str = "mcp-session-id";
+ 
+ /// Checks every server that is due.
+ pub async fn check_due(s: &McpState) -> Result<(), StoreError> {
++    let refused = s.store.refused_servers().await?;
+     for server in s.store.due_checks(OffsetDateTime::now_utc()).await? {
+-        // Only where the answer would be used.
+         let spec = &server.spec;
+-        if spec.sign_in != SignIn::Auto || spec.static_oauth || spec.oauth_scopes.is_some() {
++        let settled =
++            spec.sign_in != SignIn::Auto || spec.static_oauth || spec.oauth_scopes.is_some();
++        let state = if !settled {
++            check(s, &server).await
++        } else if refused.contains(&(server.entry, server.url.clone())) {
++            // The entry says how people sign in, but a refusal recorded before
++            // it did still keeps the server out, until its address passes.
++            match reachable(s, &server).await {
++                Ok(_) => ServerState::Unknown,
++                Err(why) => ServerState::Unsupported(why),
++            }
++        } else {
+             continue;
++        };
++        if let ServerState::Unsupported(why) = &state {
++            tracing::warn!(server = %server.key.name, reason = %why,
++                "an MCP server can't be used and is left out of the tools");
+         }
+-        let state = check(s, &server).await;
+         s.store
+             .record_check(server.entry, &server.url, &state, OffsetDateTime::now_utc())
+             .await?;
+     }
+     Ok(())
+ }
+ 
+ /// How many servers are asked at once. A server that hangs costs the
+ /// outbound timeout (30 s), so a round of many must not wait for them one
+ /// after another.
+diff --git a/crates/sekisho-mcp/tests/refresh.rs b/crates/sekisho-mcp/tests/refresh.rs
+index ea4cdac..a9e5ae3 100644
+--- a/crates/sekisho-mcp/tests/refresh.rs
++++ b/crates/sekisho-mcp/tests/refresh.rs
+@@ -336,10 +336,41 @@ async fn a_server_that_refuses_only_listing_signs_in_and_a_challenge_stays() {
+         .record_check(
+             open.entry,
+             &open.url,
+             &ServerState::None,
+             time::OffsetDateTime::now_utc(),
+         )
+         .await
+         .unwrap();
+     assert_eq!(sign_in(&w, "open").await, ServerSignIn::OAuth);
+ }
++
++#[tokio::test]
++async fn an_entry_that_settles_its_sign_in_comes_back_once_its_address_passes() {
++    let closed = |s: &mut McpServerSpec| s.sign_in = SignIn::None;
++    let forced = |s: &mut McpServerSpec| s.sign_in = SignIn::Oauth;
++    let w = world(
++        vec![
++            ("open", "/mcp/open".into(), &closed),
++            ("oauth", "/mcp/b/auth-oauth".into(), &forced),
++            ("lost", "http://no-such-host.invalid/mcp".into(), &closed),
++        ],
++        true,
++    )
++    .await;
++    // Refused while each was still `sign_in: auto`.
++    for name in ["open", "oauth", "lost"] {
++        let key = w.key(name).await;
++        let refused = ServerState::Unsupported("its host didn't resolve".into());
++        w.store
++            .record_server_state(key.entry, &key.url, &refused)
++            .await
++            .unwrap();
++    }
++    sekisho_mcp::probe::check_due(&w.state).await.unwrap();
++    assert_eq!(sign_in(&w, "open").await, ServerSignIn::None);
++    assert_eq!(sign_in(&w, "oauth").await, ServerSignIn::OAuth);
++    assert!(matches!(
++        sign_in(&w, "lost").await,
++        ServerSignIn::Unsupported(_)
++    ));
++}
+diff --git a/crates/sekisho-store/src/mcp/flows.rs b/crates/sekisho-store/src/mcp/flows.rs
+index a4482db..cb332d0 100644
+--- a/crates/sekisho-store/src/mcp/flows.rs
++++ b/crates/sekisho-store/src/mcp/flows.rs
+@@ -1,13 +1,15 @@
+ //! Sign-ins at servers waiting for their answer, and the servers to check
+ //! (D261).
+ 
++use std::collections::HashSet;
++
+ use sekisho_catalog::model::{EntrySpec, McpRuntime, McpServerSpec};
+ use sekisho_core::keys::hash_secret;
+ use sekisho_core::secret::Secret;
+ use sekisho_core::secret_box::SecretBox;
+ use sqlx::Row;
+ use sqlx::postgres::PgRow;
+ use time::OffsetDateTime;
+ use uuid::Uuid;
+ 
+ use super::connections::open;
+@@ -92,20 +94,31 @@ impl Store {
+         let later: Vec<(Uuid, String)> =
+             sqlx::query_as("select entry_id, url from mcp_server_sign_in where next_check_at > $1")
+                 .bind(now)
+                 .fetch_all(&self.pool)
+                 .await?;
+         let mut servers = self.remote_servers().await?;
+         servers.retain(|s| !later.iter().any(|(e, u)| *e == s.entry && *u == s.url));
+         Ok(servers)
+     }
+ 
++    /// The servers whose last check found that they can't be used, by entry
++    /// and URL.
++    pub async fn refused_servers(&self) -> Result<HashSet<(Uuid, String)>> {
++        let refused: Vec<(Uuid, String)> = sqlx::query_as(
++            "select entry_id, url from mcp_server_sign_in where mode = 'unsupported'",
++        )
++        .fetch_all(&self.pool)
++        .await?;
++        Ok(refused.into_iter().collect())
++    }
++
+     /// Records a check and when the next is due: after 1, 5 and then every
+     /// 30 minutes while it can't be used (a failed DNS lookup may be over
+     /// soon), else daily. A server that has challenged stays `oauth`.
+     pub async fn record_check(
+         &self,
+         entry: Uuid,
+         url: &str,
+         state: &ServerState,
+         now: OffsetDateTime,
+     ) -> Result<()> {
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 11bd7bf..e10c161 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -558,20 +558,24 @@ server without a credential (`server/discover` or `initialize`, then
+ - it answers anything else, or nothing: unknown;
+ - its host doesn't resolve, or is at an address its source doesn't allow, or
+   is Sekisho's own: it can't be used, and Sekisho sends it nothing.
+ 
+ In the last two cases the server is left out of the tools, and checked again
+ after 1, 5 and then every 30 minutes. A known answer is checked again daily.
+ Two kinds of server stay in the tools: one that takes a header of each person's
+ own, when the answer is unknown, and one whose refusal of a call turned sign-in
+ on (below), whatever a later check finds. That one is checked daily.
+ 
++Settling the sign-in in the entry doesn't by itself bring back a server that was
++left out because it can't be used. Sekisho keeps checking its host and address at
++the times above, and the server comes back once they pass.
++
+ Sekisho looks for servers to ask every 30 seconds, so a new entry stays out of
+ an environment's tools for up to that long. Servers are asked at the addresses
+ their source allows (private networks only with
+ [`allow_private_network`](catalogs.md#sources); [which addresses are
+ private](running.md#private-and-refused-addresses)), never at Sekisho's own.
+ 
+ A server that lists its tools to anyone but refuses a call is found out by
+ its first refusal: when its 401 names usable OAuth metadata, sign-in is
+ turned on for it, and the person who was refused gets a link (see below).
+ A challenge Sekisho can't read cleanly (a parameter given twice, a quote

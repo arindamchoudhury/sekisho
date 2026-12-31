@@ -1169,7 +1169,12 @@ Rules:
   can't be told apart safely. An entry with `sign_in: none` keeps it
   open, and the call fails with the server's refusal.
 - `static_oauth`, a list of `oauth_scopes` or `sign_in: oauth` always means
-  `OAuth`. `sign_in: none` always means `None` (D278). A server at one of
+  `OAuth`. `sign_in: none` always means `None` (D278).
+  (Amended 2026-12-31: not while a refusal of its host or address is stored,
+  which Task 7's ruling puts first. Those are checked again after 1, 5 and
+  then every 30 minutes; once they pass, the state becomes `Unknown` and the
+  entry's setting counts.)
+  A server at one of
   Sekisho's own addresses (`is_own_address`) is `Unsupported`. A change notifies
   `McpServers`. `Unknown` and `Unsupported`
   servers aren't served. Each probe checks the server's address with its

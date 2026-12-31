@@ -1688,7 +1688,10 @@ migrations **(our call** on the libraries).
       found, since some servers refuse only a call. So a real challenge
       with valid metadata turns sign-in on, and later checks don't turn
       it off. An entry can decide it with `sign_in: auto`, `oauth` or
-      `none` **(D278)**. A server whose sign-in isn't known yet, or at
+      `none` **(D278)**. That doesn't bring back a server already refused
+      for its host or address: Sekisho checks those again at the same
+      times, and the entry's setting counts once they pass **(our call,
+      2026-12-31)**. A server whose sign-in isn't known yet, or at
       one of Sekisho's own addresses, isn't served. A
       server that takes one header of the person's own, such as a
       personal access token, gets it the same way. One that needs several
@@ -5437,7 +5440,9 @@ real install yet:
     used and what it speaks (D280); the CLI exchanges its token for an
     endpoint's (D281); MCP requests' `Origin` (D282); clients' addresses
     come only through trusted proxies (D277); an entry's `sign_in`
-    (D278).
+    (D278), which counts for a server refused for its host or address
+    only once they pass a later check (2026-12-31; amends D261, section
+    9.7).
 - Plan 5's review before execution (2026-12-06, sections 9.4, 9.7): the
   token exchange is bound to the server's URL (D292); MCP and A2A routes
   always fail closed, with no cached hook answers or exchanged tokens

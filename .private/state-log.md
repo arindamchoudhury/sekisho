@@ -1719,3 +1719,9 @@ needed.
   5 minutes, then every 30 (the owner's times), not a day later. Three
   reviewers and a judge: 6 Minor, 4 fixed, 2 left with the other open items in
   plan 6's ledger. `sekisho-store` and `sekisho-mcp`: 617 passed on Windows.
+- **Follow-up F1b (2026-12-31, `bccfc87`):** an MCP server ruled out while its `sign_in`
+  was `auto` stayed out for good once the entry set `oauth` or `none`. Its host
+  and address are now checked again after 1, 5 and then every 30 minutes, and
+  it comes back once they pass; each failed check logs a warning. Three
+  reviewers and a judge: 8 Minor, 7 fixed, 1 left with plan 6's open item (d).
+  `sekisho-store` and `sekisho-mcp`: 618 passed on Windows.
