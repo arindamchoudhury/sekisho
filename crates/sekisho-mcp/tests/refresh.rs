@@ -208,6 +208,7 @@ async fn checks_tell_open_servers_from_those_that_sign_in() {
             ("open", "/mcp/open".into(), &auto),
             ("oauth", "/mcp/b/auth-oauth".into(), &auto),
             ("down", late.url("/mcp/down"), &auto),
+            ("lost", "http://no-such-host.invalid/mcp".into(), &auto),
             ("never", "/mcp/c/auth-oauth".into(), &closed),
             ("forced", "/mcp/forced".into(), &forced),
         ],
@@ -218,6 +219,15 @@ async fn checks_tell_open_servers_from_those_that_sign_in() {
     assert_eq!(sign_in(&w, "open").await, ServerSignIn::None);
     assert_eq!(sign_in(&w, "oauth").await, ServerSignIn::OAuth);
     assert_eq!(sign_in(&w, "down").await, ServerSignIn::Unknown);
+    // No such host: left out, but asked again after a minute, not a day.
+    assert!(matches!(
+        sign_in(&w, "lost").await,
+        ServerSignIn::Unsupported(_)
+    ));
+    let lost = w.key("lost").await.entry;
+    let soon = time::OffsetDateTime::now_utc() + time::Duration::seconds(90);
+    let due = w.store.due_checks(soon).await.unwrap();
+    assert!(due.iter().any(|s| s.entry == lost));
     assert_eq!(sign_in(&w, "never").await, ServerSignIn::None);
     assert_eq!(sign_in(&w, "forced").await, ServerSignIn::OAuth);
 

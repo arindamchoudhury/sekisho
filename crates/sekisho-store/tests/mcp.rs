@@ -1154,19 +1154,24 @@ async fn checks_are_retried_and_a_real_challenge_stays() {
         async move { !t.due_checks(now() + after).await.unwrap().is_empty() }
     };
     assert!(due(Duration::ZERO).await);
-    for minutes in [1, 5, 30, 30] {
-        t.record_check(found.entry, &found.url, &ServerState::Unknown, now())
+    // A host that doesn't resolve may be back soon, so it waits no longer than
+    // an unclear answer. A known answer ends the count, so each starts anew.
+    let unresolved = ServerState::Unsupported("its host doesn't resolve".into());
+    for state in [ServerState::Unknown, unresolved] {
+        for minutes in [1, 5, 30, 30] {
+            t.record_check(found.entry, &found.url, &state, now())
+                .await
+                .unwrap();
+            assert!(!due(Duration::minutes(minutes) - Duration::seconds(5)).await);
+            assert!(due(Duration::minutes(minutes) + Duration::seconds(5)).await);
+        }
+        t.record_check(found.entry, &found.url, &ServerState::None, now())
             .await
             .unwrap();
-        assert!(!due(Duration::minutes(minutes) - Duration::seconds(5)).await);
-        assert!(due(Duration::minutes(minutes) + Duration::seconds(5)).await);
+        assert_eq!(sign_in().await, ServerSignIn::None);
+        assert!(!due(Duration::hours(23)).await);
+        assert!(due(Duration::hours(25)).await);
     }
-    t.record_check(found.entry, &found.url, &ServerState::None, now())
-        .await
-        .unwrap();
-    assert_eq!(sign_in().await, ServerSignIn::None);
-    assert!(!due(Duration::hours(23)).await);
-    assert!(due(Duration::hours(25)).await);
     t.record_challenge(found.entry, &found.url).await.unwrap();
     t.record_check(found.entry, &found.url, &ServerState::None, now())
         .await

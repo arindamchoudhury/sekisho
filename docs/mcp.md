@@ -555,14 +555,18 @@ server without a credential (`server/discover` or `initialize`, then
 
 - it answers: no sign-in;
 - it refuses with 401 and publishes usable OAuth metadata: sign-in;
-- it answers anything else, or nothing: unknown, and asked again after 1, 5
-  and then every 30 minutes;
+- it answers anything else, or nothing: unknown;
 - its host doesn't resolve, or is at an address its source doesn't allow, or
-  is Sekisho's own: left out of the tools, and asked again a day later.
+  is Sekisho's own: it can't be used, and Sekisho sends it nothing.
 
-A known answer is checked again daily. Sekisho looks for servers to ask
-every 30 seconds, so a new entry stays out of an environment's tools for up
-to that long. Servers are asked at the addresses
+In the last two cases the server is left out of the tools, and checked again
+after 1, 5 and then every 30 minutes. A known answer is checked again daily.
+Two kinds of server stay in the tools: one that takes a header of each person's
+own, when the answer is unknown, and one whose refusal of a call turned sign-in
+on (below), whatever a later check finds. That one is checked daily.
+
+Sekisho looks for servers to ask every 30 seconds, so a new entry stays out of
+an environment's tools for up to that long. Servers are asked at the addresses
 their source allows (private networks only with
 [`allow_private_network`](catalogs.md#sources); [which addresses are
 private](running.md#private-and-refused-addresses)), never at Sekisho's own.

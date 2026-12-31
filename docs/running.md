@@ -86,12 +86,12 @@ If you turn it on only afterwards:
   one](catalogs.md#syncs).
 - An MCP server whose sign-in Sekisho [finds out
   itself](mcp.md#how-sekisho-knows-a-server-signs-people-in) leaves its
-  environments' tools at its next daily check, and comes back up to a day
-  after you turn the setting on. Two kinds stay: a server whose entry settles
-  the sign-in, and one that Sekisho took for open until it refused a person's
-  call. But until you turn it on nobody can sign in to them with OAuth, and if
-  their authorization server is at such an address too, a connected account
-  stops working when its access token ends.
+  environments' tools at its next daily check, and comes back within about half
+  an hour of your turning the setting on. Two kinds stay: a server whose entry
+  settles the sign-in, and one that Sekisho took for open until it refused a
+  person's call. But until you turn it on nobody can sign in to them with
+  OAuth, and if their authorization server is at such an address too, a
+  connected account stops working when its access token ends.
 - `sekisho_ask_<agent>` tools fail until you turn it on.
 
 ## Commands

@@ -100,8 +100,8 @@ impl Store {
     }
 
     /// Records a check and when the next is due: after 1, 5 and then every
-    /// 30 minutes while unknown, else daily. A server that has challenged
-    /// stays `oauth`.
+    /// 30 minutes while it can't be used (a failed DNS lookup may be over
+    /// soon), else daily. A server that has challenged stays `oauth`.
     pub async fn record_check(
         &self,
         entry: Uuid,
@@ -122,7 +122,7 @@ impl Store {
             state
         };
         self.record_server_state(entry, url, state).await?;
-        let unknown = *state == ServerState::Unknown;
+        let retry = matches!(state, ServerState::Unknown | ServerState::Unsupported(_));
         sqlx::query(
             "update mcp_server_sign_in set \
              failures = case when $3 then least(failures + 1, 3) else 0 end, \
@@ -134,7 +134,7 @@ impl Store {
         )
         .bind(entry)
         .bind(url)
-        .bind(unknown)
+        .bind(retry)
         .bind(now)
         .execute(&self.pool)
         .await?;
