@@ -3573,6 +3573,16 @@ principals.
   (2026-12-29). No retries, which hide races. Each test is then a process of its own,
   so a test can't count on being the only one that touches what test runs
   share, such as the label that marks leftover containers.
+- **`make unix` in a container (decided, 2026-12-31; D395).** On a machine
+  that isn't Linux, one Docker command runs `make unix` and nothing else; full
+  runs stay on GitHub Actions (D386). The owner asked for it in WSL2's place.
+  **Details (our calls):** a Compose file, `e2e/unix.yml`, since `make` can't
+  be counted on in Windows' shells; a small image, Rust's own with git and
+  make, not the end-to-end one; the checkout mounted read-only, with the
+  compiled output and crates in volumes, so a run changes nothing in it and
+  the next compiles only what differs; its own `postgres:18`; four compilers
+  at once and no debug information, for Docker Desktop's memory. The first
+  run took 176 s, one with nothing to compile 15 s.
 - **A weekly check of the dependencies (decided, 2026-12-29; D390).** The
   owner asked for it after sqlx 0.9.0 had lost writes for 40 days with a fix
   out. **Details (our calls):** Dependabot, GitHub's own, opens pull requests
@@ -4801,6 +4811,8 @@ real install yet:
   2026-12-30).
 - GitHub checks the dependencies each week, for updates and for published
   security notices (the owner, 2026-12-29; D390, section 10).
+- One Docker command runs `make unix` on a machine that isn't Linux; full
+  runs stay on GitHub Actions (the owner, 2026-12-31; D395, section 10).
 - A model request may name a second model when the caller may use that one
   too; a field that names none is refused. Its tokens may be charged at the
   wrong price until spend is changed (the owner, 2026-12-29; D393, section
@@ -4823,6 +4835,8 @@ real install yet:
 - How many machines `tool_mcp` takes, which coding tools share one, and which
   of the other suites do, and how the end-to-end image is named and saved
   (2026-12-28, changed 2026-12-30; D389, section 10).
+- How `make unix` runs in a container (2026-12-31; D395, section 10): a
+  Compose file, a small image of its own, the checkout read-only.
 - How the weekly check works (2026-12-29; D390, section 10): Dependabot for
   updates, cargo-deny for security notices, exceptions that end.
 - rustls stays at 0.23.47 until Sekisho leaves `ring` or sets the key

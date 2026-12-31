@@ -1,0 +1,53 @@
+# `make unix` in a Linux container, for a machine that isn't Linux:
+#   docker compose -f e2e/unix.yml up --build --attach unix --exit-code-from unix
+# It tests this checkout as it is and writes nothing to it. What it compiles
+# and downloads stays in two volumes; `down -v` removes them.
+# docs/testing-on-linux.md says more.
+name: sekisho-unix
+
+services:
+  unix:
+    build:
+      # The Dockerfile's Rust, with what `make unix` needs beside it.
+      dockerfile_inline: |
+        FROM rust:1.100.0-slim-trixie
+        ENV RUSTUP_TOOLCHAIN=1.100.0
+        RUN apt-get update \
+         && apt-get install -y --no-install-recommends git make \
+         && rm -rf /var/lib/apt/lists/*
+    init: true
+    working_dir: /src
+    command: make unix LOGS=/target/check
+    environment:
+      SEKISHO_TEST_POSTGRES_URL: postgres://postgres:sekisho@postgres:5432/postgres
+      CARGO_TARGET_DIR: /target
+      # Docker Desktop's memory is limited: fewer compilers at once, and no
+      # debug information, which nobody reads there.
+      CARGO_BUILD_JOBS: "4"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    volumes:
+      - ..:/src:ro
+      - target:/target
+      - registry:/usr/local/cargo/registry
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Thrown away with its data when the tests end, so fsync is off.
+  postgres:
+    image: postgres:18
+    command: -c fsync=off -c max_connections=500
+    environment:
+      POSTGRES_PASSWORD: sekisho
+    tmpfs: /var/lib/postgresql
+    healthcheck:
+      # Over TCP: while it sets itself up, the server answers on its socket only.
+      test: pg_isready -q -h 127.0.0.1 -U postgres
+      interval: 1s
+      retries: 60
+
+volumes:
+  target:
+  registry:

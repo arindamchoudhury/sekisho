@@ -1709,3 +1709,8 @@ needed.
   runs, 296 and 317 s with cargo's start (281 skipped, the end-to-end ones
   among them); compiling our crates' tests before it took 313 s. The MCP probe
   tests that failed here before passed both times.
+- **`make unix` in a container (2026-12-31, D395):** the owner asked for Docker
+  in WSL2's place, for `make unix` only. `e2e/unix.yml` runs it on the checkout,
+  mounted read-only. The first run, image build included, took 176 s and the
+  second 15 s; all 7 groups (11 tests) passed in both. With an unreachable
+  database it named the failing group and exited 2. The volumes hold 2.6 GB.

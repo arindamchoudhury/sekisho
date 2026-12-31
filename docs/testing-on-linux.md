@@ -19,7 +19,8 @@ two hours: the coding tools' MCP sign-in tests (`tests/tool_mcp.rs`) alone
 take about 70 minutes.
 [Testing on Linux by hand](testing-on-linux-by-hand.md) gives the same
 checks as commands to run one at a time. On Windows, run them in WSL 2:
-[Testing on WSL 2](testing-on-wsl.md) sets it up.
+[Testing on WSL 2](testing-on-wsl.md) sets it up. `make unix` alone runs in a
+container there, [below](#make-unix-in-a-container).
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `make lint`, `make images`,
 `make test` and `make unix` on Ubuntu 24.04 for each push. It leaves out
@@ -142,7 +143,8 @@ with either one, so don't run them beside another build.
 `make unix` runs each on its own and
 checks it ran the expected number of tests, so a test skipped or compiled
 out shows up as a failure. On Windows some are skipped, compiled out or
-take another path, and `make unix` refuses to run there.
+take another path, and `make unix` refuses to run there: use
+[a container](#make-unix-in-a-container).
 
 | What | Tests |
 |---|---|
@@ -157,6 +159,29 @@ take another path, and `make unix` refuses to run there.
 SIGTERM, which Docker sends on stop, is checked by `make e2e`: Sekisho
 handles it on Unix only, so it must exit 0 well within Compose's 10-second
 stop timeout and log `shutting down`.
+
+### `make unix` in a container
+
+On Windows with Docker Desktop, or any machine with Docker Compose v2, this
+runs `make unix` on your checkout in a Linux container, with a `postgres:18`
+beside it. It needs no WSL distribution and no Rust on the machine:
+
+```bash
+docker compose -f e2e/unix.yml up --build --attach unix --exit-code-from unix
+```
+
+It exits non-zero when a test fails. The container can only read the checkout,
+uncommitted changes included, and keeps what it compiles and downloads in two
+Docker volumes, about 2.6 GB. On a Windows machine with 16 CPUs the first run
+took about 3 minutes and one with nothing to compile 15 seconds. The logs are in a
+volume too; print them with:
+
+```bash
+docker compose -f e2e/unix.yml run --rm --no-deps unix sh -c "cat /target/check/*.log"
+```
+
+`docker compose -f e2e/unix.yml down -v` removes the containers and the volumes.
+The other targets don't run this way.
 
 ## Troubleshooting
 

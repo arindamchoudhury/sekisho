@@ -35,7 +35,7 @@ history entries there, never here, and update "Current state" below in place.
   `dependencies.yml` runs cargo-deny each Monday and Dependabot opens update
   pull requests (D390), both only from `main`; the owner has switched on
   Dependabot alerts and security updates (2026-12-29).
-- **Decisions:** D1–D394, audit 394/394 (2026-12-30; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
+- **Decisions:** D1–D395, audit 395/395 (2026-12-31; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
   The Hacker News sweep's questions 1–7 are all decided. No issues or
   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
   AI-written ones), so the drafts in `.private/research/` stay unposted;
@@ -106,9 +106,9 @@ history entries there, never here, and update "Current state" below in place.
   another build or test run: tests with short waits then fail.
   The whole workspace takes about 5 minutes once compiled (2026-12-31).
 - **Linux:** WSL distro `Ubuntu` (24.04) at `~/sekisho` runs `make check`
-  (`docs/testing-on-wsl.md`). Symlink tests skip on Windows; run them in a
-  `rust` slim image offline from `cargo vendor`, with the Docker volume
-  `sekisho-linux-target` caching the build.
+  (`docs/testing-on-wsl.md`). Symlink tests skip on Windows; run them,
+  and the rest of `make unix`, with `docker compose -f e2e/unix.yml up --build
+  --attach unix --exit-code-from unix` (D395; 15 s with nothing to compile).
 - **`validate.sh`** can't reach GitHub from this shell: seed
   `${TMPDIR:-/tmp}/sekisho-agw-schema/config-<tag>.schema.json` from
   `git -C ../agentgateway show <tag>:schema/config.json`.

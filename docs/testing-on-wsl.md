@@ -4,6 +4,8 @@ On a Windows machine, WSL 2 runs the [Linux checks](testing-on-linux.md)
 in a real Linux distribution, with Docker Desktop as the Docker engine.
 This page sets that up. Once it's done, `make check` or the
 [by-hand steps](testing-on-linux-by-hand.md) run as on any Linux machine.
+For `make unix` alone,
+[a container](testing-on-linux.md#make-unix-in-a-container) is enough.
 
 What's different from a plain Linux machine:
 
