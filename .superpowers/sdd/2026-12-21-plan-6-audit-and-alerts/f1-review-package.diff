@@ -1,0 +1,187 @@
+Base a574bd0, uncommitted
+diff --git a/crates/sekisho-store/src/mcp/flows.rs b/crates/sekisho-store/src/mcp/flows.rs
+index 4c7eba8..a4482db 100644
+--- a/crates/sekisho-store/src/mcp/flows.rs
++++ b/crates/sekisho-store/src/mcp/flows.rs
+@@ -88,65 +88,65 @@ impl Store {
+     }
+ 
+     /// The servers never checked at their URL, or due again.
+     pub async fn due_checks(&self, now: OffsetDateTime) -> Result<Vec<RemoteServer>> {
+         let later: Vec<(Uuid, String)> =
+             sqlx::query_as("select entry_id, url from mcp_server_sign_in where next_check_at > $1")
+                 .bind(now)
+                 .fetch_all(&self.pool)
+                 .await?;
+         let mut servers = self.remote_servers().await?;
+         servers.retain(|s| !later.iter().any(|(e, u)| *e == s.entry && *u == s.url));
+         Ok(servers)
+     }
+ 
+     /// Records a check and when the next is due: after 1, 5 and then every
+-    /// 30 minutes while unknown, else daily. A server that has challenged
+-    /// stays `oauth`.
++    /// 30 minutes while it can't be used (a failed DNS lookup may be over
++    /// soon), else daily. A server that has challenged stays `oauth`.
+     pub async fn record_check(
+         &self,
+         entry: Uuid,
+         url: &str,
+         state: &ServerState,
+         now: OffsetDateTime,
+     ) -> Result<()> {
+         let challenged: Option<bool> = sqlx::query_scalar(
+             "select challenged from mcp_server_sign_in where entry_id = $1 and url = $2",
+         )
+         .bind(entry)
+         .bind(url)
+         .fetch_optional(&self.pool)
+         .await?;
+         let state = if challenged == Some(true) {
+             &ServerState::OAuth
+         } else {
+             state
+         };
+         self.record_server_state(entry, url, state).await?;
+-        let unknown = *state == ServerState::Unknown;
++        let retry = matches!(state, ServerState::Unknown | ServerState::Unsupported(_));
+         sqlx::query(
+             "update mcp_server_sign_in set \
+              failures = case when $3 then least(failures + 1, 3) else 0 end, \
+              next_check_at = $4::timestamptz + case when not $3 then interval '1 day' \
+                  when failures = 0 then interval '1 minute' \
+                  when failures = 1 then interval '5 minutes' \
+                  else interval '30 minutes' end \
+              where entry_id = $1 and url = $2",
+         )
+         .bind(entry)
+         .bind(url)
+-        .bind(unknown)
++        .bind(retry)
+         .bind(now)
+         .execute(&self.pool)
+         .await?;
+         Ok(())
+     }
+ 
+     /// A real call was challenged, and the server's metadata is good.
+     pub async fn record_challenge(&self, entry: Uuid, url: &str) -> Result<()> {
+         self.record_server_state(entry, url, &ServerState::OAuth)
+             .await?;
+         sqlx::query(
+             "update mcp_server_sign_in set challenged = true where entry_id = $1 and url = $2",
+         )
+         .bind(entry)
+         .bind(url)
+diff --git a/crates/sekisho-store/tests/mcp.rs b/crates/sekisho-store/tests/mcp.rs
+index b05e53a..5f261e3 100644
+--- a/crates/sekisho-store/tests/mcp.rs
++++ b/crates/sekisho-store/tests/mcp.rs
+@@ -1142,43 +1142,48 @@ async fn checks_are_retried_and_a_real_challenge_stays() {
+     catalog(&t, &sb, "acme", vec![auto]).await;
+     let found = t.remote_servers().await.unwrap().remove(0);
+     assert!(!found.allow_private);
+     assert_eq!(found.url, url_of("a"));
+     let env = environment(&t, "dev", vec![uses("a", None)]).await;
+     let sign_in = || async {
+         t.env_servers(&[env]).await.unwrap()[&env].as_ref().unwrap()[0]
+             .sign_in
+             .clone()
+     };
+     let due = |after: Duration| {
+         let t = &t;
+         async move { !t.due_checks(now() + after).await.unwrap().is_empty() }
+     };
+     assert!(due(Duration::ZERO).await);
+-    for minutes in [1, 5, 30, 30] {
+-        t.record_check(found.entry, &found.url, &ServerState::Unknown, now())
++    // A host that doesn't resolve may be back soon, so it waits no longer than
++    // an unclear answer. A known answer ends the count, so each starts anew.
++    let unresolved = ServerState::Unsupported("its host doesn't resolve".into());
++    for state in [ServerState::Unknown, unresolved] {
++        for minutes in [1, 5, 30, 30] {
++            t.record_check(found.entry, &found.url, &state, now())
++                .await
++                .unwrap();
++            assert!(!due(Duration::minutes(minutes) - Duration::seconds(5)).await);
++            assert!(due(Duration::minutes(minutes) + Duration::seconds(5)).await);
++        }
++        t.record_check(found.entry, &found.url, &ServerState::None, now())
+             .await
+             .unwrap();
+-        assert!(!due(Duration::minutes(minutes) - Duration::seconds(5)).await);
+-        assert!(due(Duration::minutes(minutes) + Duration::seconds(5)).await);
++        assert_eq!(sign_in().await, ServerSignIn::None);
++        assert!(!due(Duration::hours(23)).await);
++        assert!(due(Duration::hours(25)).await);
+     }
+-    t.record_check(found.entry, &found.url, &ServerState::None, now())
+-        .await
+-        .unwrap();
+-    assert_eq!(sign_in().await, ServerSignIn::None);
+-    assert!(!due(Duration::hours(23)).await);
+-    assert!(due(Duration::hours(25)).await);
+     t.record_challenge(found.entry, &found.url).await.unwrap();
+     t.record_check(found.entry, &found.url, &ServerState::None, now())
+         .await
+         .unwrap();
+     assert_eq!(sign_in().await, ServerSignIn::OAuth);
+ }
+ 
+ #[tokio::test]
+ async fn a_connect_sign_in_waits_for_dex() {
+     let (t, sb) = common::store().await;
+     let request = sekisho_store::NewAuthRequest {
+         client_id: "connect".into(),
+         flow: sekisho_store::AuthFlow::Connect {
+             link: [9; 32],
+             consent: Some("c1".into()),
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 88d0c93..bd372f1 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -543,38 +543,38 @@ The issuer is an `https://` URL without a user name, password, query or
+ fragment (400 otherwise), kept exactly as you type it, since it is compared as
+ text with the one the server names. The secret is never returned. If the
+ server later names another issuer, sign-ins are refused until an admin sets
+ the client again, so a secret never goes to an authorization server it wasn't
+ registered with. `DELETE` on the same path removes it.
+ 
+ ### How Sekisho knows a server signs people in
+ 
+ An entry's `sign_in: oauth` or `sign_in: none` settles it, and so does a
+ scope cap or a required pre-registered client. Otherwise Sekisho asks the
+ server without a credential (`server/discover` or `initialize`, then
+ `tools/list`):
+ 
+ - it answers: no sign-in;
+ - it refuses with 401 and publishes usable OAuth metadata: sign-in;
+-- it answers anything else, or nothing: unknown, and asked again after 1, 5
+-  and then every 30 minutes;
++- it answers anything else, or nothing: unknown;
+ - its host doesn't resolve, or is at an address its source doesn't allow, or
+-  is Sekisho's own: left out of the tools, and asked again a day later.
++  is Sekisho's own: it can't be used, and Sekisho sends it nothing.
+ 
+-A known answer is checked again daily. Sekisho looks for servers to ask
+-every 30 seconds, so a new entry stays out of an environment's tools for up
+-to that long. Servers are asked at the addresses
++In the last two cases the server is left out of the tools, and checked again
++after 1, 5 and then every 30 minutes. A known answer is checked again daily.
++Sekisho looks for servers to ask every 30 seconds, so a new entry stays out of
++an environment's tools for up to that long. Servers are asked at the addresses
+ their source allows (private networks only with
+ [`allow_private_network`](catalogs.md#sources); [which addresses are
+ private](running.md#private-and-refused-addresses)), never at Sekisho's own.
+ 
+ A server that lists its tools to anyone but refuses a call is found out by
+ its first refusal: when its 401 names usable OAuth metadata, sign-in is
+ turned on for it, and the person who was refused gets a link (see below).
+ A challenge Sekisho can't read cleanly (a parameter given twice, a quote
+ that never ends, scopes that aren't scope names, more than 8 KiB) is not
+ believed at all.
+ 
+ ## Sekisho's own tools
+ 
+ Sekisho's own server sits beside the environment's servers on the same
+ endpoint. The gateway gives its tools the prefix `sekisho_`, as it does

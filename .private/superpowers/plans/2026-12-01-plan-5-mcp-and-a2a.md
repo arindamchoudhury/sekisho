@@ -1156,7 +1156,9 @@ Rules:
   refuse `tools/list`. The session it opens is ended. A 401 at any step
   with usable metadata is `OAuth`. If all succeed, it is `None`. Anything
   else stays `Unknown` and is tried again after 1, 5 and then every 30
-  minutes. Servers are checked again daily.
+  minutes. Servers are checked again daily. (Amended 2026-12-31, the owner:
+  an `Unsupported` server is tried again after 1, 5 and then every 30 minutes
+  too. Only a known answer waits a day.)
 - **A real challenge outweighs every probe.** Obot found that no check in
   advance is reliable, because some servers refuse only the call itself.
   When the stream hook sees a 401 from a `None` server (Task 12), its
@@ -1171,7 +1173,8 @@ Rules:
   Sekisho's own addresses (`is_own_address`) is `Unsupported`. A change notifies
   `McpServers`. `Unknown` and `Unsupported`
   servers aren't served. Each probe checks the server's address with its
-  source's `allow_private_network`; one that fails becomes `Unsupported`.
+  source's `allow_private_network`; one that fails becomes `Unsupported`
+  (and is tried again as above, since 2026-12-31).
   agentgateway makes the calls themselves, so as for providers this
   isn't checked on every call, and plan 8's egress rules are the backstop.
 - **Sekisho's client at a server (D260):** the admin's, else CIMD when

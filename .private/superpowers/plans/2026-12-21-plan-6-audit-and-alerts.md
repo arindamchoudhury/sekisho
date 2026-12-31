@@ -3247,7 +3247,9 @@ others and a judge (1 Important, 10 Minor, fixed). The code review changed the
 64:ff9b:1::/48 rule and added three metadata addresses (above). Windows:
 `sekisho-store`, `-outbound`, `-mcp` and `-server` 860 passed. Follow-up, not
 part of it: an MCP server marked `Unsupported` at its daily check, by a failed
-DNS lookup too, is asked again only after a day.
+DNS lookup too, is asked again only after a day. Done 2026-12-31 (F1, the
+owner's times): it is asked again after 1, 5 and then every 30 minutes, as when
+the answer is unknown.
 
 #### Part B: the webhooks
 

@@ -1714,3 +1714,8 @@ needed.
   mounted read-only. The first run, image build included, took 176 s and the
   second 15 s; all 7 groups (11 tests) passed in both. With an unreachable
   database it named the failing group and exited 2. The volumes hold 2.6 GB.
+- **Follow-up F1 (2026-12-31, `c730ff7`):** an MCP server whose check ended
+  in `Unsupported`, a failed name lookup included, is asked again after 1 and
+  5 minutes, then every 30 (the owner's times), not a day later. Three
+  reviewers and a judge: 6 Minor, 4 fixed, 2 left with the other open items in
+  plan 6's ledger. `sekisho-store` and `sekisho-mcp`: 617 passed on Windows.

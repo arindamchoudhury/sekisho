@@ -1680,7 +1680,11 @@ migrations **(our call** on the libraries).
       secret. A sign-in that finishes late can't remove newer access.
     - **Sekisho finds out which servers need sign-in (D261)** by asking
       each applied one, without a credential, to start and to list its
-      tools, and again daily. No check in advance is reliable, as Obot
+      tools, and again daily. A server whose answer is unclear, whose
+      host doesn't resolve or whose address isn't allowed is asked again
+      after 1, 5 and then every 30 minutes **(decided, 2026-12-31)**, so a
+      short DNS failure doesn't take its tools away for a day. No check in
+      advance is reliable, as Obot
       found, since some servers refuse only a call. So a real challenge
       with valid metadata turns sign-in on, and later checks don't turn
       it off. An entry can decide it with `sign_in: auto`, `oauth` or
@@ -4813,6 +4817,9 @@ real install yet:
   security notices (the owner, 2026-12-29; D390, section 10).
 - One Docker command runs `make unix` on a machine that isn't Linux; full
   runs stay on GitHub Actions (the owner, 2026-12-31; D395, section 10).
+- An MCP server that can't be used, a failed DNS lookup included, is checked
+  again after 1, 5 and then every 30 minutes, not a day later (the owner,
+  2026-12-31; amends D261, section 9.7).
 - A model request may name a second model when the caller may use that one
   too; a field that names none is refused. Its tokens may be charged at the
   wrong price until spend is changed (the owner, 2026-12-29; D393, section
