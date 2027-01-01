@@ -47,7 +47,6 @@ history entries there, never here, and update "Current state" below in place.
   PostgreSQL 18.
 - **Open items are GitHub issues** on the Sekisho repository (the user,
   2027-01-01): `gh issue list`. Add new ones there, not here or in a ledger.
-  Due soon: the zbus and zvariant update, between 2027-01-12 and 17.
 - **Worth knowing, not open work:**
   - Deleting a connector isn't retried by Sekisho: after a 5xx an admin
     deletes it again (our call, 2026-12-26: ending access by itself whenever

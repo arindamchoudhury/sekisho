@@ -1755,3 +1755,11 @@ needed.
   Three reviewers and a judge: 2 Important (missing tests), the rest Minor;
   all fixed but a few missing tests (for #47) and the rarer cases in
   `.superpowers/sdd/sign-in-race/issue-drafts.md` (posted as issue #87).
+- **zbus 5.19.3 before it was 14 days old (2027-01-01, the owner, this once):**
+  GitHub run 53138653812 failed on RUSTSEC-2026-0752, a deadlock in D-Bus
+  services, published the day before. The CLI is only a D-Bus client, so it
+  wasn't affected. zbus and zbus_macros 5.19.3, zvariant 5.15.3 and
+  zvariant_utils 4.2.2, all published 2026-12-31, also fix 0724, 0740 and
+  0741, so `deny.toml` has no exceptions left (issue #60). Cargo's age rule was
+  overridden for that one command; the setting is unchanged. The crates'
+  changes were scanned first: no build script, no new dependency.
