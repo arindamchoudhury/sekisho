@@ -1,7 +1,8 @@
-//! The daily check at Dex for people who own active environment keys.
+//! The daily check at Dex for people with active environment keys: their own,
+//! or an agent's that they made.
 //!
 //! Keys never refresh, so without it a person the identity provider dropped
-//! would keep working keys. Each sweep claims the owners due a check (one
+//! would keep working keys. Each sweep claims the people due a check (one
 //! replica gets each), then re-checks them one at a time.
 
 use sekisho_store::Result;
@@ -12,13 +13,13 @@ use uuid::Uuid;
 use crate::AuthState;
 use crate::revalidate::{Revalidation, revalidate};
 
-/// How many owners one sweep claims at most.
+/// How many people one sweep claims at most.
 pub const SWEEP_LIMIT: i64 = 100;
 
 /// What one sweep did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SweepReport {
-    /// Owners claimed for a check.
+    /// People claimed for a check.
     pub claimed: usize,
     /// Dex confirmed them.
     pub passed: usize,
@@ -34,7 +35,7 @@ pub struct SweepReport {
     pub released: usize,
 }
 
-/// Claims the key owners due a check at `now` and re-checks each at Dex.
+/// Claims the key owners and makers due a check at `now` and re-checks each at Dex.
 pub async fn check_key_owners(state: &AuthState, now: OffsetDateTime) -> Result<SweepReport> {
     let claimed = state.store.claim_idp_checks(now, SWEEP_LIMIT).await?;
     let mut report = SweepReport {
@@ -58,7 +59,7 @@ pub async fn check_key_owners(state: &AuthState, now: OffsetDateTime) -> Result<
         }
     }
     if report.claimed > 0 {
-        info!(?report, "checked key owners at Dex");
+        info!(?report, "checked key owners and makers at Dex");
     }
     Ok(report)
 }

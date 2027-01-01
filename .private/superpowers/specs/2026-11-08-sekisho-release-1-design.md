@@ -481,7 +481,8 @@ migrations **(our call** on the libraries).
     Dex's `absoluteLifetime` and `validIfNotUsedFor` stay unset, which is no
     limit: Dex counts from the last sign-in, and the daily check of key
     owners uses the same Dex token, so a value there would also make their
-    keys invalid and delete their connected accounts. A refresh token presented
+    keys, and the agents' keys they made, invalid and delete their connected
+    accounts. A refresh token presented
     again after its rotation ends the session, unless it comes within 10 s
     (two processes refreshing at once), when it is only refused. A reused
     code ends the session it issued (RFC 6749 section 4.1.2), even one still
@@ -541,8 +542,9 @@ migrations **(our call** on the libraries).
   - Environment keys never refresh, so a person the identity provider
     dropped would keep working keys. A **daily check at Dex** replays the
     Dex refresh token of every user who owns an active environment key, as
-    ACH's sweep does; a refusal ends their sessions and makes their keys
-    `invalid` (section 9.5) until they sign in again. Every connector
+    ACH's sweep does, or who made an agent's key that is still active (D336);
+    a refusal ends their sessions and makes their keys, and the agents' keys
+    they made, `invalid` (section 9.5) until they sign in again. Every connector
     Sekisho offers asks the identity provider again at a refresh (SAML's
     couldn't, which is why release 1 has none). Deleting a connector treats
     the people who signed in through it as refused there: their sessions end
@@ -5273,7 +5275,8 @@ real install yet:
     session, except within 10 s;
   - one Dex refresh token per user, shared by their sessions and replayed
     under a lock on a task the client can't cancel;
-  - a daily check at Dex of every owner of an active environment key
+  - a daily check at Dex of every owner of an active environment key, and
+    everyone who made an agent's
     (with Dex v2.46.1 it sees only dead Dex tokens; decided, above);
   - Dex's `sessions_enabled` stays off, so only `api_connectors_crud` is
     on; Sekisho registers itself as a client of Dex through its gRPC API;

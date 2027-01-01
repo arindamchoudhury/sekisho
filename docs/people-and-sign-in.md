@@ -84,10 +84,10 @@ doesn't touch environment keys or connected accounts, so CI should use a
 **Leave Dex's `expiry.refreshTokens.absoluteLifetime` and `validIfNotUsedFor`
 unset.** Unset means no limit, and Sekisho ends sessions itself. If you must
 set `absoluteLifetime`, it is also how often everyone who owns an environment
-key has to sign in: when it runs out, the daily check ends their sessions,
-removes their connected accounts, and makes their keys, and the agent keys
-they made, invalid until they sign in again. Make it at least a day longer
-than the session lifetime.
+key, or made an agent's, has to sign in: when it runs out, the daily check
+ends their sessions, removes their connected accounts, and makes their keys,
+and the agent keys they made, invalid until they sign in again. Make it at
+least a day longer than the session lifetime.
 
 ### A token for one MCP endpoint
 
@@ -168,10 +168,11 @@ Ending the session ends the token within seconds, on every request.
 
 Each refresh asks the identity provider again, through Dex. Keys never
 refresh, so once a day Sekisho also asks again for each person who owns an
-active environment key. Dex v2.46.1 reports a provider's refusal as a
-failure of its own, which Sekisho treats as Dex being unavailable rather
-than ending sessions, so **remove someone who leaves by
-[offboarding](#offboarding) them in Sekisho**.
+active environment key, or made an [agent's
+key](environments-and-keys.md#keys-an-agent-owns) that is still active. Dex
+v2.46.1 reports a provider's refusal as a failure of its own, which Sekisho
+treats as Dex being unavailable rather than ending sessions, so **remove
+someone who leaves by [offboarding](#offboarding) them in Sekisho**.
 
 Dex keeps one sign-in per person and replaces it at each new one. When that
 sign-in is no longer valid at Dex (revoked or expired, for example), the

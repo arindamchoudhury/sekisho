@@ -1782,3 +1782,7 @@ needed.
   setting, off by default, to refuse with a 503 once the copy is too old, its
   age in the log, and an alert after Task 15. The metric (#92) and readiness
   (#91) wait. Recorded only; no code yet.
+- **Issues #67, #74 and #64 (2027-01-01):** each confirmed by a failing test,
+  one commit each; three reviewers and a judge found nothing Critical or
+  Important in them, and the upheld Minors are fixed. #67: the daily check
+  also takes the makers of active agent keys.

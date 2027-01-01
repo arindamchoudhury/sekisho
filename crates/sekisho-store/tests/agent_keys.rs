@@ -9,6 +9,7 @@ use sekisho_core::agents::{AccessGrant, AgentLevel, Subject};
 use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::{EnvKeyId, KeyState, parse_token, verify_secret};
 use sekisho_core::names::{AgentName, EnvName, GroupName};
+use sekisho_core::secret_box::SecretBox;
 use sekisho_store::{Agent, ChangeKind, EnvironmentSpec, FieldError, Store, StoreError};
 use sekisho_testkit::TestStore;
 use sekisho_testkit::audit::{of, rows};
@@ -40,6 +41,7 @@ fn fields(err: StoreError) -> Vec<String> {
 
 struct World {
     store: TestStore,
+    sb: SecretBox,
     /// A person who can use `team`.
     ada: Uuid,
     /// Another, who can too.
@@ -67,7 +69,7 @@ async fn environment(store: &Store, name: &str, groups: &[&str], by: Uuid) -> En
 }
 
 async fn world() -> World {
-    let (store, _sb) = common::store().await;
+    let (store, sb) = common::store().await;
     let ada = common::person(&store, "ada@example.com", &["eng"]).await;
     let bob = common::person(&store, "bob@example.com", &["eng"]).await;
     let agent = store
@@ -86,6 +88,7 @@ async fn world() -> World {
     let team = environment(&store, "team", &["github/eng", "bots"], ada).await;
     World {
         store,
+        sb,
         ada,
         bob,
         agent,
@@ -724,4 +727,58 @@ async fn making_rotating_and_revoking_agent_keys_are_announced_and_recorded() {
     for row in rows(pool).await {
         assert!(!row.text.contains(&secret), "{row:?}");
     }
+}
+
+/// An agent key stops when its maker loses access, so the daily check at the
+/// identity provider asks about the maker too, who may own no key (#67).
+#[tokio::test]
+async fn whoever_made_an_active_agent_key_is_checked_daily() {
+    let w = world().await;
+    for who in [w.ada, w.bob] {
+        w.store
+            .save_dex_token(
+                &w.sb,
+                who,
+                "dex-token",
+                None,
+                now(),
+                &AuditContext::system(),
+            )
+            .await
+            .unwrap();
+    }
+    let claimed = async |at| w.store.claim_idp_checks(at, 10).await.unwrap();
+    let t = now();
+    assert!(claimed(t).await.is_empty(), "nobody has a key yet");
+
+    // Ada made the agent's only key and owns none. Bob made none.
+    let (key, _) = w.key(w.ada, "ci").await;
+    assert_eq!(claimed(t).await, [w.ada]);
+    assert!(claimed(t + Duration::hours(1)).await.is_empty());
+    let next_day = t + Duration::hours(25);
+    assert_eq!(claimed(next_day).await, [w.ada]);
+
+    // The key lasts 30 days: past that there is nothing to stop.
+    assert!(claimed(t + Duration::days(31)).await.is_empty());
+
+    let third_day = next_day + Duration::hours(25);
+    w.store
+        .set_suspended(&key.id, true, &AuditContext::system())
+        .await
+        .unwrap();
+    assert!(claimed(third_day).await.is_empty(), "suspended");
+    w.store
+        .set_suspended(&key.id, false, &AuditContext::system())
+        .await
+        .unwrap();
+    assert_eq!(claimed(third_day).await, [w.ada]);
+
+    w.store
+        .revoke_key(&key.id, &AuditContext::system())
+        .await
+        .unwrap();
+    assert!(
+        claimed(third_day + Duration::hours(25)).await.is_empty(),
+        "revoked"
+    );
 }

@@ -1,6 +1,6 @@
 //! Shared server state, the HTTP router, the gateway config publisher, and
 //! sign-in's background work: registering with Dex, rotating signing keys
-//! and the daily check of key owners at Dex.
+//! and the daily check of key owners and makers at Dex.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -573,11 +573,11 @@ pub fn start_tool_probes(state: &AppState, tick: Duration) -> JoinHandle<()> {
 
 /// How often the signing key's age is checked (it rotates every 30 days).
 pub const KEY_ROTATION_CHECK: Duration = Duration::from_secs(60 * 60);
-/// How often key owners due their daily check are checked at Dex.
+/// How often key owners and makers due their daily check are checked at Dex.
 pub const IDP_SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// Rotates the signing key when it is due, every `rotation_check`, and
-/// checks key owners at Dex every `sweep_every`.
+/// checks key owners and makers at Dex every `sweep_every`.
 pub fn start_sign_in_upkeep(
     state: &AppState,
     rotation_check: Duration,
@@ -615,7 +615,7 @@ pub fn start_sign_in_upkeep(
                 _ = sweep.tick() => {
                     let swept = sekisho_auth::sweep::check_key_owners(state.auth(), OffsetDateTime::now_utc()).await;
                     if let Err(error) = swept {
-                        tracing::error!(%error, "checking key owners at Dex failed");
+                        tracing::error!(%error, "checking key owners and makers at Dex failed");
                     }
                 }
             }

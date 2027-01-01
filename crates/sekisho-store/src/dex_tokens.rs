@@ -1,5 +1,6 @@
 //! Each user's one Dex refresh token, sealed, and the daily check that
-//! replays it for people who own active environment keys.
+//! replays it for people with active environment keys: their own, or an agent's
+//! that they made.
 //!
 //! Lock order everywhere: a session row before the user's Dex token row.
 
@@ -23,7 +24,8 @@ use crate::{Result, Store, StoreError, audit};
 /// stopped.
 pub const DEX_EXCHANGE_LIMIT: StdDuration = StdDuration::from_secs(15);
 
-/// How often each owner of an active environment key is checked at Dex.
+/// How often each person with an active environment key, their own or an
+/// agent's they made, is checked at Dex.
 pub const IDP_CHECK_EVERY: Duration = Duration::hours(24);
 
 fn open(secret_box: &SecretBox, sealed: &[u8]) -> Result<String> {
@@ -273,7 +275,8 @@ impl Store {
     }
 
     /// Claims up to `limit` users due for the daily check at Dex: enabled,
-    /// with an active, unexpired environment key and a Dex token, and not
+    /// with a Dex token and an active, unexpired environment key that they own
+    /// or made for an agent (it stops when its maker loses access), and not
     /// checked within [`IDP_CHECK_EVERY`]. Claimed users are marked checked
     /// at `now`; concurrent sweeps claim different users.
     pub async fn claim_idp_checks(&self, now: OffsetDateTime, limit: i64) -> Result<Vec<Uuid>> {
@@ -283,7 +286,8 @@ impl Store {
                where u.disabled_at is null \
                  and (u.idp_checked_at is null or u.idp_checked_at <= $2) \
                  and exists (select 1 from dex_tokens t where t.user_id = u.id) \
-                 and exists (select 1 from env_keys k where k.owner_id = u.id \
+                 and exists (select 1 from env_keys k \
+                             where (k.owner_id = u.id or k.created_by = u.id) \
                              and k.revoked_at is null and not k.suspended \
                              and (k.expires_at is null or k.expires_at > $1)) \
                order by u.idp_checked_at nulls first, u.id \
