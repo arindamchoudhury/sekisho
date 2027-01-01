@@ -265,7 +265,7 @@ e2e:
 	@$(LIB)
 	step 'End-to-end stack'
 	stack_start
-	# The scale test leaves 300 environments behind, which slows every later
+	# The scale test leaves 100 environments behind, which slows every later
 	# config load, so it runs once, after the rest.
 	step "End-to-end suite (log: $(LOGS)/e2e.log)"
 	tests e2e '' cargo test -p sekisho-e2e --locked --no-fail-fast -- \

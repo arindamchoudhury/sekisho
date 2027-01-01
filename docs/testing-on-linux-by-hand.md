@@ -205,8 +205,8 @@ takes about two hours: `tests/tool_mcp.rs` (99 tests) about 70 minutes,
 `tests/delivery.rs` about 7 minutes, and the Git mode test alone waits up to
 150 s for a merged change.
 
-The scale test runs once, last, because it leaves 300 environments in the
-stack. With them, each agentgateway config load takes about half a second,
+The scale test runs once, last, because it leaves 100 environments in the
+stack. With them, each agentgateway config load takes longer, and can take
 longer than the other tests wait for a new environment, so tests run after
 it can get 404.
 
@@ -263,7 +263,7 @@ Linux is proven when every check passes.
 | `docker compose up --wait` fails on a port | Something else holds 18080, 3000, 3001, 5556 or 18000 | Stop it, or run on another machine |
 | End-to-end tests refuse every environment save with 409 "kept in Git" | A stopped Git mode test left Git mode on | `docker compose -f e2e/docker-compose.yml down -v`, then `up` again |
 | Every end-to-end test fails at once with `Connection refused` on 127.0.0.1:18080 | The stack isn't up | Run the `up -d --wait` line first and check `ps` |
-| End-to-end tests get 404 where they expect 200, soon after creating an environment | The scale test ran earlier on this stack, and its 300 environments slow every config load | `down -v`, `up` again, and run the scale test only last |
+| End-to-end tests get 404 where they expect 200, soon after creating an environment | The scale test ran earlier on this stack, and its 100 environments slow every config load | `down -v`, `up` again, and run the scale test only last |
 | Docker problems on WSL 2 (no `/var/run/docker.sock`, `exec format error`) | Docker Desktop's setup for WSL | See [Testing on WSL 2](testing-on-wsl.md#troubleshooting) |
 | Builds or containers get killed | Out of memory | Use 8 GB or more; build with `cargo build -j 2`; don't run two stacks at once |
 

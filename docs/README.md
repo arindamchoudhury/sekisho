@@ -36,8 +36,8 @@ has a check to run by hand with GitHub's. Also not tried: a person's real
 browser at the consent and connect pages; MCP 2026-07-28 and MCP tasks with
 any of the eight tools (none of them speaks 2026-07-28; the tasks were
 tried with a test client, and by hand with Claude Code's terminal app); and
-3,000 environments with servers and agents in each (300 were, and 3,000
-with models only).
+1,000 environments with servers and agents in each (300 were, and 3,000
+with models only); Sekisho is designed for 100.
 [Agents](agents.md) and [narrower keys](environments-and-keys.md#narrower-keys)
 are proven end to end against the gateway: who may Run and Call an agent, an
 agent's key following its creator through a group and offboarding, an agent

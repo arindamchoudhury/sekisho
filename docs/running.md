@@ -347,7 +347,8 @@ until the next change: run the build named above.
 Measured with the end-to-end stack in Docker Desktop, with five models per
 environment. Each environment's model entries and MCP routes make the config
 about 3.8 KB larger, and agentgateway's reload takes longer as it grows. The
-design target is a change live within 5 s:
+design target is a change live within 5 s, for an install of 100
+environments; the larger sizes here show where it stops holding:
 
 | Environments | Config | One change live after | Last of a burst of that many | Added median latency |
 |---|---|---|---|---|

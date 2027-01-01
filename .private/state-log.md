@@ -1796,3 +1796,6 @@ needed.
   old M2 patch wasn't used (see plan 1's note). Three reviewers and a judge: 1
   Important (the pause after three refusals was skipped while changes kept
   coming), 8 Minor, all fixed; approved.
+- **Scale sizes (2027-01-01, D401):** the owner set 100 environments as the
+  size to design for and 1,000 as only a stress check. The scale test adds 100
+  instead of 300; not run at that size yet.

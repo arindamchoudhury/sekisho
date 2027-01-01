@@ -4,8 +4,9 @@
 //! and an agent. It then holds 1,000 idle MCP streams open, each sent a
 //! keep-alive every second through Sekisho's stream hook.
 //!
-//! It leaves 300 environments behind, which make each later config load take
-//! longer than `wait_route` waits, so run it last; `make e2e` leaves it out
+//! It adds 100 environments, the size Sekisho is designed for (D401). They
+//! stay behind and slow each later config load, which can then take longer
+//! than `wait_route` waits, so run it last; `make e2e` leaves it out
 //! of both runs of the suite and runs it once after them. It needs more than
 //! 1,000 open files:
 //!
@@ -30,7 +31,8 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep};
 use url::Url;
 
-const MORE_ENVIRONMENTS: usize = 300;
+/// The size Sekisho is designed for (D401).
+const MORE_ENVIRONMENTS: usize = 100;
 /// [`MODEL`] first: the route without hooks serves the models of one
 /// environment only, and that one is sure to be among them.
 const MODELS: [&str; 5] = [

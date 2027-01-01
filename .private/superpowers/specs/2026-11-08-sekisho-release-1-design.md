@@ -64,6 +64,14 @@ Measurable targets:
 | Latency Sekisho's hooks add per request (median) | under 5 ms |
 | Spend recorded per request | equal to agentgateway's catalog price |
 
+**Sekisho is designed for 100 environments (decided, 2027-01-01, D401).** The
+targets above must hold at that size, with servers and agents in each
+environment, and the scale test adds that many. 1,000 environments is only a
+stress check, run now and then to see what breaks first: missing a target
+there is worth knowing, but isn't a defect and doesn't by itself justify
+work. The measurements at 300, 1,500 and 3,000 environments in this document
+were made before this decision and stay as a record.
+
 ## 3. Constraints (decided)
 
 - **Rust** for Sekisho's server and CLI.
@@ -5003,6 +5011,8 @@ real install yet:
   setting, off by default, with the copy's age in the log and an alert; the
   metric and readiness wait (the owner, 2027-01-01; D399, section 9.5). Its
   details are our call.
+- Sekisho is designed for 100 environments; 1,000 is only a stress check (the
+  owner, 2027-01-01; D401, section 2).
 
 **Our calls, open to change:**
 

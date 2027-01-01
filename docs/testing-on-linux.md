@@ -110,8 +110,8 @@ in `e2e-stack.log`. On GitHub, an end-to-end run that fails or takes too long
 keeps these logs for 14 days as files on the run's page. `make help` lists the
 targets.
 
-The scale test leaves 300 environments in the stack, which makes every
-later config load take about half a second, so `make e2e` leaves it out of
+The scale test leaves 100 environments in the stack, which slows every
+later config load, so `make e2e` leaves it out of
 the suite's run and runs it once at the end.
 
 To look around the end-to-end stack after the suite, keep it running with
@@ -195,7 +195,7 @@ The other targets don't run this way.
 | A gateway agent timing test fails once (`… not seen within 2s`) | A loaded machine; its windows are 2 to 3 seconds | Run `cargo test -p sekisho-gateway --test agent` alone; it is a bug only if it fails there too |
 | `docker compose up --wait` fails on a port | Something else holds 18080, 3000, 3001, 5556 or 18000 | Stop it, or run on another machine |
 | End-to-end tests refuse every environment save with 409 "kept in Git" | A stopped Git mode test left Git mode on | `make e2e-down`, then `make e2e` again |
-| End-to-end tests get 404 where they expect 200, soon after creating an environment | The scale test ran earlier on this stack, and its 300 environments slow every config load | `make e2e-down`, then `make e2e` again; run the scale test only last |
+| End-to-end tests get 404 where they expect 200, soon after creating an environment | The scale test ran earlier on this stack, and its 100 environments slow every config load | `make e2e-down`, then `make e2e` again; run the scale test only last |
 | Docker problems on WSL 2 (no `/var/run/docker.sock`, `exec format error`) | Docker Desktop's setup for WSL | See [Testing on WSL 2](testing-on-wsl.md#troubleshooting) |
 | Builds or containers get killed | Out of memory | Use 8 GB or more; build with `CARGO_BUILD_JOBS=2 make check`; don't run two stacks at once |
 
