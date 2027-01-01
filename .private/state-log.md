@@ -1725,3 +1725,12 @@ needed.
   it comes back once they pass; each failed check logs a warning. Three
   reviewers and a judge: 8 Minor, 7 fixed, 1 left with plan 6's open item (d).
   `sekisho-store` and `sekisho-mcp`: 618 passed on Windows.
+- **Follow-up F1c (2027-01-01, `5bc2e99`):** an MCP server whose entry settles its
+  sign-in was never checked, so one at Sekisho's own address was served. Its
+  host and address are now checked when it is new or its URL changes, daily (the
+  owner's request), and after 1, 5 and then every 30 minutes when refused. A
+  failed lookup changes nothing. Such a server at a private address leaves after
+  the upgrade if its source lacks `allow_private_network`. Three reviewers and a
+  judge: 1 Important, 10 Minor, 9 fixed, 2 left. `sekisho-store`, `sekisho-mcp`
+  and `sekisho-catalog`: 716 passed on Windows. Open items are GitHub issues
+  from this day (the owner).

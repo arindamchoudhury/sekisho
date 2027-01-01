@@ -1688,10 +1688,16 @@ migrations **(our call** on the libraries).
       found, since some servers refuse only a call. So a real challenge
       with valid metadata turns sign-in on, and later checks don't turn
       it off. An entry can decide it with `sign_in: auto`, `oauth` or
-      `none` **(D278)**. That doesn't bring back a server already refused
-      for its host or address: Sekisho checks those again at the same
-      times, and the entry's setting counts once they pass **(our call,
-      2026-12-31)**. A server whose sign-in isn't known yet, or at
+      `none` **(D278)**. Sekisho then doesn't ask the server, but checks
+      its host and address daily **(the owner, 2026-12-31)**, and soon
+      after the entry is new or its URL changes. One at an address that
+      isn't allowed, or at Sekisho's own, is left out and checked again at
+      the same 1, 5 and 30 minutes; the entry's setting counts once it
+      passes. A failed lookup is tried again at those times and changes
+      nothing, since it says nothing about the address and agentgateway
+      resolves the name itself. A new entry is served until its first
+      check, usually for under 30 seconds **(our calls, 2026-12-31 and
+      2027-01-01)**. A server whose sign-in isn't known yet, or at
       one of Sekisho's own addresses, isn't served. A
       server that takes one header of the person's own, such as a
       personal access token, gets it the same way. One that needs several
@@ -4823,6 +4829,9 @@ real install yet:
 - An MCP server that can't be used, a failed DNS lookup included, is checked
   again after 1, 5 and then every 30 minutes, not a day later (the owner,
   2026-12-31; amends D261, section 9.7).
+- An MCP server whose entry settles its sign-in has its host and address
+  checked daily too, so one at Sekisho's own address isn't served (the owner,
+  2026-12-31; amends D261 and D278, section 9.7).
 - A model request may name a second model when the caller may use that one
   too; a field that names none is refused. Its tokens may be charged at the
   wrong price until spend is changed (the owner, 2026-12-29; D393, section
@@ -5440,9 +5449,8 @@ real install yet:
     used and what it speaks (D280); the CLI exchanges its token for an
     endpoint's (D281); MCP requests' `Origin` (D282); clients' addresses
     come only through trusted proxies (D277); an entry's `sign_in`
-    (D278), which counts for a server refused for its host or address
-    only once they pass a later check (2026-12-31; amends D261, section
-    9.7).
+    (D278), which counts while the server's address isn't refused; a
+    failed lookup refuses nothing (2027-01-01; amends D261, section 9.7).
 - Plan 5's review before execution (2026-12-06, sections 9.4, 9.7): the
   token exchange is bound to the server's URL (D292); MCP and A2A routes
   always fail closed, with no cached hook answers or exchanged tokens

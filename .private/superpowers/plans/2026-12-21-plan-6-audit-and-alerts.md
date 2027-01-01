@@ -3251,7 +3251,9 @@ DNS lookup too, is asked again only after a day. Done 2026-12-31 (F1, the
 owner's times): it is asked again after 1, 5 and then every 30 minutes, as when
 the answer is unknown. An entry whose `sign_in` was set after such a
   refusal has its host and address checked at the same times, and comes back
-  once they pass (F1b, 2026-12-31).
+  once they pass (F1b, 2026-12-31). Every entry that settles its sign-in now
+  has its host and address checked daily (F1c, 2027-01-01); for those a failed
+  lookup changes nothing.
 
 #### Part B: the webhooks
 

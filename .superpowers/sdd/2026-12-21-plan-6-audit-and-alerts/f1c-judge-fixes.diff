@@ -1,0 +1,583 @@
+diff --git a/crates/sekisho-mcp/src/flow.rs b/crates/sekisho-mcp/src/flow.rs
+index ac69d5e..98d709a 100644
+--- a/crates/sekisho-mcp/src/flow.rs
++++ b/crates/sekisho-mcp/src/flow.rs
+@@ -145,7 +145,7 @@ async fn begin(
+     let port = authorize.port_or_known_default().unwrap_or(443);
+     sekisho_store::address::resolve_checked(&host.to_owned(), port, server.allow_private)
+         .await
+-        .map_err(ConnectError::Server)?;
++        .map_err(|why| ConnectError::Server(why.to_string()))?;
+ 
+     let (state, verifier, browser) = (random_secret(), random_secret(), random_secret());
+     let redirect = redirect_uri(&s.public_url);
+diff --git a/crates/sekisho-mcp/src/probe.rs b/crates/sekisho-mcp/src/probe.rs
+index 573f5cd..cee4a69 100644
+--- a/crates/sekisho-mcp/src/probe.rs
++++ b/crates/sekisho-mcp/src/probe.rs
+@@ -7,6 +7,7 @@ use sekisho_catalog::model::SignIn;
+ use sekisho_core::audit::{Actor, AuditContext, AuditEvent, Outcome, Target};
+ use sekisho_core::tool_defs::ToolDef;
+ use sekisho_outbound::{Fetched, is_own_address};
++use sekisho_store::address::{AddressError, resolve_checked};
+ use sekisho_store::{ProbeTarget, RemoteServer, ServerState, StoreError};
+ use serde_json::{Value, json};
+ use time::OffsetDateTime;
+@@ -24,31 +25,25 @@ const SESSION: &str = "mcp-session-id";
+ /// and address when its entry settles that.
+ pub async fn check_due(s: &McpState) -> Result<(), StoreError> {
+     for server in s.store.due_checks(OffsetDateTime::now_utc()).await? {
+-        let settled = server.spec.settles_sign_in();
+-        let state = if !settled {
+-            check(s, &server).await
+-        } else {
+-            match reachable(s, &server).await {
+-                Ok(_) => ServerState::Unknown,
+-                Err(why) => ServerState::Unsupported(why),
+-            }
+-        };
+-        let refused = match &state {
+-            ServerState::Unsupported(why) => Some(why.clone()),
+-            _ => None,
+-        };
+-        if let Some(why) = &refused {
++        let failed = |why: &str| {
+             tracing::warn!(server = %server.key.name, source = %server.key.source, reason = %why,
+                 "an MCP server failed the check of its host and address");
+-        }
+-        let now = OffsetDateTime::now_utc();
+-        if settled {
++        };
++        if server.spec.settles_sign_in() {
++            let found = reachable(s, &server).await.map(|_| ());
++            if let Err(why) = &found {
++                failed(&why.to_string());
++            }
+             s.store
+-                .record_address_check(server.entry, &server.url, refused, now)
++                .record_address_check(server.entry, &server.url, found, OffsetDateTime::now_utc())
+                 .await?;
+         } else {
++            let state = check(s, &server).await;
++            if let ServerState::Unsupported(why) = &state {
++                failed(why);
++            }
+             s.store
+-                .record_check(server.entry, &server.url, &state, now)
++                .record_check(server.entry, &server.url, &state, OffsetDateTime::now_utc())
+                 .await?;
+         }
+     }
+@@ -171,7 +166,7 @@ async fn probe_tools(
+ ) -> Result<Vec<ToolDef>, (&'static str, String)> {
+     let url = reachable(s, server)
+         .await
+-        .map_err(|why| ("unreachable", why))?;
++        .map_err(|why| ("unreachable", why.to_string()))?;
+     let headers = fixed_headers(fixed).map_err(|what| {
+         (
+             "invalid_header",
+@@ -206,17 +201,21 @@ pub async fn challenged(s: &McpState, entry: Uuid, header: &str) -> Result<bool,
+ 
+ /// The server's URL, once it is known to be somewhere Sekisho may ask:
+ /// resolvable, allowed and not Sekisho's own. Why not, otherwise.
+-async fn reachable(s: &McpState, server: &RemoteServer) -> Result<Url, String> {
+-    let url = Url::parse(&server.url).map_err(|_| "its URL can't be read".to_owned())?;
++async fn reachable(s: &McpState, server: &RemoteServer) -> Result<Url, AddressError> {
++    let refused = |why: &str| AddressError::Refused(why.to_owned());
++    let own = || refused("it is one of Sekisho's own addresses");
++    let url = Url::parse(&server.url).map_err(|_| refused("its URL can't be read"))?;
+     let (Some(host), Some(port)) = (url.host(), url.port_or_known_default()) else {
+-        return Err("its URL has no host".into());
++        return Err(refused("its URL has no host"));
+     };
+-    let found =
+-        sekisho_store::address::resolve_checked(&host.to_owned(), port, server.allow_private)
+-            .await?;
++    // Sekisho's own names are refused even when they don't resolve.
++    if is_own_address(&url, &[], &s.own) {
++        return Err(own());
++    }
++    let found = resolve_checked(&host.to_owned(), port, server.allow_private).await?;
+     let addresses: Vec<_> = found.iter().map(|a| a.ip()).collect();
+     if is_own_address(&url, &addresses, &s.own) {
+-        return Err("it is one of Sekisho's own addresses".into());
++        return Err(own());
+     }
+     Ok(url)
+ }
+@@ -225,7 +224,7 @@ async fn reachable(s: &McpState, server: &RemoteServer) -> Result<Url, String> {
+ async fn check(s: &McpState, server: &RemoteServer) -> ServerState {
+     let url = match reachable(s, server).await {
+         Ok(url) => url,
+-        Err(why) => return ServerState::Unsupported(why),
++        Err(why) => return ServerState::Unsupported(why.to_string()),
+     };
+     match ask(s, &url, server.allow_private).await {
+         Asked::Open => ServerState::None,
+diff --git a/crates/sekisho-mcp/tests/refresh.rs b/crates/sekisho-mcp/tests/refresh.rs
+index c1cded1..97a5a87 100644
+--- a/crates/sekisho-mcp/tests/refresh.rs
++++ b/crates/sekisho-mcp/tests/refresh.rs
+@@ -250,7 +250,7 @@ async fn checks_tell_open_servers_from_those_that_sign_in() {
+         json!({ "jsonrpc": "2.0", "id": 1, "result": {} }),
+     );
+     let pool = sqlx::PgPool::connect(w.store.database_url()).await.unwrap();
+-    sqlx::query("update mcp_server_sign_in set next_check_at = now()")
++    sqlx::query("update mcp_server_sign_in set next_check_at = now() - interval '1 minute'")
+         .execute(&pool)
+         .await
+         .unwrap();
+@@ -395,27 +395,40 @@ async fn an_entry_that_settles_its_sign_in_has_its_address_checked_daily() {
+     let forced = |s: &mut McpServerSpec| s.sign_in = SignIn::Oauth;
+     let capped = |s: &mut McpServerSpec| s.oauth_scopes = Some(vec!["read".into()]);
+     let client = |s: &mut McpServerSpec| s.static_oauth = true;
++    let quiet = common::Site::start().await;
+     let mut w = world(
+         vec![
+             ("open", "/mcp/open".into(), &closed),
+             ("oauth", "/mcp/b/auth-oauth".into(), &forced),
++            ("quiet", quiet.url("/mcp"), &closed),
+             ("lost", "http://no-such-host.invalid/mcp".into(), &closed),
+             ("metadata", "http://169.254.169.254/mcp".into(), &capped),
+-            ("own", "http://127.0.0.1:9/mcp".into(), &client),
++            ("own", "http://[::ffff:127.0.0.1]:9/mcp".into(), &client),
++            ("named", "http://sekisho.invalid:9/mcp".into(), &closed),
+         ],
+         true,
+     )
+     .await;
+     w.state.own = std::sync::Arc::new(sekisho_outbound::OwnAddresses {
+         urls: Vec::new(),
+-        internal: vec![("127.0.0.1".into(), 9)],
++        internal: vec![("127.0.0.1".into(), 9), ("sekisho.invalid".into(), 9)],
+     });
+-    // Never refused before: the first check rules them out.
++    // Never refused before: the first check rules them out. Sekisho's own are
++    // known by the address, and by the name even if it doesn't resolve.
+     sekisho_mcp::probe::check_due(&w.state).await.unwrap();
+-    for name in ["lost", "metadata", "own"] {
++    for name in ["metadata", "own", "named"] {
+         let found = sign_in(&w, name).await;
+         assert!(matches!(found, ServerSignIn::Unsupported(_)), "{name}");
+     }
++    // A failed lookup says nothing about the address: in, and asked again soon.
++    assert_eq!(sign_in(&w, "lost").await, ServerSignIn::None);
++    let lost = w.key("lost").await.entry;
++    for (seconds, expected) in [(0, false), (90, true)] {
++        let at = time::OffsetDateTime::now_utc() + time::Duration::seconds(seconds);
++        let due = w.store.due_checks(at).await.unwrap();
++        assert_eq!(due.iter().any(|s| s.entry == lost), expected, "{seconds}");
++    }
++    assert_eq!(quiet.hits("/mcp"), 0);
+     let due_after = |hours: i64| {
+         let at = time::OffsetDateTime::now_utc() + time::Duration::hours(hours);
+         w.store.due_checks(at)
+@@ -441,7 +454,7 @@ async fn an_entry_that_settles_its_sign_in_has_its_address_checked_daily() {
+         internal: vec![("127.0.0.1".into(), port)],
+     });
+     let pool = sqlx::PgPool::connect(w.store.database_url()).await.unwrap();
+-    sqlx::query("update mcp_server_sign_in set next_check_at = now()")
++    sqlx::query("update mcp_server_sign_in set next_check_at = now() - interval '1 minute'")
+         .execute(&pool)
+         .await
+         .unwrap();
+@@ -451,3 +464,13 @@ async fn an_entry_that_settles_its_sign_in_has_its_address_checked_daily() {
+         assert!(matches!(found, ServerSignIn::Unsupported(_)), "{name}");
+     }
+ }
++
++#[tokio::test]
++async fn an_entry_that_settles_its_sign_in_needs_its_source_to_allow_a_private_address() {
++    let closed = |s: &mut McpServerSpec| s.sign_in = SignIn::None;
++    let w = world(vec![("open", "/mcp/open".into(), &closed)], false).await;
++    assert_eq!(sign_in(&w, "open").await, ServerSignIn::None);
++    sekisho_mcp::probe::check_due(&w.state).await.unwrap();
++    let found = sign_in(&w, "open").await;
++    assert!(matches!(found, ServerSignIn::Unsupported(_)), "{found:?}");
++}
+diff --git a/crates/sekisho-store/src/address.rs b/crates/sekisho-store/src/address.rs
+index e709a6f..443c871 100644
+--- a/crates/sekisho-store/src/address.rs
++++ b/crates/sekisho-store/src/address.rs
+@@ -136,6 +136,30 @@ pub async fn check_destination(url: &BaseUrl, allow_private: bool) -> Result<(),
+     judge(&addresses, allow_private)
+ }
+ 
++/// Why [`resolve_checked`] answers no address.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum AddressError {
++    /// The lookup failed or found nothing, which doesn't say where the host is.
++    Unresolved,
++    /// Which address can't be used, and why.
++    Refused(String),
++}
++
++impl std::fmt::Display for AddressError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(match self {
++            AddressError::Unresolved => "the host doesn't resolve from the Sekisho server",
++            AddressError::Refused(why) => why,
++        })
++    }
++}
++
++impl From<AddressError> for String {
++    fn from(error: AddressError) -> Self {
++        error.to_string()
++    }
++}
++
+ /// Resolves `host` for a connection Sekisho makes itself (catalog syncs,
+ /// registries, agent cards), and answers every address only if each passes
+ /// [`check_destination`]'s rules. The caller connects to these addresses
+@@ -146,12 +170,12 @@ pub async fn resolve_checked(
+     host: &url::Host,
+     port: u16,
+     allow_private: bool,
+-) -> Result<Vec<SocketAddr>, String> {
++) -> Result<Vec<SocketAddr>, AddressError> {
+     let addresses = lookup(host, port).await;
+     if addresses.is_empty() {
+-        return Err("the host doesn't resolve from the Sekisho server".to_owned());
++        return Err(AddressError::Unresolved);
+     }
+-    judge(&addresses, allow_private)?;
++    judge(&addresses, allow_private).map_err(AddressError::Refused)?;
+     Ok(addresses
+         .into_iter()
+         .map(|ip| SocketAddr::new(as_ipv4_if_mapped(ip), port))
+@@ -419,11 +443,13 @@ mod tests {
+         );
+         let refused = resolve_checked(&v4(127, 0, 0, 1), 8443, false)
+             .await
+-            .unwrap_err();
++            .unwrap_err()
++            .to_string();
+         assert!(refused.contains("needs allow_private_network"), "{refused}");
+         let metadata = resolve_checked(&v4(169, 254, 169, 254), 80, true)
+             .await
+-            .unwrap_err();
++            .unwrap_err()
++            .to_string();
+         assert!(metadata.contains("metadata"), "{metadata}");
+         let mapped = url::Host::Ipv6("::ffff:169.254.169.254".parse().unwrap());
+         assert!(resolve_checked(&mapped, 80, true).await.is_err());
+@@ -439,11 +465,13 @@ mod tests {
+         );
+         let private = resolve_checked(&v6("64:ff9b::10.1.2.3"), 443, false)
+             .await
+-            .unwrap_err();
++            .unwrap_err()
++            .to_string();
+         assert!(private.contains("needs allow_private_network"), "{private}");
+         let metadata = resolve_checked(&v6("64:ff9b::169.254.169.254"), 80, true)
+             .await
+-            .unwrap_err();
++            .unwrap_err()
++            .to_string();
+         assert!(metadata.contains("can't be used"), "{metadata}");
+         // Of all the forms that hold an IPv4 address, only the mapped one
+         // becomes it.
+@@ -465,7 +493,7 @@ mod tests {
+         // even with allow_private_network, unlike a provider's base URL.
+         let nowhere = url::Host::Domain("sekisho-test.invalid".to_owned());
+         let err = resolve_checked(&nowhere, 443, true).await.unwrap_err();
+-        assert!(err.contains("doesn't resolve"), "{err}");
++        assert_eq!(err, AddressError::Unresolved);
+     }
+ 
+     #[test]
+diff --git a/crates/sekisho-store/src/mcp/flows.rs b/crates/sekisho-store/src/mcp/flows.rs
+index 8efd012..407fe31 100644
+--- a/crates/sekisho-store/src/mcp/flows.rs
++++ b/crates/sekisho-store/src/mcp/flows.rs
+@@ -12,6 +12,7 @@ use uuid::Uuid;
+ 
+ use super::connections::open;
+ use super::servers::ServerState;
++use crate::address::AddressError;
+ use crate::catalog::{EntryKey, entry_name, source_name};
+ use crate::error::bad_column;
+ use crate::{CONNECT_LINK_LIFETIME, Result, Store};
+@@ -89,7 +90,8 @@ impl Store {
+ 
+     /// The servers never checked at their URL, or due again. One whose entry
+     /// went back to `auto` after only its address was checked is due at once:
+-    /// `unknown` with no failure counted is left by nothing else.
++    /// `unknown` with no failure counted is left by nothing else. Entries that
++    /// settle their sign-in come first: they are served until they are checked.
+     pub async fn due_checks(&self, now: OffsetDateTime) -> Result<Vec<RemoteServer>> {
+         let later: Vec<(Uuid, String, bool)> = sqlx::query_as(
+             "select entry_id, url, mode = 'unknown' and failures = 0 \
+@@ -104,6 +106,7 @@ impl Store {
+                 *entry == s.entry && *url == s.url && (s.spec.settles_sign_in() || !address_only)
+             })
+         });
++        servers.sort_by_key(|s| !s.spec.settles_sign_in());
+         Ok(servers)
+     }
+ 
+@@ -135,20 +138,37 @@ impl Store {
+     }
+ 
+     /// Records a check of the host and address alone, for an entry that
+-    /// settles its sign-in, and why they were refused if they were. The next
+-    /// is due as in [`Store::record_check`]. A refusal counts even for a
+-    /// server that has challenged: the entry, not the challenge, says how
+-    /// people sign in.
++    /// settles its sign-in. The next is due as in [`Store::record_check`]. A
++    /// refusal counts even for a server that has challenged: the entry, not
++    /// the challenge, says how people sign in. A failed lookup keeps what the
++    /// last check found: in, or out if that was a refusal.
+     pub async fn record_address_check(
+         &self,
+         entry: Uuid,
+         url: &str,
+-        refused: Option<String>,
++        found: Result<(), AddressError>,
+         now: OffsetDateTime,
+     ) -> Result<()> {
+-        let retry = refused.is_some();
+-        let state = refused.map_or(ServerState::Unknown, ServerState::Unsupported);
+-        self.record_server_state(entry, url, &state).await?;
++        let retry = found.is_err();
++        let state = match found {
++            Ok(()) => Some(ServerState::Unknown),
++            Err(AddressError::Refused(why)) => Some(ServerState::Unsupported(why)),
++            Err(AddressError::Unresolved) => None,
++        };
++        if let Some(state) = state {
++            self.record_server_state(entry, url, &state).await?;
++        } else {
++            // A row for the next check's time. `unknown` is what no row means,
++            // so nobody is notified.
++            sqlx::query(
++                "insert into mcp_server_sign_in (entry_id, url, mode) \
++                 values ($1, $2, 'unknown') on conflict do nothing",
++            )
++            .bind(entry)
++            .bind(url)
++            .execute(&self.pool)
++            .await?;
++        }
+         self.schedule_check(entry, url, retry, now).await
+     }
+ 
+diff --git a/crates/sekisho-store/tests/mcp.rs b/crates/sekisho-store/tests/mcp.rs
+index ad9bc0e..83d4cfb 100644
+--- a/crates/sekisho-store/tests/mcp.rs
++++ b/crates/sekisho-store/tests/mcp.rs
+@@ -15,6 +15,7 @@ use sekisho_core::audit::AuditContext;
+ use sekisho_core::names::EnvName;
+ use sekisho_core::secret::Secret;
+ use sekisho_core::secret_box::SecretBox;
++use sekisho_store::address::AddressError;
+ use sekisho_store::{
+     ConnectFlow, ConnectionKey, EntryKey, EnvServer, EnvironmentSpec, FoundEntry, IssuedBy,
+     NewConnection, NewSource, ServerSignIn, ServerState, Store, StoreError, SyncFound, SyncOutcome,
+@@ -1185,28 +1186,60 @@ async fn a_settled_entrys_address_is_checked_daily_and_at_once_when_it_goes_back
+     let settled = server_at("a", &url_of("a"), |s| s.sign_in = SignIn::None);
+     catalog(&t, &sb, "tools", vec![settled]).await;
+     let found = t.remote_servers().await.unwrap().remove(0);
++    let env = environment(&t, "dev", vec![uses("a", None)]).await;
++    let sign_in = || async {
++        t.env_servers(&[env]).await.unwrap()[&env].as_ref().unwrap()[0]
++            .sign_in
++            .clone()
++    };
+     let due = |after: Duration| {
+         let t = &t;
+         async move { !t.due_checks(now() + after).await.unwrap().is_empty() }
+     };
++    let record = |checked: Result<(), AddressError>| {
++        let (t, found) = (&t, &found);
++        async move {
++            t.record_address_check(found.entry, &found.url, checked, now())
++                .await
++                .unwrap();
++        }
++    };
+     assert!(due(Duration::ZERO).await);
+-    let refused = || Some("its host doesn't resolve".to_owned());
+-    for minutes in [1, 5, 30, 30] {
+-        t.record_address_check(found.entry, &found.url, refused(), now())
+-            .await
+-            .unwrap();
+-        assert!(!due(Duration::minutes(minutes) - Duration::seconds(5)).await);
+-        assert!(due(Duration::minutes(minutes) + Duration::seconds(5)).await);
++    let refused = AddressError::Refused("it is Sekisho's own".into());
++    let out = ServerSignIn::Unsupported("it is Sekisho's own".into());
++    // A failed lookup leaves the server in if nothing had refused it, and is
++    // tried again at the same times.
++    for (checked, state) in [
++        (AddressError::Unresolved, ServerSignIn::None),
++        (refused.clone(), out.clone()),
++    ] {
++        for minutes in [1, 5, 30, 30] {
++            record(Err(checked.clone())).await;
++            assert_eq!(sign_in().await, state);
++            assert!(!due(Duration::minutes(minutes) - Duration::seconds(5)).await);
++            assert!(due(Duration::minutes(minutes) + Duration::seconds(5)).await);
++        }
++        record(Ok(())).await;
++        assert_eq!(sign_in().await, ServerSignIn::None);
++        assert!(!due(Duration::hours(23)).await);
++        assert!(due(Duration::hours(25)).await);
+     }
+-    t.record_address_check(found.entry, &found.url, None, now())
+-        .await
+-        .unwrap();
+-    assert!(!due(Duration::hours(23)).await);
+-    assert!(due(Duration::hours(25)).await);
+-
+-    // Its address passed, but nobody asked how it signs people in.
++    // It doesn't bring back one that was refused.
++    record(Err(refused)).await;
++    record(Err(AddressError::Unresolved)).await;
++    assert_eq!(sign_in().await, out);
++
++    // Back at `auto` while its host doesn't resolve, it waits for the retry,
++    // as any `auto` entry does.
++    record(Ok(())).await;
++    record(Err(AddressError::Unresolved)).await;
+     let auto = server_at("a", &url_of("a"), |s| s.sign_in = SignIn::Auto);
+     update(&t, &sb, vec![auto]).await;
++    assert!(!due(Duration::ZERO).await);
++    assert!(due(Duration::seconds(65)).await);
++    // Once its address has passed, it is due at once: nobody has asked how it
++    // signs people in.
++    record(Ok(())).await;
+     assert!(due(Duration::ZERO).await);
+     t.record_check(found.entry, &found.url, &ServerState::Unknown, now())
+         .await
+@@ -1214,6 +1247,30 @@ async fn a_settled_entrys_address_is_checked_daily_and_at_once_when_it_goes_back
+     assert!(!due(Duration::ZERO).await);
+ }
+ 
++#[tokio::test]
++async fn entries_that_settle_their_sign_in_are_checked_first() {
++    let (t, sb) = common::store().await;
++    let pair = |settled: &str| {
++        ["a", "b"].map(|name| {
++            server_at(name, &url_of(name), |s| {
++                s.sign_in = if name == settled {
++                    SignIn::None
++                } else {
++                    SignIn::Auto
++                };
++            })
++        })
++    };
++    catalog(&t, &sb, "tools", pair("a").into()).await;
++    // Whichever entry has the lower ID.
++    for settled in ["a", "b"] {
++        update(&t, &sb, pair(settled).into()).await;
++        let due = t.due_checks(now()).await.unwrap();
++        let names: Vec<_> = due.iter().map(|s| s.key.name.as_str()).collect();
++        assert_eq!((names.len(), names[0]), (2, settled));
++    }
++}
++
+ #[tokio::test]
+ async fn a_connect_sign_in_waits_for_dex() {
+     let (t, sb) = common::store().await;
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 15e99e6..980be99 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -566,19 +566,23 @@ own, when the answer is unknown, and one whose refusal of a call turned sign-in
+ on (below), whatever a later check finds. That one is checked daily.
+ 
+ When the entry settles the sign-in, Sekisho checks only the server's host and
+-address, and sends it nothing: soon after the entry is new or its URL changes,
+-then daily. A server whose host doesn't resolve, or is at an address its source
+-doesn't allow or at Sekisho's own, is left out of the tools and checked again
+-after 1, 5 and then every 30 minutes. It comes back once they pass; editing
+-`sign_in` doesn't bring it back sooner.
++address, soon after the entry is new or its URL changes, then daily. This check
++sends the server nothing ([listing its tools](agents.md#what-an-agent-may-call)
++is separate). A server at an address its source doesn't allow, or at Sekisho's
++own, is left out of the tools and checked again after 1, 5 and then every 30
++minutes. It comes back once its address passes; editing `sign_in` doesn't bring
++it back sooner. A host that doesn't resolve is checked again at the same times,
++and until it does the server stays as it was: in the tools, or out of them if it
++was left out before.
+ 
+ Whenever a server's host or address fails a check, Sekisho logs a warning with
+ the server's name, its source and the reason ([Logs](running.md#logs)).
+ 
+-Sekisho looks for servers to check every 30 seconds, so a new entry stays out of
+-an environment's tools for up to that long, unless it settles the sign-in: then
+-it is in at once, and leaves if the check fails. Servers are asked at the
+-addresses their source allows (private networks only with
++Sekisho looks for servers to check every 30 seconds, so a new entry, or one set
++back to `sign_in: auto`, usually stays out of an environment's tools for up to
++that long. One that settles the sign-in is in at once, and leaves if its address
++is refused. Servers are asked at the addresses their source allows (private
++networks only with
+ [`allow_private_network`](catalogs.md#sources); [which addresses are
+ private](running.md#private-and-refused-addresses)), never at Sekisho's own.
+ 
+diff --git a/docs/running.md b/docs/running.md
+index e787ef1..8f750f0 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -72,9 +72,14 @@ Two things go by other rules:
+ public: those in `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, `fec0::/10`
+ and `64:ff9b:1::/48`, and those at a private IPv4 address inside an IPv6 one.
+ A public name counts too if your network's DNS answers it with such an
+-address, as Istio's DNS proxy (`240.240.0.0/16`) and some VPN clients do. Turn
+-`allow_private_network` on for them **before** the upgrade: the earlier
+-version has the setting, and nothing stops. A host in a "Never" row must move.
++address, as Istio's DNS proxy (`240.240.0.0/16`) and some VPN clients do. Look
++too for remote MCP servers at an address in the table's first three rows if
++their entry [settles the
++sign-in](mcp.md#how-sekisho-knows-a-server-signs-people-in), such as with
++`sign_in: none`: an earlier version didn't check those. Turn
++`allow_private_network` on for the private ones **before** the upgrade: the
++earlier version has the setting, and nothing stops. A host in a "Never" row must
++move, and so must such an MCP server at one of Sekisho's own addresses.
+ 
+ If you turn it on only afterwards:
+ 
+@@ -85,14 +90,14 @@ If you turn it on only afterwards:
+   The first sync after the change puts it right; you can [start
+   one](catalogs.md#syncs).
+ - An MCP server leaves its environments' tools at its next [daily
+-  check](mcp.md#how-sekisho-knows-a-server-signs-people-in), or within about 30
+-  seconds of the upgrade if its entry settles the sign-in and the earlier
+-  version never checked it. It comes back within about half an hour of your
+-  turning the setting on. One kind stays: a server whose entry leaves the
+-  sign-in to Sekisho, and that Sekisho took for open until it refused a
+-  person's call. But until you turn it on nobody can
+-  sign in to it with OAuth, and if its authorization server is at such an
+-  address too, a connected account stops working when its access token ends.
++  check](mcp.md#how-sekisho-knows-a-server-signs-people-in). If its entry
++  settles the sign-in, that is usually within about 30 seconds of the upgrade.
++  It comes back within about half an hour of your turning the setting on. One
++  kind stays: a server whose entry leaves the sign-in to Sekisho, and that
++  Sekisho took for open until it refused a person's call. But until you turn it
++  on nobody can sign in to it with OAuth, and if its authorization server is at
++  such an address too, a connected account stops working when its access token
++  ends.
+ - `sekisho_ask_<agent>` tools fail until you turn it on.
+ 
+ ## Commands
+@@ -210,11 +215,11 @@ yet.
+ 
+ ## Checking MCP servers
+ 
+-Every 30 seconds `serve` asks the remote MCP servers that are due
+-[whether they sign people in](mcp.md#how-sekisho-knows-a-server-signs-people-in),
+-and asks servers to revoke the tokens of connections that were removed. So
+-Sekisho needs outbound HTTPS to the servers in your catalogs and to their
+-authorization servers.
++Every 30 seconds `serve` checks the remote MCP servers that are due: their host
++and address and, unless the entry settles it, [whether they sign people
++in](mcp.md#how-sekisho-knows-a-server-signs-people-in). It also asks servers to
++revoke the tokens of connections that were removed. So Sekisho needs outbound
++HTTPS to the servers in your catalogs and to their authorization servers.
+ 
+ ## Logs
+ 
