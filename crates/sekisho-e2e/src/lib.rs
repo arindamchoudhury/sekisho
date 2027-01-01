@@ -558,27 +558,29 @@ pub fn compose(args: &[&str]) {
 
 // --- When Sekisho's hooks can't be reached ---
 
-/// Recreates only the `sekisho` service, with `fail_open` as the hooks the
-/// operator lets fail open (empty for none), and waits until it is up.
+/// Recreates both replicas of Sekisho, with `fail_open` as the hooks the
+/// operator lets fail open (empty for none), and waits until they are up.
 pub fn recreate_sekisho(fail_open: &str) -> bool {
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
     Command::new("docker")
         .args(["compose", "-f", file, "up", "-d", "--no-build", "--no-deps"])
-        .args(["--force-recreate", "--wait", "sekisho"])
+        .args(["--force-recreate", "--wait", "sekisho", "sekisho-short"])
         .env("SEKISHO_E2E_FAIL_OPEN", fail_open)
         .status()
         .is_ok_and(|s| s.success())
 }
 
+/// Stops both replicas: one left running still asks the MCP servers for their
+/// tool lists (D339), which a test would count as a request let through.
 pub fn stop_sekisho() -> bool {
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
     Command::new("docker")
-        .args(["compose", "-f", file, "stop", "sekisho"])
+        .args(["compose", "-f", file, "stop", "sekisho", "sekisho-short"])
         .status()
         .is_ok_and(|s| s.success())
 }
 
-/// Puts `sekisho` back as the stack has it if the test fails part way.
+/// Puts both replicas back as the stack has it if the test fails part way.
 pub struct RestoreSekisho;
 
 impl Drop for RestoreSekisho {

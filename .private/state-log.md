@@ -1568,6 +1568,13 @@ needed.
     cause. Its twin for agents in `a2a.rs` counts before the stop too, and
     needs no change: Sekisho sends an agent nothing by itself but a read of
     its card, which the mock doesn't record (read in the code).
+    It failed again on 2027-01-01 (run 53145653392, 9 then 11): the second
+    replica, `sekisho-short`, kept running and probes every 5 s too. The
+    gateway's log shows both of the test's requests refused (403) and none
+    passed on while `sekisho` was down; a probe of this server is two
+    requests. The mock doesn't say who sent them, so this is by elimination.
+    The helpers in `sekisho-e2e` stop and recreate both replicas now, not run
+    on GitHub yet.
 
   With the first fixed and the second not, all suites passed on this image at
   `15a6e5c` (run 52722030494).

@@ -2053,8 +2053,8 @@ async fn an_mcp_endpoint_stays_closed_when_the_hooks_may_fail_open() {
     mcp.whoami("open").await;
 
     // With Sekisho gone, nothing is let through, and no server is called.
-    // Counted once it is gone: until then Sekisho itself asks this server for
-    // its tool list every few seconds (D339).
+    // Counted once both replicas are gone: until then either asks this server
+    // for its tool list every few seconds (D339).
     assert!(stop_sekisho(), "stopping sekisho");
     tokio::time::sleep(Duration::from_secs(1)).await;
     let before = upstream_requests(&open).await.len();
