@@ -245,6 +245,89 @@ async fn the_browser_flow_checks_state() {
     assert_eq!(h.me_status(&tokens.access).await, 200);
 }
 
+/// RFC 9207 section 2.4: a server that says it sends `iss` always does, so an
+/// answer without it came from somewhere else (#64).
+#[tokio::test]
+async fn the_browser_flow_refuses_an_answer_without_the_promised_iss() {
+    let h = server().await;
+    let server = Server::new(ServerUrl::parse(&h.base).unwrap()).unwrap();
+    let (ui, mut rx) = shown();
+    let login = {
+        let server = server.clone();
+        tokio::spawn(async move {
+            login::login_browser(&server, ui.as_ref(), Duration::from_secs(30)).await
+        })
+    };
+    let link = rx.recv().await.unwrap();
+    let q = query(&link);
+    let (redirect, state) = (&q["redirect_uri"], &q["state"]);
+
+    // The right `state`, but no issuer or another: a code and an error alike
+    // are refused, and the CLI keeps waiting.
+    for answer in [
+        "code=forged",
+        "error=access_denied",
+        "code=forged&iss=",
+        "code=forged&iss=https://other.test",
+    ] {
+        let refused = h
+            .open(&format!("{redirect}?state={state}&{answer}"), "")
+            .await;
+        assert_eq!(refused.status, 400, "{answer}: {}", refused.text);
+        assert!(
+            refused.text.contains("Not this server"),
+            "{answer}: {}",
+            refused.text
+        );
+    }
+
+    let back = h.browse(&link, ada()).await;
+    let done = h.open(back.location.as_deref().unwrap(), "").await;
+    assert_eq!(done.status, 200, "{}", done.text);
+    let tokens = login.await.unwrap().unwrap();
+    assert_eq!(h.me_status(&tokens.access).await, 200);
+}
+
+/// A server whose metadata doesn't say it sends `iss` may leave it out, but
+/// not send another.
+#[tokio::test]
+async fn an_answer_may_lack_an_iss_the_server_never_promised() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let metadata = serde_json::json!({ "issuer": base });
+    let app = Router::new()
+        .route(
+            "/.well-known/oauth-authorization-server",
+            axum::routing::get(move || async move { axum::Json(metadata) }),
+        )
+        .route(
+            "/oauth/token",
+            axum::routing::post(|| async {
+                axum::Json(serde_json::json!({
+                    "access_token": "access",
+                    "expires_in": 3600,
+                    "refresh_token": "refresh",
+                }))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let server = Server::new(ServerUrl::parse(&base).unwrap()).unwrap();
+    let (ui, mut rx) = shown();
+    let login = tokio::spawn(async move {
+        login::login_browser(&server, ui.as_ref(), Duration::from_secs(30)).await
+    });
+    let q = query(&rx.recv().await.unwrap());
+    let back = format!("{}?state={}&code=c", q["redirect_uri"], q["state"]);
+    let other = reqwest::get(format!("{back}&iss=https://other.test"))
+        .await
+        .unwrap();
+    assert_eq!(other.status(), 400);
+    let done = reqwest::get(back).await.unwrap();
+    assert_eq!(done.status(), 200);
+    assert_eq!(login.await.unwrap().unwrap().access, "access");
+}
+
 #[tokio::test]
 async fn an_access_token_is_reused_until_near_expiry() {
     let h = server().await;

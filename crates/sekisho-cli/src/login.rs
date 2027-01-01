@@ -119,6 +119,9 @@ struct Me {
 #[derive(Deserialize)]
 struct Metadata {
     issuer: String,
+    /// The server says its answers always carry `iss` (RFC 9207 section 3).
+    #[serde(default)]
+    authorization_response_iss_parameter_supported: bool,
 }
 
 #[derive(Deserialize)]
@@ -250,6 +253,8 @@ type Callback = Result<String, CliError>;
 struct Waiting {
     state: String,
     issuer: String,
+    /// Whether an answer must carry `iss`.
+    iss_required: bool,
     done: Arc<Mutex<Option<oneshot::Sender<Callback>>>>,
 }
 
@@ -276,7 +281,8 @@ fn page(status: StatusCode, title: &str, text: &str) -> Response {
 
 /// The browser's return: only the request carrying this sign-in's `state`
 /// and Sekisho's issuer counts; anything else is refused and the CLI keeps
-/// waiting.
+/// waiting. An answer without an issuer counts only when the server never
+/// said it sends one (RFC 9207 section 2.4).
 async fn callback(State(waiting): State<Waiting>, Query(q): Query<CallbackQuery>) -> Response {
     if q.state.as_deref() != Some(waiting.state.as_str()) {
         return page(
@@ -285,11 +291,15 @@ async fn callback(State(waiting): State<Waiting>, Query(q): Query<CallbackQuery>
             "This link isn't the sign-in sekisho login is waiting for.",
         );
     }
-    if q.iss.as_deref().is_some_and(|iss| iss != waiting.issuer) {
+    let from_server = match q.iss.as_deref() {
+        Some(iss) => iss == waiting.issuer,
+        None => !waiting.iss_required,
+    };
+    if !from_server {
         return page(
             StatusCode::BAD_REQUEST,
             "Not this server",
-            "This sign-in came back from another server than the one sekisho login asked.",
+            "This sign-in didn't come back from the server sekisho login asked.",
         );
     }
     let answer = match (q.code, q.error) {
@@ -347,6 +357,7 @@ pub async fn login_browser(
     let waiting = Waiting {
         state: state.clone(),
         issuer: metadata.issuer,
+        iss_required: metadata.authorization_response_iss_parameter_supported,
         done: Arc::new(Mutex::new(Some(sender))),
     };
     let (stop, stopped) = oneshot::channel::<()>();

@@ -53,8 +53,9 @@ the tab. Without a URL, `login` uses the server already set, or
 | `--device` | For a machine without a browser, such as one you reach over SSH: prints a code and a link, which you open on any device to sign in. `login` checks every 5 seconds (longer when Sekisho asks it to slow down) until you approve, for up to 10 minutes |
 
 The browser sign-in is OAuth's authorization code flow with PKCE; `login`
-refuses an answer that doesn't carry the sign-in's own `state`, or that names
-another server as its issuer, and keeps waiting. Both flows sign in as the
+refuses an answer that doesn't carry the sign-in's own `state`, that names
+another server as its issuer, or that names none although the server says it
+always does (RFC 9207), and keeps waiting. Both flows sign in as the
 client `sekisho-cli` ([People and sign-in](people-and-sign-in.md)).
 
 `login` keeps the server's URL and your email in `config.json`, and the

@@ -588,7 +588,8 @@ migrations **(our call** on the libraries).
     MCP clients with plan 5.
 - Authorisation responses carry `iss` (RFC 9207) **(decided)**. Clients on
   the 2026-07-28 MCP specification must check it, and the specification asks
-  authorisation servers to send it.
+  authorisation servers to send it. The CLI refuses an answer without it, as
+  section 2.4 asks, since Sekisho's metadata says it is sent.
 - **MCP clients sign in themselves.** Each environment's MCP endpoint
   publishes protected-resource metadata (RFC 9728), which the gateway
   answers for any well-formed name, pointing at Sekisho, which serves

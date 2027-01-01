@@ -1788,3 +1788,4 @@ needed.
   also takes the makers of active agent keys.
   #74: a delegated token sent to `/oauth/revoke` ends the person's session
   (our call).
+  #64: `login` refuses an answer without `iss` when the metadata promises it.
