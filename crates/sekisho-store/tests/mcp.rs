@@ -906,10 +906,7 @@ async fn people_who_leave_keep_no_connections() {
         .offboard(&people[1].0, None, now(), &AuditContext::system())
         .await
         .unwrap();
-    store
-        .mark_idp_refused(people[2].0, now(), &AuditContext::system())
-        .await
-        .unwrap();
+    common::idp_refuses(&store, &sb, people[2].0, now(), &AuditContext::system()).await;
     assert_eq!(count(&store, "mcp_connections").await, 2);
     assert_eq!(count(&store, "mcp_connect_links").await, 2);
     // A sign-in finishing afterwards stores nothing.

@@ -26,8 +26,8 @@ pub struct SweepReport {
     /// invalid.
     pub refused: usize,
     /// Checked again a day later: Dex failed on its side (as Dex v2.46.1
-    /// answers a connector's refusal, which would fail again at once), or
-    /// the person was disabled meanwhile.
+    /// answers a connector's refusal, which would fail again at once), its
+    /// refusals were out of date, or the person was disabled meanwhile.
     pub kept: usize,
     /// Given back for the next sweep: Dex couldn't be reached (the rest of
     /// the sweep was given back too), or the database failed.

@@ -1746,3 +1746,12 @@ needed.
   owner). Three reviewers and a judge: 3 Important, the rest Minor, all fixed
   but some missing tests (for #47) and what is separate
   work (reports in `.superpowers/sdd/issue-78-79/`).
+- **Sign-in race (2027-01-01):** GitHub run 53128671640 failed
+  `a_sign_in_during_a_refresh_ends_no_session` and the next passed. The bug was
+  in Sekisho: a refresh or the daily check that met Dex's refusal between Dex
+  replacing a person's token and Sekisho storing the new one ended all their
+  access. Fixed with D398 (migration 0033, `dex_exchanges`), with tests that
+  force the timing.
+  Three reviewers and a judge: 2 Important (missing tests), the rest Minor;
+  all fixed but a few missing tests (for #47) and the rarer cases in
+  `.superpowers/sdd/sign-in-race/issue-drafts.md` (posted as issue #87).

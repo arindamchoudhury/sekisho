@@ -6,6 +6,11 @@
 //! Dex the same token) and on a task of its own: a client that hangs up
 //! while Dex answers can't make Sekisho lose the token Dex rotated to.
 //!
+//! A sign-in replaces that token at Dex a moment before Sekisho can store the
+//! new one, and Dex refuses a replaced token just as it refuses a revoked one.
+//! So a refusal is believed only once the sign-ins that were waiting for Dex
+//! are over and the refused token is still the one stored, or none is.
+//!
 //! Only Dex's refusal ends sessions. Dex not answering, or failing on its
 //! side, changes nothing.
 //!
@@ -14,14 +19,40 @@
 //! Dex answers, so it stores what Dex said about the person only after
 //! letting the session go.
 
+use std::time::Duration;
+
 use sekisho_core::audit::AuditContext;
-use sekisho_store::{Confirmation, RefreshLock, SignIn, StoreError};
-use tokio::time::timeout;
+use sekisho_store::{
+    Confirmation, DEX_EXCHANGE_LIMIT, DexTokenSeen, RefreshLock, SignIn, StoreError,
+};
+use tokio::time::{Instant, sleep, timeout};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::AuthState;
 use crate::dex::{DEX_TIMEOUT, DexError, DexIdentity};
+
+/// How often a refusal looks whether the sign-ins it waits for are over.
+const EXCHANGE_POLL: Duration = Duration::from_millis(100);
+
+/// How long a refresh waits for them. It holds its session's row meanwhile,
+/// which disabling or offboarding the person waits for, and the sign-in may in
+/// turn wait for that. Past it the client is asked to try again.
+const REFRESH_WAITS: Duration = Duration::from_secs(5);
+
+/// A token is shown to Dex only this soon after a re-check began. A refresh
+/// needs its session's transaction afterwards, which PostgreSQL ends after 60
+/// idle seconds: 20, then two tries at Dex, stay within it.
+const REPLAY_WITHIN: Duration = Duration::from_secs(20);
+
+const _: () = assert!(
+    DEX_EXCHANGE_LIMIT.as_secs() > DEX_TIMEOUT.as_secs(),
+    "a sign-in counts as pending for as long as Dex may take"
+);
+const _: () = assert!(
+    REPLAY_WITHIN.as_secs() + 2 * DEX_TIMEOUT.as_secs() < 60,
+    "a re-check ends before its session's transaction does"
+);
 
 /// Why a person couldn't be confirmed at Dex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -39,7 +70,8 @@ pub enum Revalidation {
     #[error("Dex couldn't be reached")]
     Unreachable,
     /// Dex answered with a failure of its own (including, in Dex v2.46.1, a
-    /// connector's refusal) or an answer that failed Sekisho's checks;
+    /// connector's refusal) or an answer that failed Sekisho's checks, or a
+    /// refusal couldn't be settled while the person may be signing in;
     /// nothing changed.
     #[error("Dex failed")]
     Unavailable,
@@ -81,8 +113,9 @@ pub async fn revalidate(state: &AuthState, user: Uuid) -> Result<(), Revalidatio
 /// comes back with the lock, to be stored with [`record`] once the lock is
 /// committed: storing it locks the person's row, which disabling,
 /// offboarding and refusals lock before their sessions. If the person isn't
-/// confirmed, a refusal or a disabled user has ended the session through the
-/// lock; otherwise the lock is dropped and nothing changed.
+/// confirmed the lock is gone: a refusal has ended the session with the
+/// person's others, a disabled user has ended it, and anything else changed
+/// nothing.
 pub(crate) async fn revalidate_session(
     state: &AuthState,
     lock: RefreshLock,
@@ -122,39 +155,63 @@ async fn on_task<T: Send + 'static>(
     })
 }
 
+/// What asking Dex came to, when it didn't confirm the person.
+enum NotConfirmed {
+    /// Dex refused the token stored then, or none was.
+    Refused(DexTokenSeen),
+    /// Anything else; never [`Revalidation::Refused`].
+    Other(Revalidation),
+}
+
+impl From<StoreError> for NotConfirmed {
+    fn from(e: StoreError) -> Self {
+        Self::Other(internal(e))
+    }
+}
+
 /// Asks Dex, then records what a refusal or a disabled user means.
 async fn conclude(
     state: &AuthState,
     user: Uuid,
     mut held: Option<RefreshLock>,
 ) -> Result<(Option<RefreshLock>, DexIdentity), Revalidation> {
-    let refusal = match ask_dex(state, user).await {
-        Ok(identity) => return Ok((held, identity)),
-        Err(e @ (Revalidation::Refused | Revalidation::Disabled)) => e,
-        Err(e) => return Err(e),
-    };
-    let reason = if refusal == Revalidation::Refused {
-        "idp_refused"
-    } else {
-        "disabled"
-    };
-    let now = state.now();
     let system = AuditContext::system();
-    // The held session's row is ours: end it through the lock and let it go
-    // before the user's other sessions are ended, which would wait for it.
-    if let Some(mut lock) = held.take() {
-        lock.end(reason, now, &system).await.map_err(internal)?;
-        lock.commit().await.map_err(internal)?;
-    }
-    if refusal == Revalidation::Refused {
-        state
+    // A refusal can be out of date by the time it is recorded. The daily check
+    // then asks again; a refresh has let go of its session, so its client does.
+    let (tries, wait) = match held {
+        Some(_) => (1, REFRESH_WAITS),
+        None => (2, DEX_EXCHANGE_LIMIT),
+    };
+    for _ in 0..tries {
+        let seen = match ask_dex(state, user, wait).await {
+            Ok(identity) => return Ok((held, identity)),
+            Err(NotConfirmed::Refused(seen)) => seen,
+            Err(NotConfirmed::Other(Revalidation::Disabled)) => {
+                if let Some(mut lock) = held.take() {
+                    lock.end("disabled", state.now(), &system)
+                        .await
+                        .map_err(internal)?;
+                    lock.commit().await.map_err(internal)?;
+                }
+                return Err(Revalidation::Disabled);
+            }
+            Err(NotConfirmed::Other(e)) => return Err(e),
+        };
+        // Let go of the held session first: the refusal ends it with the
+        // others, after locking the person, or ends none of them.
+        drop(held.take());
+        if state
             .store
-            .mark_idp_refused(user, now, &system)
+            .mark_idp_refused(user, &seen, state.now(), &system)
             .await
-            .map_err(internal)?;
-        warn!(%user, "Dex refused the person: their sessions have ended and their keys are invalid");
+            .map_err(internal)?
+        {
+            warn!(%user, "Dex refused the person: their sessions have ended and their keys are invalid");
+            return Err(Revalidation::Refused);
+        }
+        info!(%user, "Dex's refusal was out of date before it was recorded; it doesn't count");
     }
-    Err(refusal)
+    Err(Revalidation::Unavailable)
 }
 
 /// Stores the identity Dex answered with, unless the person was disabled or
@@ -184,71 +241,104 @@ async fn confirm(
 }
 
 /// Replays the user's Dex token under its lock, and stores the rotated
-/// token (committed before anything else can fail).
-async fn ask_dex(state: &AuthState, user: Uuid) -> Result<DexIdentity, Revalidation> {
+/// token (committed before anything else can fail). Says they are refused only
+/// when no sign-in could have replaced the token Dex refused; it waits up to
+/// `wait` to know.
+async fn ask_dex(
+    state: &AuthState,
+    user: Uuid,
+    wait: Duration,
+) -> Result<DexIdentity, NotConfirmed> {
+    let started = Instant::now();
     let account = match state.store.user(&user).await {
         Ok(account) => account,
-        Err(StoreError::NotFound) => return Err(Revalidation::Disabled),
-        Err(e) => return Err(internal(e)),
+        Err(StoreError::NotFound) => return Err(NotConfirmed::Other(Revalidation::Disabled)),
+        Err(e) => return Err(e.into()),
     };
     if account.disabled_at.is_some() {
-        return Err(Revalidation::Disabled);
+        return Err(NotConfirmed::Other(Revalidation::Disabled));
     }
-    // The token Dex refused, if it did.
-    let mut refused: Option<String> = None;
-    let identity = loop {
-        let mut lock = state
-            .store
-            .lock_dex_token(&state.secret_box, user)
-            .await
-            .map_err(internal)?;
-        let Some(token) = lock.token().map(str::to_owned) else {
-            info!(%user, "Sekisho holds no Dex token for the person");
-            return Err(Revalidation::Refused);
+    // What was stored when Dex refused it, if it did.
+    let mut refused: Option<DexTokenSeen> = None;
+    loop {
+        let mut lock = state.store.lock_dex_token(&state.secret_box, user).await?;
+        if let Some(seen) = refused.take()
+            && seen.same_token(lock.seen())
+        {
+            return Err(NotConfirmed::Refused(seen));
+        }
+        if started.elapsed() > REPLAY_WITHIN {
+            warn!(%user, "no time was left to ask Dex about the person");
+            return Err(NotConfirmed::Other(Revalidation::Unavailable));
+        }
+        let answer = match lock.token() {
+            Some(token) => replay_twice(state, user, token).await,
+            None => Err(DexError::Refused("Sekisho holds no token".to_owned())),
         };
-        if refused.as_deref() == Some(token.as_str()) {
-            return Err(Revalidation::Refused);
-        }
-        let mut answer = replay(state, &token).await;
-        if let Err(e @ DexError::Unreachable(_)) = &answer {
-            // Dex may have rotated the token before its answer was lost. Asked
-            // again within its reuse interval, Dex hands back the token it
-            // rotated to; later, it would refuse this one.
-            warn!(%user, error = %e, "Dex's answer about the person didn't arrive; asking again");
-            answer = replay(state, &token).await;
-        }
-        let identity = match answer {
-            Ok(identity) => identity,
-            Err(DexError::Refused(why)) if refused.is_none() => {
-                // A sign-in elsewhere may have just replaced the token at Dex,
-                // and be waiting on this lock to store the new one: look again
-                // before concluding.
-                info!(%user, %why, "Dex refused the person's refresh token; looking again");
-                refused = Some(token);
-                drop(lock);
-                continue;
+        match answer {
+            Ok(identity) => {
+                // Dex has rotated its token: keep the new one before anything
+                // else.
+                if let Some(next) = &identity.refresh_token {
+                    lock.replace(next).await?;
+                }
+                lock.commit().await?;
+                return Ok(identity);
             }
             Err(DexError::Refused(why)) => {
-                info!(%user, %why, "Dex refused the person's new refresh token too");
-                return Err(Revalidation::Refused);
+                // A sign-in may have replaced the token at Dex, and not have
+                // stored the new one yet: look again once it has.
+                info!(%user, %why, "the person's refresh token was refused; looking again");
+                refused = Some(lock.seen().clone());
+                drop(lock);
+                if !exchanges_over(state, wait).await? {
+                    warn!(%user, "a sign-in at Dex takes long; the refusal isn't settled");
+                    return Err(NotConfirmed::Other(Revalidation::Unavailable));
+                }
             }
             Err(e @ (DexError::Unreachable(_) | DexError::NoAnswer(_))) => {
                 warn!(%user, error = %e, "Dex couldn't be asked about the person");
-                return Err(Revalidation::Unreachable);
+                return Err(NotConfirmed::Other(Revalidation::Unreachable));
             }
             Err(e @ (DexError::Unavailable(_) | DexError::Invalid(_))) => {
                 warn!(%user, error = %e, "Dex failed while asked about the person");
-                return Err(Revalidation::Unavailable);
+                return Err(NotConfirmed::Other(Revalidation::Unavailable));
             }
-        };
-        // Dex has rotated its token: keep the new one before anything else.
-        if let Some(next) = &identity.refresh_token {
-            lock.replace(next).await.map_err(internal)?;
         }
-        lock.commit().await.map_err(internal)?;
-        break identity;
-    };
-    Ok(identity)
+    }
+}
+
+/// Waits until every sign-in now waiting for Dex has stored its token, failed
+/// or run out ([`DEX_EXCHANGE_LIMIT`]); false when `wait` passed first. A
+/// sign-in that replaced a token Dex has already refused was noted before Dex
+/// was asked, so it is among them or over; later ones don't matter. Takes a
+/// connection only to look.
+async fn exchanges_over(state: &AuthState, wait: Duration) -> Result<bool, StoreError> {
+    let pending = state.store.pending_dex_exchanges().await?;
+    if pending.is_empty() {
+        return Ok(true);
+    }
+    let started = Instant::now();
+    while state.store.any_dex_exchange_pending(&pending).await? {
+        // One look more, so that waiting for the limit sees them run out.
+        if started.elapsed() > wait + EXCHANGE_POLL {
+            return Ok(false);
+        }
+        sleep(EXCHANGE_POLL).await;
+    }
+    Ok(true)
+}
+
+/// [`replay`], once more if the answer didn't arrive. Dex may have rotated the
+/// token before its answer was lost. Asked again within its reuse interval, Dex
+/// hands back the token it rotated to; later, it would refuse this one.
+async fn replay_twice(state: &AuthState, user: Uuid, token: &str) -> Result<DexIdentity, DexError> {
+    let answer = replay(state, token).await;
+    if let Err(e @ DexError::Unreachable(_)) = &answer {
+        warn!(%user, error = %e, "Dex's answer about the person didn't arrive; asking again");
+        return replay(state, token).await;
+    }
+    answer
 }
 
 /// One refresh at Dex, within [`DEX_TIMEOUT`]: no answer by then is

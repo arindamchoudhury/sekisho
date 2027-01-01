@@ -617,9 +617,9 @@ impl Store {
     ///
     /// Unlike [`Store::sign_in`] it never clears a refusal at the identity
     /// provider: one recorded meanwhile came from a later check at Dex than
-    /// this answer. It locks the user's row, so a caller must not hold one of
-    /// their sessions' rows: disabling, offboarding and refusals lock the
-    /// user's row before their sessions.
+    /// this answer, or from the connector's deletion. It locks the user's row,
+    /// so a caller must not hold one of their sessions' rows: disabling,
+    /// offboarding and refusals lock the user's row before their sessions.
     pub async fn confirm_identity(
         &self,
         user: &Uuid,

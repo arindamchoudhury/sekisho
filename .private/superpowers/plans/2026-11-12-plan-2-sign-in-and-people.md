@@ -771,7 +771,8 @@ e2e/docker-compose.yml  e2e/dex.yaml
   (`revalidate_session`): `mark_idp_refused` ends every session of the user,
   so with the session's row still held by the handler it would wait on it
   for good. On a refusal the task ends the session through the lock
-  (`idp_refused`) and commits, then marks the user; on success it gives the
+  (`idp_refused`) and commits, then marks the user (since D398 it drops the
+  lock, and marking the user ends them all); on success it gives the
   lock back for the rotation. A client that hangs up drops the lock with the
   task's output, so the session isn't rotated and its old refresh token
   still works.
@@ -782,6 +783,8 @@ e2e/docker-compose.yml  e2e/dex.yaml
   changed. Test: `a_sign_in_during_a_refresh_ends_no_session`. Left open: a
   sign-in that stores its token between a real refusal and
   `mark_idp_refused` has it deleted, and signs in again at its next refresh.
+  (2027-01-01, D398: that, and a sign-in that hasn't reached the row yet, are
+  fixed.)
 - The refreshed identity (`store.sign_in`) is stored while the refresh holds
   its session row: a session row before the user's row. Disabling,
   offboarding and `mark_idp_refused` take the user's row first, so one of

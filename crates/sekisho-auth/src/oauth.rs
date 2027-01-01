@@ -682,7 +682,37 @@ impl SignInFailed {
 /// `via` that they signed in. A failure is the caller's to record. Run it on
 /// a task the browser can't cancel: Dex has replaced the person's refresh
 /// token by the time it answers.
+///
+/// The exchange is noted in the database from before Dex is asked until the
+/// new token is stored, so that no replica takes Dex's refusal of the old one
+/// for a refusal of the person ([`crate::revalidate`]).
 pub(crate) async fn finish_sign_in(
+    state: &AuthState,
+    dex_code: &str,
+    dex_verifier: &str,
+    nonce: &str,
+    via: Option<SignedInVia<'_>>,
+    ctx: &AuditContext,
+) -> Result<SignedInPerson, SignInFailed> {
+    let exchange = match state.store.begin_dex_exchange().await {
+        Ok(exchange) => exchange,
+        Err(e) => {
+            error!(error = %e, "couldn't note a sign-in before asking Dex");
+            return Err(SignInFailed {
+                error: "server_error",
+                reason: None,
+                ctx: Box::new(ctx.clone()),
+            });
+        }
+    };
+    let done = exchange_and_store(state, dex_code, dex_verifier, nonce, via, ctx).await;
+    if let Err(e) = state.store.end_dex_exchange(&exchange).await {
+        warn!(error = %e, "couldn't clear a finished sign-in's note; it runs out by itself");
+    }
+    done
+}
+
+async fn exchange_and_store(
     state: &AuthState,
     dex_code: &str,
     dex_verifier: &str,

@@ -8,6 +8,7 @@ use std::time::Duration as StdDuration;
 use axum::http::{StatusCode, header};
 use common::app::*;
 use sekisho_auth::dex::{DexError, DexIdentity};
+use sekisho_auth::revalidate::revalidate;
 use sekisho_auth::sweep::{SweepReport, check_key_owners};
 use sekisho_core::audit::AuditContext;
 use sekisho_core::keys::{KeyState, hash_secret};
@@ -720,6 +721,158 @@ async fn a_sign_in_during_a_refresh_ends_no_session() {
     t.refreshed(&other.refresh).await;
 }
 
+/// Dex has replaced Ada's refresh token, and its answer to her sign-in is
+/// still on its way: Sekisho holds only the old token, which Dex refuses.
+/// The refresh waits for the sign-in instead of taking that for a refusal.
+#[tokio::test]
+async fn a_refresh_waits_for_a_sign_in_dex_has_already_answered() {
+    let t = setup().await;
+    let s = t.session(ada()).await;
+    let user = t.user_of(&s.access).await;
+    let key = t.key_for(user, "team").await;
+    let refreshed = t
+        .while_dex_answers_a_sign_in(ada(), t.refresh(&s.refresh))
+        .await;
+    assert_eq!(refreshed.status, StatusCode::OK, "{:?}", refreshed.json());
+    assert_eq!(t.end_reason(&s.access).await, None);
+    assert_eq!(t.key_state(&key).await, KeyState::Active);
+    assert!(t.store.user(&user).await.unwrap().idp_refused_at.is_none());
+    assert_eq!(
+        t.stored_dex_token(user).await,
+        t.dex.live_token("github-ada")
+    );
+}
+
+/// The same for the daily check, where nobody is there to sign in again.
+#[tokio::test]
+async fn the_daily_check_waits_for_a_sign_in_dex_has_already_answered() {
+    let t = setup().await;
+    let s = t.session(ada()).await;
+    let user = t.user_of(&s.access).await;
+    let checked = t
+        .while_dex_answers_a_sign_in(ada(), revalidate(&t.state, user))
+        .await;
+    assert_eq!(checked, Ok(()));
+    assert_eq!(t.end_reason(&s.access).await, None);
+}
+
+/// A sign-in whose replica stopped holds nothing up.
+#[tokio::test]
+async fn a_sign_in_left_behind_doesn_t_delay_a_refusal() {
+    let t = setup().await;
+    let s = t.session(ada()).await;
+    t.dex.revoke("github-ada");
+    sqlx::query("insert into dex_exchanges (started_at) values (now() - interval '16 seconds')")
+        .execute(t.store.pool())
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(StdDuration::from_secs(5), t.refresh(&s.refresh))
+        .await
+        .expect("the refusal doesn't wait");
+    assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
+}
+
+/// A refresh holds its session, so it waits only a few seconds for a sign-in
+/// that takes long, and changes nothing.
+#[tokio::test]
+async fn a_refresh_gives_up_on_a_slow_sign_in() {
+    let t = setup().await;
+    let s = t.session(ada()).await;
+    t.dex.fail_refresh(
+        "github-ada",
+        Some(DexError::Refused("invalid_grant".into())),
+    );
+    let slow = t.store.begin_dex_exchange().await.unwrap();
+    let reply = tokio::time::timeout(StdDuration::from_secs(12), t.refresh(&s.refresh))
+        .await
+        .expect("it gives up before the sign-in runs out");
+    assert_eq!(
+        reply.oauth_error(),
+        (503, "temporarily_unavailable".to_owned())
+    );
+    t.store.end_dex_exchange(&slow).await.unwrap();
+    t.dex.fail_refresh("github-ada", None);
+    t.refreshed(&s.refresh).await;
+}
+
+/// The person signs in while Dex's refusal is being recorded. It no longer
+/// counts: a refresh is told to try again, and the daily check asks again.
+#[tokio::test]
+async fn a_refusal_overtaken_by_a_sign_in_ends_nothing() {
+    let t = setup().await;
+    let s = t.session(ada()).await;
+    let user = t.user_of(&s.access).await;
+    // Dex refuses Ada's token, and her row is held by a sign-in.
+    let sign_in = async || {
+        t.dex.fail_refresh(
+            "github-ada",
+            Some(DexError::Refused("invalid_grant".into())),
+        );
+        let mut tx = t.store.pool().begin().await.unwrap();
+        sqlx::query(
+            "update users set last_sign_in_at = last_sign_in_at + interval '1 second' \
+             where id = $1",
+        )
+        .bind(user)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx
+    };
+    // It commits once the refusal waits for that row.
+    let finish = async |tx: sqlx::Transaction<'static, sqlx::Postgres>| {
+        t.until_a_lock_is_waited_on().await;
+        t.dex.fail_refresh("github-ada", None);
+        tx.commit().await.unwrap();
+    };
+
+    let tx = sign_in().await;
+    let (reply, ()) = tokio::join!(t.refresh(&s.refresh), finish(tx));
+    assert_eq!(
+        reply.oauth_error(),
+        (503, "temporarily_unavailable".to_owned())
+    );
+    assert_eq!(t.end_reason(&s.access).await, None);
+    let next = t.refreshed(&s.refresh).await;
+
+    let tx = sign_in().await;
+    let (checked, ()) = tokio::join!(revalidate(&t.state, user), finish(tx));
+    assert_eq!(checked, Ok(()));
+    t.refreshed(&next.refresh).await;
+}
+
+/// However a sign-in ends, its note goes with it.
+#[tokio::test]
+async fn a_finished_sign_in_leaves_nothing_pending() {
+    let t = setup().await;
+    t.session(ada()).await;
+    assert!(t.store.pending_dex_exchanges().await.unwrap().is_empty());
+    t.dex
+        .fail_sign_in(Some(DexError::Unavailable("HTTP 500".into())));
+    let (reply, _) = t.browse(ada()).await;
+    assert!(query(&reply.location()).contains_key("error"));
+    assert!(t.store.pending_dex_exchanges().await.unwrap().is_empty());
+}
+
+/// Somebody else's sign-in only delays a real refusal.
+#[tokio::test]
+async fn a_refusal_stands_once_anothers_sign_in_is_over() {
+    let t = setup().await;
+    let s = t.session(ada()).await;
+    let user = t.user_of(&s.access).await;
+    t.dex.revoke("github-ada");
+    let bob = person("github-bob", "bob@example.com", &["eng"]);
+    let reply = t
+        .while_dex_answers_a_sign_in(bob, t.refresh(&s.refresh))
+        .await;
+    assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
+    assert_eq!(
+        t.end_reason(&s.access).await.as_deref(),
+        Some("idp_refused")
+    );
+    assert!(t.store.user(&user).await.unwrap().idp_refused_at.is_some());
+}
+
 #[tokio::test]
 async fn disabling_a_person_mid_refresh_ends_the_refresh() {
     let t = setup().await;
@@ -755,10 +908,10 @@ async fn offboarding_a_person_mid_refresh_ends_the_refresh() {
     assert_eq!(t.stored_dex_token(user).await, None);
 }
 
-/// A refusal recorded while a refresh waits on Dex came from a later check
-/// at Dex than the refresh's own: it stands.
+/// A connector deleted while a refresh waits on Dex refuses its people: what
+/// Dex answers the refresh doesn't undo it.
 #[tokio::test]
-async fn a_refusal_recorded_mid_refresh_stands() {
+async fn a_connector_deleted_mid_refresh_still_refuses() {
     let t = setup().await;
     let s = t.session(ada()).await;
     let user = t.user_of(&s.access).await;
@@ -766,7 +919,7 @@ async fn a_refusal_recorded_mid_refresh_stands() {
     let reply = t
         .refresh_racing(&s.refresh, async {
             t.store
-                .mark_idp_refused(user, t.now(), &AuditContext::system())
+                .connector_deleted("github", t.now(), &AuditContext::system())
                 .await
                 .unwrap();
         })
@@ -774,7 +927,7 @@ async fn a_refusal_recorded_mid_refresh_stands() {
     assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
     assert_eq!(
         t.end_reason(&s.access).await.as_deref(),
-        Some("idp_refused")
+        Some("connector_deleted")
     );
     assert!(t.store.user(&user).await.unwrap().idp_refused_at.is_some());
     assert_eq!(t.key_state(&key).await, KeyState::Invalid);

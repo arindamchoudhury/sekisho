@@ -32,6 +32,11 @@ use crate::notify::{ChangeKind, notify};
 use crate::oauth_state::EXPIRED_DEVICES_KEPT;
 use crate::{Result, Store, audit};
 
+/// How long the note of a sign-in waiting for Dex stays when its replica
+/// stopped. It is ignored long before
+/// ([`DEX_EXCHANGE_LIMIT`](crate::DEX_EXCHANGE_LIMIT)).
+const LEFT_EXCHANGES_KEPT: Duration = Duration::hours(1);
+
 /// How long an ended session stays in the auth cache: the 1-hour access
 /// token's life plus a margin, so a token of an ended session is refused
 /// until it expires anyway.
@@ -286,8 +291,8 @@ impl Store {
     /// Deletes what signing in no longer needs: sessions that ended more than
     /// [`SIGN_IN_RECORDS_KEPT`] ago; setup links used or expired as long ago;
     /// expired authorisation requests and codes and consents; device codes an
-    /// hour past expiry; registered clients no one uses. Returns how many rows
-    /// went.
+    /// hour past expiry; registered clients no one uses; sign-ins a stopped
+    /// replica left waiting for Dex. Returns how many rows went.
     pub async fn purge_sign_in_records(&self, now: OffsetDateTime) -> Result<u64> {
         let kept_since = now - SIGN_IN_RECORDS_KEPT;
         let mut purged = 0;
@@ -311,6 +316,10 @@ impl Store {
             (
                 "delete from device_codes where expires_at <= $1",
                 now - EXPIRED_DEVICES_KEPT,
+            ),
+            (
+                "delete from dex_exchanges where started_at <= $1",
+                now - LEFT_EXCHANGES_KEPT,
             ),
         ] {
             purged += sqlx::query(statement)

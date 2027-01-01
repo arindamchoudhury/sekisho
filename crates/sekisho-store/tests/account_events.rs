@@ -87,7 +87,7 @@ async fn session(store: &Store, user: Uuid, at: OffsetDateTime) -> (Uuid, String
 
 #[tokio::test]
 async fn each_way_a_session_ends_is_recorded_once() {
-    let (store, _) = common::store().await;
+    let (store, sb) = common::store().await;
     let admin = common::admin(&store).await;
     let admins = by(admin, "admin@example.com");
     let system = nobody().acting(Actor::system(), None);
@@ -148,7 +148,7 @@ async fn each_way_a_session_ends_is_recorded_once() {
                     1
                 );
             }
-            "idp_refused" => store.mark_idp_refused(user, t, &system).await.unwrap(),
+            "idp_refused" => common::idp_refuses(&store, &sb, user, t, &system).await,
             "absolute_limit" => assert!(matches!(
                 store.begin_refresh(&token, CLI, t, &system).await.unwrap(),
                 RefreshCheck::Expired
@@ -763,7 +763,7 @@ async fn each_way_a_connection_ends_is_recorded_with_its_reason() {
                 store.offboard(&ada, None, t, &admins).await.unwrap();
             }
             "disabled" => store.set_disabled(&ada, true, t, &admins).await.unwrap(),
-            "idp_refused" => store.mark_idp_refused(ada, t, &admins).await.unwrap(),
+            "idp_refused" => common::idp_refuses(&store, &sb, ada, t, &admins).await,
             "connector_deleted" => {
                 store.connector_deleted("github", t, &admins).await.unwrap();
             }

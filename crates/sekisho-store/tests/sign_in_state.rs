@@ -10,8 +10,8 @@ use sekisho_core::names::{EnvName, ModelName};
 use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
 use sekisho_store::{
-    AuthFlow, ChangeKind, ConsentAbout, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode,
-    NewConsent, RefreshCheck, Store, StoreOptions,
+    AuthFlow, ChangeKind, ConsentAbout, DevicePoll, DexTokenSeen, EnvironmentSpec, NewAuthRequest,
+    NewCode, NewConsent, RefreshCheck, Store, StoreOptions,
 };
 use time::{Duration, OffsetDateTime};
 use tokio_stream::StreamExt;
@@ -1448,6 +1448,103 @@ async fn dex_tokens_are_sealed_and_locked() {
     assert_eq!(store.lock_dex_token(&sb, ada).await.unwrap().token(), None);
 }
 
+/// A refusal of a token that has been replaced since, or of a person who has
+/// signed in since, changes nothing.
+#[tokio::test]
+async fn a_refusal_out_of_date_changes_nothing() {
+    let (store, sb) = common::store().await;
+    let system = AuditContext::system();
+    let ada = person(&store, "ada@example.com").await;
+    let save = async |token: &'static str| {
+        store
+            .save_dex_token(&sb, ada, token, None, t0(), &system)
+            .await
+            .unwrap();
+    };
+    let seen = async || {
+        let lock = store.lock_dex_token(&sb, ada).await.unwrap();
+        lock.seen().clone()
+    };
+    save("one").await;
+    let (session, _) = store.create_session(ada, CLI, t0(), &system).await.unwrap();
+
+    let changes_nothing = async |old: DexTokenSeen| {
+        assert!(
+            !store
+                .mark_idp_refused(ada, &old, t0(), &system)
+                .await
+                .unwrap(),
+            "{old:?}"
+        );
+        assert!(store.user(&ada).await.unwrap().idp_refused_at.is_none());
+        assert_eq!(ended(&store, session.id).await, None);
+        assert_eq!(
+            store.lock_dex_token(&sb, ada).await.unwrap().token(),
+            Some("two")
+        );
+    };
+    let replaced = seen().await;
+    save("two").await;
+    changes_nothing(replaced).await;
+
+    let signed_in_since = seen().await;
+    sqlx::query("update users set last_sign_in_at = now() + interval '1 minute' where id = $1")
+        .bind(ada)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    changes_nothing(signed_in_since).await;
+
+    let current = seen().await;
+    assert!(
+        store
+            .mark_idp_refused(ada, &current, t0(), &system)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        ended(&store, session.id).await.as_deref(),
+        Some("idp_refused")
+    );
+    // Another check met the same refusal, and finds the token gone.
+    assert!(
+        store
+            .mark_idp_refused(ada, &current, t0(), &system)
+            .await
+            .unwrap()
+    );
+}
+
+/// A sign-in waiting for Dex is pending until it ends, or for as long as one
+/// can take.
+#[tokio::test]
+async fn sign_ins_waiting_for_dex_are_pending_until_they_end_or_run_out() {
+    let (store, _) = common::store().await;
+    let first = store.begin_dex_exchange().await.unwrap();
+    let left = store.begin_dex_exchange().await.unwrap();
+    let pending = store.pending_dex_exchanges().await.unwrap();
+    assert_eq!(pending.len(), 2);
+    assert!(store.any_dex_exchange_pending(&[first]).await.unwrap());
+    store.end_dex_exchange(&first).await.unwrap();
+    assert!(!store.any_dex_exchange_pending(&[first]).await.unwrap());
+    assert!(store.any_dex_exchange_pending(&pending).await.unwrap());
+
+    // Its replica stopped.
+    sqlx::query("update dex_exchanges set started_at = now() - interval '16 seconds'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(!store.any_dex_exchange_pending(&[left]).await.unwrap());
+    assert!(store.pending_dex_exchanges().await.unwrap().is_empty());
+    let later = OffsetDateTime::now_utc() + Duration::hours(2);
+    store.purge_sign_in_records(later).await.unwrap();
+    let rows: i64 = sqlx::query_scalar("select count(*) from dex_exchanges")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
 #[tokio::test]
 async fn idp_checks_are_claimed_once_a_day() {
     let (store, sb) = common::store().await;
@@ -1528,10 +1625,7 @@ async fn idp_checks_are_claimed_once_a_day() {
         .await
         .unwrap();
     let mut rx = store.listen().await.unwrap();
-    store
-        .mark_idp_refused(ada, t, &AuditContext::system())
-        .await
-        .unwrap();
+    common::idp_refuses(&store, &sb, ada, t, &AuditContext::system()).await;
     let mut seen = BTreeSet::new();
     for _ in 0..2 {
         seen.insert(format!("{:?}", next_change(&mut rx).await));

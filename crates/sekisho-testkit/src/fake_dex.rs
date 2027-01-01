@@ -45,6 +45,7 @@ struct Inner {
     /// How many more refreshes lose their answer.
     lost_answers: u32,
     sign_in_delay: Duration,
+    sign_ins_held: bool,
     sign_in_failure: Option<DexError>,
     grpc_failure: Option<DexError>,
     /// Changes to connectors fail this way, unmade; reading them works.
@@ -192,6 +193,12 @@ impl FakeDex {
         self.inner().sign_in_delay = delay;
     }
 
+    /// While held, a code exchange makes the new refresh token but doesn't
+    /// answer.
+    pub fn hold_sign_ins(&self, held: bool) {
+        self.inner().sign_ins_held = held;
+    }
+
     /// Code exchanges fail this way, until `None`.
     pub fn fail_sign_in(&self, error: Option<DexError>) {
         self.inner().sign_in_failure = error;
@@ -329,6 +336,9 @@ impl Dex for FakeDex {
         };
         // Dex has made the new token; only the answer is still on its way.
         tokio::time::sleep(delay).await;
+        while self.inner().sign_ins_held {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         Ok(answer)
     }
 

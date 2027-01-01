@@ -57,7 +57,9 @@ pub use catalog::{
     SyncOutcome, SyncOutcomeKind, SyncRecord, SyncReport, SyncSummary, ToolkitMember,
 };
 pub use consents::{CONSENT_LIFETIME, Consent, ConsentAbout, NewConsent, consent_event};
-pub use dex_tokens::{DexTokenLock, IDP_CHECK_EVERY, SignedInVia};
+pub use dex_tokens::{
+    DEX_EXCHANGE_LIMIT, DexTokenLock, DexTokenSeen, IDP_CHECK_EVERY, SignedInVia,
+};
 pub use environments::{Delivered, EffectiveDefaults, EnvEntry, Environment, EnvironmentSpec};
 pub use error::{FieldError, StoreError};
 pub use install::{GatewaySecrets, LegalHold, LogLevel, PackageRegistries, Retention};
@@ -115,7 +117,8 @@ impl Default for StoreOptions {
 /// Every connection's limits: a transaction left idle this long, or a lock
 /// waited on this long, ends in an error instead of holding a connection.
 /// A backstop for a wait that passes through Sekisho, which PostgreSQL
-/// can't see as a deadlock; a refresh waits on Dex for at most about 20 s.
+/// can't see as a deadlock. A refresh holds its session for about 45 s at most
+/// while it waits on Dex and for sign-ins there.
 const CONNECTION_LIMITS: [(&str, &str); 2] = [
     ("idle_in_transaction_session_timeout", "60s"),
     ("lock_timeout", "30s"),

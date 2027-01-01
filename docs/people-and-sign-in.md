@@ -173,6 +173,15 @@ failure of its own, which Sekisho treats as Dex being unavailable rather
 than ending sessions, so **remove someone who leaves by
 [offboarding](#offboarding) them in Sekisho**.
 
+Dex keeps one sign-in per person and replaces it at each new one. When that
+sign-in is no longer valid at Dex (revoked or expired, for example), the
+person's sessions end, their keys stop working until they sign in again, and
+their connected accounts are removed. Signing in on another machine doesn't
+count as that: when sign-ins are in progress, Sekisho waits for them, 15 seconds
+at most, and checks again before it ends anything. A refresh that can't wait
+that long answers 503 and can be tried again. A new sign-in that Dex accepted
+but Sekisho couldn't finish can still end the person's other sessions.
+
 While Dex can't be reached, signing in and refreshing answer 503 and
 change nothing; they never succeed unchecked.
 

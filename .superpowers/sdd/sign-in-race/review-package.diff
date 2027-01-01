@@ -1,0 +1,1338 @@
+diff --git a/.claude/skills/auditing-sekisho-docs/decisions.tsv b/.claude/skills/auditing-sekisho-docs/decisions.tsv
+index 22dfdcb..2c0626f 100644
+--- a/.claude/skills/auditing-sekisho-docs/decisions.tsv
++++ b/.claude/skills/auditing-sekisho-docs/decisions.tsv
+@@ -396,3 +396,4 @@ D394	rustls is held at 0.23.47 in Cargo.toml and Dependabot skips later versions
+ D395	One Docker command, a Compose file, runs make unix on a machine that isn't Linux, and full runs stay on GitHub Actions (decided 2026-12-31, the owner; the details our call)	`make unix` in a container \(decided|One Docker command runs `make unix` on a machine	design
+ D396	A tool's digest covers its whole definition but for the trace keys of _meta, icons included, and unchanged tools keep their grants through the upgrade (decided 2027-01-01, the owner); old approvals move to the new digest once, at a probe, and sekisho grants approve always sends the digest it showed (our call)	the digest covers the whole definition, fields|What a tool.s digest covers and how grants pass	design
+ D397	Listeners, the cache's reload and the publisher have connections of their own, a quiet listener is pinged; reloads and publishing have limits that follow how long the work takes and are retried after about a second; the pool's checks are limited (our call, 2027-01-01)	(Changes arrive although a connection dies|How changes still arrive when a database connection dies)	design
++D398	A refusal at Dex is believed only once the sign-ins waiting for Dex at that moment are over (a row each, 15 s at most) and the refused token is still the one stored (our call, 2027-01-01)	(A refusal waits for sign-ins in flight|How a refusal waits for sign-ins in flight)	design
+diff --git a/.private/state-log.md b/.private/state-log.md
+index fd8a910..338c8de 100644
+--- a/.private/state-log.md
++++ b/.private/state-log.md
+@@ -1746,3 +1746,9 @@ needed.
+   owner). Three reviewers and a judge: 3 Important, the rest Minor, all fixed
+   but some missing tests (for #47) and what is separate
+   work (reports in `.superpowers/sdd/issue-78-79/`).
++- **Sign-in race (2027-01-01):** GitHub run 53128671640 failed
++  `a_sign_in_during_a_refresh_ends_no_session` and the next passed. The bug was
++  in Sekisho: a refresh or the daily check that met Dex's refusal between Dex
++  replacing a person's token and Sekisho storing the new one ended all their
++  access. Fixed with D398 (migration 0033, `dex_exchanges`), with tests that
++  force the timing.
+diff --git a/.private/superpowers/plans/2026-11-12-plan-2-sign-in-and-people.md b/.private/superpowers/plans/2026-11-12-plan-2-sign-in-and-people.md
+index 168f839..cce2763 100644
+--- a/.private/superpowers/plans/2026-11-12-plan-2-sign-in-and-people.md
++++ b/.private/superpowers/plans/2026-11-12-plan-2-sign-in-and-people.md
+@@ -771,7 +771,8 @@ e2e/docker-compose.yml  e2e/dex.yaml
+   (`revalidate_session`): `mark_idp_refused` ends every session of the user,
+   so with the session's row still held by the handler it would wait on it
+   for good. On a refusal the task ends the session through the lock
+-  (`idp_refused`) and commits, then marks the user; on success it gives the
++  (`idp_refused`) and commits, then marks the user (since D398 it drops the
++  lock, and marking the user ends them all); on success it gives the
+   lock back for the rotation. A client that hangs up drops the lock with the
+   task's output, so the session isn't rotated and its old refresh token
+   still works.
+@@ -782,6 +783,8 @@ e2e/docker-compose.yml  e2e/dex.yaml
+   changed. Test: `a_sign_in_during_a_refresh_ends_no_session`. Left open: a
+   sign-in that stores its token between a real refusal and
+   `mark_idp_refused` has it deleted, and signs in again at its next refresh.
++  (2027-01-01, D398: that, and a sign-in that hasn't reached the row yet, are
++  fixed.)
+ - The refreshed identity (`store.sign_in`) is stored while the refresh holds
+   its session row: a session row before the user's row. Disabling,
+   offboarding and `mark_idp_refused` take the user's row first, so one of
+diff --git a/.private/superpowers/plans/README.md b/.private/superpowers/plans/README.md
+index d33a7cc..ebbd1d4 100644
+--- a/.private/superpowers/plans/README.md
++++ b/.private/superpowers/plans/README.md
+@@ -23,7 +23,7 @@ the unmodified release.
+ | 6 | [Audit and alerts](2026-12-21-plan-6-audit-and-alerts.md) | **Written 2026-12-21, 18 tasks (13b added 2026-12-27), decisions D349–D369 (D371–D378 and D381, how audit is read, added while building; D382, an auditor role, and D383, keys that only read the audit, are the owner's, for Task 13b; D375, whom a record is about and that they can read it, and D377, that this covers admin changes to their keys and groups, are the owner's; D376 is how account records are written, D378 how admin changes are), in progress (Tasks 1 PostgreSQL 18 `c05ccfc`, 2 the spike `8b0bad5`, 3 the audit store and writer `5d14969`, 4 what `extAuthz` sees `3a9d2d4` and 5 every refusal recorded `da1b7d8` done; Task 6 model calls `d4af1c7` done; Task 7 MCP and agent call records `3a7a710` done; Task 8 account and sign-in events `5351b6b` done; Task 9 admin changes, part 1 `d406382` done; Task 10 admin changes, part 2, and the quarantine history `9e21adf` done; Task 11 sessions end at an absolute limit `6bd650f` done; Task 12 log level, retention and legal hold `9dbb650` done; Task 13 reading and exporting audit `f4abd01` done; Task 13b the auditor role and audit keys `ba89829` done; Task 14 done: Part A, the address ranges, `1b2a8e9`, and Part B, the webhooks, `291a1c0`; Task 15, the alerts, next; run subagent-driven).** Split in two (D367): this plan builds PostgreSQL 18 everywhere (the owner's D350), a spike on request IDs, the hook's headers and the trace channel, append-only audit tables and their writer (D357–D359), the coding tool and client address in the hooks, every refusal recorded (M3, the owner's D354), one model-call row per request charged once (D364), MCP and agent call records (D365), account and sign-in events, admin changes with before and after (including the quarantine history, D177), sessions' absolute lifetime of 7 days (M4, the owner's D353, D366), the log level as a setting and three retention classes with a legal hold (the owner's D351), reading and exporting audit (D360, D361), Standard Webhooks alerts (D362, D363) for budgets, quarantine and lost records, and traces in TimescaleDB (the owner's D349; D355, D356, D369). **Plan 6b** owns the money items below: the display currency (D368), FOCUS (the owner's D352) and the spend exports, hard caps and tiered prices, the cache-rebuild report, reports by coding tool and the versions-in-use page, catalog price gaps and `deprecated` models, budgets on some models (D307), D298, D328, Mantle and budget-status caching. The plan's spec coverage table gives every item below its owner. As first written: OTLP receiver, recorded events, filters, export, retention; the MCP and agent records design 9.11 requires, which plan 5 leaves to this plan: MCP tool calls (who, environment, server, tool, status), calls to agents (caller, agent, environment, status), their refusals with the reason, and a step-up beyond a scope cap (D179), which plan 5 only logs; account events, never with a token (the owner's D274, 2026-12-01; what each holds D275): approving an MCP client, connecting and disconnecting an account (also when Sekisho ends a connection itself, with the reason), and making a key that can use connected accounts; each with its outcome (refused attempts by a known person too), the client's address through `SEKISHO_TRUSTED_PROXIES` (plan 5's `client_address`, D277) and its User-Agent. Two things to get right: an agent call is recorded once, in plan 5's `admit`, whether it came by the A2A route or the agent's tool (D106), since Sekisho's own client makes the tool's call and no agentgateway A2A route sees it; and a server's 401 or 403 reaches the client as a 200 with a tool error (D262), so the recorded status must be the server's, not the 200; signed alert webhooks for budgets and quarantine; audit events for quarantine and its lifting from plan 3's `catalog_quarantines` history (D177); spend export in FOCUS format, with environments' labels as tags, kept per spend record as they were when it was recorded (also in CSV and JSON); budget-status caching if plan 1's latency needs it; the display currency with an admin-set exchange rate (budgets entered and shown in it, spend recorded in USD and converted when checked or shown; changing the currency and rounding settled here); warning on (or requiring prices for) a built-in provider's model that agentgateway's catalog doesn't price, which plan 1 charges nothing; showing models agentgateway's catalog marks `deprecated` and warning on every environment that still uses one (our call, 2026-11-13); agents named in audit with the creator of the key they used, and budgets on agents (plan 5b builds the agents); a cache-rebuild report (decided 2026-11-17, D180): model calls in audit keep input, output, cache reads and cache writes as separate counts and spend, and admins (people for their own) see cache-read and cache-write spend, the share of input read from the cache and estimated cache rebuilds after idle breaks, by person, environment, key and model; how long a cache is taken to last and the smallest write that counts settled here (4.6, 4.11, 9.3, 9.6, 9.11, 9.14, 10) From plan 1d's review (minor 1, 2026-11-16): Codex (the Responses API) asking for a Bedrock Claude model served only through Mantle (`anthropic.claude-mythos-5` in agentgateway v1.7.0's catalog, tagged `mantle` without `runtime`) gets agentgateway's error, not Sekisho's 400: read the catalog copy's tags in `sekisho_core::formats::reaches` (documented meanwhile in `docs/gateway.md`). Carried over (triage 2026-11-16, from plan 1 and plan 1b's scope note): a built-in provider's model with no Sekisho prices that agentgateway's catalog doesn't know is charged nothing; refuse such a model when it is added, or price it, so a budget always bites. Gemini 4 cache ratios (decided 2026-12-12, D328, design 9.3): an admin price for a model ID starting with `gemini-4` fills in cache reads at 0.05 and writes at 1.25 times input, older Gemini models keep 0.25 and 1 (`docs/providers-and-models.md` changes with it); check how Gemini's usage reports cache writes once they're billed (from 2027-01-12; agentgateway v1.8.1 reads only `cachedContentTokenCount`) and whether the catalog's Gemini 4 Carbon input price is still the introductory one. Hard caps and tiered prices (the owner's D284 and D285, 2026-12-03; our calls D286, D287; design 9.3, 9.6; research `.private/research/agent-harness-policies.md`): a budget can be a hard cap (`hard: true`), opt-in per budget, so `extAuthz` holds each request's worst case (the prompt, bounded by `Content-Length` then narrowed to agentgateway's count, plus the largest answer allowed, at the highest rate that applies) before admitting it, and the charge replaces the hold; a spike first proves the order of the two hooks on agentgateway v1.8.0, requests without `Content-Length`, and the cost against the 5 ms median; admin prices follow the catalog's long-context and service-tier ratios by default, part by part, and an admin may give a model tiers of its own; estimates for streams that end early take the long-context and service-tier rates too, from a catalog copy that keeps `tiers` (D286); reports count compactions per session beside cache rebuilds once D230's request class is recorded (D287). The coding tool behind each call (the owner's D226, 2026-11-22; our calls D227–D230; design 9.6, 9.11, 9.12): `extAuthz` reads plan 4's `x-sekisho-tool`, checks it against the eight adapter names, parses the version from the User-Agent per tool, takes a session ID from Claude Code's and Codex's headers only, and passes them to the charges with defaults, never for access, budgets or prices (agentgateway v1.7.0 sends the hook only the headers `includeRequestHeaders` names, today `authorization`: add `x-sekisho-tool`, `user-agent` and the session headers there, found in plan 4 Task 7c); the audit keeps the raw User-Agent (256 characters, OpenTelemetry's names in exports); spend, cache rebuilds and refusals by tool, and a "tool versions in use" page; Claude Code's request class waits for D225's spike. Research: `.private/research/coding-tool-attribution.md`. Hosts that refuse `stream_options` (the owner's D298, 2026-12-06; our call D299; design 9.3): a model's `send_stream_options: false`, for Azure and OpenAI-compatible providers' models only, renders a `finalTransformation` for `stream_options` that always fails on its `llm.models` entries, so agentgateway removes the field it added (undocumented, read at v1.7.0 and v1.8.1); an e2e test, with the mock recording whether `stream_options` reached it, proves it and is re-run at every agentgateway bump; `docs/providers-and-models.md`'s known limit for Mistral on Microsoft Foundry becomes the setting's description. Research: `.private/research/hacker-news-2026-12.md` section 5. Budgets on some models (the owner's D307, 2026-12-07, after the Goldman Sachs thread): a budget can name models and then counts and refuses only those, one that names none covers all as today; budget alerts warn before the limit and name the environment's models left usable; the gateway never switches models (design 9.6; research section 4). Folded in from the standards comparison of plan 5b's agents (the owner, 2026-12-21; `.private/research/agents-standards-comparison.md`): **M3** refusals are recorded, not only successes (failed key use, `delegation_refused`, refused exchanges and refused gateway requests leave a record, today logged at `debug` in `authz.rs` while the server's log level is fixed at INFO), and the log level becomes a setting; **M4** sessions get an absolute lifetime (today the 30-day idle window slides on every refresh, so a session and the delegated tokens drawn from it never end; SP 800-63B-4 and ASVS ask for an absolute limit). The report's other Medium gaps (M1 stored bearer keys, M2 the internal trust boundary, M5 person keys that may never expire) and its Low gaps are not in plan 6 until the owner says so | 1, 2; 3 for quarantine alerts; 4 for the tool header; 5 for MCP and agent records | Written 2026-12-21; in progress: Tasks 1–14 committed, Task 15 next |
+ | 6b | Money and spend | Split from plan 6 (D367, 2026-12-21): the display currency with an admin-set rate (D368: one exact rate, no derived inverse, rounding half up to the ISO 4217 minor unit after summing, labels, a preview of budgets a change pushes over); the conformant FOCUS 1.5 export (the owner's D352) and the spend CSV and JSON exports, with labels as they were; hard caps and tiered prices with their spike (D284–D287); the cache-rebuild report (D180); spend, cache rebuilds and refusals by coding tool and the tool versions in use (D230); a built-in model with no prices, and `deprecated` models; budgets on some models (D307) and their alert text; hosts that refuse `stream_options` (D298, D299); Gemini 4 cache ratios (D328); Mantle in `reaches`; prices for a second model a request names, `usage.iterations` in estimates, and OpenAI's image tokens (D393); budget-status caching if needed. Reads plan 6's `model_calls` and `spend_daily` (9.3, 9.6) | 6 | Not written |
+ | 7 | Web UI | React + TypeScript admin and user pages over the API, including the display currency and its exchange rate, fail-open hook settings (say beside the setting that failing open on `extAuthz` also stops spend recording), owners, environments' default models and labels, host presets and the APIs a provider's host speaks, warnings on retired models, catalog sources, syncs and entries (with apply, owners, quarantine and Obot's virtual-server offers), toolkits with their members and the environments that list them, Git mode's read-only environments with an edit button that opens a pull request (plan 3's proposals route), alerts and FOCUS export, agents with their keys, budgets and who may run, call or manage them, and a user page of my agents; the auditor mark on a user, an auditor's view of everyone's records and no admin page (D382), and a page for the audit keys (D383); an optional Chat link to an address an admin sets, hidden when unset, and no chat interface of our own (D380); publishing catalog entries and a user catalog page, where every signed-in person can browse what is published (admins publish one entry at a time at a chosen version, numbered per entry with the source's own version beside; publishing is visibility only, apply still decides what environments deliver; people read the files of published versions, pending revisions and quarantine reasons stay with admins and owners; environment keys don't browse; only a version an admin has applied can be published; D238–D243) (4.12, 9.9, 9.12, 9.14) Carried over (triage 2026-11-16) for the admin-facing provider forms and messages: a `PATCH` with a `region` on an Azure provider (or an `endpoint` on Bedrock) answers 422 on the kind's own setting ("needs its endpoint") instead of "only Bedrock providers have a region" (plan 1b). For the release and upgrade notes: migration 0005's upgrade note (plan 2); migration 0008 drops `providers.api_format`, so replicas on older code fail during a rolling upgrade (plan 1d's review); 0008's comment on the `catalog_key` check is misleading and can't change, since the migration is applied (plan 1d's review). | 1–6 (API by area) | Not written |
+-| 8 | Packaging and first-hour story | Docker Compose "try it" bundle with Dex, Helm chart (with an internal-only Service for the admin listener, `SEKISHO_ADMIN_LISTEN`, decided 2026-11-15, design 9.13), sealed values that name their data key, with data keys wrapped by the install key so either can be rotated, and a migration that re-seals existing rows (decided 2026-11-15, design 10; release 2 adds a cloud KMS), release images and CLI binaries, docs (including an install without internet access: internal Git mirrors, mirrored images, package registries, a forward proxy for Sekisho's outbound calls, decided 2026-11-15; renting open-weight models from a host such as Scaleway, and that agentgateway's price for DeepSeek is the off-peak one; connecting one chat app with a shared environment key, a guide tested end to end, D380), and the section 2 first-hour story run end to end. Several Sekisho replicas in the chart; what they needed is built: a grace period for running streams (plan 1's M4, D189), a configurable pool size (M7, `SEKISHO_DATABASE_MAX_CONNECTIONS`) and charging when a request's hooks reach different replicas (D364, D371). Network egress rules that block cloud metadata addresses from agentgateway, since plan 1b's provider address check runs only at save time; plan 1c's minors M9 (each charge reads the model's prices from the database; cache them with the keys) and M5 (`Tallies::wait` and `discard` serve only tests, and `wait` takes a tally without the estimate mark; tallies stay in one process since D371, so remove both or move them into the tests) (4.13, 9.13, 2) From plan 1d's review (minor 5, 2026-11-16): the gateway agent writes the config again only once (D162); a reload over about 1.75 s could miss that write too. Resolved 2026-12-08: the patched build (D310) loads a write that lands during a reload, and the agent writes each version once (D311). Carried over (triage 2026-11-16) for hardening: `update_provider`'s Conflict branch (the row changed while the update was checked) has no test (plan 1b); the e2e bare route serves the first environment by name with an OpenAI route, so test environments must sort after `data-team` (plan 1b); two sign-ins finishing out of order can store the older Dex token, though the next refresh looks again (plan 2). Revoking every key at once (the owner's D308, 2026-12-07, after OpenCode's credential leak): one audited admin action per environment and one for the install, each key revoked as one by one (its streams end within 2 s, audit names the action), sessions untouched (design 9.5; research `.private/research/hacker-news-2026-12.md` section 5). | 1–7 | Not written |
++| 8 | Packaging and first-hour story | Docker Compose "try it" bundle with Dex, Helm chart (with an internal-only Service for the admin listener, `SEKISHO_ADMIN_LISTEN`, decided 2026-11-15, design 9.13), sealed values that name their data key, with data keys wrapped by the install key so either can be rotated, and a migration that re-seals existing rows (decided 2026-11-15, design 10; release 2 adds a cloud KMS), release images and CLI binaries, docs (including an install without internet access: internal Git mirrors, mirrored images, package registries, a forward proxy for Sekisho's outbound calls, decided 2026-11-15; renting open-weight models from a host such as Scaleway, and that agentgateway's price for DeepSeek is the off-peak one; connecting one chat app with a shared environment key, a guide tested end to end, D380), and the section 2 first-hour story run end to end. Several Sekisho replicas in the chart; what they needed is built: a grace period for running streams (plan 1's M4, D189), a configurable pool size (M7, `SEKISHO_DATABASE_MAX_CONNECTIONS`) and charging when a request's hooks reach different replicas (D364, D371). Network egress rules that block cloud metadata addresses from agentgateway, since plan 1b's provider address check runs only at save time; plan 1c's minors M9 (each charge reads the model's prices from the database; cache them with the keys) and M5 (`Tallies::wait` and `discard` serve only tests, and `wait` takes a tally without the estimate mark; tallies stay in one process since D371, so remove both or move them into the tests) (4.13, 9.13, 2) From plan 1d's review (minor 5, 2026-11-16): the gateway agent writes the config again only once (D162); a reload over about 1.75 s could miss that write too. Resolved 2026-12-08: the patched build (D310) loads a write that lands during a reload, and the agent writes each version once (D311). Carried over (triage 2026-11-16) for hardening: `update_provider`'s Conflict branch (the row changed while the update was checked) has no test (plan 1b); the e2e bare route serves the first environment by name with an OpenAI route, so test environments must sort after `data-team` (plan 1b); two sign-ins finishing out of order can store the older Dex token, which the next refresh takes for a refusal (plan 2, D398). Revoking every key at once (the owner's D308, 2026-12-07, after OpenCode's credential leak): one audited admin action per environment and one for the install, each key revoked as one by one (its streams end within 2 s, audit names the action), sessions untouched (design 9.5; research `.private/research/hacker-news-2026-12.md` section 5). | 1–7 | Not written |
+ 
+ Plan 6's model-call records don't need plan 5, but its MCP and agent records
+ do, so it runs after plan 5 (and 5b, whose agents it records). Plan 6b
+diff --git a/.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md b/.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md
+index 68956c0..8c24931 100644
+--- a/.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md
++++ b/.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md
+@@ -507,12 +507,37 @@ migrations **(our call** on the libraries).
+     away. A refresh holds its session's row while Dex answers, and
+     disabling, offboarding and refusals lock the person's row before their
+     sessions, so a refresh stores what Dex said about the person only after
+-    letting its session go; a refusal recorded meanwhile stands, since it
+-    came from a later check at Dex. As a backstop for any such wait, every
++    letting its session go; a refusal recorded meanwhile, by a later check or a
++    connector's deletion, stands (D398). As a backstop for any such wait, every
+     database connection ends a transaction left idle for 60 s and a lock
+     waited on for 30 s (migrations excepted), and the pool's size is
+     `SEKISHO_DATABASE_MAX_CONNECTIONS`, 20 by default (our call,
+     2026-11-14); ACH fixes its pool at 10 with no limits.
++  - **A refusal waits for sign-ins in flight (our call, 2027-01-01, D398).**
++    Dex v2.46.1 deletes a person's old refresh token during the code exchange,
++    before it answers, and gives a replaced token the same `invalid_grant` as a
++    revoked one; RFC 6749 section 5.2 gives `invalid_grant` no finer meaning.
++    So a refresh, or the daily check, that met Dex's refusal while
++    that person's sign-in hadn't stored its token yet ended all their sessions,
++    made their keys `invalid` and removed their connected accounts. Now every
++    sign-in writes a row in `dex_exchanges` before it asks Dex and deletes it
++    after the new token is stored. On a refusal, the re-check waits for the
++    rows there at that moment (Dex hasn't said whose they are), each for 15 s
++    at most, by PostgreSQL's clock, then reads the token again. With none
++    there, a real refusal waits for nothing. A refresh holds its session's row,
++    so it waits 5 s at most and then answers 503, as it does when more than 20 s
++    have passed before Dex could be asked. Recording the refusal compares: if
++    the token was stored again, or the person signed in or was confirmed since
++    the refused one was shown to Dex, nothing ends; the daily check asks Dex
++    once more, and a refresh answers 503 and its token still works. ACH
++    (`9881c9c`) and Obot (`ad06e34`, for its MCP grants) compare too; ACH has
++    the same gap before the save, but there a plain `invalid_grant` ends no
++    session. Here it stays a refusal (the owner, 2026-11-12, below). Not
++    covered: a sign-in that fails after Dex replaced the token (an answer lost
++    or over 10 s, a database error, a replica that stopped), which still costs
++    the person their older sessions; one that takes over 15 s; two sign-ins of
++    one person at once, stored in the other order than Dex made them; and
++    replicas of an older version.
+   - Environment keys never refresh, so a person the identity provider
+     dropped would keep working keys. A **daily check at Dex** replays the
+     Dex refresh token of every user who owns an active environment key, as
+@@ -4936,6 +4961,9 @@ real install yet:
+   D396, section 9.14): the owner decided on `_meta` without its trace keys, on
+   `icons`, and that unchanged tools keep their grants; the format prefix, the
+   one-time move at a probe and the CLI that shows and asks are our call.
++- How a refusal waits for sign-ins in flight (2027-01-01; D398, section 9.1):
++  a row for each code exchange at Dex, a wait of 15 s at most, and a refusal
++  that counts only while the refused token is still the one stored.
+ - How changes still arrive when a database connection dies (2027-01-01; D397,
+   section 9.5): listeners, the reload and the publisher on connections of
+   their own, a ping when a listener is quiet, and limits with a retry.
+diff --git a/CLAUDE.local.md b/CLAUDE.local.md
+index be6c421..591df12 100644
+--- a/CLAUDE.local.md
++++ b/CLAUDE.local.md
+@@ -35,7 +35,7 @@ history entries there, never here, and update "Current state" below in place.
+   `dependencies.yml` runs cargo-deny each Monday and Dependabot opens update
+   pull requests (D390), both only from `main`; the owner has switched on
+   Dependabot alerts and security updates (2026-12-29).
+-- **Decisions:** D1–D397, audit 397/397 (2027-01-01; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
++- **Decisions:** D1–D398, audit 398/398 (2027-01-01; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
+   The Hacker News sweep's questions 1–7 are all decided. No issues or
+   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
+   AI-written ones), so the drafts in `.private/research/` stay unposted;
+diff --git a/crates/sekisho-auth/src/oauth.rs b/crates/sekisho-auth/src/oauth.rs
+index 1fdcf62..c46c091 100644
+--- a/crates/sekisho-auth/src/oauth.rs
++++ b/crates/sekisho-auth/src/oauth.rs
+@@ -682,6 +682,10 @@ impl SignInFailed {
+ /// `via` that they signed in. A failure is the caller's to record. Run it on
+ /// a task the browser can't cancel: Dex has replaced the person's refresh
+ /// token by the time it answers.
++///
++/// The exchange is noted in the database from before Dex is asked until the
++/// new token is stored, so that no replica takes Dex's refusal of the old one
++/// for a refusal of the person ([`crate::revalidate`]).
+ pub(crate) async fn finish_sign_in(
+     state: &AuthState,
+     dex_code: &str,
+@@ -689,6 +693,32 @@ pub(crate) async fn finish_sign_in(
+     nonce: &str,
+     via: Option<SignedInVia<'_>>,
+     ctx: &AuditContext,
++) -> Result<SignedInPerson, SignInFailed> {
++    let exchange = match state.store.begin_dex_exchange().await {
++        Ok(exchange) => exchange,
++        Err(e) => {
++            error!(error = %e, "couldn't note a sign-in before asking Dex");
++            return Err(SignInFailed {
++                error: "server_error",
++                reason: None,
++                ctx: Box::new(ctx.clone()),
++            });
++        }
++    };
++    let done = exchange_and_store(state, dex_code, dex_verifier, nonce, via, ctx).await;
++    if let Err(e) = state.store.end_dex_exchange(&exchange).await {
++        warn!(error = %e, "couldn't clear a finished sign-in's note; it runs out by itself");
++    }
++    done
++}
++
++async fn exchange_and_store(
++    state: &AuthState,
++    dex_code: &str,
++    dex_verifier: &str,
++    nonce: &str,
++    via: Option<SignedInVia<'_>>,
++    ctx: &AuditContext,
+ ) -> Result<SignedInPerson, SignInFailed> {
+     let failed = |error, reason| SignInFailed {
+         error,
+diff --git a/crates/sekisho-auth/src/revalidate.rs b/crates/sekisho-auth/src/revalidate.rs
+index a5b18e3..775dff7 100644
+--- a/crates/sekisho-auth/src/revalidate.rs
++++ b/crates/sekisho-auth/src/revalidate.rs
+@@ -6,6 +6,11 @@
+ //! Dex the same token) and on a task of its own: a client that hangs up
+ //! while Dex answers can't make Sekisho lose the token Dex rotated to.
+ //!
++//! A sign-in replaces that token at Dex a moment before Sekisho can store the
++//! new one, and Dex refuses a replaced token just as it refuses a revoked one.
++//! So a refusal is believed only once the sign-ins that were waiting for Dex
++//! are over and the refused token is still the one stored, or none is.
++//!
+ //! Only Dex's refusal ends sessions. Dex not answering, or failing on its
+ //! side, changes nothing.
+ //!
+@@ -14,15 +19,41 @@
+ //! Dex answers, so it stores what Dex said about the person only after
+ //! letting the session go.
+ 
++use std::time::Duration;
++
+ use sekisho_core::audit::AuditContext;
+-use sekisho_store::{Confirmation, RefreshLock, SignIn, StoreError};
+-use tokio::time::timeout;
++use sekisho_store::{
++    Confirmation, DEX_EXCHANGE_LIMIT, DexTokenSeen, RefreshLock, SignIn, StoreError,
++};
++use tokio::time::{Instant, sleep, timeout};
+ use tracing::{error, info, warn};
+ use uuid::Uuid;
+ 
+ use crate::AuthState;
+ use crate::dex::{DEX_TIMEOUT, DexError, DexIdentity};
+ 
++/// How often a refusal looks whether the sign-ins it waits for are over.
++const EXCHANGE_POLL: Duration = Duration::from_millis(100);
++
++/// How long a refresh waits for them. It holds its session's row meanwhile,
++/// which disabling or offboarding the person waits for, and the sign-in may in
++/// turn wait for that. Past it the client is asked to try again.
++const REFRESH_WAITS: Duration = Duration::from_secs(5);
++
++/// A token is shown to Dex only this soon after a re-check began. A refresh
++/// needs its session's transaction afterwards, which PostgreSQL ends after 60
++/// idle seconds: 20, then two tries at Dex, stay within it.
++const REPLAY_WITHIN: Duration = Duration::from_secs(20);
++
++const _: () = assert!(
++    DEX_EXCHANGE_LIMIT.as_secs() > DEX_TIMEOUT.as_secs(),
++    "a sign-in counts as pending for as long as Dex may take"
++);
++const _: () = assert!(
++    REPLAY_WITHIN.as_secs() + 2 * DEX_TIMEOUT.as_secs() < 60,
++    "a re-check ends before its session's transaction does"
++);
++
+ /// Why a person couldn't be confirmed at Dex.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+ pub enum Revalidation {
+@@ -39,7 +70,8 @@ pub enum Revalidation {
+     #[error("Dex couldn't be reached")]
+     Unreachable,
+     /// Dex answered with a failure of its own (including, in Dex v2.46.1, a
+-    /// connector's refusal) or an answer that failed Sekisho's checks;
++    /// connector's refusal) or an answer that failed Sekisho's checks, or a
++    /// refusal couldn't be settled while the person may be signing in;
+     /// nothing changed.
+     #[error("Dex failed")]
+     Unavailable,
+@@ -81,8 +113,9 @@ pub async fn revalidate(state: &AuthState, user: Uuid) -> Result<(), Revalidatio
+ /// comes back with the lock, to be stored with [`record`] once the lock is
+ /// committed: storing it locks the person's row, which disabling,
+ /// offboarding and refusals lock before their sessions. If the person isn't
+-/// confirmed, a refusal or a disabled user has ended the session through the
+-/// lock; otherwise the lock is dropped and nothing changed.
++/// confirmed the lock is gone: a refusal has ended the session with the
++/// person's others, a disabled user has ended it, and anything else changed
++/// nothing.
+ pub(crate) async fn revalidate_session(
+     state: &AuthState,
+     lock: RefreshLock,
+@@ -122,39 +155,63 @@ async fn on_task<T: Send + 'static>(
+     })
+ }
+ 
++/// What asking Dex came to, when it didn't confirm the person.
++enum NotConfirmed {
++    /// Dex refused the token stored then, or none was.
++    Refused(DexTokenSeen),
++    /// Anything else; never [`Revalidation::Refused`].
++    Other(Revalidation),
++}
++
++impl From<StoreError> for NotConfirmed {
++    fn from(e: StoreError) -> Self {
++        Self::Other(internal(e))
++    }
++}
++
+ /// Asks Dex, then records what a refusal or a disabled user means.
+ async fn conclude(
+     state: &AuthState,
+     user: Uuid,
+     mut held: Option<RefreshLock>,
+ ) -> Result<(Option<RefreshLock>, DexIdentity), Revalidation> {
+-    let refusal = match ask_dex(state, user).await {
+-        Ok(identity) => return Ok((held, identity)),
+-        Err(e @ (Revalidation::Refused | Revalidation::Disabled)) => e,
+-        Err(e) => return Err(e),
+-    };
+-    let reason = if refusal == Revalidation::Refused {
+-        "idp_refused"
+-    } else {
+-        "disabled"
+-    };
+-    let now = state.now();
+     let system = AuditContext::system();
+-    // The held session's row is ours: end it through the lock and let it go
+-    // before the user's other sessions are ended, which would wait for it.
+-    if let Some(mut lock) = held.take() {
+-        lock.end(reason, now, &system).await.map_err(internal)?;
+-        lock.commit().await.map_err(internal)?;
+-    }
+-    if refusal == Revalidation::Refused {
+-        state
++    // A refusal can be out of date by the time it is recorded. The daily check
++    // then asks again; a refresh has let go of its session, so its client does.
++    let (tries, wait) = match held {
++        Some(_) => (1, REFRESH_WAITS),
++        None => (2, DEX_EXCHANGE_LIMIT),
++    };
++    for _ in 0..tries {
++        let seen = match ask_dex(state, user, wait).await {
++            Ok(identity) => return Ok((held, identity)),
++            Err(NotConfirmed::Refused(seen)) => seen,
++            Err(NotConfirmed::Other(Revalidation::Disabled)) => {
++                if let Some(mut lock) = held.take() {
++                    lock.end("disabled", state.now(), &system)
++                        .await
++                        .map_err(internal)?;
++                    lock.commit().await.map_err(internal)?;
++                }
++                return Err(Revalidation::Disabled);
++            }
++            Err(NotConfirmed::Other(e)) => return Err(e),
++        };
++        // Let go of the held session first: the refusal ends it with the
++        // others, after locking the person, or ends none of them.
++        drop(held.take());
++        if state
+             .store
+-            .mark_idp_refused(user, now, &system)
++            .mark_idp_refused(user, &seen, state.now(), &system)
+             .await
+-            .map_err(internal)?;
+-        warn!(%user, "Dex refused the person: their sessions have ended and their keys are invalid");
++            .map_err(internal)?
++        {
++            warn!(%user, "Dex refused the person: their sessions have ended and their keys are invalid");
++            return Err(Revalidation::Refused);
++        }
++        info!(%user, "Dex's refusal was out of date before it was recorded; it doesn't count");
+     }
+-    Err(refusal)
++    Err(Revalidation::Unavailable)
+ }
+ 
+ /// Stores the identity Dex answered with, unless the person was disabled or
+@@ -184,71 +241,104 @@ async fn confirm(
+ }
+ 
+ /// Replays the user's Dex token under its lock, and stores the rotated
+-/// token (committed before anything else can fail).
+-async fn ask_dex(state: &AuthState, user: Uuid) -> Result<DexIdentity, Revalidation> {
++/// token (committed before anything else can fail). Says they are refused only
++/// when no sign-in could have replaced the token Dex refused; it waits up to
++/// `wait` to know.
++async fn ask_dex(
++    state: &AuthState,
++    user: Uuid,
++    wait: Duration,
++) -> Result<DexIdentity, NotConfirmed> {
++    let started = Instant::now();
+     let account = match state.store.user(&user).await {
+         Ok(account) => account,
+-        Err(StoreError::NotFound) => return Err(Revalidation::Disabled),
+-        Err(e) => return Err(internal(e)),
++        Err(StoreError::NotFound) => return Err(NotConfirmed::Other(Revalidation::Disabled)),
++        Err(e) => return Err(e.into()),
+     };
+     if account.disabled_at.is_some() {
+-        return Err(Revalidation::Disabled);
++        return Err(NotConfirmed::Other(Revalidation::Disabled));
+     }
+-    // The token Dex refused, if it did.
+-    let mut refused: Option<String> = None;
+-    let identity = loop {
+-        let mut lock = state
+-            .store
+-            .lock_dex_token(&state.secret_box, user)
+-            .await
+-            .map_err(internal)?;
+-        let Some(token) = lock.token().map(str::to_owned) else {
+-            info!(%user, "Sekisho holds no Dex token for the person");
+-            return Err(Revalidation::Refused);
+-        };
+-        if refused.as_deref() == Some(token.as_str()) {
+-            return Err(Revalidation::Refused);
++    // What was stored when Dex refused it, if it did.
++    let mut refused: Option<DexTokenSeen> = None;
++    loop {
++        let mut lock = state.store.lock_dex_token(&state.secret_box, user).await?;
++        if let Some(seen) = refused.take()
++            && seen.same_token(lock.seen())
++        {
++            return Err(NotConfirmed::Refused(seen));
+         }
+-        let mut answer = replay(state, &token).await;
+-        if let Err(e @ DexError::Unreachable(_)) = &answer {
+-            // Dex may have rotated the token before its answer was lost. Asked
+-            // again within its reuse interval, Dex hands back the token it
+-            // rotated to; later, it would refuse this one.
+-            warn!(%user, error = %e, "Dex's answer about the person didn't arrive; asking again");
+-            answer = replay(state, &token).await;
++        if started.elapsed() > REPLAY_WITHIN {
++            warn!(%user, "no time was left to ask Dex about the person");
++            return Err(NotConfirmed::Other(Revalidation::Unavailable));
+         }
+-        let identity = match answer {
+-            Ok(identity) => identity,
+-            Err(DexError::Refused(why)) if refused.is_none() => {
+-                // A sign-in elsewhere may have just replaced the token at Dex,
+-                // and be waiting on this lock to store the new one: look again
+-                // before concluding.
+-                info!(%user, %why, "Dex refused the person's refresh token; looking again");
+-                refused = Some(token);
+-                drop(lock);
+-                continue;
++        let answer = match lock.token() {
++            Some(token) => replay_twice(state, user, token).await,
++            None => Err(DexError::Refused("Sekisho holds no token".to_owned())),
++        };
++        match answer {
++            Ok(identity) => {
++                // Dex has rotated its token: keep the new one before anything
++                // else.
++                if let Some(next) = &identity.refresh_token {
++                    lock.replace(next).await?;
++                }
++                lock.commit().await?;
++                return Ok(identity);
+             }
+             Err(DexError::Refused(why)) => {
+-                info!(%user, %why, "Dex refused the person's new refresh token too");
+-                return Err(Revalidation::Refused);
++                // A sign-in may have replaced the token at Dex, and not have
++                // stored the new one yet: look again once it has.
++                info!(%user, %why, "the person's refresh token was refused; looking again");
++                refused = Some(lock.seen().clone());
++                drop(lock);
++                if !exchanges_over(state, wait).await? {
++                    warn!(%user, "a sign-in at Dex takes long; the refusal isn't settled");
++                    return Err(NotConfirmed::Other(Revalidation::Unavailable));
++                }
+             }
+             Err(e @ (DexError::Unreachable(_) | DexError::NoAnswer(_))) => {
+                 warn!(%user, error = %e, "Dex couldn't be asked about the person");
+-                return Err(Revalidation::Unreachable);
++                return Err(NotConfirmed::Other(Revalidation::Unreachable));
+             }
+             Err(e @ (DexError::Unavailable(_) | DexError::Invalid(_))) => {
+                 warn!(%user, error = %e, "Dex failed while asked about the person");
+-                return Err(Revalidation::Unavailable);
++                return Err(NotConfirmed::Other(Revalidation::Unavailable));
+             }
+-        };
+-        // Dex has rotated its token: keep the new one before anything else.
+-        if let Some(next) = &identity.refresh_token {
+-            lock.replace(next).await.map_err(internal)?;
+         }
+-        lock.commit().await.map_err(internal)?;
+-        break identity;
+-    };
+-    Ok(identity)
++    }
++}
++
++/// Waits until every sign-in now waiting for Dex has stored its token, failed
++/// or run out ([`DEX_EXCHANGE_LIMIT`]); false when `wait` passed first. A
++/// sign-in that replaced a token Dex has already refused was noted before Dex
++/// was asked, so it is among them or over; later ones don't matter. Takes a
++/// connection only to look.
++async fn exchanges_over(state: &AuthState, wait: Duration) -> Result<bool, StoreError> {
++    let pending = state.store.pending_dex_exchanges().await?;
++    if pending.is_empty() {
++        return Ok(true);
++    }
++    let started = Instant::now();
++    while state.store.any_dex_exchange_pending(&pending).await? {
++        // One look more, so that waiting for the limit sees them run out.
++        if started.elapsed() > wait + EXCHANGE_POLL {
++            return Ok(false);
++        }
++        sleep(EXCHANGE_POLL).await;
++    }
++    Ok(true)
++}
++
++/// [`replay`], once more if the answer didn't arrive. Dex may have rotated the
++/// token before its answer was lost. Asked again within its reuse interval, Dex
++/// hands back the token it rotated to; later, it would refuse this one.
++async fn replay_twice(state: &AuthState, user: Uuid, token: &str) -> Result<DexIdentity, DexError> {
++    let answer = replay(state, token).await;
++    if let Err(e @ DexError::Unreachable(_)) = &answer {
++        warn!(%user, error = %e, "Dex's answer about the person didn't arrive; asking again");
++        return replay(state, token).await;
++    }
++    answer
+ }
+ 
+ /// One refresh at Dex, within [`DEX_TIMEOUT`]: no answer by then is
+diff --git a/crates/sekisho-auth/src/sweep.rs b/crates/sekisho-auth/src/sweep.rs
+index 36a66e1..3065e7b 100644
+--- a/crates/sekisho-auth/src/sweep.rs
++++ b/crates/sekisho-auth/src/sweep.rs
+@@ -26,8 +26,8 @@ pub struct SweepReport {
+     /// invalid.
+     pub refused: usize,
+     /// Checked again a day later: Dex failed on its side (as Dex v2.46.1
+-    /// answers a connector's refusal, which would fail again at once), or
+-    /// the person was disabled meanwhile.
++    /// answers a connector's refusal, which would fail again at once), its
++    /// refusals were out of date, or the person was disabled meanwhile.
+     pub kept: usize,
+     /// Given back for the next sweep: Dex couldn't be reached (the rest of
+     /// the sweep was given back too), or the database failed.
+diff --git a/crates/sekisho-auth/tests/common/app.rs b/crates/sekisho-auth/tests/common/app.rs
+index 2b0c208..c2d0341 100644
+--- a/crates/sekisho-auth/tests/common/app.rs
++++ b/crates/sekisho-auth/tests/common/app.rs
+@@ -424,6 +424,63 @@ impl T {
+             .0
+     }
+ 
++    /// Signs `who` in, and runs `action` once Dex has replaced their refresh
++    /// token. Dex answers the sign-in only after it has refused a token that
++    /// `action` showed it and `action` has waited a while. Returns what
++    /// `action` did.
++    pub async fn while_dex_answers_a_sign_in<R>(
++        &self,
++        who: DexIdentity,
++        action: impl Future<Output = R>,
++    ) -> R {
++        let subject = who.subject.clone();
++        let before = self.dex.live_token(&subject);
++        let shown = self.dex.refreshes_shown().len();
++        let pause = || tokio::time::sleep(std::time::Duration::from_millis(5));
++        self.dex.hold_sign_ins(true);
++        let raced = tokio::time::timeout(std::time::Duration::from_secs(20), async {
++            tokio::join!(self.code(who), async {
++                while self.dex.live_token(&subject) == before {
++                    pause().await;
++                }
++                let mut action = std::pin::pin!(action);
++                tokio::select! {
++                    _ = &mut action => panic!("it didn't wait for the sign-in"),
++                    () = async {
++                        while self.dex.refreshes_shown().len() == shown {
++                            pause().await;
++                        }
++                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
++                    } => {}
++                }
++                self.dex.hold_sign_ins(false);
++                action.await
++            })
++        })
++        .await;
++        raced
++            .expect("the sign-in and the action finish within 20 s")
++            .1
++    }
++
++    /// Waits until a statement in this test's database waits for a lock.
++    pub async fn until_a_lock_is_waited_on(&self) {
++        for _ in 0..1000 {
++            let waiting: bool = sqlx::query_scalar(
++                "select exists (select 1 from pg_stat_activity \
++                 where datname = current_database() and wait_event_type = 'Lock')",
++            )
++            .fetch_one(self.store.pool())
++            .await
++            .unwrap();
++            if waiting {
++                return;
++            }
++            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
++        }
++        panic!("nothing waited for a lock within 10 s");
++    }
++
+     /// Why the access token's session ended, if it has.
+     pub async fn end_reason(&self, access: &str) -> Option<String> {
+         let sid: Uuid = self.claims(access).await.sid.parse().unwrap();
+diff --git a/crates/sekisho-auth/tests/oauth.rs b/crates/sekisho-auth/tests/oauth.rs
+index 94c262e..bf8ab84 100644
+--- a/crates/sekisho-auth/tests/oauth.rs
++++ b/crates/sekisho-auth/tests/oauth.rs
+@@ -8,6 +8,7 @@ use std::time::Duration as StdDuration;
+ use axum::http::{StatusCode, header};
+ use common::app::*;
+ use sekisho_auth::dex::{DexError, DexIdentity};
++use sekisho_auth::revalidate::revalidate;
+ use sekisho_auth::sweep::{SweepReport, check_key_owners};
+ use sekisho_core::audit::AuditContext;
+ use sekisho_core::keys::{KeyState, hash_secret};
+@@ -720,6 +721,158 @@ async fn a_sign_in_during_a_refresh_ends_no_session() {
+     t.refreshed(&other.refresh).await;
+ }
+ 
++/// Dex has replaced Ada's refresh token, and its answer to her sign-in is
++/// still on its way: Sekisho holds only the old token, which Dex refuses.
++/// The refresh waits for the sign-in instead of taking that for a refusal.
++#[tokio::test]
++async fn a_refresh_waits_for_a_sign_in_dex_has_already_answered() {
++    let t = setup().await;
++    let s = t.session(ada()).await;
++    let user = t.user_of(&s.access).await;
++    let key = t.key_for(user, "team").await;
++    let refreshed = t
++        .while_dex_answers_a_sign_in(ada(), t.refresh(&s.refresh))
++        .await;
++    assert_eq!(refreshed.status, StatusCode::OK, "{:?}", refreshed.json());
++    assert_eq!(t.end_reason(&s.access).await, None);
++    assert_eq!(t.key_state(&key).await, KeyState::Active);
++    assert!(t.store.user(&user).await.unwrap().idp_refused_at.is_none());
++    assert_eq!(
++        t.stored_dex_token(user).await,
++        t.dex.live_token("github-ada")
++    );
++}
++
++/// The same for the daily check, where nobody is there to sign in again.
++#[tokio::test]
++async fn the_daily_check_waits_for_a_sign_in_dex_has_already_answered() {
++    let t = setup().await;
++    let s = t.session(ada()).await;
++    let user = t.user_of(&s.access).await;
++    let checked = t
++        .while_dex_answers_a_sign_in(ada(), revalidate(&t.state, user))
++        .await;
++    assert_eq!(checked, Ok(()));
++    assert_eq!(t.end_reason(&s.access).await, None);
++}
++
++/// A sign-in whose replica stopped holds nothing up.
++#[tokio::test]
++async fn a_sign_in_left_behind_doesn_t_delay_a_refusal() {
++    let t = setup().await;
++    let s = t.session(ada()).await;
++    t.dex.revoke("github-ada");
++    sqlx::query("insert into dex_exchanges (started_at) values (now() - interval '16 seconds')")
++        .execute(t.store.pool())
++        .await
++        .unwrap();
++    let reply = tokio::time::timeout(StdDuration::from_secs(5), t.refresh(&s.refresh))
++        .await
++        .expect("the refusal doesn't wait");
++    assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
++}
++
++/// A refresh holds its session, so it waits only a few seconds for a sign-in
++/// that takes long, and changes nothing.
++#[tokio::test]
++async fn a_refresh_gives_up_on_a_slow_sign_in() {
++    let t = setup().await;
++    let s = t.session(ada()).await;
++    t.dex.fail_refresh(
++        "github-ada",
++        Some(DexError::Refused("invalid_grant".into())),
++    );
++    let slow = t.store.begin_dex_exchange().await.unwrap();
++    let reply = tokio::time::timeout(StdDuration::from_secs(12), t.refresh(&s.refresh))
++        .await
++        .expect("it gives up before the sign-in runs out");
++    assert_eq!(
++        reply.oauth_error(),
++        (503, "temporarily_unavailable".to_owned())
++    );
++    t.store.end_dex_exchange(&slow).await.unwrap();
++    t.dex.fail_refresh("github-ada", None);
++    t.refreshed(&s.refresh).await;
++}
++
++/// The person signs in while Dex's refusal is being recorded. It no longer
++/// counts: a refresh is told to try again, and the daily check asks again.
++#[tokio::test]
++async fn a_refusal_overtaken_by_a_sign_in_ends_nothing() {
++    let t = setup().await;
++    let s = t.session(ada()).await;
++    let user = t.user_of(&s.access).await;
++    // Dex refuses Ada's token, and her row is held by a sign-in.
++    let sign_in = async || {
++        t.dex.fail_refresh(
++            "github-ada",
++            Some(DexError::Refused("invalid_grant".into())),
++        );
++        let mut tx = t.store.pool().begin().await.unwrap();
++        sqlx::query(
++            "update users set last_sign_in_at = last_sign_in_at + interval '1 second' \
++             where id = $1",
++        )
++        .bind(user)
++        .execute(&mut *tx)
++        .await
++        .unwrap();
++        tx
++    };
++    // It commits once the refusal waits for that row.
++    let finish = async |tx: sqlx::Transaction<'static, sqlx::Postgres>| {
++        t.until_a_lock_is_waited_on().await;
++        t.dex.fail_refresh("github-ada", None);
++        tx.commit().await.unwrap();
++    };
++
++    let tx = sign_in().await;
++    let (reply, ()) = tokio::join!(t.refresh(&s.refresh), finish(tx));
++    assert_eq!(
++        reply.oauth_error(),
++        (503, "temporarily_unavailable".to_owned())
++    );
++    assert_eq!(t.end_reason(&s.access).await, None);
++    let next = t.refreshed(&s.refresh).await;
++
++    let tx = sign_in().await;
++    let (checked, ()) = tokio::join!(revalidate(&t.state, user), finish(tx));
++    assert_eq!(checked, Ok(()));
++    t.refreshed(&next.refresh).await;
++}
++
++/// However a sign-in ends, its note goes with it.
++#[tokio::test]
++async fn a_finished_sign_in_leaves_nothing_pending() {
++    let t = setup().await;
++    t.session(ada()).await;
++    assert!(t.store.pending_dex_exchanges().await.unwrap().is_empty());
++    t.dex
++        .fail_sign_in(Some(DexError::Unavailable("HTTP 500".into())));
++    let (reply, _) = t.browse(ada()).await;
++    assert!(query(&reply.location()).contains_key("error"));
++    assert!(t.store.pending_dex_exchanges().await.unwrap().is_empty());
++}
++
++/// Somebody else's sign-in only delays a real refusal.
++#[tokio::test]
++async fn a_refusal_stands_once_anothers_sign_in_is_over() {
++    let t = setup().await;
++    let s = t.session(ada()).await;
++    let user = t.user_of(&s.access).await;
++    t.dex.revoke("github-ada");
++    let bob = person("github-bob", "bob@example.com", &["eng"]);
++    let reply = t
++        .while_dex_answers_a_sign_in(bob, t.refresh(&s.refresh))
++        .await;
++    assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
++    assert_eq!(
++        t.end_reason(&s.access).await.as_deref(),
++        Some("idp_refused")
++    );
++    assert!(t.store.user(&user).await.unwrap().idp_refused_at.is_some());
++}
++
+ #[tokio::test]
+ async fn disabling_a_person_mid_refresh_ends_the_refresh() {
+     let t = setup().await;
+@@ -755,10 +908,10 @@ async fn offboarding_a_person_mid_refresh_ends_the_refresh() {
+     assert_eq!(t.stored_dex_token(user).await, None);
+ }
+ 
+-/// A refusal recorded while a refresh waits on Dex came from a later check
+-/// at Dex than the refresh's own: it stands.
++/// A connector deleted while a refresh waits on Dex refuses its people: what
++/// Dex answers the refresh doesn't undo it.
+ #[tokio::test]
+-async fn a_refusal_recorded_mid_refresh_stands() {
++async fn a_connector_deleted_mid_refresh_still_refuses() {
+     let t = setup().await;
+     let s = t.session(ada()).await;
+     let user = t.user_of(&s.access).await;
+@@ -766,7 +919,7 @@ async fn a_refusal_recorded_mid_refresh_stands() {
+     let reply = t
+         .refresh_racing(&s.refresh, async {
+             t.store
+-                .mark_idp_refused(user, t.now(), &AuditContext::system())
++                .connector_deleted("github", t.now(), &AuditContext::system())
+                 .await
+                 .unwrap();
+         })
+@@ -774,7 +927,7 @@ async fn a_refusal_recorded_mid_refresh_stands() {
+     assert_eq!(reply.oauth_error(), (400, "invalid_grant".to_owned()));
+     assert_eq!(
+         t.end_reason(&s.access).await.as_deref(),
+-        Some("idp_refused")
++        Some("connector_deleted")
+     );
+     assert!(t.store.user(&user).await.unwrap().idp_refused_at.is_some());
+     assert_eq!(t.key_state(&key).await, KeyState::Invalid);
+diff --git a/crates/sekisho-store/src/dex_tokens.rs b/crates/sekisho-store/src/dex_tokens.rs
+index ef2a023..bf3d55c 100644
+--- a/crates/sekisho-store/src/dex_tokens.rs
++++ b/crates/sekisho-store/src/dex_tokens.rs
+@@ -4,6 +4,7 @@
+ //! Lock order everywhere: a session row before the user's Dex token row.
+ 
+ use std::fmt;
++use std::time::Duration as StdDuration;
+ 
+ use sekisho_core::audit::{AuditContext, Outcome, URL_MAX, cut};
+ use sekisho_core::secret_box::SecretBox;
+@@ -17,6 +18,11 @@ use crate::notify::{ChangeKind, notify};
+ use crate::sessions::end_user_sessions;
+ use crate::{Result, Store, StoreError, audit};
+ 
++/// How long a sign-in waiting for Dex counts as pending: Dex's 10 seconds to
++/// answer, and 5 to store what it said. Past it, the replica has most likely
++/// stopped.
++pub const DEX_EXCHANGE_LIMIT: StdDuration = StdDuration::from_secs(15);
++
+ /// How often each owner of an active environment key is checked at Dex.
+ pub const IDP_CHECK_EVERY: Duration = Duration::hours(24);
+ 
+@@ -89,6 +95,32 @@ pub(crate) async fn signed_in(
+     Ok(())
+ }
+ 
++/// What Sekisho held about a person when it showed Dex their token. A refusal
++/// of that token counts only while this still holds, or the token is gone.
++#[derive(Clone, PartialEq, Eq)]
++pub struct DexTokenSeen {
++    /// Sealed, which differs each time a token is stored.
++    sealed: Option<Vec<u8>>,
++    last_sign_in_at: Option<OffsetDateTime>,
++}
++
++impl DexTokenSeen {
++    /// Whether both saw the token stored at the same time, or none.
++    pub fn same_token(&self, other: &Self) -> bool {
++        self.sealed == other.sealed
++    }
++}
++
++/// Shows whether there is a token, not the token.
++impl fmt::Debug for DexTokenSeen {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("DexTokenSeen")
++            .field("has_token", &self.sealed.is_some())
++            .field("last_sign_in_at", &self.last_sign_in_at)
++            .finish()
++    }
++}
++
+ /// A user's Dex token row, locked (`FOR UPDATE`) in a transaction of its
+ /// own, so only one refresh replays it at a time. Dropping it without
+ /// [`DexTokenLock::commit`] changes nothing.
+@@ -97,6 +129,7 @@ pub struct DexTokenLock {
+     secret_box: SecretBox,
+     user: Uuid,
+     token: Option<String>,
++    seen: DexTokenSeen,
+ }
+ 
+ /// Shows whether there is a token, not the token.
+@@ -115,6 +148,11 @@ impl DexTokenLock {
+         self.token.as_deref()
+     }
+ 
++    /// What was stored when the lock was taken.
++    pub fn seen(&self) -> &DexTokenSeen {
++        &self.seen
++    }
++
+     /// Stores the token Dex rotated to.
+     pub async fn replace(&mut self, token: &str) -> Result<()> {
+         put(&mut self.tx, &self.secret_box, &self.user, token).await?;
+@@ -172,15 +210,68 @@ impl Store {
+         .bind(user)
+         .fetch_optional(&mut *tx)
+         .await?;
+-        let token = sealed.map(|s| open(secret_box, &s)).transpose()?;
++        let token = sealed.as_deref().map(|s| open(secret_box, s)).transpose()?;
++        let last_sign_in_at: Option<OffsetDateTime> =
++            sqlx::query_scalar("select last_sign_in_at from users where id = $1")
++                .bind(user)
++                .fetch_optional(&mut *tx)
++                .await?
++                .flatten();
+         Ok(DexTokenLock {
+             tx,
+             secret_box: secret_box.clone(),
+             user,
+             token,
++            seen: DexTokenSeen {
++                sealed,
++                last_sign_in_at,
++            },
+         })
+     }
+ 
++    /// Notes that a sign-in is about to be exchanged at Dex, which may replace
++    /// a person's refresh token before it answers. Call
++    /// [`Store::end_dex_exchange`] once the new token is stored, or there is
++    /// none to store.
++    pub async fn begin_dex_exchange(&self) -> Result<Uuid> {
++        Ok(
++            sqlx::query_scalar("insert into dex_exchanges default values returning id")
++                .fetch_one(&self.pool)
++                .await?,
++        )
++    }
++
++    pub async fn end_dex_exchange(&self, id: &Uuid) -> Result<()> {
++        sqlx::query("delete from dex_exchanges where id = $1")
++            .bind(id)
++            .execute(&self.pool)
++            .await?;
++        Ok(())
++    }
++
++    /// The sign-ins waiting for Dex now, on any replica.
++    pub async fn pending_dex_exchanges(&self) -> Result<Vec<Uuid>> {
++        Ok(sqlx::query_scalar(
++            "select id from dex_exchanges \
++             where started_at > now() - make_interval(secs => $1)",
++        )
++        .bind(DEX_EXCHANGE_LIMIT.as_secs_f64())
++        .fetch_all(&self.pool)
++        .await?)
++    }
++
++    /// Whether any of these sign-ins is still waiting for Dex.
++    pub async fn any_dex_exchange_pending(&self, ids: &[Uuid]) -> Result<bool> {
++        Ok(sqlx::query_scalar(
++            "select exists (select 1 from dex_exchanges \
++             where id = any($1) and started_at > now() - make_interval(secs => $2))",
++        )
++        .bind(ids)
++        .bind(DEX_EXCHANGE_LIMIT.as_secs_f64())
++        .fetch_one(&self.pool)
++        .await?)
++    }
++
+     /// Claims up to `limit` users due for the daily check at Dex: enabled,
+     /// with an active, unexpired environment key and a Dex token, and not
+     /// checked within [`IDP_CHECK_EVERY`]. Claimed users are marked checked
+@@ -221,30 +312,45 @@ impl Store {
+     /// The identity provider refused the user: ends their sessions
+     /// (`idp_refused`), deletes their Dex token, and makes their keys invalid
+     /// until they sign in again.
++    ///
++    /// `seen` is what was stored when the refused token was shown to Dex. If
++    /// the token was replaced, or the person signed in or was confirmed since,
++    /// the refusal is out of date: nothing changes and the answer is false. A
++    /// token that is gone was refused or withdrawn already, so that one stands.
+     pub async fn mark_idp_refused(
+         &self,
+         user: Uuid,
++        seen: &DexTokenSeen,
+         now: OffsetDateTime,
+         ctx: &AuditContext,
+-    ) -> Result<()> {
++    ) -> Result<bool> {
+         let mut tx = self.pool.begin().await?;
+-        let updated = sqlx::query(
+-            "update users set idp_refused_at = coalesce(idp_refused_at, $2) where id = $1",
++        let (last_sign_in_at,): (Option<OffsetDateTime>,) = sqlx::query_as(
++            "update users set idp_refused_at = coalesce(idp_refused_at, $2) where id = $1 \
++             returning last_sign_in_at",
+         )
+         .bind(user)
+         .bind(now)
+-        .execute(&mut *tx)
++        .fetch_optional(&mut *tx)
+         .await?
+-        .rows_affected();
+-        if updated == 0 {
+-            return Err(StoreError::NotFound);
++        .ok_or(StoreError::NotFound)?;
++        if last_sign_in_at != seen.last_sign_in_at {
++            return Ok(false);
+         }
+         // Sessions before the Dex token, as everywhere.
+         end_user_sessions(&mut tx, &user, "idp_refused", now, ctx).await?;
+-        delete_in(&mut tx, &user).await?;
++        let sealed: Option<Vec<u8>> = sqlx::query_scalar(
++            "delete from dex_tokens where user_id = $1 returning refresh_ciphertext",
++        )
++        .bind(user)
++        .fetch_optional(&mut *tx)
++        .await?;
++        if sealed.is_some() && sealed != seen.sealed {
++            return Ok(false);
++        }
+         crate::mcp::forget_users(&mut tx, &[user], "idp_refused", ctx, now).await?;
+         notify(&mut tx, ChangeKind::Users).await?;
+         tx.commit().await?;
+-        Ok(())
++        Ok(true)
+     }
+ }
+diff --git a/crates/sekisho-store/src/lib.rs b/crates/sekisho-store/src/lib.rs
+index 5328267..5e3c39b 100644
+--- a/crates/sekisho-store/src/lib.rs
++++ b/crates/sekisho-store/src/lib.rs
+@@ -57,7 +57,9 @@ pub use catalog::{
+     SyncOutcome, SyncOutcomeKind, SyncRecord, SyncReport, SyncSummary, ToolkitMember,
+ };
+ pub use consents::{CONSENT_LIFETIME, Consent, ConsentAbout, NewConsent, consent_event};
+-pub use dex_tokens::{DexTokenLock, IDP_CHECK_EVERY, SignedInVia};
++pub use dex_tokens::{
++    DEX_EXCHANGE_LIMIT, DexTokenLock, DexTokenSeen, IDP_CHECK_EVERY, SignedInVia,
++};
+ pub use environments::{Delivered, EffectiveDefaults, EnvEntry, Environment, EnvironmentSpec};
+ pub use error::{FieldError, StoreError};
+ pub use install::{GatewaySecrets, LegalHold, LogLevel, PackageRegistries, Retention};
+@@ -115,7 +117,8 @@ impl Default for StoreOptions {
+ /// Every connection's limits: a transaction left idle this long, or a lock
+ /// waited on this long, ends in an error instead of holding a connection.
+ /// A backstop for a wait that passes through Sekisho, which PostgreSQL
+-/// can't see as a deadlock; a refresh waits on Dex for at most about 20 s.
++/// can't see as a deadlock. A refresh holds its session for about 45 s at most
++/// while it waits on Dex and for sign-ins there.
+ const CONNECTION_LIMITS: [(&str, &str); 2] = [
+     ("idle_in_transaction_session_timeout", "60s"),
+     ("lock_timeout", "30s"),
+diff --git a/crates/sekisho-store/src/sessions.rs b/crates/sekisho-store/src/sessions.rs
+index 9753a2b..ca31175 100644
+--- a/crates/sekisho-store/src/sessions.rs
++++ b/crates/sekisho-store/src/sessions.rs
+@@ -32,6 +32,11 @@ use crate::notify::{ChangeKind, notify};
+ use crate::oauth_state::EXPIRED_DEVICES_KEPT;
+ use crate::{Result, Store, audit};
+ 
++/// How long the note of a sign-in waiting for Dex stays when its replica
++/// stopped. It is ignored long before
++/// ([`DEX_EXCHANGE_LIMIT`](crate::DEX_EXCHANGE_LIMIT)).
++const LEFT_EXCHANGES_KEPT: Duration = Duration::hours(1);
++
+ /// How long an ended session stays in the auth cache: the 1-hour access
+ /// token's life plus a margin, so a token of an ended session is refused
+ /// until it expires anyway.
+@@ -286,8 +291,8 @@ impl Store {
+     /// Deletes what signing in no longer needs: sessions that ended more than
+     /// [`SIGN_IN_RECORDS_KEPT`] ago; setup links used or expired as long ago;
+     /// expired authorisation requests and codes and consents; device codes an
+-    /// hour past expiry; registered clients no one uses. Returns how many rows
+-    /// went.
++    /// hour past expiry; registered clients no one uses; sign-ins a stopped
++    /// replica left waiting for Dex. Returns how many rows went.
+     pub async fn purge_sign_in_records(&self, now: OffsetDateTime) -> Result<u64> {
+         let kept_since = now - SIGN_IN_RECORDS_KEPT;
+         let mut purged = 0;
+@@ -312,6 +317,10 @@ impl Store {
+                 "delete from device_codes where expires_at <= $1",
+                 now - EXPIRED_DEVICES_KEPT,
+             ),
++            (
++                "delete from dex_exchanges where started_at <= $1",
++                now - LEFT_EXCHANGES_KEPT,
++            ),
+         ] {
+             purged += sqlx::query(statement)
+                 .bind(before)
+diff --git a/crates/sekisho-store/src/users.rs b/crates/sekisho-store/src/users.rs
+index cdec23d..dd72f1b 100644
+--- a/crates/sekisho-store/src/users.rs
++++ b/crates/sekisho-store/src/users.rs
+@@ -617,9 +617,9 @@ impl Store {
+     ///
+     /// Unlike [`Store::sign_in`] it never clears a refusal at the identity
+     /// provider: one recorded meanwhile came from a later check at Dex than
+-    /// this answer. It locks the user's row, so a caller must not hold one of
+-    /// their sessions' rows: disabling, offboarding and refusals lock the
+-    /// user's row before their sessions.
++    /// this answer, or from the connector's deletion. It locks the user's row,
++    /// so a caller must not hold one of their sessions' rows: disabling,
++    /// offboarding and refusals lock the user's row before their sessions.
+     pub async fn confirm_identity(
+         &self,
+         user: &Uuid,
+diff --git a/crates/sekisho-store/tests/account_events.rs b/crates/sekisho-store/tests/account_events.rs
+index 6767b49..e10befe 100644
+--- a/crates/sekisho-store/tests/account_events.rs
++++ b/crates/sekisho-store/tests/account_events.rs
+@@ -87,7 +87,7 @@ async fn session(store: &Store, user: Uuid, at: OffsetDateTime) -> (Uuid, String
+ 
+ #[tokio::test]
+ async fn each_way_a_session_ends_is_recorded_once() {
+-    let (store, _) = common::store().await;
++    let (store, sb) = common::store().await;
+     let admin = common::admin(&store).await;
+     let admins = by(admin, "admin@example.com");
+     let system = nobody().acting(Actor::system(), None);
+@@ -148,7 +148,7 @@ async fn each_way_a_session_ends_is_recorded_once() {
+                     1
+                 );
+             }
+-            "idp_refused" => store.mark_idp_refused(user, t, &system).await.unwrap(),
++            "idp_refused" => common::idp_refuses(&store, &sb, user, t, &system).await,
+             "absolute_limit" => assert!(matches!(
+                 store.begin_refresh(&token, CLI, t, &system).await.unwrap(),
+                 RefreshCheck::Expired
+@@ -763,7 +763,7 @@ async fn each_way_a_connection_ends_is_recorded_with_its_reason() {
+                 store.offboard(&ada, None, t, &admins).await.unwrap();
+             }
+             "disabled" => store.set_disabled(&ada, true, t, &admins).await.unwrap(),
+-            "idp_refused" => store.mark_idp_refused(ada, t, &admins).await.unwrap(),
++            "idp_refused" => common::idp_refuses(&store, &sb, ada, t, &admins).await,
+             "connector_deleted" => {
+                 store.connector_deleted("github", t, &admins).await.unwrap();
+             }
+diff --git a/crates/sekisho-store/tests/common/mod.rs b/crates/sekisho-store/tests/common/mod.rs
+index ca9a188..4cc02d3 100644
+--- a/crates/sekisho-store/tests/common/mod.rs
++++ b/crates/sekisho-store/tests/common/mod.rs
+@@ -13,3 +13,18 @@ pub use sekisho_testkit::{TEST_ENCRYPTION_KEY, TestStore, store, store_on_own_se
+ pub async fn admin(store: &sekisho_store::Store) -> uuid::Uuid {
+     person(store, "admin@example.com", &["eng"]).await
+ }
++
++/// Dex refuses `user` the token stored now, or none is.
++#[allow(dead_code)]
++pub async fn idp_refuses(
++    store: &sekisho_store::Store,
++    sb: &sekisho_core::secret_box::SecretBox,
++    user: uuid::Uuid,
++    now: time::OffsetDateTime,
++    ctx: &sekisho_core::audit::AuditContext,
++) {
++    let lock = store.lock_dex_token(sb, user).await.unwrap();
++    let seen = lock.seen().clone();
++    drop(lock);
++    assert!(store.mark_idp_refused(user, &seen, now, ctx).await.unwrap());
++}
+diff --git a/crates/sekisho-store/tests/mcp.rs b/crates/sekisho-store/tests/mcp.rs
+index 83d4cfb..1bfd2a2 100644
+--- a/crates/sekisho-store/tests/mcp.rs
++++ b/crates/sekisho-store/tests/mcp.rs
+@@ -906,10 +906,7 @@ async fn people_who_leave_keep_no_connections() {
+         .offboard(&people[1].0, None, now(), &AuditContext::system())
+         .await
+         .unwrap();
+-    store
+-        .mark_idp_refused(people[2].0, now(), &AuditContext::system())
+-        .await
+-        .unwrap();
++    common::idp_refuses(&store, &sb, people[2].0, now(), &AuditContext::system()).await;
+     assert_eq!(count(&store, "mcp_connections").await, 2);
+     assert_eq!(count(&store, "mcp_connect_links").await, 2);
+     // A sign-in finishing afterwards stores nothing.
+diff --git a/crates/sekisho-store/tests/sign_in_state.rs b/crates/sekisho-store/tests/sign_in_state.rs
+index 8e4924a..0433058 100644
+--- a/crates/sekisho-store/tests/sign_in_state.rs
++++ b/crates/sekisho-store/tests/sign_in_state.rs
+@@ -10,8 +10,8 @@ use sekisho_core::names::{EnvName, ModelName};
+ use sekisho_core::secret_box::SecretBox;
+ use sekisho_core::session_token::{SigningAlgorithm, SigningKey};
+ use sekisho_store::{
+-    AuthFlow, ChangeKind, ConsentAbout, DevicePoll, EnvironmentSpec, NewAuthRequest, NewCode,
+-    NewConsent, RefreshCheck, Store, StoreOptions,
++    AuthFlow, ChangeKind, ConsentAbout, DevicePoll, DexTokenSeen, EnvironmentSpec, NewAuthRequest,
++    NewCode, NewConsent, RefreshCheck, Store, StoreOptions,
+ };
+ use time::{Duration, OffsetDateTime};
+ use tokio_stream::StreamExt;
+@@ -1448,6 +1448,103 @@ async fn dex_tokens_are_sealed_and_locked() {
+     assert_eq!(store.lock_dex_token(&sb, ada).await.unwrap().token(), None);
+ }
+ 
++/// A refusal of a token that has been replaced since, or of a person who has
++/// signed in since, changes nothing.
++#[tokio::test]
++async fn a_refusal_out_of_date_changes_nothing() {
++    let (store, sb) = common::store().await;
++    let system = AuditContext::system();
++    let ada = person(&store, "ada@example.com").await;
++    let save = async |token: &'static str| {
++        store
++            .save_dex_token(&sb, ada, token, None, t0(), &system)
++            .await
++            .unwrap();
++    };
++    let seen = async || {
++        let lock = store.lock_dex_token(&sb, ada).await.unwrap();
++        lock.seen().clone()
++    };
++    save("one").await;
++    let (session, _) = store.create_session(ada, CLI, t0(), &system).await.unwrap();
++
++    let changes_nothing = async |old: DexTokenSeen| {
++        assert!(
++            !store
++                .mark_idp_refused(ada, &old, t0(), &system)
++                .await
++                .unwrap(),
++            "{old:?}"
++        );
++        assert!(store.user(&ada).await.unwrap().idp_refused_at.is_none());
++        assert_eq!(ended(&store, session.id).await, None);
++        assert_eq!(
++            store.lock_dex_token(&sb, ada).await.unwrap().token(),
++            Some("two")
++        );
++    };
++    let replaced = seen().await;
++    save("two").await;
++    changes_nothing(replaced).await;
++
++    let signed_in_since = seen().await;
++    sqlx::query("update users set last_sign_in_at = now() + interval '1 minute' where id = $1")
++        .bind(ada)
++        .execute(store.pool())
++        .await
++        .unwrap();
++    changes_nothing(signed_in_since).await;
++
++    let current = seen().await;
++    assert!(
++        store
++            .mark_idp_refused(ada, &current, t0(), &system)
++            .await
++            .unwrap()
++    );
++    assert_eq!(
++        ended(&store, session.id).await.as_deref(),
++        Some("idp_refused")
++    );
++    // Another check met the same refusal, and finds the token gone.
++    assert!(
++        store
++            .mark_idp_refused(ada, &current, t0(), &system)
++            .await
++            .unwrap()
++    );
++}
++
++/// A sign-in waiting for Dex is pending until it ends, or for as long as one
++/// can take.
++#[tokio::test]
++async fn sign_ins_waiting_for_dex_are_pending_until_they_end_or_run_out() {
++    let (store, _) = common::store().await;
++    let first = store.begin_dex_exchange().await.unwrap();
++    let left = store.begin_dex_exchange().await.unwrap();
++    let pending = store.pending_dex_exchanges().await.unwrap();
++    assert_eq!(pending.len(), 2);
++    assert!(store.any_dex_exchange_pending(&[first]).await.unwrap());
++    store.end_dex_exchange(&first).await.unwrap();
++    assert!(!store.any_dex_exchange_pending(&[first]).await.unwrap());
++    assert!(store.any_dex_exchange_pending(&pending).await.unwrap());
++
++    // Its replica stopped.
++    sqlx::query("update dex_exchanges set started_at = now() - interval '16 seconds'")
++        .execute(store.pool())
++        .await
++        .unwrap();
++    assert!(!store.any_dex_exchange_pending(&[left]).await.unwrap());
++    assert!(store.pending_dex_exchanges().await.unwrap().is_empty());
++    let later = OffsetDateTime::now_utc() + Duration::hours(2);
++    store.purge_sign_in_records(later).await.unwrap();
++    let rows: i64 = sqlx::query_scalar("select count(*) from dex_exchanges")
++        .fetch_one(store.pool())
++        .await
++        .unwrap();
++    assert_eq!(rows, 0);
++}
++
+ #[tokio::test]
+ async fn idp_checks_are_claimed_once_a_day() {
+     let (store, sb) = common::store().await;
+@@ -1528,10 +1625,7 @@ async fn idp_checks_are_claimed_once_a_day() {
+         .await
+         .unwrap();
+     let mut rx = store.listen().await.unwrap();
+-    store
+-        .mark_idp_refused(ada, t, &AuditContext::system())
+-        .await
+-        .unwrap();
++    common::idp_refuses(&store, &sb, ada, t, &AuditContext::system()).await;
+     let mut seen = BTreeSet::new();
+     for _ in 0..2 {
+         seen.insert(format!("{:?}", next_change(&mut rx).await));
+diff --git a/crates/sekisho-testkit/src/fake_dex.rs b/crates/sekisho-testkit/src/fake_dex.rs
+index 07f4f2c..4f64691 100644
+--- a/crates/sekisho-testkit/src/fake_dex.rs
++++ b/crates/sekisho-testkit/src/fake_dex.rs
+@@ -45,6 +45,7 @@ struct Inner {
+     /// How many more refreshes lose their answer.
+     lost_answers: u32,
+     sign_in_delay: Duration,
++    sign_ins_held: bool,
+     sign_in_failure: Option<DexError>,
+     grpc_failure: Option<DexError>,
+     /// Changes to connectors fail this way, unmade; reading them works.
+@@ -192,6 +193,12 @@ impl FakeDex {
+         self.inner().sign_in_delay = delay;
+     }
+ 
++    /// While held, a code exchange makes the new refresh token but doesn't
++    /// answer.
++    pub fn hold_sign_ins(&self, held: bool) {
++        self.inner().sign_ins_held = held;
++    }
++
+     /// Code exchanges fail this way, until `None`.
+     pub fn fail_sign_in(&self, error: Option<DexError>) {
+         self.inner().sign_in_failure = error;
+@@ -329,6 +336,9 @@ impl Dex for FakeDex {
+         };
+         // Dex has made the new token; only the answer is still on its way.
+         tokio::time::sleep(delay).await;
++        while self.inner().sign_ins_held {
++            tokio::time::sleep(Duration::from_millis(5)).await;
++        }
+         Ok(answer)
+     }
+ 
+diff --git a/docs/people-and-sign-in.md b/docs/people-and-sign-in.md
+index aa83bc6..8e3b261 100644
+--- a/docs/people-and-sign-in.md
++++ b/docs/people-and-sign-in.md
+@@ -173,6 +173,15 @@ failure of its own, which Sekisho treats as Dex being unavailable rather
+ than ending sessions, so **remove someone who leaves by
+ [offboarding](#offboarding) them in Sekisho**.
+ 
++Dex keeps one sign-in per person and replaces it at each new one. When that
++sign-in is no longer valid at Dex (revoked or expired, for example), the
++person's sessions end, their keys stop working until they sign in again, and
++their connected accounts are removed. Signing in on another machine doesn't
++count as that: when sign-ins are in progress, Sekisho waits for them, 15 seconds
++at most, and checks again before it ends anything. A refresh that can't wait
++that long answers 503 and can be tried again. A new sign-in that Dex accepted
++but Sekisho couldn't finish can still end the person's other sessions.
++
+ While Dex can't be reached, signing in and refreshing answer 503 and
+ change nothing; they never succeed unchecked.
+ 
+diff --git a/crates/sekisho-store/migrations/0033_dex_exchanges.sql b/crates/sekisho-store/migrations/0033_dex_exchanges.sql
+new file mode 100644
+index 0000000..8095688
+--- /dev/null
++++ b/crates/sekisho-store/migrations/0033_dex_exchanges.sql
+@@ -0,0 +1,12 @@
++-- Sign-ins waiting for Dex's answer (D398).
++
++-- Dex replaces a person's refresh token before it answers a sign-in, so for a
++-- moment Sekisho holds a token Dex refuses. A row is written before Dex is
++-- asked and deleted once the new token is stored; a refusal is believed only
++-- after the rows there at that moment are gone. Who signs in isn't known yet.
++-- One left by a replica that stopped is ignored after 15 seconds. Both times
++-- are PostgreSQL's, so the replicas' clocks don't matter.
++CREATE TABLE dex_exchanges (
++    id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++    started_at timestamptz NOT NULL DEFAULT now()
++);

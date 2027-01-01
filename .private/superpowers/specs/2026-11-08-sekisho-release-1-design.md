@@ -507,12 +507,37 @@ migrations **(our call** on the libraries).
     away. A refresh holds its session's row while Dex answers, and
     disabling, offboarding and refusals lock the person's row before their
     sessions, so a refresh stores what Dex said about the person only after
-    letting its session go; a refusal recorded meanwhile stands, since it
-    came from a later check at Dex. As a backstop for any such wait, every
+    letting its session go; a refusal recorded meanwhile, by a later check or a
+    connector's deletion, stands (D398). As a backstop for any such wait, every
     database connection ends a transaction left idle for 60 s and a lock
     waited on for 30 s (migrations excepted), and the pool's size is
     `SEKISHO_DATABASE_MAX_CONNECTIONS`, 20 by default (our call,
     2026-11-14); ACH fixes its pool at 10 with no limits.
+  - **A refusal waits for sign-ins in flight (our call, 2027-01-01, D398).**
+    Dex v2.46.1 deletes a person's old refresh token during the code exchange,
+    before it answers, and gives a replaced token the same `invalid_grant` as a
+    revoked one; RFC 6749 section 5.2 gives `invalid_grant` no finer meaning.
+    So a refresh, or the daily check, that met Dex's refusal while
+    that person's sign-in hadn't stored its token yet ended all their sessions,
+    made their keys `invalid` and removed their connected accounts. Now every
+    sign-in writes a row in `dex_exchanges` before it asks Dex and deletes it
+    after the new token is stored. On a refusal, the re-check waits for the
+    rows there at that moment (Dex hasn't said whose they are), each for 15 s
+    at most, by PostgreSQL's clock, then reads the token again. With none
+    there, a real refusal waits for nothing. A refresh holds its session's row,
+    so it waits 5 s at most and then answers 503, as it does when more than 20 s
+    have passed before Dex could be asked. Recording the refusal compares: if
+    the token was stored again, or the person signed in or was confirmed since
+    the refused one was shown to Dex, nothing ends; the daily check asks Dex
+    once more, and a refresh answers 503 and its token still works. ACH
+    (`9881c9c`) and Obot (`ad06e34`, for its MCP grants) compare too; ACH has
+    the same gap before the save, but there a plain `invalid_grant` ends no
+    session. Here it stays a refusal (the owner, 2026-11-12, below). Not
+    covered: a sign-in that fails after Dex replaced the token (an answer lost
+    or over 10 s, a database error, a replica that stopped), which still costs
+    the person their older sessions; one that takes over 15 s; two sign-ins of
+    one person at once, stored in the other order than Dex made them; and
+    replicas of an older version.
   - Environment keys never refresh, so a person the identity provider
     dropped would keep working keys. A **daily check at Dex** replays the
     Dex refresh token of every user who owns an active environment key, as
@@ -4936,6 +4961,9 @@ real install yet:
   D396, section 9.14): the owner decided on `_meta` without its trace keys, on
   `icons`, and that unchanged tools keep their grants; the format prefix, the
   one-time move at a probe and the CLI that shows and asks are our call.
+- How a refusal waits for sign-ins in flight (2027-01-01; D398, section 9.1):
+  a row for each code exchange at Dex, a wait of 15 s at most, and a refusal
+  that counts only while the refused token is still the one stored.
 - How changes still arrive when a database connection dies (2027-01-01; D397,
   section 9.5): listeners, the reload and the publisher on connections of
   their own, a ping when a listener is quiet, and limits with a retry.

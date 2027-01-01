@@ -4,6 +4,7 @@
 //! Lock order everywhere: a session row before the user's Dex token row.
 
 use std::fmt;
+use std::time::Duration as StdDuration;
 
 use sekisho_core::audit::{AuditContext, Outcome, URL_MAX, cut};
 use sekisho_core::secret_box::SecretBox;
@@ -16,6 +17,11 @@ use crate::error::bad_column;
 use crate::notify::{ChangeKind, notify};
 use crate::sessions::end_user_sessions;
 use crate::{Result, Store, StoreError, audit};
+
+/// How long a sign-in waiting for Dex counts as pending: Dex's 10 seconds to
+/// answer, and 5 to store what it said. Past it, the replica has most likely
+/// stopped.
+pub const DEX_EXCHANGE_LIMIT: StdDuration = StdDuration::from_secs(15);
 
 /// How often each owner of an active environment key is checked at Dex.
 pub const IDP_CHECK_EVERY: Duration = Duration::hours(24);
@@ -89,6 +95,32 @@ pub(crate) async fn signed_in(
     Ok(())
 }
 
+/// What Sekisho held about a person when it showed Dex their token. A refusal
+/// of that token counts only while this still holds, or the token is gone.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DexTokenSeen {
+    /// Sealed, which differs each time a token is stored.
+    sealed: Option<Vec<u8>>,
+    last_sign_in_at: Option<OffsetDateTime>,
+}
+
+impl DexTokenSeen {
+    /// Whether both saw the token stored at the same time, or none.
+    pub fn same_token(&self, other: &Self) -> bool {
+        self.sealed == other.sealed
+    }
+}
+
+/// Shows whether there is a token, not the token.
+impl fmt::Debug for DexTokenSeen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DexTokenSeen")
+            .field("has_token", &self.sealed.is_some())
+            .field("last_sign_in_at", &self.last_sign_in_at)
+            .finish()
+    }
+}
+
 /// A user's Dex token row, locked (`FOR UPDATE`) in a transaction of its
 /// own, so only one refresh replays it at a time. Dropping it without
 /// [`DexTokenLock::commit`] changes nothing.
@@ -97,6 +129,7 @@ pub struct DexTokenLock {
     secret_box: SecretBox,
     user: Uuid,
     token: Option<String>,
+    seen: DexTokenSeen,
 }
 
 /// Shows whether there is a token, not the token.
@@ -113,6 +146,11 @@ impl DexTokenLock {
     /// The stored token, or `None` when the user has none.
     pub fn token(&self) -> Option<&str> {
         self.token.as_deref()
+    }
+
+    /// What was stored when the lock was taken.
+    pub fn seen(&self) -> &DexTokenSeen {
+        &self.seen
     }
 
     /// Stores the token Dex rotated to.
@@ -172,13 +210,66 @@ impl Store {
         .bind(user)
         .fetch_optional(&mut *tx)
         .await?;
-        let token = sealed.map(|s| open(secret_box, &s)).transpose()?;
+        let token = sealed.as_deref().map(|s| open(secret_box, s)).transpose()?;
+        let last_sign_in_at: Option<OffsetDateTime> =
+            sqlx::query_scalar("select last_sign_in_at from users where id = $1")
+                .bind(user)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
         Ok(DexTokenLock {
             tx,
             secret_box: secret_box.clone(),
             user,
             token,
+            seen: DexTokenSeen {
+                sealed,
+                last_sign_in_at,
+            },
         })
+    }
+
+    /// Notes that a sign-in is about to be exchanged at Dex, which may replace
+    /// a person's refresh token before it answers. Call
+    /// [`Store::end_dex_exchange`] once the new token is stored, or there is
+    /// none to store.
+    pub async fn begin_dex_exchange(&self) -> Result<Uuid> {
+        Ok(
+            sqlx::query_scalar("insert into dex_exchanges default values returning id")
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn end_dex_exchange(&self, id: &Uuid) -> Result<()> {
+        sqlx::query("delete from dex_exchanges where id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The sign-ins waiting for Dex now, on any replica.
+    pub async fn pending_dex_exchanges(&self) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select id from dex_exchanges \
+             where started_at > now() - make_interval(secs => $1)",
+        )
+        .bind(DEX_EXCHANGE_LIMIT.as_secs_f64())
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Whether any of these sign-ins is still waiting for Dex.
+    pub async fn any_dex_exchange_pending(&self, ids: &[Uuid]) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "select exists (select 1 from dex_exchanges \
+             where id = any($1) and started_at > now() - make_interval(secs => $2))",
+        )
+        .bind(ids)
+        .bind(DEX_EXCHANGE_LIMIT.as_secs_f64())
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// Claims up to `limit` users due for the daily check at Dex: enabled,
@@ -221,30 +312,45 @@ impl Store {
     /// The identity provider refused the user: ends their sessions
     /// (`idp_refused`), deletes their Dex token, and makes their keys invalid
     /// until they sign in again.
+    ///
+    /// `seen` is what was stored when the refused token was shown to Dex. If
+    /// the token was replaced, or the person signed in or was confirmed since,
+    /// the refusal is out of date: nothing changes and the answer is false. A
+    /// token that is gone was refused or withdrawn already, so that one stands.
     pub async fn mark_idp_refused(
         &self,
         user: Uuid,
+        seen: &DexTokenSeen,
         now: OffsetDateTime,
         ctx: &AuditContext,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
-        let updated = sqlx::query(
-            "update users set idp_refused_at = coalesce(idp_refused_at, $2) where id = $1",
+        let (last_sign_in_at,): (Option<OffsetDateTime>,) = sqlx::query_as(
+            "update users set idp_refused_at = coalesce(idp_refused_at, $2) where id = $1 \
+             returning last_sign_in_at",
         )
         .bind(user)
         .bind(now)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?
-        .rows_affected();
-        if updated == 0 {
-            return Err(StoreError::NotFound);
+        .ok_or(StoreError::NotFound)?;
+        if last_sign_in_at != seen.last_sign_in_at {
+            return Ok(false);
         }
         // Sessions before the Dex token, as everywhere.
         end_user_sessions(&mut tx, &user, "idp_refused", now, ctx).await?;
-        delete_in(&mut tx, &user).await?;
+        let sealed: Option<Vec<u8>> = sqlx::query_scalar(
+            "delete from dex_tokens where user_id = $1 returning refresh_ciphertext",
+        )
+        .bind(user)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if sealed.is_some() && sealed != seen.sealed {
+            return Ok(false);
+        }
         crate::mcp::forget_users(&mut tx, &[user], "idp_refused", ctx, now).await?;
         notify(&mut tx, ChangeKind::Users).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 }

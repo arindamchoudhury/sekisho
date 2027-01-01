@@ -424,6 +424,63 @@ impl T {
             .0
     }
 
+    /// Signs `who` in, and runs `action` once Dex has replaced their refresh
+    /// token. Dex answers the sign-in only after it has refused a token that
+    /// `action` showed it and `action` has waited a while. Returns what
+    /// `action` did.
+    pub async fn while_dex_answers_a_sign_in<R>(
+        &self,
+        who: DexIdentity,
+        action: impl Future<Output = R>,
+    ) -> R {
+        let subject = who.subject.clone();
+        let before = self.dex.live_token(&subject);
+        let shown = self.dex.refreshes_shown().len();
+        let pause = || tokio::time::sleep(std::time::Duration::from_millis(5));
+        self.dex.hold_sign_ins(true);
+        let raced = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            tokio::join!(self.code(who), async {
+                while self.dex.live_token(&subject) == before {
+                    pause().await;
+                }
+                let mut action = std::pin::pin!(action);
+                tokio::select! {
+                    _ = &mut action => panic!("it didn't wait for the sign-in"),
+                    () = async {
+                        while self.dex.refreshes_shown().len() == shown {
+                            pause().await;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    } => {}
+                }
+                self.dex.hold_sign_ins(false);
+                action.await
+            })
+        })
+        .await;
+        raced
+            .expect("the sign-in and the action finish within 20 s")
+            .1
+    }
+
+    /// Waits until a statement in this test's database waits for a lock.
+    pub async fn until_a_lock_is_waited_on(&self) {
+        for _ in 0..1000 {
+            let waiting: bool = sqlx::query_scalar(
+                "select exists (select 1 from pg_stat_activity \
+                 where datname = current_database() and wait_event_type = 'Lock')",
+            )
+            .fetch_one(self.store.pool())
+            .await
+            .unwrap();
+            if waiting {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("nothing waited for a lock within 10 s");
+    }
+
     /// Why the access token's session ended, if it has.
     pub async fn end_reason(&self, access: &str) -> Option<String> {
         let sid: Uuid = self.claims(access).await.sid.parse().unwrap();

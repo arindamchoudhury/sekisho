@@ -13,3 +13,18 @@ pub use sekisho_testkit::{TEST_ENCRYPTION_KEY, TestStore, store, store_on_own_se
 pub async fn admin(store: &sekisho_store::Store) -> uuid::Uuid {
     person(store, "admin@example.com", &["eng"]).await
 }
+
+/// Dex refuses `user` the token stored now, or none is.
+#[allow(dead_code)]
+pub async fn idp_refuses(
+    store: &sekisho_store::Store,
+    sb: &sekisho_core::secret_box::SecretBox,
+    user: uuid::Uuid,
+    now: time::OffsetDateTime,
+    ctx: &sekisho_core::audit::AuditContext,
+) {
+    let lock = store.lock_dex_token(sb, user).await.unwrap();
+    let seen = lock.seen().clone();
+    drop(lock);
+    assert!(store.mark_idp_refused(user, &seen, now, ctx).await.unwrap());
+}
