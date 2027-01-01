@@ -559,7 +559,7 @@ before and after.
 
 The owner of an MCP server or A2A agent also decides which of its tools
 [agents](agents.md#what-an-agent-may-call) may call beyond the read-only
-default: `sekisho grants pending` shows the requests, and `approve` or
+default: `sekisho grants pending` shows what waits for a decision, and `approve` or
 `refuse` decides them. Handing the entry to someone else hands them the
 decisions; an admin may decide any. Deleting a source deletes its entries, and their grants with them.
 

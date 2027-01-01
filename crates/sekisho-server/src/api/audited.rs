@@ -532,6 +532,10 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
         Writer::By("a probe of an MCP server, and a catalog sync being applied"),
     ),
     (
+        "tool_grant.carried_over",
+        Writer::By("a probe of an MCP server"),
+    ),
+    (
         "tool.first_seen_read_only",
         Writer::By("a probe of an MCP server"),
     ),

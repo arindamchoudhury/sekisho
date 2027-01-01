@@ -100,6 +100,32 @@ If you turn it on only afterwards:
   ends.
 - `sekisho_ask_<agent>` tools fail until you turn it on.
 
+### Agents' tool grants after the upgrade
+
+An approval used to be tied to a tool's name, description, input schema and
+annotations. It is now tied to the [whole
+definition](agents.md#what-an-agent-may-call), such as its title and output
+schema too.
+
+- **A tool that is unchanged keeps its grants.** You do nothing. The first check
+  of its server that succeeds after the upgrade moves them to the new digest,
+  each with one [`tool_grant.carried_over`](audit.md#changes) record. That is
+  usually within about 10 minutes; for a server that is quarantined or that no
+  environment lists, it is when it is checked again.
+- **A tool the server doesn't list at that check** needs a new approval when it
+  returns, even if it is the same: Sekisho can't tell.
+- **A change before that check can't be seen** if it is only in a field the
+  earlier version didn't look at, such as the title: that version stored nothing
+  of it. If that matters for a tool, read its definition at the server, and
+  `sekisho grants refuse` the grant if it isn't what you want. After that check,
+  every change makes the grant stale.
+- `sekisho grants pending` now also lists approvals that went stale, those from
+  before the upgrade too.
+- `sekisho grants approve` now asks before it approves: a script must name the
+  definition with `--digest`.
+- The `definition_sha256` in the records of agents' calls changes once for every
+  tool.
+
 ## Commands
 
 The `sekisho` binary (the image's entry point) has these commands:

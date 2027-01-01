@@ -1228,14 +1228,14 @@ read-only default. It acts as you, so it needs `sekisho login`.
 
 | Command | What it does |
 |---|---|
-| `sekisho grants pending [--json]` | The requests waiting for you: on entries you own, or all of them for an admin. Each shows the agent, entry, tool, who asked, what the server says the tool does and the DIGEST of the definition (`--json` has the same as `digest`) |
-| `sekisho grants approve <agent> <entry> <tool> [--digest <hex>]` | Let the agent call the tool. The grant holds for the definition that is current when you approve (with `--digest`, the one `grants pending` showed: if the tool has changed since, the approval is refused and nothing is approved, exit 1). If the server changes the tool later, the grant waits to be approved again |
+| `sekisho grants pending [--json]` | The requests waiting for you, and the approvals that ended because the tool changed (`changed since`): on entries you own, or all of them for an admin. Each shows the agent, entry, tool, who asked, what the server says the tool does and the DIGEST of the definition (`--json` has the same as `digest`) |
+| `sekisho grants approve <agent> <entry> <tool> [--digest <hex>]` | Let the agent call the tool. It shows what `grants pending` shows for it, which has only the start of the description, and asks; the approval covers the whole definition, title and schemas too, as it was then. With `--digest`, the DIGEST you read in `grants pending`, it doesn't ask; without a terminal, `--digest` is needed. If the tool has changed since you read it, nothing is approved (exit 1). If the server changes the tool later, the grant waits to be approved again. Without `--digest` it finds only what `grants pending` lists: a tool that was refused must be asked for again first |
 | `sekisho grants refuse <agent> <entry> <tool>` | Refuse a request, or stop an approved grant working |
 
 `<entry>` is `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`
 (with the tool `*`). A request you made yourself can't be approved by you,
-unless you are an admin (exit 1, 403). For anyone who isn't the owner or an
-admin, a request is not there (404). What a tool says about itself is written
+unless you are an admin (exit 1). For anyone who isn't the owner or an
+admin, a request is not there (exit 1). What a tool says about itself is written
 by its server: control characters and hidden ones (bidirectional overrides,
 zero-width and tag characters) are replaced by spaces before it is printed, and it
 is never to be taken as an instruction.

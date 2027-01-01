@@ -134,7 +134,7 @@ Every error is JSON with an `error` code and a `message` for people:
 | `POST /api/v1/agents/{name}/budgets`, `DELETE …/budgets/{id}` | Budget an agent; delete its budget (Manage) | [Agents](agents.md#budgets) |
 | `GET`, `POST /api/v1/agents/{name}/grants` | The tools an agent has been asked for and granted beyond its read-only default; ask for some (Manage) | [What an agent may call](agents.md#what-an-agent-may-call) |
 | `DELETE /api/v1/agents/{name}/grants/{kind}/{source}/{entry}/{tool}` | Take a grant away (Manage, the entry's owner, or an admin) | [What an agent may call](agents.md#what-an-agent-may-call) |
-| `GET /api/v1/grants/pending` | The requests waiting for you, on entries you own (all, for an admin), each with the `digest` of the definition an approval would be for | [What an agent may call](agents.md#what-an-agent-may-call) |
+| `GET /api/v1/grants/pending` | The requests waiting for you, and the grants that went stale and can be approved again, on entries you own (all, for an admin), each with the `digest` of the definition an approval would be for | [What an agent may call](agents.md#what-an-agent-may-call) |
 | `POST /api/v1/grants/{agent}/{kind}/{source}/{entry}/{tool}/{approve,refuse}` | Decide a request (the entry's owner, or an admin); an approval may name the `digest` it read, and is 409 if the tool has changed since | [What an agent may call](agents.md#what-an-agent-may-call) |
 | `GET`, `POST /api/v1/budgets` | List or add budgets | [Budgets](budgets-and-spend.md) |
 | `DELETE /api/v1/budgets/{id}` | Delete a budget | [Budgets](budgets-and-spend.md) |

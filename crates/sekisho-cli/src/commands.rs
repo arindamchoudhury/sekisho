@@ -45,8 +45,8 @@ pub use check::{CheckArgs, CheckOutput, check};
 pub use connections::{ConnectionRow, ConnectionsAction, connections, open_in_browser};
 pub use env::env_list;
 pub use grants::{
-    GrantRow, agent_grants_list, agent_grants_request, agent_grants_revoke, grants_decide,
-    grants_pending,
+    GrantRow, agent_grants_list, agent_grants_request, agent_grants_revoke, grants_approve,
+    grants_pending, grants_refuse,
 };
 pub use keys::{KeyAction, LimitFlags, keys_act, keys_create, keys_create_with, keys_list};
 pub use run::run_tool;

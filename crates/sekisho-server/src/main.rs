@@ -274,16 +274,21 @@ fn parse_tool(s: &str) -> Result<sekisho_cli::adapters::Tool, String> {
 /// Asks on the terminal whether to overwrite the person's own files; never
 /// without one, which `use` reports as refused (exit 3).
 fn ask_terminal(items: &[String]) -> bool {
+    let mut shown = "These are yours, and would be overwritten:\n".to_owned();
+    for item in items {
+        shown.push_str(&format!("  {item}\n"));
+    }
+    yes_on_terminal(&shown, "Overwrite them?")
+}
+
+/// Shows `shown` on the terminal and asks `question`; no without a terminal.
+fn yes_on_terminal(shown: &str, question: &str) -> bool {
     use std::io::{BufRead, IsTerminal, Write};
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         return false;
     }
     let mut err = std::io::stderr().lock();
-    let _ = writeln!(err, "These are yours, and would be overwritten:");
-    for item in items {
-        let _ = writeln!(err, "  {item}");
-    }
-    let _ = write!(err, "Overwrite them? [y/N] ");
+    let _ = write!(err, "{shown}{question} [y/N] ");
     let _ = err.flush();
     let mut answer = String::new();
     if std::io::stdin().lock().read_line(&mut answer).is_err() {
@@ -487,22 +492,24 @@ enum AgentGrantsCommand {
 
 #[derive(Subcommand)]
 enum GrantsCommand {
-    /// The requests waiting for you: on entries you own (all, for an admin).
+    /// The requests waiting for you, and the approvals that ended because the
+    /// tool changed: on entries you own (all, for an admin).
     Pending {
         /// Print JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Let an agent call a tool. The grant holds for the definition that
-    /// is current when you approve; if the tool changes, it waits to be
-    /// approved again. Name the DIGEST that `grants pending` showed to
-    /// approve only the definition you read. You can't approve a request
-    /// you made, unless you are an admin.
+    /// Let an agent call a tool. Shows the start of its description and
+    /// asks; the approval covers its whole definition, title and schemas
+    /// too. Without a terminal, give --digest. Nothing is approved
+    /// if the tool has changed since, and if it changes later, it waits to
+    /// be approved again. You can't approve a request you made, unless you
+    /// are an admin.
     Approve {
         #[command(flatten)]
         target: GrantTarget,
-        /// The digest `grants pending` showed: refused, with nothing
-        /// approved, if the tool is no longer the one you read.
+        /// The DIGEST `grants pending` showed for the definition you
+        /// read; approves it without asking.
         #[arg(long)]
         digest: Option<String>,
     },
@@ -787,25 +794,30 @@ async fn keys(command: KeysCommand) -> Result<(), sekisho_cli::output::CliError>
 }
 
 async fn grants(command: GrantsCommand) -> Result<(), sekisho_cli::output::CliError> {
-    let decide = |approve: bool, target: GrantTarget, digest: Option<String>| {
-        run_here(async move |ctx| {
-            commands::grants_decide(
-                ctx,
-                approve,
-                &target.agent,
-                &target.entry,
-                &target.tool,
-                digest.as_deref(),
-            )
-            .await
-        })
-    };
     match command {
         GrantsCommand::Pending { json } => {
             run_here(async |ctx| commands::grants_pending(ctx, json).await).await
         }
-        GrantsCommand::Approve { target, digest } => decide(true, target, digest).await,
-        GrantsCommand::Refuse(target) => decide(false, target, None).await,
+        GrantsCommand::Approve { target, digest } => {
+            run_here(async |ctx| {
+                commands::grants_approve(
+                    ctx,
+                    &target.agent,
+                    &target.entry,
+                    &target.tool,
+                    digest.as_deref(),
+                    async |shown: &str| yes_on_terminal(shown, "ABOUT is the start of its description. This covers its whole definition, title and schemas too.\nApprove it?"),
+                )
+                .await
+            })
+            .await
+        }
+        GrantsCommand::Refuse(target) => {
+            run_here(async |ctx| {
+                commands::grants_refuse(ctx, &target.agent, &target.entry, &target.tool).await
+            })
+            .await
+        }
     }
 }
 

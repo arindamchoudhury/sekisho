@@ -1734,3 +1734,8 @@ needed.
   judge: 1 Important, 10 Minor, 9 fixed, 2 left. `sekisho-store`, `sekisho-mcp`
   and `sekisho-catalog`: 716 passed on Windows. Open items are GitHub issues
   from this day (the owner).
+- **Issue #73 (2027-01-01):** a tool's digest covers its whole definition but
+  for the trace keys of `_meta` (D396); approvals of unchanged tools are moved
+  to it at the first probe; `grants pending` lists stale grants; `sekisho grants
+  approve` shows, asks and sends the digest. Three reviewers and a judge: 1
+  Important, 14 Minor, all fixed (reports in `.superpowers/sdd/issue-73/`).

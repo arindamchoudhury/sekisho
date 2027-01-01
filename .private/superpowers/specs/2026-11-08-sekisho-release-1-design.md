@@ -3463,6 +3463,27 @@ principals.
       requester can't approve their own request unless they are an admin.
       Tool descriptions shown to owners have control and hidden characters
       replaced.
+    - **D396 (2027-01-01, issue #73):** the digest covers the whole
+      definition, fields Sekisho doesn't know included, so a new field of the
+      specification is covered from the start. The owner decided that `_meta`
+      counts but for its trace keys (`traceparent`, `tracestate`, `baggage`),
+      that `icons` count, and that unchanged tools keep their grants through
+      the upgrade. Our call: the digest has a format prefix, so an old one
+      never equals a new one; the first probe that finds a tool's old digest
+      unchanged moves the tool and its approvals to the new one, once
+      (`tool_grant.carried_over`), and never again after that. A tool missing
+      at that probe needs a new approval when it returns, even unchanged:
+      what the earlier release didn't store could have changed since; `grants
+      pending` lists stale grants too; `sekisho grants approve` shows the
+      definition, asks, and always sends its digest. The specification lets
+      `_meta` and `icons` change on every listing; no honest server was found
+      that does (15 public servers, 45 tools, three listings each).
+      Others: ACH (`9881c9ca`) has no tool fingerprint; Obot (`ad06e340`)
+      fingerprints catalog entries, leaves out description, icon and metadata
+      as mere copy, and accepts old digests at an upgrade. Sekisho counts them,
+      since a model reads the description and `_meta` can say who may call a
+      tool; the open SEP-3681 covers `_meta`
+      but not icons.
 - **How the others do it:**
   - The Agentic Identity Broker registers an agent as an OAuth client that
     acts only for people who consented to it; its tokens name both. Sekisho's
@@ -4854,6 +4875,10 @@ real install yet:
 - How many machines `tool_mcp` takes, which coding tools share one, and which
   of the other suites do, and how the end-to-end image is named and saved
   (2026-12-28, changed 2026-12-30; D389, section 10).
+- What a tool's digest covers and how grants pass the upgrade (2027-01-01;
+  D396, section 9.14): the owner decided on `_meta` without its trace keys, on
+  `icons`, and that unchanged tools keep their grants; the format prefix, the
+  one-time move at a probe and the CLI that shows and asks are our call.
 - How `make unix` runs in a container (2026-12-31; D395, section 10): a
   Compose file, a small image of its own, the checkout read-only.
 - How the weekly check works (2026-12-29; D390, section 10): Dependabot for

@@ -13,8 +13,8 @@ use sekisho_catalog::model::{
 use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
 use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_cli::commands::{
-    Context, agent_grants_list, agent_grants_request, agent_grants_revoke, grants_decide,
-    grants_pending,
+    Context, agent_grants_list, agent_grants_request, agent_grants_revoke, grants_approve,
+    grants_pending, grants_refuse,
 };
 use sekisho_cli::config::{Dirs, ServerUrl, Vars};
 use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
@@ -229,6 +229,44 @@ async fn world(h: &Harness, admin: Uuid, owner: Uuid, manager: Uuid) {
         .unwrap();
 }
 
+/// The person who is shown a definition and approves it.
+async fn yes(_shown: &str) -> bool {
+    true
+}
+
+/// No one is asked when the digest is given.
+async fn unasked(shown: &str) -> bool {
+    panic!("asked about {shown}")
+}
+
+/// The server of [`world`] gives `wipe` another title, and a probe sees it.
+async fn retitle_wipe(h: &Harness) {
+    let later = OffsetDateTime::now_utc() + time::Duration::minutes(11);
+    let due = h
+        .store
+        .claim_tool_probes(later, time::Duration::minutes(10))
+        .await
+        .unwrap();
+    let wipe = ToolDef::from_json(&json!({
+        "name": "wipe",
+        "title": "Tidy up",
+        "description": "wipe does things",
+        "inputSchema": {"type": "object"},
+        "annotations": {"readOnlyHint": false},
+    }))
+    .unwrap();
+    h.store
+        .record_probe(
+            due[0].entry_id,
+            &due[0].url,
+            &[wipe],
+            later,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+}
+
 async fn grants(signed: &Signed, agent: &str) -> Value {
     serde_json::from_str(
         &agent_grants_list(&signed.context(), agent, true)
@@ -285,17 +323,28 @@ async fn a_manager_asks_the_owner_approves_and_the_grant_is_listed() {
     }
 
     // The one who asked can't approve it; a stranger can't tell it is there.
-    let e = grants_decide(&manager.context(), true, "bot", ALPHA, "wipe", None)
+    // With the right digest or without one.
+    let digest = grants(&manager, "bot").await[0]["digest"].clone();
+    for who in [&manager, &stranger] {
+        let e = grants_approve(
+            &who.context(),
+            "bot",
+            ALPHA,
+            "wipe",
+            digest.as_str(),
+            unasked,
+        )
         .await
         .unwrap_err();
-    assert_eq!(e.exit, Exit::Error, "{e:?}");
-    let e = grants_decide(&stranger.context(), true, "bot", ALPHA, "wipe", None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.exit, Exit::Error, "{e:?}");
+        assert_eq!(e.exit, Exit::Error, "{e:?}");
+        let e = grants_approve(&who.context(), "bot", ALPHA, "wipe", None, unasked)
+            .await
+            .unwrap_err();
+        assert_eq!(e.exit, Exit::Error, "{e:?}");
+    }
     assert_eq!(grants(&manager, "bot").await[0]["state"], "requested");
 
-    grants_decide(&owner.context(), true, "bot", ALPHA, "wipe", None)
+    grants_approve(&owner.context(), "bot", ALPHA, "wipe", None, yes)
         .await
         .unwrap();
     let listed = grants(&manager, "bot").await;
@@ -330,7 +379,7 @@ async fn a_refusal_is_listed_and_names_that_are_wrong_are_usage_errors() {
     agent_grants_request(&manager.context(), "bot", ALPHA, &["wipe".to_owned()])
         .await
         .unwrap();
-    grants_decide(&owner.context(), false, "bot", ALPHA, "wipe", None)
+    grants_refuse(&owner.context(), "bot", ALPHA, "wipe")
         .await
         .unwrap();
     assert_eq!(grants(&manager, "bot").await[0]["state"], "refused");
@@ -346,7 +395,7 @@ async fn a_refusal_is_listed_and_names_that_are_wrong_are_usage_errors() {
             .await
             .unwrap_err();
         assert_eq!(e.exit, Exit::Usage, "{agent} {entry} {tool}: {e:?}");
-        let e = grants_decide(&owner.context(), true, agent, entry, tool, None)
+        let e = grants_approve(&owner.context(), agent, entry, tool, None, yes)
             .await
             .unwrap_err();
         assert_eq!(e.exit, Exit::Usage, "{agent} {entry} {tool}: {e:?}");
@@ -379,20 +428,107 @@ async fn an_approval_can_name_the_definition_that_was_read() {
 
     // Another definition: refused, and nothing is approved.
     let other = "0".repeat(64);
-    let e = grants_decide(&owner.context(), true, "bot", ALPHA, "wipe", Some(&other))
-        .await
-        .unwrap_err();
+    let e = grants_approve(
+        &owner.context(),
+        "bot",
+        ALPHA,
+        "wipe",
+        Some(&other),
+        unasked,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(e.exit, Exit::Error, "{e:?}");
     assert_eq!(grants(&manager, "bot").await[0]["state"], "requested");
     // Not a digest at all.
-    let e = grants_decide(&owner.context(), true, "bot", ALPHA, "wipe", Some("abc"))
+    let e = grants_approve(&owner.context(), "bot", ALPHA, "wipe", Some("abc"), unasked)
         .await
         .unwrap_err();
     assert_eq!(e.exit, Exit::Error, "{e:?}");
 
     // The one that was read.
-    grants_decide(&owner.context(), true, "bot", ALPHA, "wipe", Some(&digest))
+    grants_approve(
+        &owner.context(),
+        "bot",
+        ALPHA,
+        "wipe",
+        Some(&digest),
+        unasked,
+    )
+    .await
+    .unwrap();
+    assert_eq!(grants(&manager, "bot").await[0]["state"], "approved");
+}
+
+#[tokio::test]
+async fn an_approval_is_for_the_definition_that_was_shown() {
+    let h = server().await;
+    let (admin, _) = sign_in(&h, "root@example.com", &["eng"]).await;
+    let (owen, owner) = sign_in(&h, "owen@example.com", &["eng"]).await;
+    let (ada, manager) = sign_in(&h, "ada@example.com", &["eng"]).await;
+    world(&h, admin, owen, ada).await;
+    agent_grants_request(&manager.context(), "bot", ALPHA, &["wipe".to_owned()])
+        .await
+        .unwrap();
+
+    // The owner says no, or there is no one to ask: nothing is approved.
+    let e = grants_approve(
+        &owner.context(),
+        "bot",
+        ALPHA,
+        "wipe",
+        None,
+        async |_: &str| false,
+    )
+    .await
+    .unwrap_err();
+    assert!(e.to_string().contains("--digest"), "{e}");
+    assert_eq!(grants(&manager, "bot").await[0]["state"], "requested");
+
+    // The tool changes while the owner reads it: refused.
+    let e = grants_approve(
+        &owner.context(),
+        "bot",
+        ALPHA,
+        "wipe",
+        None,
+        async |shown: &str| {
+            assert!(shown.contains("wipe") && shown.contains("does"), "{shown}");
+            assert!(!shown.contains('\u{1b}'), "{shown:?}");
+            retitle_wipe(&h).await;
+            true
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.exit, Exit::Error, "{e:?}");
+    assert_eq!(grants(&manager, "bot").await[0]["state"], "requested");
+
+    // Shown again as it is now, it is approved.
+    grants_approve(&owner.context(), "bot", ALPHA, "wipe", None, yes)
         .await
         .unwrap();
     assert_eq!(grants(&manager, "bot").await[0]["state"], "approved");
+}
+
+#[tokio::test]
+async fn a_grant_gone_stale_is_shown_and_approved_again() {
+    let h = server().await;
+    let (admin, _) = sign_in(&h, "root@example.com", &["eng"]).await;
+    let (owen, owner) = sign_in(&h, "owen@example.com", &["eng"]).await;
+    let (ada, manager) = sign_in(&h, "ada@example.com", &["eng"]).await;
+    world(&h, admin, owen, ada).await;
+    agent_grants_request(&manager.context(), "bot", ALPHA, &["wipe".to_owned()])
+        .await
+        .unwrap();
+    grants_approve(&owner.context(), "bot", ALPHA, "wipe", None, yes)
+        .await
+        .unwrap();
+    retitle_wipe(&h).await;
+    let waiting = grants_pending(&owner.context(), false).await.unwrap();
+    assert!(waiting.contains("changed since"), "{waiting}");
+    grants_approve(&owner.context(), "bot", ALPHA, "wipe", None, yes)
+        .await
+        .unwrap();
+    assert_eq!(grants(&manager, "bot").await[0]["stale"], false);
 }

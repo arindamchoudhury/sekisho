@@ -178,6 +178,7 @@ it or a catalog sync.
 | `agent_key.created`, `agent_key.suspended`, `agent_key.resumed`, `agent_key.revoked`, `agent_key.rotated` | An agent's key changes. A rotation is one record | As for a person's key, with the person who made it. For a rotation, also the key replaced, who made that one and when it ends |
 | `tool_grant.requested`, `tool_grant.approved`, `tool_grant.refused`, `tool_grant.revoked` | A [tool for an agent](agents.md#what-an-agent-may-call) is asked for or decided; one record per tool | The grant's ID, the entry, the tool, and who asked |
 | `tool_grant.stale` | What was approved has changed, so the approval no longer counts; one record per grant | The same |
+| `tool_grant.carried_over` | After an [upgrade](running.md#agents-tool-grants-after-the-upgrade), an approval was moved to the digest of the whole definition of the same tool; one record per grant, once | The same; before and after hold the two digests |
 | `tool.first_seen_read_only` | Sekisho finds tools that a server says are read-only, and that it hadn't seen before; one record per check of a server | The entry, the tools and how many |
 | `budget.created`, `budget.deleted` | A [budget](budgets-and-spend.md) is made or deleted | |
 | `agent_budget.created`, `agent_budget.deleted` | The same for a budget on an agent | |

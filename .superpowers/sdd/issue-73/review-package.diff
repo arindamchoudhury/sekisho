@@ -1,0 +1,1024 @@
+diff --git a/.claude/skills/auditing-sekisho-docs/decisions.tsv b/.claude/skills/auditing-sekisho-docs/decisions.tsv
+index a905469..bbba1be 100644
+--- a/.claude/skills/auditing-sekisho-docs/decisions.tsv
++++ b/.claude/skills/auditing-sekisho-docs/decisions.tsv
+@@ -394,3 +394,4 @@ D392	The patched gateway answers 400 to a model request that holds serde_json's
+ D393	A model request may name a second model when the environment and the key allow it, and a field that names none is refused (decided 2026-12-29, the owner); it must come from the same provider, and another spelling of a guarded key and a missing header are refused, all with 400 (our call)	A request that names a second model \(the policy decided|A model request may name a second model when the caller	design
+ D394	rustls is held at 0.23.47 in Cargo.toml and Dependabot skips later versions until Sekisho leaves ring or sets the key exchange order itself: 0.23.48 deprecates that provider and offers P-384 first (our call, 2026-12-30)	(rustls is held at 0\.23\.47|rustls stays at 0\.23\.47)	design
+ D395	One Docker command, a Compose file, runs make unix on a machine that isn't Linux, and full runs stay on GitHub Actions (decided 2026-12-31, the owner; the details our call)	`make unix` in a container \(decided|One Docker command runs `make unix` on a machine	design
++D396	A tool's digest covers its whole definition but for the trace keys of _meta, icons included, and unchanged tools keep their grants through the upgrade (decided 2027-01-01, the owner); old approvals move to the new digest once, at a probe, and sekisho grants approve always sends the digest it showed (our call)	the digest covers the whole definition, fields|What a tool.s digest covers and how grants pass	design
+diff --git a/.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md b/.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md
+index 7c71def..b439251 100644
+--- a/.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md
++++ b/.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md
+@@ -3463,6 +3463,22 @@ principals.
+       requester can't approve their own request unless they are an admin.
+       Tool descriptions shown to owners have control and hidden characters
+       replaced.
++    - **D396 (2027-01-01, issue #73):** the digest covers the whole
++      definition, fields Sekisho doesn't know included, so a new field of the
++      specification is covered from the start. The owner decided that `_meta`
++      counts but for its trace keys (`traceparent`, `tracestate`, `baggage`),
++      that `icons` count, and that unchanged tools keep their grants through
++      the upgrade. Our call: the digest has a format prefix, so an old one
++      never equals a new one; the first probe that finds a tool's old digest
++      unchanged moves the tool and its approvals to the new one, once
++      (`tool_grant.carried_over`), and never again after that; `grants
++      pending` lists stale grants too; `sekisho grants approve` shows the
++      definition, asks, and always sends its digest. The specification lets
++      `_meta` and `icons` change on every listing; no honest server was found
++      that does (15 public servers, 45 tools, three listings each).
++      Others: ACH has no tool fingerprint; Obot fingerprints catalog entries
++      and accepts old digests at an upgrade; the open SEP-3681 covers `_meta`
++      but not icons.
+ - **How the others do it:**
+   - The Agentic Identity Broker registers an agent as an OAuth client that
+     acts only for people who consented to it; its tokens name both. Sekisho's
+@@ -4854,6 +4870,10 @@ real install yet:
+ - How many machines `tool_mcp` takes, which coding tools share one, and which
+   of the other suites do, and how the end-to-end image is named and saved
+   (2026-12-28, changed 2026-12-30; D389, section 10).
++- What a tool's digest covers and how grants pass the upgrade (2027-01-01;
++  D396, section 9.14): the owner decided on `_meta` without its trace keys, on
++  `icons`, and that unchanged tools keep their grants; the format prefix, the
++  one-time move at a probe and the CLI that shows and asks are our call.
+ - How `make unix` runs in a container (2026-12-31; D395, section 10): a
+   Compose file, a small image of its own, the checkout read-only.
+ - How the weekly check works (2026-12-29; D390, section 10): Dependabot for
+diff --git a/crates/sekisho-cli/src/commands.rs b/crates/sekisho-cli/src/commands.rs
+index cde727e..68d3d01 100644
+--- a/crates/sekisho-cli/src/commands.rs
++++ b/crates/sekisho-cli/src/commands.rs
+@@ -45,8 +45,8 @@ pub use check::{CheckArgs, CheckOutput, check};
+ pub use connections::{ConnectionRow, ConnectionsAction, connections, open_in_browser};
+ pub use env::env_list;
+ pub use grants::{
+-    GrantRow, agent_grants_list, agent_grants_request, agent_grants_revoke, grants_decide,
+-    grants_pending,
++    GrantRow, agent_grants_list, agent_grants_request, agent_grants_revoke, grants_approve,
++    grants_pending, grants_refuse,
+ };
+ pub use keys::{KeyAction, LimitFlags, keys_act, keys_create, keys_create_with, keys_list};
+ pub use run::run_tool;
+diff --git a/crates/sekisho-cli/src/commands/grants.rs b/crates/sekisho-cli/src/commands/grants.rs
+index e24e6c5..76b13c6 100644
+--- a/crates/sekisho-cli/src/commands/grants.rs
++++ b/crates/sekisho-cli/src/commands/grants.rs
+@@ -211,34 +211,80 @@ pub async fn grants_pending(ctx: &Context<'_>, as_json: bool) -> Result<String,
+     Ok(rows(&grants, true))
+ }
+ 
+-/// `sekisho grants approve|refuse <agent> <entry> <tool> [--digest <hex>]`: the
+-/// entry's owner or an admin decides. An approval holds for the tool as it is
+-/// approved: if its definition changes, it reaches nothing until approved
+-/// again. With `digest` (from `grants pending`) it is refused, with nothing
+-/// approved, if the tool is no longer the one that was read.
+-pub async fn grants_decide(
++/// `sekisho grants approve <agent> <entry> <tool> [--digest <hex>]`: the
++/// entry's owner or an admin approves one definition of the tool, always by
++/// its digest: if the tool is another by then, nothing is approved. If its
++/// definition changes later, it reaches nothing until approved again.
++///
++/// `digest` names the definition the person read in `grants pending`. Without
++/// it, `confirm` is given the definition to show and says whether the person
++/// approves it.
++pub async fn grants_approve(
+     ctx: &Context<'_>,
+-    approve: bool,
+     agent: &str,
+     entry: &str,
+     tool: &str,
+     digest: Option<&str>,
++    confirm: impl AsyncFnOnce(&str) -> bool,
+ ) -> Result<String, CliError> {
+     let agent = agent_path(agent)?;
+     let entry = entry_path(entry)?;
+     let tool = tool_path(tool)?;
+-    let action = if approve { "approve" } else { "refuse" };
+     let (server, credential) = ctx.person().await?;
++    let digest = match digest {
++        Some(digest) => digest.to_owned(),
++        None => {
++            let waiting: Vec<GrantRow> = server
++                .get_json("/api/v1/grants/pending", Some(&credential))
++                .await?;
++            let Some(grant) = waiting
++                .into_iter()
++                .find(|g| g.agent == agent && g.entry == entry && g.tool == tool)
++            else {
++                return Err(CliError::error(format!(
++                    "{tool} on {entry} for {agent} isn't waiting for you to approve it"
++                ))
++                .with_hint("`sekisho grants pending` lists what is"));
++            };
++            if !confirm(&rows(std::slice::from_ref(&grant), true)).await {
++                return Err(CliError::error(format!(
++                    "{tool} on {entry} for {agent} isn't approved: say yes when asked, or name \
++                     the definition you read with --digest"
++                )));
++            }
++            grant.digest
++        }
++    };
+     let _: GrantRow = server
+         .post_json(
+-            &format!("/api/v1/grants/{agent}/{entry}/{tool}/{action}"),
++            &format!("/api/v1/grants/{agent}/{entry}/{tool}/approve"),
+             &json!({ "digest": digest }),
+             Some(&credential),
+         )
+         .await?;
+-    super::note(&format!(
+-        "{} {tool} on {entry} for {agent}.",
+-        if approve { "Approved" } else { "Refused" }
+-    ));
++    super::note(&format!("Approved {tool} on {entry} for {agent}."));
++    Ok(String::new())
++}
++
++/// `sekisho grants refuse <agent> <entry> <tool>`: the entry's owner or an
++/// admin refuses a request, or stops an approved grant.
++pub async fn grants_refuse(
++    ctx: &Context<'_>,
++    agent: &str,
++    entry: &str,
++    tool: &str,
++) -> Result<String, CliError> {
++    let agent = agent_path(agent)?;
++    let entry = entry_path(entry)?;
++    let tool = tool_path(tool)?;
++    let (server, credential) = ctx.person().await?;
++    let _: GrantRow = server
++        .post_json(
++            &format!("/api/v1/grants/{agent}/{entry}/{tool}/refuse"),
++            &json!({}),
++            Some(&credential),
++        )
++        .await?;
++    super::note(&format!("Refused {tool} on {entry} for {agent}."));
+     Ok(String::new())
+ }
+diff --git a/crates/sekisho-cli/tests/grants.rs b/crates/sekisho-cli/tests/grants.rs
+index b53f7fd..8f570ba 100644
+--- a/crates/sekisho-cli/tests/grants.rs
++++ b/crates/sekisho-cli/tests/grants.rs
+@@ -13,8 +13,8 @@ use sekisho_catalog::model::{
+ use sekisho_catalog::names::{EntryKind, EntryName, EntryRef, SourceKind, SourceName};
+ use sekisho_catalog::source::{Folder, SourceUrl};
+ use sekisho_cli::commands::{
+-    Context, agent_grants_list, agent_grants_request, agent_grants_revoke, grants_decide,
+-    grants_pending,
++    Context, agent_grants_list, agent_grants_request, agent_grants_revoke, grants_approve,
++    grants_pending, grants_refuse,
+ };
+ use sekisho_cli::config::{Dirs, ServerUrl, Vars};
+ use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
+@@ -229,6 +229,44 @@ async fn world(h: &Harness, admin: Uuid, owner: Uuid, manager: Uuid) {
+         .unwrap();
+ }
+ 
++/// The person who is shown a definition and approves it.
++async fn yes(_shown: &str) -> bool {
++    true
++}
++
++/// No one is asked when the digest is given.
++async fn unasked(shown: &str) -> bool {
++    panic!("asked about {shown}")
++}
++
++/// The server of [`world`] gives `wipe` another title, and a probe sees it.
++async fn retitle_wipe(h: &Harness) {
++    let later = OffsetDateTime::now_utc() + time::Duration::minutes(11);
++    let due = h
++        .store
++        .claim_tool_probes(later, time::Duration::minutes(10))
++        .await
++        .unwrap();
++    let wipe = ToolDef::from_json(&json!({
++        "name": "wipe",
++        "title": "Tidy up",
++        "description": "wipe does things",
++        "inputSchema": {"type": "object"},
++        "annotations": {"readOnlyHint": false},
++    }))
++    .unwrap();
++    h.store
++        .record_probe(
++            due[0].entry_id,
++            &due[0].url,
++            &[wipe],
++            later,
++            &AuditContext::system(),
++        )
++        .await
++        .unwrap();
++}
++
+ async fn grants(signed: &Signed, agent: &str) -> Value {
+     serde_json::from_str(
+         &agent_grants_list(&signed.context(), agent, true)
+@@ -285,17 +323,17 @@ async fn a_manager_asks_the_owner_approves_and_the_grant_is_listed() {
+     }
+ 
+     // The one who asked can't approve it; a stranger can't tell it is there.
+-    let e = grants_decide(&manager.context(), true, "bot", ALPHA, "wipe", None)
++    let e = grants_approve(&manager.context(), "bot", ALPHA, "wipe", None, yes)
+         .await
+         .unwrap_err();
+     assert_eq!(e.exit, Exit::Error, "{e:?}");
+-    let e = grants_decide(&stranger.context(), true, "bot", ALPHA, "wipe", None)
++    let e = grants_approve(&stranger.context(), "bot", ALPHA, "wipe", None, yes)
+         .await
+         .unwrap_err();
+     assert_eq!(e.exit, Exit::Error, "{e:?}");
+     assert_eq!(grants(&manager, "bot").await[0]["state"], "requested");
+ 
+-    grants_decide(&owner.context(), true, "bot", ALPHA, "wipe", None)
++    grants_approve(&owner.context(), "bot", ALPHA, "wipe", None, yes)
+         .await
+         .unwrap();
+     let listed = grants(&manager, "bot").await;
+@@ -330,7 +368,7 @@ async fn a_refusal_is_listed_and_names_that_are_wrong_are_usage_errors() {
+     agent_grants_request(&manager.context(), "bot", ALPHA, &["wipe".to_owned()])
+         .await
+         .unwrap();
+-    grants_decide(&owner.context(), false, "bot", ALPHA, "wipe", None)
++    grants_refuse(&owner.context(), "bot", ALPHA, "wipe")
+         .await
+         .unwrap();
+     assert_eq!(grants(&manager, "bot").await[0]["state"], "refused");
+@@ -346,7 +384,7 @@ async fn a_refusal_is_listed_and_names_that_are_wrong_are_usage_errors() {
+             .await
+             .unwrap_err();
+         assert_eq!(e.exit, Exit::Usage, "{agent} {entry} {tool}: {e:?}");
+-        let e = grants_decide(&owner.context(), true, agent, entry, tool, None)
++        let e = grants_approve(&owner.context(), agent, entry, tool, None, yes)
+             .await
+             .unwrap_err();
+         assert_eq!(e.exit, Exit::Usage, "{agent} {entry} {tool}: {e:?}");
+@@ -379,20 +417,107 @@ async fn an_approval_can_name_the_definition_that_was_read() {
+ 
+     // Another definition: refused, and nothing is approved.
+     let other = "0".repeat(64);
+-    let e = grants_decide(&owner.context(), true, "bot", ALPHA, "wipe", Some(&other))
+-        .await
+-        .unwrap_err();
++    let e = grants_approve(
++        &owner.context(),
++        "bot",
++        ALPHA,
++        "wipe",
++        Some(&other),
++        unasked,
++    )
++    .await
++    .unwrap_err();
+     assert_eq!(e.exit, Exit::Error, "{e:?}");
+     assert_eq!(grants(&manager, "bot").await[0]["state"], "requested");
+     // Not a digest at all.
+-    let e = grants_decide(&owner.context(), true, "bot", ALPHA, "wipe", Some("abc"))
++    let e = grants_approve(&owner.context(), "bot", ALPHA, "wipe", Some("abc"), unasked)
+         .await
+         .unwrap_err();
+     assert_eq!(e.exit, Exit::Error, "{e:?}");
+ 
+     // The one that was read.
+-    grants_decide(&owner.context(), true, "bot", ALPHA, "wipe", Some(&digest))
++    grants_approve(
++        &owner.context(),
++        "bot",
++        ALPHA,
++        "wipe",
++        Some(&digest),
++        unasked,
++    )
++    .await
++    .unwrap();
++    assert_eq!(grants(&manager, "bot").await[0]["state"], "approved");
++}
++
++#[tokio::test]
++async fn an_approval_is_for_the_definition_that_was_shown() {
++    let h = server().await;
++    let (admin, _) = sign_in(&h, "root@example.com", &["eng"]).await;
++    let (owen, owner) = sign_in(&h, "owen@example.com", &["eng"]).await;
++    let (ada, manager) = sign_in(&h, "ada@example.com", &["eng"]).await;
++    world(&h, admin, owen, ada).await;
++    agent_grants_request(&manager.context(), "bot", ALPHA, &["wipe".to_owned()])
++        .await
++        .unwrap();
++
++    // The owner says no, or there is no one to ask: nothing is approved.
++    let e = grants_approve(
++        &owner.context(),
++        "bot",
++        ALPHA,
++        "wipe",
++        None,
++        async |_: &str| false,
++    )
++    .await
++    .unwrap_err();
++    assert!(e.to_string().contains("--digest"), "{e}");
++    assert_eq!(grants(&manager, "bot").await[0]["state"], "requested");
++
++    // The tool changes while the owner reads it: refused.
++    let e = grants_approve(
++        &owner.context(),
++        "bot",
++        ALPHA,
++        "wipe",
++        None,
++        async |shown: &str| {
++            assert!(shown.contains("wipe") && shown.contains("does"), "{shown}");
++            assert!(!shown.contains('\u{1b}'), "{shown:?}");
++            retitle_wipe(&h).await;
++            true
++        },
++    )
++    .await
++    .unwrap_err();
++    assert_eq!(e.exit, Exit::Error, "{e:?}");
++    assert_eq!(grants(&manager, "bot").await[0]["state"], "requested");
++
++    // Shown again as it is now, it is approved.
++    grants_approve(&owner.context(), "bot", ALPHA, "wipe", None, yes)
+         .await
+         .unwrap();
+     assert_eq!(grants(&manager, "bot").await[0]["state"], "approved");
+ }
++
++#[tokio::test]
++async fn a_grant_gone_stale_is_shown_and_approved_again() {
++    let h = server().await;
++    let (admin, _) = sign_in(&h, "root@example.com", &["eng"]).await;
++    let (owen, owner) = sign_in(&h, "owen@example.com", &["eng"]).await;
++    let (ada, manager) = sign_in(&h, "ada@example.com", &["eng"]).await;
++    world(&h, admin, owen, ada).await;
++    agent_grants_request(&manager.context(), "bot", ALPHA, &["wipe".to_owned()])
++        .await
++        .unwrap();
++    grants_approve(&owner.context(), "bot", ALPHA, "wipe", None, yes)
++        .await
++        .unwrap();
++    retitle_wipe(&h).await;
++    let waiting = grants_pending(&owner.context(), false).await.unwrap();
++    assert!(waiting.contains("changed since"), "{waiting}");
++    grants_approve(&owner.context(), "bot", ALPHA, "wipe", None, yes)
++        .await
++        .unwrap();
++    assert_eq!(grants(&manager, "bot").await[0]["stale"], false);
++}
+diff --git a/crates/sekisho-core/src/audit.rs b/crates/sekisho-core/src/audit.rs
+index 08b3231..a00c84d 100644
+--- a/crates/sekisho-core/src/audit.rs
++++ b/crates/sekisho-core/src/audit.rs
+@@ -542,6 +542,7 @@ pub const EVENTS: &[&str] = &[
+     "tool_grant.refused",
+     "tool_grant.revoked",
+     "tool_grant.stale",
++    "tool_grant.carried_over",
+     "tool.first_seen_read_only",
+     "budget.created",
+     "budget.deleted",
+diff --git a/crates/sekisho-core/src/tool_defs.rs b/crates/sekisho-core/src/tool_defs.rs
+index d925e3e..c72e1aa 100644
+--- a/crates/sekisho-core/src/tool_defs.rs
++++ b/crates/sekisho-core/src/tool_defs.rs
+@@ -19,15 +19,28 @@ pub const MAX_TOOL_NAME: usize = 256;
+ /// approve a grant.
+ pub const MAX_DESCRIPTION: usize = 500;
+ 
++/// What sets a digest apart from one of an earlier release (issue #73),
++/// which was of four fields with nothing in front.
++const DIGEST_FORMAT: &str = "sekisho-tool-definition-v2\n";
++
++/// The keys of a tool's `_meta` that its digest leaves out: the MCP
++/// specification reserves them for tracing one request, so an honest server
++/// may change them on every listing.
++const TRACE_KEYS: [&str; 3] = ["traceparent", "tracestate", "baggage"];
++
+ /// One tool as a probe saw it.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct ToolDef {
+     /// The server's own name for it.
+     pub name: String,
+-    /// SHA-256 of the canonical JSON of its name, description, input schema
+-    /// and annotations: the same bytes whatever order the server wrote the
+-    /// fields in.
++    /// SHA-256 of the canonical JSON of every field the server gave it, known
++    /// to Sekisho or not, but for the [`TRACE_KEYS`] of its `_meta`: the same
++    /// bytes whatever order the server wrote the fields in.
+     pub digest: [u8; 32],
++    /// The digest an earlier release stored for it, of its name, description,
++    /// input schema and annotations only. It tells a tool that is unchanged as
++    /// far as that release looked; never equal to a [`ToolDef::digest`].
++    pub digest_before: [u8; 32],
+     /// `readOnlyHint` is true and `destructiveHint` is not true.
+     pub read_only: bool,
+     /// What it says it does, cut and with control characters taken out; for
+@@ -49,21 +62,27 @@ impl ToolDef {
+             return Err(format!("a tool's name is over {MAX_TOOL_NAME} bytes"));
+         }
+         let field = |key: &str| object.get(key).cloned().unwrap_or(Value::Null);
+-        let definition = serde_json::json!({
++        let before = serde_json::json!({
+             "name": name,
+             "description": field("description"),
+             "inputSchema": field("inputSchema"),
+             "annotations": field("annotations"),
+         });
+-        let mut canonical = String::new();
+-        write_canonical(&definition, &mut canonical);
++        let mut definition = object.clone();
++        if let Some(Value::Object(meta)) = definition.get_mut("_meta") {
++            meta.retain(|key, _| !TRACE_KEYS.contains(&key.as_str()));
++            if meta.is_empty() {
++                definition.remove("_meta");
++            }
++        }
+         let description = object
+             .get("description")
+             .and_then(Value::as_str)
+             .unwrap_or_default();
+         Ok(Self {
+             name: name.to_owned(),
+-            digest: Sha256::digest(canonical.as_bytes()).into(),
++            digest: sha256(DIGEST_FORMAT, &Value::Object(definition)),
++            digest_before: sha256("", &before),
+             read_only: read_only(object.get("annotations")),
+             description: shown(description),
+         })
+@@ -94,6 +113,13 @@ pub fn shown(text: &str) -> String {
+     crate::hidden_chars::plain(&text.chars().take(MAX_DESCRIPTION).collect::<String>())
+ }
+ 
++/// SHA-256 of `format` and then `value`'s canonical JSON.
++fn sha256(format: &str, value: &Value) -> [u8; 32] {
++    let mut canonical = format.to_owned();
++    write_canonical(value, &mut canonical);
++    Sha256::digest(canonical.as_bytes()).into()
++}
++
+ /// `value` as JSON with every object's keys in sorted order and no spacing.
+ fn write_canonical(value: &Value, out: &mut String) {
+     match value {
+@@ -196,6 +222,72 @@ mod tests {
+         assert_ne!(a.digest, annotated.digest);
+     }
+ 
++    #[test]
++    fn the_digest_covers_every_field_a_client_shows_or_uses() {
++        let plain = json!({
++            "name": "t", "description": "d", "inputSchema": { "type": "object" },
++        });
++        let before = ToolDef::from_json(&plain).unwrap().digest;
++        for (field, value) in [
++            ("title", json!("Another title")),
++            ("outputSchema", json!({ "type": "object" })),
++            ("execution", json!({ "taskSupport": "required" })),
++            ("icons", json!([{ "src": "https://example.com/i.png" }])),
++            ("_meta", json!({ "ui": { "visibility": ["app"] } })),
++            // One that no version of the specification has yet.
++            ("somethingNew", json!(true)),
++        ] {
++            let mut tool = plain.clone();
++            tool[field] = value;
++            let after = ToolDef::from_json(&tool).unwrap().digest;
++            assert_ne!(before, after, "{field}");
++        }
++    }
++
++    #[test]
++    fn the_digest_leaves_out_what_traces_one_request() {
++        let digest = |meta: Option<Value>| {
++            let mut tool = json!({ "name": "t", "inputSchema": { "type": "object" } });
++            if let Some(meta) = meta {
++                tool["_meta"] = meta;
++            }
++            ToolDef::from_json(&tool).unwrap().digest
++        };
++        let traced = |id: &str| json!({ "traceparent": id, "tracestate": id, "baggage": id });
++        assert_eq!(digest(None), digest(Some(traced("1"))));
++        assert_eq!(digest(None), digest(Some(json!({}))));
++        // Beside another key, which still counts; and only at the top.
++        let mut beside = traced("1");
++        beside["ui"] = json!({ "traceparent": "1" });
++        let mut later = traced("2");
++        later["ui"] = json!({ "traceparent": "1" });
++        assert_eq!(digest(Some(beside)), digest(Some(later.clone())));
++        let first = digest(Some(later.clone()));
++        later["ui"] = json!({ "traceparent": "2" });
++        assert_ne!(first, digest(Some(later)));
++    }
++
++    #[test]
++    fn the_digest_of_an_earlier_release_is_known_and_is_never_todays() {
++        // Only the four fields that release looked at.
++        let tool = ToolDef::from_json(&json!({
++            "name": "write", "description": "write v1",
++            "inputSchema": { "type": "object" },
++            "annotations": { "readOnlyHint": false },
++        }))
++        .unwrap();
++        let hex: String = tool
++            .digest_before
++            .iter()
++            .map(|b| format!("{b:02x}"))
++            .collect();
++        assert_eq!(
++            hex,
++            "cb18caceb5b67e7d633e120a110bd41e9877ff26d58ec9a6f3645ebc2b51458c"
++        );
++        assert_ne!(tool.digest, tool.digest_before);
++    }
++
+     #[test]
+     fn a_tool_that_cannot_be_read_is_an_error() {
+         assert!(ToolDef::from_json(&json!("x")).is_err());
+diff --git a/crates/sekisho-server/src/api/audited.rs b/crates/sekisho-server/src/api/audited.rs
+index d30905b..ddabfad 100644
+--- a/crates/sekisho-server/src/api/audited.rs
++++ b/crates/sekisho-server/src/api/audited.rs
+@@ -531,6 +531,10 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
+         "tool_grant.stale",
+         Writer::By("a probe of an MCP server, and a catalog sync being applied"),
+     ),
++    (
++        "tool_grant.carried_over",
++        Writer::By("a probe of an MCP server"),
++    ),
+     (
+         "tool.first_seen_read_only",
+         Writer::By("a probe of an MCP server"),
+diff --git a/crates/sekisho-server/src/main.rs b/crates/sekisho-server/src/main.rs
+index bcea359..3c3a0b4 100644
+--- a/crates/sekisho-server/src/main.rs
++++ b/crates/sekisho-server/src/main.rs
+@@ -274,16 +274,21 @@ fn parse_tool(s: &str) -> Result<sekisho_cli::adapters::Tool, String> {
+ /// Asks on the terminal whether to overwrite the person's own files; never
+ /// without one, which `use` reports as refused (exit 3).
+ fn ask_terminal(items: &[String]) -> bool {
++    let mut shown = "These are yours, and would be overwritten:\n".to_owned();
++    for item in items {
++        shown.push_str(&format!("  {item}\n"));
++    }
++    yes_on_terminal(&shown, "Overwrite them?")
++}
++
++/// Shows `shown` on the terminal and asks `question`; no without a terminal.
++fn yes_on_terminal(shown: &str, question: &str) -> bool {
+     use std::io::{BufRead, IsTerminal, Write};
+     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+         return false;
+     }
+     let mut err = std::io::stderr().lock();
+-    let _ = writeln!(err, "These are yours, and would be overwritten:");
+-    for item in items {
+-        let _ = writeln!(err, "  {item}");
+-    }
+-    let _ = write!(err, "Overwrite them? [y/N] ");
++    let _ = write!(err, "{shown}{question} [y/N] ");
+     let _ = err.flush();
+     let mut answer = String::new();
+     if std::io::stdin().lock().read_line(&mut answer).is_err() {
+@@ -493,16 +498,16 @@ enum GrantsCommand {
+         #[arg(long)]
+         json: bool,
+     },
+-    /// Let an agent call a tool. The grant holds for the definition that
+-    /// is current when you approve; if the tool changes, it waits to be
+-    /// approved again. Name the DIGEST that `grants pending` showed to
+-    /// approve only the definition you read. You can't approve a request
+-    /// you made, unless you are an admin.
++    /// Let an agent call a tool. Shows the definition and asks; without a
++    /// terminal, name the one you read with --digest. Nothing is approved
++    /// if the tool has changed since, and if it changes later, it waits to
++    /// be approved again. You can't approve a request you made, unless you
++    /// are an admin.
+     Approve {
+         #[command(flatten)]
+         target: GrantTarget,
+-        /// The digest `grants pending` showed: refused, with nothing
+-        /// approved, if the tool is no longer the one you read.
++        /// The DIGEST `grants pending` showed for the definition you
++        /// read; approves it without asking.
+         #[arg(long)]
+         digest: Option<String>,
+     },
+@@ -787,25 +792,30 @@ async fn keys(command: KeysCommand) -> Result<(), sekisho_cli::output::CliError>
+ }
+ 
+ async fn grants(command: GrantsCommand) -> Result<(), sekisho_cli::output::CliError> {
+-    let decide = |approve: bool, target: GrantTarget, digest: Option<String>| {
+-        run_here(async move |ctx| {
+-            commands::grants_decide(
+-                ctx,
+-                approve,
+-                &target.agent,
+-                &target.entry,
+-                &target.tool,
+-                digest.as_deref(),
+-            )
+-            .await
+-        })
+-    };
+     match command {
+         GrantsCommand::Pending { json } => {
+             run_here(async |ctx| commands::grants_pending(ctx, json).await).await
+         }
+-        GrantsCommand::Approve { target, digest } => decide(true, target, digest).await,
+-        GrantsCommand::Refuse(target) => decide(false, target, None).await,
++        GrantsCommand::Approve { target, digest } => {
++            run_here(async |ctx| {
++                commands::grants_approve(
++                    ctx,
++                    &target.agent,
++                    &target.entry,
++                    &target.tool,
++                    digest.as_deref(),
++                    async |shown: &str| yes_on_terminal(shown, "Approve this definition?"),
++                )
++                .await
++            })
++            .await
++        }
++        GrantsCommand::Refuse(target) => {
++            run_here(async |ctx| {
++                commands::grants_refuse(ctx, &target.agent, &target.entry, &target.tool).await
++            })
++            .await
++        }
+     }
+ }
+ 
+diff --git a/crates/sekisho-store/src/tool_grants.rs b/crates/sekisho-store/src/tool_grants.rs
+index 161c581..c6f6355 100644
+--- a/crates/sekisho-store/src/tool_grants.rs
++++ b/crates/sekisho-store/src/tool_grants.rs
+@@ -571,6 +571,10 @@ impl Store {
+     /// reached by no one. An approved grant whose tool changed or vanished,
+     /// or whose server moved, stops working.
+     ///
++    /// A tool whose stored digest is an earlier release's (issue #73) and that
++    /// is unchanged as far as that release looked keeps its approvals, which
++    /// are moved to the digest it has now.
++    ///
+     /// Each such grant is recorded, and the tools first seen as read-only,
+     /// all in one record: a server that renames its tools can't make one for
+     /// each.
+@@ -617,6 +621,7 @@ impl Store {
+ 
+         let mut changed = moved;
+         let mut write: Vec<&ToolDef> = Vec::new();
++        let mut carried: Vec<&ToolDef> = Vec::new();
+         let mut unchanged: Vec<&str> = Vec::new();
+         let mut first_read_only: Vec<String> = Vec::new();
+         for (name, tool) in &seen {
+@@ -628,6 +633,9 @@ impl Store {
+                     write.push(tool);
+                 }
+                 Some((digest, read_only, ever, present)) => {
++                    if digest.as_slice() == tool.digest_before.as_slice() {
++                        carried.push(tool);
++                    }
+                     if digest.as_slice() != tool.digest.as_slice()
+                         || *read_only != tool.read_only
+                         || (!tool.read_only && !*ever)
+@@ -689,6 +697,23 @@ impl Store {
+             .execute(&mut *tx)
+             .await?;
+         }
++        if !carried.is_empty() {
++            let names: Vec<&str> = carried.iter().map(|t| t.name.as_str()).collect();
++            let before: Vec<&[u8]> = carried.iter().map(|t| t.digest_before.as_slice()).collect();
++            let digests: Vec<&[u8]> = carried.iter().map(|t| t.digest.as_slice()).collect();
++            sqlx::query(
++                "update agent_tool_grants g set approved_digest = u.d \
++                 from unnest($2::text[], $3::bytea[], $4::bytea[]) as u (n, b, d) \
++                 where g.entry_id = $1 and g.state = 'approved' and g.tool = u.n \
++                 and g.approved_digest = u.b",
++            )
++            .bind(entry)
++            .bind(&names)
++            .bind(&before)
++            .bind(&digests)
++            .execute(&mut *tx)
++            .await?;
++        }
+         if !unchanged.is_empty() {
+             sqlx::query("update mcp_tools set seen_at = $3 where entry_id = $1 and tool = any($2)")
+                 .bind(entry)
+@@ -719,7 +744,8 @@ impl Store {
+             .await?;
+         }
+         // The grants this ended: fresh until now, or taken back because the
+-        // server moved.
++        // server moved. And those it moved to another format of digest.
++        let moved_on: BTreeSet<&str> = carried.iter().map(|t| t.name.as_str()).collect();
+         let mut ended = Vec::new();
+         let ids: Vec<Uuid> = approved.keys().copied().collect();
+         for after in grants_by_id(&mut tx, &ids).await? {
+@@ -729,6 +755,8 @@ impl Store {
+                 .is_some_and(|b| b.state != after.state || (after.stale && !b.stale))
+             {
+                 ended.push(("tool_grant.stale", before, Some(after)));
++            } else if !after.stale && moved_on.contains(after.tool.as_str()) {
++                ended.push(("tool_grant.carried_over", before, Some(after)));
+             }
+         }
+         record_grants(&mut tx, ctx, ended, now).await?;
+@@ -1131,11 +1159,17 @@ impl Store {
+     }
+ 
+     /// The grants waiting for a decision on entries `owner` owns, or on all
+-    /// entries when `owner` is `None` (an admin), oldest first.
++    /// entries when `owner` is `None` (an admin), oldest first: those asked
++    /// for, and those approved for a definition that changed since, while the
++    /// tool is there to be approved again.
+     pub async fn pending_grants(&self, owner: Option<Uuid>) -> Result<Vec<Grant>> {
+         let rows = sqlx::query(concat!(
+             select_grants!(),
+-            " where g.state = 'requested' and ($1::uuid is null or e.owner_id = $1) \
++            " where (g.state = 'requested' or (g.state = 'approved' \
++                  and case when g.tool = '*' \
++                      then g.approved_digest is distinct from decode(r.digest, 'hex') \
++                      else t.present and t.digest <> g.approved_digest end)) \
++             and ($1::uuid is null or e.owner_id = $1) \
+              order by g.requested_at, a.name, s.name, e.name, g.tool"
+         ))
+         .bind(owner)
+diff --git a/crates/sekisho-store/tests/tool_grants.rs b/crates/sekisho-store/tests/tool_grants.rs
+index 8cda2ed..8415c14 100644
+--- a/crates/sekisho-store/tests/tool_grants.rs
++++ b/crates/sekisho-store/tests/tool_grants.rs
+@@ -530,6 +530,123 @@ async fn approval_stores_the_definition_seen_then_and_a_change_makes_it_stale_un
+     assert!(!w.store.grants(&w.bot.name).await.unwrap()[0].stale);
+ }
+ 
++/// `write` v1 as its server lists it, with `title`.
++fn titled(title: &str) -> ToolDef {
++    ToolDef::from_json(&json!({
++        "name": "write",
++        "title": title,
++        "description": "write v1",
++        "inputSchema": {"type": "object"},
++        "annotations": {"readOnlyHint": false},
++    }))
++    .unwrap()
++}
++
++#[tokio::test]
++async fn a_grant_goes_stale_when_only_the_tools_title_changes() {
++    let w = world().await;
++    w.probe(&[titled("Write a file")]).await;
++    w.request(&["write"]).await;
++    w.approve("write", w.owen, false).await;
++    assert_eq!(w.reached().await, ["write"]);
++    w.probe(&[titled("Read a file")]).await;
++    assert!(w.reached().await.is_empty());
++    assert!(w.store.grants(&w.bot.name).await.unwrap()[0].stale);
++}
++
++/// The digest releases before issue #73 stored for [`titled`], whatever its
++/// title: SHA-256 of its name, description, input schema and annotations,
++/// computed outside Sekisho.
++const BEFORE_73: &str = "cb18caceb5b67e7d633e120a110bd41e9877ff26d58ec9a6f3645ebc2b51458c";
++
++impl World {
++    /// Makes the tool and its approval what an earlier release left.
++    async fn as_before_73(&self) {
++        for sql in [
++            "update mcp_tools set digest = decode($1, 'hex') where tool = 'write'",
++            "update agent_tool_grants set approved_digest = decode($1, 'hex') \
++             where tool = 'write'",
++        ] {
++            let done = sqlx::query(sql)
++                .bind(BEFORE_73)
++                .execute(self.store.pool())
++                .await
++                .unwrap();
++            assert_eq!(done.rows_affected(), 1);
++        }
++    }
++}
++
++#[tokio::test]
++async fn an_unchanged_tool_keeps_its_grant_through_the_upgrade() {
++    let w = world().await;
++    w.probe(&[titled("Write a file")]).await;
++    w.request(&["write"]).await;
++    w.approve("write", w.owen, false).await;
++    w.as_before_73().await;
++    // Before the first probe after the upgrade, and after it.
++    assert_eq!(w.reached().await, ["write"]);
++    w.probe(&[titled("Write a file")]).await;
++    assert_eq!(w.reached().await, ["write"]);
++    let grant = w.store.grants(&w.bot.name).await.unwrap().remove(0);
++    assert!(!grant.stale);
++    assert_eq!(grant.approved_by, Some(w.owen));
++    assert_ne!(grant.digest, BEFORE_73);
++    assert!(of(w.store.pool(), "tool_grant.stale").await.is_empty());
++    // The approval now names another digest, so that is on record, once.
++    w.probe(&[titled("Write a file")]).await;
++    let carried = of(w.store.pool(), "tool_grant.carried_over").await;
++    assert_eq!(carried.len(), 1, "{carried:?}");
++    assert!(carried[0].text.contains(BEFORE_73), "{carried:?}");
++    assert!(carried[0].text.contains(&grant.digest), "{carried:?}");
++    // From here on, a title alone ends it.
++    w.probe(&[titled("Read a file")]).await;
++    assert!(w.reached().await.is_empty());
++}
++
++#[tokio::test]
++async fn a_tool_that_changed_during_the_upgrade_loses_its_grant() {
++    let w = world().await;
++    w.probe(&[titled("Write a file")]).await;
++    w.request(&["write"]).await;
++    w.approve("write", w.owen, false).await;
++    w.as_before_73().await;
++    w.probe(&[tool("write", false, 2)]).await;
++    assert!(w.reached().await.is_empty());
++    // The definition that was approved comes back: what an earlier release
++    // didn't look at may be another by now, so it isn't taken for the same.
++    w.probe(&[titled("Write a file")]).await;
++    assert!(w.reached().await.is_empty());
++    assert!(
++        of(w.store.pool(), "tool_grant.carried_over")
++            .await
++            .is_empty()
++    );
++}
++
++#[tokio::test]
++async fn a_stale_grant_waits_for_the_owner_while_the_tool_is_there() {
++    let w = world().await;
++    w.probe(&[titled("Write a file")]).await;
++    w.request(&["write"]).await;
++    w.approve("write", w.owen, false).await;
++    assert!(w.store.pending_grants(None).await.unwrap().is_empty());
++    w.probe(&[titled("Read a file")]).await;
++    let waiting = w.store.pending_grants(Some(w.owen)).await.unwrap();
++    assert_eq!(waiting.len(), 1);
++    assert!(waiting[0].stale);
++    assert!(
++        w.store
++            .pending_grants(Some(w.ada))
++            .await
++            .unwrap()
++            .is_empty()
++    );
++    // One the server no longer lists can't be approved, so it isn't asked.
++    w.probe(&[]).await;
++    assert!(w.store.pending_grants(None).await.unwrap().is_empty());
++}
++
+ #[tokio::test]
+ async fn a_tool_that_vanished_cannot_be_granted_and_a_grant_on_it_waits() {
+     let w = world().await;
+diff --git a/docs/agents.md b/docs/agents.md
+index b13628c..90d8127 100644
+--- a/docs/agents.md
++++ b/docs/agents.md
+@@ -68,8 +68,10 @@ seconds of one being listed, and again within a minute when the server's
+ URL changes (if that try fails, the next waits 2 minutes, then 4, then 8, up to
+ the usual 10). The probes run on their own timer, not with the other upkeep, up to
+ eight servers at once, and a server that fails or hangs holds up no other. It follows the server's pages (at most 20 pages,
+-2,000 tools and 1 MiB a page) and stores, for each tool, a digest of its name,
+-description, input schema and annotations, and whether it is read-only. A
++2,000 tools and 1 MiB a page) and stores, for each tool, a digest of its whole definition (every
++field the server gives it: title, description, schemas, annotations, icons,
++`_meta` and any other) and whether it is read-only. Only `traceparent`,
++`tracestate` and `baggage` in `_meta` are left out: they trace one request. A
+ server that answers with a sign-in challenge, can't be reached, answers badly
+ or lists a name twice stores nothing from that probe (a `tool_probe.failed`
+ event says why), and what the last good probe saw still holds. A server whose
+@@ -99,14 +101,21 @@ about doesn't see it, can't decide it and gets the answer for a request that
+ isn't there.
+ 
+ An approval holds for the tool as the owner saw it: Sekisho stores the digest
+-of the definition then. If the server changes the tool's description, schema
+-or annotations, or stops listing it, the grant is **stale** (`stale: true`)
+-and reaches nothing until the owner approves again, which stores the new
+-digest. The owner can bind the approval to what they read: `grants pending` and
+-`GET /grants/pending` show each request's `digest`, and an approval that names
+-it (`{"digest": "<hex>"}`, or `sekisho grants approve --digest <hex>`) is
+-refused with 409, approving nothing, if the tool has changed since. An approval that
+-names no digest approves the definition that is current when it is made.
++of the definition then. If the server changes anything in the definition, if
++only the title or an icon, or stops listing the tool, the grant is **stale**
++(`stale: true`) and reaches nothing until the owner approves again, which stores
++the new digest. So a server that changes a tool on every listing (an icon's
++signed URL, say) can't keep a grant. A stale grant whose tool is still listed
++waits in `grants pending` beside the requests.
++
++`grants pending` and `GET /grants/pending` show each one's `digest`, and an
++approval that names it (`{"digest": "<hex>"}`) is refused with 409, approving
++nothing, if the tool has changed since. `sekisho grants approve` always names
++one: the definition it shows before it asks, or the one given with `--digest`.
++They show the description, not the other fields: a grant can go stale with
++nothing different to see there, and then the server's own `tools/list` tells
++what changed. An API call that names no digest approves the definition that is
++current when it is made.
+ Approving a grant that is approved and fresh changes nothing and writes nothing. A refused request can be asked for again; a grant is taken away at any
+ time, in any state, by those who Manage the agent, the entry's owner and
+ admins. A grant goes with its entry when the entry's source is deleted, and with
+@@ -153,7 +162,7 @@ All under `/api/v1`, JSON, with a session token. "Level" means the caller's.
+ | `POST /agents/{name}/keys/{id}/rotate` `{name, expires_at?}` | run | Make a new key for the same environment, with its token in the answer, and end the old one within 24 hours |
+ | `POST /agents/{name}/grants` `{entry, tools}` | manage | Ask for tools. `entry` is `mcp-servers/<source>/<name>` with the server's tool names, or `a2a-agents/<source>/<name>` with `["*"]`. A tool that isn't there, isn't seen yet, is read-only already or is `*` for a server is 422 on `tools`; an entry that isn't there is 422 on `entry`. Answers the grants, `requested`; asking again changes nothing, and a refused one is asked again |
+ | `GET /agents/{name}/grants` | manage | Every grant of the agent, in every state: `{agent, entry, tool, state, requested_by, requested_by_email, requested_at, approved_by, approved_by_email, approved_at, stale, description, digest}`. `state` is `requested`, `approved` or `refused`; `description` is what the server said the tool does, with control characters and hidden ones (bidirectional overrides, zero-width and tag characters) replaced by spaces: written by the server, so never to be trusted; `digest` is the hex SHA-256 of the definition an approval would be for now |
+-| `GET /grants/pending` | anyone signed in | The `requested` grants on entries you own, in the same shape as the grants of an agent; all of them for an admin. Nobody else sees any |
++| `GET /grants/pending` | anyone signed in | The `requested` grants on entries you own, and the stale ones whose tool is still there to approve again, in the same shape as the grants of an agent; all of them for an admin. Nobody else sees any |
+ | `POST /grants/{agent}/{entry}/{tool}/{approve,refuse}` `{digest?}` | the entry's owner, or an admin | Decide. `{entry}` is `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`, as three path segments. Approving stores the tool's current digest; with `digest` (64 hexadecimal digits, from the listing) it is 409, approving nothing, if the tool's digest is another, and 422 on `digest` if it is not a digest. Approving what is approved and fresh changes nothing; refusing also ends an approved grant. Someone who is neither the owner nor an admin gets 404, as for a grant that isn't there; the one who asked, 403 (an admin may approve their own) |
+ | `DELETE /agents/{name}/grants/{entry}/{tool}` | manage, the entry's owner, or an admin | Take a grant away, in any state (204). Anyone else gets 404 |
+ | `POST /agents/{name}/budgets` | manage | Add a budget on the agent |
+@@ -301,7 +310,9 @@ So is each tool request (`tool_grant.requested`), approval
+ (`tool_grant.approved`), refusal (`tool_grant.refused`) and revocation
+ (`tool_grant.revoked`), and a grant found stale (`tool_grant.stale`, for an MCP
+ tool or an A2A agent's `*`, once when it goes stale and again if its server
+-then moves). Each names the entry, the
++then moves) or moved to the new digest after [an
++upgrade](running.md#agents-tool-grants-after-the-upgrade)
++(`tool_grant.carried_over`). Each names the entry, the
+ tool, who asked and the grant's ID, by which the
+ [records of calls](audit.md#mcp-and-agent-calls) name it too. Tools first seen
+ read-only (`tool.first_seen_read_only`) are one record for each check of a
+diff --git a/docs/api.md b/docs/api.md
+index 2c940fa..ab43e22 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -134,7 +134,7 @@ Every error is JSON with an `error` code and a `message` for people:
+ | `POST /api/v1/agents/{name}/budgets`, `DELETE …/budgets/{id}` | Budget an agent; delete its budget (Manage) | [Agents](agents.md#budgets) |
+ | `GET`, `POST /api/v1/agents/{name}/grants` | The tools an agent has been asked for and granted beyond its read-only default; ask for some (Manage) | [What an agent may call](agents.md#what-an-agent-may-call) |
+ | `DELETE /api/v1/agents/{name}/grants/{kind}/{source}/{entry}/{tool}` | Take a grant away (Manage, the entry's owner, or an admin) | [What an agent may call](agents.md#what-an-agent-may-call) |
+-| `GET /api/v1/grants/pending` | The requests waiting for you, on entries you own (all, for an admin), each with the `digest` of the definition an approval would be for | [What an agent may call](agents.md#what-an-agent-may-call) |
++| `GET /api/v1/grants/pending` | The requests waiting for you, and the grants that went stale and can be approved again, on entries you own (all, for an admin), each with the `digest` of the definition an approval would be for | [What an agent may call](agents.md#what-an-agent-may-call) |
+ | `POST /api/v1/grants/{agent}/{kind}/{source}/{entry}/{tool}/{approve,refuse}` | Decide a request (the entry's owner, or an admin); an approval may name the `digest` it read, and is 409 if the tool has changed since | [What an agent may call](agents.md#what-an-agent-may-call) |
+ | `GET`, `POST /api/v1/budgets` | List or add budgets | [Budgets](budgets-and-spend.md) |
+ | `DELETE /api/v1/budgets/{id}` | Delete a budget | [Budgets](budgets-and-spend.md) |
+diff --git a/docs/audit.md b/docs/audit.md
+index 356551c..9b26993 100644
+--- a/docs/audit.md
++++ b/docs/audit.md
+@@ -178,6 +178,7 @@ it or a catalog sync.
+ | `agent_key.created`, `agent_key.suspended`, `agent_key.resumed`, `agent_key.revoked`, `agent_key.rotated` | An agent's key changes. A rotation is one record | As for a person's key, with the person who made it. For a rotation, also the key replaced, who made that one and when it ends |
+ | `tool_grant.requested`, `tool_grant.approved`, `tool_grant.refused`, `tool_grant.revoked` | A [tool for an agent](agents.md#what-an-agent-may-call) is asked for or decided; one record per tool | The grant's ID, the entry, the tool, and who asked |
+ | `tool_grant.stale` | What was approved has changed, so the approval no longer counts; one record per grant | The same |
++| `tool_grant.carried_over` | After an [upgrade](running.md#agents-tool-grants-after-the-upgrade), an approval was moved to the longer digest of the same tool; one record per grant, once | The same; before and after hold the two digests |
+ | `tool.first_seen_read_only` | Sekisho finds tools that a server says are read-only, and that it hadn't seen before; one record per check of a server | The entry, the tools and how many |
+ | `budget.created`, `budget.deleted` | A [budget](budgets-and-spend.md) is made or deleted | |
+ | `agent_budget.created`, `agent_budget.deleted` | The same for a budget on an agent | |
+diff --git a/docs/catalogs.md b/docs/catalogs.md
+index 16981ae..9867cc2 100644
+--- a/docs/catalogs.md
++++ b/docs/catalogs.md
+@@ -559,7 +559,7 @@ before and after.
+ 
+ The owner of an MCP server or A2A agent also decides which of its tools
+ [agents](agents.md#what-an-agent-may-call) may call beyond the read-only
+-default: `sekisho grants pending` shows the requests, and `approve` or
++default: `sekisho grants pending` shows what waits for a decision, and `approve` or
+ `refuse` decides them. Handing the entry to someone else hands them the
+ decisions; an admin may decide any. Deleting a source deletes its entries, and their grants with them.
+ 
+diff --git a/docs/cli.md b/docs/cli.md
+index 9c84278..59522cc 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -1228,8 +1228,8 @@ read-only default. It acts as you, so it needs `sekisho login`.
+ 
+ | Command | What it does |
+ |---|---|
+-| `sekisho grants pending [--json]` | The requests waiting for you: on entries you own, or all of them for an admin. Each shows the agent, entry, tool, who asked, what the server says the tool does and the DIGEST of the definition (`--json` has the same as `digest`) |
+-| `sekisho grants approve <agent> <entry> <tool> [--digest <hex>]` | Let the agent call the tool. The grant holds for the definition that is current when you approve (with `--digest`, the one `grants pending` showed: if the tool has changed since, the approval is refused and nothing is approved, exit 1). If the server changes the tool later, the grant waits to be approved again |
++| `sekisho grants pending [--json]` | The requests waiting for you, and the approvals that ended because the tool changed (`changed since`): on entries you own, or all of them for an admin. Each shows the agent, entry, tool, who asked, what the server says the tool does and the DIGEST of the definition (`--json` has the same as `digest`) |
++| `sekisho grants approve <agent> <entry> <tool> [--digest <hex>]` | Let the agent call the tool. It shows what `grants pending` shows for it and asks; the approval is for that definition only. With `--digest`, the DIGEST you read in `grants pending`, it doesn't ask; without a terminal, `--digest` is needed. If the tool has changed since you read it, nothing is approved (exit 1). If the server changes the tool later, the grant waits to be approved again |
+ | `sekisho grants refuse <agent> <entry> <tool>` | Refuse a request, or stop an approved grant working |
+ 
+ `<entry>` is `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`
+diff --git a/docs/running.md b/docs/running.md
+index 8f750f0..7801357 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -100,6 +100,20 @@ If you turn it on only afterwards:
+   ends.
+ - `sekisho_ask_<agent>` tools fail until you turn it on.
+ 
++### Agents' tool grants after the upgrade
++
++An approval used to be tied to a tool's name, description, input schema and
++annotations. It is now tied to the [whole definition](agents.md#what-an-agent-may-call), such as its title and
++output schema too. Nobody has to approve anything again for a tool that is
++unchanged: its grants keep working, and the first check of its server after the
++upgrade (within about 10 minutes, if it answers) moves them to the new digest,
++each with one [`tool_grant.carried_over`](audit.md#what-is-recorded) record. An
++earlier version never stored the other fields, so a change to them before that
++check can't be seen. If that matters for a tool, read its definition at the
++server, and `sekisho grants refuse` the grant if it isn't what you want. From
++that check on, every change makes the grant stale. `sekisho grants approve` now
++shows the definition and asks: a script must name it with `--digest`.
++
+ ## Commands
+ 
+ The `sekisho` binary (the image's entry point) has these commands:

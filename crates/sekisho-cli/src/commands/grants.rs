@@ -4,8 +4,8 @@
 //! An agent starts with the read-only tools of the servers its environments
 //! list. A Manager of the agent asks for more with `agents grants request`;
 //! the owner of the server's entry (or an admin) decides with `grants
-//! approve` or `grants refuse`, and sees the waiting requests with `grants
-//! pending`. Everything acts as the signed-in person over the API, which says
+//! approve` or `grants refuse`, and sees the waiting requests, and the approvals
+//! that went stale, with `grants pending`. Everything acts as the signed-in person over the API, which says
 //! what they may do: what they have no standing on is not there for them.
 
 use serde::{Deserialize, Serialize};
@@ -195,7 +195,8 @@ pub async fn agent_grants_revoke(
     Ok(String::new())
 }
 
-/// `sekisho grants pending [--json]`: the requests waiting for the signed-in
+/// `sekisho grants pending [--json]`: the requests, and the approvals that
+/// went stale, waiting for the signed-in
 /// person, who owns the entries or is an admin.
 pub async fn grants_pending(ctx: &Context<'_>, as_json: bool) -> Result<String, CliError> {
     let (server, credential) = ctx.person().await?;
@@ -211,34 +212,86 @@ pub async fn grants_pending(ctx: &Context<'_>, as_json: bool) -> Result<String, 
     Ok(rows(&grants, true))
 }
 
-/// `sekisho grants approve|refuse <agent> <entry> <tool> [--digest <hex>]`: the
-/// entry's owner or an admin decides. An approval holds for the tool as it is
-/// approved: if its definition changes, it reaches nothing until approved
-/// again. With `digest` (from `grants pending`) it is refused, with nothing
-/// approved, if the tool is no longer the one that was read.
-pub async fn grants_decide(
+/// `sekisho grants approve <agent> <entry> <tool> [--digest <hex>]`: the
+/// entry's owner or an admin approves one definition of the tool, always by
+/// its digest: if the tool is another by then, nothing is approved. If its
+/// definition changes later, it reaches nothing until approved again.
+///
+/// `digest` names the definition the person read in `grants pending`. Without
+/// it, `confirm` is given the definition to show and says whether the person
+/// approves it.
+pub async fn grants_approve(
     ctx: &Context<'_>,
-    approve: bool,
     agent: &str,
     entry: &str,
     tool: &str,
     digest: Option<&str>,
+    confirm: impl AsyncFnOnce(&str) -> bool,
 ) -> Result<String, CliError> {
     let agent = agent_path(agent)?;
     let entry = entry_path(entry)?;
     let tool = tool_path(tool)?;
-    let action = if approve { "approve" } else { "refuse" };
+    let digest = match digest {
+        Some(digest) => digest.to_owned(),
+        None => {
+            let (server, credential) = ctx.person().await?;
+            let waiting: Vec<GrantRow> = server
+                .get_json("/api/v1/grants/pending", Some(&credential))
+                .await?;
+            let Some(grant) = waiting
+                .into_iter()
+                .find(|g| g.agent == agent && g.entry == entry && g.tool == tool)
+            else {
+                return Err(CliError::error(format!(
+                    "{tool} on {entry} for {agent} isn't waiting for you to approve it"
+                ))
+                .with_hint(
+                    "`sekisho grants pending` lists what is. A tool that is approved needs \
+                     nothing; one that was refused must be asked for again",
+                ));
+            };
+            if !confirm(&rows(std::slice::from_ref(&grant), true)).await {
+                return Err(CliError::error(format!(
+                    "{tool} on {entry} for {agent} isn't approved: say yes when asked, or name \
+                     the definition you read with --digest"
+                )));
+            }
+            grant.digest
+        }
+    };
+    // After the question: the person may have read for longer than a token
+    // lasts.
     let (server, credential) = ctx.person().await?;
     let _: GrantRow = server
         .post_json(
-            &format!("/api/v1/grants/{agent}/{entry}/{tool}/{action}"),
+            &format!("/api/v1/grants/{agent}/{entry}/{tool}/approve"),
             &json!({ "digest": digest }),
             Some(&credential),
         )
         .await?;
-    super::note(&format!(
-        "{} {tool} on {entry} for {agent}.",
-        if approve { "Approved" } else { "Refused" }
-    ));
+    super::note(&format!("Approved {tool} on {entry} for {agent}."));
+    Ok(String::new())
+}
+
+/// `sekisho grants refuse <agent> <entry> <tool>`: the entry's owner or an
+/// admin refuses a request, or stops an approved grant.
+pub async fn grants_refuse(
+    ctx: &Context<'_>,
+    agent: &str,
+    entry: &str,
+    tool: &str,
+) -> Result<String, CliError> {
+    let agent = agent_path(agent)?;
+    let entry = entry_path(entry)?;
+    let tool = tool_path(tool)?;
+    let (server, credential) = ctx.person().await?;
+    let _: GrantRow = server
+        .post_json(
+            &format!("/api/v1/grants/{agent}/{entry}/{tool}/refuse"),
+            &json!({}),
+            Some(&credential),
+        )
+        .await?;
+    super::note(&format!("Refused {tool} on {entry} for {agent}."));
     Ok(String::new())
 }

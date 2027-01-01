@@ -186,8 +186,8 @@ pub async fn list(
     Ok(Json(bodies(&grants, &emails)))
 }
 
-/// `GET /grants/pending`: the requests waiting for a decision on entries the
-/// caller owns; for an admin, all of them.
+/// `GET /grants/pending`: the requests waiting for a decision, and the
+/// approvals that went stale, on entries the caller owns; for an admin, all.
 pub async fn pending(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,

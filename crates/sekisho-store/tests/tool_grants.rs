@@ -530,6 +530,165 @@ async fn approval_stores_the_definition_seen_then_and_a_change_makes_it_stale_un
     assert!(!w.store.grants(&w.bot.name).await.unwrap()[0].stale);
 }
 
+/// `write` v1 as its server lists it, with `title`.
+fn titled(title: &str) -> ToolDef {
+    ToolDef::from_json(&json!({
+        "name": "write",
+        "title": title,
+        "description": "write v1",
+        "inputSchema": {"type": "object"},
+        "annotations": {"readOnlyHint": false},
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_grant_goes_stale_when_only_the_tools_title_changes() {
+    let w = world().await;
+    w.probe(&[titled("Write a file")]).await;
+    w.request(&["write"]).await;
+    w.approve("write", w.owen, false).await;
+    assert_eq!(w.reached().await, ["write"]);
+    w.probe(&[titled("Read a file")]).await;
+    assert!(w.reached().await.is_empty());
+    assert!(w.store.grants(&w.bot.name).await.unwrap()[0].stale);
+}
+
+/// The digest releases before issue #73 stored for [`titled`], whatever its
+/// title: SHA-256 of its name, description, input schema and annotations,
+/// computed outside Sekisho.
+const BEFORE_73: &str = "cb18caceb5b67e7d633e120a110bd41e9877ff26d58ec9a6f3645ebc2b51458c";
+
+impl World {
+    /// Makes the tool and its approval what an earlier release left.
+    async fn as_before_73(&self) {
+        for sql in [
+            "update mcp_tools set digest = decode($1, 'hex') where tool = 'write'",
+            "update agent_tool_grants set approved_digest = decode($1, 'hex') \
+             where tool = 'write'",
+        ] {
+            let done = sqlx::query(sql)
+                .bind(BEFORE_73)
+                .execute(self.store.pool())
+                .await
+                .unwrap();
+            assert_eq!(done.rows_affected(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unchanged_tool_keeps_its_grant_through_the_upgrade() {
+    let w = world().await;
+    w.probe(&[titled("Write a file")]).await;
+    w.request(&["write"]).await;
+    w.approve("write", w.owen, false).await;
+    w.as_before_73().await;
+    // Before the first probe after the upgrade, and after it.
+    assert_eq!(w.reached().await, ["write"]);
+    w.probe(&[titled("Write a file")]).await;
+    assert_eq!(w.reached().await, ["write"]);
+    let grant = w.store.grants(&w.bot.name).await.unwrap().remove(0);
+    assert!(!grant.stale);
+    assert_eq!(grant.approved_by, Some(w.owen));
+    assert_ne!(grant.digest, BEFORE_73);
+    assert!(of(w.store.pool(), "tool_grant.stale").await.is_empty());
+    // The approval now names another digest, so that is on record, once.
+    w.probe(&[titled("Write a file")]).await;
+    let carried = of(w.store.pool(), "tool_grant.carried_over").await;
+    assert_eq!(carried.len(), 1, "{carried:?}");
+    assert!(carried[0].text.contains(BEFORE_73), "{carried:?}");
+    assert!(carried[0].text.contains(&grant.digest), "{carried:?}");
+    // From here on, a title alone ends it.
+    w.probe(&[titled("Read a file")]).await;
+    assert!(w.reached().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_tool_that_changed_during_the_upgrade_loses_its_grant() {
+    let w = world().await;
+    w.probe(&[titled("Write a file")]).await;
+    w.request(&["write"]).await;
+    w.approve("write", w.owen, false).await;
+    w.as_before_73().await;
+    w.probe(&[tool("write", false, 2)]).await;
+    assert!(w.reached().await.is_empty());
+    // The definition that was approved comes back: what an earlier release
+    // didn't look at may be another by now, so it isn't taken for the same.
+    w.probe(&[titled("Write a file")]).await;
+    assert!(w.reached().await.is_empty());
+    assert!(
+        of(w.store.pool(), "tool_grant.carried_over")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_tool_missing_at_the_first_probe_after_the_upgrade_needs_a_new_approval() {
+    let w = world().await;
+    w.probe(&[titled("Write a file")]).await;
+    w.request(&["write"]).await;
+    w.approve("write", w.owen, false).await;
+    w.as_before_73().await;
+    w.probe(&[]).await;
+    // It comes back with another title, which no release had looked at.
+    w.probe(&[titled("Read a file")]).await;
+    assert!(w.reached().await.is_empty());
+    assert!(
+        of(w.store.pool(), "tool_grant.carried_over")
+            .await
+            .is_empty()
+    );
+    assert_eq!(w.store.pending_grants(None).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_grant_stale_before_the_upgrade_stays_stale() {
+    let w = world().await;
+    w.probe(&[titled("Write a file")]).await;
+    w.request(&["write"]).await;
+    w.approve("write", w.owen, false).await;
+    w.as_before_73().await;
+    sqlx::query(
+        "update agent_tool_grants set approved_digest = sha256('another') where tool = 'write'",
+    )
+    .execute(w.store.pool())
+    .await
+    .unwrap();
+    assert!(w.reached().await.is_empty());
+    w.probe(&[titled("Write a file")]).await;
+    assert!(w.reached().await.is_empty());
+    assert!(
+        of(w.store.pool(), "tool_grant.carried_over")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_stale_grant_waits_for_the_owner_while_the_tool_is_there() {
+    let w = world().await;
+    w.probe(&[titled("Write a file")]).await;
+    w.request(&["write"]).await;
+    w.approve("write", w.owen, false).await;
+    assert!(w.store.pending_grants(None).await.unwrap().is_empty());
+    w.probe(&[titled("Read a file")]).await;
+    let waiting = w.store.pending_grants(Some(w.owen)).await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].stale);
+    assert!(
+        w.store
+            .pending_grants(Some(w.ada))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // One the server no longer lists can't be approved, so it isn't asked.
+    w.probe(&[]).await;
+    assert!(w.store.pending_grants(None).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_tool_that_vanished_cannot_be_granted_and_a_grant_on_it_waits() {
     let w = world().await;
@@ -670,6 +829,9 @@ async fn an_a2a_grant_is_for_the_revision_approved() {
         .unwrap();
     assert!(!w.store.tool_access().await.unwrap().may_call(w.bot.id, id));
     assert!(w.store.grants(&w.bot.name).await.unwrap()[0].stale);
+    // It waits for the owner to approve the new revision.
+    let waiting = w.store.pending_grants(None).await.unwrap();
+    assert!(waiting.len() == 1 && waiting[0].tool == "*" && waiting[0].stale);
     // The grant going stale is one record, once (D345).
     let stale = of(w.store.pool(), "tool_grant.stale").await;
     assert_eq!(stale.len(), 1, "{stale:?}");

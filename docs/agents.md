@@ -68,8 +68,10 @@ seconds of one being listed, and again within a minute when the server's
 URL changes (if that try fails, the next waits 2 minutes, then 4, then 8, up to
 the usual 10). The probes run on their own timer, not with the other upkeep, up to
 eight servers at once, and a server that fails or hangs holds up no other. It follows the server's pages (at most 20 pages,
-2,000 tools and 1 MiB a page) and stores, for each tool, a digest of its name,
-description, input schema and annotations, and whether it is read-only. A
+2,000 tools and 1 MiB a page) and stores, for each tool, a digest of its whole definition (every
+field the server gives it: title, description, schemas, annotations, icons,
+`_meta` and any other) and whether it is read-only. Only `traceparent`,
+`tracestate` and `baggage` in `_meta` are left out: they trace one request. A
 server that answers with a sign-in challenge, can't be reached, answers badly
 or lists a name twice stores nothing from that probe (a `tool_probe.failed`
 event says why), and what the last good probe saw still holds. A server whose
@@ -99,14 +101,22 @@ about doesn't see it, can't decide it and gets the answer for a request that
 isn't there.
 
 An approval holds for the tool as the owner saw it: Sekisho stores the digest
-of the definition then. If the server changes the tool's description, schema
-or annotations, or stops listing it, the grant is **stale** (`stale: true`)
-and reaches nothing until the owner approves again, which stores the new
-digest. The owner can bind the approval to what they read: `grants pending` and
-`GET /grants/pending` show each request's `digest`, and an approval that names
-it (`{"digest": "<hex>"}`, or `sekisho grants approve --digest <hex>`) is
-refused with 409, approving nothing, if the tool has changed since. An approval that
-names no digest approves the definition that is current when it is made.
+of the definition then. If the server changes anything in the definition, if
+only the title or an icon, or stops listing the tool, the grant is **stale**
+(`stale: true`) and reaches nothing until the owner approves again, which stores
+the new digest. A grant also works again by itself if the tool returns exactly as
+it was approved. So a server that changes a tool on every listing (an icon's
+signed URL, say) can't keep a grant. A stale grant whose tool is still listed
+waits in `grants pending` beside the requests.
+
+`grants pending` and `GET /grants/pending` show each one's `digest`, and an
+approval that names it (`{"digest": "<hex>"}`) is refused with 409, approving
+nothing, if the tool has changed since. `sekisho grants approve` always names
+one: the definition it shows before it asks, or the one given with `--digest`.
+They show the description, not the other fields: a grant can go stale with
+nothing different to see there, and then the server's own `tools/list` tells
+what changed. An API call that names no digest approves the definition that is
+current when it is made.
 Approving a grant that is approved and fresh changes nothing and writes nothing. A refused request can be asked for again; a grant is taken away at any
 time, in any state, by those who Manage the agent, the entry's owner and
 admins. A grant goes with its entry when the entry's source is deleted, and with
@@ -153,7 +163,7 @@ All under `/api/v1`, JSON, with a session token. "Level" means the caller's.
 | `POST /agents/{name}/keys/{id}/rotate` `{name, expires_at?}` | run | Make a new key for the same environment, with its token in the answer, and end the old one within 24 hours |
 | `POST /agents/{name}/grants` `{entry, tools}` | manage | Ask for tools. `entry` is `mcp-servers/<source>/<name>` with the server's tool names, or `a2a-agents/<source>/<name>` with `["*"]`. A tool that isn't there, isn't seen yet, is read-only already or is `*` for a server is 422 on `tools`; an entry that isn't there is 422 on `entry`. Answers the grants, `requested`; asking again changes nothing, and a refused one is asked again |
 | `GET /agents/{name}/grants` | manage | Every grant of the agent, in every state: `{agent, entry, tool, state, requested_by, requested_by_email, requested_at, approved_by, approved_by_email, approved_at, stale, description, digest}`. `state` is `requested`, `approved` or `refused`; `description` is what the server said the tool does, with control characters and hidden ones (bidirectional overrides, zero-width and tag characters) replaced by spaces: written by the server, so never to be trusted; `digest` is the hex SHA-256 of the definition an approval would be for now |
-| `GET /grants/pending` | anyone signed in | The `requested` grants on entries you own, in the same shape as the grants of an agent; all of them for an admin. Nobody else sees any |
+| `GET /grants/pending` | anyone signed in | The `requested` grants on entries you own, and the stale ones whose tool is still there to approve again, in the same shape as the grants of an agent; all of them for an admin. Nobody else sees any |
 | `POST /grants/{agent}/{entry}/{tool}/{approve,refuse}` `{digest?}` | the entry's owner, or an admin | Decide. `{entry}` is `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`, as three path segments. Approving stores the tool's current digest; with `digest` (64 hexadecimal digits, from the listing) it is 409, approving nothing, if the tool's digest is another, and 422 on `digest` if it is not a digest. Approving what is approved and fresh changes nothing; refusing also ends an approved grant. Someone who is neither the owner nor an admin gets 404, as for a grant that isn't there; the one who asked, 403 (an admin may approve their own) |
 | `DELETE /agents/{name}/grants/{entry}/{tool}` | manage, the entry's owner, or an admin | Take a grant away, in any state (204). Anyone else gets 404 |
 | `POST /agents/{name}/budgets` | manage | Add a budget on the agent |
@@ -301,7 +311,9 @@ So is each tool request (`tool_grant.requested`), approval
 (`tool_grant.approved`), refusal (`tool_grant.refused`) and revocation
 (`tool_grant.revoked`), and a grant found stale (`tool_grant.stale`, for an MCP
 tool or an A2A agent's `*`, once when it goes stale and again if its server
-then moves). Each names the entry, the
+then moves) or moved to the new digest after [an
+upgrade](running.md#agents-tool-grants-after-the-upgrade)
+(`tool_grant.carried_over`). Each names the entry, the
 tool, who asked and the grant's ID, by which the
 [records of calls](audit.md#mcp-and-agent-calls) name it too. Tools first seen
 read-only (`tool.first_seen_read_only`) are one record for each check of a

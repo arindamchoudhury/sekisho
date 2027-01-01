@@ -542,6 +542,7 @@ pub const EVENTS: &[&str] = &[
     "tool_grant.refused",
     "tool_grant.revoked",
     "tool_grant.stale",
+    "tool_grant.carried_over",
     "tool.first_seen_read_only",
     "budget.created",
     "budget.deleted",

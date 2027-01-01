@@ -571,6 +571,11 @@ impl Store {
     /// reached by no one. An approved grant whose tool changed or vanished,
     /// or whose server moved, stops working.
     ///
+    /// A tool whose stored digest is an earlier release's (issue #73) and that
+    /// is unchanged as far as that release looked keeps its approvals, which
+    /// are moved to the digest it has now. One that was away doesn't: what
+    /// that release didn't look at could have changed at any time since.
+    ///
     /// Each such grant is recorded, and the tools first seen as read-only,
     /// all in one record: a server that renames its tools can't make one for
     /// each.
@@ -617,6 +622,7 @@ impl Store {
 
         let mut changed = moved;
         let mut write: Vec<&ToolDef> = Vec::new();
+        let mut carried: Vec<&ToolDef> = Vec::new();
         let mut unchanged: Vec<&str> = Vec::new();
         let mut first_read_only: Vec<String> = Vec::new();
         for (name, tool) in &seen {
@@ -628,6 +634,9 @@ impl Store {
                     write.push(tool);
                 }
                 Some((digest, read_only, ever, present)) => {
+                    if *present && digest.as_slice() == tool.digest_before.as_slice() {
+                        carried.push(tool);
+                    }
                     if digest.as_slice() != tool.digest.as_slice()
                         || *read_only != tool.read_only
                         || (!tool.read_only && !*ever)
@@ -689,6 +698,23 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
+        if !carried.is_empty() {
+            let names: Vec<&str> = carried.iter().map(|t| t.name.as_str()).collect();
+            let before: Vec<&[u8]> = carried.iter().map(|t| t.digest_before.as_slice()).collect();
+            let digests: Vec<&[u8]> = carried.iter().map(|t| t.digest.as_slice()).collect();
+            sqlx::query(
+                "update agent_tool_grants g set approved_digest = u.d \
+                 from unnest($2::text[], $3::bytea[], $4::bytea[]) as u (n, b, d) \
+                 where g.entry_id = $1 and g.state = 'approved' and g.tool = u.n \
+                 and g.approved_digest = u.b",
+            )
+            .bind(entry)
+            .bind(&names)
+            .bind(&before)
+            .bind(&digests)
+            .execute(&mut *tx)
+            .await?;
+        }
         if !unchanged.is_empty() {
             sqlx::query("update mcp_tools set seen_at = $3 where entry_id = $1 and tool = any($2)")
                 .bind(entry)
@@ -719,7 +745,8 @@ impl Store {
             .await?;
         }
         // The grants this ended: fresh until now, or taken back because the
-        // server moved.
+        // server moved. And those it moved to another format of digest.
+        let moved_on: BTreeSet<&str> = carried.iter().map(|t| t.name.as_str()).collect();
         let mut ended = Vec::new();
         let ids: Vec<Uuid> = approved.keys().copied().collect();
         for after in grants_by_id(&mut tx, &ids).await? {
@@ -729,6 +756,8 @@ impl Store {
                 .is_some_and(|b| b.state != after.state || (after.stale && !b.stale))
             {
                 ended.push(("tool_grant.stale", before, Some(after)));
+            } else if !after.stale && moved_on.contains(after.tool.as_str()) {
+                ended.push(("tool_grant.carried_over", before, Some(after)));
             }
         }
         record_grants(&mut tx, ctx, ended, now).await?;
@@ -1131,11 +1160,17 @@ impl Store {
     }
 
     /// The grants waiting for a decision on entries `owner` owns, or on all
-    /// entries when `owner` is `None` (an admin), oldest first.
+    /// entries when `owner` is `None` (an admin), oldest first: those asked
+    /// for, and those approved for a definition that changed since, while the
+    /// tool is there to be approved again.
     pub async fn pending_grants(&self, owner: Option<Uuid>) -> Result<Vec<Grant>> {
         let rows = sqlx::query(concat!(
             select_grants!(),
-            " where g.state = 'requested' and ($1::uuid is null or e.owner_id = $1) \
+            " where (g.state = 'requested' or (g.state = 'approved' \
+                  and case when g.tool = '*' \
+                      then g.approved_digest is distinct from decode(r.digest, 'hex') \
+                      else t.present and t.digest <> g.approved_digest end)) \
+             and ($1::uuid is null or e.owner_id = $1) \
              order by g.requested_at, a.name, s.name, e.name, g.tool"
         ))
         .bind(owner)
