@@ -152,6 +152,18 @@ const TOO_DEEP: &str = "sekisho: too deep";
 /// read, so nothing it drops is ever seen by the agent but not by Sekisho.
 struct Strict {
     depth: usize,
+    /// The most levels it may have.
+    most: usize,
+}
+
+impl Strict {
+    /// For what is in an object or array of this one.
+    fn inner(&self) -> Self {
+        Strict {
+            depth: self.depth + 1,
+            most: self.most,
+        }
+    }
 }
 
 impl<'de> DeserializeSeed<'de> for Strict {
@@ -202,33 +214,45 @@ impl<'de> Visitor<'de> for Strict {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        if self.depth > MAX_DEPTH {
+        if self.depth > self.most {
             return Err(de::Error::custom(TOO_DEEP));
         }
         let mut out = Vec::new();
-        while let Some(v) = seq.next_element_seed(Strict {
-            depth: self.depth + 1,
-        })? {
+        while let Some(v) = seq.next_element_seed(self.inner())? {
             out.push(v);
         }
         Ok(Value::Array(out))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        if self.depth > MAX_DEPTH {
+        if self.depth > self.most {
             return Err(de::Error::custom(TOO_DEEP));
         }
         let mut out = Map::new();
         while let Some(key) = map.next_key::<String>()? {
-            let value = map.next_value_seed(Strict {
-                depth: self.depth + 1,
-            })?;
+            let value = map.next_value_seed(self.inner())?;
             if out.insert(key, value).is_some() {
                 return Err(de::Error::custom(REPEATED));
             }
         }
         Ok(Value::Object(out))
     }
+}
+
+/// Any one JSON value in which no object repeats a key, at most `most` levels
+/// deep.
+fn strict(json: &[u8], most: usize) -> serde_json::Result<Value> {
+    let mut de = serde_json::Deserializer::from_slice(json);
+    let value = Strict { depth: 1, most }.deserialize(&mut de)?;
+    de.end()?;
+    Ok(value)
+}
+
+/// Parses any JSON, a batch too, and refuses a repeated key at any depth. It
+/// may be as deep as `serde_json` reads. For the answers of an MCP server,
+/// whose rules are not an agent's (D403).
+pub fn parse_unrepeated(json: &[u8]) -> serde_json::Result<Value> {
+    strict(json, usize::MAX)
 }
 
 /// Parses `body` strictly: one JSON object, no repeated key at any depth,
@@ -244,17 +268,13 @@ pub fn parse(body: &[u8]) -> Result<Value, A2aRefusal> {
 /// client may read a repeated key either way too. A lone string or number is
 /// allowed: it names nothing.
 pub fn parse_answer(body: &[u8]) -> Result<Value, A2aRefusal> {
-    let mut de = serde_json::Deserializer::from_slice(body);
-    let value = Strict { depth: 1 }
-        .deserialize(&mut de)
-        .and_then(|v| de.end().map(|()| v))
-        .map_err(|e| {
-            if e.to_string().contains(REPEATED) {
-                A2aRefusal::DuplicateKey
-            } else {
-                A2aRefusal::NotJson
-            }
-        })?;
+    let value = strict(body, MAX_DEPTH).map_err(|e| {
+        if e.to_string().contains(REPEATED) {
+            A2aRefusal::DuplicateKey
+        } else {
+            A2aRefusal::NotJson
+        }
+    })?;
     match value {
         Value::Array(_) => Err(A2aRefusal::Batch),
         value => Ok(value),

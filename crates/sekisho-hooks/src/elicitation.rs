@@ -21,6 +21,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
+use sekisho_a2a::rules::parse_unrepeated;
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -54,6 +55,9 @@ pub struct Unclear;
 
 /// The key `serde_json` keeps for itself where it is built with `raw_value`.
 const RESERVED: &str = "$serde_json::private::RawValue";
+/// The key it keeps for a number where it is built with `arbitrary_precision`.
+/// The gateway isn't, so a request may hold it, but a client may be.
+const RESERVED_NUMBER: &str = "$serde_json::private::Number";
 
 /// Any JSON without the key [`RESERVED`]; it doesn't deserialize from other.
 struct Clear;
@@ -182,6 +186,29 @@ fn strip_url(of: &Fields, name: &str) -> Result<Option<Box<RawValue>>, Unclear> 
         capabilities.insert("elicitation".to_owned(), raw(&modes)?);
     }
     raw(&capabilities).map(Some)
+}
+
+/// A message from a server, or a batch of them. `None` for what a client could
+/// read as something else: it repeats a key, of which a client may take
+/// another value than is taken here (D403), or it holds [`RESERVED`] or
+/// [`RESERVED_NUMBER`], under which a client built on `serde_json` may find
+/// other JSON.
+pub(crate) fn message_of(json: &str) -> Option<Value> {
+    parse_unrepeated(json.as_bytes())
+        .ok()
+        .filter(|message| !holds_reserved(message))
+}
+
+fn holds_reserved(json: &Value) -> bool {
+    match json {
+        Value::Object(members) => {
+            members.contains_key(RESERVED)
+                || members.contains_key(RESERVED_NUMBER)
+                || members.values().any(holds_reserved)
+        }
+        Value::Array(items) => items.iter().any(holds_reserved),
+        _ => false,
+    }
 }
 
 /// Whether a JSON-RPC message from a server, or one in a batch of them, asks

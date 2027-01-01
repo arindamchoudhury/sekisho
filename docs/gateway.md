@@ -333,9 +333,11 @@ What it can't read isn't passed on, since a request could hide in it.
 the gateway has read what the server sent, decompressed it and written it
 anew. These end the answer where they are:
 
-- a JSON answer, or an event of a stream that has data, that doesn't parse.
-  That includes an object whose first name is one Sekisho's parser keeps
-  for itself, such as `$serde_json::private::RawValue`;
+- a JSON answer, or an event of a stream that has data, that doesn't parse, or
+  that has the key `$serde_json::private::RawValue` or
+  `$serde_json::private::Number` anywhere. Some clients read the text under
+  such a key as other JSON, so they could find something there that Sekisho
+  didn't;
 - an answer, or one event of a stream, that grows past 4 MiB.
 
 The gateway has passed the status on by then. The events before that point
@@ -371,8 +373,12 @@ answer of Sekisho's in their place:
 - text that looks like such a charset without naming it: it starts with a
   UTF-16 byte order mark, holds a NUL, or holds an escape sequence that
   switches charset, as ISO-2022 does. A terminal's colour codes are fine;
-- one said to be JSON, or that starts like it, that doesn't parse, and one
-  past 4 MiB.
+- one said to be JSON, or that starts like it, that doesn't parse, has one of
+  those keys, or has the same key twice in one object, at any depth. Parsers
+  differ on which value of a repeated key counts. A successful answer never
+  has one, since the gateway writes it anew with one value for each key; if
+  one came, Sekisho wouldn't pass it on either;
+- one past 4 MiB.
 
 Where no call is waiting, the body is
 `{"error":"not_passed_on","message":"…"}` instead.

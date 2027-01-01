@@ -45,8 +45,8 @@ use crate::authz::QUARANTINED;
 use crate::cache::{AuthCache, ToolReach};
 use crate::calls::{CallOrigin, Clock, elapsed_ms};
 use crate::elicitation::{
-    Events, Fields, MOST_READ, asks_for_url, decoded, is_notice, is_other_text, says_other_charset,
-    trimmed, without_url_mode,
+    Events, Fields, MOST_READ, asks_for_url, decoded, is_notice, is_other_text, message_of,
+    says_other_charset, trimmed, without_url_mode,
 };
 use crate::extproc::{Cut, Step, content_type, immediate, is_encoded, is_redirect, streamed};
 use crate::session_binding::{bind, unbind};
@@ -553,8 +553,8 @@ fn read(text: &str, ending: &mut Ending) -> Read {
     if text.trim().is_empty() {
         return Read::Fine;
     }
-    match serde_json::from_str::<Value>(text.trim()) {
-        Ok(message) => {
+    match message_of(text.trim()) {
+        Some(message) => {
             let asks = asks_for_url(&message);
             ending.heard(&message, asks);
             if asks {
@@ -565,7 +565,7 @@ fn read(text: &str, ending: &mut Ending) -> Read {
                 Read::Fine
             }
         }
-        Err(_) => Read::Unreadable,
+        None => Read::Unreadable,
     }
 }
 

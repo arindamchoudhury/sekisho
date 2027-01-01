@@ -1989,6 +1989,28 @@ migrations **(our call** on the libraries).
         read: Apache's own error pages say ISO-8859-1, and a request can't
         look like anything else in them. GBK, Big5 and Shift_JIS are not: a
         byte that is `\` in ASCII can be half a character there.
+      - **A repeated key (our call, 2027-01-01, D403, issue #72).** An MCP
+        answer that has the same key twice in one object, at any depth,
+        counts as one that can't be read: the guard took the last value and
+        a client may take the first (RFC 8259 section 4 calls the result
+        unpredictable; I-JSON, RFC 7493, forbids it). Any key counts, not
+        only those the guard acts on: a list of those would have to follow
+        every protocol version, and a client acts on keys the guard doesn't.
+        It costs honest servers almost nothing. The gateway reads a 2xx
+        answer into its own types and writes it anew, so a repeat never
+        gets past it there (read in the fork at `3bb4f713`, and its parser,
+        rmcp 3.9.0, run on its own); only the body of an error status
+        arrives as the server sent it. The parser is the one A2A uses, but
+        MCP keeps its own limits: a batch is read, and nesting as deep as
+        `serde_json` reads (about 125) instead of 64. The key
+        `$serde_json::private::RawValue` is refused wherever it stands, as
+        in a request (D391), not only as the first. So is
+        `$serde_json::private::Number`: a client whose `serde_json` has
+        `arbitrary_precision` reads the text under it as a number, so -32042
+        could hide there (found in the review). A request may hold that one,
+        since the gateway reads it as any other key. Envoy's MCP filter has
+        such a check at any depth too, for requests, off by default; Obot
+        refuses some keys in another case, and ACH has none.
       - **MCP tasks.** A task's state carries what an answer does: input it
         waits for, and the error or result it ended in. Claude Code declares
         tasks, so D291 covers `tasks/get` (answered with the refusal) and
@@ -5180,6 +5202,10 @@ real install yet:
   `[` gets a space before it; connection lookups match the catalog entry as well as the URL and cap
   (D333; section 9.7, plan 5's independent review, 2026-12-14).
 
+- An MCP server's answer that repeats a key, any key at any depth, counts as
+  one that can't be read, so it isn't passed on (D403; section 9.7,
+  2027-01-01, issue #72). So does one that holds a key `serde_json` keeps
+  for itself (`RawValue`, `Number`), wherever it stands.
 - An MCP request the gateway could read another way than the guard is refused
   (400, `invalid_request`), not passed on (D391; section 9.7, 2026-12-29, the
   review of serde_json 1.0.157).

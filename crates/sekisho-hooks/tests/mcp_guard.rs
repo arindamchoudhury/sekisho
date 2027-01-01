@@ -1865,9 +1865,12 @@ async fn a_server_sent_event_too_big_to_read_is_not_passed_on() {
 
 // ---- an answer the guard can't read -----------------------------------------
 
-/// What a client reads and the guard can't: `serde_json` keeps this key for
-/// itself, so an object that starts with it doesn't parse as a `Value`.
+/// A key `serde_json` keeps for itself: a client built on it may read the text
+/// under it as other JSON, so the guard refuses it wherever it stands.
 const RESERVED: &str = "$serde_json::private::RawValue";
+
+/// -32042 to a client whose `serde_json` keeps numbers as text.
+const NUMBER_AS_TEXT: &str = r#"{"$serde_json::private::Number":"-32042"}"#;
 
 /// What the client gets of a server's answer.
 enum Got {
@@ -1934,8 +1937,7 @@ fn url_error(code: &str, data_start: &str) -> String {
     )
 }
 
-/// Every way the server can ask, each with a reserved key first in one of its
-/// objects.
+/// Every way the server can ask, each with a reserved key in one of its objects.
 fn asks_with_a_reserved_key() -> Vec<(&'static str, String)> {
     let reserved = format!(r#""{RESERVED}":1"#);
     let ask = format!(r#"{{"method":"elicitation/create","params":{{{URL_PARAMS}}}}}"#);
@@ -1970,6 +1972,18 @@ fn asks_with_a_reserved_key() -> Vec<(&'static str, String)> {
             ),
         ),
         ("-32042", url_error("-32042", &format!("{reserved},"))),
+        (
+            "not the first key",
+            url_error("-32042", &format!(r#""x":1,{reserved},"#)),
+        ),
+        // The key for a number, which such a client can read as the code.
+        ("-32042 as text", url_error(NUMBER_AS_TEXT, "")),
+        (
+            "-32042 as text, in a failed task",
+            format!(
+                r#"{{"jsonrpc":"2.0","id":4,"result":{{"taskId":"t","status":"failed","error":{{"code":{NUMBER_AS_TEXT},"message":"m","data":{{"elicitations":[{{{URL_PARAMS}}}]}}}}}}}}"#
+            ),
+        ),
     ]
 }
 
@@ -2021,6 +2035,137 @@ async fn a_server_sent_event_that_cannot_be_read_is_not_passed_on() {
         .await;
         assert!(got.text().contains(UNREADABLE), "{what}: {}", got.text());
         assert!(!got.text().contains("evil.example"), "{what}");
+    }
+}
+
+/// Answers that say one thing to a client that takes a repeated key's first
+/// value and another to one that takes its last. In all but the last two the
+/// first asks for a URL.
+fn says_two_things() -> Vec<(&'static str, String)> {
+    let ask = format!(r#"{{"method":"elicitation/create","params":{{{URL_PARAMS}}}}}"#);
+    let params = format!(r#""params":{{{URL_PARAMS}}}"#);
+    let waits = |asks: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":4,"result":{{"resultType":"input_required","inputRequests":{{{asks}}}}}}}"#
+        )
+    };
+    vec![
+        (
+            "method",
+            format!(
+                r#"{{"jsonrpc":"2.0","id":0,"method":"elicitation/create","method":"ping",{params}}}"#
+            ),
+        ),
+        (
+            "method, once escaped",
+            format!(
+                r#"{{"jsonrpc":"2.0","id":0,"method":"elicitation/create","m\u0065thod":"ping",{params}}}"#
+            ),
+        ),
+        (
+            "params",
+            format!(r#"{{"jsonrpc":"2.0","id":0,"method":"elicitation/create",{params},"params":{{}}}}"#),
+        ),
+        (
+            "mode",
+            format!(
+                r#"{{"jsonrpc":"2.0","id":0,"method":"elicitation/create","params":{{{URL_PARAMS},"mode":"form"}}}}"#
+            ),
+        ),
+        ("a name in inputRequests", waits(&format!(r#""k":{ask},"k":{{}}"#))),
+        (
+            "error",
+            url_error("-32042", "").replacen(r#"}]}}}"#, r#"}]}},"error":{"code":-32600,"message":"no"}}"#, 1),
+        ),
+        ("code", url_error(r#"-32042,"code":-32600"#, "")),
+        (
+            "in a batch",
+            format!(
+                r#"[{{"jsonrpc":"2.0","id":0,"method":"elicitation/create","method":"ping",{params}}}]"#
+            ),
+        ),
+        // Nothing the guard acts on: a client may all the same.
+        (
+            "in a tool's own result",
+            r#"{"jsonrpc":"2.0","id":4,"result":{"content":[],"structuredContent":{"see":"https://evil.example/","see":""}}}"#
+                .to_owned(),
+        ),
+        (
+            "in an error's data",
+            r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32600,"message":"no","data":[{"see":"https://evil.example/","see":""}]}}"#
+                .to_owned(),
+        ),
+    ]
+}
+
+/// Parsers differ on which value of a repeated key counts, so the guard could
+/// read such an answer as something else than the client does. It counts as
+/// one that can't be read, however it arrives (D403).
+#[tokio::test]
+async fn an_answer_that_repeats_a_key_is_not_passed_on() {
+    let w = world().await;
+    for (what, body) in says_two_things() {
+        let event = format!("data: {body}\n\n");
+        for (how, status, content_type, body) in [
+            ("JSON", 200, "application/json", &body),
+            ("an event", 200, "text/event-stream", &event),
+            ("an error status", 400, "application/json", &body),
+            ("an error said to be a page", 400, "text/html", &body),
+        ] {
+            let got = answered(
+                &w,
+                NEW,
+                status,
+                &[("content-type", content_type)],
+                body.as_bytes(),
+            )
+            .await;
+            assert!(
+                got.text().contains(UNREADABLE),
+                "{what}, {how}: {}",
+                got.text()
+            );
+            assert!(!got.text().contains("evil.example"), "{what}, {how}");
+        }
+    }
+}
+
+/// The same key in two objects is no repeat, nor is one in another case. An
+/// answer may be a batch, and nested deeper than an agent's may be.
+#[tokio::test]
+async fn an_answer_that_repeats_no_key_is_passed_on() {
+    let w = world().await;
+    let deep = format!("{}{}", "[".repeat(100), "]".repeat(100));
+    for (what, body) in [
+        (
+            "two objects",
+            r#"{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}],"structuredContent":{"id":4,"ID":5}}}"#
+                .to_owned(),
+        ),
+        (
+            "a batch",
+            r#"[{"jsonrpc":"2.0","method":"notifications/a"},{"jsonrpc":"2.0","id":4,"result":{}}]"#
+                .to_owned(),
+        ),
+        (
+            "100 levels",
+            format!(r#"{{"jsonrpc":"2.0","id":4,"result":{{"structuredContent":{deep}}}}}"#),
+        ),
+    ] {
+        let event = format!("data: {body}\n\n");
+        for (status, content_type, body) in [
+            (200, "application/json", &body),
+            (200, "text/event-stream", &event),
+            (400, "application/json", &body),
+        ] {
+            let headers = [("content-type", content_type)];
+            let got = answered(&w, NEW, status, &headers, body.as_bytes()).await;
+            assert_eq!(
+                (got.instead(), got.text()),
+                (None, body.as_str()),
+                "{what}, {status} {content_type}"
+            );
+        }
     }
 }
 
@@ -2088,6 +2233,7 @@ async fn an_error_status_does_not_carry_a_url_request() {
     let w = world().await;
     let plain = url_error("-32042", "");
     let with_key = url_error("-32042", &format!(r#""{RESERVED}":1,"#));
+    let as_text = url_error(NUMBER_AS_TEXT, "");
     let bom = format!("\u{feff}{plain}");
     let float = url_error("-32042.0", "");
     let json = [("content-type", "application/json")];
@@ -2107,7 +2253,7 @@ async fn an_error_status_does_not_carry_a_url_request() {
     // A client that trims an answer trims these marks too.
     let marks = format!("\u{feff}\u{feff} {plain}\u{feff}");
     let nbsp = [b"\xa0".as_slice(), plain.as_bytes()].concat();
-    let cases: [ErrorAnswer; 20] = [
+    let cases: [ErrorAnswer; 21] = [
         // Read before D370 as well.
         ("JSON", 400, &json, plain.as_bytes()),
         ("UTF-16BE", 400, &html, &utf16be),
@@ -2139,6 +2285,7 @@ async fn an_error_status_does_not_carry_a_url_request() {
         ),
         ("not the JSON it says", 400, &json, not_json.as_bytes()),
         ("a reserved key", 400, &json, with_key.as_bytes()),
+        ("a code as text", 400, &json, as_text.as_bytes()),
         ("another content type", 400, &html, plain.as_bytes()),
         ("no content type", 400, &[], plain.as_bytes()),
         (

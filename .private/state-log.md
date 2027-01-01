@@ -1812,3 +1812,9 @@ needed.
   debug build. Three reviewers and a judge: 1 Important (the docs promised
   the cut within a second for an identity provider's group), the Minors
   upheld are fixed; approved.
+- **Issue #72 (2027-01-01, D403):** an MCP answer that repeats any key counts as
+  unreadable, by A2A's parser with MCP's own limits. Adds 0.3 µs to a 200-byte
+  answer, 14 µs at 10 KB, about 6 ms at 1 MB of small objects, where reading
+  took 15 ms before (release build, the parser alone; not measured through
+  the gateway). The same three reviewers and judge: `serde_json`'s key for a
+  number could hide -32042 too, so an answer with it is refused; approved.

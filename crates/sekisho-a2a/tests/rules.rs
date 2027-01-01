@@ -1,4 +1,4 @@
-use sekisho_a2a::rules::{self, A2aVersion, TaskIds};
+use sekisho_a2a::rules::{self, A2aVersion, TaskIds, parse_unrepeated};
 use sekisho_a2a::{A2aCall, A2aRefusal, answer_ids, check, named_ids};
 use serde_json::{Value, json};
 
@@ -271,6 +271,32 @@ fn a_repeated_key_is_refused_at_any_depth() {
             Err(A2aRefusal::DuplicateKey),
             "{body}"
         );
+    }
+}
+
+/// What an MCP server may answer: a batch, or deeper than a request to an
+/// agent. A repeated key is refused there as well, and so is what isn't one
+/// whole JSON value.
+#[test]
+fn an_mcp_servers_json_may_be_a_batch_or_deep_but_repeats_no_key() {
+    let deep = [b"[".repeat(120), b"]".repeat(120)].concat();
+    for json in [
+        r#"[{"id":1},{"id":1}]"#.as_bytes(),
+        br#"{"id":1,"ID":1}"#,
+        b"1",
+        &deep,
+    ] {
+        let value: Value = serde_json::from_slice(json).unwrap();
+        assert_eq!(parse_unrepeated(json).unwrap(), value);
+    }
+    for json in [
+        r#"{"id":1,"id":1}"#,
+        r#"{"id":1,"\u0069d":1}"#,
+        r#"[[{"a":{"b":1,"b":2}}]]"#,
+        r#"{"id":1} {}"#,
+        "",
+    ] {
+        assert!(parse_unrepeated(json.as_bytes()).is_err(), "{json}");
     }
 }
 
