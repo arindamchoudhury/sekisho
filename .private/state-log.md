@@ -1569,12 +1569,19 @@ needed.
     needs no change: Sekisho sends an agent nothing by itself but a read of
     its card, which the mock doesn't record (read in the code).
     It failed again on 2027-01-01 (run 53145653392, 9 then 11): the second
-    replica, `sekisho-short`, kept running and probes every 5 s too. The
+    replica, `sekisho-short`, kept running; the two share the 5 s probes, so
+    it took them over. The
     gateway's log shows both of the test's requests refused (403) and none
     passed on while `sekisho` was down; a probe of this server is two
-    requests. The mock doesn't say who sent them, so this is by elimination.
-    The helpers in `sekisho-e2e` stop and recreate both replicas now, not run
-    on GitHub yet.
+    requests. The mock records who sent each request, but the test printed
+    only the counts; it prints the requests now. `sekisho-short` ran a round
+    of probes at 13:39:08.70, between the two counts (about 07.37 and 09.39);
+    its warning names another server, so that the round also asked this one is
+    inferred. The helpers in `sekisho-e2e` stop and recreate both replicas
+    now (`d23e911`), not run on GitHub yet. That also ends a second race:
+    each replica publishes the gateway's config from its own settings, so
+    with only `sekisho` recreated the two overwrote each other (versions 33
+    to 37 of that run).
 
   With the first fixed and the second not, all suites passed on this image at
   `15a6e5c` (run 52722030494).
@@ -1770,3 +1777,8 @@ needed.
   0741, so `deny.toml` has no exceptions left (issue #60). Cargo's age rule was
   overridden for that one command; the setting is unchanged. The crates'
   changes were scanned first: no build script, no new dependency.
+- **A replica's old copy (2027-01-01, issue #84):** the owner chose C and a
+  trimmed D from `.private/research/silent-database-connections.md` (D399): a
+  setting, off by default, to refuse with a 503 once the copy is too old, its
+  age in the log, and an alert after Task 15. The metric (#92) and readiness
+  (#91) wait. Recorded only; no code yet.

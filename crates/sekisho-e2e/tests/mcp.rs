@@ -2091,10 +2091,12 @@ async fn an_mcp_endpoint_stays_closed_when_the_hooks_may_fail_open() {
             "{what} got {status}: {body}"
         );
     }
+    let after = upstream_requests(&open).await;
     assert_eq!(
-        upstream_requests(&open).await.len(),
+        after.len(),
         before,
-        "a request reached the server"
+        "a request reached the server: {:?}",
+        after.get(before..)
     );
 
     // Back as the stack had it: closed everywhere, and working.

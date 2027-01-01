@@ -560,6 +560,8 @@ pub fn compose(args: &[&str]) {
 
 /// Recreates both replicas of Sekisho, with `fail_open` as the hooks the
 /// operator lets fail open (empty for none), and waits until they are up.
+/// Both, because each publishes the gateway's config from its own settings:
+/// with different ones they overwrite each other.
 pub fn recreate_sekisho(fail_open: &str) -> bool {
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/docker-compose.yml");
     Command::new("docker")
