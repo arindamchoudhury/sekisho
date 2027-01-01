@@ -594,6 +594,39 @@ migrations **(our call** on the libraries).
     pre-registered with loopback redirects (`127.0.0.1` and `[::1]`, any
     port) and the device grant; the web UI's client comes with plan 7, and
     MCP clients with plan 5.
+  - **Limits per client address (decided, 2027-01-01, D404, issue #63).**
+    New device codes: 200, then 1 every 3 s, every request. The token
+    endpoint: 300, then 1 a second, failures only, so polling as told
+    (`authorization_pending`), success and 5xx are free however large the
+    office. Wrong user codes: 30, then 1 every 30 s, at the code page and
+    at its confirmation. An IPv6 address counts as its /64, for
+    registration too, as refusals collapse (D359). Per replica, in memory,
+    by the limiter of D253.
+    How **(our calls)**:
+    - The slot is taken before the work and given back unless the request
+      failed, so parallel guesses don't overshoot, and more than 300 token
+      requests of one address in the same moment get 429 too. A client that
+      hangs up gets it back. The work isn't finished without the client
+      instead: that would rotate a refresh token nobody receives.
+    - A 429 is neither recorded, an exception to D359, nor logged: the
+      refusals that used up the limit are recorded.
+    - Free 5xx answers include the 503 for a client metadata document that
+      can't be fetched, so these fetches aren't limited here, as they aren't
+      at `/oauth/authorize`. `/oauth/revoke` has no limit either.
+    - The code is typed before sign-in, so the address is all there is to
+      count by. Past the limit right codes are refused too, or a guess would
+      still show that it is right. 50 guesses in a code's 10 minutes are
+      2^-28.9 for one waiting code; RFC 8628 section 5.1's example aims at
+      2^-32, which no limit reaches with 1,000 codes waiting. What a guess
+      wins is a victim's device signed in to the guesser's own account.
+      There is no total per replica: about 30 addresses could use up 1 a
+      second and keep everyone from signing in a device.
+    - 429 carries `slow_down` for a device's poll, since RFC 8628 section 3.5
+      makes clients stop at any other error, and `temporarily_unavailable`
+      elsewhere, which the MCP TypeScript SDK and rmcp take as passing.
+    - ACH limits none of these (`9f72ecb4`). Obot has one limit of 100 a
+      second per address (`ad06e3400`). Auth0 limits new codes to 5 a second
+      per address.
 - Authorisation responses carry `iss` (RFC 9207) **(decided)**. Clients on
   the 2026-07-28 MCP specification must check it, and the specification asks
   authorisation servers to send it. The CLI refuses an answer without it, as
@@ -647,9 +680,10 @@ migrations **(our call** on the libraries).
     which hosts they come from. Dynamic registration, which MCP has
     deprecated, stays for clients that support nothing better. It takes
     public clients only, with limits like ACH's, which come from real
-    rollouts: 1 request per 10 s per address (bursts of 80) and 1 valid
-    request per 5 s per replica (bursts of 300). There is no limit on
-    the total, which anyone could fill to lock everyone out. Unused
+    rollouts: 1 request per 10 s per address, an IPv6 one's /64 since
+    D404 (bursts of 80), and 1 valid request per 5 s per replica
+    (bursts of 300). There is no limit on the total, which anyone
+    could fill to lock everyone out. Unused
     clients are removed after 24 hours, and admins can turn
     registration off. Redirects match exactly, except for a loopback
     port (RFC 8252). A pre-registered client lists the exact URIs its
@@ -5060,6 +5094,9 @@ real install yet:
   details are our call.
 - Sekisho is designed for 100 environments; 1,000 is only a stress check (the
   owner, 2027-01-01; D401, section 2).
+- How many device codes, failures at the token endpoint and wrong user codes
+  one address gets (the owner, 2027-01-01; D404, section 9.1, issue #63).
+  How they are counted and answered is our call.
 
 **Our calls, open to change:**
 

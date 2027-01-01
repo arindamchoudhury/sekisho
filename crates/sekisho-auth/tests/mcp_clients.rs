@@ -253,6 +253,21 @@ async fn an_address_gets_80_at_once_and_one_more_every_10_s() {
     assert_eq!(reply.status, StatusCode::CREATED);
 }
 
+/// One machine often has a whole /64 to choose its addresses from.
+#[tokio::test]
+async fn an_ipv6_64_has_one_allowance() {
+    let t = setup().await;
+    for i in 1..=80 {
+        let address = format!("[2001:db8:0:1::{i:x}]");
+        let reply = t.send(registration(&address, &good())).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "request {i}");
+    }
+    let same = registration("[2001:db8:0:1:ffff::1]", &good());
+    assert_eq!(t.send(same).await.status, StatusCode::TOO_MANY_REQUESTS);
+    let next = registration("[2001:db8:0:2::1]", &good());
+    assert_eq!(t.send(next).await.status, StatusCode::CREATED);
+}
+
 /// What a client wrote before the proxy's address, text or not, neither
 /// hides that address nor counts against the proxy's own (D277).
 #[tokio::test]

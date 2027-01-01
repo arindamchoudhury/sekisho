@@ -107,7 +107,7 @@ Anyone may call it, so it is limited:
 
 | Limit | At once | Then |
 |---|---|---|
-| Per client address, every request | 80 | 1 every 10 s |
+| Per client address (an IPv6 address's /64), every request | 80 | 1 every 10 s |
 | Per Sekisho replica, valid requests | 300 | 1 every 5 s |
 
 Beyond either, it answers 429 with `Retry-After`. There is no limit on how

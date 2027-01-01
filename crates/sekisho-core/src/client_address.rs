@@ -2,7 +2,7 @@
 //! whatever the client wrote, except for what proxies the operator trusts
 //! appended to it.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use ipnet::IpNet;
 
@@ -23,6 +23,18 @@ pub fn client_address(peer: IpAddr, forwarded_for: &[&str], trusted: &[IpNet]) -
         client = next.to_canonical();
     }
     client
+}
+
+/// The address one client counts as, where clients are limited (D404) or
+/// their refusals collapse (D359): an IPv6 address's /64, since one machine
+/// often has a whole one to choose from. Several machines can share a /64
+/// too (a LAN, or `fe80::/64`), and then count as one. An IPv4-mapped address
+/// is its IPv4 address first: they all share one /64.
+pub fn one_client(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & (!0 << 64))),
+        v4 => v4,
+    }
 }
 
 #[cfg(test)]
@@ -76,6 +88,15 @@ mod tests {
             "10.0.0.2"
         );
         assert_eq!(address("10.0.0.1", &["10.0.0.2"], PROXIES), "10.0.0.2");
+    }
+
+    #[test]
+    fn a_64_is_one_client_and_an_ipv4_address_is_its_own() {
+        let client = |ip: &str| one_client(ip.parse().unwrap()).to_string();
+        assert_eq!(client("2001:db8:0:1:2:3:4:5"), "2001:db8:0:1::");
+        assert_eq!(client("2001:db8:0:2::1"), "2001:db8:0:2::");
+        assert_eq!(client("203.0.113.9"), "203.0.113.9");
+        assert_eq!(client("::ffff:203.0.113.9"), "203.0.113.9");
     }
 
     #[test]

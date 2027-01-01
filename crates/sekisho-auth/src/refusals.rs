@@ -1,7 +1,7 @@
 //! What the record of a refusal (D354, D359) says of a request that reaches
 //! Sekisho itself: the sign-in routes here, and the admin API.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::ConnectInfo;
 use axum::http::{Extensions, HeaderMap, StatusCode};
@@ -139,6 +139,11 @@ impl<'a> Refusals<'a> {
             state,
             context: api_context(headers, extensions, trusted, ROUTE),
         }
+    }
+
+    /// The client's address, for its limits.
+    pub fn client_address(&self) -> Option<IpAddr> {
+        self.context.client_address
     }
 
     /// Who acts, for what the store records of this request.

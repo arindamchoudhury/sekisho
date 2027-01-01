@@ -1823,3 +1823,12 @@ needed.
   proxy. It now takes the address the refusal records read, where only the bad
   entry is lost. Three reviewers and a judge: 2 Minor, both in the wording of
   `docs/running.md`, fixed; approved.
+- **Issue #63 (2027-01-01, D404):** limits per client address on new device
+  codes, on failures at the token endpoint and on wrong user codes, with the
+  owner's numbers. The issue asked for a limit per signed-in person on wrong
+  codes, but codes are typed before sign-in, so it is per address.
+  Registration's limiter moved to `limits.rs`; IPv6 counts by /64 there too.
+  Three reviewers and a judge: 1 Important (a client hanging up during a slow
+  refresh used up a slot; now it is given back) and Minor ones in tests, docs
+  and notes, fixed. Left open: fetches of client metadata documents and
+  `/oauth/revoke` have no limit.

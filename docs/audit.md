@@ -950,6 +950,10 @@ The reason is kept in the audit: put no personal data in it.
   there because Sekisho's own database does.
 - MCP clients whose registration is refused, for what they sent or because
   there were too many.
+- Requests past a [limit on sign-in
+  requests](people-and-sign-in.md#limits-on-sign-in-requests). The wrong
+  codes and refused tokens before it are recorded as usual; a device that
+  polls too fast isn't.
 - What Sekisho's services listener refuses, which only the gateway calls.
 - What agentgateway refuses by itself, such as a query it doesn't pass. A
   call to a tool the caller isn't granted is the exception

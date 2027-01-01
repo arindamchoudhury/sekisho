@@ -17,6 +17,7 @@ pub mod consent;
 mod device;
 pub mod dex;
 mod exchange;
+mod limits;
 pub mod local;
 mod oauth;
 pub mod pages;
@@ -70,11 +71,11 @@ pub struct AuthState {
     pub audit: AuditWriter,
 }
 
-/// One per replica: metadata documents, registration's limits and the
-/// proxies whose `X-Forwarded-For` counts (D277).
+/// One per replica: metadata documents, the limits on the sign-in routes and
+/// the proxies whose `X-Forwarded-For` counts (D277).
 pub struct McpSignIn {
     pub(crate) documents: cimd::Documents,
-    pub(crate) limits: registration::Limits,
+    pub(crate) limits: limits::Limits,
     pub(crate) trusted_proxies: Vec<IpNet>,
 }
 
@@ -84,7 +85,7 @@ impl McpSignIn {
     pub fn new(trusted_proxies: Vec<IpNet>, allow_local_documents: bool) -> Self {
         Self {
             documents: cimd::Documents::new(allow_local_documents),
-            limits: registration::Limits::default(),
+            limits: limits::Limits::default(),
             trusted_proxies,
         }
     }

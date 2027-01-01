@@ -20,13 +20,14 @@ use tracing::{error, info};
 
 use crate::AuthState;
 use crate::clients::{self, Client, DEVICE_CODE};
+use crate::limits::{retry_after, too_many};
 use crate::oauth::{DexAnswer, Params, finish_sign_in, to_dex};
 use crate::pages::{self, escape};
 use crate::refusals::{ACCESS_REFUSED, AUTH_REFUSED, Refusals, sign_in_failed, visitor};
 use crate::tokens::client_of;
 use crate::tokens::{
-    form as form_params, invalid_grant, invalid_request, invalid_target, no_store, oauth_error,
-    same_resource, server_error, signing_key, tokens,
+    NotAFailure, form as form_params, invalid_grant, invalid_request, invalid_target, no_store,
+    oauth_error, same_resource, server_error, signing_key, tokens,
 };
 
 const TITLE: &str = "Sign in a device";
@@ -60,19 +61,60 @@ fn unknown_code(state: &AuthState) -> Response {
     )
 }
 
+/// The pending device of the `user_code` typed, or the page that refuses it.
+/// Wrong codes are limited per address (RFC 8628 section 5.1, D404): nobody
+/// has signed in yet. Past the limit no code is looked up, since a right one
+/// that still worked would tell a guesser so.
+async fn typed_device(
+    state: &AuthState,
+    params: &Params,
+    ctx: &AuditContext,
+) -> Result<Device, Box<Response>> {
+    let now = state.now();
+    let limit = &state.mcp.limits.wrong_code;
+    limit.take(ctx.client_address, now).map_err(|seconds| {
+        let page = pages::error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many wrong codes",
+            "Too many wrong codes came from your network address. Wait a minute, then open the \
+             link your terminal shows again.",
+        );
+        retry_after(page, seconds)
+    })?;
+    let code = params.get("user_code").unwrap_or("");
+    let found = state.store.device_by_user_code(code, now).await;
+    if !matches!(found, Ok(None)) {
+        limit.give_back(ctx.client_address);
+    }
+    match found {
+        Ok(Some(device)) => Ok(device),
+        Ok(None) => {
+            sign_in_failed(state, "expired", Some((FLOW, None)), ctx);
+            Err(Box::new(unknown_code(state)))
+        }
+        Err(e) => Err(Box::new(database_failed(&e))),
+    }
+}
+
 /// `POST /oauth/device_authorization`: a device code for a client with the
-/// device grant.
+/// device grant. Each makes a row, so every request counts against the
+/// address's limit (D404).
 pub(crate) async fn device_authorization(
     State(state): State<AuthState>,
     headers: HeaderMap,
     extensions: Extensions,
     body: Bytes,
 ) -> Response {
+    let refusals = Refusals::new(&state, &headers, &extensions);
+    let limit = &state.mcp.limits.new_device;
+    if let Err(seconds) = limit.take(refusals.client_address(), state.now()) {
+        let why = "too many device codes asked for from this address; try again later";
+        return too_many("temporarily_unavailable", why, seconds);
+    }
     let params = match form_params(&headers, &body) {
         Ok(params) => params,
         Err(why) => return invalid_request(&why),
     };
-    let refusals = Refusals::new(&state, &headers, &extensions);
     let client = match client_of(&state, &params).await {
         Ok(client) => client,
         Err(refusal) => {
@@ -145,18 +187,10 @@ pub(crate) async fn confirmation(
     let Ok(params) = form_params(&headers, &body) else {
         return unknown_code(&state);
     };
-    let device = match state
-        .store
-        .device_by_user_code(params.get("user_code").unwrap_or(""), state.now())
-        .await
-    {
-        Ok(Some(device)) => device,
-        Ok(None) => {
-            let ctx = visitor(&state, &headers, &extensions);
-            sign_in_failed(&state, "expired", Some((FLOW, None)), &ctx);
-            return unknown_code(&state);
-        }
-        Err(e) => return database_failed(&e),
+    let ctx = visitor(&state, &headers, &extensions);
+    let device = match typed_device(&state, &params, &ctx).await {
+        Ok(device) => device,
+        Err(refusal) => return *refusal,
     };
     let client = clients::built_in(&device.client_id)
         .map_or_else(|| "An unregistered application".to_owned(), |c| c.name);
@@ -235,17 +269,9 @@ pub(crate) async fn decide(
 }
 
 async fn decided(state: &AuthState, params: &Params, ctx: &AuditContext) -> Response {
-    let device = match state
-        .store
-        .device_by_user_code(params.get("user_code").unwrap_or(""), state.now())
-        .await
-    {
-        Ok(Some(device)) => device,
-        Ok(None) => {
-            sign_in_failed(state, "expired", Some((FLOW, None)), ctx);
-            return unknown_code(state);
-        }
-        Err(e) => return database_failed(&e),
+    let device = match typed_device(state, params, ctx).await {
+        Ok(device) => device,
+        Err(refusal) => return *refusal,
     };
     match params.get("decision") {
         Some("deny") => match deny(state, &device, "denied", ctx).await {
@@ -436,7 +462,9 @@ pub(crate) async fn redeem(
     let user = match state.store.poll_device(device_code, &client.id, now).await {
         Ok(DevicePoll::Approved(user)) => user,
         Ok(DevicePoll::Pending) => {
-            return oauth_error(StatusCode::BAD_REQUEST, "authorization_pending", None);
+            let mut pending = oauth_error(StatusCode::BAD_REQUEST, "authorization_pending", None);
+            pending.extensions_mut().insert(NotAFailure);
+            return pending;
         }
         Ok(DevicePoll::SlowDown) => {
             return oauth_error(StatusCode::BAD_REQUEST, "slow_down", None);

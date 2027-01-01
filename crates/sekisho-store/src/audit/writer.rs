@@ -32,12 +32,13 @@
 //! No request ever fails for audit in release 1 (D358).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use sekisho_core::audit::{Actor, AuditEvent, ID_MAX, Outcome, cut};
+use sekisho_core::client_address::one_client;
 use time::OffsetDateTime;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 use tokio::sync::{mpsc, oneshot};
@@ -341,18 +342,6 @@ impl Key {
                 .and_then(|target| target.id.clone()),
             details: (event.name == "audit.viewed").then(|| event.details.to_string()),
         }
-    }
-}
-
-/// The address refusals collapse by (D359): an IPv6 address's /64, so that
-/// one machine with a whole /64 can't make a row per address. Several
-/// machines can share a /64 too (a LAN, or `fe80::/64`): their refusals that
-/// name nobody become one row, which counts them all and shows one address.
-/// An IPv4-mapped address is its IPv4 address first: they all share one /64.
-fn one_client(address: IpAddr) -> IpAddr {
-    match address.to_canonical() {
-        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & (!0 << 64))),
-        v4 => v4,
     }
 }
 

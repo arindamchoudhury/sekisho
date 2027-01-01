@@ -20,9 +20,9 @@ curl -s -d client_id=sekisho-cli https://sekisho.example.com/oauth/device_author
 Open `verification_uri_complete` from the answer, check that the code
 matches, press *Continue* and sign in. The code looks like `BCDF-GHJK`:
 eight consonants, typed in any case, with or without the dash. Then,
-polling no faster than every 5 seconds (each `slow_down` answer adds 5
-more) and within 10 minutes, fetch the tokens with the answer's
-`device_code`:
+polling no faster than every 5 seconds (each `slow_down` answer, whether
+400 or [429](#limits-on-sign-in-requests), adds 5 more) and within 10
+minutes, fetch the tokens with the answer's `device_code`:
 
 ```bash
 curl -s -d client_id=sekisho-cli -d grant_type=urn:ietf:params:oauth:grant-type:device_code \
@@ -37,6 +37,63 @@ instead, redirecting to a loopback address (`http://127.0.0.1:<port>/…` or
 `sekisho-cli`, a public client with no secret. Coding tools that sign in to
 an environment's MCP endpoint do it [their own way](mcp.md#signing-in), with
 an approval page and tokens for that endpoint only.
+
+### Limits on sign-in requests
+
+Anyone can reach the device flow and the token endpoint, so each client
+address is limited:
+
+| Requests | What counts | At once | Then |
+|---|---|---|---|
+| New device codes (`POST /oauth/device_authorization`) | every request | 200 | 1 every 3 s |
+| The token endpoint (`POST /oauth/token`) | failures only | 300 | 1 every second |
+| Device codes typed in the browser | wrong codes only | 30 | 1 every 30 s |
+
+Beyond a limit, Sekisho answers 429 with `Retry-After`, and does nothing
+else with the request. An IPv6 address counts as its /64. [Registration of
+MCP clients](mcp.md#dynamic-registration) has limits of its own.
+
+People who share an address, such as an office, share its allowances. Normal
+use takes little from the last two: an expired session, a device code that
+expired or was denied, or a mistyped code takes one. At the token endpoint
+these never count: a request that works, a device that waits for approval and
+polls no faster than it was told to, and an error of Sekisho's own (5xx). A
+request there holds a place until it is answered, so more than 300 from one
+address in the same moment can get 429 too. And one broken program that keeps
+failing can use up the allowance of everyone at its address, until it stops.
+
+- **At the token endpoint**, a device that polls gets `slow_down`, so it goes
+  on at a slower pace. Any other request gets `temporarily_unavailable`, as
+  one for a new device code does. The CLI then reports the error and keeps
+  its session.
+- **In the browser**, no code is accepted while the limit lasts, not even a
+  right one. Codes are typed before anyone signs in, so the limit is on
+  the address, not the person.
+
+Sekisho neither logs nor [records](audit.md) these 429s. To see whether
+anyone reaches a limit, look for that status in your proxy's access log.
+
+**Each replica counts for itself, in memory.** With three replicas an
+address may get up to three times as much, and a restart forgets what was
+counted. For a firm limit, or one on all requests, limit these paths per
+client address at your proxy:
+
+| Path | What to keep in mind |
+|---|---|
+| `/oauth/token` | Every tool's tokens and every waiting device go through it: 200 waiting devices alone make 40 requests a second. Stay well above what your largest office needs |
+| `/oauth/device_authorization` | One request for each `sekisho login --device` |
+| `/oauth/device`, `/oauth/device/confirm` | Two or three requests for each device sign-in |
+| `/oauth/revoke` | One request for each sign-out. Sekisho has no limit of its own here |
+
+Let the proxy answer 429 with a JSON body on `/oauth/token` and
+`/oauth/device_authorization`, such as `{"error":"temporarily_unavailable"}`:
+some MCP clients take an answer that isn't JSON as a reason to sign in again.
+**On `/oauth/token` that answer ends every device sign-in waiting at the
+address**, since a device stops at any error but `slow_down`. So set the
+proxy's limit there where normal use never reaches it.
+
+Behind a proxy, list it in [`SEKISHO_TRUSTED_PROXIES`](running.md#settings),
+or everyone shares the proxy's allowances.
 
 ### Tokens
 

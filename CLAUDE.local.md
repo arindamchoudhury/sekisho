@@ -35,7 +35,7 @@ history entries there, never here, and update "Current state" below in place.
   `dependencies.yml` runs cargo-deny each Monday and Dependabot opens update
   pull requests (D390), both only from `main`; the owner has switched on
   Dependabot alerts and security updates (2026-12-29).
-- **Decisions:** D1–D403, audit 403/403 (2027-01-01; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
+- **Decisions:** D1–D404, audit 404/404 (2027-01-01; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
   The Hacker News sweep's questions 1–7 are all decided. No issues or
   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
   AI-written ones), so the drafts in `.private/research/` stay unposted;
@@ -124,7 +124,7 @@ history entries there, never here, and update "Current state" below in place.
   user wants these used and kept current, not scratchpad copies: `git fetch
   origin`, then `git pull --ff-only` when `main` is behind and the tree is
   clean. Read only; never run their code. Last fetched: ACH
-  `9881c9c` (2026-12-30), Obot `ad06e3400` (2026-12-31).
+  `9f72ecb` (2027-01-01), Obot `ad06e3400` (2026-12-31).
 - **Other reference clones (the user's instruction, 2026-11-15):** use
   these for every lookup, never a scratchpad copy or a fresh clone, and
   fetch each before use (the same steps as ACH and Obot; agentgateway from

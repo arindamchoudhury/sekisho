@@ -8,15 +8,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use axum::Router;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
+use axum::routing::post;
+use axum::{Json, Router};
 use common::{Harness, ada, query, server};
 use sekisho_cli::config::{Config, Dirs, ServerUrl, Vars};
 use sekisho_cli::credentials::{Credential, MemoryStore, Store, StoreError, Tokens};
 use sekisho_cli::login::{self, DeviceCode, Method, SignInUi};
 use sekisho_cli::server::Server;
 use sekisho_cli::token::{self, Sources};
+use serde_json::json;
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use url::Url;
@@ -191,6 +193,83 @@ async fn the_device_flow_signs_in() {
     let config = Config::load(&dirs).unwrap();
     assert_eq!(config.server.as_deref(), Some(h.base.as_str()));
     assert_eq!(config.email.as_deref(), Some("ada@example.com"));
+}
+
+/// Past the server's limit a poll is answered 429 `slow_down`: the sign-in
+/// goes on, more slowly.
+#[tokio::test]
+async fn a_limited_poll_does_not_end_a_device_sign_in() {
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&polls);
+    let app = Router::new()
+        .route(
+            "/oauth/device_authorization",
+            post(|| async {
+                Json(
+                    json!({ "device_code": "d", "user_code": "BCDF-GHJK", "expires_in": 600,
+                    "interval": 1, "verification_uri": "http://127.0.0.1/oauth/device",
+                    "verification_uri_complete": "http://127.0.0.1/oauth/device?user_code=x" }),
+                )
+            }),
+        )
+        .route(
+            "/oauth/token",
+            post(move || async move {
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let retry = [(header::RETRY_AFTER, "1")];
+                    let body = Json(json!({ "error": "slow_down" }));
+                    return (StatusCode::TOO_MANY_REQUESTS, retry, body).into_response();
+                }
+                Json(
+                    json!({ "access_token": "a", "token_type": "Bearer", "expires_in": 3600,
+                    "refresh_token": "r" }),
+                )
+                .into_response()
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = Server::new(ServerUrl::parse(&url).unwrap()).unwrap();
+    let (ui, _shown) = shown();
+    let started = std::time::Instant::now();
+    let tokens = login::login_device(&server, ui.as_ref(), Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(tokens.access, "a");
+    assert_eq!(polls.load(Ordering::SeqCst), 2);
+    // 1 s before the first poll, then 5 s more than that.
+    assert!(started.elapsed() >= Duration::from_secs(7));
+}
+
+/// Past the server's limit a refresh is answered 429: the session stays.
+#[tokio::test]
+async fn a_limited_refresh_keeps_the_session() {
+    let app = Router::new().route(
+        "/oauth/token",
+        post(|| async {
+            let body = Json(json!({ "error": "temporarily_unavailable" }));
+            (StatusCode::TOO_MANY_REQUESTS, body)
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = Server::new(ServerUrl::parse(&url).unwrap()).unwrap();
+    let dirs = Dirs::at(tempfile::tempdir().unwrap().keep());
+    let store = MemoryStore::default();
+    let expired = Tokens {
+        access: "a".to_owned(),
+        access_expires_at: now() - time::Duration::minutes(1),
+        refresh: "r".to_owned(),
+    };
+    store.save(server.url().key(), &expired).unwrap();
+
+    let lock = dirs.refresh_lock();
+    token::current_with(&server, &store, &Sources::default(), &lock, &now)
+        .await
+        .unwrap_err();
+    assert_eq!(store.load(server.url().key()).unwrap(), Some(expired));
 }
 
 #[tokio::test]

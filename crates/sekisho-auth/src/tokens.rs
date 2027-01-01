@@ -30,6 +30,7 @@ use crate::clients::{
 use crate::consent::may_use;
 use crate::device;
 use crate::exchange;
+use crate::limits::too_many;
 use crate::oauth::{Params, s256};
 use crate::refusals::{
     ACCESS_REFUSED, AUTH_REFUSED, REFRESH_REFUSED, Refusals, known, session_credential, visitor,
@@ -240,19 +241,52 @@ pub(crate) async fn client_of(state: &AuthState, params: &Params) -> Result<Clie
     }
 }
 
-/// `POST /oauth/token`.
+/// Marks an error answer that is no failure of the client's.
+#[derive(Clone)]
+pub(crate) struct NotAFailure;
+
+/// `POST /oauth/token`. Only failures count against the address's limit
+/// (D404): not what worked, a device's wait, Sekisho's own trouble, or a
+/// client that hung up.
 pub(crate) async fn token(
     State(state): State<AuthState>,
     headers: HeaderMap,
     extensions: Extensions,
     body: Bytes,
 ) -> Response {
-    let params = match form(&headers, &body) {
-        Ok(params) => params,
-        Err(why) => return invalid_request(&why),
-    };
     let refusals = Refusals::new(&state, &headers, &extensions);
-    let client = match client_of(&state, &params).await {
+    let params = form(&headers, &body);
+    let limit = &state.mcp.limits.token_failure;
+    let held = match limit.hold(refusals.client_address(), state.now()) {
+        Ok(held) => held,
+        Err(seconds) => {
+            // A device stops at any other error (RFC 8628 section 3.5).
+            let polls = matches!(&params, Ok(p) if p.get("grant_type") == Some(DEVICE_CODE));
+            let error = if polls {
+                "slow_down"
+            } else {
+                "temporarily_unavailable"
+            };
+            let why = "too many failed requests from this address; try again later";
+            return too_many(error, why, seconds);
+        }
+    };
+    let answer = match params {
+        Ok(params) => answer(&state, &refusals, &params).await,
+        Err(why) => invalid_request(&why),
+    };
+    let status = answer.status();
+    if !status.is_success()
+        && !status.is_server_error()
+        && answer.extensions().get::<NotAFailure>().is_none()
+    {
+        held.keep();
+    }
+    answer
+}
+
+async fn answer(state: &AuthState, refusals: &Refusals<'_>, params: &Params) -> Response {
+    let client = match client_of(state, params).await {
         Ok(client) => client,
         Err(refusal) => {
             refusals.unknown_client(refusal.status()).await;
@@ -276,10 +310,10 @@ pub(crate) async fn token(
         return oauth_error(StatusCode::BAD_REQUEST, "unauthorized_client", None);
     }
     match grant_type {
-        AUTHORIZATION_CODE => redeem_code(&state, &refusals, client, &params).await,
-        DEVICE_CODE => device::redeem(&state, &refusals, client, &params).await,
-        TOKEN_EXCHANGE => exchange::redeem(&state, &refusals, &params).await,
-        _ => refresh(&state, &refusals, client, &params).await,
+        AUTHORIZATION_CODE => redeem_code(state, refusals, client, params).await,
+        DEVICE_CODE => device::redeem(state, refusals, client, params).await,
+        TOKEN_EXCHANGE => exchange::redeem(state, refusals, params).await,
+        _ => refresh(state, refusals, client, params).await,
     }
 }
 
