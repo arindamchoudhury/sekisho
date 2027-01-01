@@ -337,6 +337,12 @@ say that the second holds while the database connection works.
 
 ### The choice for the owner
 
+**Decided 2027-01-01 (D399, issue #84): C and a trimmed D.** The code showed
+that D is less cheap than this section says: Sekisho has no metrics or health
+endpoint (issues #92 and #91), and a cut-off replica can't send an alert,
+since alerts are queued in PostgreSQL. The metric and readiness wait; another
+replica sends the alert. The details are in the design, section 9.5.
+
 Today a replica that can't refresh keeps serving from its cache with no limit.
 
 | Option | For | Against |

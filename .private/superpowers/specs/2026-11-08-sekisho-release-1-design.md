@@ -1343,8 +1343,7 @@ migrations **(our call** on the libraries).
 
     There, a revoked session goes on until its access token expires (1 h by
     default), and a revoked key until its own expiry, or for ever if it has
-    none. Whether a replica should refuse these too after a while is open for
-    the owner.
+    none. D399 below decides what an install can do about it.
   - Only a direct connection to PostgreSQL is recommended: PgBouncer refuses
     the limits Sekisho sets as it connects, and a pooler in transaction mode
     brings no notifications.
@@ -1352,6 +1351,35 @@ migrations **(our call** on the libraries).
     check, and retries a failed refresh only at the next change or after
     5 min. Obot's storage library pings its listener after 60 s, River after
     5 s.
+- **A replica whose copy is too old can refuse (decided, 2027-01-01, D399,
+  issue #84; not built yet).** By default a replica that can't refresh its
+  copy of the keys, people and access keeps serving, as today. A setting, off
+  by default, makes it refuse with a 503 once the copy is older than a limit,
+  and the copy's age is shown in the log and by an alert. Consul, Envoy and
+  Entra also leave this choice to the install. **The details (our call):**
+  - The age counts from when the last successful read began, on a monotonic
+    clock.
+  - Each check reads the age itself, not the task that reloads, so a reload
+    task that died (issue #89) is covered too when the limit is set.
+  - Past the limit, new model, MCP and A2A requests, Sekisho's own MCP tools
+    and running streams all end with a 503, never the 401 or 403 of a
+    revocation. Without the streams the limit wouldn't be firm.
+  - The limit holds with `SEKISHO_HOOKS_FAIL_OPEN=authz` too: agentgateway
+    takes an explicit 503 as a refusal. Issue #85 has the same effect on the
+    budget check, so the two are settled together.
+  - At least 5 min; the docs suggest 15. One reload may take 5 min on a slow
+    database, and the tries that failed before it add to the age, so a short
+    limit would stop an install that still works.
+  - The log's warning at each failed reload says how old the copy is, with
+    or without the limit.
+  - The alert comes after plan 6's Task 15. Alerts are queued in PostgreSQL,
+    so a replica that is cut off can't send its own: another one sends it
+    when that replica's row in `replicas` is no longer renewed. It can't tell
+    a cut-off replica from a killed one, and says so. When no replica reaches
+    the database there is no alert, only the log.
+  - Left out: the age as a metric (issue #92), and readiness (issue #91). If
+    a replica without the database reported not ready, an outage could take
+    out every replica although the limit is off.
 - **Agents run as service accounts with keys of their own (decided,
   2026-11-15),** not on a person's key: section 9.14. This reverses the
   earlier call (same day) that environment keys owned by people were enough.
@@ -4939,6 +4967,10 @@ real install yet:
   too; a field that names none is refused. Its tokens may be charged at the
   wrong price until spend is changed (the owner, 2026-12-29; D393, section
   9.4).
+- A replica whose copy of the keys is too old can refuse with a 503: a
+  setting, off by default, with the copy's age in the log and an alert; the
+  metric and readiness wait (the owner, 2027-01-01; D399, section 9.5). Its
+  details are our call.
 
 **Our calls, open to change:**
 
