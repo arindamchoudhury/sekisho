@@ -53,8 +53,12 @@ curl -s -d client_id=sekisho-cli -d grant_type=refresh_token \
   -d refresh_token=REFRESH_TOKEN https://sekisho.example.com/oauth/token
 ```
 
-`/oauth/revoke` (RFC 7009) ends a session, given its refresh token or an
-access token.
+`/oauth/revoke` (RFC 7009) ends a session, given its refresh token, an
+access token or a [token for an agent](#a-token-for-an-agent) that came from
+it, and the `client_id` it was issued to, which is `sekisho-cli` for an
+agent's. Every token of that session stops working. A request without
+`client_id`, or with a token that is unknown, has expired or belongs to another
+client, is answered 200 too, and ends nothing.
 
 ### How long a session lasts
 

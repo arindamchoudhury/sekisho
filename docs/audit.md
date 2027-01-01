@@ -115,7 +115,8 @@ Why a sign-in failed (`auth.failed`):
 
 Why a session ended (`session.ended`):
 
-- `revoked`: its person signed out.
+- `revoked`: its person signed out, or one of its tokens was sent to
+  [`/oauth/revoke`](people-and-sign-in.md#tokens).
 - `disabled`, `offboarded`, `password_reset`, `connector_deleted`: an admin
   did that.
 - `idp_refused`: the identity provider no longer vouches for the person.

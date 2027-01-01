@@ -238,6 +238,10 @@ person as `act.sub`.
   environment's route. When [the session's time is
   up](people-and-sign-in.md#how-long-a-session-lasts), so is the token's: 401
   `token_expired`.
+- **It can be ended early.** If a token leaks, run `sekisho logout`, or send
+  the token to [`/oauth/revoke`](people-and-sign-in.md#tokens) with the client
+  `sekisho-cli`. Both end the person's session and every token that came from
+  it.
 - **Spend is the agent's.** The call is charged to the agent and counts against
   the agent's own [budgets](#budgets), whether they cover all environments or
   only this one, and the environment's; a person's budget doesn't see it. There

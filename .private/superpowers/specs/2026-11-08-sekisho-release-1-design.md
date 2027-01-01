@@ -3508,7 +3508,9 @@ principals.
     hour and never past the session, so no agent key lands on a laptop. Every
     request re-checks the session, Run, both parties' use of the environment
     and the agent's rules; only the model and MCP paths accept it, and a
-    linked agent refuses it because an agent holds no Call (D341). This
+    linked agent refuses it because an agent holds no Call (D341). Sent to
+    `/oauth/revoke`, it ends the person's session, as an access token does
+    (our call, 2027-01-01). This
     reverses RFC 8693's order for Obot's `act` (Obot: `sub` = user,
     `act` = agent): here the agent is the subject, because its access and
     spend are what apply.

@@ -391,6 +391,66 @@ async fn an_ended_session_or_a_disabled_person_exchanges_nothing_and_ends_the_to
     assert_eq!(again.json()["error"], "invalid_request");
 }
 
+/// Whoever finds their delegated token leaked can end it with the token alone
+/// (#74, RFC 7009).
+#[tokio::test]
+async fn revoking_a_delegated_token_ends_the_session_behind_it() {
+    let w = world().await;
+    let session: Uuid = w.t.claims(&w.cli.access).await.sid.parse().unwrap();
+    let reply = exchange(&w.t, &ask(&w.cli.access, "report-bot", "dev")).await;
+    let token = reply.json()["access_token"].as_str().unwrap().to_owned();
+    let revoke = async |token: &str, client: &str| {
+        let form = [("token", token), ("client_id", client)];
+        let out = w.t.post_form("/oauth/revoke", &form).await;
+        assert_eq!(out.status, StatusCode::OK, "{}", out.text());
+    };
+
+    // Another client's request, and a token whose signature doesn't hold, are
+    // answered alike and end nothing.
+    revoke(&token, "sekisho-claude-code").await;
+    let (signed, signature) = token.rsplit_once('.').unwrap();
+    let flipped = if signature.starts_with('A') { 'B' } else { 'A' };
+    revoke(&format!("{signed}.{flipped}{}", &signature[1..]), CLI).await;
+    assert!(matches!(
+        at_hooks(&w.t, &token).await,
+        Authenticated::Delegated { .. }
+    ));
+
+    revoke(&token, CLI).await;
+    assert!(matches!(
+        at_hooks(&w.t, &token).await,
+        Authenticated::Refused(Refusal::SessionEnded)
+    ));
+    // The session it came from has ended, its own tokens with it.
+    let again = exchange(&w.t, &ask(&w.cli.access, "report-bot", "dev")).await;
+    assert_refused(&again, "invalid_request");
+
+    // On the record it is the person's doing, not the agent's.
+    let ended = w.t.events("session.ended").await;
+    assert_eq!(ended.len(), 1, "{ended:#?}");
+    assert_eq!(ended[0].reason.as_deref(), Some("revoked"));
+    assert_eq!(ended[0].actor_kind, "person");
+    assert_eq!(ended[0].actor_id, Some(w.ada));
+    assert_eq!(
+        ended[0].credential_id.as_deref(),
+        Some(session.to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn an_expired_delegated_token_revokes_nothing() {
+    let w = world().await;
+    let reply = exchange(&w.t, &ask(&w.cli.access, "report-bot", "dev")).await;
+    let token = reply.json()["access_token"].as_str().unwrap().to_owned();
+    w.t.advance(Duration::hours(1));
+    let out =
+        w.t.post_form("/oauth/revoke", &[("token", &token), ("client_id", CLI)])
+            .await;
+    assert_eq!(out.status, StatusCode::OK, "{}", out.text());
+    assert!(w.t.events("session.ended").await.is_empty());
+    w.t.refreshed(&w.cli.refresh).await;
+}
+
 #[tokio::test]
 async fn a_delegated_token_is_recorded_without_the_token() {
     let w = world().await;

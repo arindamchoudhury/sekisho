@@ -11,6 +11,7 @@ use axum::extract::State;
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sekisho_core::audit::{Actor, AuditContext};
+use sekisho_core::delegated_token;
 use sekisho_core::routes::parse_mcp_resource;
 use sekisho_core::session_token::{
     AUDIENCE, SessionClaims, SigningKey, issue, looks_like_jwt, unverified_audience, verify,
@@ -529,9 +530,9 @@ async fn refused_refresh(
         .await;
 }
 
-/// `POST /oauth/revoke` (RFC 7009): a refresh token or an access token ends
-/// its session. Unknown tokens, and tokens of another client, are answered
-/// 200 too.
+/// `POST /oauth/revoke` (RFC 7009): a refresh token, an access token or a
+/// delegated token (D342) ends its session. Unknown tokens, and tokens of
+/// another client, are answered 200 too.
 pub(crate) async fn revoke(
     State(state): State<AuthState>,
     headers: HeaderMap,
@@ -565,8 +566,46 @@ pub(crate) async fn revoke(
     }
 }
 
-/// Ends the session of an access token Sekisho issued to `client`. A token
-/// that fails verification, or has expired, ends nothing.
+/// Whose session a token works in, and the client it was issued to.
+struct Issued {
+    client: String,
+    person: String,
+    session: String,
+}
+
+/// Reads a token that Sekisho signed and that hasn't expired: a delegated one,
+/// Sekisho's own, or one bound to an MCP endpoint of this install.
+fn issued_to(state: &AuthState, token: &str, now: OffsetDateTime) -> Option<Issued> {
+    let key = |kid: &str| state.cache.public_key(kid);
+    let issuer = state.issuer();
+    let gateway = state.cache.gateway_url();
+    if delegated_token::is_delegated(token) {
+        let claims = delegated_token::verify(token, key, &issuer, gateway, now, None).ok()?;
+        return Some(Issued {
+            // It names no client: only the CLI is ever issued one.
+            client: clients::CLI.to_owned(),
+            // `sub` is the agent; the session is the person's.
+            person: claims.act.sub,
+            session: claims.sid,
+        });
+    }
+    let resource =
+        unverified_audience(token).filter(|aud| parse_mcp_resource(gateway, aud).is_some());
+    let claims = match resource {
+        Some(resource) => verify_for_resource(token, key, &issuer, &resource, now),
+        None => verify(token, key, &issuer, now),
+    }
+    .ok()?;
+    Some(Issued {
+        client: claims.client_id,
+        person: claims.sub,
+        session: claims.sid,
+    })
+}
+
+/// Ends the session of an access token, or of a delegated one, that Sekisho
+/// issued to `client_id`. A token that fails verification, or has expired,
+/// ends nothing.
 async fn revoke_access(
     state: &AuthState,
     client_id: &str,
@@ -574,21 +613,16 @@ async fn revoke_access(
     ctx: &AuditContext,
 ) -> Result<(), StoreError> {
     let now = state.now();
-    let key = |kid: &str| state.cache.public_key(kid);
-    // Sekisho's own token, or one bound to an MCP endpoint of this install.
-    let resource = unverified_audience(token)
-        .filter(|aud| parse_mcp_resource(state.cache.gateway_url(), aud).is_some());
-    let verified = match resource {
-        Some(resource) => verify_for_resource(token, key, &state.issuer(), &resource, now),
-        None => verify(token, key, &state.issuer(), now),
-    };
-    let Ok(claims) = verified else {
+    let Some(issued) = issued_to(state, token, now) else {
         return Ok(());
     };
-    if claims.client_id != client_id {
+    if issued.client != client_id {
         return Ok(());
     }
-    let (Ok(session), Ok(user)) = (claims.sid.parse::<Uuid>(), claims.sub.parse::<Uuid>()) else {
+    let (Ok(session), Ok(user)) = (
+        issued.session.parse::<Uuid>(),
+        issued.person.parse::<Uuid>(),
+    ) else {
         return Ok(());
     };
     let ctx = AuditContext {
@@ -600,7 +634,7 @@ async fn revoke_access(
         .end_session(&session, "revoked", now, &ctx)
         .await?
     {
-        info!(%session, "a session was revoked by its access token");
+        info!(%session, "a session was revoked by one of its tokens");
     }
     Ok(())
 }

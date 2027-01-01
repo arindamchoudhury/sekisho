@@ -1786,3 +1786,5 @@ needed.
   one commit each; three reviewers and a judge found nothing Critical or
   Important in them, and the upheld Minors are fixed. #67: the daily check
   also takes the makers of active agent keys.
+  #74: a delegated token sent to `/oauth/revoke` ends the person's session
+  (our call).
