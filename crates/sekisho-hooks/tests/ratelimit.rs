@@ -24,6 +24,7 @@ use sekisho_store::{
     Budget, BudgetScope, EnvironmentSpec, NewBudget, NewModel, NewProvider, Store,
 };
 use sekisho_testkit::TestStore;
+use sekisho_testkit::keys::in_a_month;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::macros::datetime;
@@ -186,7 +187,7 @@ async fn rig_waiting(tally_wait: Duration) -> Rig {
             &env,
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await

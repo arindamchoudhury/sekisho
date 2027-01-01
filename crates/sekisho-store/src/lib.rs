@@ -17,6 +17,7 @@ mod error;
 mod gateway_config;
 mod groups;
 mod install;
+mod key_life;
 mod key_limits;
 mod keys;
 mod mcp;

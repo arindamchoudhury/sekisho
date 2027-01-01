@@ -18,6 +18,7 @@ use sekisho_store::{
     FoundEntry, NewBudget, NewSource, SignIn, SignInOutcome, Store, StoreError, SyncFound,
     SyncOutcome, SyncRecord, User,
 };
+use sekisho_testkit::keys::in_a_month;
 use time::OffsetDateTime;
 use tokio_stream::StreamExt;
 use uuid::Uuid;
@@ -424,7 +425,7 @@ async fn keys_need_an_owner_who_can_use_the_environment() {
         .unwrap();
     let data = env("data-team");
     let (key, _token) = store
-        .create_key(&data, ada.id, "ci", None, &AuditContext::system())
+        .create_key(&data, ada.id, "ci", in_a_month(), &AuditContext::system())
         .await
         .unwrap();
     assert_eq!(key.owner, ada.id);
@@ -436,12 +437,18 @@ async fn keys_need_an_owner_who_can_use_the_environment() {
     assert!(store.list_user_keys(&bob.id).await.unwrap().is_empty());
 
     let err = store
-        .create_key(&data, bob.id, "ci2", None, &AuditContext::system())
+        .create_key(&data, bob.id, "ci2", in_a_month(), &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["environment"]);
     let err = store
-        .create_key(&data, Uuid::nil(), "ci3", None, &AuditContext::system())
+        .create_key(
+            &data,
+            Uuid::nil(),
+            "ci3",
+            in_a_month(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["owner"]);
@@ -450,13 +457,19 @@ async fn keys_need_an_owner_who_can_use_the_environment() {
         .await
         .unwrap();
     let err = store
-        .create_key(&data, ada.id, "ci4", None, &AuditContext::system())
+        .create_key(&data, ada.id, "ci4", in_a_month(), &AuditContext::system())
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["environment"]);
     assert!(matches!(
         store
-            .create_key(&env("nowhere"), bob.id, "ci", None, &AuditContext::system())
+            .create_key(
+                &env("nowhere"),
+                bob.id,
+                "ci",
+                in_a_month(),
+                &AuditContext::system()
+            )
             .await,
         Err(StoreError::NotFound)
     ));
@@ -484,11 +497,17 @@ async fn a_key_is_invalid_while_its_owner_lacks_access() {
         .unwrap();
     let data = env("data-team");
     let (key, _) = store
-        .create_key(&data, ada.id, "ci", None, &AuditContext::system())
+        .create_key(&data, ada.id, "ci", in_a_month(), &AuditContext::system())
         .await
         .unwrap();
     let (paused, _) = store
-        .create_key(&data, ada.id, "paused", None, &AuditContext::system())
+        .create_key(
+            &data,
+            ada.id,
+            "paused",
+            in_a_month(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
@@ -632,7 +651,7 @@ async fn person_budgets_name_a_user() {
             &env("data-team"),
             ada.id,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -717,11 +736,17 @@ async fn offboarding_hands_over_revokes_and_ends() {
         .unwrap();
     let data = env("data-team");
     let (k1, _) = store
-        .create_key(&data, ada.id, "ci", None, &AuditContext::system())
+        .create_key(&data, ada.id, "ci", in_a_month(), &AuditContext::system())
         .await
         .unwrap();
     let (k2, _) = store
-        .create_key(&data, ada.id, "paused", None, &AuditContext::system())
+        .create_key(
+            &data,
+            ada.id,
+            "paused",
+            in_a_month(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     store
@@ -729,7 +754,7 @@ async fn offboarding_hands_over_revokes_and_ends() {
         .await
         .unwrap();
     let (k3, _) = store
-        .create_key(&data, bob.id, "bob", None, &AuditContext::system())
+        .create_key(&data, bob.id, "bob", in_a_month(), &AuditContext::system())
         .await
         .unwrap();
     let (s1, s2, s3) = (
@@ -824,7 +849,7 @@ async fn offboarding_refuses_a_bad_new_owner() {
             &env("data-team"),
             ada.id,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -1109,7 +1134,7 @@ async fn auth_snapshot_lists_people() {
             &env("data-team"),
             ada.id,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await

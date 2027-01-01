@@ -16,6 +16,7 @@ use sekisho_gateway::{HookTargets, RenderOptions};
 use sekisho_hooks::cache::AuthCache;
 use sekisho_server::app::{AppState, Settings, register_with_dex, service, start_publisher};
 use sekisho_server::catalog::CatalogSettings;
+use sekisho_testkit::keys::in_a_month_text;
 use sekisho_testkit::people::{person, session_token};
 use sekisho_testkit::proxy::Proxy;
 use sekisho_testkit::{FakeDex, TestStore};
@@ -484,7 +485,7 @@ impl TestApp {
             .admin(
                 "POST",
                 "/api/v1/me/keys",
-                Some(json!({ "environment": environment, "name": name })),
+                Some(json!({ "environment": environment, "name": name, "expires_at": in_a_month_text() })),
             )
             .await;
         assert_eq!(r.status, 201, "{}", r.text);

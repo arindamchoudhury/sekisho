@@ -19,6 +19,7 @@ use crate::agents::grants_by_agent;
 use crate::audit::change::{KeyRecord, Who, change_event, who};
 use crate::audit::record;
 use crate::error::{FieldError, bad_column, check, check_label, violates};
+use crate::key_life;
 use crate::key_limits::{self, LimitsSpec};
 use crate::mcp::{
     ConnectionKey, EnvAgent, EnvServer, QuarantinedTargets, agents_in, connected_keys_in,
@@ -419,8 +420,15 @@ impl Store {
         limits: &LimitsSpec,
         ctx: &AuditContext,
     ) -> Result<(EnvKey, String)> {
-        check(validate(name, expires_at))?;
+        let mut errors = validate(name, expires_at);
         let mut tx = self.pool.begin().await?;
+        let expires_at = key_life::end_of_new_key(&mut tx, expires_at)
+            .await?
+            .unwrap_or_else(|e| {
+                errors.push(e);
+                None
+            });
+        check(errors)?;
         // Users before environments: offboarding the owner waits for this
         // key, then revokes it.
         let known: Option<String> =

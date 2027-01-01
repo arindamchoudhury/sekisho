@@ -28,6 +28,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::{Client, StatusCode};
 use sekisho_hooks::tokens::count_text;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::time::{Instant, sleep};
 
 pub use sign_in::*;
@@ -210,6 +212,12 @@ pub async fn raw_status(method: &str, path: &str, token: &str, body: &Value) -> 
         .unwrap_or_else(|| panic!("no status line: {text}"))
 }
 
+/// A month from now, for a person's key: one with no end is refused (D405).
+pub fn in_a_month() -> String {
+    let at = OffsetDateTime::now_utc() + time::Duration::days(30);
+    at.format(&Rfc3339).expect("times format")
+}
+
 /// A fresh key of the admin's for `env`: (id, token). Keys are made by
 /// their owners; the admin is in [`GROUP`], which every test environment
 /// admits.
@@ -217,7 +225,7 @@ pub async fn new_key(env: &str) -> (String, String) {
     let (s, body) = admin(
         "POST",
         "/api/v1/me/keys",
-        Some(json!({ "environment": env, "name": unique("key") })),
+        Some(json!({ "environment": env, "name": unique("key"), "expires_at": in_a_month() })),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{body}");

@@ -11,6 +11,7 @@ use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
 use super::Context;
 use crate::output::{CliError, json as json_text, table, warn};
+use crate::server::CallError;
 
 /// The longest `--expires <days>d` takes: about 100 years.
 const MAX_DAYS: i64 = 36_500;
@@ -92,7 +93,7 @@ pub async fn keys_list(
     }
     if keys.is_empty() {
         return Ok(
-            "You have no keys. Make one with `sekisho keys create <env> --name <name>`.\n"
+            "You have no keys. Make one with `sekisho keys create <env> --name <name> --expires <days>d`.\n"
                 .to_owned(),
         );
     }
@@ -263,7 +264,18 @@ pub async fn keys_create_with(
     limits.add_to(&mut body)?;
     let created: Created = server
         .post_json("/api/v1/me/keys", &body, Some(&credential))
-        .await?;
+        .await
+        .map_err(|e| {
+            // An admin limits how long keys last (D405); the message says how
+            // long.
+            let about_end = matches!(&e, CallError::Api(a) if a.message.contains("expires_at:"));
+            let e = CliError::from(e);
+            if about_end {
+                e.with_hint("say when the key ends, with --expires <days>d, within that limit")
+            } else {
+                e
+            }
+        })?;
     warn(&format!(
         "key {} ({}) for {}: this is the only time its token is shown, and Sekisho keeps only a hash of it; store it somewhere safe",
         created.key.name, created.key.id, created.key.environment

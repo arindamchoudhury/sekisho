@@ -35,6 +35,7 @@ use sekisho_store::{
 };
 use sekisho_testkit::TestStore;
 use sekisho_testkit::audit::CallRow;
+use sekisho_testkit::keys::in_a_month;
 use sekisho_testkit::people::{person, rebound, session_token};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -1539,7 +1540,7 @@ async fn an_unrelated_change_ends_no_stream() {
     // Someone else's key, a new person, an environment nobody here uses.
     let ben = person(&w.store, "ben@example.com", &["eng"]).await;
     w.store
-        .create_key(&env(), ben, "other", None, &AuditContext::system())
+        .create_key(&env(), ben, "other", in_a_month(), &AuditContext::system())
         .await
         .unwrap();
     w.store

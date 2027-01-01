@@ -12,6 +12,7 @@ use sekisho_store::{
     Budget, BudgetScope, ChangeKind, Charged, EnvironmentSpec, FieldError, NewBudget, Store,
     StoreError,
 };
+use sekisho_testkit::keys::in_a_month;
 use time::OffsetDateTime;
 use time::macros::datetime;
 use tokio_stream::StreamExt;
@@ -90,7 +91,7 @@ async fn applicable_budgets_by_scope() {
             &data,
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -100,7 +101,7 @@ async fn applicable_budgets_by_scope() {
             &data,
             common::person(&store, "bob@example.com", &["eng"]).await,
             "ci-2",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -349,7 +350,7 @@ async fn budget_crud_validation_and_notifications() {
             &data,
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await

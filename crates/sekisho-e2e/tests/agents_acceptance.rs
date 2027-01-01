@@ -547,7 +547,8 @@ async fn s9_5_d337_a_limited_key_reaches_only_its_limits_and_empty_and_removed_r
     .await;
     assert_eq!(s, StatusCode::OK, "{body}");
     let key = async |limits: Value| -> String {
-        let mut body = json!({ "environment": env, "name": unique("key") });
+        let mut body =
+            json!({ "environment": env, "name": unique("key"), "expires_at": in_a_month() });
         if !limits.is_null() {
             body["limits"] = limits;
         }

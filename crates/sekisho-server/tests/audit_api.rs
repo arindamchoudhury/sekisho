@@ -11,6 +11,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::audit::*;
 use common::*;
 use sekisho_core::delegated_token::{DelegatedClaims, issue};
+use sekisho_testkit::keys::in_a_month_text;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
@@ -884,7 +885,9 @@ async fn a_person_sees_what_an_admin_did() {
             &token,
             "POST",
             "/api/v1/me/keys",
-            Some(json!({ "environment": "team", "name": "laptop" })),
+            Some(
+                json!({ "environment": "team", "name": "laptop", "expires_at": in_a_month_text() }),
+            ),
         )
         .await;
     assert_eq!(made.status, 201, "{}", made.text);

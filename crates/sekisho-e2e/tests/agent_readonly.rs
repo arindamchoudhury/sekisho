@@ -194,7 +194,7 @@ async fn world() -> World {
     let (s, person) = admin(
         "POST",
         "/api/v1/me/keys",
-        Some(json!({ "environment": env, "name": unique("me") })),
+        Some(json!({ "environment": env, "name": unique("me"), "expires_at": in_a_month() })),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{person}");

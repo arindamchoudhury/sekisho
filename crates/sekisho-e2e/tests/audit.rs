@@ -95,7 +95,7 @@ async fn an_admin_revoking_a_persons_key_is_recorded() {
     let address = format!("{}@example.com", unique("audited"));
     let (person, password) = invite(&admin_token().await, &address, &[GROUP]).await;
     let theirs = sign_in(&address, &password).await;
-    let body = json!({"environment": env, "name": "laptop"});
+    let body = json!({"environment": env, "name": "laptop", "expires_at": in_a_month()});
     let (status, made) = by(&theirs.access, "POST", "/api/v1/me/keys", Some(body)).await;
     assert_eq!(status, StatusCode::CREATED, "{made}");
     let (key, token) = (
@@ -303,7 +303,7 @@ async fn the_audit_is_read_and_exported() {
     let (ada, password) = invite(&admin_token().await, &address, &[GROUP]).await;
     let session = sign_in(&address, &password).await;
     let new_key = async |name: &str| {
-        let body = json!({ "environment": env, "name": name });
+        let body = json!({ "environment": env, "name": name, "expires_at": in_a_month() });
         let (status, made) = by(&session.access, "POST", "/api/v1/me/keys", Some(body)).await;
         assert_eq!(status, StatusCode::CREATED, "{made}");
         let text = |name: &str| made[name].as_str().unwrap().to_owned();
@@ -482,7 +482,7 @@ async fn someone_calls(env: &str) -> (String, String) {
     let address = format!("{}@example.com", unique("bob"));
     let (person, password) = invite(&admin_token().await, &address, &[GROUP]).await;
     let session = sign_in(&address, &password).await;
-    let body = json!({ "environment": env, "name": "laptop" });
+    let body = json!({ "environment": env, "name": "laptop", "expires_at": in_a_month() });
     let (status, made) = by(&session.access, "POST", "/api/v1/me/keys", Some(body)).await;
     assert_eq!(status, StatusCode::CREATED, "{made}");
     let token = made["token"].as_str().unwrap().to_owned();

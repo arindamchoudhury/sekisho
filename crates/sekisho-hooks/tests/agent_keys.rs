@@ -23,6 +23,7 @@ use sekisho_hooks::authz::{A2aAuthz, HooksState, McpAuthz, ROUTE_MODEL_HEADER, r
 use sekisho_hooks::cache::AuthCache;
 use sekisho_store::{BudgetScope, EnvironmentSpec, NewBudget, NewModel, NewProvider, Store};
 use sekisho_testkit::TestStore;
+use sekisho_testkit::keys::in_a_month;
 use sekisho_testkit::people::person;
 use sekisho_testkit::route_fields::ONLY_MODEL;
 use serde_json::Value;
@@ -843,7 +844,13 @@ async fn each_use_of_an_agent_key_is_logged() {
         .unwrap();
     let (_, person_token) = w
         .store
-        .create_key(&env("team"), w.ada, "mine", None, &AuditContext::system())
+        .create_key(
+            &env("team"),
+            w.ada,
+            "mine",
+            in_a_month(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.reload().await;

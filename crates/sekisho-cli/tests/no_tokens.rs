@@ -253,7 +253,7 @@ async fn no_tool_file_holds_a_token() {
     }
 
     // With SEKISHO_KEY.
-    let key = keys_create(&m.context(), "pay", "ci", None, false)
+    let key = keys_create(&m.context(), "pay", "ci", Some("30d"), false)
         .await
         .unwrap()
         .trim_end()

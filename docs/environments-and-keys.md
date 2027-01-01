@@ -391,10 +391,16 @@ environment's gateway routes and on the routes machines read for it: its
 environment: someone who leaves the environment's groups, is disabled or
 is offboarded can't use their keys any more.
 
+**For CI and other automation, use [a key an agent owns](#keys-an-agent-owns)
+instead.** It belongs to no person, never uses anyone's connected accounts,
+starts read-only and ends within 90 days, and its spend is the agent's. A
+person's key is for that person's own work on a machine where they can't sign
+in.
+
 People make their own keys, with the CLI:
 
 ```bash
-sekisho keys create data-team --name ci --expires 2027-03-01
+sekisho keys create data-team --name laptop --expires 90d
 ```
 
 or with the API:
@@ -402,7 +408,7 @@ or with the API:
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   https://sekisho.example.com/api/v1/me/keys \
-  -d '{"environment": "data-team", "name": "ci", "expires_at": "2027-03-01T00:00:00Z"}'
+  -d '{"environment": "data-team", "name": "laptop", "expires_at": "2027-03-01T00:00:00Z"}'
 ```
 
 `sekisho keys` also lists, suspends, resumes and revokes them
@@ -410,7 +416,9 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
 
 - `name` is up to 100 characters, without control characters, and unique
   in the environment.
-- `expires_at` is optional, and must be in the future.
+- `expires_at` must be in the future and within [the limit](#how-long-a-key-lasts),
+  365 days unless an admin sets another. It can be left out only when an
+  admin has lifted the limit.
 - `personal_connections` (`false` by default) lets the key use the accounts
   its owner connected to MCP servers. **Anyone who has such a key acts as
   its owner on those servers.** It can't be changed afterwards: make a new
@@ -442,16 +450,51 @@ cut about a second later: the tool keeps what it got and gets no more.
 It takes longer when a replica has [trouble reaching the
 database](running.md#when-the-database-doesnt-answer).
 
+### How long a key lasts
+
+A person's key ends within 365 days. Admins read and replace that limit with
+`GET` and `PUT /api/v1/key-settings`:
+
+```json
+{"max_life_days": 365}
+```
+
+It is a whole number of days from 1 to 365, or `null` for no limit. `null` has
+to be written out: a body without the field is refused with 400. A new key with
+no end, or one later than the limit, is refused with a 422 on `expires_at` that
+names the limit. An end up to 5 minutes past the limit becomes the limit, in
+case the caller's clock is ahead.
+
+**A new limit also holds for the keys there are.** When it is set or lowered, a
+person's key that would end later, or never, ends that many days from the
+change. Nothing stops at once: with a limit of 30 days, people have 30 days to
+make new keys. The answer says how many keys that was:
+
+```json
+{"max_life_days": 30, "keys_shortened": 12}
+```
+
+Raising or lifting the limit gives no key its old end back. A change is
+[recorded](audit.md#providers-environments-catalogs-and-settings) as
+`setting.changed`, with the same number.
+
+The upgrade to this version does the same with 365 days, so a key that had no
+end gets one a year after `sekisho migrate`. To find such keys before they
+end, read `expires_at` in the [admin key list](#keys-for-admins).
+
+An agent's keys have [a limit of their own](#keys-an-agent-owns), 90 days,
+which this setting doesn't change.
+
 ### Narrower keys
 
 A key can be limited to less than its environment gives: some of its models,
 some of its MCP servers and A2A agents, and some of a server's tools. Give
 `limits` when you make the key, with the CLI
-(`sekisho keys create data-team --name ci --models gpt-5 --servers mcp-servers/github/issues --tools mcp-servers/github/issues=read,list`,
+(`sekisho keys create data-team --name build-box --expires 90d --models gpt-5 --servers mcp-servers/github/issues --tools mcp-servers/github/issues=read,list`,
 [The CLI](cli.md#environment-keys)) or in the API body:
 
 ```json
-{"environment": "data-team", "name": "ci",
+{"environment": "data-team", "name": "build-box", "expires_at": "2027-03-01T00:00:00Z",
  "limits": {
    "models": ["gpt-5"],
    "entries": ["mcp-servers/github/issues", "a2a-agents/ops/weather"],
@@ -541,8 +584,8 @@ An agent (a service account, not a person) can own keys too, so a machine
 works without anyone's login. Each one records the person who made it, its
 `creator`, and the rules differ from a person's key:
 
-- It expires within 90 days of being made: `expires_at` is required, in
-  the future and at most 90 days away. Rotating a key makes a new one under
+- It expires within 90 days of being made: `expires_at` must be in
+  the future and at most 90 days away; left out, it is 90 days. Rotating a key makes a new one under
   the same limit and ends the old one within 24 hours, so a running job can
   switch over.
 - It never uses anyone's connected accounts: `personal_connections` is

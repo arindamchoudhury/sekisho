@@ -409,7 +409,7 @@ enum KeysCommand {
         #[arg(long)]
         name: String,
         /// When it stops working: days (30d), a date (2027-03-01) or an RFC
-        /// 3339 time.
+        /// 3339 time. Needed unless an admin lets keys last for ever.
         #[arg(long)]
         expires: Option<String>,
         /// Let the key use the accounts you connected. Anyone holding it

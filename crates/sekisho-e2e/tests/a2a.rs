@@ -277,7 +277,7 @@ async fn person() -> Person {
 impl Person {
     /// A key's ID and token for `env`.
     async fn key(&self, env: &str) -> (String, String) {
-        let body = json!({ "environment": env, "name": unique("key") });
+        let body = json!({ "environment": env, "name": unique("key"), "expires_at": in_a_month() });
         let (s, body) = by(&self.api, "POST", "/api/v1/me/keys", Some(body)).await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
         (
@@ -2015,7 +2015,7 @@ async fn a_leaked_mcp_token_opens_only_its_own_endpoint() {
         &cli,
         "POST",
         "/api/v1/me/keys",
-        Some(json!({ "environment": here.env, "name": unique("key") })),
+        Some(json!({ "environment": here.env, "name": unique("key"), "expires_at": in_a_month() })),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{key}");

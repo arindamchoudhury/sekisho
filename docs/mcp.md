@@ -363,11 +363,12 @@ signs you in with a device code and the bridge asks the run for tokens.
 
 ### In CI
 
-Set `SEKISHO_URL` and `SEKISHO_KEY`. The bridge sends the
-[environment key](environments-and-keys.md#environment-keys) as it is,
-and no file holds it. A key reaches its own environment's servers, and a
-key's [personal connections](environments-and-keys.md#environment-keys)
-only when it was made with them.
+Set `SEKISHO_URL` and `SEKISHO_KEY`, best [an agent's
+key](environments-and-keys.md#keys-an-agent-owns): it belongs to no person and
+starts read-only. The bridge sends the key as it is, and no file holds it. A key
+reaches its own environment's servers. Only a person's key can use [personal
+connections](environments-and-keys.md#environment-keys), and only when it was
+made with them.
 
 ### Its token
 

@@ -63,7 +63,7 @@ async fn own_key(access: &str, env: &str) -> (String, String) {
         access,
         "POST",
         "/api/v1/me/keys",
-        Some(json!({ "environment": env, "name": unique("key") })),
+        Some(json!({ "environment": env, "name": unique("key"), "expires_at": in_a_month() })),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{body}");

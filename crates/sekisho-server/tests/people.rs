@@ -12,6 +12,7 @@ use sekisho_core::audit::AuditContext;
 use sekisho_core::names::ConnectorId;
 use sekisho_server::app::start_session_ends;
 use sekisho_testkit::FakeDex;
+use sekisho_testkit::keys::in_a_month_text;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -314,7 +315,7 @@ async fn keys_are_created_by_their_owner() {
             &ada_token,
             "POST",
             "/api/v1/me/keys",
-            Some(json!({ "environment": "team-a", "name": "laptop" })),
+            Some(json!({ "environment": "team-a", "name": "laptop", "expires_at": in_a_month_text() })),
         )
         .await;
     assert_eq!(made.status, 201, "{}", made.text);
@@ -346,7 +347,7 @@ async fn keys_are_created_by_their_owner() {
                 &ada_token,
                 "POST",
                 "/api/v1/me/keys",
-                Some(json!({ "environment": environment, "name": "x" })),
+                Some(json!({ "environment": environment, "name": "x", "expires_at": in_a_month_text() })),
             )
             .await;
         assert_eq!(
@@ -585,7 +586,7 @@ async fn offboarding_needs_a_new_owner_when_the_person_owns_environments() {
             &ada_token,
             "POST",
             "/api/v1/me/keys",
-            Some(json!({ "environment": "team-a", "name": "laptop" })),
+            Some(json!({ "environment": "team-a", "name": "laptop", "expires_at": in_a_month_text() })),
         )
         .await;
     let offboard = format!("/api/v1/users/{ada}/offboard");

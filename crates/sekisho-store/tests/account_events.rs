@@ -19,6 +19,7 @@ use sekisho_store::{
     SyncFound, SyncOutcome, SyncRecord,
 };
 use sekisho_testkit::audit::{AuditRow, rows};
+use sekisho_testkit::keys::in_a_month;
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -838,7 +839,7 @@ async fn a_sessions_limit_leaves_keys_and_connected_accounts() {
     let account = connect(&store, &sb, env, ada).await;
     let dev = EnvName::parse("dev").unwrap();
     store
-        .create_key(&dev, ada, "ci", None, &system)
+        .create_key(&dev, ada, "ci", in_a_month(), &system)
         .await
         .unwrap();
     let t = now();

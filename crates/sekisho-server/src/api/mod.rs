@@ -30,6 +30,7 @@ mod environments;
 mod gateway;
 mod git_mode;
 mod groups;
+mod key_settings;
 mod keys;
 mod local_accounts;
 mod mcp_settings;
@@ -215,6 +216,10 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route("/api/v1/audit-keys/{id}/revoke", post(audit_keys::revoke))
         .route("/api/v1/signing-keys/rotate", post(signing_keys::rotate))
+        .route(
+            "/api/v1/key-settings",
+            get(key_settings::get).put(key_settings::put),
+        )
         .route(
             "/api/v1/sign-in-settings",
             get(sign_in_settings::get).put(sign_in_settings::put),

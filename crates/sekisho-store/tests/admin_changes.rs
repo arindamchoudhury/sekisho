@@ -36,6 +36,7 @@ use sekisho_store::{
 };
 use sekisho_testkit::TestStore;
 use sekisho_testkit::audit::{AuditRow, of, rows, rows_but_sessions};
+use sekisho_testkit::keys::in_a_month;
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -330,7 +331,7 @@ impl World {
 
     async fn key(&self, name: &str) -> sekisho_store::EnvKey {
         self.store
-            .create_key(&env(), self.ada, name, None, &self.adas)
+            .create_key(&env(), self.ada, name, in_a_month(), &self.adas)
             .await
             .unwrap()
             .0
@@ -4122,7 +4123,7 @@ async fn a_rolled_back_change_leaves_no_row() {
         .unwrap();
     let failed = w
         .store
-        .create_key(&env(), w.ada, "laptop", None, &w.adas)
+        .create_key(&env(), w.ada, "laptop", in_a_month(), &w.adas)
         .await;
     assert!(failed.is_err());
     assert!(w.store.list_keys(&env()).await.unwrap().is_empty());
@@ -4355,7 +4356,7 @@ async fn no_secret_reaches_an_admin_record() {
         .unwrap();
     let (_, key) = w
         .store
-        .create_key(&env(), w.ada, "laptop", None, &w.adas)
+        .create_key(&env(), w.ada, "laptop", in_a_month(), &w.adas)
         .await
         .unwrap();
     let expires = t + Duration::days(30);

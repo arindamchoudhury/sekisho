@@ -455,7 +455,7 @@ fn every_file(dir: &std::path::Path) -> Vec<(String, String)> {
 #[tokio::test]
 async fn with_a_key_every_tool_gets_the_bridge_and_nothing_holds_the_key() {
     let (h, _ada, m) = setup().await;
-    let key = keys_create(&m.context(), "dev", "ci", None, false)
+    let key = keys_create(&m.context(), "dev", "ci", Some("30d"), false)
         .await
         .unwrap()
         .trim_end()

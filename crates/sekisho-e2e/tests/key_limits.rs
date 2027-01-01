@@ -199,7 +199,7 @@ async fn environment(servers: Value) -> String {
 
 /// A key of the admin's for `env` with `limits`: the answer.
 async fn limited_key(env: &str, limits: Value) -> (StatusCode, Value) {
-    let mut body = json!({ "environment": env, "name": unique("key") });
+    let mut body = json!({ "environment": env, "name": unique("key"), "expires_at": in_a_month() });
     // `Null` is a key with no limits at all.
     if !limits.is_null() {
         body["limits"] = limits;

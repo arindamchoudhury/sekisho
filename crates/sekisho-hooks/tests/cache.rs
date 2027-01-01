@@ -9,6 +9,7 @@ use sekisho_core::keys::{EnvKeyId, hash_secret, parse_token};
 use sekisho_core::names::{AgentName, EnvName, ModelName, ProviderName};
 use sekisho_hooks::cache::{AuthCache, CachedKey};
 use sekisho_store::{EnvironmentSpec, NewModel, NewProvider, Store, StoreOptions};
+use sekisho_testkit::keys::in_a_month;
 use sekisho_testkit::proxy::{Proxy, waits_for};
 use time::OffsetDateTime;
 use tokio::time::{Instant, sleep};
@@ -57,7 +58,7 @@ async fn revocation_reaches_other_replica_within_one_second() {
             &env,
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -104,7 +105,7 @@ async fn load_reflects_the_store() {
             &data,
             sekisho_testkit::people::person(&store, "bob@example.com", &["eng"]).await,
             "old",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -159,7 +160,7 @@ async fn changes_reach_the_cache() {
             &ml,
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -200,7 +201,7 @@ async fn safety_net_catches_unannounced_changes() {
             &data,
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -226,7 +227,7 @@ async fn a_key(store: &Store) -> EnvKeyId {
     let data = env(store, "data-team").await;
     let alice = sekisho_testkit::people::person(store, "alice@example.com", &["eng"]).await;
     let (key, _) = store
-        .create_key(&data, alice, "ci", None, &AuditContext::system())
+        .create_key(&data, alice, "ci", in_a_month(), &AuditContext::system())
         .await
         .unwrap();
     key.id

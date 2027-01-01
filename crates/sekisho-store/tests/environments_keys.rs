@@ -22,6 +22,7 @@ use sekisho_store::{
     ChangeKind, EntryKey, EnvModel, EnvironmentSpec, FieldError, FoundEntry, NewModel, NewProvider,
     NewSource, ProviderOptions, Store, StoreError, SyncFound, SyncOutcome, SyncRecord,
 };
+use sekisho_testkit::keys::in_a_month;
 use time::OffsetDateTime;
 use tokio_stream::StreamExt;
 
@@ -371,7 +372,7 @@ async fn key_lifecycle() {
             &env,
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -438,7 +439,7 @@ async fn token_secret_not_stored() {
             &env,
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -480,7 +481,7 @@ async fn key_inputs_and_lookups() {
                 &unknown_env,
                 common::person(&store, "alice@example.com", &["eng"]).await,
                 "ci",
-                None,
+                in_a_month(),
                 &AuditContext::system()
             )
             .await,
@@ -510,7 +511,7 @@ async fn key_inputs_and_lookups() {
                     &env,
                     common::person(&store, "alice@example.com", &["eng"]).await,
                     "",
-                    None,
+                    in_a_month(),
                     &AuditContext::system()
                 )
                 .await
@@ -535,7 +536,7 @@ async fn key_inputs_and_lookups() {
             &env,
             common::person(&store, "bob@example.com", &["eng"]).await,
             "deploy",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -545,7 +546,7 @@ async fn key_inputs_and_lookups() {
             &env,
             common::person(&store, "carol@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -603,7 +604,7 @@ async fn delete_environment_cascades() {
             &env.spec.name,
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -613,7 +614,7 @@ async fn delete_environment_cascades() {
             &other,
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -686,7 +687,7 @@ async fn writes_notify_and_failures_do_not() {
             &env,
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -719,7 +720,7 @@ async fn writes_notify_and_failures_do_not() {
                 &env,
                 common::person(&store, "alice@example.com", &["eng"]).await,
                 "ci",
-                None,
+                in_a_month(),
                 &AuditContext::system()
             )
             .await
@@ -767,7 +768,7 @@ async fn auth_snapshot_has_every_key_and_environment() {
             &data,
             common::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -777,7 +778,7 @@ async fn auth_snapshot_has_every_key_and_environment() {
             &data,
             common::person(&store, "bob@example.com", &["eng"]).await,
             "old",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -2086,12 +2087,19 @@ async fn a_key_uses_personal_connections_only_when_asked_to() {
     let env = EnvName::parse("team").unwrap();
     let owner = common::person(&store, "ada@example.com", &["eng"]).await;
     let (plain, _) = store
-        .create_key(&env, owner, "plain", None, &AuditContext::system())
+        .create_key(&env, owner, "plain", in_a_month(), &AuditContext::system())
         .await
         .unwrap();
     assert!(!plain.personal_connections);
     let (personal, _) = store
-        .create_key_with(&env, owner, "mine", None, true, &AuditContext::system())
+        .create_key_with(
+            &env,
+            owner,
+            "mine",
+            in_a_month(),
+            true,
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert!(personal.personal_connections);

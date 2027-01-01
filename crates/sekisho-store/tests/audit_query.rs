@@ -20,6 +20,7 @@ use sekisho_store::audit::query::{
 use sekisho_store::audit::{self, AuditWriter, WriterOptions};
 use sekisho_store::model_calls::{ModelCall, PartSpend, PricedBy, Tokens};
 use sekisho_store::{BudgetScope, EnvironmentSpec, NewBudget, Store, StoreOptions};
+use sekisho_testkit::keys::in_a_month;
 use serde_json::json;
 use sqlx::Row;
 use time::OffsetDateTime;
@@ -741,11 +742,11 @@ async fn the_key_filter_finds_a_keys_whole_history() {
     store.upsert_environment(spec, ada, &ctx).await.unwrap();
 
     let (mine, _) = store
-        .create_key(&team, ada, "mine", None, &ctx)
+        .create_key(&team, ada, "mine", in_a_month(), &ctx)
         .await
         .unwrap();
     let (another, _) = store
-        .create_key(&team, ada, "another", None, &ctx)
+        .create_key(&team, ada, "another", in_a_month(), &ctx)
         .await
         .unwrap();
     let expires = now() + time::Duration::days(30);

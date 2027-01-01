@@ -20,6 +20,7 @@ use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::subject_token::{self, Subject, SubjectCredential};
 use sekisho_store::{EntryKey, GatewaySecrets};
+use sekisho_testkit::keys::in_a_month;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tower::ServiceExt;
@@ -181,7 +182,14 @@ async fn only_the_gateway_may_ask_and_only_with_a_subject_token() {
     // upstream token out with one.
     let (_, key) =
         x.w.store
-            .create_key_with(&env(), x.w.user, "ci", None, true, &AuditContext::system())
+            .create_key_with(
+                &env(),
+                x.w.user,
+                "ci",
+                in_a_month(),
+                true,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     for subject in [key.as_str(), "eyJhbGciOiJub25lIn0.e30.", ""] {
@@ -276,7 +284,7 @@ async fn the_credential_is_checked_again() {
                 &env(),
                 x.w.user,
                 "plain",
-                None,
+                in_a_month(),
                 false,
                 &AuditContext::system(),
             )
@@ -292,7 +300,14 @@ async fn the_credential_is_checked_again() {
         .await;
     let (allowed, _) =
         x.w.store
-            .create_key_with(&env(), x.w.user, "own", None, true, &AuditContext::system())
+            .create_key_with(
+                &env(),
+                x.w.user,
+                "own",
+                in_a_month(),
+                true,
+                &AuditContext::system(),
+            )
             .await
             .unwrap();
     let subject = by_key(&allowed.id);

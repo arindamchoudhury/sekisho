@@ -13,6 +13,7 @@ use sekisho_store::{
     AuthFlow, ChangeKind, ConsentAbout, DevicePoll, DexTokenSeen, EnvironmentSpec, NewAuthRequest,
     NewCode, NewConsent, RefreshCheck, Store, StoreOptions,
 };
+use sekisho_testkit::keys::in_a_month;
 use time::{Duration, OffsetDateTime};
 use tokio_stream::StreamExt;
 use uuid::Uuid;
@@ -1571,7 +1572,7 @@ async fn idp_checks_are_claimed_once_a_day() {
             let id = person(store, &email).await;
             if key {
                 store
-                    .create_key(&data, id, &email, None, &AuditContext::system())
+                    .create_key(&data, id, &email, in_a_month(), &AuditContext::system())
                     .await
                     .unwrap();
             }

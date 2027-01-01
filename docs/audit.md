@@ -263,7 +263,7 @@ account is recorded each time, and so is
 | `git_mode.applied` | Git mode applies a commit. `before` and `after` are the commits | How many files were applied and refused, how many environments are no longer in Git, and the names of the last two |
 | `registry_credential.created`, `registry_credential.updated`, `registry_credential.deleted` | A [container registry's credential](catalogs.md#registry-credentials) is set or deleted | `secret_replaced` when it was set |
 | `package_registry.created`, `package_registry.updated`, `package_registry.deleted` | The [npm or the Python registry](catalogs.md#package-registries) that machines use is set, changed or taken away; one record for each of the two | |
-| `setting.changed` | [How long sessions last](people-and-sign-in.md#how-long-a-session-lasts) changes. The target's name is `session_lifetime_hours` | |
+| `setting.changed` | [How long sessions last](people-and-sign-in.md#how-long-a-session-lasts) changes, or [how long people's keys last](environments-and-keys.md#how-long-a-key-lasts). The target's name is `session_lifetime_hours` or `key_max_life_days` | For keys, `keys_shortened`: how many end sooner because of it. Those keys get no record of their own |
 | `audit.log_level_changed` | An admin sets [how much `serve` logs](running.md#logs), or goes back to `SEKISHO_LOG`. The level is `null` where none is set | |
 | `audit.retention_changed` | An admin changes [how long records are kept](#how-long-records-are-kept) | |
 | `audit.legal_hold_changed` | An admin turns the [legal hold](#legal-hold) on or off, or gives another reason. The states hold whether it is on, its reason and since when, so when it is turned off, `before` has the reason it had | |

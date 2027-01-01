@@ -784,6 +784,12 @@ pub struct SignInSettingsRecord {
     pub session_lifetime_hours: i64,
 }
 
+/// The most days a person's key may last; null for no limit.
+#[derive(Clone, Debug, Serialize)]
+pub struct KeyLifeRecord {
+    pub max_life_days: Option<i64>,
+}
+
 /// The log level an admin set; null when none is stored.
 #[derive(Clone, Debug, Serialize)]
 pub struct LogLevelRecord {

@@ -18,6 +18,7 @@ use sekisho_core::secret_box::SecretBox;
 use sekisho_core::session_token::{PublicKey, SessionClaims, verify};
 use sekisho_hooks::cache::AuthCache;
 use sekisho_store::{EnvKey, EnvironmentSpec};
+use sekisho_testkit::keys::in_a_month;
 use sekisho_testkit::{FakeDex, TestStore};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -537,7 +538,13 @@ impl T {
             .spec
             .name;
         self.store
-            .create_key(&name, owner, "laptop", None, &AuditContext::system())
+            .create_key(
+                &name,
+                owner,
+                "laptop",
+                in_a_month(),
+                &AuditContext::system(),
+            )
             .await
             .unwrap()
             .0

@@ -17,6 +17,7 @@ pub mod eventstream;
 pub mod fake_dex;
 pub mod git_http;
 pub mod github;
+pub mod keys;
 pub mod leftovers;
 pub mod mcp_server;
 pub mod otlp;

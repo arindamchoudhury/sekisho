@@ -10,6 +10,7 @@ use sekisho_core::keys::KeyState;
 use sekisho_core::names::{AgentName, EnvName, GroupName};
 use sekisho_store::{AgentCover, EnvKey, EnvironmentSpec, Store};
 use sekisho_testkit::audit::of;
+use sekisho_testkit::keys::in_a_month;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -88,7 +89,7 @@ async fn offboarding_revokes_the_agent_keys_the_person_made() {
     let theirs_2 = make_key(&store, beta, &team, ada, "b-1").await;
     let bobs = make_key(&store, alpha, &team, bob, "a-bob").await;
     let (own, _) = store
-        .create_key(&team, ada, "mine", None, &AuditContext::system())
+        .create_key(&team, ada, "mine", in_a_month(), &AuditContext::system())
         .await
         .unwrap();
 

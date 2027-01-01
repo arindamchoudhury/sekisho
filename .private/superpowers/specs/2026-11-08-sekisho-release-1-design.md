@@ -1351,7 +1351,8 @@ migrations **(our call** on the libraries).
 - **People** use their session token through the CLI's credential helper
   (`sekisho token`). The token is never written into coding-tool config files.
 - **Environment keys** are created by a user for one environment they can
-  access. Each key has a name, an optional expiry and an optional budget.
+  access. Each key has a name, an expiry (D405, below) and an optional
+  budget.
   Keys can be suspended, resumed and revoked. The secret is shown once and
   stored hashed. Tokens look like `sek_<id>_<secret>` **(decided)**; `sk_` was
   avoided because OpenAI and Stripe keys already use `sk-` and `sk_`. The effective state is one of active, suspended, expired,
@@ -1380,6 +1381,25 @@ migrations **(our call** on the libraries).
     the key does and can't be changed later. Other keys still reach
     servers that need no personal sign-in, and agents. In ACH, keys
     always act as their owner; in Obot, only on servers the key lists.
+- **How long a person's key lasts (decided, 2027-01-01, D405, D406, issue
+  #69).** Research, with sources: `.private/research/key-life-and-last-use.md`.
+  - **The limit (D405):** 365 days unless an admin sets another, from 1 to
+    365, or no limit, which must be chosen. A new key with no end or a later
+    one is refused, naming the limit. An agent's key keeps its own 90 days.
+    GitHub's fine-grained tokens have 366 days by default and GitLab's
+    limit is 365; Sekisho's audit keys stop at 365 too (D383).
+  - **Keys that exist (D406):** when the limit is set or lowered, a key that
+    ends later, or never, ends that many days from the change, and the
+    answer and the record say how many were shortened. The upgrade does the
+    same with 365 days. Nothing stops at once. Raising or lifting the limit
+    gives no end back. If old keys kept their end, as at Azure DevOps, the
+    forgotten key that #69 is about would work for ever; GitLab revokes such
+    tokens after 3 hours. No vendor was found that does exactly this.
+  - **How (our calls):** an end up to 5 minutes past the limit becomes the
+    limit, since the caller's clock may be ahead. Making a key and changing
+    the limit wait for each other, so no key slips past a new limit.
+  - ACH (`9f72ecb`) and Obot (`ad06e3400`) have no such limit, and their
+    keys don't expire unless asked to.
 - **Every request** goes through Sekisho's `extAuthz`. It checks the session or
   key, environment access and the budget pre-check, from an in-memory cache
   kept current through PostgreSQL notifications. Each route names its
@@ -3063,8 +3083,8 @@ migrations **(our call** on the libraries).
   changed. Each adapter already knows its tool's files, so this reuses them.
   Finding these across a company, and blocking them, waits for the release 4
   device agent.
-- CI and containers use `SEKISHO_URL` and `SEKISHO_KEY` (an environment key)
-  with no config file.
+- CI and containers use `SEKISHO_URL` and `SEKISHO_KEY` (an environment key,
+  best an agent's) with no config file.
 
 ### 9.11 Audit
 
@@ -3435,7 +3455,8 @@ migrations **(our call** on the libraries).
   - audit, with export and, when traces are on, a request's trace
     (D361, D349), and the audit keys (D383); who is an auditor is set with
     the users (D382);
-  - settings (sign-in methods and the session lifetime, Git mode,
+  - settings (sign-in methods and the session lifetime, how long people's
+    keys last (D405), Git mode,
     gateway, alert webhooks with their delivery log, test and
     redeliver, the log level, retention and legal hold; D351, D353,
     D354, D362).
@@ -5097,6 +5118,9 @@ real install yet:
 - How many device codes, failures at the token endpoint and wrong user codes
   one address gets (the owner, 2027-01-01; D404, section 9.1, issue #63).
   How they are counted and answered is our call.
+- How long a person's key lasts: 365 days unless an admin sets 1 to 365 or no
+  limit, and existing keys are shortened to the limit, counted from the
+  change (the owner, 2027-01-01; D405, D406, section 9.5, issue #69).
 
 **Our calls, open to change:**
 

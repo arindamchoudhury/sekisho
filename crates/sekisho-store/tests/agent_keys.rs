@@ -13,6 +13,7 @@ use sekisho_core::secret_box::SecretBox;
 use sekisho_store::{Agent, ChangeKind, EnvironmentSpec, FieldError, Store, StoreError};
 use sekisho_testkit::TestStore;
 use sekisho_testkit::audit::{of, rows};
+use sekisho_testkit::keys::in_a_month;
 use time::{Duration, OffsetDateTime};
 use tokio_stream::StreamExt;
 use uuid::Uuid;
@@ -205,10 +206,16 @@ async fn an_agent_key_expires_within_90_days() {
         "personal connections"
     );
     assert!(insert(Some(30), false).await.is_ok());
-    // A person's key is as before: no expiry needed.
+    // A person's key has no creator.
     let (plain, _) = w
         .store
-        .create_key(&w.team, w.ada, "mine", None, &AuditContext::system())
+        .create_key(
+            &w.team,
+            w.ada,
+            "mine",
+            in_a_month(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     assert_eq!(plain.creator, None);
@@ -532,7 +539,13 @@ async fn only_an_agents_key_that_works_can_be_rotated_by_someone_who_can_use_it(
     // A person's own key isn't an agent key; one that doesn't exist isn't a key.
     let (mine, _) = w
         .store
-        .create_key(&w.team, w.ada, "mine", None, &AuditContext::system())
+        .create_key(
+            &w.team,
+            w.ada,
+            "mine",
+            in_a_month(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let err = w
@@ -684,7 +697,13 @@ async fn making_rotating_and_revoking_agent_keys_are_announced_and_recorded() {
     // A person's own key is not an agent's: its records are of its own events.
     let (mine, _) = w
         .store
-        .create_key(&w.team, w.ada, "mine", None, &AuditContext::system())
+        .create_key(
+            &w.team,
+            w.ada,
+            "mine",
+            in_a_month(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     w.store

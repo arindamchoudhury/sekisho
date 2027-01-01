@@ -28,6 +28,7 @@ use sekisho_store::{
 };
 use sekisho_testkit::TestStore;
 use sekisho_testkit::audit::{AuditRow, rows_but_changes};
+use sekisho_testkit::keys::in_a_month;
 use sekisho_testkit::people::{person, session_token};
 use sekisho_testkit::route_fields::{ONLY_MODEL, encoded};
 use serde_json::{Value, json};
@@ -128,7 +129,13 @@ async fn rig() -> Rig {
         .await
         .unwrap();
     let (key, token) = store
-        .create_key(&env("team"), alice, "ci", None, &AuditContext::system())
+        .create_key(
+            &env("team"),
+            alice,
+            "ci",
+            in_a_month(),
+            &AuditContext::system(),
+        )
         .await
         .unwrap();
     let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
@@ -481,7 +488,7 @@ async fn a_model_outside_the_keys_limits_is_recorded() {
             &env("team"),
             rig.alice,
             "narrow",
-            None,
+            in_a_month(),
             false,
             &limits,
             &AuditContext::system(),
@@ -639,7 +646,7 @@ async fn an_expired_a_suspended_and_an_invalid_key_are_recorded() {
             &env("team"),
             rig.alice,
             "old",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -655,7 +662,7 @@ async fn an_expired_a_suspended_and_an_invalid_key_are_recorded() {
             &env("team"),
             rig.alice,
             "paused",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await

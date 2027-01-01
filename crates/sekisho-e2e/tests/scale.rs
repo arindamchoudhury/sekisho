@@ -121,7 +121,8 @@ impl World {
     /// The person's key for `env`, which uses their connections.
     async fn key(&self, env: &str) -> String {
         let body = json!({
-            "environment": env, "name": unique("key"), "personal_connections": true
+            "environment": env, "name": unique("key"), "personal_connections": true,
+            "expires_at": in_a_month()
         });
         let (s, body) = by(&self.api, "POST", "/api/v1/me/keys", Some(body)).await;
         assert_eq!(s, StatusCode::CREATED, "{body}");

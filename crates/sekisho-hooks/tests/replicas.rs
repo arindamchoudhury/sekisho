@@ -35,6 +35,7 @@ use sekisho_store::{
     Budget, BudgetScope, EnvironmentSpec, NewBudget, NewModel, NewProvider, Store,
 };
 use sekisho_testkit::TestStore;
+use sekisho_testkit::keys::in_a_month;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
@@ -190,7 +191,7 @@ async fn rig_waiting(tally_wait: Duration) -> Rig {
         .unwrap();
     let alice = sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await;
     let (key, token) = store
-        .create_key(&env, alice, "ci", None, &AuditContext::system())
+        .create_key(&env, alice, "ci", in_a_month(), &AuditContext::system())
         .await
         .unwrap();
     let budget = store

@@ -144,7 +144,7 @@ async fn person(prefix: &str) -> Person {
 
 impl Person {
     async fn key(&self, env: &str) -> (String, String) {
-        let body = json!({ "environment": env, "name": unique("key") });
+        let body = json!({ "environment": env, "name": unique("key"), "expires_at": in_a_month() });
         let (s, body) = by(&self.api, "POST", "/api/v1/me/keys", Some(body)).await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
         (

@@ -12,6 +12,7 @@ use sekisho_core::keys::{KeyState, hash_secret, verify_secret};
 use sekisho_core::names::EnvName;
 use sekisho_store::{AuditKey, EnvironmentSpec, Store, StoreError, StoreOptions, audit};
 use sekisho_testkit::audit::{of, rows};
+use sekisho_testkit::keys::in_a_month;
 use sekisho_testkit::people;
 use serde_json::json;
 use time::format_description::well_known::Rfc3339;
@@ -325,7 +326,7 @@ async fn offboarding_and_a_new_audit_key_never_miss_each_other() {
         .unwrap();
     people::person(&store, "ada@example.com", &["eng"]).await;
     let (hers, _) = store
-        .create_key(&env, ada, "laptop", None, &ctx)
+        .create_key(&env, ada, "laptop", in_a_month(), &ctx)
         .await
         .unwrap();
     let mut held = store.pool().begin().await.unwrap();

@@ -231,7 +231,7 @@ async fn a_key_is_shown_once_and_never_stored() {
     environments(&h, ada).await;
     let before = h.store.list_user_keys(&ada).await.unwrap().len();
 
-    let printed = keys_create(&signed.context(), "pay", "ci", None, false)
+    let printed = keys_create(&signed.context(), "pay", "ci", Some("30d"), false)
         .await
         .unwrap();
     let token = printed.trim_end_matches('\n');
@@ -289,10 +289,10 @@ async fn a_key_is_shown_once_and_never_stored() {
     assert_eq!(e.exit, Exit::Error, "{e:?}");
 
     // An environment I can't use, and one that doesn't exist: the same refusal.
-    let hr = keys_create(&signed.context(), "hr", "ci", None, false)
+    let hr = keys_create(&signed.context(), "hr", "ci", Some("30d"), false)
         .await
         .unwrap_err();
-    let nope = keys_create(&signed.context(), "nope", "ci", None, false)
+    let nope = keys_create(&signed.context(), "nope", "ci", Some("30d"), false)
         .await
         .unwrap_err();
     assert_eq!(
@@ -306,15 +306,15 @@ async fn a_key_name_must_be_unique() {
     let h = server().await;
     let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
     environments(&h, ada).await;
-    keys_create(&signed.context(), "pay", "laptop", None, false)
+    keys_create(&signed.context(), "pay", "laptop", Some("30d"), false)
         .await
         .unwrap();
-    let again = keys_create(&signed.context(), "pay", "laptop", None, false)
+    let again = keys_create(&signed.context(), "pay", "laptop", Some("30d"), false)
         .await
         .unwrap_err();
     assert!(again.message.contains("laptop"), "{again:?}");
     // The same name in another environment is another key.
-    keys_create(&signed.context(), "ops", "laptop", None, false)
+    keys_create(&signed.context(), "ops", "laptop", Some("30d"), false)
         .await
         .unwrap();
     let listed = keys_list(&signed.context(), Some("ops"), true)
@@ -367,6 +367,10 @@ async fn expiry_accepts_days_or_a_date() {
     let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
     environments(&h, ada).await;
     let ctx = signed.context();
+    h.store
+        .set_max_key_life_days(None, ctx.now, &AuditContext::system())
+        .await
+        .unwrap();
 
     keys_create(&ctx, "pay", "month", Some("30d"), false)
         .await
@@ -423,15 +427,49 @@ async fn expiry_accepts_days_or_a_date() {
     assert!(!names.contains(&"bad".to_owned()), "{names:?}");
 }
 
+/// An admin limits how long keys last (D405): the refusal says the limit and
+/// which flag to use.
+#[tokio::test]
+async fn a_key_with_no_end_or_one_too_late_is_refused_with_the_flag_to_use() {
+    let h = server().await;
+    let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
+    environments(&h, ada).await;
+    for expires in [None, Some("366d")] {
+        let e = keys_create(&signed.context(), "pay", "ci", expires, false)
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("365 days"), "{expires:?}: {e:?}");
+        let hint = e.hint.as_deref().unwrap_or_default();
+        assert!(hint.contains("--expires"), "{expires:?}: {e:?}");
+        // The limit may be shorter than any number the hint could name.
+        assert!(!hint.contains("30d"), "{expires:?}: {e:?}");
+    }
+    // Any other refusal keeps its own words.
+    let e = keys_create(&signed.context(), "nope", "ci", Some("30d"), false)
+        .await
+        .unwrap_err();
+    assert_eq!(e.hint, None, "{e:?}");
+    let none = keys_list(&signed.context(), None, false).await.unwrap();
+    assert!(none.contains("--expires"), "{none}");
+    // With no limit, `--expires` can be left out.
+    h.store
+        .set_max_key_life_days(None, OffsetDateTime::now_utc(), &AuditContext::system())
+        .await
+        .unwrap();
+    keys_create(&signed.context(), "pay", "ci", None, false)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_key_made_with_personal_connections_says_so() {
     let h = server().await;
     let (ada, signed) = sign_in(&h, "ada@example.com", &["eng"]).await;
     environments(&h, ada).await;
-    keys_create(&signed.context(), "pay", "plain", None, false)
+    keys_create(&signed.context(), "pay", "plain", Some("30d"), false)
         .await
         .unwrap();
-    keys_create(&signed.context(), "pay", "mine", None, true)
+    keys_create(&signed.context(), "pay", "mine", Some("30d"), true)
         .await
         .unwrap();
     let listed: Value =
@@ -456,7 +494,7 @@ async fn a_key_asked_to_be_narrower_is_made_with_those_limits() {
     // No flags is no limit.
     let flags = LimitFlags::default();
     assert_eq!(flags.to_json().unwrap(), None);
-    keys_create_with(&ctx, "pay", "open", None, false, &flags)
+    keys_create_with(&ctx, "pay", "open", Some("30d"), false, &flags)
         .await
         .unwrap();
     // `--models` names models the environment lists.
@@ -468,7 +506,7 @@ async fn a_key_asked_to_be_narrower_is_made_with_those_limits() {
         narrow.to_json().unwrap(),
         Some(json!({"models": ["mock-model"]}))
     );
-    keys_create_with(&ctx, "pay", "narrow", None, false, &narrow)
+    keys_create_with(&ctx, "pay", "narrow", Some("30d"), false, &narrow)
         .await
         .unwrap();
     let listed: Value = serde_json::from_str(&keys_list(&ctx, None, true).await.unwrap()).unwrap();
@@ -487,7 +525,7 @@ async fn a_key_asked_to_be_narrower_is_made_with_those_limits() {
         models: Some(vec!["gpt-9".into()]),
         ..Default::default()
     };
-    let e = keys_create_with(&ctx, "pay", "wrong", None, false, &wrong)
+    let e = keys_create_with(&ctx, "pay", "wrong", Some("30d"), false, &wrong)
         .await
         .unwrap_err();
     assert!(format!("{e:?}").contains("limits.models[0]"), "{e:?}");
@@ -504,7 +542,7 @@ async fn a_key_asked_to_be_narrower_is_made_with_those_limits() {
         nothing.to_json().unwrap(),
         Some(json!({"models": [], "entries": []}))
     );
-    keys_create_with(&ctx, "pay", "nothing", None, false, &nothing)
+    keys_create_with(&ctx, "pay", "nothing", Some("30d"), false, &nothing)
         .await
         .unwrap();
     let listed: Value = serde_json::from_str(&keys_list(&ctx, None, true).await.unwrap()).unwrap();

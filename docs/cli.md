@@ -88,7 +88,8 @@ with a key, or a Windows service or scheduled task that doesn't store your
 password (Credential Manager needs your password to open), or a Linux
 machine with neither Secret Service nor keyutils. There `login` says so
 and stops before signing in, since it couldn't keep the session. Use
-`SEKISHO_URL` with `SEKISHO_KEY` instead.
+`SEKISHO_URL` with `SEKISHO_KEY` instead: [an agent's key](#agents) for a job
+or a service, or [a key of your own](#environment-keys) for your own work there.
 
 WSL runs the Linux build, so a WSL distribution keeps its own sign-in, in
 Secret Service or keyutils, apart from Windows' Credential Manager. Sign in
@@ -1146,23 +1147,29 @@ jobs:
           SEKISHO_KEY: ${{ secrets.SEKISHO_KEY }}
 ```
 
-`SEKISHO_KEY` is an [environment key](#environment-keys); leave out
+`SEKISHO_KEY` is an environment key, best [an agent's](#agents); leave out
 `--server` and the two variables to check offline only.
 
 ## Environment keys
 
-A key lets a machine that can't sign in, such as a CI job, use one
-environment ([Environment keys](environments-and-keys.md#environment-keys)).
+A key lets a machine where you can't sign in use one environment as you
+([Environment keys](environments-and-keys.md#environment-keys)). For a CI job,
+make [an agent's key](#agents) instead
+(`sekisho agents keys create <agent> <env> --name ci`): it belongs to no
+person and starts read-only.
 
 ```bash
-sekisho keys create data-team --name ci --expires 90d
+sekisho keys create data-team --name build-box --expires 90d
 ```
 
 prints the key's token on stdout, alone, and warns on stderr that this is
 the only time it is shown: Sekisho keeps only a hash of it, and the CLI
-keeps it nowhere. `--expires` takes a number of days (`30d`, up to 36,500),
-a date (`2027-03-01`, midnight UTC) or an RFC 3339 time, in the future;
-without it the key doesn't expire. A name is unique in its environment,
+keeps it nowhere. `--expires` takes a number of days (`30d`, at most
+36,500), a date (`2027-03-01`, midnight UTC) or an RFC 3339 time, in the future and within
+[the limit](environments-and-keys.md#how-long-a-key-lasts), 365 days unless an
+admin sets another. Left out, or later than that, the command stops (exit 1)
+and the error names the limit; only when an admin has lifted it can you leave
+`--expires` out, and the key then doesn't expire. A name is unique in its environment,
 among everyone's keys, revoked ones included.
 
 `--personal-connections` makes a key that may use the accounts you connected
@@ -1178,7 +1185,7 @@ Three flags make a key [narrower than its environment](environments-and-keys.md#
 | `--servers <path>[,<path>…]` | These MCP servers and A2A agents, as `mcp-servers/<source>/<name>` or `a2a-agents/<source>/<name>`; `none` alone is no server or agent |
 | `--tools <path>=<tool>[,<tool>…]` | These tools of one MCP server; repeat the flag for another server |
 
-For example `sekisho keys create data-team --name ci --models gpt-5 --servers mcp-servers/github/issues --tools mcp-servers/github/issues=read,list`. Something the environment doesn't list is refused with the server's message, and no key is made. A `--tools` flag without an `=`, or one naming a server twice, is a usage error (exit 2). The limits are fixed when the key is made. `sekisho keys list --json` shows them as `limits`, with `null` for each kind that is not limited.
+For example `sekisho keys create data-team --name build-box --expires 90d --models gpt-5 --servers mcp-servers/github/issues --tools mcp-servers/github/issues=read,list`. Something the environment doesn't list is refused with the server's message, and no key is made. A `--tools` flag without an `=`, or one naming a server twice, is a usage error (exit 2). The limits are fixed when the key is made. `sekisho keys list --json` shows them as `limits`, with `null` for each kind that is not limited.
 
 | Command | What it does |
 |---|---|

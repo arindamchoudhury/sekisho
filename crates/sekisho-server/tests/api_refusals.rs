@@ -8,6 +8,7 @@ use common::*;
 use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_testkit::audit::AuditRow;
+use sekisho_testkit::keys::in_a_month;
 use serde_json::json;
 
 fn absent(rows: &[AuditRow], secrets: &[&str]) {
@@ -52,7 +53,7 @@ async fn a_presented_credential_refused_with_401_is_recorded() {
     let env = EnvName::parse("team").unwrap();
     let (key, token) = app
         .store
-        .create_key(&env, app.owner, "ci", None, &AuditContext::system())
+        .create_key(&env, app.owner, "ci", in_a_month(), &AuditContext::system())
         .await
         .unwrap();
     app.store

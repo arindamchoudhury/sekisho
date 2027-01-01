@@ -322,7 +322,8 @@ impl Person {
     /// A key's ID and token.
     async fn key_with_id(&self, env: &str) -> (String, String) {
         let body = json!({
-            "environment": env, "name": unique("key"), "personal_connections": true
+            "environment": env, "name": unique("key"), "personal_connections": true,
+            "expires_at": in_a_month()
         });
         let (s, body) = by(&self.api, "POST", "/api/v1/me/keys", Some(body)).await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
@@ -2696,7 +2697,8 @@ impl Person {
     /// A key for `env` that doesn't use their connections.
     async fn key_of_its_own(&self, env: &str) -> String {
         let body = json!({
-            "environment": env, "name": unique("key"), "personal_connections": false
+            "environment": env, "name": unique("key"), "personal_connections": false,
+            "expires_at": in_a_month()
         });
         let (s, body) = by(&self.api, "POST", "/api/v1/me/keys", Some(body)).await;
         assert_eq!(s, StatusCode::CREATED, "{body}");

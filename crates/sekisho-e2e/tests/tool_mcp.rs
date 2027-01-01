@@ -1138,7 +1138,8 @@ fn offered_names(requests: &[Value]) -> BTreeSet<String> {
 async fn person_key(api: &str, env: &str, personal_connections: bool) -> (String, String) {
     let body = json!({
         "environment": env, "name": unique("key"),
-        "personal_connections": personal_connections
+        "personal_connections": personal_connections,
+        "expires_at": in_a_month()
     });
     let (s, body) = by(api, "POST", "/api/v1/me/keys", Some(body)).await;
     assert_eq!(s, StatusCode::CREATED, "{body}");

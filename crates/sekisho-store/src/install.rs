@@ -22,10 +22,10 @@ const DEX_CLIENT_SECRET: &str = "dex_client_secret";
 
 /// `pg_advisory_xact_lock` key that changes to install-wide settings take, one
 /// at a time: the package registries, the MCP settings, how long sessions
-/// last, the log level, how long records are kept, the legal hold and the
-/// container registries' credentials. One never set has no row to lock. Each
-/// deletion of old records takes it too, so that no hold is turned on while
-/// it runs.
+/// last, how long people's keys last, the log level, how long records are
+/// kept, the legal hold and the container registries' credentials. One never
+/// set has no row to lock. Each deletion of old records takes it too, so that
+/// no hold is turned on while it runs.
 const SETTINGS_LOCK: i64 = 0x5e4b_a0d2;
 
 /// Holds every other change to install-wide settings until the transaction
@@ -203,7 +203,7 @@ impl Store {
 }
 
 /// One setting's value, on the caller's connection.
-async fn setting_in(conn: &mut PgConnection, name: &str) -> Result<Option<Vec<u8>>> {
+pub(crate) async fn setting_in(conn: &mut PgConnection, name: &str) -> Result<Option<Vec<u8>>> {
     Ok(
         sqlx::query_scalar("select value from install_settings where name = $1")
             .bind(name)
@@ -213,7 +213,7 @@ async fn setting_in(conn: &mut PgConnection, name: &str) -> Result<Option<Vec<u8
 }
 
 /// Writes one setting's value, or deletes its row for `None`.
-async fn write_setting(
+pub(crate) async fn write_setting(
     conn: &mut PgConnection,
     name: &str,
     value: Option<&[u8]>,
@@ -235,7 +235,7 @@ async fn write_setting(
 }
 
 /// The setting `name` as a record's target.
-fn setting_target(name: &str) -> Target {
+pub(crate) fn setting_target(name: &str) -> Target {
     Target {
         kind: "setting",
         id: None,

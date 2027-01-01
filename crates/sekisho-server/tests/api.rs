@@ -1727,6 +1727,64 @@ async fn admins_read_and_replace_the_sign_in_settings() {
     assert_eq!(states, (&Some(hours(168)), &Some(hours(1))));
 }
 
+#[tokio::test]
+async fn admins_read_and_replace_how_long_keys_last() {
+    let app = common::app().await;
+    let path = "/api/v1/key-settings";
+    let limit = |days: Option<i64>| json!({ "max_life_days": days });
+    let r = app.admin("GET", path, None).await;
+    assert_eq!((r.status, &r.body), (200, &limit(Some(365))), "{}", r.text);
+
+    // No end is an answer only once an admin lifts the limit.
+    let key = |name: &str| json!({ "environment": "team", "name": name });
+    assert_eq!(app.put_env("team", &[]).await.status, 200);
+    let r = app.admin("POST", "/api/v1/me/keys", Some(key("a"))).await;
+    assert_eq!(r.status, 422, "{}", r.text);
+    assert_eq!(r.body["fields"][0]["field"], "expires_at", "{}", r.text);
+    assert!(r.text.contains("365 days"), "{}", r.text);
+    let r = app.admin("PUT", path, Some(limit(None))).await;
+    let lifted = json!({ "max_life_days": null, "keys_shortened": 0 });
+    assert_eq!((r.status, &r.body), (200, &lifted), "{}", r.text);
+    assert_eq!(app.admin("GET", path, None).await.body, limit(None));
+    let r = app.admin("POST", "/api/v1/me/keys", Some(key("a"))).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+
+    let r = app.admin("PUT", path, Some(limit(Some(30)))).await;
+    let set = json!({ "max_life_days": 30, "keys_shortened": 1 });
+    assert_eq!((r.status, &r.body), (200, &set), "{}", r.text);
+    let keys = app.admin("GET", "/api/v1/me/keys", None).await;
+    assert!(keys.body[0]["expires_at"].is_string(), "{}", keys.text);
+
+    for days in [0, 366, -1] {
+        let r = app.admin("PUT", path, Some(limit(Some(days)))).await;
+        assert_eq!(r.status, 422, "{days}: {}", r.text);
+        assert_eq!(r.body["fields"][0]["field"], "max_life_days");
+    }
+    // A forgotten field must not lift the limit.
+    for body in [
+        json!({}),
+        json!({ "max_life_days": 1.5 }),
+        json!({ "max_life_days": "30" }),
+        json!({ "max_life_days": 30, "idle_days": 1 }),
+    ] {
+        let r = app.admin("PUT", path, Some(body.clone())).await;
+        assert_eq!(
+            (r.status, &r.body["error"]),
+            (400, &json!("bad_request")),
+            "{body}: {}",
+            r.text
+        );
+    }
+    assert_eq!(app.admin("GET", path, None).await.body, limit(Some(30)));
+    assert_only_for_admins(&app, path, limit(Some(10))).await;
+
+    let rows = app.events("setting.changed").await;
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert_eq!(rows[1].actor_id, Some(app.owner));
+    let states = (&rows[1].before, &rows[1].after);
+    assert_eq!(states, (&Some(limit(None)), &Some(limit(Some(30)))));
+}
+
 /// `path` is only for admins, to read as to change.
 async fn assert_only_for_admins(app: &TestApp, path: &str, body: Value) {
     let (_, developer) = app.sign_in("dev@example.com", &["eng"]).await;

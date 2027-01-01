@@ -139,8 +139,9 @@ as `setting.changed`.
 A change applies to sessions opened after it. Shortening the limit ends no
 session: to end someone's now, disable or [offboard](#offboarding) them, which
 also stops their keys and removes their connected accounts. The limit itself
-doesn't touch environment keys or connected accounts, so CI should use a
-[key](environments-and-keys.md#environment-keys), not a signed-in session.
+doesn't touch environment keys or connected accounts, so CI should use
+[an agent's key](environments-and-keys.md#keys-an-agent-owns), not a signed-in
+session.
 
 **Leave Dex's `expiry.refreshTokens.absoluteLifetime` and `validIfNotUsedFor`
 unset.** Unset means no limit, and Sekisho ends sessions itself. If you must

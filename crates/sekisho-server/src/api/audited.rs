@@ -293,6 +293,7 @@ pub const AUDITED: &[(&str, &str, Audit)] = &[
             "webhook.deleted",
         ]),
     ),
+    ("PUT", "/api/v1/key-settings", Events(&["setting.changed"])),
     (
         "PUT",
         "/api/v1/sign-in-settings",

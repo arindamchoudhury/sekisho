@@ -113,12 +113,14 @@ and what they carried.
   is refused before it reaches a provider.
 - **Keys.** People sign in and use short-lived tokens, which the CLI fetches
   when a coding tool needs one, so no long-lived secret is written to a
-  developer's machine. CI and automation use environment keys (`sek_…`) that
-  can expire, can carry their own budget, and can be suspended, resumed or
-  revoked. Revoking a key ends running sessions within seconds. After a
-  leak, an admin can revoke every key of an environment, or of the whole
-  install, at once. Any key can be narrower than its environment, limited
-  to some of its models, MCP servers and tools.
+  developer's machine. CI and automation use environment keys (`sek_…`),
+  best an agent's, that can carry their own budget and can be suspended,
+  resumed or revoked. An agent's key ends within 90 days, and a person's
+  within a year unless an admin sets another limit. Revoking a key ends
+  running sessions within seconds. After a leak, an admin can revoke every
+  key of an environment, or of the whole install, at once. Any key can be
+  narrower than its environment, limited to some of its models, MCP servers
+  and tools.
 - **Agents as service accounts.** An agent has an identity of its own, with
   its own keys, environments, spend and budget. Admins create agents, and
   only admins change what an agent reaches. Users and groups are given Run,
@@ -296,10 +298,10 @@ claude
 | `sekisho check [path]` | Check a catalog repository, or environments kept in Git, as Sekisho would (for CI) |
 | `sekisho logout` | Sign out |
 
-CI and containers set `SEKISHO_URL` and `SEKISHO_KEY` (an environment key)
-instead of signing in. The CLI runs on macOS, Linux and Windows, and keeps
-its tokens in the operating system's keyring, never in a file; no coding
-tool's config file ever holds a token.
+CI and containers set `SEKISHO_URL` and `SEKISHO_KEY` (an environment key,
+best an agent's) instead of signing in. The CLI runs on macOS, Linux and
+Windows, and keeps its tokens in the operating system's keyring, never in a
+file; no coding tool's config file ever holds a token.
 
 ### Signing in without the CLI
 

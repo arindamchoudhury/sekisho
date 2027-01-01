@@ -82,7 +82,9 @@ cut, an auditor by a group, and an audit key that expires or is replaced (each
 proven inside Sekisho only); a [log
 level](running.md#logs) set by an admin, the [deletion of old
 records](audit.md#how-long-records-are-kept) and the [legal
-hold](audit.md#legal-hold) (each proven inside Sekisho only);
+hold](audit.md#legal-hold) (each proven inside Sekisho only); the [limit on how
+long people's keys last](environments-and-keys.md#how-long-a-key-lasts), set by
+an admin or by the upgrade (proven inside Sekisho only);
 a [webhook's later attempts](alerts.md#attempts), its 410, its new secret and
 its refused addresses (proven inside Sekisho only), a webhook over `https://`,
 and any real chat tool; and

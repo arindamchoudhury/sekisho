@@ -29,6 +29,7 @@ use sekisho_store::{
     SyncOutcome, SyncRecord, effective_cap,
 };
 use sekisho_testkit::TestStore;
+use sekisho_testkit::keys::in_a_month;
 use sekisho_testkit::people::{person, session_token_at};
 use sekisho_testkit::route_fields::{ONLY_MODEL, encoded};
 use serde_json::{Value, json};
@@ -187,7 +188,7 @@ async fn hook_without_refresh() -> Hook {
             &data,
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -197,7 +198,7 @@ async fn hook_without_refresh() -> Hook {
             &ml,
             sekisho_testkit::people::person(&store, "alice@example.com", &["eng"]).await,
             "ci",
-            None,
+            in_a_month(),
             &AuditContext::system(),
         )
         .await
@@ -1911,7 +1912,7 @@ async fn x_sekisho_mcp_lists_the_servers_the_caller_can_use_now() {
             &EnvName::parse("data-team").unwrap(),
             app.alice,
             "agent",
-            None,
+            in_a_month(),
             true,
             &AuditContext::system(),
         )

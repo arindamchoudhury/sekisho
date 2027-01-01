@@ -17,6 +17,7 @@ use sekisho_core::audit::AuditContext;
 use sekisho_core::money::MicroUsd;
 use sekisho_server::catalog::CatalogSettings;
 use sekisho_store::{NewSource, SyncFound, SyncOutcome, SyncRecord};
+use sekisho_testkit::keys::in_a_month_text;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -772,7 +773,7 @@ async fn people_see_the_spend_that_counts_them() {
             &dev,
             "POST",
             "/api/v1/me/keys",
-            Some(json!({"environment": "pay", "name": "laptop"})),
+            Some(json!({"environment": "pay", "name": "laptop", "expires_at": in_a_month_text()})),
         )
         .await;
     assert_eq!(made.status, 201, "{}", made.text);
@@ -1113,7 +1114,7 @@ async fn limited_key(app: &TestApp, token: &str, limits: Value) -> String {
             token,
             "POST",
             "/api/v1/me/keys",
-            Some(json!({"environment": "both", "name": format!("narrow-{n}"), "limits": limits})),
+            Some(json!({"environment": "both", "name": format!("narrow-{n}"), "limits": limits, "expires_at": in_a_month_text()})),
         )
         .await;
     assert_eq!(made.status, 201, "{}", made.text);
@@ -1323,7 +1324,7 @@ async fn limits_on_a_key_are_checked_shown_and_marked_removed() {
             &dev,
             "POST",
             "/api/v1/me/keys",
-            Some(json!({"environment": "both", "name": "k", "limits": limits})),
+            Some(json!({"environment": "both", "name": "k", "limits": limits, "expires_at": in_a_month_text()})),
         )
     };
     let fields = |r: &Reply| -> Vec<String> {
@@ -1398,7 +1399,7 @@ async fn limits_on_a_key_are_checked_shown_and_marked_removed() {
             &dev,
             "POST",
             "/api/v1/me/keys",
-            Some(json!({"environment": "both", "name": "k-null", "limits": null})),
+            Some(json!({"environment": "both", "name": "k-null", "limits": null, "expires_at": in_a_month_text()})),
         )
         .await;
     assert_eq!(nothing.status, 201, "{}", nothing.text);
