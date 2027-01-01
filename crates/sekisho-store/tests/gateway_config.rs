@@ -4,38 +4,33 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use sekisho_core::secret_box::SecretBox;
-use sekisho_store::StoreError;
+use sekisho_store::{Saved, Store, StoreError};
 
 const LIMIT: Duration = Duration::from_secs(60);
+
+/// Saves `yaml` as a replica does that no other one gets ahead of.
+async fn save(store: &Store, sb: &SecretBox, yaml: &str) -> i64 {
+    let mark = store.gateway_config_mark().await.unwrap();
+    match store
+        .save_gateway_config(sb, yaml, mark, LIMIT)
+        .await
+        .unwrap()
+    {
+        Saved::Newest(version) => version,
+        Saved::Stale => panic!("another version was saved meanwhile"),
+    }
+}
 
 #[tokio::test]
 async fn versions_change_only_with_content() {
     let (store, sb) = common::store().await;
     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), None);
-    let v1 = store
-        .save_gateway_config(&sb, "binds: []\n", LIMIT)
-        .await
-        .unwrap();
+    let v1 = save(&store, &sb, "binds: []\n").await;
     assert!(v1 > 0);
-    assert_eq!(
-        store
-            .save_gateway_config(&sb, "binds: []\n", LIMIT)
-            .await
-            .unwrap(),
-        v1
-    ); // same content
-    let v2 = store
-        .save_gateway_config(&sb, "binds: [] # changed\n", LIMIT)
-        .await
-        .unwrap();
+    assert_eq!(save(&store, &sb, "binds: []\n").await, v1); // same content
+    let v2 = save(&store, &sb, "binds: [] # changed\n").await;
     assert!(v2 > v1);
-    assert_eq!(
-        store
-            .save_gateway_config(&sb, "binds: []\n", LIMIT)
-            .await
-            .unwrap(),
-        v2 + 1
-    ); // back again is a change
+    assert_eq!(save(&store, &sb, "binds: []\n").await, v2 + 1); // back again is a change
     let latest = v2 + 1;
 
     assert_eq!(
@@ -59,13 +54,128 @@ async fn versions_change_only_with_content() {
     );
 }
 
+/// Replica A reads the store, a change lands, B reads and saves, and A saves
+/// last: its config is older than the newest version (#61).
+#[tokio::test]
+async fn a_config_from_before_another_save_is_refused() {
+    let (store, sb) = common::store().await;
+    save(&store, &sb, "binds: [] # first\n").await;
+    let a = store.gateway_config_mark().await.unwrap();
+    let newer = save(&store, &sb, "binds: [] # with the change\n").await;
+    let refused = store
+        .save_gateway_config(&sb, "binds: [] # without it\n", a, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(refused, Saved::Stale);
+    assert_eq!(
+        store.gateway_config_after(&sb, 0).await.unwrap(),
+        Some((newer, "binds: [] # with the change\n".into()))
+    );
+    // Two replicas that built the same change don't get in each other's way.
+    let same = store
+        .save_gateway_config(&sb, "binds: [] # with the change\n", a, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(same, Saved::Newest(newer));
+    // Built again, from a new read, it is saved.
+    assert_eq!(save(&store, &sb, "binds: [] # again\n").await, newer + 1);
+}
+
+/// A reads a state that is undone again before B reads the store. B finds the
+/// newest version is right as it is and saves no new one, and A's config is
+/// the older one all the same.
+#[tokio::test]
+async fn a_config_from_before_the_newest_was_confirmed_is_refused() {
+    let (store, sb) = common::store().await;
+    let newest = save(&store, &sb, "binds: []\n").await;
+    let a = store.gateway_config_mark().await.unwrap();
+    assert_eq!(save(&store, &sb, "binds: []\n").await, newest);
+    let refused = store
+        .save_gateway_config(&sb, "binds: [] # undone since\n", a, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(refused, Saved::Stale);
+    assert_eq!(
+        store.gateway_config_after(&sb, 0).await.unwrap(),
+        Some((newest, "binds: []\n".into()))
+    );
+}
+
+/// The same when it is A that confirms, after B did and before B saves what it
+/// read in between: A's read ended last, so B's config is the older one.
+#[tokio::test]
+async fn a_late_confirmation_refuses_an_older_config_too() {
+    let (store, sb) = common::store().await;
+    let newest = save(&store, &sb, "binds: []\n").await;
+    let a = store.gateway_config_mark().await.unwrap();
+    save(&store, &sb, "binds: []\n").await;
+    let b = store.gateway_config_mark().await.unwrap();
+    let confirmed = store.save_gateway_config(&sb, "binds: []\n", a, LIMIT);
+    assert_eq!(confirmed.await.unwrap(), Saved::Newest(newest));
+    let refused = store.save_gateway_config(&sb, "binds: [] # undone since\n", b, LIMIT);
+    assert_eq!(refused.await.unwrap(), Saved::Stale);
+}
+
+/// A replica whose mark is of versions that are gone, as after a restore.
+#[tokio::test]
+async fn a_mark_from_another_database_is_refused() {
+    let (store, sb) = common::store().await;
+    let empty = store.gateway_config_mark().await.unwrap();
+    save(&store, &sb, "binds: []\n").await;
+    let mark = store.gateway_config_mark().await.unwrap();
+    assert_eq!(
+        store
+            .save_gateway_config(&sb, "binds: [] # old\n", empty, LIMIT)
+            .await
+            .unwrap(),
+        Saved::Stale
+    );
+    sqlx::query("delete from gateway_config")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .save_gateway_config(&sb, "binds: [] # old\n", mark, LIMIT)
+            .await
+            .unwrap(),
+        Saved::Stale
+    );
+}
+
+/// However many replicas save at once, each from a store that changed since
+/// the others read it, one of them gets through every time.
+#[tokio::test]
+async fn of_many_different_saves_one_always_succeeds() {
+    let (store, sb) = common::store().await;
+    for round in 0..5 {
+        let mark = store.gateway_config_mark().await.unwrap();
+        let tasks: Vec<_> = (0..8)
+            .map(|replica| {
+                let (store, sb) = (store.clone(), sb.clone());
+                tokio::spawn(async move {
+                    let yaml = format!("binds: [] # {round} {replica}\n");
+                    store.save_gateway_config(&sb, &yaml, mark, LIMIT).await
+                })
+            })
+            .collect();
+        let mut saved = 0;
+        for task in tasks {
+            if let Saved::Newest(_) = task.await.unwrap().unwrap() {
+                saved += 1;
+            }
+        }
+        assert_eq!(saved, 1, "round {round}");
+    }
+}
+
 /// Rendered configs carry decrypted provider keys, so they are sealed like
 /// the keys themselves.
 #[tokio::test]
 async fn configs_are_sealed_at_rest() {
     let (store, sb) = common::store().await;
     let yaml = "binds: []\n# backendAuth: sk-provider-secret-123\n";
-    let version = store.save_gateway_config(&sb, yaml, LIMIT).await.unwrap();
+    let version = save(&store, &sb, yaml).await;
     let rows: Vec<String> = sqlx::query_scalar("select row_to_json(g)::text from gateway_config g")
         .fetch_all(store.pool())
         .await
@@ -94,10 +204,7 @@ async fn only_recent_versions_are_kept() {
     let (store, sb) = common::store().await;
     let mut latest = 0;
     for n in 0..25 {
-        latest = store
-            .save_gateway_config(&sb, &format!("binds: [] # {n}\n"), LIMIT)
-            .await
-            .unwrap();
+        latest = save(&store, &sb, &format!("binds: [] # {n}\n")).await;
     }
     let versions: Vec<i64> =
         sqlx::query_scalar("select version from gateway_config order by version")
@@ -120,14 +227,18 @@ async fn concurrent_saves_of_one_config_make_one_version() {
             let s = store.clone();
             let sb = sb.clone();
             tokio::spawn(async move {
-                s.save_gateway_config(&sb, "binds: [] # replicas\n", LIMIT)
+                let mark = s.gateway_config_mark().await.unwrap();
+                s.save_gateway_config(&sb, "binds: [] # replicas\n", mark, LIMIT)
                     .await
             })
         })
         .collect();
     let mut versions = HashSet::new();
     for t in tasks {
-        versions.insert(t.await.unwrap().unwrap());
+        match t.await.unwrap().unwrap() {
+            Saved::Newest(version) => versions.insert(version),
+            Saved::Stale => panic!("the newest version holds the same config"),
+        };
     }
     assert_eq!(versions.len(), 1);
     let count: i64 = sqlx::query_scalar("select count(*) from gateway_config")

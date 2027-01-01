@@ -332,6 +332,10 @@ Sekisho publishes as soon as an admin's change is saved, and writes the
 file; agentgateway reloads it without ending running requests. A change is
 usually live at the gateway within a second.
 
+With several replicas, each builds the config after a change. One that read
+the database before another replica saved its config doesn't save its own, which
+may lack the newest change: it reads again and builds a new one.
+
 The agent writes each version once. When a new version lands while
 agentgateway is still loading the one before, the build Sekisho runs loads
 it as soon as that load ends. The released agentgateway never loads such a

@@ -27,7 +27,7 @@ use sekisho_hooks::cache::AuthCache;
 use sekisho_mcp::McpState;
 use sekisho_outbound::{Outbound, OwnAddresses};
 use sekisho_store::audit::AuditWriter;
-use sekisho_store::{ChangeKind, OwnConnection, Patience, Store, StoreError, retry_pause};
+use sekisho_store::{ChangeKind, OwnConnection, Patience, Saved, Store, StoreError, retry_pause};
 use time::OffsetDateTime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -675,9 +675,9 @@ struct Publishing {
 }
 
 /// Publishes the current config, then again after every change that alters
-/// it, every `republish` regardless (saves are de-duplicated, so this costs a
-/// render and a compare), and about a second after a failure. Subscribes
-/// before the first publish, so no change is missed.
+/// it, every `republish` regardless (an unchanged config makes no new version,
+/// so this costs a render, a compare and a count), and about a second after a
+/// failure. Subscribes before the first publish, so no change is missed.
 pub async fn start_publisher(state: &AppState) -> Result<JoinHandle<()>, StoreError> {
     let mut changes = state.store().listen().await?;
     let mut publishing = Publishing {
@@ -685,13 +685,20 @@ pub async fn start_publisher(state: &AppState) -> Result<JoinHandle<()>, StoreEr
         read: Patience::new("reading the store for the gateway config"),
         save: Patience::new("saving the gateway config"),
     };
-    let mut failed = publish(state, &mut publishing).await.is_none();
+    let mut last = publish(state, &mut publishing).await;
     let state = state.clone();
     Ok(tokio::spawn(async move {
         let mut timer = tokio::time::interval(state.inner.republish);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         timer.tick().await; // the first tick is immediate
         'publishes: loop {
+            if last == Published::Outrun {
+                // Changes wait too, or ones that never stop would have this
+                // replica build without a pause. What outran it is published.
+                tokio::time::sleep(retry_pause()).await;
+                last = publish(&state, &mut publishing).await;
+                continue;
+            }
             // Changes that don't matter here don't put the retry off.
             let mut retry = pin!(tokio::time::sleep(retry_pause()));
             loop {
@@ -706,38 +713,90 @@ pub async fn start_publisher(state: &AppState) -> Result<JoinHandle<()>, StoreEr
                         None => break 'publishes,
                     },
                     _ = timer.tick() => break,
-                    () = &mut retry, if failed => break,
+                    () = &mut retry, if last == Published::Failed => break,
                 }
             }
-            failed = publish(&state, &mut publishing).await.is_none();
+            last = publish(&state, &mut publishing).await;
         }
         tracing::warn!("change notifications ended; gateway config publishing stopped");
     }))
 }
 
-/// Renders, validates and saves the gateway config. An invalid render keeps
-/// the previous version. Returns the latest version, or `None` on failure.
-async fn publish(state: &AppState, publishing: &mut Publishing) -> Option<i64> {
-    let inner = &state.inner;
+/// How many times in a row one publish builds the config when other replicas
+/// save theirs meanwhile, before it pauses.
+const BUILDS: usize = 3;
+
+/// How a publish ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Published {
+    /// The config is the newest version.
+    Done,
+    /// It couldn't be built or saved, which is logged.
+    Failed,
+    /// Other replicas saved theirs first, [`BUILDS`] times in a row.
+    Outrun,
+}
+
+/// Builds and saves the gateway config, again from the start if another
+/// replica saved one meanwhile. An invalid render keeps the previous version.
+async fn publish(state: &AppState, publishing: &mut Publishing) -> Published {
+    for _ in 0..BUILDS {
+        let version = match build_and_save(&state.inner, publishing).await {
+            None => return Published::Failed,
+            Some(Saved::Newest(version)) => version,
+            Some(Saved::Stale) => {
+                tracing::debug!("another replica saved the gateway config first; building again");
+                continue;
+            }
+        };
+        let newer = state.inner.published.send_if_modified(|current| {
+            let newer = version > *current;
+            if newer {
+                *current = version;
+            }
+            newer
+        });
+        if newer {
+            tracing::info!(version, "gateway config published");
+        }
+        return Published::Done;
+    }
+    tracing::info!(
+        builds = BUILDS,
+        "other replicas kept saving the gateway config first; trying again shortly"
+    );
+    Published::Outrun
+}
+
+/// One build of the config from a read of the store, and its save, which is
+/// refused if another replica's came in between. `None` on failure.
+async fn build_and_save(inner: &Inner, publishing: &mut Publishing) -> Option<Saved> {
     let Publishing {
         connection,
         read,
         save,
     } = publishing;
-    let snapshot = connection
+    let (mark, snapshot) = connection
         .within(read, async |store, _| {
-            build_snapshot(
-                &store,
-                &inner.secret_box,
-                &inner.hooks,
-                inner.auth.public_url.as_str(),
-                inner.gateway_url.as_str(),
-            )
-            .await
-            .inspect_err(|error| {
-                tracing::error!(%error, "reading the store for the gateway config failed");
-            })
-            .ok()
+            let built = async {
+                // Before the first read, or a save in between goes unnoticed.
+                let mark = store.gateway_config_mark().await?;
+                let snapshot = build_snapshot(
+                    &store,
+                    &inner.secret_box,
+                    &inner.hooks,
+                    inner.auth.public_url.as_str(),
+                    inner.gateway_url.as_str(),
+                )
+                .await?;
+                Ok::<_, StoreError>((mark, snapshot))
+            };
+            built
+                .await
+                .inspect_err(|error| {
+                    tracing::error!(%error, "reading the store for the gateway config failed");
+                })
+                .ok()
         })
         .await?;
     let yaml = render(&snapshot, &inner.render);
@@ -750,26 +809,15 @@ async fn publish(state: &AppState, publishing: &mut Publishing) -> Option<i64> {
     }
     // A save given up after PostgreSQL committed it is no harm: the next one
     // finds the same config and returns its version.
-    let version = connection
+    connection
         .within(save, async |store, limit| {
             store
-                .save_gateway_config(&inner.secret_box, &yaml, limit)
+                .save_gateway_config(&inner.secret_box, &yaml, mark, limit)
                 .await
                 .inspect_err(|error| tracing::error!(%error, "saving the gateway config failed"))
                 .ok()
         })
-        .await?;
-    let newer = inner.published.send_if_modified(|current| {
-        let newer = version > *current;
-        if newer {
-            *current = version;
-        }
-        newer
-    });
-    if newer {
-        tracing::info!(version, "gateway config published");
-    }
-    Some(version)
+        .await
 }
 
 #[cfg(test)]

@@ -1018,6 +1018,33 @@ migrations **(our call** on the libraries).
   The controller re-renders on every change notification, retries a failed
   publish after about 1 s (its limits: D397, section 9.5), and re-renders every 30 s anyway, so a change whose
   notification was lost still reaches the gateways **(our call)**.
+- **An older config never replaces a newer one (our call, 2027-01-01, D400,
+  issue #61).** Each replica reads the store in several queries, renders, and
+  saves. Before the first query it takes a mark: the newest version's number
+  and how often that version was confirmed. A save is refused if the mark moved
+  and the content differs, and the config is built again.
+  - A save that finds its config is already the newest version confirms it
+    (`confirmed + 1`, migration 0034). Without that, a change undone again
+    while a slow replica rendered would go unnoticed, since no new version is
+    saved then.
+  - Why no snapshot is needed: the save that moved the mark had read all its
+    rows before, so a build whose mark is later read each row at least as new.
+  - A change that lands during a build doesn't refuse the save by itself: the
+    config is still newer than the one published, and the change's own
+    notification has it built again. Refusing at every change would let
+    constant changes keep every replica from publishing. As it is, a save is
+    refused only because another replica's succeeded, so one always gets
+    through.
+  - After three refusals in a row the replica pauses for 0.5 to 1.5 s, also
+    when more changes arrive meanwhile. The mark is compared for equality, so
+    a table that was emptied or restored in between refuses too.
+  - Others: the same idea as `If-Match` (RFC 9110, 13.1.1) and Kubernetes'
+    `resourceVersion`. Istio (`pilot/pkg/xds/discovery.go`, `initPushContext`,
+    master on 2027-01-01) warns of the same bug in a comment and never builds
+    two at a time; holding the lock while rendering would do that here, but a
+    replica that stalls would stop all publishing. ACH (`9881c9c`) has no
+    rendered config that we found, and Obot (`ad06e3400`) has each replica
+    keep its own.
 - A gateway that loses contact with Sekisho keeps serving its last good
   configuration. Its hooks still fail closed (section 9.5).
 - **Routes per environment:**
@@ -4998,6 +5025,10 @@ real install yet:
   D396, section 9.14): the owner decided on `_meta` without its trace keys, on
   `icons`, and that unchanged tools keep their grants; the format prefix, the
   one-time move at a probe and the CLI that shows and asks are our call.
+- How an older gateway config never replaces a newer one (2027-01-01; D400,
+  section 9.4): a save is refused when another replica saved or confirmed a
+  different config since the read began, and after three refusals in a row the
+  next build waits about a second.
 - How a refusal waits for sign-ins in flight (2027-01-01; D398, section 9.1):
   a row for each code exchange at Dex, a wait of 15 s at most, and a refusal
   that counts only while the refused token is still the one stored.

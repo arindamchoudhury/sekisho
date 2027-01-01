@@ -1789,3 +1789,10 @@ needed.
   #74: a delegated token sent to `/oauth/revoke` ends the person's session
   (our call).
   #64: `login` refuses an answer without `iss` when the metadata promises it.
+- **Issue #61 (2027-01-01, D400, migration 0034):** with several replicas an
+  older gateway config could be saved over a newer one; reproduced by a test
+  that forces the order (`tests/publisher.rs`). A save is now refused when
+  another replica saved or confirmed a version since the store was read. The
+  old M2 patch wasn't used (see plan 1's note). Three reviewers and a judge: 1
+  Important (the pause after three refusals was skipped while changes kept
+  coming), 8 Minor, all fixed; approved.

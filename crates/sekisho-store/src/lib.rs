@@ -62,6 +62,7 @@ pub use dex_tokens::{
 };
 pub use environments::{Delivered, EffectiveDefaults, EnvEntry, Environment, EnvironmentSpec};
 pub use error::{FieldError, StoreError};
+pub use gateway_config::{ConfigMark, Saved};
 pub use install::{GatewaySecrets, LegalHold, LogLevel, PackageRegistries, Retention};
 pub use key_limits::{LimitEntry, LimitTools, LimitsSpec, LimitsView};
 pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
