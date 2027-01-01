@@ -1022,10 +1022,30 @@ migrations **(our call** on the libraries).
   agentgateway/agentgateway#4427. A pin bump keeps the fix (upstream PR
   4429) until a release has it.
 - The rendered configuration holds the providers' keys, so Sekisho stores it
-  encrypted like them and keeps only the newest 10 versions **(our call)**.
+  encrypted like them and keeps only the newest version **(our call; the
+  newest 10 until D402)**.
   The controller re-renders on every change notification, retries a failed
   publish after about 1 s (its limits: D397, section 9.5), and re-renders every 30 s anyway, so a change whose
   notification was lost still reaches the gateways **(our call)**.
+- **Only the newest config is kept (our call, 2027-01-01, D402, issue #65).**
+  With ten versions, a provider key that was replaced stayed in the older ones
+  until ten more changes. Every save that isn't refused now deletes all
+  others in its own transaction (NIST SP 800-57 Part 1 Rev. 5, 8.3.4: copies of
+  a secret key are destroyed as soon as they are no longer required).
+  - Nothing used them: agents fetch the newest version whatever they have, and
+    no command or API goes back to an older one. An admin undoes a change by
+    changing it back.
+  - Not only when a provider's credential changes: configs also hold A2A
+    agents' credentials and Sekisho's own gateway secrets. And deleting with
+    the change would miss a config that was built with the old key and is saved
+    just after.
+  - Also when the config is unchanged, so an upgrade removes the versions the
+    release before kept.
+  - What remains: backups and the write-ahead log, the space PostgreSQL hasn't
+    reused yet (all sealed), and each gateway's config file until its agent
+    writes the new one. So the docs say to revoke a replaced key at the
+    provider (NIST SP 800-57 Part 1 Rev. 5, 8.3.5; the OWASP Secrets Management
+    Cheat Sheet). ACH (`9881c9c`) and Obot (`ad06e3400`) keep no such history.
 - **An older config never replaces a newer one (our call, 2027-01-01, D400,
   issue #61).** Each replica reads the store in several queries, renders, and
   saves. Before the first query it takes a mark: the newest version's number
@@ -5039,6 +5059,8 @@ real install yet:
   section 9.4): a save is refused when another replica saved or confirmed a
   different config since the read began, and after three refusals in a row the
   next build waits about a second.
+- How many gateway configs are kept (2027-01-01; D402, section 9.4): only the
+  newest, so a replaced key doesn't stay in an older one.
 - How a refusal waits for sign-ins in flight (2027-01-01; D398, section 9.1):
   a row for each code exchange at Dex, a wait of 15 s at most, and a refusal
   that counts only while the refused token is still the one stored.
@@ -5235,7 +5257,7 @@ real install yet:
 - From plan 1's end-to-end test and final review (2026-11-10; sections 9.3
   to 9.6):
   - Rendered gateway configurations are stored encrypted, and only the
-    newest 10 versions are kept.
+    newest 10 versions are kept (only the newest since D402).
   - The controller retries a failed publish after 1 s and re-renders every
     30 s.
   - Each route names its environment to `extAuthz` in `x-sekisho-env`,

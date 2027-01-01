@@ -1,7 +1,8 @@
 //! Published agentgateway configs, one version per distinct content.
 //!
 //! A config holds decrypted provider keys, so it is stored sealed with the
-//! install's `SecretBox`, and only the newest [`KEEP_VERSIONS`] are kept.
+//! install's `SecretBox`, and only the newest version is kept: an older one could
+//! hold a key that was replaced since (D402).
 //!
 //! Every replica reads the store, builds the config and saves it. A save is
 //! refused if another replica saved a different config after this one began to
@@ -10,15 +11,13 @@
 use std::time::Duration;
 
 use sekisho_core::secret_box::{SecretBox, SecretError};
+use sqlx::PgConnection;
 
 use crate::{Result, Store, StoreError, patience};
 
 /// The advisory lock that serialises config writers across replicas: the
 /// ASCII bytes of "sekisho".
 const GATEWAY_CONFIG_LOCK: i64 = 0x0073_656b_6973_686f;
-
-/// How many versions stay stored. Agents only ever fetch the newest.
-pub const KEEP_VERSIONS: i64 = 10;
 
 /// The newest config as it was before a replica read the store: taken with
 /// [`Store::gateway_config_mark`], and moved by every save since, also one
@@ -42,6 +41,16 @@ fn open(secret_box: &SecretBox, sealed: &[u8]) -> Result<String> {
     String::from_utf8(yaml).map_err(|_| StoreError::Secret(SecretError::Decrypt))
 }
 
+/// Deletes every version but `newest`, which agents fetch whatever version they
+/// have. Higher ones too: a table copied without its sequence counts from 1 again.
+async fn keep_only(conn: &mut PgConnection, newest: i64) -> Result<()> {
+    sqlx::query("delete from gateway_config where version <> $1")
+        .bind(newest)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 impl Store {
     /// Where the newest config stands. Take it before reading the store for a
     /// config, and give it to [`Store::save_gateway_config`].
@@ -57,7 +66,7 @@ impl Store {
     /// Saves `yaml`, built from a read of the store that began after `mark` was
     /// taken, as a new version unless it equals the newest one. Refused if it
     /// differs and another save came since `mark`: that one may have read the
-    /// store later. Older versions beyond [`KEEP_VERSIONS`] are deleted.
+    /// store later. Unless it is refused, every other version is deleted.
     ///
     /// A save is only ever refused because another succeeded, so however often
     /// the store changes, some replica's config is saved.
@@ -93,6 +102,8 @@ impl Store {
                 .bind(version)
                 .execute(&mut *tx)
                 .await?;
+            // An earlier release kept more versions.
+            keep_only(&mut tx, *version).await?;
             tx.commit().await?;
             return Ok(Saved::Newest(*version));
         }
@@ -105,10 +116,7 @@ impl Store {
         .bind(secret_box.seal(yaml.as_bytes()))
         .fetch_one(&mut *tx)
         .await?;
-        sqlx::query("delete from gateway_config where version <= $1")
-            .bind(version - KEEP_VERSIONS)
-            .execute(&mut *tx)
-            .await?;
+        keep_only(&mut tx, version).await?;
         tx.commit().await?;
         Ok(Saved::Newest(version))
     }

@@ -217,6 +217,17 @@ doesn't. Giving a credential alone replaces the stored one.
 `DELETE /api/v1/providers/{name}` answers 409 `in_use`, naming the models,
 while the provider has any.
 
+After you replace a key or delete a provider, **revoke the old key at the
+provider** too. After replacing one, wait until every gateway uses the new key,
+or model calls fail. That usually takes about a second: each gateway's
+[agent](running.md#the-gateway-agent) logs `gateway config applied` when it has
+written the new config.
+
+Sekisho deletes its own copies: the stored credential at once, and the gateway
+config that held it when the next one is published. PostgreSQL's files and its
+write-ahead log can hold the old key until they are overwritten, and backups of
+the database keep it, always encrypted with `SEKISHO_ENCRYPTION_KEY`.
+
 Adding, changing or deleting a provider or a model is an [audit
 record](audit.md#providers-environments-catalogs-and-settings) with what it was
 and what it is. So is replacing a provider's credential, even with the same

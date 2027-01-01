@@ -199,23 +199,63 @@ async fn configs_are_sealed_at_rest() {
     ));
 }
 
+/// The versions that are stored, oldest first.
+async fn stored(store: &Store) -> Vec<i64> {
+    sqlx::query_scalar("select version from gateway_config order by version")
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+}
+
+/// An older version may hold a provider key that was replaced since (#65).
 #[tokio::test]
-async fn only_recent_versions_are_kept() {
+async fn only_the_newest_version_is_kept() {
     let (store, sb) = common::store().await;
-    let mut latest = 0;
-    for n in 0..25 {
-        latest = save(&store, &sb, &format!("binds: [] # {n}\n")).await;
-    }
-    let versions: Vec<i64> =
-        sqlx::query_scalar("select version from gateway_config order by version")
-            .fetch_all(store.pool())
+    let first = save(&store, &sb, "binds: [] # old key\n").await;
+    let latest = save(&store, &sb, "binds: [] # new key\n").await;
+    assert_eq!(stored(&store).await, [latest]);
+    // An agent that has the deleted version still gets the newest.
+    assert_eq!(
+        store.gateway_config_after(&sb, first).await.unwrap(),
+        Some((latest, "binds: [] # new key\n".into()))
+    );
+}
+
+/// Older versions that an earlier release kept go at the first save, also if
+/// the config hasn't changed since.
+#[tokio::test]
+async fn a_save_of_the_same_config_deletes_older_versions_too() {
+    let (store, sb) = common::store().await;
+    for yaml in ["binds: [] # old key\n", "binds: []\n"] {
+        sqlx::query("insert into gateway_config (yaml_ciphertext) values ($1)")
+            .bind(sb.seal(yaml.as_bytes()))
+            .execute(store.pool())
             .await
             .unwrap();
-    assert_eq!(versions.len(), 10);
-    assert_eq!(*versions.last().unwrap(), latest);
+    }
+    let newest = stored(&store).await[1];
+    assert_eq!(save(&store, &sb, "binds: []\n").await, newest);
+    assert_eq!(stored(&store).await, [newest]);
+}
+
+/// A table that was copied without its sequence counts from 1 again.
+#[tokio::test]
+async fn a_version_with_a_higher_number_is_deleted_too() {
+    let (store, sb) = common::store().await;
+    sqlx::query(
+        "insert into gateway_config (version, yaml_ciphertext) overriding system value \
+         values (1000, $1)",
+    )
+    .bind(sb.seal(b"binds: [] # old key\n"))
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let newest = save(&store, &sb, "binds: [] # new key\n").await;
+    assert!(newest < 1000);
+    assert_eq!(stored(&store).await, [newest]);
     assert_eq!(
-        store.gateway_config_after(&sb, 0).await.unwrap(),
-        Some((latest, "binds: [] # 24\n".into()))
+        store.gateway_config_after(&sb, 1000).await.unwrap(),
+        Some((newest, "binds: [] # new key\n".into()))
     );
 }
 

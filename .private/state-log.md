@@ -1799,3 +1799,9 @@ needed.
 - **Scale sizes (2027-01-01, D401):** the owner set 100 environments as the
   size to design for and 1,000 as only a stress check. The scale test adds 100
   instead of 300; not run at that size yet.
+- **Issue #65 (2027-01-01, D402):** a replaced provider key stayed in up to ten
+  saved gateway configs. Now every save deletes all versions but the newest;
+  nothing used the older ones, and there never was a way back to one. The #61
+  tests looked at every saved version, so they now record the saves themselves.
+  Three reviewers and a judge: nothing Critical or Important, 6 Minor, fixed;
+  approved.

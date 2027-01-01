@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use common::{TestApp, app, app_behind_proxy, app_from, settings};
 use sekisho_gateway::{build_snapshot, render};
 use sekisho_testkit::proxy::waits_for;
+use serde_json::json;
 
 /// A save whose connection goes silent is given up, here and in PostgreSQL,
 /// where it holds the lock every replica's save needs, and is tried again.
@@ -61,10 +62,29 @@ async fn built_now(app: &TestApp) -> String {
     render(&snapshot, &settings.render)
 }
 
-/// Every saved version from `first` on, oldest first.
+/// Keeps a copy of the saved version and of each one saved from now on, for
+/// [`saved_from`]: Sekisho itself keeps only the newest.
+async fn record_saves(app: &TestApp) {
+    sqlx::raw_sql(
+        "begin; \
+         lock table gateway_config in share row exclusive mode; \
+         create table every_save as select version, yaml_ciphertext from gateway_config; \
+         create function record_save() returns trigger language plpgsql as $$ begin \
+         insert into every_save values (new.version, new.yaml_ciphertext); \
+         return null; end $$; \
+         create trigger record_save after insert on gateway_config \
+         for each row execute function record_save(); \
+         commit",
+    )
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+}
+
+/// Every version saved since [`record_saves`], from `first` on, oldest first.
 async fn saved_from(app: &TestApp, first: i64) -> Vec<(i64, String)> {
     let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
-        "select version, yaml_ciphertext from gateway_config where version >= $1 order by version",
+        "select version, yaml_ciphertext from every_save where version >= $1 order by version",
     )
     .bind(first)
     .fetch_all(app.store.pool())
@@ -99,6 +119,7 @@ async fn a_config_read_before_a_change_never_replaces_a_newer_one() {
     let app = app().await;
     app.provider_and_model().await;
     app.settled_version().await;
+    record_saves(&app).await;
 
     // The timer has A read and render again soon; its save then waits here.
     let mut b = app.store.pool().begin().await.unwrap();
@@ -164,6 +185,7 @@ async fn a_save_during_the_read_counts_too() {
     app.provider_and_model().await;
     assert_eq!(app.put_env("a-team", &["mock-model"]).await.status, 200);
     let before = app.settled_version().await;
+    record_saves(&app).await;
     let old = saved_from(&app, before).await.remove(0).1;
 
     let mut held = app.store.pool().begin().await.unwrap();
@@ -212,6 +234,7 @@ async fn saves_refused_again_and_again_are_tried_with_pauses() {
     settings.republish = Duration::from_secs(3600); // only the retries count
     let app = app_from(settings).await;
     let before = app.settled_version().await;
+    record_saves(&app).await;
 
     // Every look at the newest version finds another one confirmed. Only a
     // build's first look is kept: a refused save rolls its own back.
@@ -296,4 +319,58 @@ async fn saves_refused_again_and_again_are_tried_with_pauses() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// The configs that are stored now.
+async fn stored(app: &TestApp) -> Vec<String> {
+    let sealed: Vec<Vec<u8>> = sqlx::query_scalar("select yaml_ciphertext from gateway_config")
+        .fetch_all(app.store.pool())
+        .await
+        .unwrap();
+    sealed
+        .iter()
+        .map(|sealed| String::from_utf8(app.sb.open(sealed).unwrap()).unwrap())
+        .collect()
+}
+
+/// Waits until no stored config has `key`.
+async fn forgets(app: &TestApp, key: &str) {
+    let started = Instant::now();
+    while stored(app).await.iter().any(|yaml| yaml.contains(key)) {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "a stored config still has {key}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A provider's key that was replaced is in no stored config any more. Nor is
+/// one whose provider was deleted, which no environment can use by then (#65).
+#[tokio::test]
+async fn an_old_provider_key_stays_in_no_stored_config() {
+    let app = app().await;
+    app.provider_and_model().await;
+    assert_eq!(app.put_env("a-team", &["mock-model"]).await.status, 200);
+    app.settled_version().await;
+    let has = |configs: Vec<String>, key: &str| configs.iter().any(|yaml| yaml.contains(key));
+    assert!(has(stored(&app).await, "mock-secret-key"));
+
+    let replaced = app
+        .admin(
+            "PATCH",
+            "/api/v1/providers/mock",
+            Some(json!({ "api_key": "mock-next-key" })),
+        )
+        .await;
+    assert_eq!(replaced.status, 200, "{}", replaced.text);
+    forgets(&app, "mock-secret-key").await;
+    assert!(has(stored(&app).await, "mock-next-key"));
+
+    assert_eq!(app.put_env("a-team", &[]).await.status, 200);
+    for path in ["/api/v1/models/mock-model", "/api/v1/providers/mock"] {
+        let deleted = app.admin("DELETE", path, None).await;
+        assert_eq!(deleted.status, 204, "{}", deleted.text);
+    }
+    forgets(&app, "mock-next-key").await;
 }

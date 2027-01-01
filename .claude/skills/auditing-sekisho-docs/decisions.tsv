@@ -50,7 +50,7 @@ D48	Spend export in FOCUS format (decided)	\bfocus\b	design plans README
 D49	sekisho status reports unmanaged MCP servers and marketplaces, kept on the machine (decided)	unmanaged config|config sekisho didn.t install	design plans README plan4
 D50	Market-research gaps placed in releases 2 and 3 (enforced settings, MCP Registry API, ID-JAG, lifecycle, scanners, risk signals; rug-pull detection, session rules, analytics) (decided)	enforced settings	design README
 D51	agentgateway-only formats stay in the rendered config and ext_mcp; hooks use standard protocols; each bump checks for features leaving open source (risk 13) (our call)	commercial edition|envoy.s standard protocols	design agw plan1
-D52	Rendered gateway configs stored encrypted; newest 10 versions kept (our call)	newest 10	design plan1
+D52	Rendered gateway configs stored encrypted; newest 10 versions kept, only the newest since D402 (our call)	newest 10	design plan1
 D53	Controller retries a failed publish after 1 s and re-renders every 30 s (our call)	re-renders? every 30 s	design plan1
 D54	extAuthz gets the environment from x-sekisho-env, which the gateway's config sets over any copy the client sends: a route's own literal until plan 1d and on plan 5's MCP routes; from plan 1d, the raw path's second segment on model routes (D120) (our call)	names its environment to	design plan1
 D55	Spend descriptor names the key extAuthz verified (extauthz.key), not the Authorization header (our call)	extauthz\.key	design plan1
@@ -400,3 +400,4 @@ D398	A refusal at Dex is believed only once the sign-ins waiting for Dex at that
 D399	A replica whose copy of the keys is older than a limit can refuse with a 503, a setting that is off by default; the copy's age is in the log and an alert; the metric and readiness wait (decided 2027-01-01, the owner; the details our call)	A replica whose copy (is too old can refuse|of the keys is too old can refuse)	design
 D400	A gateway config is saved only if no other replica saved or confirmed one since the store was read for it; else it is built again, at most three times before a pause (our call, 2027-01-01)	(An older config never replaces a newer one|How an older gateway config never replaces a newer one)	design
 D401	Sekisho is designed for 100 environments; 1,000 is only a stress check, where a missed target isn't a defect (decided 2027-01-01, the owner)	Sekisho is designed for 100 environments	design
+D402	Only the newest gateway config is kept; every save deletes the older versions, so a replaced provider key stays in none (our call, 2027-01-01)	(Only the newest config is kept|How many gateway configs are kept)	design

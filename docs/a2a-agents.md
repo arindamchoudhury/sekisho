@@ -260,6 +260,10 @@ sealed in the database and never answered: not by the API, the entry page
 (which shows only the header's name), the logs or the gateway's debug output.
 Whatever a caller sent in that header is removed before the admin's is added.
 
+After you replace or delete a credential, revoke the old one at the agent too;
+after replacing one, only once the gateways use the new one, as with a
+[provider's key](providers-and-models.md#changing-a-provider).
+
 The header's name must be a real header name and may not be `Host`, `Cookie`,
 `Content-Length`, a hop-by-hop header (`Connection`, `Keep-Alive`,
 `Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, `TE`,

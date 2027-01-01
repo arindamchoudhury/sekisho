@@ -336,6 +336,10 @@ With several replicas, each builds the config after a change. One that read
 the database before another replica saved its config doesn't save its own, which
 may lack the newest change: it reads again and builds a new one.
 
+The config holds the providers' keys and the credentials of A2A agents, so the
+database keeps it encrypted, and only the newest version. There is no going back
+to an older one: to undo a change, change it back.
+
 The agent writes each version once. When a new version lands while
 agentgateway is still loading the one before, the build Sekisho runs loads
 it as soon as that load ends. The released agentgateway never loads such a
