@@ -145,7 +145,7 @@ async fn begin(
     let port = authorize.port_or_known_default().unwrap_or(443);
     sekisho_store::address::resolve_checked(&host.to_owned(), port, server.allow_private)
         .await
-        .map_err(ConnectError::Server)?;
+        .map_err(|why| ConnectError::Server(why.to_string()))?;
 
     let (state, verifier, browser) = (random_secret(), random_secret(), random_secret());
     let redirect = redirect_uri(&s.public_url);

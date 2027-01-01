@@ -7,6 +7,7 @@ use sekisho_catalog::model::SignIn;
 use sekisho_core::audit::{Actor, AuditContext, AuditEvent, Outcome, Target};
 use sekisho_core::tool_defs::ToolDef;
 use sekisho_outbound::{Fetched, is_own_address};
+use sekisho_store::address::{AddressError, resolve_checked};
 use sekisho_store::{ProbeTarget, RemoteServer, ServerState, StoreError};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -20,39 +21,31 @@ const PROTOCOL: &str = "2026-07-28";
 const BEFORE: &str = "2025-11-25";
 const SESSION: &str = "mcp-session-id";
 
-/// Checks every server that is due.
+/// Checks every server that is due: how it signs people in, or only its host
+/// and address when its entry settles that.
 pub async fn check_due(s: &McpState) -> Result<(), StoreError> {
-    let refused = s.store.refused_servers().await?;
     for server in s.store.due_checks(OffsetDateTime::now_utc()).await? {
-        let spec = &server.spec;
-        let settled =
-            spec.sign_in != SignIn::Auto || spec.static_oauth || spec.oauth_scopes.is_some();
-        let state = if !settled {
-            check(s, &server).await
-        } else if refused.contains(&(server.entry, server.url.clone())) {
-            // The entry says how people sign in, but a refusal recorded before
-            // it did still keeps the server out, until its address passes.
-            match reachable(s, &server).await {
-                Ok(_) => {
-                    // Not `record_check`: the check stays due, so an entry
-                    // that goes back to `auto` is asked in the next round.
-                    s.store
-                        .record_server_state(server.entry, &server.url, &ServerState::Unknown)
-                        .await?;
-                    continue;
-                }
-                Err(why) => ServerState::Unsupported(why),
-            }
-        } else {
-            continue;
-        };
-        if let ServerState::Unsupported(why) = &state {
+        let failed = |why: &str| {
             tracing::warn!(server = %server.key.name, source = %server.key.source, reason = %why,
                 "an MCP server failed the check of its host and address");
+        };
+        if server.spec.settles_sign_in() {
+            let found = reachable(s, &server).await.map(|_| ());
+            if let Err(why) = &found {
+                failed(&why.to_string());
+            }
+            s.store
+                .record_address_check(server.entry, &server.url, found, OffsetDateTime::now_utc())
+                .await?;
+        } else {
+            let state = check(s, &server).await;
+            if let ServerState::Unsupported(why) = &state {
+                failed(why);
+            }
+            s.store
+                .record_check(server.entry, &server.url, &state, OffsetDateTime::now_utc())
+                .await?;
         }
-        s.store
-            .record_check(server.entry, &server.url, &state, OffsetDateTime::now_utc())
-            .await?;
     }
     Ok(())
 }
@@ -173,7 +166,7 @@ async fn probe_tools(
 ) -> Result<Vec<ToolDef>, (&'static str, String)> {
     let url = reachable(s, server)
         .await
-        .map_err(|why| ("unreachable", why))?;
+        .map_err(|why| ("unreachable", why.to_string()))?;
     let headers = fixed_headers(fixed).map_err(|what| {
         (
             "invalid_header",
@@ -208,17 +201,21 @@ pub async fn challenged(s: &McpState, entry: Uuid, header: &str) -> Result<bool,
 
 /// The server's URL, once it is known to be somewhere Sekisho may ask:
 /// resolvable, allowed and not Sekisho's own. Why not, otherwise.
-async fn reachable(s: &McpState, server: &RemoteServer) -> Result<Url, String> {
-    let url = Url::parse(&server.url).map_err(|_| "its URL can't be read".to_owned())?;
+async fn reachable(s: &McpState, server: &RemoteServer) -> Result<Url, AddressError> {
+    let refused = |why: &str| AddressError::Refused(why.to_owned());
+    let own = || refused("it is one of Sekisho's own addresses");
+    let url = Url::parse(&server.url).map_err(|_| refused("its URL can't be read"))?;
     let (Some(host), Some(port)) = (url.host(), url.port_or_known_default()) else {
-        return Err("its URL has no host".into());
+        return Err(refused("its URL has no host"));
     };
-    let found =
-        sekisho_store::address::resolve_checked(&host.to_owned(), port, server.allow_private)
-            .await?;
+    // Sekisho's own names are refused even when they don't resolve.
+    if is_own_address(&url, &[], &s.own) {
+        return Err(own());
+    }
+    let found = resolve_checked(&host.to_owned(), port, server.allow_private).await?;
     let addresses: Vec<_> = found.iter().map(|a| a.ip()).collect();
     if is_own_address(&url, &addresses, &s.own) {
-        return Err("it is one of Sekisho's own addresses".into());
+        return Err(own());
     }
     Ok(url)
 }
@@ -227,7 +224,7 @@ async fn reachable(s: &McpState, server: &RemoteServer) -> Result<Url, String> {
 async fn check(s: &McpState, server: &RemoteServer) -> ServerState {
     let url = match reachable(s, server).await {
         Ok(url) => url,
-        Err(why) => return ServerState::Unsupported(why),
+        Err(why) => return ServerState::Unsupported(why.to_string()),
     };
     match ask(s, &url, server.allow_private).await {
         Asked::Open => ServerState::None,

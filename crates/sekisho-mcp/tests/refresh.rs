@@ -250,7 +250,7 @@ async fn checks_tell_open_servers_from_those_that_sign_in() {
         json!({ "jsonrpc": "2.0", "id": 1, "result": {} }),
     );
     let pool = sqlx::PgPool::connect(w.store.database_url()).await.unwrap();
-    sqlx::query("update mcp_server_sign_in set next_check_at = now()")
+    sqlx::query("update mcp_server_sign_in set next_check_at = now() - interval '1 minute'")
         .execute(&pool)
         .await
         .unwrap();
@@ -387,9 +387,90 @@ async fn an_entry_that_settles_its_sign_in_comes_back_once_its_address_passes() 
         assert!(!at_once.iter().any(|s| s.entry == entry), "{name}");
         assert!(soon.iter().any(|s| s.entry == entry), "{name}");
     }
-    // Back in, and still due: asked in the next round if set back to `auto`.
-    for name in ["open", "oauth"] {
-        let entry = w.key(name).await.entry;
-        assert!(at_once.iter().any(|s| s.entry == entry), "{name}");
+}
+
+#[tokio::test]
+async fn an_entry_that_settles_its_sign_in_has_its_address_checked_daily() {
+    let closed = |s: &mut McpServerSpec| s.sign_in = SignIn::None;
+    let forced = |s: &mut McpServerSpec| s.sign_in = SignIn::Oauth;
+    let capped = |s: &mut McpServerSpec| s.oauth_scopes = Some(vec!["read".into()]);
+    let client = |s: &mut McpServerSpec| s.static_oauth = true;
+    let quiet = common::Site::start().await;
+    let mut w = world(
+        vec![
+            ("open", "/mcp/open".into(), &closed),
+            ("oauth", "/mcp/b/auth-oauth".into(), &forced),
+            ("quiet", quiet.url("/mcp"), &closed),
+            ("lost", "http://no-such-host.invalid/mcp".into(), &closed),
+            ("metadata", "http://169.254.169.254/mcp".into(), &capped),
+            ("own", "http://[::ffff:127.0.0.1]:9/mcp".into(), &client),
+            ("named", "http://sekisho.invalid:9/mcp".into(), &closed),
+        ],
+        true,
+    )
+    .await;
+    w.state.own = std::sync::Arc::new(sekisho_outbound::OwnAddresses {
+        urls: Vec::new(),
+        internal: vec![("127.0.0.1".into(), 9), ("sekisho.invalid".into(), 9)],
+    });
+    // Never refused before: the first check rules them out. Sekisho's own are
+    // known by the address, and by the name even if it doesn't resolve.
+    sekisho_mcp::probe::check_due(&w.state).await.unwrap();
+    for name in ["metadata", "own", "named"] {
+        let found = sign_in(&w, name).await;
+        assert!(matches!(found, ServerSignIn::Unsupported(_)), "{name}");
     }
+    // A failed lookup says nothing about the address: in, and asked again soon.
+    assert_eq!(sign_in(&w, "lost").await, ServerSignIn::None);
+    let lost = w.key("lost").await.entry;
+    for (seconds, expected) in [(0, false), (90, true)] {
+        let at = time::OffsetDateTime::now_utc() + time::Duration::seconds(seconds);
+        let due = w.store.due_checks(at).await.unwrap();
+        assert_eq!(due.iter().any(|s| s.entry == lost), expected, "{seconds}");
+    }
+    assert_eq!(quiet.hits("/mcp"), 0);
+    let due_after = |hours: i64| {
+        let at = time::OffsetDateTime::now_utc() + time::Duration::hours(hours);
+        w.store.due_checks(at)
+    };
+    let (before, after) = (due_after(23).await.unwrap(), due_after(25).await.unwrap());
+    for (name, expected) in [("open", ServerSignIn::None), ("oauth", ServerSignIn::OAuth)] {
+        assert_eq!(sign_in(&w, name).await, expected);
+        let entry = w.key(name).await.entry;
+        assert!(!before.iter().any(|s| s.entry == entry), "{name}");
+        assert!(after.iter().any(|s| s.entry == entry), "{name}");
+    }
+
+    // A server that has passed and has refused a call is still ruled out once
+    // its address turns out to be Sekisho's own.
+    let oauth = w.key("oauth").await;
+    w.store
+        .record_challenge(oauth.entry, &oauth.url)
+        .await
+        .unwrap();
+    let port = url::Url::parse(&oauth.url).unwrap().port().unwrap();
+    w.state.own = std::sync::Arc::new(sekisho_outbound::OwnAddresses {
+        urls: Vec::new(),
+        internal: vec![("127.0.0.1".into(), port)],
+    });
+    let pool = sqlx::PgPool::connect(w.store.database_url()).await.unwrap();
+    sqlx::query("update mcp_server_sign_in set next_check_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sekisho_mcp::probe::check_due(&w.state).await.unwrap();
+    for name in ["open", "oauth"] {
+        let found = sign_in(&w, name).await;
+        assert!(matches!(found, ServerSignIn::Unsupported(_)), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_entry_that_settles_its_sign_in_needs_its_source_to_allow_a_private_address() {
+    let closed = |s: &mut McpServerSpec| s.sign_in = SignIn::None;
+    let w = world(vec![("open", "/mcp/open".into(), &closed)], false).await;
+    assert_eq!(sign_in(&w, "open").await, ServerSignIn::None);
+    sekisho_mcp::probe::check_due(&w.state).await.unwrap();
+    let found = sign_in(&w, "open").await;
+    assert!(matches!(found, ServerSignIn::Unsupported(_)), "{found:?}");
 }

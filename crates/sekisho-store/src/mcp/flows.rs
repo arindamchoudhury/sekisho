@@ -1,8 +1,6 @@
 //! Sign-ins at servers waiting for their answer, and the servers to check
 //! (D261).
 
-use std::collections::HashSet;
-
 use sekisho_catalog::model::{EntrySpec, McpRuntime, McpServerSpec};
 use sekisho_core::keys::hash_secret;
 use sekisho_core::secret::Secret;
@@ -14,6 +12,7 @@ use uuid::Uuid;
 
 use super::connections::open;
 use super::servers::ServerState;
+use crate::address::AddressError;
 use crate::catalog::{EntryKey, entry_name, source_name};
 use crate::error::bad_column;
 use crate::{CONNECT_LINK_LIFETIME, Result, Store};
@@ -89,27 +88,26 @@ impl Store {
         Ok(row.map(|r| remote(&r)).transpose()?.flatten())
     }
 
-    /// The servers never checked at their URL, or due again.
+    /// The servers never checked at their URL, or due again. One whose entry
+    /// went back to `auto` after only its address was checked is due at once:
+    /// `unknown` with no failure counted is left by nothing else. Entries that
+    /// settle their sign-in come first: they are served until they are checked.
     pub async fn due_checks(&self, now: OffsetDateTime) -> Result<Vec<RemoteServer>> {
-        let later: Vec<(Uuid, String)> =
-            sqlx::query_as("select entry_id, url from mcp_server_sign_in where next_check_at > $1")
-                .bind(now)
-                .fetch_all(&self.pool)
-                .await?;
-        let mut servers = self.remote_servers().await?;
-        servers.retain(|s| !later.iter().any(|(e, u)| *e == s.entry && *u == s.url));
-        Ok(servers)
-    }
-
-    /// The servers whose last check found that they can't be used, by entry
-    /// and URL.
-    pub async fn refused_servers(&self) -> Result<HashSet<(Uuid, String)>> {
-        let refused: Vec<(Uuid, String)> = sqlx::query_as(
-            "select entry_id, url from mcp_server_sign_in where mode = 'unsupported'",
+        let later: Vec<(Uuid, String, bool)> = sqlx::query_as(
+            "select entry_id, url, mode = 'unknown' and failures = 0 \
+             from mcp_server_sign_in where next_check_at > $1",
         )
+        .bind(now)
         .fetch_all(&self.pool)
         .await?;
-        Ok(refused.into_iter().collect())
+        let mut servers = self.remote_servers().await?;
+        servers.retain(|s| {
+            !later.iter().any(|(entry, url, address_only)| {
+                *entry == s.entry && *url == s.url && (s.spec.settles_sign_in() || !address_only)
+            })
+        });
+        servers.sort_by_key(|s| !s.spec.settles_sign_in());
+        Ok(servers)
     }
 
     /// Records a check and when the next is due: after 1, 5 and then every
@@ -136,6 +134,51 @@ impl Store {
         };
         self.record_server_state(entry, url, state).await?;
         let retry = matches!(state, ServerState::Unknown | ServerState::Unsupported(_));
+        self.schedule_check(entry, url, retry, now).await
+    }
+
+    /// Records a check of the host and address alone, for an entry that
+    /// settles its sign-in. The next is due as in [`Store::record_check`]. A
+    /// refusal counts even for a server that has challenged: the entry, not
+    /// the challenge, says how people sign in. A failed lookup keeps what the
+    /// last check found: in, or out if that was a refusal.
+    pub async fn record_address_check(
+        &self,
+        entry: Uuid,
+        url: &str,
+        found: Result<(), AddressError>,
+        now: OffsetDateTime,
+    ) -> Result<()> {
+        let retry = found.is_err();
+        let state = match found {
+            Ok(()) => Some(ServerState::Unknown),
+            Err(AddressError::Refused(why)) => Some(ServerState::Unsupported(why)),
+            Err(AddressError::Unresolved) => None,
+        };
+        if let Some(state) = state {
+            self.record_server_state(entry, url, &state).await?;
+        } else {
+            // A row for the next check's time. `unknown` is what no row means,
+            // so nobody is notified.
+            sqlx::query(
+                "insert into mcp_server_sign_in (entry_id, url, mode) \
+                 values ($1, $2, 'unknown') on conflict do nothing",
+            )
+            .bind(entry)
+            .bind(url)
+            .execute(&self.pool)
+            .await?;
+        }
+        self.schedule_check(entry, url, retry, now).await
+    }
+
+    async fn schedule_check(
+        &self,
+        entry: Uuid,
+        url: &str,
+        retry: bool,
+        now: OffsetDateTime,
+    ) -> Result<()> {
         sqlx::query(
             "update mcp_server_sign_in set \
              failures = case when $3 then least(failures + 1, 3) else 0 end, \

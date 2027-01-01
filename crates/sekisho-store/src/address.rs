@@ -136,6 +136,30 @@ pub async fn check_destination(url: &BaseUrl, allow_private: bool) -> Result<(),
     judge(&addresses, allow_private)
 }
 
+/// Why [`resolve_checked`] answers no address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddressError {
+    /// The lookup failed or found nothing, which doesn't say where the host is.
+    Unresolved,
+    /// Which address can't be used, and why.
+    Refused(String),
+}
+
+impl std::fmt::Display for AddressError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AddressError::Unresolved => "the host doesn't resolve from the Sekisho server",
+            AddressError::Refused(why) => why,
+        })
+    }
+}
+
+impl From<AddressError> for String {
+    fn from(error: AddressError) -> Self {
+        error.to_string()
+    }
+}
+
 /// Resolves `host` for a connection Sekisho makes itself (catalog syncs,
 /// registries, agent cards), and answers every address only if each passes
 /// [`check_destination`]'s rules. The caller connects to these addresses
@@ -146,12 +170,12 @@ pub async fn resolve_checked(
     host: &url::Host,
     port: u16,
     allow_private: bool,
-) -> Result<Vec<SocketAddr>, String> {
+) -> Result<Vec<SocketAddr>, AddressError> {
     let addresses = lookup(host, port).await;
     if addresses.is_empty() {
-        return Err("the host doesn't resolve from the Sekisho server".to_owned());
+        return Err(AddressError::Unresolved);
     }
-    judge(&addresses, allow_private)?;
+    judge(&addresses, allow_private).map_err(AddressError::Refused)?;
     Ok(addresses
         .into_iter()
         .map(|ip| SocketAddr::new(as_ipv4_if_mapped(ip), port))
@@ -419,11 +443,13 @@ mod tests {
         );
         let refused = resolve_checked(&v4(127, 0, 0, 1), 8443, false)
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("needs allow_private_network"), "{refused}");
         let metadata = resolve_checked(&v4(169, 254, 169, 254), 80, true)
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(metadata.contains("metadata"), "{metadata}");
         let mapped = url::Host::Ipv6("::ffff:169.254.169.254".parse().unwrap());
         assert!(resolve_checked(&mapped, 80, true).await.is_err());
@@ -439,11 +465,13 @@ mod tests {
         );
         let private = resolve_checked(&v6("64:ff9b::10.1.2.3"), 443, false)
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(private.contains("needs allow_private_network"), "{private}");
         let metadata = resolve_checked(&v6("64:ff9b::169.254.169.254"), 80, true)
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(metadata.contains("can't be used"), "{metadata}");
         // Of all the forms that hold an IPv4 address, only the mapped one
         // becomes it.
@@ -465,7 +493,7 @@ mod tests {
         // even with allow_private_network, unlike a provider's base URL.
         let nowhere = url::Host::Domain("sekisho-test.invalid".to_owned());
         let err = resolve_checked(&nowhere, 443, true).await.unwrap_err();
-        assert!(err.contains("doesn't resolve"), "{err}");
+        assert_eq!(err, AddressError::Unresolved);
     }
 
     #[test]

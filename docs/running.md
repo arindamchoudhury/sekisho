@@ -72,9 +72,14 @@ Two things go by other rules:
 public: those in `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, `fec0::/10`
 and `64:ff9b:1::/48`, and those at a private IPv4 address inside an IPv6 one.
 A public name counts too if your network's DNS answers it with such an
-address, as Istio's DNS proxy (`240.240.0.0/16`) and some VPN clients do. Turn
-`allow_private_network` on for them **before** the upgrade: the earlier
-version has the setting, and nothing stops. A host in a "Never" row must move.
+address, as Istio's DNS proxy (`240.240.0.0/16`) and some VPN clients do. Look
+too for remote MCP servers at an address in the table's first three rows if
+their entry [settles the
+sign-in](mcp.md#how-sekisho-knows-a-server-signs-people-in), such as with
+`sign_in: none`: an earlier version didn't check those. Turn
+`allow_private_network` on for the private ones **before** the upgrade: the
+earlier version has the setting, and nothing stops. A host in a "Never" row must
+move, and so must such an MCP server at one of Sekisho's own addresses.
 
 If you turn it on only afterwards:
 
@@ -84,14 +89,15 @@ If you turn it on only afterwards:
   card is there is refused at the next sync. Environments keep what they have.
   The first sync after the change puts it right; you can [start
   one](catalogs.md#syncs).
-- An MCP server whose sign-in Sekisho [finds out
-  itself](mcp.md#how-sekisho-knows-a-server-signs-people-in) leaves its
-  environments' tools at its next daily check, and comes back within about half
-  an hour of your turning the setting on. Two kinds stay: a server whose entry
-  already settled the sign-in, and one that Sekisho took for open until it
-  refused a person's call. But until you turn it on nobody can sign in to them
-  with OAuth, and if their authorization server is at such an address too, a
-  connected account stops working when its access token ends.
+- An MCP server leaves its environments' tools at its next [daily
+  check](mcp.md#how-sekisho-knows-a-server-signs-people-in). If its entry
+  settles the sign-in, that is usually within about 30 seconds of the upgrade.
+  It comes back within about half an hour of your turning the setting on. One
+  kind stays: a server whose entry leaves the sign-in to Sekisho, and that
+  Sekisho took for open until it refused a person's call. But until you turn it
+  on nobody can sign in to it with OAuth, and if its authorization server is at
+  such an address too, a connected account stops working when its access token
+  ends.
 - `sekisho_ask_<agent>` tools fail until you turn it on.
 
 ## Commands
@@ -209,11 +215,11 @@ yet.
 
 ## Checking MCP servers
 
-Every 30 seconds `serve` asks the remote MCP servers that are due
-[whether they sign people in](mcp.md#how-sekisho-knows-a-server-signs-people-in),
-and asks servers to revoke the tokens of connections that were removed. So
-Sekisho needs outbound HTTPS to the servers in your catalogs and to their
-authorization servers.
+Every 30 seconds `serve` checks the remote MCP servers that are due: their host
+and address and, unless the entry settles it, [whether they sign people
+in](mcp.md#how-sekisho-knows-a-server-signs-people-in). It also asks servers to
+revoke the tokens of connections that were removed. So Sekisho needs outbound
+HTTPS to the servers in your catalogs and to their authorization servers.
 
 ## Logs
 

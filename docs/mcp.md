@@ -565,16 +565,24 @@ Two kinds of server stay in the tools: one that takes a header of each person's
 own, when the answer is unknown, and one whose refusal of a call turned sign-in
 on (below), whatever a later check finds. That one is checked daily.
 
-Settling the sign-in in the entry doesn't by itself bring back a server that was
-left out because it can't be used. Sekisho keeps checking its host and address at
-the times above, and the server comes back once they pass.
+When the entry settles the sign-in, Sekisho checks only the server's host and
+address, soon after the entry is new or its URL changes, then daily. This check
+sends the server nothing ([listing its tools](agents.md#what-an-agent-may-call)
+is separate). A server at an address its source doesn't allow, or at Sekisho's
+own, is left out of the tools and checked again after 1, 5 and then every 30
+minutes. It comes back once its address passes; editing `sign_in` doesn't bring
+it back sooner. A host that doesn't resolve is checked again at the same times,
+and until it does the server stays as it was: in the tools, or out of them if it
+was left out before.
 
 Whenever a server's host or address fails a check, Sekisho logs a warning with
 the server's name, its source and the reason ([Logs](running.md#logs)).
 
-Sekisho looks for servers to ask every 30 seconds, so a new entry stays out of
-an environment's tools for up to that long. Servers are asked at the addresses
-their source allows (private networks only with
+Sekisho looks for servers to check every 30 seconds, so a new entry, or one set
+back to `sign_in: auto`, usually stays out of an environment's tools for up to
+that long. One that settles the sign-in is in at once, and leaves if its address
+is refused. Servers are asked at the addresses their source allows (private
+networks only with
 [`allow_private_network`](catalogs.md#sources); [which addresses are
 private](running.md#private-and-refused-addresses)), never at Sekisho's own.
 

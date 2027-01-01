@@ -133,6 +133,14 @@ pub struct McpServerSpec {
     pub instructions: ServerInstructions,
 }
 
+impl McpServerSpec {
+    /// Whether the entry itself says if people sign in, so that Sekisho
+    /// needn't ask the server.
+    pub fn settles_sign_in(&self) -> bool {
+        self.sign_in != SignIn::Auto || self.static_oauth || self.oauth_scopes.is_some()
+    }
+}
+
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }

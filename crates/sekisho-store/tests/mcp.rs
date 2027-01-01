@@ -15,6 +15,7 @@ use sekisho_core::audit::AuditContext;
 use sekisho_core::names::EnvName;
 use sekisho_core::secret::Secret;
 use sekisho_core::secret_box::SecretBox;
+use sekisho_store::address::AddressError;
 use sekisho_store::{
     ConnectFlow, ConnectionKey, EntryKey, EnvServer, EnvironmentSpec, FoundEntry, IssuedBy,
     NewConnection, NewSource, ServerSignIn, ServerState, Store, StoreError, SyncFound, SyncOutcome,
@@ -1177,6 +1178,97 @@ async fn checks_are_retried_and_a_real_challenge_stays() {
         .await
         .unwrap();
     assert_eq!(sign_in().await, ServerSignIn::OAuth);
+}
+
+#[tokio::test]
+async fn a_settled_entrys_address_is_checked_daily_and_at_once_when_it_goes_back_to_auto() {
+    let (t, sb) = common::store().await;
+    let settled = server_at("a", &url_of("a"), |s| s.sign_in = SignIn::None);
+    catalog(&t, &sb, "tools", vec![settled]).await;
+    let found = t.remote_servers().await.unwrap().remove(0);
+    let env = environment(&t, "dev", vec![uses("a", None)]).await;
+    let sign_in = || async {
+        t.env_servers(&[env]).await.unwrap()[&env].as_ref().unwrap()[0]
+            .sign_in
+            .clone()
+    };
+    let due = |after: Duration| {
+        let t = &t;
+        async move { !t.due_checks(now() + after).await.unwrap().is_empty() }
+    };
+    let record = |checked: Result<(), AddressError>| {
+        let (t, found) = (&t, &found);
+        async move {
+            t.record_address_check(found.entry, &found.url, checked, now())
+                .await
+                .unwrap();
+        }
+    };
+    assert!(due(Duration::ZERO).await);
+    let refused = AddressError::Refused("it is Sekisho's own".into());
+    let out = ServerSignIn::Unsupported("it is Sekisho's own".into());
+    // A failed lookup leaves the server in if nothing had refused it, and is
+    // tried again at the same times.
+    for (checked, state) in [
+        (AddressError::Unresolved, ServerSignIn::None),
+        (refused.clone(), out.clone()),
+    ] {
+        for minutes in [1, 5, 30, 30] {
+            record(Err(checked.clone())).await;
+            assert_eq!(sign_in().await, state);
+            assert!(!due(Duration::minutes(minutes) - Duration::seconds(5)).await);
+            assert!(due(Duration::minutes(minutes) + Duration::seconds(5)).await);
+        }
+        record(Ok(())).await;
+        assert_eq!(sign_in().await, ServerSignIn::None);
+        assert!(!due(Duration::hours(23)).await);
+        assert!(due(Duration::hours(25)).await);
+    }
+    // It doesn't bring back one that was refused.
+    record(Err(refused)).await;
+    record(Err(AddressError::Unresolved)).await;
+    assert_eq!(sign_in().await, out);
+
+    // Back at `auto` while its host doesn't resolve, it waits for the retry,
+    // as any `auto` entry does.
+    record(Ok(())).await;
+    record(Err(AddressError::Unresolved)).await;
+    let auto = server_at("a", &url_of("a"), |s| s.sign_in = SignIn::Auto);
+    update(&t, &sb, vec![auto]).await;
+    assert!(!due(Duration::ZERO).await);
+    assert!(due(Duration::seconds(65)).await);
+    // Once its address has passed, it is due at once: nobody has asked how it
+    // signs people in.
+    record(Ok(())).await;
+    assert!(due(Duration::ZERO).await);
+    t.record_check(found.entry, &found.url, &ServerState::Unknown, now())
+        .await
+        .unwrap();
+    assert!(!due(Duration::ZERO).await);
+}
+
+#[tokio::test]
+async fn entries_that_settle_their_sign_in_are_checked_first() {
+    let (t, sb) = common::store().await;
+    let pair = |settled: &str| {
+        ["a", "b"].map(|name| {
+            server_at(name, &url_of(name), |s| {
+                s.sign_in = if name == settled {
+                    SignIn::None
+                } else {
+                    SignIn::Auto
+                };
+            })
+        })
+    };
+    catalog(&t, &sb, "tools", pair("a").into()).await;
+    // Whichever entry has the lower ID.
+    for settled in ["a", "b"] {
+        update(&t, &sb, pair(settled).into()).await;
+        let due = t.due_checks(now()).await.unwrap();
+        let names: Vec<_> = due.iter().map(|s| s.key.name.as_str()).collect();
+        assert_eq!((names.len(), names[0]), (2, settled));
+    }
 }
 
 #[tokio::test]
