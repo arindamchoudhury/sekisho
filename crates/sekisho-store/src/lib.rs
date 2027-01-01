@@ -19,7 +19,9 @@ mod groups;
 mod install;
 mod key_life;
 mod key_limits;
+mod key_uses;
 mod keys;
+mod lost_access;
 mod mcp;
 pub mod model_calls;
 mod models;
@@ -67,6 +69,7 @@ pub use gateway_config::{ConfigMark, Saved};
 pub use install::{GatewaySecrets, LegalHold, LogLevel, PackageRegistries, Retention};
 pub use key_limits::{LimitEntry, LimitTools, LimitsSpec, LimitsView};
 pub use keys::{AuthSnapshot, EnvAccess, EnvKey, EnvModel};
+pub use lost_access::KeysWithoutAccess;
 pub use mcp::{
     A2A_ID_LIFETIME, AgentCredential, CONNECT_LINK_LIFETIME, ConnectFlow, ConnectLink,
     ConnectionInfo, ConnectionKey, ConnectionLock, Conversation, Disconnected, EnvAgent, EnvServer,

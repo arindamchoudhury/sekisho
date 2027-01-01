@@ -155,7 +155,7 @@ All under `/api/v1`, JSON, with a session token. "Level" means the caller's.
 | `GET /me/agents` | anyone signed in | The agents you hold a level on, each with your own levels, and nobody else's grants |
 | `GET /agents/{name}` | any level | One agent. `grants` (each `{level, user, email}` or `{level, group}`), `groups` and `budgets` are shown only to those who hold Manage |
 | `PATCH /agents/{name}` | manage | `{description?, entry?}`. `entry` is `"a2a-agents/<source>/<name>"` of an A2A entry in the catalog, or `null` to unlink it. Another field is 400; an entry that isn't there or isn't an A2A entry (422 on `entry`) or is another agent's address (409) is refused |
-| `POST /agents/{name}/disable`, `/enable` | admin | Disable or enable it. A disabled agent's keys are `invalid` |
+| `POST /agents/{name}/disable`, `/enable` | admin | Disable or enable it. A disabled agent's keys are `invalid`, and revoked for good after [7 days](environments-and-keys.md#keys-without-access) |
 | `PUT`, `DELETE /agents/{name}/access/{level}` `{user}` or `{group}` | `run` and `manage`: manage; `call`: admin | Give or take a level. Give exactly one of `user` (a person's ID) and `group`; 204 either way, and taking what isn't held is fine |
 | `GET /agents/{name}/keys` | run or manage | The agent's keys, never their tokens |
 | `POST /agents/{name}/keys` `{environment, name, expires_at?, limits?}` | run | Make a key; its token is in the answer, this once |
@@ -201,9 +201,15 @@ environment and the agent is enabled: otherwise its state is `invalid` in
 the key list, and the gateway refuses it. It is revoked for good when its
 creator is [offboarded](people-and-sign-in.md#offboarding).
 
-A key made by someone who later loses Run stays in the list as `invalid`
-until a person who holds Run revokes it, or the creator gets Run back. Anyone
-holding Run can suspend, resume, revoke and rotate any of the agent's keys;
+A key made by someone who later loses Run is `invalid` at once, so a job that
+uses it stops. It works again if they get Run back within [7
+days](environments-and-keys.md#keys-without-access); after that it is revoked
+for good. To get the job going again without them, someone else who holds Run
+rotates the key within those 7 days, or makes a new one at any time, and gives
+the job the new token.
+The list shows the day each key was last used (`last_used_on`).
+
+Anyone holding Run can suspend, resume, revoke and rotate any of the agent's keys;
 rotating makes the new key in your name, so it works while you hold Run.
 
 ## Acting as an agent

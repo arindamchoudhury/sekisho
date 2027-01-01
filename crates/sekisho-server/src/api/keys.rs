@@ -48,6 +48,9 @@ pub struct KeyBody {
     revoked_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
+    /// The last UTC day the key was used, such as `2027-01-31` (D407);
+    /// `null` when none was recorded.
+    last_used_on: Option<String>,
     /// What the key may reach beyond its environment (D337); each part is
     /// `null` when the key has no limit of that kind.
     limits: LimitsBody,
@@ -243,6 +246,7 @@ impl KeyBody {
             expires_at: k.expires_at,
             revoked_at: k.revoked_at,
             created_at: k.created_at,
+            last_used_on: k.last_used_on.map(|day| day.to_string()),
             limits: LimitsView::default().into(),
         }
     }

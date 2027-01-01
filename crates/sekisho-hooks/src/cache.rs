@@ -31,6 +31,7 @@ use tokio::time::MissedTickBehavior;
 use tokio_stream::StreamExt;
 use uuid::Uuid;
 
+use crate::key_uses::KeyUses;
 use crate::mcp_guard::Caller;
 
 /// How often the cache reloads even without notifications, in case one was
@@ -197,6 +198,7 @@ pub struct AuthCache {
     /// `SEKISHO_ADMIN_GROUPS`: members hold every level on every agent, so an
     /// agent key's creator may be one (D336).
     admin_groups: Vec<String>,
+    key_uses: KeyUses,
 }
 
 fn changes_auth(kind: ChangeKind) -> bool {
@@ -247,6 +249,7 @@ impl AuthCache {
             issuer,
             gateway_url,
             admin_groups,
+            key_uses: KeyUses::default(),
         });
         cache.reload(store).await?;
         Ok(cache)
@@ -595,6 +598,12 @@ impl AuthCache {
             && can_use(&agent.access, &env.access_groups)
             && self.may_run(agent.id, person, env);
         (!usable).then_some("delegation_refused")
+    }
+
+    /// The keys accepted since they were last saved (D407). Every route that
+    /// accepts a key marks it there, and a running stream doesn't.
+    pub fn key_uses(&self) -> &KeyUses {
+        &self.key_uses
     }
 
     /// Whether the session ended within the last 65 minutes.

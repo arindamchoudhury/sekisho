@@ -12,7 +12,7 @@ use sekisho_core::session_token::PublicKey;
 use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::agents::grants_by_agent;
@@ -46,6 +46,9 @@ pub struct EnvKey {
     pub suspended_by_admin: bool,
     pub revoked_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
+    /// The last UTC day the key was used (D407), up to about a minute late;
+    /// `None` when none was recorded.
+    pub last_used_on: Option<Date>,
     /// Whether the key may use its owner's connected accounts. Set when the
     /// key is made, and never changed.
     pub personal_connections: bool,
@@ -134,7 +137,7 @@ pub struct AuthSnapshot {
 macro_rules! select_keys {
     () => {
         "select k.id, k.environment_id, e.name as environment, e.access_groups, k.owner_id, k.name, k.expires_at, \
-         k.suspended, k.suspended_by_admin, k.revoked_at, k.created_at, k.secret_sha256, \
+         k.suspended, k.suspended_by_admin, k.revoked_at, k.created_at, k.last_used_on, k.secret_sha256, \
          k.personal_connections, k.created_by, k.models, k.entries, k.tools_limited \
          from env_keys k join environments e on e.id = k.environment_id"
     };
@@ -171,6 +174,7 @@ fn from_row(row: &PgRow) -> Result<KeyRow> {
         suspended_by_admin: row.try_get("suspended_by_admin")?,
         revoked_at: row.try_get("revoked_at")?,
         created_at: row.try_get("created_at")?,
+        last_used_on: row.try_get("last_used_on")?,
         personal_connections: row.try_get("personal_connections")?,
         creator: row.try_get("created_by")?,
         limits: key_limits::from_columns(

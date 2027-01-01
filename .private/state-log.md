@@ -1832,3 +1832,17 @@ needed.
   refresh used up a slot; now it is given back) and Minor ones in tests, docs
   and notes, fixed. Left open: fetches of client metadata documents and
   `/oauth/revoke` have no limit.
+- **Issue #69 (2027-01-01, D405, D406, migration 0035):** a person's key lasts
+  at most 365 days; an admin sets 1 to 365, or no limit, with
+  `PUT /api/v1/key-settings`. Keys past the limit end at the change plus the
+  limit, and the migration does the same with 365 days. About 20 test files
+  made keys with no end, and now give one.
+- **Issue #70 (2027-01-01, D407, D408, D409, migration 0036):** lists show the
+  UTC day a key was last used, which each replica remembers and saves once a
+  minute; a key without access for 7 days is revoked, by an hourly check.
+- **Review of both (2027-01-01):** three Opus reviewers and a judge: 3
+  Important, about 20 Minor, fixed. Among them: a new limit takes keys in the
+  order of their ids (deadlock with deleting an environment), a stop takes 29 s
+  at most again, a later day of use is never replaced by an earlier one. Left
+  on purpose: no e2e test of the two background tasks; no time limit on their
+  database work; a clock a day ahead shows a wrong day of use.

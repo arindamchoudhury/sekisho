@@ -1189,7 +1189,7 @@ For example `sekisho keys create data-team --name build-box --expires 90d --mode
 
 | Command | What it does |
 |---|---|
-| `sekisho keys list [--env <env>] [--json]` | Your keys: ID, name, environment, state, expiry and whether they use your connections, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, personal_connections, expires_at, limits, created_at}` for each |
+| `sekisho keys list [--env <env>] [--json]` | Your keys: ID, name, environment, state, expiry, the day each was [last used](environments-and-keys.md#environment-keys) (`-` if none was recorded) and whether they use your connections, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, personal_connections, expires_at, last_used_on, limits, created_at}` for each |
 | `sekisho keys suspend <key> [--env <env>]` | Pause a key until you resume it |
 | `sekisho keys resume <key> [--env <env>]` | Let it work again (not one an admin suspended) |
 | `sekisho keys revoke <key> [--env <env>]` | End it for good |
@@ -1211,7 +1211,7 @@ there for you (the same error as for a name that doesn't exist).
 | Command | What it does |
 |---|---|
 | `sekisho agents list [--json]` | The agents you hold a level on: name, your levels, whether it is disabled, its A2A entry and description. `--json` prints `{name, description, entry, disabled, levels}` for each |
-| `sekisho agents keys list <agent> [--json]` | Its keys, for those who hold Run or Manage: ID, name, environment, state, expiry and who made it, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, creator_email, expires_at, created_at, …}` |
+| `sekisho agents keys list <agent> [--json]` | Its keys, for those who hold Run or Manage: ID, name, environment, state, expiry, the day it was last used and who made it, never a token. `--json` prints `{id, environment, name, state, suspended_by_admin, creator_email, expires_at, last_used_on, created_at, …}` |
 | `sekisho agents keys create <agent> <env> --name <name> [--expires <when>] [--models …] [--servers …] [--tools …]` | Make a key for the agent (you hold Run) and print its token, this once. The three flags limit it as they do for [`sekisho keys create`](#environment-keys); rotating the key keeps them |
 | `sekisho agents keys rotate <agent> <key> --name <new name> [--env <env>] [--expires <when>]` | Make a new key for the same environment and print its token; the old one works for up to 24 more hours |
 | `sekisho agents keys suspend`, `resume` or `revoke <agent> <key> [--env <env>]` | Pause a key, let it work again (not one an admin suspended) or end it for good |

@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use common::{Reply, TestApp, app, app_from, settings};
 use sekisho_catalog::model::{
     A2aAgentSpec, CheckedEntry, EntrySpec, InstructionSpec, McpRuntime, McpServerSpec, PluginSpec,
@@ -15,6 +17,7 @@ use sekisho_catalog::source::{Folder, SourceUrl};
 use sekisho_catalog::tree::TreeFile;
 use sekisho_core::audit::AuditContext;
 use sekisho_core::money::MicroUsd;
+use sekisho_server::app::start_key_uses;
 use sekisho_server::catalog::CatalogSettings;
 use sekisho_store::{NewSource, SyncFound, SyncOutcome, SyncRecord};
 use sekisho_testkit::keys::in_a_month_text;
@@ -1438,4 +1441,46 @@ async fn limits_on_a_key_are_checked_shown_and_marked_removed() {
         mine[0]["limits"]["tools"],
         json!([{"entry": "mcp-servers/team/wiki", "tools": ["read"], "removed": true}])
     );
+}
+
+/// What a machine fetches with a key counts as its use (D407), and a key that
+/// is refused wasn't used.
+#[tokio::test]
+async fn a_key_a_machine_reads_with_was_used_today() {
+    let app = app().await;
+    world(&app).await;
+    let keys = [
+        app.owners_key("pay", "ci").await,
+        app.owners_key("pay", "off").await,
+    ];
+    let id = |i: usize| keys[i].body["id"].as_str().unwrap();
+    let off = format!("/api/v1/me/keys/{}/suspend", id(1));
+    let suspended = app.admin("POST", &off, None).await;
+    assert!(suspended.status < 300, "{}", suspended.text);
+
+    let before = OffsetDateTime::now_utc().date().to_string();
+    for (key, status) in keys.iter().zip([200, 401]) {
+        let r = delivery(&app, key.body["token"].as_str().unwrap(), "pay").await;
+        assert_eq!(r.status, status, "{}", r.text);
+    }
+    let after = OffsetDateTime::now_utc().date().to_string();
+    let saving = start_key_uses(&app.state, Duration::from_millis(50));
+    let used = async |i: usize| {
+        let all = app.admin("GET", "/api/v1/me/keys", None).await;
+        let key = all
+            .body
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["id"] == id(i));
+        key.unwrap()["last_used_on"].clone()
+    };
+    let started = Instant::now();
+    while used(0).await.is_null() {
+        assert!(started.elapsed() < Duration::from_secs(10), "never saved");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!([json!(before), json!(after)].contains(&used(0).await));
+    assert_eq!(used(1).await, Value::Null);
+    saving.abort();
 }

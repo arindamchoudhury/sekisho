@@ -434,7 +434,7 @@ Every key answer has a `state`:
 | `state` | Meaning |
 |---|---|
 | `active` | It works |
-| `invalid` | Its owner may no longer use the environment, or for an agent's key its creator may not run the agent there any more; it works again if they regain access |
+| `invalid` | Its owner may no longer use the environment, or for an agent's key its creator may not run the agent there any more, or the agent may not use the environment; it works again if they regain access before the key is [revoked after 7 days](#keys-without-access) |
 | `suspended` | Paused; `suspended_by_admin` says whether an admin paused it |
 | `expired` | Past `expires_at` |
 | `revoked` | Ended for good |
@@ -444,11 +444,42 @@ Every key answer has a `state`:
 (204). A key an admin suspended can only be resumed by an admin (409), and
 a revoked key stays revoked (409).
 
+`last_used_on` in a key's answers is the last day it was used, in UTC, such as
+`2027-01-31`. A key is used when Sekisho accepts it, on the gateway or on a
+route a machine reads such as the delivery of an environment, even if a budget
+or a limit then refuses the request. A refused key isn't used. The day is saved
+about once a minute, so it may be a minute late, and one is missed now and then
+when Sekisho is killed. `null` means that no use was recorded, and uses before
+the upgrade to this version weren't. So don't take it alone for "never used".
+For exact times, read the [records of calls](audit.md).
+
 A key that is revoked, suspended or expires, or whose owner loses access,
 is refused within about a second, and a stream already running with it is
 cut about a second later: the tool keeps what it got and gets no more.
 It takes longer when a replica has [trouble reaching the
 database](running.md#when-the-database-doesnt-answer).
+
+### Keys without access
+
+**A key that has been `invalid` for 7 days is revoked for good.** Otherwise a
+secret someone copied would work again when its owner got access back, months
+later. It makes no difference why it is invalid: its owner, or for an agent's
+key its creator or the agent, left a group, lost Run, was disabled, was
+refused by the identity provider, or has a [sign-in that is no longer valid at
+Dex](people-and-sign-in.md#a-token-for-an-agent). Give the access back within the 7 days and
+the key works again with its old token; after that, make a new one.
+
+Sekisho checks every hour, the first time an hour after it starts, so that after
+restoring an old backup you can give people their access back first. The 7 days
+start at the first check that finds the key without access, and start again
+when a check finds that access is back. They go on while a key is suspended.
+Each revocation is an [audit record](audit.md#changes) with the reason
+`no_access`. Sekisho being unable to reach the identity provider doesn't make a
+key invalid.
+
+**Put back a group you removed by mistake within the 7 days.** That goes for
+`SEKISHO_ADMIN_GROUPS` too: without it, the agents' keys made by admins who hold
+no Run of their own are invalid.
 
 ### How long a key lasts
 
@@ -604,7 +635,8 @@ works without anyone's login. Each one records the person who made it, its
   spend, reference checks) and the [admin key list](#keys-for-admins)
   all say so, and so do streams and calls already running, including an
   agent call through Sekisho's own MCP server. It works again when it is
-  true again.
+  true again, unless that takes [7 days](#keys-without-access): then the key
+  is revoked for good.
 - It is revoked, and stays revoked, when its creator is
   [offboarded](people-and-sign-in.md#offboarding): the person coming back
   doesn't bring it back.
@@ -625,8 +657,8 @@ what it is: a model call, a tool call or a call to an agent.
 
 `GET /api/v1/environments/{name}/keys` lists every key for an environment,
 with each owner's ID and email (for an agent's key, the agent's name and the
-creator instead) and the key's `state`, which for an agent's key takes its
-creator's standing into account. `POST /api/v1/keys/{id}/suspend`,
+creator instead), the day it was last used (`last_used_on`) and the key's
+`state`, which for an agent's key takes its creator's standing into account. `POST /api/v1/keys/{id}/suspend`,
 `…/resume` or `…/revoke` changes anyone's key. Admins don't make keys for
 other people: each person makes their own.
 

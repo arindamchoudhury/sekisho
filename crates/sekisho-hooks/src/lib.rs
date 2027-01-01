@@ -14,6 +14,7 @@ pub mod elicitation;
 pub mod extproc;
 pub mod fields;
 pub mod instructions;
+pub mod key_uses;
 pub mod mcp_guard;
 pub mod ratelimit;
 pub mod session_binding;

@@ -52,6 +52,9 @@ pub struct AgentKeyRow {
     pub creator_email: Option<String>,
     #[serde(default)]
     pub expires_at: Option<String>,
+    /// The last UTC day it was used; `null` when none was recorded.
+    #[serde(default)]
+    pub last_used_on: Option<String>,
     /// What the key is limited to beyond its environment, as the server
     /// shows it; absent from an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -214,12 +217,21 @@ pub async fn agent_keys_list(
                     k.state.clone()
                 },
                 k.expires_at.clone().unwrap_or_else(|| "never".to_owned()),
+                k.last_used_on.clone().unwrap_or_else(|| "-".to_owned()),
                 k.creator_email.clone().unwrap_or_else(|| "-".to_owned()),
             ]
         })
         .collect();
     Ok(table(
-        &["ID", "NAME", "ENVIRONMENT", "STATE", "EXPIRES", "MADE BY"],
+        &[
+            "ID",
+            "NAME",
+            "ENVIRONMENT",
+            "STATE",
+            "EXPIRES",
+            "LAST USED",
+            "MADE BY",
+        ],
         &rows,
     ))
 }

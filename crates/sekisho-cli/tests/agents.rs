@@ -192,6 +192,28 @@ async fn an_agents_key_is_shown_once_and_listed_without_its_token() {
     assert_eq!(listed[0]["state"], "active");
     assert_eq!(listed[0]["environment"], "pay");
     assert_eq!(listed[0]["creator_email"], "ada@example.com");
+    assert_eq!(listed[0]["last_used_on"], Value::Null);
+
+    // The day it was last used, once there is one.
+    let day = time::Date::from_calendar_date(2027, time::Month::January, 5).unwrap();
+    let used = (stored[0].id.clone(), day);
+    h.store.record_key_uses(&[used]).await.unwrap();
+    for (json, shown) in [
+        (false, "2027-01-05"),
+        (true, r#""last_used_on": "2027-01-05""#),
+    ] {
+        let listed = agent_keys_list(&signed.context(), "bot", json)
+            .await
+            .unwrap();
+        assert!(listed.contains(shown), "{listed}");
+    }
+    let table = agent_keys_list(&signed.context(), "bot", false)
+        .await
+        .unwrap();
+    assert!(
+        table.lines().next().unwrap().contains("LAST USED"),
+        "{table}"
+    );
 
     // A person's own key list never holds it.
     let mine = sekisho_cli::commands::keys_list(&signed.context(), None, true)

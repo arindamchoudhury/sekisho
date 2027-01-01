@@ -552,12 +552,13 @@ migrations **(our call** on the libraries).
     Dex refresh token of every user who owns an active environment key, as
     ACH's sweep does, or who made an agent's key that is still active (D336);
     a refusal ends their sessions and makes their keys, and the agents' keys
-    they made, `invalid` (section 9.5) until they sign in again. Every connector
+    they made, `invalid` (section 9.5) until they sign in again, within 7 days (D409).
+    Every connector
     Sekisho offers asks the identity provider again at a refresh (SAML's
     couldn't, which is why release 1 has none). Deleting a connector treats
     the people who signed in through it as refused there: their sessions end
-    and their keys are `invalid` until they sign in another way (our call,
-    2026-11-14). Deleting it again does this too when Dex no longer has the
+    and their keys are `invalid` until they sign in another way, within 7 days
+    (D409; our call, 2026-11-14). Deleting it again does this too when Dex no longer has the
     connector but some of them still have access, because the first deletion
     got no answer or failed after Dex's (our call, 2026-12-25).
   - **What Dex v2.46.1 lets the check see (decided, 2026-11-12, after plan
@@ -1364,8 +1365,9 @@ migrations **(our call** on the libraries).
   - A key is invalid while its owner is disabled, was refused at Dex's daily
     check (section 9.1; with Dex v2.46.1 only for a dead Dex token), or has
     none of the environment's access groups. An
-    invalid key is refused like a suspended one, and it works again once
-    access returns. Revoked, expired and suspended rank above invalid.
+    invalid key is refused like a suspended one, and it works again if
+    access returns within 7 days; after that it is revoked (D408, D409,
+    below). Revoked, expired and suspended rank above invalid.
   - Keys are created by their owner, the signed-in user, for an environment
     they can use; admins list, suspend, resume and revoke anyone's keys.
     An admin's suspension holds against the key's owner: only an admin
@@ -1400,6 +1402,41 @@ migrations **(our call** on the libraries).
     the limit wait for each other, so no key slips past a new limit.
   - ACH (`9f72ecb`) and Obot (`ad06e3400`) have no such limit, and their
     keys don't expire unless asked to.
+- **When a key was last used (decided, 2027-01-01, D407, issue #70).** Lists
+  of keys show the UTC day, for people's keys and agents'.
+  - Each replica remembers the keys it saw today and saves new ones in the
+    background about once a minute, in one statement that changes a row only
+    when its day is older. So a key is written at most once a day, a request
+    never waits for it, and a failed save is logged and tried again. ACH and
+    Obot write it inside the check of the key, where a failed write refuses
+    the request.
+  - A use is a request for which Sekisho accepted the key, on the gateway and
+    on the routes machines read, even if a budget or a limit then refused it.
+  - A replica that is killed loses about a minute of first uses. No day means
+    "none recorded since the upgrade", not "never used", and nothing is
+    revoked because of it.
+  - GitLab went from a day to 10 minutes, since a day hides the misuse of a
+    stolen key. In Sekisho the records of calls have the exact times.
+- **A key without access for 7 days is revoked for good (decided,
+  2027-01-01, D408 for agents' keys, D409 for people's, issue #70).** Until
+  then, a key whose owner or maker got access back months later came back to
+  life with its old secret.
+  - Access must stop at once, and does (`invalid`). The 7 days only say how
+    long an old secret can come back. Since the key doesn't work meanwhile, a
+    longer wait helps nobody but whoever copied it. No standard or vendor was
+    found with a number: 45 and 90 days (CIS, PCI DSS) are for unused
+    accounts, and the 30 days Entra and Google give are for undoing a
+    deletion.
+  - Every reason for `invalid` counts, a disabled agent too. Suspending a key
+    doesn't stop the clock, or resuming it later would bring it back.
+  - **How (our calls):** a check an hour after each start and then every hour
+    (as for retention: after restoring an old backup, an admin can give
+    access back first), by one replica at a time, notes when it first found a key without access,
+    forgets that when access is back, and revokes after 7 days, recorded with
+    the reason `no_access`. An expired key isn't checked. Access that came
+    back for less than an hour may go unnoticed. What can't be read changes
+    nothing, and Dex being unreachable isn't lost access.
+  - ACH and Obot bring the old secret back whenever access returns.
 - **Every request** goes through Sekisho's `extAuthz`. It checks the session or
   key, environment access and the budget pre-check, from an in-memory cache
   kept current through PostgreSQL notifications. Each route names its
@@ -3447,7 +3484,7 @@ migrations **(our call** on the libraries).
     (section 9.9, D238), and toolkits with their members;
   - users and groups, including local accounts, their setup links and
     offboarding;
-  - environment keys;
+  - environment keys, with the day each was last used (D407);
   - agents, with their groups, keys, budgets and who has Run, Call and
     Manage;
   - budgets, spend, cache rebuilds, alerts and FOCUS export, each by
@@ -3464,7 +3501,7 @@ migrations **(our call** on the libraries).
   - my environments, with how to connect;
   - the catalog: browse what is published, with each entry's versions and
     the files of published versions (section 9.9, D241, D242);
-  - my keys;
+  - my keys, with the day each was last used (D407);
   - my agents: those I may run, call or manage, with what each allows;
   - my spend and limits, by coding tool;
   - my MCP connections;
@@ -3633,7 +3670,8 @@ principals.
     lacks Run on the agent, can't use the key's environment, or is disabled,
     and is **revoked** when they are offboarded (D336, 2026-12-14: revoked,
     not only invalid, so a leaver who returns doesn't revive the copy of a
-    secret they made); another Run holder issues a new one. Agent keys never
+    secret they made) or after 7 days in that state (D408, section 9.5);
+    another Run holder issues a new one. Agent keys never
     use personal connections. Rotating makes a new key with the old one's
     limits and ends the old one within 24 hours. In release 2, workload
     identity swaps a pod's or CI job's token for the agent's short-lived
@@ -5121,6 +5159,10 @@ real install yet:
 - How long a person's key lasts: 365 days unless an admin sets 1 to 365 or no
   limit, and existing keys are shortened to the limit, counted from the
   change (the owner, 2027-01-01; D405, D406, section 9.5, issue #69).
+- Lists show the day a key was last used, and a key whose owner or maker has
+  had no access for 7 days is revoked for good, an agent's or a person's (the
+  owner, 2027-01-01; D407, D408, D409, section 9.5, issue #70). How the check
+  runs is our call.
 
 **Our calls, open to change:**
 
@@ -5454,8 +5496,8 @@ real install yet:
   - offboarding disables the person and hands everything to one new owner;
     users are disabled, never deleted, in release 1;
   - a key is invalid while its owner is disabled, refused at Dex or outside
-    the environment's access groups, and works again once access returns;
-    keys are created by their owner;
+    the environment's access groups, and works again once access returns
+    (since D409 only within 7 days); keys are created by their owner;
   - OAuth details: 60 s codes with PKCE `S256`, 10-minute device codes,
     the pre-registered `sekisho-cli` client with loopback redirects.
 - After plan 2's independent review (2026-11-14; 9.1):
@@ -5535,7 +5577,8 @@ real install yet:
     to other agents;
   - an agent's keys are ordinary environment keys owned by the agent; each
     records its creator and is invalid while that person lacks Run, can't
-    use the key's environment, or is disabled or offboarded; no OAuth
+    use the key's environment, or is disabled or offboarded, and is revoked
+    after 7 days of that (D408); no OAuth
     client-credentials grant in release 1;
   - the caller's token reuses Sekisho's session-token signing keys and
     JWKS, with the agent as audience;

@@ -24,11 +24,11 @@ use sekisho_outbound::install_crypto;
 use sekisho_proto::ext_proc::external_processor_server::ExternalProcessorServer;
 use sekisho_proto::ratelimit::rate_limit_service_server::RateLimitServiceServer;
 use sekisho_server::app::{
-    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, LOG_LEVEL_EVERY, MCP_UPKEEP_EVERY,
-    PARTITION_UPKEEP_EVERY, RETENTION_EVERY, SESSION_END_EVERY, WEBHOOKS_EVERY, register_with_dex,
-    service, start_log_level, start_mcp_upkeep, start_partition_upkeep, start_publisher,
-    start_retention, start_session_ends, start_sign_in_upkeep, start_tool_probes,
-    start_webhook_delivery,
+    AppState, IDP_SWEEP_EVERY, KEY_ROTATION_CHECK, KEY_USES_EVERY, LOG_LEVEL_EVERY,
+    LOST_ACCESS_EVERY, MCP_UPKEEP_EVERY, PARTITION_UPKEEP_EVERY, RETENTION_EVERY,
+    SESSION_END_EVERY, WEBHOOKS_EVERY, register_with_dex, service, start_key_uses, start_log_level,
+    start_lost_access, start_mcp_upkeep, start_partition_upkeep, start_publisher, start_retention,
+    start_session_ends, start_sign_in_upkeep, start_tool_probes, start_webhook_delivery,
 };
 use sekisho_server::catalog::sync::start_scheduler;
 use sekisho_server::config::ServerConfig;
@@ -1077,6 +1077,7 @@ async fn serve(log: LogHandle) -> anyhow::Result<()> {
         Arc::new(dex),
         audit.clone(),
     );
+    let used = Arc::clone(&cache);
     let guard = StreamGuard {
         cache,
         store,
@@ -1096,6 +1097,8 @@ async fn serve(log: LogHandle) -> anyhow::Result<()> {
     register_with_dex(&state, Duration::from_secs(5));
     start_sign_in_upkeep(&state, KEY_ROTATION_CHECK, IDP_SWEEP_EVERY);
     start_session_ends(state.store().clone(), SESSION_END_EVERY);
+    start_key_uses(&state, KEY_USES_EVERY);
+    start_lost_access(&state, LOST_ACCESS_EVERY);
     start_mcp_upkeep(&state, MCP_UPKEEP_EVERY);
     // The tick also decides when tool probes can run: short only when an
     // end-to-end build asks for probes sooner than every 30 s.
@@ -1229,10 +1232,16 @@ async fn serve(log: LogHandle) -> anyhow::Result<()> {
         // This one charges nothing more. Without the word, others find out a
         // minute later.
         running.abort();
-        let _ = tokio::time::timeout(REPLICA_LEAVES, replicas.remove_replica(&replica)).await;
+        let leaves = tokio::time::timeout(STOP_WAIT, replicas.remove_replica(&replica));
+        // The keys first used today since they were last saved.
+        let saved = tokio::time::timeout(STOP_WAIT, used.key_uses().save(&replicas));
         // The stop ended the running exports of the audit; what each says of
         // itself is flushed with the rest.
-        let _ = tokio::time::timeout(EXPORTS_END, exports_ended).await;
+        let exports = tokio::time::timeout(STOP_WAIT, exports_ended);
+        let (_, saved, _) = tokio::join!(leaves, saved, exports);
+        if !matches!(saved, Ok(Ok(()))) {
+            tracing::warn!("the day some keys were used wasn't saved");
+        }
         // Whatever the drain left of the budget, at most AUDIT_FLUSH_MAX, goes
         // to the audit records still queued: a database that is away must not
         // hold the stop.
@@ -1311,11 +1320,10 @@ const SAY_RUNNING: Duration = Duration::from_secs(10);
 /// in the time after which the others take this Sekisho for gone.
 const SAY_RUNNING_WAIT: Duration = Duration::from_secs(5);
 
-/// The most a stop gives telling the others that this Sekisho is gone.
-const REPLICA_LEAVES: Duration = Duration::from_secs(1);
-
-/// The most a stop waits for the running exports of the audit to end.
-const EXPORTS_END: Duration = Duration::from_secs(1);
+/// The most a stop adds to its budget, for three things at once: telling the
+/// others that this Sekisho is gone, saving which keys were used, and letting
+/// the running exports of the audit end.
+const STOP_WAIT: Duration = Duration::from_secs(1);
 
 /// The admin listener, until it ended by itself after `stopped`, or `budget`
 /// is over: its graceful end waits for every open answer, and a client that

@@ -857,3 +857,79 @@ async fn each_use_of_an_agent_key_is_logged() {
     assert_eq!(w.model(&person_token).await.status, 200);
     assert_eq!(audit.of("agent_key.used").len(), 2);
 }
+
+/// The day the store has for the key after what was marked is saved.
+async fn last_used_on(w: &World) -> Option<time::Date> {
+    w.cache.key_uses().save(&w.store).await.unwrap();
+    let (key, _) = w.store.find_key(&w.key.id).await.unwrap().unwrap();
+    key.last_used_on
+}
+
+#[tokio::test]
+async fn an_accepted_key_was_used_today_on_every_route() {
+    for route in ["model", "mcp", "a2a"] {
+        let w = world().await;
+        assert_eq!(last_used_on(&w).await, None);
+        match route {
+            "model" => w.model(&w.token).await,
+            "mcp" => w.mcp(&w.token).await,
+            _ => w.a2a(&w.token).await,
+        };
+        assert_eq!(last_used_on(&w).await, Some(NOW.date()), "{route}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_refused_for_what_it_asks_was_used() {
+    let w = world().await;
+    let headers = [
+        ("x-sekisho-env", "team"),
+        (ROUTE_MODEL_HEADER, "unlisted"),
+        (FIELDS_HEADER, ONLY_MODEL),
+    ];
+    let reply = w.send("POST", MODEL_PATH, &w.token, &headers).await;
+    assert_ne!(reply.status, 200, "{}", reply.text);
+    assert_eq!(last_used_on(&w).await, Some(NOW.date()));
+}
+
+#[tokio::test]
+async fn a_refused_key_was_not_used() {
+    let w = world().await;
+    let wrong_secret = format!("{}x", &w.token[..w.token.len() - 1]);
+    for path in [MODEL_PATH, MCP_PATH, A2A_CARD] {
+        let reply = w.send("POST", path, &wrong_secret, &[]).await;
+        assert!(reply.status >= 400, "{}", reply.text);
+    }
+    w.store
+        .set_suspended(&w.key.id, true, &AuditContext::system())
+        .await
+        .unwrap();
+    w.reload().await;
+    assert_eq!(w.statuses().await, REFUSED);
+    assert_eq!(last_used_on(&w).await, None);
+}
+
+#[tokio::test]
+async fn what_could_not_be_saved_is_saved_the_next_time() {
+    let w = world().await;
+    assert_eq!(w.model(&w.token).await.status, 200);
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("alter table env_keys rename column {from} to {to}");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(w.store.pool())
+            .await
+            .unwrap();
+    };
+    rename("last_used_on", "away").await;
+    w.cache.key_uses().save(&w.store).await.unwrap_err();
+    rename("away", "last_used_on").await;
+
+    let mut changing = w.store.pool().begin().await.unwrap();
+    sqlx::query("select 1 from env_keys for update")
+        .execute(&mut *changing)
+        .await
+        .unwrap();
+    assert_eq!(last_used_on(&w).await, None);
+    changing.rollback().await.unwrap();
+    assert_eq!(last_used_on(&w).await, Some(NOW.date()));
+}

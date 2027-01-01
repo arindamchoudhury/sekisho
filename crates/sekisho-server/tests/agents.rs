@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use common::*;
 use sekisho_catalog::model::{A2aAgentSpec, CheckedEntry, EntrySpec};
 use sekisho_catalog::names::{EntryKind, EntryName, SourceKind, SourceName};
@@ -14,6 +16,7 @@ use sekisho_core::keys::EnvKeyId;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{AgentName, EnvName};
 use sekisho_core::window::{BudgetWindow, WindowKind};
+use sekisho_server::app::{LOST_ACCESS_EVERY, start_lost_access};
 use sekisho_store::{
     BudgetScope, FoundEntry, NewBudget, NewSource, SyncFound, SyncOutcome, SyncRecord,
 };
@@ -2048,4 +2051,58 @@ async fn an_agents_key_takes_limits_shows_them_and_rotating_copies_them() {
         .await;
     assert_eq!(rotated.status, 201, "{}", rotated.text);
     assert_eq!(rotated.body["limits"], made.body["limits"]);
+}
+
+/// The check of D408 and D409, as the server runs it: it knows the admin
+/// groups, whose members hold Run on every agent.
+#[tokio::test]
+async fn keys_without_access_for_a_week_are_revoked_by_themselves() {
+    let w = world().await;
+    w.give("run", w.ada.0).await;
+    let (_, boss) = w
+        .app
+        .sign_in("boss@example.com", &["eng", ADMIN_GROUP])
+        .await;
+    let id = |made: &Reply| made.body["id"].as_str().unwrap().to_owned();
+    let (adas, bosses) = (w.key(&w.ada.1, "adas").await, w.key(&boss, "bosses").await);
+    let gone = w
+        .app
+        .admin(
+            "DELETE",
+            "/api/v1/agents/bot/access/run",
+            Some(json!({ "user": w.ada.0 })),
+        )
+        .await;
+    assert_eq!(gone.status, 204, "{}", gone.text);
+    sqlx::query("update env_keys set invalid_since = now() - interval '7 days'")
+        .execute(w.app.store.pool())
+        .await
+        .unwrap();
+    let revoked = async || -> Vec<String> {
+        sqlx::query_scalar("select id from env_keys where revoked_at is not null")
+            .fetch_all(w.app.store.pool())
+            .await
+            .unwrap()
+    };
+
+    // Not as the server starts: an admin who restored an old backup can give
+    // access back first.
+    let hourly = start_lost_access(&w.app.state, LOST_ACCESS_EVERY);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(revoked().await, Vec::<String>::new());
+    hourly.abort();
+
+    let often = start_lost_access(&w.app.state, Duration::from_millis(50));
+    let started = Instant::now();
+    while revoked().await.is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(10), "never revoked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    often.abort();
+    assert_eq!(revoked().await, [id(&adas)], "not {}", id(&bosses));
+    let rows = w.app.events("agent_key.revoked").await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].reason.as_deref(), Some("no_access"));
+    assert_eq!(rows[0].actor_kind, "system");
 }

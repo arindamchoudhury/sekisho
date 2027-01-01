@@ -30,6 +30,9 @@ pub struct KeyRow {
     pub personal_connections: bool,
     #[serde(default)]
     pub expires_at: Option<String>,
+    /// The last UTC day it was used; `null` when none was recorded.
+    #[serde(default)]
+    pub last_used_on: Option<String>,
     /// What the key is limited to beyond its environment, as the server
     /// shows it; absent from an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +113,7 @@ pub async fn keys_list(
                     k.state.clone()
                 },
                 k.expires_at.clone().unwrap_or_else(|| "never".to_owned()),
+                k.last_used_on.clone().unwrap_or_else(|| "-".to_owned()),
                 if k.personal_connections { "yes" } else { "no" }.to_owned(),
             ]
         })
@@ -121,6 +125,7 @@ pub async fn keys_list(
             "ENVIRONMENT",
             "STATE",
             "EXPIRES",
+            "LAST USED",
             "CONNECTIONS",
         ],
         &rows,

@@ -807,6 +807,7 @@ async fn decide_mcp(
             if let Some(reason) = state.cache.key_refusal(&key, &owner, &env, now) {
                 return Decision::Forbidden(reason);
             }
+            state.cache.key_uses().mark(&key.id, now);
             let payer = Payer {
                 person: owner.id,
                 key: Some(key.id.clone()),
@@ -1025,6 +1026,7 @@ async fn decide_a2a(
             if let Some(reason) = state.cache.key_refusal(&key, &owner, &env, now) {
                 return Decision::Forbidden(reason);
             }
+            state.cache.key_uses().mark(&key.id, now);
             (
                 Payer {
                     person: owner.id,
@@ -1141,6 +1143,7 @@ async fn decide(
             if let Some(reason) = state.cache.key_refusal(&key, &owner, &env, now) {
                 return Decision::Forbidden(reason);
             }
+            state.cache.key_uses().mark(&key.id, now);
             let payer = Payer {
                 person: owner.id,
                 key: Some(key.id),

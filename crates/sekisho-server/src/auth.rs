@@ -390,7 +390,8 @@ async fn key_caller(
         recorder.unauthenticated("unknown_key", Actor::anonymous(), known);
         return Err(unauthorized("unknown key"));
     };
-    let refused = match key.state(OffsetDateTime::now_utc()) {
+    let now = OffsetDateTime::now_utc();
+    let refused = match key.state(now) {
         KeyState::Active => None,
         KeyState::Revoked => Some(("revoked", "this key was revoked")),
         KeyState::Expired => Some(("expired", "this key has expired")),
@@ -425,6 +426,7 @@ async fn key_caller(
         );
         return Err(unauthorized(message));
     }
+    state.cache().key_uses().mark(&key.id, now);
     Ok(Some(key))
 }
 

@@ -27,7 +27,9 @@ use sekisho_hooks::cache::AuthCache;
 use sekisho_mcp::McpState;
 use sekisho_outbound::{Outbound, OwnAddresses};
 use sekisho_store::audit::AuditWriter;
-use sekisho_store::{ChangeKind, OwnConnection, Patience, Saved, Store, StoreError, retry_pause};
+use sekisho_store::{
+    ChangeKind, KeysWithoutAccess, OwnConnection, Patience, Saved, Store, StoreError, retry_pause,
+};
 use time::OffsetDateTime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -650,6 +652,61 @@ pub fn start_session_ends(store: Store, every: Duration) -> JoinHandle<()> {
             }
         }
     })
+}
+
+/// How often the keys used for the first time today are saved (D407).
+pub const KEY_USES_EVERY: Duration = Duration::from_secs(60);
+
+/// Saves which keys were used today, `every` so often, in a task of its own.
+/// What a failure leaves is saved at a later tick.
+pub fn start_key_uses(state: &AppState, every: Duration) -> JoinHandle<()> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(every);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            timer.tick().await;
+            if let Err(error) = state.cache().key_uses().save(state.store()).await {
+                tracing::error!(%error, "saving the day keys were used failed");
+            }
+        }
+    })
+}
+
+/// How often keys without access are looked for (D408, D409).
+pub const LOST_ACCESS_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// Revokes the keys that have been without access for a week, `every` so
+/// often, in a task of its own. The first check comes one `every` after the
+/// start, so that an admin who restored an old backup can give people their
+/// access back first. A failure changes nothing, and is logged.
+pub fn start_lost_access(state: &AppState, every: Duration) -> JoinHandle<()> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(every);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        timer.tick().await;
+        loop {
+            timer.tick().await;
+            match revoke_keys_without_access(&state).await {
+                Ok(KeysWithoutAccess { revoked: 0, .. }) => {}
+                Ok(KeysWithoutAccess { revoked, .. }) => {
+                    tracing::info!(revoked, "revoked keys that had no access for 7 days");
+                }
+                Err(error) => {
+                    tracing::error!(%error, "looking for keys without access failed");
+                }
+            }
+        }
+    })
+}
+
+async fn revoke_keys_without_access(state: &AppState) -> Result<KeysWithoutAccess, StoreError> {
+    let store = state.store();
+    let now = store.database_time().await?;
+    store
+        .revoke_keys_without_access(now, state.admin_groups(), &AuditContext::system())
+        .await
 }
 
 /// Kinds of change that alter the gateway config. Keys and budgets are

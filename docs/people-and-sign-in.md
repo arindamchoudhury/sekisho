@@ -148,8 +148,9 @@ unset.** Unset means no limit, and Sekisho ends sessions itself. If you must
 set `absoluteLifetime`, it is also how often everyone who owns an environment
 key, or made an agent's, has to sign in: when it runs out, the daily check
 ends their sessions, removes their connected accounts, and makes their keys,
-and the agent keys they made, invalid until they sign in again. Make it at
-least a day longer than the session lifetime.
+and the agent keys they made, invalid until they sign in again. After [7 days
+of that](environments-and-keys.md#keys-without-access) the keys are revoked for
+good. Make it at least a day longer than the session lifetime.
 
 ### A token for one MCP endpoint
 
@@ -238,8 +239,9 @@ someone who leaves by [offboarding](#offboarding) them in Sekisho**.
 
 Dex keeps one sign-in per person and replaces it at each new one. When that
 sign-in is no longer valid at Dex (revoked or expired, for example), the
-person's sessions end, their keys stop working until they sign in again, and
-their connected accounts are removed. Signing in on another machine doesn't
+person's sessions end, their keys stop working until they sign in again (within
+[7 days](environments-and-keys.md#keys-without-access); after that the keys are
+revoked for good), and their connected accounts are removed. Signing in on another machine doesn't
 count as that: when sign-ins are in progress, Sekisho waits for them, 15 seconds
 at most, and checks again before it ends anything. A refresh that can't wait
 that long answers 503 and can be tried again. A new sign-in that Dex accepted
@@ -381,7 +383,9 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/j
 - `GET /api/v1/connectors` lists the connectors by ID, kind and name.
 - `DELETE /api/v1/connectors/{id}` deletes one. Everyone whose latest
   sign-in came through it is treated as refused by their provider: their
-  sessions end, and their keys stop working until they sign in another way.
+  sessions end, and their keys stop working until they sign in another way
+  (within [7 days](environments-and-keys.md#keys-without-access); after that the
+  keys are revoked for good).
   If it answers 5xx, send it again: that ends their access even when Dex has
   already deleted the connector. A 404 then means that nobody is left with
   access through it.
@@ -404,9 +408,11 @@ their identity provider's groups at their latest sign-in, and when they last sig
 `PATCH /api/v1/users/{id}` with `admin` (`true` or `false`) sets or removes
 the admin mark, with `auditor` the auditor mark, and with `disabled` disables
 or enables them. Disabling
-ends their sessions, stops their keys and removes their
-[connected accounts](mcp.md#connecting-your-accounts). Enabling them again
-brings the keys back, but they have to connect their accounts again. The
+ends their sessions, stops their keys and the agents' keys they made, and
+removes their [connected accounts](mcp.md#connecting-your-accounts). Enabling
+them again within 7 days brings the keys back; after that they are [revoked for
+good](environments-and-keys.md#keys-without-access). Either way they have to
+connect their accounts again. The
 [audit keys](audit.md#audit-keys) they made as an admin go on working, whether
 you disable them or take their admin mark: `GET /api/v1/audit-keys` shows who
 made each (`created_by`), so revoke those they may still have. Nobody

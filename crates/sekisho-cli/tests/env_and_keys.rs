@@ -14,6 +14,7 @@ use sekisho_cli::credentials::{MemoryStore, Store, Tokens};
 use sekisho_cli::output::Exit;
 use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
+use sekisho_core::keys::EnvKeyId;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::{EnvName, ModelName, ProviderName};
 use sekisho_store::{EnvironmentSpec, NewModel, NewProvider};
@@ -264,6 +265,24 @@ async fn a_key_is_shown_once_and_never_stored() {
     assert_eq!(listed[0]["name"], "ci");
     assert_eq!(listed[0]["environment"], "pay");
     assert_eq!(listed[0]["state"], "active");
+    assert_eq!(listed[0]["last_used_on"], Value::Null);
+
+    // The day it was last used, once there is one.
+    let id = EnvKeyId::parse(listed[0]["id"].as_str().unwrap()).unwrap();
+    let day = time::Date::from_calendar_date(2027, time::Month::January, 5).unwrap();
+    h.store.record_key_uses(&[(id, day)]).await.unwrap();
+    for (json, shown) in [
+        (false, "2027-01-05"),
+        (true, r#""last_used_on": "2027-01-05""#),
+    ] {
+        let listed = keys_list(&signed.context(), None, json).await.unwrap();
+        assert!(listed.contains(shown), "{listed}");
+    }
+    let table = keys_list(&signed.context(), None, false).await.unwrap();
+    assert!(
+        table.lines().next().unwrap().contains("LAST USED"),
+        "{table}"
+    );
 
     // The key works, then is revoked by name.
     keys_act(&signed.context(), KeyAction::Suspend, "ci", None)

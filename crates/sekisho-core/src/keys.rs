@@ -142,7 +142,7 @@ pub enum KeyState {
     Active,
     /// The owner may not use the environment (disabled, refused at the
     /// identity provider, or outside its access groups). The key works again
-    /// once access returns.
+    /// if access returns within 7 days; then it is revoked (D408, D409).
     Invalid,
     Suspended,
     Expired,

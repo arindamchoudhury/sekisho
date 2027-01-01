@@ -9,8 +9,9 @@
 //!
 //! Whether the maker still holds Run on the agent depends on
 //! `SEKISHO_ADMIN_GROUPS`, which the store doesn't know: the hooks refuse the
-//! key while they don't (`AuthCache::key_refusal`), and offboarding revokes
-//! the keys a person made ([`Store::offboard`]).
+//! key while they don't (`AuthCache::key_refusal`), an hourly check revokes it
+//! after 7 days of that ([`Store::revoke_keys_without_access`]), and
+//! offboarding revokes the keys a person made ([`Store::offboard`]).
 //!
 //! Every change to a key is recorded about its agent, naming the key and
 //! its maker and never a secret (D345, D377).

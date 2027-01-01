@@ -116,11 +116,12 @@ and what they carried.
   developer's machine. CI and automation use environment keys (`sek_…`),
   best an agent's, that can carry their own budget and can be suspended,
   resumed or revoked. An agent's key ends within 90 days, and a person's
-  within a year unless an admin sets another limit. Revoking a key ends
-  running sessions within seconds. After a leak, an admin can revoke every
-  key of an environment, or of the whole install, at once. Any key can be
-  narrower than its environment, limited to some of its models, MCP servers
-  and tools.
+  within a year unless an admin sets another limit. A key whose owner or maker
+  has had no access for 7 days is revoked for good, and every list shows the
+  day a key was last used. Revoking a key ends running sessions within
+  seconds. After a leak, an admin can revoke every key of an environment, or
+  of the whole install, at once. Any key can be narrower than its
+  environment, limited to some of its models, MCP servers and tools.
 - **Agents as service accounts.** An agent has an identity of its own, with
   its own keys, environments, spend and budget. Admins create agents, and
   only admins change what an agent reaches. Users and groups are given Run,
