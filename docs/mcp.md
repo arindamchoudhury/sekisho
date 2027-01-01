@@ -169,7 +169,9 @@ belong to the CLI's session. A tool's own session ends:
 
 The tool's open streams end with it, within about a second, and so do those
 of a key that is revoked or suspended
-([While a request runs](gateway.md#while-a-request-runs)). When a session's
+([While a request runs](gateway.md#while-a-request-runs)). Someone who may no
+longer use the environment has their streams there cut too, though the tool
+stays signed in until its next refresh. When a session's
 time is up, they are cut within about a minute. What runs with nobody at the
 keyboard to sign in again should use an
 [environment key](environments-and-keys.md#environment-keys).

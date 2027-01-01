@@ -400,6 +400,15 @@ impl AuthCache {
         self.data().environments.get(name).cloned()
     }
 
+    /// Whether `user` may use the environment now: not one that isn't there.
+    /// A running stream asks for every chunk, so nothing is copied.
+    pub fn may_use(&self, user: &CachedUser, env: &EnvName) -> bool {
+        self.data()
+            .environments
+            .get(env)
+            .is_some_and(|env| can_use(&user.access, &env.access_groups))
+    }
+
     /// The environment as a record names it. A replica that hasn't read an
     /// environment yet knows its name alone, and then the ID is nil: no
     /// record is lost for it.

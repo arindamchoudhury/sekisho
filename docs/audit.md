@@ -67,9 +67,11 @@ cover more than their name says:
   doesn't name the tool; the [record of the call](#mcp-and-agent-calls), which
   has the same request ID, does.
 
-A refusal can come after the request was let through: a key revoked or a
-session ended while an answer is streaming cuts the stream, and that is
-recorded too.
+A refusal can come after the request was let through: a key revoked, a
+session ended or access to the environment lost while an answer is streaming
+cuts the stream, and that is recorded too. Lost access is `no_access` for a
+signed-in person, `invalid` for a key and `delegation_refused` for a
+[token for an agent](people-and-sign-in.md#a-token-for-an-agent).
 
 ## Sign-ins, sessions and accounts
 

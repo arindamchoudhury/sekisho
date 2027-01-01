@@ -175,7 +175,7 @@ async fn bound_to(rig: &Rig, token: &str, aud: &str) -> String {
 fn request_headers(authorization: Option<&str>, raw: bool) -> ProcessingRequest {
     let mut headers = vec![HeaderValue {
         key: ":path".into(),
-        value: "/v1/chat/completions".into(),
+        value: "/env/data-team/openai/v1/chat/completions".into(),
         raw_value: vec![],
     }];
     if let Some(value) = authorization {
@@ -791,6 +791,161 @@ async fn an_invalid_key_cuts_its_stream() {
     })
     .await;
     assert_cut(&tx, &mut out, "invalid").await;
+}
+
+/// Waits until the cache has alice in exactly `groups`.
+async fn wait_groups(rig: &Rig, groups: &[&str]) {
+    wait_cache(rig, "the changed groups", |c| {
+        c.user(&rig.alice).is_some_and(|u| {
+            u.access
+                .groups
+                .iter()
+                .map(String::as_str)
+                .eq(groups.iter().copied())
+        })
+    })
+    .await;
+}
+
+/// Gives the environment these access groups.
+async fn set_access_groups(rig: &Rig, groups: &[&str]) {
+    let env = EnvName::parse("data-team").unwrap();
+    let mut spec = rig.store.get_environment(&env).await.unwrap().spec;
+    spec.access_groups = groups.iter().map(|&g| g.to_owned()).collect();
+    rig.store
+        .upsert_environment(spec, rig.alice, &AuditContext::system())
+        .await
+        .unwrap();
+    rig.cache.reload(&rig.store).await.unwrap();
+}
+
+/// Issue #62: a session's stream is asked what a key's is. An idle one on the
+/// MCP route is in `mcp_guard.rs`.
+#[tokio::test]
+async fn losing_the_environment_cuts_a_sessions_stream() {
+    let rig = rig().await;
+    let (authorization, session) = session(&rig, rig.alice).await;
+    let (tx, mut out) = open_stream(&rig, Some(&authorization), true).await;
+    let id = request_id(&next(&mut out).await.unwrap());
+    // alice leaves the environment's one access group.
+    sekisho_testkit::people::person(&rig.store, "alice@example.com", &["ops"]).await;
+    wait_groups(&rig, &["github/ops"]).await;
+    assert!(!rig.cache.session_ended(&session), "she is still signed in");
+    assert_cut(&tx, &mut out, "no_access").await;
+
+    rig.audit.flush().await;
+    let rows = sekisho_testkit::audit::rows_but_changes(rig.store.pool()).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.event, "access.refused");
+    assert_eq!(row.reason.as_deref(), Some("no_access"));
+    assert_eq!(row.actor_id, Some(rig.alice));
+    assert_eq!(row.environment_name.as_deref(), Some("data-team"));
+    assert_eq!(row.request_id.as_deref(), Some(id.as_str()));
+}
+
+#[tokio::test]
+async fn an_environment_closed_to_a_persons_groups_cuts_their_stream() {
+    let rig = rig().await;
+    let (authorization, _) = session(&rig, rig.alice).await;
+    let (tx, mut out) = streaming(&rig, &authorization).await;
+    set_access_groups(&rig, &["github/ops"]).await;
+    assert_cut(&tx, &mut out, "no_access").await;
+}
+
+#[tokio::test]
+async fn a_deleted_environment_cuts_a_sessions_stream() {
+    let rig = rig().await;
+    let (authorization, _) = session(&rig, rig.alice).await;
+    let (tx, mut out) = streaming(&rig, &authorization).await;
+    let env = EnvName::parse("data-team").unwrap();
+    rig.store
+        .delete_environment(&env, &AuditContext::system())
+        .await
+        .unwrap();
+    wait_cache(&rig, "the deletion", |c| !c.environment_exists(&env)).await;
+    assert_cut(&tx, &mut out, "no_access").await;
+}
+
+/// One way in is enough, whichever one is lost.
+#[tokio::test]
+async fn access_through_another_group_keeps_a_sessions_stream() {
+    let rig = rig().await;
+    set_access_groups(&rig, &["github/eng", "github/ops"]).await;
+    sekisho_testkit::people::person(&rig.store, "alice@example.com", &["eng", "ops"]).await;
+    let (authorization, _) = session(&rig, rig.alice).await;
+    let (tx, mut out) = streaming(&rig, &authorization).await;
+    // She leaves one of the two groups, then the environment drops it too.
+    sekisho_testkit::people::person(&rig.store, "alice@example.com", &["ops"]).await;
+    wait_groups(&rig, &["github/ops"]).await;
+    send_body_chunk(&tx, b"data: b\n\n").await;
+    assert_eq!(next(&mut out).await.unwrap().body(), b"data: b\n\n");
+    set_access_groups(&rig, &["github/ops"]).await;
+    send_body_chunk(&tx, b"data: c\n\n").await;
+    assert_eq!(next(&mut out).await.unwrap().body(), b"data: c\n\n");
+}
+
+/// Only the streams on the environment that was lost are cut.
+#[tokio::test]
+async fn losing_one_environment_keeps_a_stream_on_another() {
+    let rig = rig().await;
+    let admin = sekisho_testkit::people::person(&rig.store, "admin@example.com", &["eng"]).await;
+    let other = EnvironmentSpec {
+        access_groups: vec!["github/ops".into()],
+        ..EnvironmentSpec::new(EnvName::parse("ops-team").unwrap())
+    };
+    rig.store
+        .upsert_environment(other, admin, &AuditContext::system())
+        .await
+        .unwrap();
+    sekisho_testkit::people::person(&rig.store, "alice@example.com", &["eng", "ops"]).await;
+    rig.cache.reload(&rig.store).await.unwrap();
+    let (authorization, _) = session(&rig, rig.alice).await;
+    let (lost, mut lost_out) = streaming(&rig, &authorization).await;
+    let mut headers = request_headers(Some(&authorization), true);
+    let Some(Request::RequestHeaders(request)) = &mut headers.request else {
+        unreachable!()
+    };
+    request.headers.as_mut().unwrap().headers[0].value =
+        "/env/ops-team/openai/v1/chat/completions".into();
+    let (kept, rx) = mpsc::channel(8);
+    kept.send(headers).await.unwrap();
+    let mut kept_out = rig
+        .client
+        .clone()
+        .process(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(matches!(
+        next(&mut kept_out).await.unwrap().response,
+        Some(Response::RequestHeaders(_))
+    ));
+
+    sekisho_testkit::people::person(&rig.store, "alice@example.com", &["ops"]).await;
+    wait_groups(&rig, &["github/ops"]).await;
+    assert_cut(&lost, &mut lost_out, "no_access").await;
+    send_body_chunk(&kept, b"data: a\n\n").await;
+    assert_eq!(next(&mut kept_out).await.unwrap().body(), b"data: a\n\n");
+}
+
+/// The environment is the one the path names, as `extAuthz` reads it: a path
+/// that names none, or one that isn't there, is refused as it is there.
+#[tokio::test]
+async fn a_session_on_a_path_without_its_environment_is_refused() {
+    let rig = rig().await;
+    let (authorization, _) = session(&rig, rig.alice).await;
+    for path in [
+        "/v1/chat/completions",
+        "/env/other/openai/v1/chat/completions",
+    ] {
+        let answer = headers_answer(&rig, path, &authorization).await;
+        assert_eq!(
+            answer.immediate_body(),
+            serde_json::json!({ "error": "forbidden", "reason": "no_access" }),
+            "{path}"
+        );
+    }
 }
 
 /// D336: an agent's key stream is cut once the person who made the key may

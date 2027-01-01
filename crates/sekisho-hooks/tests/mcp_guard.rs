@@ -1094,6 +1094,21 @@ async fn an_idle_stream_ends_when_its_session_ends_or_its_person_is_disabled() {
     assert_eq!(ended(&mut out).await.status, 403);
 }
 
+/// Issue #62: a quiet stream too ends when its person leaves the
+/// environment's groups, though their session goes on.
+#[tokio::test]
+async fn an_idle_stream_ends_when_its_person_loses_the_environment() {
+    let w = world().await;
+    let ben = person(&w.store, "ben@example.com", &["eng"]).await;
+    let auth = session_of(&w, ben).await;
+    let (_tx, mut out) = idle_stream(&w, &auth).await;
+    person(&w.store, "ben@example.com", &["ops"]).await;
+    let told = ended(&mut out).await;
+    assert_eq!(told.status, 403);
+    assert_eq!(told.json()["reason"], "no_access");
+    assert_eq!(reasons(&w).await, [("no_access".to_owned(), 1)]);
+}
+
 /// Each row's reason and count, oldest first.
 async fn reasons(w: &World) -> Vec<(String, i32)> {
     w.audit.flush().await;

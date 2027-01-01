@@ -1805,3 +1805,10 @@ needed.
   tests looked at every saved version, so they now record the saves themselves.
   Three reviewers and a judge: nothing Critical or Important, 6 Minor, fixed;
   approved.
+- **Issue #62 (2027-01-01):** a person's running stream went on after they lost
+  the environment; only keys and delegated tokens were asked about it. A
+  session's stream now asks too, by the judgment a new request gets, so
+  another of the environment's groups keeps it. Under 0.3 µs a chunk, in a
+  debug build. Three reviewers and a judge: 1 Important (the docs promised
+  the cut within a second for an identity provider's group), the Minors
+  upheld are fixed; approved.

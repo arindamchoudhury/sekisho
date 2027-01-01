@@ -1335,8 +1335,10 @@ migrations **(our call** on the libraries).
     they can use; admins list, suspend, resume and revoke anyone's keys.
     An admin's suspension holds against the key's owner: only an admin
     resumes it (our call, 2026-11-14, after plan 2's independent review).
-  - A running stream ends when its session ends or its user is disabled,
-    but not when its 1-hour token expires mid-stream.
+  - A running stream ends when its session ends, its user is disabled or its
+    user may no longer use the environment the path names (2027-01-01, issue
+    #62; until then only a new request was refused), but not when its 1-hour
+    token expires mid-stream.
   - **Keys don't use their owner's connected accounts unless the owner
     allows it when making the key (decided, 2026-12-01, D249).** Anyone
     with such a key acts as its owner on the MCP servers they connected,
@@ -1482,7 +1484,8 @@ migrations **(our call** on the libraries).
   with `--owner`), and Obot (`ab950ea6e`) an agent's keys when the
   agent is deleted; neither by environment or install.
 - **Running streams:** Sekisho's `ext_proc` hook watches streamed responses and
-  ends a stream within 2 seconds of its key or session being revoked. In the
+  ends a stream within 2 seconds of its key or session being revoked, or of
+  its caller losing the environment (issue #62). In the
   spike it took about 1 s, and the model stopped generating too.
 - **MCP streams (our calls, 2026-12-01, plan 5):**
   - agentgateway's MCP session IDs don't say whose they are. So the
@@ -1492,8 +1495,10 @@ migrations **(our call** on the libraries).
     with a database record; a MAC needs none, and works on any replica;
   - agentgateway sends a keep-alive every second on MCP streams, so an
     idle one also ends within 2 s of a revocation. Quarantine ends the
-    streams that use the quarantined server. No other change of config
-    ends a stream **(D264)**.
+    streams that use the quarantined server, and so does removing the
+    server from the environment. A change that takes the environment from
+    the caller ends theirs (issue #62). No other change of config ends a
+    stream **(D264)**.
 - **Failure behaviour:** if Sekisho's hooks can't be reached, requests are
   refused (fail-closed). Admins can choose fail-open per hook, with a warning in
   the UI. Remote MCP servers and A2A agents stay unreachable even then,

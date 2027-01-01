@@ -5,10 +5,11 @@
 //! (`responseBodyMode: fullDuplexStreamed`). The guard checks the credential
 //! on the request headers, then echoes every chunk unchanged. Once the key is
 //! revoked, suspended, expired or its owner loses access, or the session
-//! ends or its user is disabled, it answers the next message with a 403
-//! `ImmediateResponse` and ends the stream; the client keeps its 200 but gets
-//! no more data, and the upstream connection closes. A session token that
-//! merely expires mid-stream doesn't end it. When Sekisho stops, a stream
+//! ends or its user is disabled or may no longer use the environment, it
+//! answers the next message with a 403 `ImmediateResponse` and ends the
+//! stream; the client keeps its 200 but gets no more data, and the upstream
+//! connection closes. A session token that merely expires mid-stream doesn't
+//! end it. When Sekisho stops, a stream
 //! still running after the shutdown grace is ended the same way, with a
 //! 503 (see [`crate::drain`]).
 //!
@@ -118,6 +119,9 @@ enum Credential {
     Session {
         user: Uuid,
         session: Uuid,
+        /// The one the request's path names, as a key's is its own. `None`
+        /// where it names none, which no one may use.
+        environment: Option<EnvName>,
     },
     /// A person acting as an agent (D342).
     Delegated {
@@ -175,10 +179,21 @@ fn stopped(
             }
         }
         // The token's own expiry isn't checked again: a stream outlives it.
-        Credential::Session { user, session } => {
-            let ended =
-                cache.session_ended(session) || cache.user(user).is_none_or(|u| u.access.disabled);
-            ended.then_some("session_ended")
+        // Whether the person may use the environment is, by the judgment a
+        // new request gets.
+        Credential::Session {
+            user,
+            session,
+            environment,
+        } => {
+            let user = cache.user(user).filter(|user| !user.access.disabled);
+            let Some(user) = user.filter(|_| !cache.session_ended(session)) else {
+                return Some("session_ended");
+            };
+            let usable = environment
+                .as_ref()
+                .is_some_and(|env| cache.may_use(&user, env));
+            (!usable).then_some("no_access")
         }
         // Each part is asked again as a new request asks it: the session,
         // the person's Run and both parties' use of the environment.
@@ -251,11 +266,18 @@ fn stream_context(headers: &HttpHeaders, route: &'static str) -> RequestContext 
     request_context(&map, &[], route)
 }
 
-/// The environment the request's path names, if there is one by that name.
-fn stream_environment(cache: &AuthCache, headers: &HttpHeaders) -> Option<EnvRef> {
+/// The environment the request's path names, whether or not there is one by
+/// that name. The path is the client's own: the gateway rewrites it after
+/// this hook.
+fn path_environment(headers: &HttpHeaders) -> Option<EnvName> {
     let path = header(headers, ":path")?;
     let name = path.strip_prefix("/env/")?.split(['/', '?']).next()?;
-    let env = cache.environment(&EnvName::parse(name).ok()?)?;
+    EnvName::parse(name).ok()
+}
+
+/// The environment the request's path names, if there is one by that name.
+fn stream_environment(cache: &AuthCache, headers: &HttpHeaders) -> Option<EnvRef> {
+    let env = cache.environment(&path_environment(headers)?)?;
     Some(EnvRef {
         id: env.id,
         name: env.name.to_string(),
@@ -431,6 +453,7 @@ async fn guard(
                     credential = Some(Credential::Session {
                         user: user.id,
                         session,
+                        environment: path_environment(headers),
                     });
                     user.id
                 }

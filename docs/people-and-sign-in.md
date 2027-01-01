@@ -193,7 +193,14 @@ change nothing; they never succeed unchecked.
 On the gateway, a session that ends (logout, revocation, disabling,
 offboarding) cuts that person's running streams about a second later, or later
 when a replica has [trouble reaching the
-database](running.md#when-the-database-doesnt-answer). When a
+database](running.md#when-the-database-doesnt-answer). So does losing the
+environment the stream is on: the person is taken out of the Sekisho group
+that let them in, the environment's `access_groups` no longer name any of
+their groups, or the environment is deleted. They stay signed in, and what
+they run in other environments goes on. A change to an identity provider's
+group counts only once Sekisho learns of it: when the person signs in, when
+their session is refreshed (an access token lasts an hour at most), or at the
+daily check of people with keys. When a
 session's [time is up](#how-long-a-session-lasts), new requests are refused
 at once and its running streams are cut within about a minute. An access
 token that merely expires during a stream doesn't cut it.

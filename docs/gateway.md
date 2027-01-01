@@ -413,7 +413,11 @@ agent changes no gateway config. [A2A agents](a2a-agents.md) has every case.
 
 Sekisho checks a request when it starts, and keeps watching its stream: a
 key that is revoked, suspended or expires, a key whose owner loses access,
-or a session that ends cuts the stream about a second later. When a
+a session that ends, or a signed-in person who may no longer use the
+environment cuts the stream about a second later. Someone who is left with
+another of the environment's groups keeps theirs. A group at an identity
+provider counts [as Sekisho last heard of
+it](people-and-sign-in.md#a-token-for-an-agent). When a
 session's [time is up](people-and-sign-in.md#how-long-a-session-lasts), its
 next request is refused at once, and a stream that runs is cut within about a
 minute. This includes an MCP client's idle stream for server messages, and a
