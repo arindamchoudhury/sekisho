@@ -236,7 +236,7 @@ flowchart TB
   - **A2A tools:** an MCP server, included in each environment's MCP
     endpoint, that relays each call to its A2A agent over A2A (section 9.8).
   - **Audit receiver:** takes OpenTelemetry data from agentgateway.
-- **sekisho CLI.** A separate Rust binary. It signs the developer in, installs
+- **sekisho CLI.** Part of the one `sekisho` binary. It signs the developer in, installs
   environments into coding tools, and acts as the coding tools' credential
   helper.
 - **sekisho gateway agent** **(our call)**. A small mode of the server binary
@@ -870,7 +870,7 @@ migrations **(our call** on the libraries).
     v1.7.0 refuses such a `baseUrl` when it loads the config file, which
     would hold back every environment's changes **(our call, 2026-11-15)**.
   - Refusing built-in-provider models that agentgateway's catalog can't price
-    stays in plan 6. Azure deployment names are rarely in that catalog, so
+    is plan 6b's (D367). Azure deployment names are rarely in that catalog, so
     until then admins give Azure models their prices.
   - A provider's API format, like its name and kind, never changes after it
     is added; keys go to every provider as `Authorization: Bearer`, which
@@ -1425,7 +1425,7 @@ migrations **(our call** on the libraries).
   - Each estimated charge is logged with its key, model and token counts;
     budgets show no separate "estimated" figure in release 1 **(our call)**.
   - A request whose model has no price anywhere is still charged nothing
-    until plan 6 refuses such models, but each one is logged as a warning
+    until plan 6b refuses such models, but each one is logged as a warning
     **(our call)**.
 - **Refusing (decided while planning):** the budget check before each request
   happens in Sekisho's `extAuthz` hook, not in the rate-limit service. The
@@ -4367,7 +4367,7 @@ real install yet:
   API key, AWS access keys (Bedrock), an Entra service principal (Azure) or
   the gateway's own cloud identity; provider base URLs are checked for
   private and metadata addresses (`allow_private_network`); refusing models
-  the catalog can't price stays in plan 6.
+  the catalog can't price is plan 6b's (D367).
 - Release 1 coding tools (2026-11-10; sections 4 and 9.10): Claude Code,
   Codex, Gemini CLI, OpenCode, GitHub Copilot CLI, Pi, Qwen Code and Kilo
   CLI. Cursor and the rest come after release 1 (section 5), Antigravity
