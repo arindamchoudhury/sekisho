@@ -4,14 +4,13 @@
 //! which anyone could fill.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use sekisho_core::client_address::client_address;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tracing::info;
@@ -141,16 +140,11 @@ pub(crate) async fn register(
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => return server_error(&e),
     }
-    let peer = extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |c| c.0.ip());
-    let forwarded: Vec<&str> = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        // A line that isn't text ends the search, as any bad value does.
-        .map(|v| v.to_str().unwrap_or("?"))
-        .collect();
-    let address = client_address(peer, &forwarded, &state.mcp.trusted_proxies);
+    let ctx = visitor(&state, &headers, &extensions);
+    // A request served without connection information shares one allowance.
+    let address = ctx
+        .client_address
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let now = state.now();
     if let Err(seconds) = state.mcp.limits.address(address, now) {
         return too_many(seconds);
@@ -163,7 +157,6 @@ pub(crate) async fn register(
     if let Err(seconds) = state.mcp.limits.replica(now) {
         return too_many(seconds);
     }
-    let ctx = visitor(&state, &headers, &extensions);
     let id = match state
         .store
         .register_oauth_client(&name, &redirects, now, &ctx)

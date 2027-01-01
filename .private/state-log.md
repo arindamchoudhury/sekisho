@@ -1818,3 +1818,8 @@ needed.
   took 15 ms before (release build, the parser alone; not measured through
   the gateway). The same three reviewers and judge: `serde_json`'s key for a
   number could hide -32042 too, so an answer with it is refused; approved.
+- **Issue #75 (2027-01-01):** one byte that isn't text in `X-Forwarded-For` made
+  registration's limit ignore the whole line, so the client counted as the
+  proxy. It now takes the address the refusal records read, where only the bad
+  entry is lost. Three reviewers and a judge: 2 Minor, both in the wording of
+  `docs/running.md`, fixed; approved.

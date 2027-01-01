@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use common::app::*;
@@ -251,6 +251,30 @@ async fn an_address_gets_80_at_once_and_one_more_every_10_s() {
     t.advance(Duration::seconds(10));
     let reply = t.send(registration("203.0.113.1", &good())).await;
     assert_eq!(reply.status, StatusCode::CREATED);
+}
+
+/// What a client wrote before the proxy's address, text or not, neither
+/// hides that address nor counts against the proxy's own (D277).
+#[tokio::test]
+async fn bad_bytes_in_x_forwarded_for_spoil_their_own_entry_alone() {
+    let mut t = setup().await;
+    let proxies = vec!["10.0.0.0/8".parse().unwrap()];
+    t.state.mcp = Arc::new(McpSignIn::new(proxies, false));
+    t.app = sekisho_auth::router(t.state.clone());
+    let through_the_proxy = |forwarded: &[u8]| {
+        let mut request = registration("10.0.0.1", &good());
+        let value = HeaderValue::from_bytes(forwarded).unwrap();
+        request.headers_mut().insert("x-forwarded-for", value);
+        request
+    };
+    for i in 0..80 {
+        let reply = t.send(through_the_proxy(b"caf\xe9\xff, 203.0.113.7")).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "request {i}");
+    }
+    let client = t.send(through_the_proxy(b"203.0.113.7")).await;
+    assert_eq!(client.status, StatusCode::TOO_MANY_REQUESTS);
+    let proxy = t.send(registration("10.0.0.1", &good())).await;
+    assert_eq!(proxy.status, StatusCode::CREATED);
 }
 
 #[tokio::test]
